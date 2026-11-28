@@ -8,7 +8,7 @@ import { Ban, X } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { cn } from '@/lib/utils'
 import type { GraphNode, Verification } from '@/api/explorationgraph'
-import { priorityMeta } from '@/lib/priority'
+import { priorityMeta } from './priority'
 import {
   kindProfile,
   leadHasSpec,
