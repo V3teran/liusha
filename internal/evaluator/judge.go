@@ -336,7 +336,7 @@ type verdictJSON struct {
 	Confidence   float64         `json:"confidence"`
 	Reasoning    string          `json:"reasoning"`
 	RefuteReason string          `json:"refute_reason"`
-	Fingerprint  json.RawMessage `json:"finding"`
+	Fingerprint  json.RawMessage `json:"fingerprint"`
 	DuplicateOf  string          `json:"duplicate_of"`
 }
 

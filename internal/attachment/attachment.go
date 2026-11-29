@@ -279,7 +279,7 @@ func (s *Store) InlineTexts(dest Dest, refs []Ref) (string, error) {
 			b.WriteString("\n")
 		}
 		size := ref.Size
-		reason := "过大或为二进制，未内联；下发扫描任务后 agent 可从沙盒工作区直接读取"
+		reason := "过大或为二进制，未内联；下发任务后智能体可从沙盒工作区直接读取"
 		path, verr := s.validateRef(ref.Path, dest.ConversationID, inbox)
 		if verr != nil {
 			// 引用越权/失效：不进内容、不中断回答——占位行给操作者可见信号

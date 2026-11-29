@@ -1,6 +1,6 @@
 // Package conversation 实现会话式平台的 conversation + message model + store。
 //
-// 业务定位：用户在前端与 liusha 会话发起扫描，agent 过程事件流式展示并落库可回看
+// 业务定位：用户在前端与 liusha 会话发起任务，agent 过程事件流式展示并落库可回看
 // 。
 //
 //   - Conversation：一次会话。TaskID 关联本会话所属的 task（纯聊天时空）。

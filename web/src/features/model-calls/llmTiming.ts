@@ -4,7 +4,7 @@
 //   - 总时长优先按**吞吐**判（输出快就不算慢，长输出本该耗时久）；输出太少时吞吐没有统计意义，
 //     退化为按纯耗时判。
 //   - TTFT 按纯耗时判（首 token 与输出量无关）。
-import type { LLMInvocationSummary } from '@/api/types'
+import type { ModelCallSummary } from '@/api/types'
 
 export type TimingLevel = 'good' | 'warn' | 'bad'
 
@@ -39,7 +39,7 @@ export function latencyLevel(latencyMs: number, outTokens: number): TimingLevel 
  * 现读，由页面传入）；页面不另记一个出厂值——出厂值只在 config.yaml 一处，这里写死一份，部署方改了
  * 配置就会判错。上限未知（配置还没读到）时不判。
  */
-export function isTimeout(v: Pick<LLMInvocationSummary, 'latency_ms'>, timeoutMs?: number): boolean {
+export function isTimeout(v: Pick<ModelCallSummary, 'latency_ms'>, timeoutMs?: number): boolean {
   return timeoutMs !== undefined && v.latency_ms >= timeoutMs
 }
 
@@ -48,7 +48,7 @@ export function isTimeout(v: Pick<LLMInvocationSummary, 'latency_ms'>, timeoutMs
  * 超时打点不给速率——分母是被截断的看门狗时长，算出来没有意义。
  */
 export function throughputLabel(
-  v: Pick<LLMInvocationSummary, 'latency_ms' | 'out_tokens'>,
+  v: Pick<ModelCallSummary, 'latency_ms' | 'out_tokens'>,
   timeoutMs?: number,
 ): string {
   if (v.latency_ms <= 0 || v.out_tokens <= 0 || isTimeout(v, timeoutMs)) return ''

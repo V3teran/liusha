@@ -23,7 +23,7 @@ import { toast } from '@/components/ui/toast'
 interface ConversationDetailProps {
   convId?: string
   source: 'direct' | 'proxy'
-  onStarted: (convID: string) => void
+  onStarted: (convId: string) => void
   onRunningChanged: () => void
   /** 执行轨迹按哪些智能体筛选（页面 URL 上的 agent）；空 = 全部 */
   agents: string[]
@@ -60,11 +60,11 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
   const startedAt = store.messages[0]?.created_at ?? ''
   // 所属任务（纯聊天为空；聊天转为执行时中途关联上，见下方的事件驱动刷新）
   const convQuery = useConversation(convId ?? '')
-  const taskID = convQuery.data?.task_id || ''
-  const task = useTaskDetail(taskID || null).data
+  const taskId = convQuery.data?.task_id || ''
+  const task = useTaskDetail(taskId || null).data
   // 场景控件：新对话、或已加载且尚未绑定任务的对话由用户选；绑定了任务则只读展示
   // 任务建时快照的场景（进行中与已完成的任务都不能改场景，但控件不消失）。
-  const scenarioControl = !convId || (!!convQuery.data && !taskID)
+  const scenarioControl = !convId || (!!convQuery.data && !taskId)
     ? { mode: 'pick' as const }
     : {
         mode: 'locked' as const,
@@ -78,22 +78,22 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
               : '无场景',
       }
   // 任务三档运行态：active（含暂停子态）/ 终态 / 无任务。控制组与状态文案据此派生。
-  const taskActive = hasConv && !!taskID && task?.status === 'active'
+  const taskActive = hasConv && !!taskId && task?.status === 'active'
   const paused = taskActive && !!task?.paused
   const scanning = taskActive && !paused
-  const usage = useTaskUsage(taskID || null, taskActive).data
+  const usage = useTaskUsage(taskId || null, taskActive).data
   // 顶栏的耗时逐秒走：以服务端的累计时长为基准在本地走秒（用量 10 秒才轮询一次，直接显示它的值会一格一格跳）。
   // 暂停中也走：服务端的耗时是发起以来的墙钟，只扣续接前的停顿
   const elapsed = useStopwatch(usage?.elapsed_ms, taskActive)
 
   // 事件驱动刷新：每有新消息落定（seq 增长）防抖 800ms 重取对话（可能刚关联上任务）与任务的
   // 状态、用量；任务进行中另有轮询兜底「最后一条消息之后的状态翻转」。
-  const refreshKeysRef = useRef({ convId, taskID })
-  refreshKeysRef.current = { convId, taskID }
+  const refreshKeysRef = useRef({ convId, taskId })
+  refreshKeysRef.current = { convId, taskId }
   const scheduleRefresh = useCallback(() => {
     if (refreshDebounceRef.current) clearTimeout(refreshDebounceRef.current)
     refreshDebounceRef.current = window.setTimeout(() => {
-      const { convId: c, taskID: t } = refreshKeysRef.current
+      const { convId: c, taskId: t } = refreshKeysRef.current
       if (c) void queryClient.invalidateQueries({ queryKey: conversationKeys.detail(c) })
       if (t) {
         void queryClient.invalidateQueries({ queryKey: taskKeys.detail(t) })
@@ -112,7 +112,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
   }, [store])
 
   const open = useCallback(
-    async (convID: string) => {
+    async (convId: string) => {
       const gen = ++generationRef.current
       handleRef.current?.close()
       store.reset()
@@ -121,7 +121,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
       setStreamStatus('open')
       let history
       try {
-        history = await listMessages(convID)
+        history = await listMessages(convId)
       } catch (e) {
         if (generationRef.current === gen) {
           setLoading(false)
@@ -132,7 +132,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
       if (generationRef.current !== gen) return // 期间切了会话或已卸载→丢弃这批历史，不建连接
       setLoading(false)
       for (const m of history) store.ingest(m)
-      handleRef.current = openEventStream(convID, store, setStreamStatus)
+      handleRef.current = openEventStream(convId, store, setStreamStatus)
     },
     [store],
   )
@@ -186,7 +186,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
       ].join(' · ')
     : ''
 
-  const handleStarted = (convID: string) => onStarted(convID)
+  const handleStarted = (convId: string) => onStarted(convId)
   // 多轮追加（如"继续"）：api 落的 user 消息不经 SSE，主动拉增量补进 store（游标=发送前 seq 快照）。
   const handleAppended = async (afterSeq: number) => {
     if (!convId) return
@@ -205,14 +205,14 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
   // 只有不可逆的停止过确认弹层（原生 confirm 无法套 Token）。
   const [confirmTerminate, setConfirmTerminate] = useState(false)
   const doControl = async (action: 'pause' | 'resume' | 'terminate') => {
-    if (!taskID) return
+    if (!taskId) return
     try {
-      await controlTask(taskID, action)
+      await controlTask(taskId, action)
     } catch (e) {
       toast.error(`操作失败：${(e as Error).message}`)
       return
     }
-    await queryClient.invalidateQueries({ queryKey: taskKeys.detail(taskID) })
+    await queryClient.invalidateQueries({ queryKey: taskKeys.detail(taskId) })
   }
   const control = async (action: 'pause' | 'resume' | 'terminate') => {
     if (action === 'terminate') {
@@ -356,7 +356,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
         title="停止任务"
         danger
         confirmLabel="确认停止"
-        message="任务将落终态，进行中的 agent 立即退出（可重新下发）。"
+        message="任务将落终态，进行中的智能体立即退出（可重新下发）。"
         onConfirm={() => void doControl('terminate')}
       />
     </section>

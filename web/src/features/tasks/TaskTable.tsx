@@ -78,7 +78,7 @@ export function TaskTable({ rows, loading, hasFilter, offset, selectedId, onRowC
         confirmLabel="确认停止"
         message={
           confirmTarget
-            ? `任务「${goalHead(confirmTarget.goal)}」将落终态，进行中的 agent 立即退出（可重新下发）。`
+            ? `任务「${goalHead(confirmTarget.goal)}」将落终态，进行中的智能体立即退出（可重新下发）。`
             : ''
         }
         onConfirm={() => {

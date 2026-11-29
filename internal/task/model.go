@@ -1,4 +1,4 @@
-// Package task 实现扫描任务（task 表）的 model + store。
+// Package task 实现任务（task 表）的 model + store。
 //
 // 业务定位：任务是一个目标的测试，探索图、漏洞、运行、LLM / 工具调用都按 task_id 挂在它名下；
 // 对话是人与任务交互的通道，一个任务至多一个对话（对话删除后任务仍在）。

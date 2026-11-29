@@ -9,8 +9,8 @@ import { API_BASE, get, patch, post } from './client'
 import type { AttachmentRef, Conversation, Message } from './types'
 
 /** 单个会话（标题、关联任务等）；不存在时抛 404。 */
-export async function getConversation(convID: string): Promise<Conversation> {
-  return get<Conversation>(`/conversations/${encodeURIComponent(convID)}`)
+export async function getConversation(convId: string): Promise<Conversation> {
+  return get<Conversation>(`/conversations/${encodeURIComponent(convId)}`)
 }
 
 /**
@@ -49,10 +49,10 @@ export async function listConversations({
  * 故内部循环按 after_seq 翻页直到拉空——否则打开/刷新长会话只显示前 500 条，
  * 停在中途某条（实测停在 planner 收尾报告之前，用户看不到最终结果）。
  *
- * @param convID 会话 ID
+ * @param convId 会话 ID
  * @param afterSeq 起始游标，仅返回 Seq > afterSeq 的消息（默认 0 = 从头拉全）
  */
-export async function listMessages(convID: string, afterSeq = 0): Promise<Message[]> {
+export async function listMessages(convId: string, afterSeq = 0): Promise<Message[]> {
   const PAGE = 500 // 与后端 maxListLimit 对齐：返回 < PAGE 即最后一页
   const all: Message[] = []
   let cursor = afterSeq
@@ -60,7 +60,7 @@ export async function listMessages(convID: string, afterSeq = 0): Promise<Messag
     // 后端零消息时返回 null（Go nil slice）——归一为空数组，防下游 for-of 在 null 上炸
     // （与 listConversations 的 null 归一同源防御；后端亦已归一，此处兜底旧响应）。
     const page = (
-      await get<{ messages: Message[] | null }>(`/conversations/${convID}/messages?after_seq=${cursor}`)
+      await get<{ messages: Message[] | null }>(`/conversations/${convId}/messages?after_seq=${cursor}`)
     ).messages ?? []
     if (page.length === 0) break
     all.push(...page)
@@ -87,17 +87,17 @@ export async function startConversation(
 /**
  * 多轮：往已有会话追加动作消息。落库即 200，意图分类与分流在服务端异步完成——
  * 扫描进行中/暂停中收到 action 指令的反馈由时间线提示消息给出（无同步 busy 判定）。
- * @param convID 会话 ID
+ * @param convId 会话 ID
  * @param content 消息内容
  * @returns intent
  */
 export async function followUp(
-  convID: string,
+  convId: string,
   content: string,
   attachments: AttachmentRef[] = [],
   scenario?: string // 会话尚未绑定任务时，消息被判为要执行所建任务的场景（语义同 startConversation）
 ): Promise<{ intent: string }> {
-  return post(`/conversations/${convID}/messages`, {
+  return post(`/conversations/${convId}/messages`, {
     content,
     attachments: attachments.length > 0 ? attachments : undefined,
     scenario,
@@ -106,15 +106,15 @@ export async function followUp(
 
 // 删除会话及其消息（后端 message FK CASCADE 连带删；不动关联 scan/finding 成果）。
 // 关联任务仍在跑时后端返回 409 → 抛 'TASK_ACTIVE' 哨兵，调用方提示「先停后删」。
-export async function deleteConversation(convID: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/conversations/${convID}`, {
+export async function deleteConversation(convId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/conversations/${convId}`, {
     method: 'DELETE',
   })
   if (res.status === 409) throw new Error('TASK_ACTIVE')
-  if (!res.ok) throw new Error(`DELETE /conversations/${convID} → ${res.status}`)
+  if (!res.ok) throw new Error(`DELETE /conversations/${convId} → ${res.status}`)
 }
 
 // 重命名会话标题（PATCH /conversations/:id）。空 title → 后端存 NULL，展示回落首条消息摘要。
-export async function renameConversation(convID: string, title: string): Promise<void> {
-  await patch(`/conversations/${convID}`, { title })
+export async function renameConversation(convId: string, title: string): Promise<void> {
+  await patch(`/conversations/${convId}`, { title })
 }

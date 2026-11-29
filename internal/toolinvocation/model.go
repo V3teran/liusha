@@ -5,7 +5,7 @@
 // 平均耗时 / 成功率"这类聚合查询直接 SQL 可达，不必扫 jsonb。
 //
 // 写路径：认知循环的工具调用拦截器（cognition/telemetry.go 的 toolRecordInterceptor）在每次工具调用后 Append。
-// 读路径：api 组件按 task_id 拉本次扫描的所有 tool 调用，供前端展示。
+// 读路径：api 组件按 task_id 拉本次任务的所有 tool 调用，供前端展示。
 package toolinvocation
 
 import (

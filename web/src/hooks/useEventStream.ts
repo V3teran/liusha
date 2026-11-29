@@ -29,13 +29,13 @@ export interface StreamHandlers {
  * 鉴权与普通端点同源同路径：登录会话 Cookie（liusha_session）随同源 EventSource
  * 自动携带，无需换取专用 token。
  *
- * @param convID 会话 ID
+ * @param convId 会话 ID
  * @param handlers 帧回调
  * @param onStatusChange 连接状态变化回调（驱动组件里的"重连中…"提示）
  * @returns 流句柄，调用 close() 关闭连接
  */
 function connectEventStream(
-  convID: string,
+  convId: string,
   handlers: StreamHandlers,
   onStatusChange?: (status: StreamStatus) => void,
 ): StreamHandle {
@@ -48,7 +48,7 @@ function connectEventStream(
 
   const connect = () => {
     if (closed) return
-    const src = new EventSource(`${API_BASE}/conversations/${convID}/stream`, { withCredentials: true })
+    const src = new EventSource(`${API_BASE}/conversations/${convId}/stream`, { withCredentials: true })
     es = src
 
     src.onopen = () => {
@@ -109,18 +109,18 @@ function connectEventStream(
  * 订阅某会话的 SSE 流，把帧灌进会话 store（聊天页用）。
  * 薄封装：把 connectEventStream 的通用回调绑到 store 的 ingest/appendReasoningDelta。
  *
- * @param convID 会话 ID
+ * @param convId 会话 ID
  * @param store 会话 store（zustand getState() 快照）
  * @param onStatusChange 连接状态变化回调（驱动组件里的"重连中…"提示）
  * @returns 流句柄，调用 close() 关闭连接
  */
 export function openEventStream(
-  convID: string,
+  convId: string,
   store: Store,
   onStatusChange?: (status: StreamStatus) => void,
 ): StreamHandle {
   return connectEventStream(
-    convID,
+    convId,
     {
       onMessage: (msg) => store.ingest(msg),
       onDelta: (text, agentName, channel) => store.appendReasoningDelta(text, agentName, channel),

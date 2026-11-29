@@ -181,7 +181,7 @@ interface PairingState {
 
 function pairCallsAndResults(messages: Message[]): PairingState {
   const fifo = new Map<string, number[]>()
-  const byCallID = new Map<string, number>()
+  const byCallId = new Map<string, number>()
   const state: PairingState = {
     matched: new Map(),
     matchedResultSeqs: new Set(),
@@ -193,7 +193,7 @@ function pairCallsAndResults(messages: Message[]): PairingState {
     if (!ev?.tool_name) continue
     const k = `${ev.agent_name}\u0000${ev.tool_name}`
     if (ev.kind === 'tool_call') {
-      if (ev.call_id) byCallID.set(ev.call_id, m.seq)
+      if (ev.call_id) byCallId.set(ev.call_id, m.seq)
       else {
         const q = fifo.get(k) ?? []
         q.push(m.seq)
@@ -203,8 +203,8 @@ function pairCallsAndResults(messages: Message[]): PairingState {
     } else if (ev.kind === 'tool_result') {
       let callSeq: number | undefined
       if (ev.call_id) {
-        callSeq = byCallID.get(ev.call_id)
-        if (callSeq !== undefined) byCallID.delete(ev.call_id)
+        callSeq = byCallId.get(ev.call_id)
+        if (callSeq !== undefined) byCallId.delete(ev.call_id)
       } else {
         const q = fifo.get(k)
         if (q && q.length > 0) {

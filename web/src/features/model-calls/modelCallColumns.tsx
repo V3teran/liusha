@@ -1,13 +1,13 @@
 import { createColumnHelper } from '@tanstack/react-table'
-import type { LLMInvocationSummary } from '@/api/types'
+import type { ModelCallSummary } from '@/api/types'
 import { Badge } from '@/components/ui/Badge'
 import { TokenPair } from '@/components/TokenPair'
 import { agentAccent, agentLabel } from '@/lib/agentColor'
 import { clockTime, dateOnly, fullTime, humanDuration } from '@/lib/format'
-import { invocationStatus } from './llmInvocationStatus'
+import { modelCallStatus } from './modelCallStatus'
 import { isTimeout, latencyLevel, throughputLabel, type TimingLevel } from './llmTiming'
 
-const columnHelper = createColumnHelper<LLMInvocationSummary>()
+const columnHelper = createColumnHelper<ModelCallSummary>()
 
 /** 表格 meta：# 列页内序号 = startIndex + 行号 + 1（对齐凭证库 # 列口径）。 */
 export interface ModelCallTableMeta {
@@ -107,7 +107,7 @@ export function buildModelCallColumns(showProvider: boolean, llmTimeoutMs?: numb
       cell: (ctx) => {
         const v = ctx.row.original
         const timeout = isTimeout(v, llmTimeoutMs)
-        const status = invocationStatus(v, llmTimeoutMs)
+        const status = modelCallStatus(v, llmTimeoutMs)
         // 失败/超时（critical）与截断/过滤（warn）同样值得内联——失败行只有整行红底
         // 无法回答「为什么失败」，且短耗时失败行会按分档落成绿色状态点（误导）。
         const dot = status?.level === 'critical' || timeout ? 'bg-status-error' : TIMING_DOT[latencyLevel(v.latency_ms, v.out_tokens)]

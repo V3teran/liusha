@@ -143,7 +143,7 @@ func (c *liushaClient) usage(ctx context.Context, taskID string) (int, error) {
 	if err := c.req(ctx, http.MethodGet, taskPath(taskID, "/usage"), nil, &out); err != nil {
 		return 0, err
 	}
-	return out.LLMInvocations + out.ToolInvocations, nil
+	return out.LLMInvocationCount + out.ToolInvocationCount, nil
 }
 
 // control 下发任务控制指令（pause/resume/terminate）。

@@ -213,6 +213,15 @@ FORBIDDEN=(
   '归属边'
   'running_minutes'
   'DefaultRetryOptions'
+  # 命名统一：前端「模型调用」实体只叫 ModelCall（不再有 LLMInvocation* / LlmInvocation* 类型与组件；后端的
+  #   llminvocation 包与 handler 是另一层的现行名，不在此列）；批次只叫 assignment（DispatchAssignment）。
+  'LlmInvocationDrawer'
+  'useLlmInvocationDetail'
+  'llmInvocationStatus'
+  'LLMInvocationSummary'
+  'LLMInvocationFilters'
+  'LLMInvocationSearchStat'
+  'DispatchBatch'
   # 接口路径与资源命名对齐（迁移见升级说明）：模型调用记录的列表、单条不再带 search / detail；
   #   档位路由的列表与单行是同一个资源 routes；发起对话挂在 /conversations 下；列表接口的文本筛选
   #   参数统一叫 search。旧路径与旧参数名不得回流。

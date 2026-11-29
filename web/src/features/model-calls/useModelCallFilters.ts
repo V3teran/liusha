@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import type { LLMInvocationFilters } from '@/api/types'
+import type { ModelCallFilters } from '@/api/types'
 import { useUrlPageState } from '@/hooks/useUrlPageState'
 
 // 筛选态迁移进 URL search params（对齐 web/patterns.md「筛选/排序/分页应作为 URL state」）：
@@ -13,11 +13,11 @@ import { useUrlPageState } from '@/hooks/useUrlPageState'
 
 export interface ModelCallUrlState {
   query: string
-  filters: LLMInvocationFilters
+  filters: ModelCallFilters
   page: number // 1-based
   size: number // 每页条数，PAGE_SIZE_OPTIONS 之一
   setQuery: (q: string) => void
-  setFilters: (next: LLMInvocationFilters) => void
+  setFilters: (next: ModelCallFilters) => void
   setPage: (page: number) => void
   setSize: (size: number) => void
   resetFilters: () => void
@@ -28,7 +28,7 @@ export function useModelCallFilters(): ModelCallUrlState {
 
   const query = searchParams.get('search') ?? ''
   const { page, size, setPage, setSize } = useUrlPageState()
-  const filters = useMemo<LLMInvocationFilters>(
+  const filters = useMemo<ModelCallFilters>(
     () => ({
       role: searchParams.get('role') ?? '',
       model: searchParams.get('model') ?? '',
@@ -55,7 +55,7 @@ export function useModelCallFilters(): ModelCallUrlState {
     )
   }
 
-  const setFilters = (nextFilters: LLMInvocationFilters) => {
+  const setFilters = (nextFilters: ModelCallFilters) => {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
       if (nextFilters.task) next.set('task', nextFilters.task)

@@ -3,10 +3,10 @@ import { useMemo } from 'react'
 import { useSelectedParam } from '@/hooks/useSelectedParam'
 import { ModelCallFilterBar } from '@/features/model-calls/ModelCallFilterBar'
 import { ModelCallTable } from '@/features/model-calls/ModelCallTable'
-import { LlmInvocationDrawer } from '@/features/model-calls/LlmInvocationDrawer'
+import { ModelCallDrawer } from '@/features/model-calls/ModelCallDrawer'
 import { useModelCallFilters } from '@/features/model-calls/useModelCallFilters'
-import { useModelCallFacets, useModelCallSearch, useModelCallStat, useLlmInvocationDetail, useRuntimeSettings } from '@/features/model-calls/useModelCallQueries'
-import type { LLMInvocationSummary } from '@/api/types'
+import { useModelCallFacets, useModelCallSearch, useModelCallStat, useModelCallDetail, useRuntimeSettings } from '@/features/model-calls/useModelCallQueries'
+import type { ModelCallSummary } from '@/api/types'
 import { cacheRatePct, compactNumber, humanTokens } from '@/lib/format'
 import { PaginationToolbar } from '@/components/ui/PaginationToolbar'
 import { StatChip } from '@/components/StatChip'
@@ -39,9 +39,9 @@ export function ModelCallsPage() {
   const runtimeQuery = useRuntimeSettings()
   const llmTimeoutMs = runtimeQuery.data ? runtimeQuery.data.step_llm_timeout_seconds * 1000 : undefined
 
-  const detailQuery = useLlmInvocationDetail(selectedId)
+  const detailQuery = useModelCallDetail(selectedId)
 
-  const openDetail = (row: LLMInvocationSummary) => select(String(row.id))
+  const openDetail = (row: ModelCallSummary) => select(String(row.id))
 
   const rows = searchQueryResult.data?.items ?? []
   const total = searchQueryResult.data?.total ?? 0
@@ -126,7 +126,7 @@ export function ModelCallsPage() {
         )}
       </div>
 
-      <LlmInvocationDrawer
+      <ModelCallDrawer
         open={selectedId != null}
         detail={detailQuery.data ?? null}
         loading={detailQuery.isPending && selectedId != null}

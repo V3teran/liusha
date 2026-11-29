@@ -36,7 +36,7 @@ type Service struct{ deps Deps }
 // New 构造纯聊天服务。
 func New(deps Deps) *Service { return &Service{deps: deps} }
 
-const systemPrompt = `你是渗透测试助手，正在与用户闲聊或答疑（当前没有正在进行的扫描任务）。
+const systemPrompt = `你是渗透测试助手，正在与用户闲聊或答疑（当前没有正在进行的任务）。
 用简洁中文回答用户的问题或消息。若用户想发起渗透测试/扫描，提示对方直接描述目标与测试类型即可开始。`
 
 // maxUserMessageRunes 是当前用户消息进 LLM 上下文的上限（rune）。正常消息

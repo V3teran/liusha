@@ -199,12 +199,12 @@ func (s *Service) createTask(ctx context.Context, brief, conversationID string, 
 	return taskID, runID, nil
 }
 
-// DispatchBatch 满足 httpapi.TaskDispatchAPI：任务模块「新建任务」弹层的立即下发。
+// DispatchAssignment 满足 httpapi.TaskDispatchAPI：任务模块「新建任务」弹层的立即下发。
 //
 // 1 assignment(direct) → N task → N conversation（1:1）：对每个 brief
 // 复用 StartChatTask 的会话语义（建会话 + 落用户 brief + dispatched 时间线节点 +
 // 异步生成标题），展开走同一份 expandItem——批次内任务互不串扰，各绑独立对话。
-func (s *Service) DispatchBatch(ctx context.Context, title string, briefs []string, scenario *string) (string, []httpapi.DispatchedTask, error) {
+func (s *Service) DispatchAssignment(ctx context.Context, title string, briefs []string, scenario *string) (string, []httpapi.DispatchedTask, error) {
 	if err := validateBriefs(briefs); err != nil {
 		return "", nil, err
 	}

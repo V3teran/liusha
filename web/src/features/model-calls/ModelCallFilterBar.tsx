@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { LLMInvocationFilters } from '@/api/types'
+import type { ModelCallFilters } from '@/api/types'
 import { FilterBar } from '@/components/FilterBar'
 import { Select } from '@/components/ui/Select'
 import { DateTimeRange } from '@/components/ui/DateTimeRange'
@@ -10,12 +10,12 @@ import { agentLabel } from '@/lib/agentColor'
 import { useSearchDraft } from '@/hooks/useDebouncedSearch'
 
 interface ModelCallFilterBarProps {
-  filters: LLMInvocationFilters
+  filters: ModelCallFilters
   roles: string[]
   models: string[]
   search: string
   onSearchChange: (value: string) => void
-  onChange: (next: LLMInvocationFilters) => void
+  onChange: (next: ModelCallFilters) => void
   onReset: () => void
   /** 按当前的筛选重取一遍列表（搜索框上的「刷新」） */
   onRefresh: () => void

@@ -4,16 +4,16 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { ModelCallsPage } from './ModelCallsPage'
-import { getLLMInvocationDetail, getLLMInvocationsStat, listLLMInvocations } from '@/api/modelCalls'
-import type { LLMInvocationDetail, LLMInvocationSummary } from '@/api/types'
+import { getModelCallDetail, getModelCallStat, listModelCalls } from '@/api/modelCalls'
+import type { ModelCallDetail, ModelCallSummary } from '@/api/types'
 
-// 页面为「全局搜索」形态：不按会话 / 任务圈定，挂载即 listLLMInvocations 拉全量；
-// 统计 chip 走服务端聚合端点 getLLMInvocationsStat（整个筛选结果集，与翻页无关）。
+// 页面为「全局搜索」形态：不按会话 / 任务圈定，挂载即 listModelCalls 拉全量；
+// 统计 chip 走服务端聚合端点 getModelCallStat（整个筛选结果集，与翻页无关）。
 vi.mock('@/api/modelCalls', () => ({
-  listLLMInvocations: vi.fn(),
-  getLLMInvocationsStat: vi.fn(),
-  getLLMInvocationsFacets: vi.fn(async () => ({ roles: ['executor', 'planner'], models: ['deepseek-chat', 'gpt-5'] })),
-  getLLMInvocationDetail: vi.fn(),
+  listModelCalls: vi.fn(),
+  getModelCallStat: vi.fn(),
+  getModelCallFacets: vi.fn(async () => ({ roles: ['executor', 'planner'], models: ['deepseek-chat', 'gpt-5'] })),
+  getModelCallDetail: vi.fn(),
 }))
 
 // runtime 现读（LLM 看门狗同源）：mock 避免测试内真实 fetch。
@@ -24,11 +24,11 @@ vi.mock('@/api/settings', () => ({
   }),
 }))
 
-const mockedSearch = listLLMInvocations as unknown as ReturnType<typeof vi.fn>
-const mockedStat = getLLMInvocationsStat as unknown as ReturnType<typeof vi.fn>
-const mockedGetDetail = getLLMInvocationDetail as unknown as ReturnType<typeof vi.fn>
+const mockedSearch = listModelCalls as unknown as ReturnType<typeof vi.fn>
+const mockedStat = getModelCallStat as unknown as ReturnType<typeof vi.fn>
+const mockedGetDetail = getModelCallDetail as unknown as ReturnType<typeof vi.fn>
 
-function makeSummary(overrides: Partial<LLMInvocationSummary> = {}): LLMInvocationSummary {
+function makeSummary(overrides: Partial<ModelCallSummary> = {}): ModelCallSummary {
   return {
     id: 1,
     agent_run_id: null,
@@ -50,7 +50,7 @@ function makeSummary(overrides: Partial<LLMInvocationSummary> = {}): LLMInvocati
   }
 }
 
-function makeDetail(overrides: Partial<LLMInvocationSummary> = {}): LLMInvocationDetail {
+function makeDetail(overrides: Partial<ModelCallSummary> = {}): ModelCallDetail {
   return { ...makeSummary(overrides), messages: [], result: { content: '答案' } }
 }
 
@@ -108,7 +108,7 @@ describe('ModelCallsPage', () => {
     expect(screen.queryByText('planner')).toBeNull()
   })
 
-  it('统计 chip 来自服务端聚合（getLLMInvocationsStat）', async () => {
+  it('统计 chip 来自服务端聚合（getModelCallStat）', async () => {
     setupDefaultMocks()
     renderPage()
 

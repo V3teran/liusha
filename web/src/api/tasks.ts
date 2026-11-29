@@ -51,8 +51,8 @@ export async function createTasks(req: TaskCreateRequest): Promise<TaskCreateRes
 
 /** 任务行操作：pause=原地暂停（保留状态）/ resume=继续 / terminate=停止（终态）。
  *  三个操作都只写任务行，运行中的循环按行观察；terminate 与对话页「停止」同链路。 */
-export async function controlTask(taskID: string, action: 'pause' | 'resume' | 'terminate'): Promise<void> {
-  const res = await fetch(`${API_BASE}/tasks/${taskID}/control`, {
+export async function controlTask(taskId: string, action: 'pause' | 'resume' | 'terminate'): Promise<void> {
+  const res = await fetch(`${API_BASE}/tasks/${taskId}/control`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action }),
@@ -63,16 +63,16 @@ export async function controlTask(taskID: string, action: 'pause' | 'resume' | '
 // ── 运行中引导：只作用于进行中（含暂停中）的任务，已结束 409（在对话里续接）。 ──
 
 /** 调整目标：未开始的规划动作撤回、按新目标重新规划；返回更新后的任务。 */
-export async function adjustTaskGoal(taskID: string, goal: string): Promise<TaskSummary> {
-  return patch<TaskSummary>(`/tasks/${encodeURIComponent(taskID)}`, { goal })
+export async function adjustTaskGoal(taskId: string, goal: string): Promise<TaskSummary> {
+  return patch<TaskSummary>(`/tasks/${encodeURIComponent(taskId)}`, { goal })
 }
 
 /** 指派动作：在任务目标下新建一个用户指派的动作，先于规划者排出的动作被执行。 */
-export async function assignTaskAction(taskID: string, instruction: string): Promise<{ id: string }> {
-  return post<{ id: string }>(`/tasks/${encodeURIComponent(taskID)}/actions`, { instruction })
+export async function assignTaskAction(taskId: string, instruction: string): Promise<{ id: string }> {
+  return post<{ id: string }>(`/tasks/${encodeURIComponent(taskId)}/actions`, { instruction })
 }
 
 /** 否决动作：待执行或执行中的动作落「已否决」，执行中的立即中断，规划者不再重提等效动作。 */
-export async function rejectTaskAction(taskID: string, actionID: string, reason: string): Promise<void> {
-  await post(`/tasks/${encodeURIComponent(taskID)}/actions/${encodeURIComponent(actionID)}/reject`, { reason })
+export async function rejectTaskAction(taskId: string, actionId: string, reason: string): Promise<void> {
+  await post(`/tasks/${encodeURIComponent(taskId)}/actions/${encodeURIComponent(actionId)}/reject`, { reason })
 }

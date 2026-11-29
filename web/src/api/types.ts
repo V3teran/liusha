@@ -115,7 +115,7 @@ export interface TaskUsage {
 
 /* ============================================================
    配置管理（agent 资源 CRUD）
-   小写键（Go gin.H DTO：agentJSON 单点序列化）。
+   小写键（Go gin.H DTO：agentJson 单点序列化）。
    ============================================================ */
 
 // ── 出厂默认 + 用户自定义 ─────────────────────────────────────────────
@@ -287,7 +287,7 @@ export interface ToolDetail {
    模型配置（GET/POST/PUT/DELETE /models）
    两资源对应后端 llm_provider / llm_role_route（事实源在 DB）。
    解析链：档位（simple/medium/complex）→ provider code。
-   小写键（Go gin.H DTO：providerJSON/roleRouteJSON 单点序列化）。
+   小写键（Go gin.H DTO：providerJson/roleRouteJson 单点序列化）。
    安全铁律：密钥值前端仅在保存时明文提交一次（走 HTTPS），后端 AES-256-GCM 加密落库，
    任何 GET 响应都不回传密钥值；key_present 仅提示该 provider 是否已有可用密钥来源。
    ============================================================ */
@@ -551,8 +551,8 @@ export interface FindingListResponse {
    详情走 GET /llm/invocations/:id 按需拉。
    筛选（q/role/model/仅错误/时间范围）由服务端做，统计与列表吃同一套参数。
    ============================================================ */
-// LLMInvocationSummary 是列表行——不含 messages/result。
-export interface LLMInvocationSummary {
+// ModelCallSummary 是列表行——不含 messages/result。
+export interface ModelCallSummary {
   id: number
   agent_run_id: string | null
   task_id: string | null
@@ -570,45 +570,30 @@ export interface LLMInvocationSummary {
   role: string // 调用者角色：planner / executor / evaluator / monitor，以及不在认知循环里的 inspector / compaction / distill
   created_at: string
 }
-// LLMInvocationDetail 是点击钻取的完整行（messages/result 为后端 inline jsonb，结构不定 → unknown）。
+// ModelCallDetail 是点击钻取的完整行（messages/result 为后端 inline jsonb，结构不定 → unknown）。
 // source 是下发来源 direct|proxy（详情 JOIN assignment 派生）——对话跳转按钮据此定 tab。
-export interface LLMInvocationDetail extends LLMInvocationSummary {
+export interface ModelCallDetail extends ModelCallSummary {
   messages: unknown
   result: unknown
   source?: Source | '' // 无关联批次（如独立调用）为空串
 }
-export interface LLMInvocationsResponse {
+export interface ModelCallListResponse {
   total: number // 跨页总数（对齐流量/发现模块的 offset 分页口径）
   page: number
   size: number
-  items: LLMInvocationSummary[]
+  items: ModelCallSummary[]
 }
-// LLMInvocationSearchStat 是 GET /llm/invocations/stat 的当前筛选合计
+// ModelCallSearchStat 是 GET /llm/invocations/stat 的当前筛选合计
 // （整个筛选结果集，与翻页无关）——审计页统计 chip 数据源。
-export interface LLMInvocationSearchStat {
+export interface ModelCallSearchStat {
   calls: number
   in_tokens: number
   out_tokens: number
   cached_tokens: number
   latency_ms: number
 }
-// LLMInvocationStat 是 GET /llm/invocations/:task_id/stat 的数据库层聚合（吃同一套筛选参数）。
-export interface LLMInvocationStat {
-  task_id: string
-  calls: number
-  in_tokens: number
-  out_tokens: number
-  cached_tokens: number
-  latency_ms: number
-}
-// LLMInvocationFacets 是筛选下拉候选（服务端 distinct，恒为该 task 全集）。
-export interface LLMInvocationFacets {
-  task_id: string
-  roles: string[]
-  models: string[]
-}
-// LLMInvocationFilters 是前端持有的筛选态，序列化进 query 后由服务端筛。
-export interface LLMInvocationFilters {
+// ModelCallFilters 是前端持有的筛选态，序列化进 query 后由服务端筛。
+export interface ModelCallFilters {
   /** 范围：从任务或对话跳来时只看它名下的调用（二者至多一个非空，见 features/relations/scope.ts） */
   task?: string
   conversation?: string

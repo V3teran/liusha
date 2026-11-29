@@ -39,8 +39,8 @@ type DispatchedTask struct {
 
 // TaskDispatchAPI 是「新建任务」的下发窄接口（*dispatch.Service 实现）。
 type TaskDispatchAPI interface {
-	// DispatchBatch 立即下发：1 assignment(direct) → N task → N conversation。
-	DispatchBatch(ctx context.Context, title string, briefs []string, scenario *string) (assignmentID string, items []DispatchedTask, err error)
+	// DispatchAssignment 立即下发：1 assignment(direct) → N task → N conversation。
+	DispatchAssignment(ctx context.Context, title string, briefs []string, scenario *string) (assignmentID string, items []DispatchedTask, err error)
 	// DispatchScheduled 建定时模板（不立即跑）；返回模板 id 与首次触发时间。
 	DispatchScheduled(ctx context.Context, title, description string, briefs []string, cronExpr string, scenario *string) (scheduleID string, nextRunAt time.Time, err error)
 }
@@ -201,7 +201,7 @@ func createTasksHandler(api TaskDispatchAPI) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "描述只用于定时下发的模板，立即下发请去掉描述"})
 			return
 		}
-		assignmentID, items, err := api.DispatchBatch(c.Request.Context(),
+		assignmentID, items, err := api.DispatchAssignment(c.Request.Context(),
 			strings.TrimSpace(req.Title), briefs, req.Scenario)
 		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err) // 目标超长、场景不可用由 respondErr 收敛为 400

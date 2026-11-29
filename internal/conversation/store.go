@@ -217,7 +217,7 @@ func (s *Store) SetTitle(ctx context.Context, id, title string) error {
 	return nil
 }
 
-// LinkTask 把会话关联到一个 task（会话发起扫描后回填）。
+// LinkTask 把会话关联到一个 task（会话发起任务后回填）。
 func (s *Store) LinkTask(ctx context.Context, conversationID, taskID string) error {
 	_, err := s.pool.Exec(ctx,
 		"UPDATE conversation SET task_id=NULLIF($1,'')::uuid, updated_at=now() WHERE id=$2", taskID, conversationID)

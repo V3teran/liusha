@@ -82,7 +82,7 @@ func controlTask(base string, session *http.Cookie, taskID, action string) error
 // createChatTask 调 POST /chat 发起【会话式】扫描，返回 (conversationID, taskID)。
 // /chat 建 conversation + 发 SSE 过程事件，前端能实时看到会话——e2e 走此入口使扫描
 // 在前端可观察（区别于纯后台无会话的 POST /scan）。taskID 即响应的 task_id，
-// brief 是用户自然语言任务简报，后端通过 intent 自动分类决定是否创建扫描任务。
+// brief 是用户自然语言任务简报，后端通过 intent 自动分类决定是否创建任务。
 func createChatTask(base string, session *http.Cookie, brief string) (conversationID, taskID string, err error) {
 	body, _ := json.Marshal(map[string]string{"brief": brief})
 
@@ -138,7 +138,7 @@ func createChatTask(base string, session *http.Cookie, brief string) (conversati
 	if out.ConversationID == "" {
 		return "", "", fmt.Errorf("chat returned empty conversation_id")
 	}
-	// e2e 要求必须创建扫描任务。如果 taskID 为空，说明 brief 被 intent 识别为纯聊天，
+	// e2e 要求必须创建任务。如果 taskID 为空，说明 brief 被 intent 识别为纯聊天，
 	// 需要修改 brief 使其包含明确的扫描意图（如：测试、扫描、挖掘漏洞等关键词）。
 	if out.TaskID == "" {
 		return "", "", fmt.Errorf("chat returned empty task_id (brief 被识别为聊天而非扫描，需要包含扫描关键词)")

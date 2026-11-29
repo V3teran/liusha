@@ -73,9 +73,9 @@ func newTrafficListTool(deps Deps, timeout time.Duration) *trafficListTool {
 }
 
 func (t *trafficListTool) Name() string      { return "traffic_list" }
-func (t *trafficListTool) ShortDesc() string { return "列出本次扫描历史 HTTP 流量摘要" }
+func (t *trafficListTool) ShortDesc() string { return "列出本次任务的历史 HTTP 流量摘要" }
 func (t *trafficListTool) Desc() string {
-	return "列出本次扫描范围内的历史 HTTP 流量摘要，可按 method/path/status 等过滤。"
+	return "列出本次任务范围内的历史 HTTP 流量摘要，可按 method/path/status 等过滤。"
 }
 func (t *trafficListTool) Schema() json.RawMessage { return listTrafficSchema }
 

@@ -133,7 +133,7 @@ type Deps struct {
 	// JOIN assignment（来源/批次）、conversation（对话链接）、finding/探索图步数派生列。
 	Tasks TasksAPI
 	// TaskDispatch 为 nil 时 POST /tasks 不注册（「新建任务」弹层的批量/定时下发）。
-	// 由 api 组件注入 *dispatch.Service（DispatchBatch / DispatchScheduled）。
+	// 由 api 组件注入 *dispatch.Service（DispatchAssignment / DispatchScheduled）。
 	TaskDispatch TaskDispatchAPI
 	// Schedules 为 nil 时定时模板管理路由（/schedules 系列：查看 / 启停 / 删除）不注册。
 	// 由 api 组件注入 *cronschedule.Store。

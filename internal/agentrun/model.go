@@ -2,7 +2,7 @@
 // 状态机 pending → running → completed | error | aborted。
 //
 // 命名层级：
-//   - task = 业务"扫描任务"（用户视角的 task；来源 direct/proxy 记在所属 assignment 上）
+//   - task = 业务上的「任务」（用户视角的 task；来源 direct/proxy 记在所属 assignment 上）
 //   - agent_run 表 = 一次执行的记录，挂 task_id：一次 run 是整个四 agent 认知循环，
 //     四个 agent 共享该行（LLM / 工具调用、流量、坐实漏洞都按它归属）
 package agentrun

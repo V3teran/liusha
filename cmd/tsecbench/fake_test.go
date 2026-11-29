@@ -207,7 +207,7 @@ func (f *fakeStack) handleUsage(w http.ResponseWriter, r *http.Request) {
 	f.usageCall++
 	n := f.usageFn(f.usageCall)
 	f.mu.Unlock()
-	writeJSON(w, http.StatusOK, usageResp{LLMInvocations: n})
+	writeJSON(w, http.StatusOK, usageResp{LLMInvocationCount: n})
 }
 
 func (f *fakeStack) handleGraph(w http.ResponseWriter, r *http.Request) {

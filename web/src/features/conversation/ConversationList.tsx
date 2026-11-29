@@ -31,9 +31,9 @@ interface ConversationListProps {
   /** 首次加载成功且当前无选中时，自动打开最新一条会话（一次性，不劫持后续交互）。 */
   autoSelect?: boolean
   /** 打开对话：用户点选新增一条历史；进页自动打开最新对话传 replace */
-  onSelect: (convID: string, opts?: HistoryOptions) => void
+  onSelect: (convId: string, opts?: HistoryOptions) => void
   onNew: () => void
-  onDeleted: (convID: string) => void
+  onDeleted: (convId: string) => void
 }
 
 
@@ -208,8 +208,8 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
       setRenamingId('')
       setRenameText('')
     }
-    const setTitle = (convID: string, title: string) => {
-      setItems((prev) => prev.map((x) => (x.id === convID ? { ...x, title } : x)))
+    const setTitle = (convId: string, title: string) => {
+      setItems((prev) => prev.map((x) => (x.id === convId ? { ...x, title } : x)))
     }
     const commitRename = async (c: Conversation) => {
       const next = renameText.trim()

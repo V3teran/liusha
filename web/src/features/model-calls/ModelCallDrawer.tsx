@@ -1,14 +1,14 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { JumpLinks } from '@/features/relations/TaskJumpLinks'
 import { conversationJumps, taskJumps } from '@/features/relations/taskJumps'
-import type { LLMInvocationDetail } from '@/api/types'
+import type { ModelCallDetail } from '@/api/types'
 import { CopyButton } from '@/components/CopyButton'
 import { CopySection } from '@/components/CopySection'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { agentAccent, agentLabel } from '@/lib/agentColor'
 import { cacheRatePct, fullTime, humanDuration, humanTokens } from '@/lib/format'
 import { contentToText, extractReasoning, msgColor, toMsgView } from './llmMessage'
-import { invocationStatus } from './llmInvocationStatus'
+import { modelCallStatus } from './modelCallStatus'
 import { isTimeout, throughputLabel } from './llmTiming'
 import { toToolCalls } from './toolCalls'
 import { ToolCallCard } from './ToolCallCard'
@@ -17,9 +17,9 @@ import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { useReturnFocus } from '@/hooks/useReturnFocus'
 
-interface LlmInvocationDrawerProps {
+interface ModelCallDrawerProps {
   open: boolean
-  detail: LLMInvocationDetail | null
+  detail: ModelCallDetail | null
   loading: boolean
   error: string
   onRetry: () => void
@@ -31,7 +31,7 @@ interface LlmInvocationDrawerProps {
 // messages 是 OpenAI 风格消息数组，按条渲染（role 标签 + 正文）；结构不符时退化为 JSON 展示。
 // 解析逻辑（contentToText/toMsgView/reasoning 提取）已抽到同目录 llmMessage.ts 独立测试；
 // 复制状态机抽到 useCopyToClipboard；重复的「标题+复制按钮+内容」结构抽到 CopySection。
-export function LlmInvocationDrawer({ open, detail, loading, error, onRetry, llmTimeoutMs, onOpenChange }: LlmInvocationDrawerProps) {
+export function ModelCallDrawer({ open, detail, loading, error, onRetry, llmTimeoutMs, onOpenChange }: ModelCallDrawerProps) {
   const { copiedKey, copy } = useCopyToClipboard()
   const jumps = !detail
     ? []
@@ -67,7 +67,7 @@ export function LlmInvocationDrawer({ open, detail, loading, error, onRetry, llm
   const messagesRaw = !inputDelta && rawMessages != null ? JSON.stringify(rawMessages, null, 2) : ''
 
   const { accent: roleColor } = agentAccent(detail?.role)
-  const status = detail ? invocationStatus(detail, llmTimeoutMs) : null
+  const status = detail ? modelCallStatus(detail, llmTimeoutMs) : null
 
   const returnFocus = useReturnFocus(open)
   return (

@@ -20,7 +20,7 @@ interface ComposerProps {
   /** 场景控件：pick = 会话未绑定任务，消息被判为要执行时按所选场景建任务；
    *  locked = 已绑定任务，只读展示该任务建时快照的场景（场景随任务固定，不可更改）。 */
   scenarioControl?: { mode: 'pick' } | { mode: 'locked'; label: string }
-  onStarted: (convID: string) => void
+  onStarted: (convId: string) => void
   onAppended: (afterSeq: number) => void
 }
 
@@ -206,7 +206,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
               title={
                 attachments.length >= MAX_ATTACHMENTS
                   ? `单条消息最多 ${MAX_ATTACHMENTS} 个附件`
-                  : '添加附件（随消息发给智能体，扫描任务可直接读取）'
+                  : '添加附件（随消息发给智能体，任务可直接读取）'
               }
               className={cn(
                 'flex-shrink-0 rounded-md p-1 transition-colors hover:bg-surface-2 hover:text-text',
