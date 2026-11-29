@@ -11,10 +11,13 @@ import { findingStatusMeta } from './findingStatus'
 const columnHelper = createColumnHelper<FindingRow>()
 
 // 发现台账表的列定义：单点声明，表外壳（列宽/骨架/空态/行交互）走 DataTable 通用组件。
+// 设计宽度合计 1126，在 1440 桌面视口内完整放下（DESKTOP_TABLE_BUDGET）；此前合计 1158，
+// 最右的「详情」列被挤出可视区。让出的宽度来自实测有富余的三列：序号（三位数 21px）、
+// 严重度（两字徽章 52px）、类型（六字 72px），以及摘要让出 8px（截断处有悬停全文）。
 export const findingColumns = [
   columnHelper.accessor('seq', {
     header: '#',
-    size: 64,
+    size: 56,
     meta: { align: 'right' },
     cell: (ctx) => (
       <span className="block text-xs tabular-nums text-text-tertiary">{ctx.getValue()}</span>
@@ -22,7 +25,7 @@ export const findingColumns = [
   }),
   columnHelper.accessor('severity', {
     header: '严重度',
-    size: 90,
+    size: 84,
     cell: (ctx) => {
       const sev = ctx.getValue()
       return <Badge color={severityColorOf(sev)} size="sm">{severityLabel[sev.toLowerCase()] || sev}</Badge>
@@ -30,7 +33,7 @@ export const findingColumns = [
   }),
   columnHelper.accessor('summary', {
     header: '发现',
-    size: 400,
+    size: 392,
     cell: (ctx) => {
       const f = ctx.row.original
       return (
@@ -45,7 +48,7 @@ export const findingColumns = [
   }),
   columnHelper.accessor('class', {
     header: '类型',
-    size: 130,
+    size: 120,
     cell: (ctx) => {
       const f = ctx.row.original
       return (

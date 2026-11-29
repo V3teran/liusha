@@ -167,7 +167,7 @@ describe('CredentialsPage（列表形态）', () => {
     await waitFor(() => expect(countText('共 1 条')).toBeTruthy())
     expect(mockedList).toHaveBeenLastCalledWith('guest-tk', 1, 10)
     expect((screen.getByRole('combobox', { name: '每页条数' }) as HTMLSelectElement).value).toBe('10')
-    expect((screen.getByPlaceholderText('搜索主机 / 用户名 / 键 / 值…') as HTMLInputElement).value).toBe('guest-tk')
+    expect((screen.getByRole('textbox', { name: '搜索凭证' }) as HTMLInputElement).value).toBe('guest-tk')
   })
 
   it('页码越界（如删掉末页最后一条）退回最后一页', async () => {
@@ -190,7 +190,7 @@ describe('CredentialsPage（列表形态）', () => {
     renderPage()
     await screen.findByText(`Cookie: ${PLAINTEXT}`)
 
-    const box = screen.getByPlaceholderText('搜索主机 / 用户名 / 键 / 值…')
+    const box = screen.getByRole('textbox', { name: '搜索凭证' })
     await user.type(box, 'guest-tk')
     // 停顿后交给服务端检索：只剩 b.com/guest 身份，计数是匹配总数
     await waitFor(() => expect(countText('共 1 条')).toBeTruthy())

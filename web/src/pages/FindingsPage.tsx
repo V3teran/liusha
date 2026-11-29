@@ -254,7 +254,7 @@ export function FindingsPage() {
           emptyLabel="全部任务"
           searchPlaceholder="搜索任务目标"
           ariaLabel="范围"
-          className="w-full sm:w-64"
+          className="w-64"
         />
 
         <Select
@@ -288,12 +288,11 @@ export function FindingsPage() {
         </Select>
 
         <SearchInput
-          className="w-64"
           value={search.draft}
           onChange={search.setDraft}
           onSubmit={search.submit}
           onRefresh={() => void listQuery.refetch()}
-          placeholder="搜索发现、主机、路径、任务目标…"
+          placeholder="搜索发现、主机、路径…"
           ariaLabel="搜索发现、主机、路径或任务目标"
         />
       </FilterBar>

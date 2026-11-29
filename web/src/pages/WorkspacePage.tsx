@@ -196,10 +196,9 @@ export function WorkspacePage() {
         }
       >
         <SearchInput
-          className="w-72"
           value={query}
           onChange={setQuery}
-          placeholder="搜索批次、任务目标、文件名…"
+          placeholder="搜索批次、目标、文件…"
           ariaLabel="搜索工作区"
         />
         {notice && (

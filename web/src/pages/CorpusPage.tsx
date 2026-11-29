@@ -188,7 +188,6 @@ export function CorpusPage() {
             </Select>
 
             <SearchInput
-              className="w-64"
               value={search.draft}
               onChange={search.setDraft}
               onSubmit={search.submit}

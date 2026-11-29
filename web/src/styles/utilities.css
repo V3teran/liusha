@@ -129,6 +129,28 @@
   display: none;
 }
 
+/* ========== 悬停显现 ========== */
+
+/* 次要操作（复制、删除、添加、行菜单）的唯一写法：所在范围标 hover-reveal-scope，操作标 hover-reveal。
+   - 能悬停的设备：平时隐藏；范围悬停、范围内任一元素获得焦点、或操作本身展开着菜单时显现。
+     键盘 Tab 到隐藏的按钮会触发 focus-within，按钮随之可见——不会出现「聚焦了却看不见」。
+   - 触屏（无悬停）：始终可见，否则永远点不到。
+   放在 components 层：元素自身的工具类（如禁用态 opacity-40）能覆盖它，与旧写法的叠加关系一致。 */
+@layer components {
+  @media (hover: hover) {
+    .hover-reveal {
+      opacity: 0;
+      transition: opacity var(--duration-fast) var(--ease-out);
+    }
+
+    .hover-reveal-scope:hover .hover-reveal,
+    .hover-reveal-scope:focus-within .hover-reveal,
+    .hover-reveal[data-state='open'] {
+      opacity: 1;
+    }
+  }
+}
+
 /* ========== 无障碍 ========== */
 
 /* 跳过动画（用户偏好）*/

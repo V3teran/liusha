@@ -3,6 +3,7 @@ import { Plus, Trash2, X } from 'lucide-react'
 import { CopyButton } from '@/components/CopyButton'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { dateOnly, clockTime } from '@/lib/format'
+import { HOST_COLUMN_SIZE } from '@/lib/tableLayout'
 import type { CredentialEntry } from '@/api/types'
 import type { CredentialRow } from './useCredentialQueries'
 
@@ -105,14 +106,15 @@ export function parseCredentialRawLine(line: string): CredentialEntry | null {
 const addressCol = columnHelper.accessor('host', {
   id: 'host',
   header: '主机',
-  size: 150,
+  size: HOST_COLUMN_SIZE,
   cell: (ctx) => <CopyableMono value={ctx.getValue()} />,
 })
 
 /** 用户名列：登录用户名（锁定不可编辑——换用户名是删旧录新）+ 悬停复制。 */
 const usernameCol = columnHelper.accessor('identity.username', {
   header: '用户名',
-  size: 110,
+  // 128：常见登录名（≤ 8 个等宽字符）+ 复制钮 + 内边距完整显示
+  size: 128,
   cell: (ctx) => {
     const row = ctx.row.original
     // 会话身份的存储名是 task:<uuid>:session——对人不友好，展示为友好标签
@@ -183,7 +185,8 @@ const roleCol = columnHelper.accessor('identity.role', {
 const valuesCol = columnHelper.accessor('identity.credentials', {
   id: 'values',
   header: '凭证',
-  size: 420,
+  // 352：给主机、用户名两列让出宽度后仍放得下典型的「[body] 键: 值」行与两个操作钮（全表合计 1104）
+  size: 352,
   cell: (ctx) => {
     const row = ctx.row.original
     const meta = ctx.table.options.meta as CredentialTableMeta
@@ -230,7 +233,7 @@ const valuesCol = columnHelper.accessor('identity.credentials', {
     }
 
     return (
-      <div className="group/cell flex min-w-0 items-start gap-1">
+      <div className="hover-reveal-scope flex min-w-0 items-start gap-1">
         <div className="min-w-0 flex-1">
           {creds.length === 0 && <span className="text-xs text-text-secondary">—</span>}
           {creds.map((c, i) => {
@@ -247,6 +250,7 @@ const valuesCol = columnHelper.accessor('identity.credentials', {
                 >
                   {line}
                 </span>
+                {/* 24×24 命中区（WCAG 2.5.8）：图标仍是 12px，紧挨的几行删除钮不会点错 */}
                 <button
                   type="button"
                   aria-label={`删除凭证 ${c.key}`}
@@ -254,19 +258,21 @@ const valuesCol = columnHelper.accessor('identity.credentials', {
                     e.stopPropagation()
                     meta.onDeleteCred(row, i)
                   }}
-                  className="flex-shrink-0 rounded p-0.5 text-text-secondary opacity-0 transition-opacity hover:text-status-error group-hover/cell:opacity-100"
+                  className="hover-reveal flex h-6 w-6 flex-shrink-0 items-center justify-center rounded text-text-secondary hover:bg-surface-2 hover:text-status-error"
                 >
                   <X className="h-3 w-3" />
                 </button>
               </div>
             )
           })}
+          {/* 读屏名包含看得见的「添加」（WCAG 2.5.3）：原来的「新增凭证」与可见文字对不上，
+              语音控制用户说「点击添加」点不中 */}
           <button
             type="button"
-            aria-label="新增凭证"
+            aria-label="添加凭证"
             title="新增一条凭证（原始 HTTP 行）"
             onClick={() => meta.onBeginEdit(row.rowId, 'cred-add')}
-            className="mt-0.5 inline-flex items-center gap-0.5 rounded px-1 text-xs text-accent opacity-0 transition-opacity hover:underline group-hover/cell:opacity-100"
+            className="hover-reveal mt-0.5 inline-flex h-6 items-center gap-0.5 rounded px-1 text-xs text-accent hover:underline"
           >
             <Plus className="h-3 w-3" /> 添加
           </button>
@@ -275,7 +281,7 @@ const valuesCol = columnHelper.accessor('identity.credentials', {
           <CopyButton
             copied={copiedKey === 'cell'}
             onClick={() => copy('cell', all)}
-            className="flex-shrink-0 opacity-0 transition-opacity group-hover/cell:opacity-100"
+            className="hover-reveal flex-shrink-0"
           />
         )}
       </div>
@@ -364,7 +370,7 @@ function CopyableMono({ value }: { value: string }) {
   const { copiedKey, copy } = useCopyToClipboard()
   const text = value || '—'
   return (
-    <span className="group/cell flex items-center gap-1">
+    <span className="hover-reveal-scope flex items-center gap-1">
       <span className="min-w-0 flex-1 truncate font-mono text-sm text-text" title={value || undefined}>
         {text}
       </span>
@@ -372,7 +378,7 @@ function CopyableMono({ value }: { value: string }) {
         <CopyButton
           copied={copiedKey === 'cell'}
           onClick={() => copy('cell', value)}
-          className="flex-shrink-0 opacity-0 transition-opacity group-hover/cell:opacity-100"
+          className="hover-reveal flex-shrink-0"
         />
       )}
     </span>

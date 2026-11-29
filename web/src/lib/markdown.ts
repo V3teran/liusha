@@ -91,12 +91,13 @@ marked.use({ extensions: [strictAutolink], renderer: { html: ({ text }) => escap
 marked.setOptions({ breaks: true, gfm: true })
 
 // renderMarkdown 把 markdown 文本转成安全 HTML 字符串（供 v-html）。
-// 渲染后给每个代码块外包一层带「复制」按钮的容器（源码存 data-code，供 Markdown 组件事件委托读取）。
+// 渲染后给每个代码块外包一层带「复制」按钮的容器（源码存 data-code，供 Markdown 组件事件委托读取），
+// 给每张表格外包一层横向滚动容器。
 export function renderMarkdown(src: string): string {
   if (!src) return ''
   const raw = marked.parse(src, { async: false }) as string
   const clean = DOMPurify.sanitize(raw, PURIFY_CONFIG) as string
-  return wrapCodeBlocks(clean)
+  return wrapBlocks(clean)
 }
 
 // 代码块复制按钮的图标（lucide copy/check 的 path）：默认 copy，复制成功由 .copied
@@ -106,11 +107,14 @@ const CODE_COPY_ICON =
 const CODE_CHECK_ICON =
   '<svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
 
-// wrapCodeBlocks 用 DOMParser 把 <pre><code> 包进 .code-block 容器 + 注入复制按钮。
-// 按钮纯图标（与全局 CopyButton 同一形态，提示走 title/aria-label），悬浮代码块右上角；
-// 不带内联 handler（CSP 友好），复制逻辑由 markdown 容器的事件委托处理（见 useCodeCopy）。
-function wrapCodeBlocks(html: string): string {
-  if (!html.includes('<pre')) return html
+// wrapBlocks 用 DOMParser 改写两类块（注入路径在 DOMPurify 消毒之后）：
+//   - <pre><code> 包进 .code-block 容器 + 注入复制按钮。按钮纯图标（与全局 CopyButton 同一形态，
+//     提示走 title/aria-label），悬浮代码块右上角；不带内联 handler（CSP 友好），复制逻辑由
+//     markdown 容器的事件委托处理（见 useCodeCopy）。
+//   - <table> 包进 .table-scroll 横向滚动容器（见 markdown.css）。
+// 两种滚动区（长行的 pre、宽表格的容器）都可聚焦：键盘才能滚动横向溢出的内容（WCAG 2.1.1）。
+function wrapBlocks(html: string): string {
+  if (!html.includes('<pre') && !html.includes('<table')) return html
   const doc = new DOMParser().parseFromString(html, 'text/html')
   for (const pre of Array.from(doc.querySelectorAll('pre'))) {
     const code = pre.querySelector('code')
@@ -127,11 +131,17 @@ function wrapCodeBlocks(html: string): string {
     btn.setAttribute('title', '复制代码')
     btn.innerHTML = CODE_COPY_ICON + CODE_CHECK_ICON
 
-    // 长行横向溢出时 pre 是滚动区：可聚焦才能用键盘滚动（WCAG 2.1.1）。
     pre.setAttribute('tabindex', '0')
     pre.replaceWith(wrapper)
     wrapper.appendChild(pre)
     wrapper.appendChild(btn)
+  }
+  for (const table of Array.from(doc.querySelectorAll('table'))) {
+    const scroller = doc.createElement('div')
+    scroller.className = 'table-scroll'
+    scroller.setAttribute('tabindex', '0')
+    table.replaceWith(scroller)
+    scroller.appendChild(table)
   }
   return doc.body.innerHTML
 }

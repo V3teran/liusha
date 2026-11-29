@@ -44,7 +44,7 @@ export function FileTree({
         const base = e.path.replace(/\/$/, '').split('/').pop() || e.path
         const isCollapsedDir = e.is_dir && collapsed.has(e.path)
         return (
-          <li key={e.path} className="group/row">
+          <li key={e.path} className="hover-reveal-scope">
             <div
               style={{ paddingLeft: `${depth * 22 + 8}px` }}
               className={cn(
@@ -70,26 +70,29 @@ export function FileTree({
                   ? dirDisplayName(e)
                   : base}
               </span>
-              <span className="flex flex-shrink-0 items-center gap-1 opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100">
+              {/* 两个钮各 24×24 命中区（WCAG 2.5.8）：原来是 14px 的裸图标紧挨着，下载与删除容易点错 */}
+              <span className="hover-reveal flex flex-shrink-0 items-center">
                 <button
+                  type="button"
                   aria-label={`下载 ${e.path}`}
                   title={`下载${e.is_dir ? '（zip）' : ''}`}
                   onClick={(ev) => {
                     ev.stopPropagation()
                     onDownload(e.path)
                   }}
-                  className="text-text-secondary hover:text-text"
+                  className="flex h-6 w-6 items-center justify-center rounded-md text-text-secondary hover:bg-surface-3 hover:text-text"
                 >
                   <Download className="h-3.5 w-3.5" />
                 </button>
                 <button
+                  type="button"
                   aria-label={`删除 ${e.path}`}
                   title="删除"
                   onClick={(ev) => {
                     ev.stopPropagation()
                     onDelete(e.path)
                   }}
-                  className="text-text-secondary hover:text-text"
+                  className="flex h-6 w-6 items-center justify-center rounded-md text-text-secondary hover:bg-status-error/10 hover:text-status-error"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>

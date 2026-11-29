@@ -22,7 +22,8 @@ export function goalHead(goal: string, max = 24): string {
 // # 是页内序号（offset+index+1）——task id 是 uuid 不可直显，序号仅定位用。
 // 目标列是弹性主列：weight 远大于其它列，收窄时由它承担压缩。
 //
-// 全表设计宽度合计 ≈1130px：1440 视口（侧栏展开）内容区刚好完整放下全部列，不出横向滚动。
+// 全表设计宽度合计 1122px：1440 视口（侧栏展开）内容区刚好完整放下全部列，不出横向滚动
+// （上限见 lib/tableLayout 的 DESKTOP_TABLE_BUDGET，已扣除列表区常显的纵向滚动条）。
 // 发现列从总数换成五个档的计数后宽了 64px，从批次、进度、操作三列各让出一点、目标列再让 18px 补回来
 // （进度列两位数只占一半、操作列两个图标钮共 54px 都实测有富余；目标列截断处有悬停全文）。
 
@@ -136,8 +137,8 @@ function buildTaskColumns(
     }),
     columnHelper.accessor('step_count', {
       header: '进度',
-      // 72：「999 步」约 37px + 内边距 24px；再窄会折行
-      size: 72,
+      // 64：「999 步」约 37px + 内边距 24px；再窄会折行
+      size: 64,
       meta: { align: 'right' },
       cell: (ctx) => {
         const n = ctx.getValue()

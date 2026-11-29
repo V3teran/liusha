@@ -265,7 +265,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
             className="min-w-0 flex-1"
             value={query}
             onChange={setQuery}
-            placeholder="搜索对话标题、任务目标、ID…"
+            placeholder="搜索标题、目标、ID…"
             ariaLabel="搜索对话"
           />
           <Button variant="secondary" className="w-9 flex-shrink-0 px-0" title="刷新列表" aria-label="刷新列表" onClick={() => void load(offset)}>
@@ -287,7 +287,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
                 key={c.id}
                 onClick={() => renamingId !== c.id && onSelect(c.id)}
                 className={cn(
-                  'group flex flex-shrink-0 items-start gap-2 rounded-lg px-2.5 py-2.5 cursor-pointer transition-colors hover:bg-surface-2',
+                  'hover-reveal-scope flex flex-shrink-0 items-start gap-2 rounded-lg px-2.5 py-2.5 cursor-pointer transition-colors hover:bg-surface-2',
                   c.id === activeId && 'bg-surface-2 shadow-[inset_2px_0_0_var(--accent)]',
                 )}
               >

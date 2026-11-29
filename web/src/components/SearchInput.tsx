@@ -4,7 +4,11 @@ import { cn } from '@/lib/utils'
 import { InFilterBar } from './FilterBar'
 
 // 全站唯一的搜索框规格（单一事实源）：36px 高、圆角 12px、左放大镜（12px 处 16px 三级灰）、
-// text-sm、占位符三级灰、聚焦 accent 辉光。宽度由调用方注入（作用在整组上：输入框 + 刷新钮）。
+// text-sm、占位符三级灰、聚焦 accent 辉光。
+//
+// 宽度：位于筛选栏内时由这里统一定为 w-64（栏窄时随网格通栏），使用点不再各写一个宽度——
+// 各写各的曾有 w-56 / w-64 / w-72 三种。这个宽度留给占位提示约 160px（约 11 个汉字）：
+// 提示写短，写不下的提示会被截断，用户看到的是半句话。独立使用时宽度由调用方注入。
 //
 // 清空：位于筛选栏内时由栏的「清空筛选」统一负责；独立使用（如对话列表、模型列表）时，有内容
 // 即在输入框右侧出现清空钮。同一处只有一种清空方式。
@@ -37,7 +41,7 @@ export function SearchInput({
   refreshing?: boolean
   placeholder?: string
   ariaLabel?: string
-  /** 布局类：宽度与外边距（如 w-72 / w-full），作用在输入框与刷新钮这一组上 */
+  /** 布局类（独立使用时的宽度与外边距，如 w-72 / w-full），作用在输入框与刷新钮这一组上；筛选栏内不传 */
   className?: string
   /** 渲染在输入框右侧的附件，存在时自动让出右侧内边距（独立使用时替代清空钮） */
   trailing?: ReactNode
@@ -54,7 +58,7 @@ export function SearchInput({
   }
 
   return (
-    <div className={cn('flex items-center gap-1.5', inFilterBar && 'max-sm:col-span-2', className)}>
+    <div className={cn('flex items-center gap-1.5', inFilterBar && 'w-64 @max-xl:col-span-2', className)}>
       <div className="relative min-w-0 flex-1">
         <Search
           className="pointer-events-none absolute inset-y-0 left-3 my-auto h-4 w-4 text-text-tertiary"

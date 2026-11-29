@@ -284,3 +284,45 @@ describe('TasksPage 窄屏（< 768）详情独占', () => {
     expect(screen.getByRole('search', { name: '任务筛选' })).toBeInTheDocument()
   })
 })
+
+// 列表与 440px 详情并排要求列表区放得下主列：≥1280 才并排，并排时列表只留主列（序号、状态、
+// 目标、发现），其余信息都在旁边的详情里；768–1279 详情是右侧模态抽屉（与发现页同一模式），
+// 背景不可交互——不会有被遮住却仍能聚焦的分页器与操作钮（WCAG 2.4.11）。
+// 原先 768 起就并排，1024 宽度下列表区只剩约 300px，筛选栏与表格都挤坏了。
+describe('TasksPage 列表与详情的三档布局', () => {
+  const headers = () => screen.getAllByRole('columnheader').map((h) => h.textContent?.trim())
+  beforeEach(() => {
+    mList.mockReset()
+    mDetail.mockReset()
+    mList.mockResolvedValue({ items: [task()], total: 1, page: 1, size: 20 })
+    mDetail.mockResolvedValue(task())
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('≥1280 并排：列表只留主列，关闭详情后恢复全部列', async () => {
+    stubViewport(1440)
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByText('DVWA 渗透测试'))
+    await screen.findByLabelText('关闭详情')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(headers()).toEqual(['#', '状态', '目标', '发现'])
+    await user.click(screen.getByLabelText('关闭详情'))
+    await waitFor(() => expect(headers()).toContain('批次'))
+  })
+
+  it('768–1279 抽屉：详情是模态对话框，Esc 关闭后焦点回到打开它的行', async () => {
+    stubViewport(1024)
+    const user = userEvent.setup()
+    renderPage()
+    const row = (await screen.findByText('DVWA 渗透测试')).closest('tr') as HTMLElement
+    row.focus()
+    await user.keyboard('{Enter}')
+    const dialog = await screen.findByRole('dialog', { name: '任务详情' })
+    expect(within(dialog).getByLabelText('关闭详情')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.getByTestId('location').textContent).toBe('')
+    expect(document.activeElement).toBe(row)
+  })
+})

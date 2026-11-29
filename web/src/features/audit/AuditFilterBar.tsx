@@ -44,7 +44,6 @@ export function AuditFilterBar({ filters, actions, search, onSearchChange, onCha
       </Select>
 
       <SearchInput
-        className="w-64"
         value={query.draft}
         onChange={query.setDraft}
         onSubmit={query.submit}

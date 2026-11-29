@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/Badge'
 import { CopyButton } from '@/components/CopyButton'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { clockTime, dateOnly, fullTime, humanBytes } from '@/lib/format'
+import { HOST_COLUMN_SIZE } from '@/lib/tableLayout'
 import { methodColor, statusColor } from './httpStatus'
 
 const columnHelper = createColumnHelper<TrafficSummary>()
@@ -21,12 +22,12 @@ const seqCol = columnHelper.accessor('id', {
 })
 
 // CopyableCell：长文本单元格通用形态——不换行、溢出省略号、hover title 展示全文，
-// 尾随一个紧凑复制按钮（悬停行时才显形，避免每行常驻按钮的视觉噪声）。host/url 两列共用。
+// 尾随一个紧凑复制按钮（悬停显现原语：悬停或聚焦时显形，触屏常显）。host/url 两列共用。
 function CopyableCell({ value }: { value: string }) {
   const { copiedKey, copy } = useCopyToClipboard()
   const text = value || '—'
   return (
-    <span className="group/cell flex items-center gap-1">
+    <span className="hover-reveal-scope flex items-center gap-1">
       <span className="min-w-0 flex-1 truncate font-mono text-sm text-text" title={value || undefined}>
         {text}
       </span>
@@ -34,7 +35,7 @@ function CopyableCell({ value }: { value: string }) {
         <CopyButton
           copied={copiedKey === 'cell'}
           onClick={() => copy('cell', value)}
-          className="flex-shrink-0 opacity-0 transition-opacity group-hover/cell:opacity-100"
+          className="hover-reveal flex-shrink-0"
         />
       )}
     </span>
@@ -83,7 +84,7 @@ const statusCol = columnHelper.accessor('status_code', {
 
 const hostCol = columnHelper.accessor('host', {
   header: '主机',
-  size: 148,
+  size: HOST_COLUMN_SIZE,
   cell: (ctx) => <CopyableCell value={ctx.getValue()} />,
 })
 

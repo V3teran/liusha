@@ -194,12 +194,11 @@ export function LogsPage() {
         </Select>
 
         <SearchInput
-          className="w-64"
           value={search.draft}
           onChange={search.setDraft}
           onSubmit={search.submit}
           onRefresh={stream.refresh}
-          placeholder="搜索消息、error、业务字段…"
+          placeholder="搜索消息、错误、字段…"
           ariaLabel="搜索日志"
         />
       </FilterBar>

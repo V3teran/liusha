@@ -77,12 +77,12 @@ export function ModelCallFilterBar({ filters, roles, models, search, onSearchCha
       </Select>
 
       <SearchInput
-        className="w-64"
         value={query.draft}
         onChange={query.setDraft}
         onSubmit={query.submit}
         onRefresh={onRefresh}
-        placeholder="搜索任务、对话、批次 ID"
+        placeholder="任务、对话或批次 ID"
+        ariaLabel="按任务、对话或批次 ID 搜索"
       />
 
       <DateTimeRange

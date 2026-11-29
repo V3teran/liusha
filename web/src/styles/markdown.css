@@ -138,13 +138,24 @@
     border-top: 1px solid var(--border);
   }
 
-  /* 表格 */
+  /* 表格：外包 .table-scroll（renderMarkdown 注入）按内容宽度排版，放不下时在容器里横向滚动。
+     原先表格压到容器宽度，窄屏上各列等比压缩，短的中文标签被逐字拆成竖排。
+     单元格设最小宽度，短标签不再被拆字；长文本照常在单元格内换行。 */
+  .table-scroll {
+    margin: 0.75em 0;
+    max-width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+  }
+
+  .table-scroll > table {
+    margin: 0;
+  }
+
   table {
     width: 100%;
     border-collapse: collapse;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    overflow: hidden;
   }
 
   thead {
@@ -153,6 +164,7 @@
 
   th,
   td {
+    min-width: 5em;
     padding: 0.5em 0.75em;
     text-align: left;
     border-bottom: 1px solid var(--border);
@@ -161,6 +173,7 @@
   th {
     font-weight: 600;
     color: var(--text);
+    white-space: nowrap;
   }
 
   td {

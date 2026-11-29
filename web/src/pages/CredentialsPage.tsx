@@ -214,12 +214,11 @@ export function CredentialsPage() {
         }
       >
         <SearchInput
-          className="w-64"
           value={search.draft}
           onChange={search.setDraft}
           onSubmit={search.submit}
           onRefresh={() => void query.refetch()}
-          placeholder="搜索主机 / 用户名 / 键 / 值…"
+          placeholder="搜索主机、用户名…"
           ariaLabel="搜索凭证"
         />
       </FilterBar>

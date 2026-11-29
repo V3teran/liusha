@@ -29,6 +29,20 @@ export function columnPixelWidths(sizes: number[]): string[] {
   return sizes.map((s) => `${Math.max(s, 1)}px`)
 }
 
+/**
+ * 列表表格设计宽度的上限：1440 桌面视口、侧栏展开时列表的内容区宽度
+ * （1440 − 侧栏 256 − 两侧内边距 48 − 表格边框 2 − 列表滚动区常显的纵向滚动条 8）。
+ * 各列 size 之和不超过它，这个宽度上全部列完整显示；更窄时进入上面的「锁像素横向滚动」。
+ */
+export const DESKTOP_TABLE_BUDGET = 1126
+
+/**
+ * 主机列（host[:port]，等宽 text-sm + 悬停复制钮）的设计宽度：最长的「IPv4:端口」
+ * 21 个字符实测约 177px，加间距 4、复制钮 32、单元格内边距 32，取 8 的倍数。主机是凭证与
+ * 流量行的身份，截断后各行都成了同一个前缀（此前 148 / 150 时全部显示为「111.229.19…」）。
+ */
+export const HOST_COLUMN_SIZE = 248
+
 /** 各列设计像素宽度总和 = 表格最小宽度（容器窄于此值时出横向滚动）。 */
 export function totalColumnWidth(sizes: number[]): number {
   return sizes.reduce((sum, s) => sum + Math.max(s, 1), 0)

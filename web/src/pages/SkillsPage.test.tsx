@@ -183,7 +183,7 @@ describe('SkillsPage', () => {
     renderPage()
     await screen.findByText('BAC 越权检测指南')
     mList.mockClear()
-    await user.type(screen.getByPlaceholderText('搜索名称 / 标识 / 描述'), 'bac')
+    await user.type(screen.getByRole('textbox', { name: '搜索技能' }), 'bac')
     await waitFor(() => expect(mList).toHaveBeenCalledWith(1, expect.any(Number), 'bac'))
   })
 })
