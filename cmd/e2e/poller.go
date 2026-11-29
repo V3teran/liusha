@@ -10,7 +10,7 @@ import (
 
 // stallWindowTicks 是停滞判定所需的连续无变化 tick 数（15s/tick）。
 // 单个 action 的长 ReAct 执行期间图不变但 LLM/工具在推进，图无变化
-// 本身不构成停滞证据；叠加活动信号（下述 activityIdle）后延长窗口
+// 本身不构成停滞证据；叠加活动信号（下述 runIdle）后延长窗口
 // 只影响真正的死亡编排的检出延迟。
 const stallWindowTicks = 40 // 40 tick × 15s = 10 分钟
 

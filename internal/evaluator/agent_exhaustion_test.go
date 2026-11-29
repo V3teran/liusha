@@ -19,7 +19,7 @@ import (
 // TestClaimFromHypothesis_TolerantOfMalformedRepro 锁定双路径契约一致：
 // repro 归一化失败（如 steps 配方缺 assert）时轮询路径保留原始配方继续派发，
 // 而不是整条丢弃——此前该假设永远待验证：每 5s 重解析重告警（实测同一
-// 节点连告 39 次），且 hasPendingVerdicts 永真阻塞任务收敛。
+// 节点连告 39 次），且规划者的 pendingWork 始终报告有待验证的假设、阻塞任务收敛。
 func TestClaimFromHypothesis_TolerantOfMalformedRepro(t *testing.T) {
 	a := NewAgent(AgentConfig{Logger: zerolog.New(io.Discard)})
 

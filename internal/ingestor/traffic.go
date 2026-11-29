@@ -46,7 +46,7 @@ type ConversationCreator interface {
 
 // internalQueueSize 是进程内 internal 流量队列容量。
 // sandbox 抓的流量经 SubmitInternal 入队，由 drain goroutine 调 handleInternalSnap 落库——
-// 不再绕 redis（ingest_handler 与 ingestor 同进程，自环 broker 是冗余）。
+// 不再绕 redis（runner 的流量回灌接口 NewIngestHandler 与 ingestor 同进程，自环 broker 是冗余）。
 // 有界 → 满时 SubmitInternal 返 false，handler 回 503 给沙箱明确背压信号。
 const internalQueueSize = 1024
 
@@ -161,7 +161,7 @@ func NewTraffic(ctx context.Context, deps Deps) (*Traffic, error) {
 }
 
 // SubmitInternal 把 active 沙箱抓的 internal 流量直接入进程内队列（非阻塞），跳过 redis。
-// 返回 false 表示队列已满——调用方（runner ingest_handler）据此回 503，给沙箱背压信号。
+// 返回 false 表示队列已满——调用方（runner 的流量回灌接口 NewIngestHandler）据此回 503，给沙箱背压信号。
 func (t *Traffic) SubmitInternal(snap *proxy.TrafficSnapshot) bool {
 	select {
 	case t.internalCh <- snap:

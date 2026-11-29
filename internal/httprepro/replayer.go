@@ -547,7 +547,7 @@ func (r *Replayer) replayOnce(ctx context.Context, recipe ReplayRecipe) (replayE
 			return ev, httpreplay.Result{}, fmt.Errorf("http 复现: baseline 非法——%w", bErr)
 		}
 		baseStart := time.Now()
-		bres, bErr := httpreplay.Replay(ctx, baseSrc, httpreplay.Overrides{})
+		bres, bErr := httpreplay.Replay(ctx, baseSrc)
 		baseDur = time.Since(baseStart).Milliseconds()
 		if bErr != nil {
 			return ev, httpreplay.Result{}, fmt.Errorf("http 复现: 基线重放失败: %w", bErr)
@@ -557,7 +557,7 @@ func (r *Replayer) replayOnce(ctx context.Context, recipe ReplayRecipe) (replayE
 
 	// 验证请求：配方 request 原样重发。
 	start := time.Now()
-	res, err := httpreplay.Replay(ctx, requestSrc, httpreplay.Overrides{})
+	res, err := httpreplay.Replay(ctx, requestSrc)
 	dur := time.Since(start).Milliseconds()
 	if err != nil {
 		return ev, httpreplay.Result{}, fmt.Errorf("http 复现: 重发失败: %w", err)

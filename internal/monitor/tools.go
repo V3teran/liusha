@@ -18,20 +18,20 @@ import (
 )
 
 // ============================================
-// GetGlobalStateTool - 获取任务全局状态
+// TaskSurveyTool - 获取任务全局状态
 // ============================================
 
-// GetGlobalStateTool 把探索图全局态势（根目标、动作、结果、假设、在途动作、速率）喂给 LLM。
-type GetGlobalStateTool struct {
+// TaskSurveyTool 把探索图全局态势（根目标、动作、结果、假设、在途动作、速率）喂给 LLM。
+type TaskSurveyTool struct {
 	registry.BaseTool
 	graph            *explorationgraph.Store
 	taskID           string
 	metricsCollector *metrics.Collector
 }
 
-// NewGetGlobalStateTool 构造全局态势工具。
-func NewGetGlobalStateTool(graph *explorationgraph.Store, taskID string, metricsCollector *metrics.Collector) *GetGlobalStateTool {
-	t := &GetGlobalStateTool{
+// NewTaskSurveyTool 构造全局态势工具。
+func NewTaskSurveyTool(graph *explorationgraph.Store, taskID string, metricsCollector *metrics.Collector) *TaskSurveyTool {
+	t := &TaskSurveyTool{
 		graph:            graph,
 		taskID:           taskID,
 		metricsCollector: metricsCollector,
@@ -41,22 +41,22 @@ func NewGetGlobalStateTool(graph *explorationgraph.Store, taskID string, metrics
 }
 
 // Name 实现工具接口。
-func (t *GetGlobalStateTool) Name() string {
+func (t *TaskSurveyTool) Name() string {
 	return "task_survey"
 }
 
 // ShortDesc 实现工具接口。
-func (t *GetGlobalStateTool) ShortDesc() string {
+func (t *TaskSurveyTool) ShortDesc() string {
 	return "获取任务全局状态"
 }
 
 // Desc 实现工具接口。
-func (t *GetGlobalStateTool) Desc() string {
+func (t *TaskSurveyTool) Desc() string {
 	return "获取任务的全局态势：根目标、全部动作、已坐实的结果、全部假设（含验证状态与反驳原因）、在途动作与速率指标"
 }
 
 // Schema 实现工具接口。
-func (t *GetGlobalStateTool) Schema() json.RawMessage {
+func (t *TaskSurveyTool) Schema() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {},
@@ -65,7 +65,7 @@ func (t *GetGlobalStateTool) Schema() json.RawMessage {
 }
 
 // Execute 实现工具接口：读探索图汇总全局态势。
-func (t *GetGlobalStateTool) Execute(ctx context.Context, _ json.RawMessage) (registry.ToolResult, error) {
+func (t *TaskSurveyTool) Execute(ctx context.Context, _ json.RawMessage) (registry.ToolResult, error) {
 	// 读取所有 Actions
 	allActions, err := t.graph.ListAllActions(ctx, t.taskID)
 	if err != nil {
@@ -112,7 +112,7 @@ func (t *GetGlobalStateTool) Execute(ctx context.Context, _ json.RawMessage) (re
 		Results:        findings,
 		Hypotheses:     hypothesisViews(observations),
 		OpenLeads:      openLeadViews(openLeads, time.Now()),
-		RunningActions: t.runningActionViews(allActions, time.Now()),
+		RunningActions: t.runningActionViews(allActions),
 		Metrics:        t.metricsCollector.Snapshot(),
 	}
 
@@ -176,9 +176,10 @@ func openLeadViews(leads []explorationgraph.Lead, now time.Time) []OpenLead {
 	return views
 }
 
-// runningActionViews 从动作列表抽取 running 态的监察视图。
-// 时长基准取 UpdatedAt（最近一次状态迁移时刻：open→running 时刷新）。
-func (t *GetGlobalStateTool) runningActionViews(actions []explorationgraph.Node, now time.Time) []RunningActionView {
+// runningActionViews 从动作列表抽取 running 态的监察视图（指令供判断重复与偏离）。
+// 不带已运行时长：卡死由执行者看门狗处理，监察者不按时长判断；时长曾是监察者结束动作的
+// 决策变量，那项职责移交看门狗后，这份数据只会诱导它按时长否决长时间深挖的动作。
+func (t *TaskSurveyTool) runningActionViews(actions []explorationgraph.Node) []RunningActionView {
 	var views []RunningActionView
 	for _, a := range actions {
 		if a.State == nil || *a.State != explorationgraph.StateRunning {
@@ -190,22 +191,13 @@ func (t *GetGlobalStateTool) runningActionViews(actions []explorationgraph.Node,
 		if err := json.Unmarshal(a.Content, &c); err != nil {
 			continue // content 由 MustJSON 写入，解析失败=节点损坏，不进运行中视图
 		}
-		mins := now.Sub(a.UpdatedAt).Minutes()
-		if mins < 0 {
-			mins = 0
-		}
-		view := RunningActionView{
-			ID:             a.ID,
-			Instruction:    c.Instruction,
-			RunningMinutes: math.Round(mins*10) / 10,
-		}
-		views = append(views, view)
+		views = append(views, RunningActionView{ID: a.ID, Instruction: c.Instruction})
 	}
 	return views
 }
 
 // ============================================
-// PublishDecisionTool - 发布监察决策
+// DecisionPublishTool - 发布监察决策
 // ============================================
 
 // Replanner 接收监察者的重规划请求（规划者实现）。seen 是监察者作出判断时所见的图面，
@@ -251,18 +243,18 @@ var decisionProblems = map[string][]string{
 	DecisionRequestReplan: {ProblemStalled, ProblemGoalSatisfied, ProblemDiminishingReturns, ProblemOffGoal, ProblemLeadsNeglected},
 }
 
-// PublishDecisionTool 是 monitor 的决策出口：否决落探索图状态，重规划请求直接交给
+// DecisionPublishTool 是 monitor 的决策出口：否决落探索图状态，重规划请求直接交给
 // 规划者（控制信号不走可丢的事件总线，也不是图上的事实）。
-type PublishDecisionTool struct {
+type DecisionPublishTool struct {
 	registry.BaseTool
 	graph     *explorationgraph.Store
 	replanner Replanner
 	taskID    string
 }
 
-// NewPublishDecisionTool 构造决策发布工具。
-func NewPublishDecisionTool(graph *explorationgraph.Store, replanner Replanner, taskID string) *PublishDecisionTool {
-	t := &PublishDecisionTool{
+// NewDecisionPublishTool 构造决策发布工具。
+func NewDecisionPublishTool(graph *explorationgraph.Store, replanner Replanner, taskID string) *DecisionPublishTool {
+	t := &DecisionPublishTool{
 		graph:     graph,
 		replanner: replanner,
 		taskID:    taskID,
@@ -272,22 +264,22 @@ func NewPublishDecisionTool(graph *explorationgraph.Store, replanner Replanner, 
 }
 
 // Name 实现工具接口。
-func (t *PublishDecisionTool) Name() string {
+func (t *DecisionPublishTool) Name() string {
 	return "decision_publish"
 }
 
 // ShortDesc 实现工具接口。
-func (t *PublishDecisionTool) ShortDesc() string {
+func (t *DecisionPublishTool) ShortDesc() string {
 	return "发布监察决策"
 }
 
 // Desc 实现工具接口。
-func (t *PublishDecisionTool) Desc() string {
+func (t *DecisionPublishTool) Desc() string {
 	return "发布监察决策：否决一个动作（reject_action），或请求规划者重新规划（request_replan）"
 }
 
 // Schema 实现工具接口。
-func (t *PublishDecisionTool) Schema() json.RawMessage {
+func (t *DecisionPublishTool) Schema() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {
@@ -320,7 +312,7 @@ func (t *PublishDecisionTool) Schema() json.RawMessage {
 }
 
 // Execute 实现工具接口：校验决策有据可依后，否决落探索图状态，重规划请求直达规划者。
-func (t *PublishDecisionTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
+func (t *DecisionPublishTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
 	var decision Decision
 	if err := json.Unmarshal(args, &decision); err != nil {
 		return registry.ToolResult{Error: fmt.Sprintf("invalid arguments: %v", err)}, nil
@@ -353,7 +345,7 @@ func (t *PublishDecisionTool) Execute(ctx context.Context, args json.RawMessage)
 
 // rejectAction 落一次否决，返回给模型的拒绝说明（空 = 已生效）。用户指派的动作是人的
 // 明确意图，监察者无权否决——只有用户自己能否决它。
-func (t *PublishDecisionTool) rejectAction(ctx context.Context, decision Decision) string {
+func (t *DecisionPublishTool) rejectAction(ctx context.Context, decision Decision) string {
 	node, err := t.graph.GetNode(ctx, decision.ActionID)
 	if err != nil || node.TaskID != t.taskID || node.Kind != core.KindAction {
 		return fmt.Sprintf("reject_action 拒绝：%s 不是本任务的动作", decision.ActionID)
@@ -385,7 +377,7 @@ func rejectionScope(problem string) explorationgraph.RejectScope {
 
 // validate 校验决策有据可依，返回给模型的拒绝说明（空 = 可以生效）：本轮看过全局态势、
 // 指明了这种决策可针对的问题类别、引用了本任务里真实存在的证据节点。
-func (t *PublishDecisionTool) validate(ctx context.Context, d Decision, seen *explorationgraph.Surface) string {
+func (t *DecisionPublishTool) validate(ctx context.Context, d Decision, seen *explorationgraph.Surface) string {
 	problems, ok := decisionProblems[d.Type]
 	if !ok {
 		return "type must be reject_action or request_replan"

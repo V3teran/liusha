@@ -24,27 +24,27 @@ var readSkillSchema = json.RawMessage(`{
   "required": ["name"]
 }`)
 
-type readSkillTool struct {
+type skillReadTool struct {
 	registry.BaseTool
 	skills skill.Reader
 }
 
-func newReadSkillTool(skills skill.Reader, timeout time.Duration) *readSkillTool {
-	t := &readSkillTool{skills: skills}
+func newSkillReadTool(skills skill.Reader, timeout time.Duration) *skillReadTool {
+	t := &skillReadTool{skills: skills}
 	t.SetTimeout(timeout)
 	return t
 }
 
-func (t *readSkillTool) Name() string { return "skill_read" }
-func (t *readSkillTool) ShortDesc() string {
+func (t *skillReadTool) Name() string { return "skill_read" }
+func (t *skillReadTool) ShortDesc() string {
 	return "拉取技能手册全文（领域指南/工具手册）"
 }
-func (t *readSkillTool) Desc() string {
+func (t *skillReadTool) Desc() string {
 	return "拉取一个 skill 的完整手册正文。可用 skill 名以 system prompt 的「技能索引」段为准——动手处理某类任务或使用某个工具之前先读对应 skill。"
 }
-func (t *readSkillTool) Schema() json.RawMessage { return readSkillSchema }
+func (t *skillReadTool) Schema() json.RawMessage { return readSkillSchema }
 
-func (t *readSkillTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
+func (t *skillReadTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
 	var a struct {
 		Name string `json:"name"`
 	}

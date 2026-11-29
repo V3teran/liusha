@@ -147,7 +147,7 @@ func (s *Store) run() {
 		ctx, cancel := context.WithTimeout(context.Background(), s.insertTimeout)
 		defer cancel()
 		if err := s.copyFromBatch(ctx, batch); err != nil {
-			s.log.Warn().Err(err).Int("rows", len(batch)).Msg("llm_call batch insert 失败")
+			s.log.Warn().Err(err).Int("rows", len(batch)).Msg("模型调用记录批量写入失败")
 		}
 		batch = batch[:0]
 	}

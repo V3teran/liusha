@@ -54,7 +54,7 @@ type ingestRequest struct {
 	Timestamp       time.Time           `json:"timestamp,omitempty"`
 }
 
-// InternalSink 是 ingest_handler 对 ingestor 的窄依赖：把 internal 流量直接入进程内队列
+// InternalSink 是流量回灌接口（NewIngestHandler）对 ingestor 的窄依赖：把 internal 流量直接入进程内队列
 // （*ingestor.Traffic 的 SubmitInternal 满足）。同进程直送，不再绕 redis。
 type InternalSink interface {
 	SubmitInternal(*proxy.TrafficSnapshot) bool

@@ -28,34 +28,34 @@ func taskIDFromContext(ctx context.Context) string {
 	return v
 }
 
-// ObserveStateTool 观察探索图状态
-type ObserveStateTool struct {
+// GraphReadTool 观察探索图状态
+type GraphReadTool struct {
 	registry.BaseTool
 	graph *explorationgraph.Store
 }
 
-// NewObserveStateTool 构造探索图状态观察工具（planner 专属）。只读、并发安全。
-func NewObserveStateTool(graph *explorationgraph.Store) *ObserveStateTool {
-	t := &ObserveStateTool{graph: graph}
+// NewGraphReadTool 构造探索图状态观察工具（planner 专属）。只读、并发安全。
+func NewGraphReadTool(graph *explorationgraph.Store) *GraphReadTool {
+	t := &GraphReadTool{graph: graph}
 	t.WithTimeout(30 * time.Second)
 	return t
 }
 
 // Name 实现工具接口。
-func (t *ObserveStateTool) Name() string { return "graph_read" }
+func (t *GraphReadTool) Name() string { return "graph_read" }
 
 // ShortDesc 实现工具接口。
-func (t *ObserveStateTool) ShortDesc() string {
+func (t *GraphReadTool) ShortDesc() string {
 	return "观察探索图状态"
 }
 
 // Desc 实现工具接口。
-func (t *ObserveStateTool) Desc() string {
+func (t *GraphReadTool) Desc() string {
 	return "观察当前探索图状态（目标、Action、观察、发现）"
 }
 
 // Schema 实现工具接口。
-func (t *ObserveStateTool) Schema() json.RawMessage {
+func (t *GraphReadTool) Schema() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {
@@ -68,7 +68,7 @@ func (t *ObserveStateTool) Schema() json.RawMessage {
 }
 
 // Execute 实现工具接口：汇总探索图当前状态。
-func (t *ObserveStateTool) Execute(ctx context.Context, argsJSON json.RawMessage) (registry.ToolResult, error) {
+func (t *GraphReadTool) Execute(ctx context.Context, argsJSON json.RawMessage) (registry.ToolResult, error) {
 	taskID := taskIDFromContext(ctx)
 	if taskID == "" {
 		return registry.ToolResult{Error: "task_id not in context"}, nil
@@ -198,40 +198,40 @@ func renderFindings(nodes []explorationgraph.Node) string {
 	return b.String()
 }
 
-// EvaluateProgressTool 评估任务进展
-type EvaluateProgressTool struct {
+// ProgressEvaluateTool 评估任务进展
+type ProgressEvaluateTool struct {
 	registry.BaseTool
 
 	graph *explorationgraph.Store
 }
 
-// NewEvaluateProgressTool 构造进展评估工具（planner 专属）。
-func NewEvaluateProgressTool(graph *explorationgraph.Store) *EvaluateProgressTool {
-	t := &EvaluateProgressTool{graph: graph}
+// NewProgressEvaluateTool 构造进展评估工具（planner 专属）。
+func NewProgressEvaluateTool(graph *explorationgraph.Store) *ProgressEvaluateTool {
+	t := &ProgressEvaluateTool{graph: graph}
 	t.WithTimeout(30 * time.Second)
 	return t
 }
 
 // Name 实现工具接口。
-func (t *EvaluateProgressTool) Name() string { return "progress_evaluate" }
+func (t *ProgressEvaluateTool) Name() string { return "progress_evaluate" }
 
 // ShortDesc 实现工具接口。
-func (t *EvaluateProgressTool) ShortDesc() string {
+func (t *ProgressEvaluateTool) ShortDesc() string {
 	return "评估任务进展"
 }
 
 // Desc 实现工具接口。
-func (t *EvaluateProgressTool) Desc() string {
+func (t *ProgressEvaluateTool) Desc() string {
 	return "汇总任务进展：动作按状态计数、完成率与已坐实的结果数"
 }
 
 // Schema 实现工具接口。
-func (t *EvaluateProgressTool) Schema() json.RawMessage {
+func (t *ProgressEvaluateTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type": "object", "properties": {}}`)
 }
 
 // Execute 实现工具接口：汇总当前进展。
-func (t *EvaluateProgressTool) Execute(ctx context.Context, _ json.RawMessage) (registry.ToolResult, error) {
+func (t *ProgressEvaluateTool) Execute(ctx context.Context, _ json.RawMessage) (registry.ToolResult, error) {
 	taskID := taskIDFromContext(ctx)
 	if taskID == "" {
 		return registry.ToolResult{Error: "task_id not in context"}, nil

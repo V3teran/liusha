@@ -43,7 +43,7 @@ func goodSpec(code string) ProviderSpec {
 // 档位就近降级：只配 1 个 provider（仅路由 medium）时，
 // For(complex) / For(simple) 自动落到 medium 的 provider——「配 1 把 key 服务全档」。
 func TestRouter_DegradeToAdjacentLevel(t *testing.T) {
-	r := NewRouter(&fakeRouterStore{
+	r := newTestRouter(&fakeRouterStore{
 		routes:    map[string]string{"medium": "glm"},
 		providers: map[string]ProviderSpec{"glm": goodSpec("glm")},
 	})
@@ -58,7 +58,7 @@ func TestRouter_DegradeToAdjacentLevel(t *testing.T) {
 
 // 显式档优先：simple 显式路由到 cheap 时，For(simple) 不降级到 medium。
 func TestRouter_ExplicitRouteWins(t *testing.T) {
-	r := NewRouter(&fakeRouterStore{
+	r := newTestRouter(&fakeRouterStore{
 		routes:    map[string]string{"simple": "cheap", "medium": "strong"},
 		providers: map[string]ProviderSpec{"cheap": goodSpec("cheap"), "strong": goodSpec("strong")},
 	})
@@ -78,7 +78,7 @@ func TestRouter_ExplicitRouteWins(t *testing.T) {
 
 // 空路由（用户什么都没配）→ 明确报错，错误信息含补齐指引。
 func TestRouter_NothingConfigured(t *testing.T) {
-	r := NewRouter(&fakeRouterStore{routes: map[string]string{}, providers: map[string]ProviderSpec{}})
+	r := newTestRouter(&fakeRouterStore{routes: map[string]string{}, providers: map[string]ProviderSpec{}})
 	_, err := r.For(context.Background(), ComplexityMedium)
 	if err == nil {
 		t.Fatal("零路由应报错")
@@ -90,7 +90,7 @@ func TestRouter_NothingConfigured(t *testing.T) {
 
 // provider 被删（路由悬空）→ 降级到相邻档的可用 provider。
 func TestRouter_DanglingRouteDegrades(t *testing.T) {
-	r := NewRouter(&fakeRouterStore{
+	r := newTestRouter(&fakeRouterStore{
 		routes:    map[string]string{"complex": "ghost", "medium": "glm"},
 		providers: map[string]ProviderSpec{"glm": goodSpec("glm")},
 	})
@@ -131,7 +131,7 @@ func (s *notConfiguredStore) GetProviderSpec(ctx context.Context, code string) (
 
 // 显式档的 provider 被停用（或缺钥）时降级到相邻档，而不是直接让该档报错。
 func TestRouter_UnavailableProviderDegradesToAdjacentLevel(t *testing.T) {
-	r := NewRouter(&notConfiguredStore{
+	r := newTestRouter(&notConfiguredStore{
 		fakeRouterStore: fakeRouterStore{
 			routes:    map[string]string{"complex": "off", "medium": "glm"},
 			providers: map[string]ProviderSpec{"glm": goodSpec("glm")},
@@ -152,7 +152,7 @@ func TestRouter_UnavailableProviderDegradesToAdjacentLevel(t *testing.T) {
 
 // 全部候选都「未配置」时保留哨兵链：任务据此干净终结，而非当作瞬时故障无限重试。
 func TestRouter_AllUnavailableIsNotConfigured(t *testing.T) {
-	r := NewRouter(&notConfiguredStore{
+	r := newTestRouter(&notConfiguredStore{
 		fakeRouterStore: fakeRouterStore{routes: map[string]string{"medium": "off"}},
 		unavailable:     map[string]bool{"off": true},
 	})
@@ -162,14 +162,12 @@ func TestRouter_AllUnavailableIsNotConfigured(t *testing.T) {
 	}
 }
 
-// 部署方配置的重试次数原样生效：写 0 就是该类错误不重试，不被换成内置值。
+// 部署方配置的重试次数原样生效：写 0 就是该类错误不重试，不被换成内置值（框架不内置退避表，
+// 出厂值只在 config.yaml 的 llm.retry）。
 func TestNewRouterWithOpts_HonorsZeroRetries(t *testing.T) {
 	r := NewRouterWithOpts(&fakeRouterStore{routes: map[string]string{}, providers: map[string]ProviderSpec{}}, RetryOptions{}, 0)
 	if r.retryOpts.MaxRetries429 != 0 || r.retryOpts.MaxRetries529 != 0 || r.retryOpts.MaxRetries5xx != 0 || r.retryOpts.MaxRetriesNet != 0 {
 		t.Fatalf("重试次数被改写: %+v", r.retryOpts)
-	}
-	if d := NewRouter(&fakeRouterStore{routes: map[string]string{}, providers: map[string]ProviderSpec{}}).retryOpts; d.MaxRetries429 != DefaultRetryOptions().MaxRetries429 {
-		t.Fatalf("无配置的构造应使用内置策略: %+v", d)
 	}
 }
 
@@ -295,7 +293,7 @@ func TestRouter_InvalidateAllRebuildsFromCurrentConfig(t *testing.T) {
 		routes:    map[string]string{"medium": "old"},
 		providers: map[string]ProviderSpec{"old": goodSpec("old"), "new": goodSpec("new")},
 	}}
-	r := NewRouter(s)
+	r := newTestRouter(s)
 	ctx := context.Background()
 
 	cached, err := r.For(ctx, ComplexityMedium)
@@ -331,7 +329,7 @@ func TestRouter_ConstructionSpanningInvalidationIsNotCached(t *testing.T) {
 		routes:    map[string]string{"medium": "old"},
 		providers: map[string]ProviderSpec{"old": goodSpec("old"), "new": goodSpec("new")},
 	}}, read: make(chan struct{}), proceed: make(chan struct{})}
-	r := NewRouter(s)
+	r := newTestRouter(s)
 	ctx := context.Background()
 
 	type outcome struct {
@@ -379,7 +377,7 @@ func TestRouter_ForAndInvalidateAllAreSafeConcurrently(t *testing.T) {
 		routes:    map[string]string{"medium": "a"},
 		providers: map[string]ProviderSpec{"a": goodSpec("a")},
 	}}
-	r := NewRouter(s)
+	r := newTestRouter(s)
 	ctx := context.Background()
 
 	const workers = 8
@@ -417,7 +415,7 @@ func TestRouter_TagsProviderWithOutputLimit(t *testing.T) {
 	spec := s.providers["p"]
 	spec.MaxTokens = 65536
 	s.providers["p"] = spec
-	r := NewRouter(s)
+	r := newTestRouter(s)
 	r.SetProviderWrapper(func(p Provider) Provider {
 		return InstrumentProvider(WithDynamicCallTimeout(p, time.Minute, func(context.Context) time.Duration { return time.Minute }), nil)
 	})
@@ -431,4 +429,10 @@ func TestRouter_TagsProviderWithOutputLimit(t *testing.T) {
 	if got := OutputLimitOf(providerFuncs{}); got != 0 {
 		t.Fatalf("没标上限的 provider 应返回 0，实际 %d", got)
 	}
+}
+
+// newTestRouter 构造不重试、不限账户在途数的 Router：这里的用例测路由与降级，不测重试
+// （重试由 retry 的用例按显式参数覆盖）。
+func newTestRouter(store RouterStore) *Router {
+	return NewRouterWithOpts(store, RetryOptions{}, 0)
 }

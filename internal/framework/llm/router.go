@@ -71,11 +71,6 @@ type Router struct {
 	invalidations uint64
 }
 
-// NewRouter 构造 Router：框架内置的退避策略，不限账户在途数。
-func NewRouter(store RouterStore) *Router {
-	return NewRouterWithOpts(store, DefaultRetryOptions(), 0)
-}
-
 // NewRouterWithOpts 构造 Router，按 opts 原样执行重试（次数为 0 即该类错误不重试），
 // accountConcurrency 是每个账户同时在途的请求数上限（0 = 不限）。部署方的策略来自
 // 配置 llm.retry 与 llm.account_concurrency，不在这里补值。

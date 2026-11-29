@@ -23,27 +23,27 @@ var searchCorpusSchema = json.RawMessage(fmt.Sprintf(`{
   "required": ["query"]
 }`, corpus.DefaultLimit, corpus.MaxLimit))
 
-type searchCorpusTool struct {
+type corpusSearchTool struct {
 	registry.BaseTool
 	deps Deps
 }
 
-func newSearchCorpusTool(deps Deps, timeout time.Duration) *searchCorpusTool {
-	t := &searchCorpusTool{deps: deps}
+func newCorpusSearchTool(deps Deps, timeout time.Duration) *corpusSearchTool {
+	t := &corpusSearchTool{deps: deps}
 	t.SetTimeout(timeout)
 	return t
 }
 
-func (t *searchCorpusTool) Name() string      { return "corpus_search" }
-func (t *searchCorpusTool) ShortDesc() string { return "检索跨任务长期知识库" }
-func (t *searchCorpusTool) Desc() string {
+func (t *corpusSearchTool) Name() string      { return "corpus_search" }
+func (t *corpusSearchTool) ShortDesc() string { return "检索跨任务长期知识库" }
+func (t *corpusSearchTool) Desc() string {
 	return "检索跨任务长期知识库：以往任务沉淀与人工编写的方法、经验与教训，范围是本任务场景下的知识与通用知识。" +
 		"结果已按与查询的相关度过滤，至多返回 top_k 条；返回为空表示知识库里没有与查询相关的条目。" +
 		"每条注明来源（任务沉淀或人工编写）与印证过它的任务数。"
 }
-func (t *searchCorpusTool) Schema() json.RawMessage { return searchCorpusSchema }
+func (t *corpusSearchTool) Schema() json.RawMessage { return searchCorpusSchema }
 
-func (t *searchCorpusTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
+func (t *corpusSearchTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
 	var a struct {
 		Query string `json:"query"`
 		TopK  int    `json:"top_k"`

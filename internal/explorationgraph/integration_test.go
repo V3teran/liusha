@@ -278,7 +278,7 @@ func TestCreateNodeWithEdgesAtomicity(t *testing.T) {
 		SourceType: SourcePlanner,
 	}
 
-	// 正常路径：节点 + 归属边一并落地
+	// 正常路径：节点与「目标 → 动作」的推导边一并落地
 	objID := "77777777-7777-4777-8777-777777777777"
 	_, err := store.CreateNode(ctx, Node{
 		ID:         objID,

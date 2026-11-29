@@ -186,11 +186,11 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 
 	react := runtime.NewReActRuntime()
 	if in.Replay != nil && allowlist.Allows(j.functionTools, "repro_replay") {
-		replayTool := registry.Tool(newReplayTool(in.Replay))
+		reproReplayTool := registry.Tool(newReproReplayTool(in.Replay))
 		if j.toolWrap != nil {
-			replayTool = j.toolWrap(replayTool)
+			reproReplayTool = j.toolWrap(reproReplayTool)
 		}
-		if err := react.RegisterTool(replayTool); err != nil {
+		if err := react.RegisterTool(reproReplayTool); err != nil {
 			return Verdict{}, fmt.Errorf("judge: 注册 repro_replay 失败: %w", err)
 		}
 	}
@@ -377,28 +377,28 @@ func stringOrEmpty(b json.RawMessage) string {
 
 // ─── repro_replay 工具 ────────────────────────────────────────────
 
-// replayTool 把 ReplayFunc 包成 registry.Tool（绑定本 Claim 的配方，LLM 可多次调用取证）。
-type replayTool struct {
+// reproReplayTool 把 ReplayFunc 包成 registry.Tool（绑定本 Claim 的配方，LLM 可多次调用取证）。
+type reproReplayTool struct {
 	registry.BaseTool
 	replay ReplayFunc
 }
 
-func newReplayTool(replay ReplayFunc) *replayTool {
-	t := &replayTool{replay: replay}
+func newReproReplayTool(replay ReplayFunc) *reproReplayTool {
+	t := &reproReplayTool{replay: replay}
 	t.WithTimeout(60 * time.Second)
 	return t
 }
 
-func (t *replayTool) Name() string      { return "repro_replay" }
-func (t *replayTool) ShortDesc() string { return "重放复现配方取得机器证据" }
-func (t *replayTool) Desc() string {
+func (t *reproReplayTool) Name() string      { return "repro_replay" }
+func (t *reproReplayTool) ShortDesc() string { return "重放复现配方取得机器证据" }
+func (t *reproReplayTool) Desc() string {
 	return "按本假设的复现配方执行一次机器复现，返回采集到的证据与断言逐条判定。可多次调用。"
 }
-func (t *replayTool) Schema() json.RawMessage {
+func (t *reproReplayTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{},"description":"无参数——重放本假设的既定配方"}`)
 }
 
-func (t *replayTool) Execute(ctx context.Context, _ json.RawMessage) (registry.ToolResult, error) {
+func (t *reproReplayTool) Execute(ctx context.Context, _ json.RawMessage) (registry.ToolResult, error) {
 	res, err := t.replay(ctx)
 	if err != nil {
 		return registry.ToolResult{Error: "重放失败: " + err.Error()}, nil

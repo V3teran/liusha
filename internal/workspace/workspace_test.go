@@ -22,10 +22,10 @@ func newTestStore(t *testing.T) *Store {
 
 func TestWriteReadDeleteRoundtrip(t *testing.T) {
 	s := newTestStore(t)
-	if err := s.Write("task-1/work/scripts/scan.sh", []byte("#!/bin/sh\necho hi\n")); err != nil {
+	if err := s.Write("task-1/out/scripts/scan.sh", []byte("#!/bin/sh\necho hi\n")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	fc, err := s.Read("task-1/work/scripts/scan.sh")
+	fc, err := s.Read("task-1/out/scripts/scan.sh")
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestWriteReadDeleteRoundtrip(t *testing.T) {
 	if err := s.Delete("task-1"); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if _, err := s.Read("task-1/work/scripts/scan.sh"); err == nil {
+	if _, err := s.Read("task-1/out/scripts/scan.sh"); err == nil {
 		t.Fatal("删除后仍可读")
 	}
 }

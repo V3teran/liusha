@@ -31,7 +31,7 @@ func (f *fakeSandboxClient) Exec(_ context.Context, req sandbox.ExecRequest) (sa
 
 func runBrowserTool(t *testing.T, client CommandRunner, args string) string {
 	t.Helper()
-	tool := newDriveBrowserTool(Deps{Sandbox: client}, 5*time.Second)
+	tool := newBrowserDriveTool(Deps{Sandbox: client}, 5*time.Second)
 	res, err := tool.Execute(context.Background(), json.RawMessage(args))
 	if err != nil {
 		t.Fatalf("执行失败: %v", err)
@@ -41,7 +41,7 @@ func runBrowserTool(t *testing.T, client CommandRunner, args string) string {
 
 // 元素编号失效（页面已变化）时输出必须可行动：指引先 state 重建编号再操作。
 // 这是浏览器驱动错误恢复的通用契约，不依赖任何具体站点。
-func TestDriveBrowser_StaleElementHint(t *testing.T) {
+func TestBrowserDrive_StaleElementHint(t *testing.T) {
 	fake := &fakeSandboxClient{responses: []sandbox.ExecResult{
 		{Stdout: "error: Element index 3 not found - page may have changed\n[exit_code: 0]"},
 	}}
@@ -55,7 +55,7 @@ func TestDriveBrowser_StaleElementHint(t *testing.T) {
 }
 
 // 正常输出不附加指引（避免噪音稀释）。
-func TestDriveBrowser_NoHintOnSuccess(t *testing.T) {
+func TestBrowserDrive_NoHintOnSuccess(t *testing.T) {
 	fake := &fakeSandboxClient{responses: []sandbox.ExecResult{
 		{Stdout: "viewport: 1920x1080\n[0] button 登录\n[exit_code: 0]"},
 	}}
@@ -68,7 +68,7 @@ func TestDriveBrowser_NoHintOnSuccess(t *testing.T) {
 // 退化态自愈：watchdog 签名 → 自动 reset 一次并重试原命令，成功则返回重试结果。
 
 // L1 自愈：退化 → reset → 重试成功。
-func TestDriveBrowser_WatchdogSelfHealL1(t *testing.T) {
+func TestBrowserDrive_WatchdogSelfHealL1(t *testing.T) {
 	fake := &fakeSandboxClient{responses: []sandbox.ExecResult{
 		{Stdout: "Error: Event handler drive_browser.browser.watchdog_base.BrowserSession timed out after 30.0s", ExitCode: 1}, // 原命令退化
 		{Stdout: "ok"}, // L1 reset
@@ -90,7 +90,7 @@ func TestDriveBrowser_WatchdogSelfHealL1(t *testing.T) {
 }
 
 // L2 自愈：reset 救不回（daemon wedged）→ 杀 daemon 冷启动 → 重试成功。
-func TestDriveBrowser_WatchdogSelfHealL2(t *testing.T) {
+func TestBrowserDrive_WatchdogSelfHealL2(t *testing.T) {
 	fake := &fakeSandboxClient{responses: []sandbox.ExecResult{
 		{Stdout: "Error: Event handler drive_browser.browser.watchdog_base timed out", ExitCode: 1}, // 原命令退化
 		{Stdout: "ok"}, // L1 reset
@@ -111,7 +111,7 @@ func TestDriveBrowser_WatchdogSelfHealL2(t *testing.T) {
 }
 
 // 两级都失败：不无限自愈，保留完整诊断。
-func TestDriveBrowser_WatchdogSelfHealExhausted(t *testing.T) {
+func TestBrowserDrive_WatchdogSelfHealExhausted(t *testing.T) {
 	fake := &fakeSandboxClient{responses: []sandbox.ExecResult{
 		{Stdout: "Error: ...watchdog_base... timed out", ExitCode: 1}, // 原命令
 		{Stdout: "ok"}, // L1 reset
@@ -130,11 +130,11 @@ func TestDriveBrowser_WatchdogSelfHealExhausted(t *testing.T) {
 
 // AGENT_ID 按 action 隔离 tab：并行执行 action 时（engine 已把 actionID 挂入
 // ctx），browser_drive 命令必须带 AGENT_ID 前缀，否则多个 action 共抢同一 tab。
-func TestDriveBrowser_AgentIDTabIsolation(t *testing.T) {
+func TestBrowserDrive_AgentIDTabIsolation(t *testing.T) {
 	fake := &fakeSandboxClient{responses: []sandbox.ExecResult{
 		{Stdout: "url: http://t/\n[exit_code: 0]"},
 	}}
-	tool := newDriveBrowserTool(Deps{Sandbox: fake}, 5*time.Second)
+	tool := newBrowserDriveTool(Deps{Sandbox: fake}, 5*time.Second)
 	ctx := WithActionID(context.Background(), "act-123")
 	res, err := tool.Execute(ctx, json.RawMessage(`{"action":"open","url":"http://t/"}`))
 	if err != nil || res.Error != "" {
@@ -146,7 +146,7 @@ func TestDriveBrowser_AgentIDTabIsolation(t *testing.T) {
 
 	// 无 action 上下文（如 judge 复核侧）：不带 AGENT_ID（CLI 默认 default tab）
 	fake2 := &fakeSandboxClient{responses: []sandbox.ExecResult{{Stdout: "ok"}}}
-	tool2 := newDriveBrowserTool(Deps{Sandbox: fake2}, 5*time.Second)
+	tool2 := newBrowserDriveTool(Deps{Sandbox: fake2}, 5*time.Second)
 	_, _ = tool2.Execute(context.Background(), json.RawMessage(`{"action":"state"}`))
 	if strings.Contains(fake2.commands[0], "AGENT_ID") {
 		t.Fatalf("无 action 上下文不应带 AGENT_ID, got %s", fake2.commands[0])
@@ -156,14 +156,14 @@ func TestDriveBrowser_AgentIDTabIsolation(t *testing.T) {
 // 浏览器身份按身份名传给沙盒（缺省 default）：任务隔离由沙盒按命令所属任务完成，agent 在
 // command_run 里手写 IDENTITY=<身份名> 与本工具指向同一个浏览器。身份名中的非法字符清洗为 -
 // （它是端点文件名，且要原样进 shell）。
-func TestDriveBrowser_IdentityName(t *testing.T) {
+func TestBrowserDrive_IdentityName(t *testing.T) {
 	for _, c := range []struct{ args, want string }{
 		{`{"action":"state"}`, `IDENTITY="default"`},
 		{`{"action":"state","identity":"admin"}`, `IDENTITY="admin"`},
 		{`{"action":"state","identity":"admin/foo 户"}`, `IDENTITY="admin-foo--"`},
 	} {
 		fake := &fakeSandboxClient{responses: []sandbox.ExecResult{{Stdout: "ok"}}}
-		tool := newDriveBrowserTool(Deps{Sandbox: fake, TaskID: "t-42"}, 5*time.Second)
+		tool := newBrowserDriveTool(Deps{Sandbox: fake, TaskID: "t-42"}, 5*time.Second)
 		_, _ = tool.Execute(context.Background(), json.RawMessage(c.args))
 		if !strings.Contains(fake.commands[0], c.want) || strings.Contains(fake.commands[0], "t-42") {
 			t.Errorf("%s: 应传身份名 %s（不带任务前缀）, got %s", c.args, c.want, fake.commands[0])
@@ -173,10 +173,10 @@ func TestDriveBrowser_IdentityName(t *testing.T) {
 
 // 自愈的修复与重试请求必须带齐批次/任务参数：sandbox-server 拒绝空 assignment_id，
 // 漏传会让整条恢复链必然失败。修复后仍退化时本次调用记为结果性失败。
-func TestDriveBrowser_HealRequestsCarryAssignmentAndFailWhenUnrecovered(t *testing.T) {
+func TestBrowserDrive_HealRequestsCarryAssignmentAndFailWhenUnrecovered(t *testing.T) {
 	degraded := sandbox.ExecResult{Stdout: "watchdog timeout"}
 	client := &fakeSandboxClient{responses: []sandbox.ExecResult{degraded, {}, degraded, {}, degraded}}
-	tool := newDriveBrowserTool(Deps{Sandbox: client, AssignmentID: "asg-1", TaskID: "task-1"}, 5*time.Second)
+	tool := newBrowserDriveTool(Deps{Sandbox: client, AssignmentID: "asg-1", TaskID: "task-1"}, 5*time.Second)
 	res, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"state"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -196,10 +196,10 @@ func TestDriveBrowser_HealRequestsCarryAssignmentAndFailWhenUnrecovered(t *testi
 
 // 自愈只作用于出问题的身份：修复命令带上同一身份，不波及同任务的其他身份、更不波及其他
 // 任务的浏览器（不按进程名在全机范围内结束进程）。
-func TestDriveBrowser_SelfHealScopedToIdentity(t *testing.T) {
+func TestBrowserDrive_SelfHealScopedToIdentity(t *testing.T) {
 	degraded := sandbox.ExecResult{Stdout: "Error: ...watchdog_base... timed out", ExitCode: 1}
 	fake := &fakeSandboxClient{responses: []sandbox.ExecResult{degraded, {Stdout: "ok"}, degraded, {Stdout: "ok"}, degraded}}
-	tool := newDriveBrowserTool(Deps{Sandbox: fake, TaskID: "t-42"}, 5*time.Second)
+	tool := newBrowserDriveTool(Deps{Sandbox: fake, TaskID: "t-42"}, 5*time.Second)
 	_, _ = tool.Execute(context.Background(), json.RawMessage(`{"action":"state","identity":"admin"}`))
 	if len(fake.commands) != 5 {
 		t.Fatalf("应执行 原命令+L1两步+L2两步, got %v", fake.commands)

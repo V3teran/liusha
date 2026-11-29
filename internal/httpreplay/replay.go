@@ -1,8 +1,8 @@
-// Package httpreplay 是纯 HTTP 重放机制：在一条历史请求基础上做字段级改写、直连目标重发、
-// 抓响应。零框架依赖（无外部编排框架、无 verifier）——工具层（replay_traffic）与验证层（Verifier
-// 复现门）共用它，避免域/验证层为重放 HTTP 而拖进 agent 框架。
+// Package httpreplay 是纯 HTTP 重发机制：把一条完整的请求原样直连目标发出、抓回响应。
+// 零框架依赖（无外部编排框架、无 verifier）——HTTP 复现配方（httprepro）用它重发验证请求、
+// 对照请求与准备请求，复现门因此不必为发 HTTP 拖进 agent 框架。
 //
-// 不判是否坐实漏洞：那是调用方（工具给 LLM 看 / Verifier 做坐实断言）的事。
+// 不判是否坐实：断言由调用方（httprepro 的 Assertion）对响应求值。
 package httpreplay
 
 import (
@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -29,24 +28,12 @@ const (
 // 不与 LLM 侧瞬时故障混为一谈——后者不计上限，混同会让目标宕机时验证无限重试。
 var ErrTransport = errors.New("replay 请求未拿到目标响应")
 
-// Source 是被重放的历史请求（工具层的 TrafficRecord / finding 锚定的源流量投影到此）。
+// Source 是要重发的请求（由复现配方的自包含请求投影而来）。
 type Source struct {
-	ID      int64
 	Method  string
 	URL     string
-	Headers json.RawMessage // 原 request headers（JSON object）
+	Headers json.RawMessage // request headers（JSON object）
 	Body    []byte
-}
-
-// Overrides 是字段级改写：未指定的字段全继承原请求（cookie/CSRF/auth/form）。
-// value=nil 表示删除该 header/query/body 字段。
-type Overrides struct {
-	URL        string
-	Method     string
-	Headers    map[string]*string
-	Query      map[string]*string
-	Body       *string
-	BodyFields map[string]*string
 }
 
 // Result 是一次重放的结构化结果。
@@ -60,59 +47,21 @@ type Result struct {
 	ResponseBody    []byte
 }
 
-// Replay 按 overrides 改写 src 并直连重发。TLS 跳过校验（pentest 目标常自签名）。
-func Replay(ctx context.Context, src Source, overrides Overrides) (Result, error) {
-	method := src.Method
-	if overrides.Method != "" {
-		method = strings.ToUpper(overrides.Method)
-	}
-
-	// headers 先解析（body 字段级改要据 content-type 选 JSON/form）。key 统一小写。
-	// 解析失败直接报错：headers 多含认证凭据，空头重放丢认证 → 误导性结果。
+// Replay 把 src 原样直连重发。TLS 跳过校验（pentest 目标常自签名）。
+func Replay(ctx context.Context, src Source) (Result, error) {
+	// headers 解析失败直接报错：headers 多含认证凭据，空头重放丢认证 → 误导性结果。key 统一小写。
 	rawHeaders := map[string]string{}
 	if len(src.Headers) > 0 {
 		if err := json.Unmarshal(src.Headers, &rawHeaders); err != nil {
-			return Result{}, fmt.Errorf("解析 traffic %d 的 request headers 失败（数据损坏，拒绝空头重放）: %w", src.ID, err)
+			return Result{}, fmt.Errorf("解析 request headers 失败（数据损坏，拒绝空头重放）: %w", err)
 		}
 	}
 	headers := map[string]string{}
 	for k, v := range rawHeaders {
 		headers[strings.ToLower(k)] = v
 	}
-	for k, v := range overrides.Headers {
-		key := strings.ToLower(k)
-		if v == nil {
-			delete(headers, key)
-		} else {
-			headers[key] = *v
-		}
-	}
 
-	body := src.Body
-	if overrides.Body != nil {
-		body = []byte(*overrides.Body)
-	}
-	if len(overrides.BodyFields) > 0 {
-		patched, err := applyBodyFieldOverrides(body, headers["content-type"], overrides.BodyFields)
-		if err != nil {
-			return Result{}, err
-		}
-		body = patched
-	}
-
-	rawURL := src.URL
-	if overrides.URL != "" {
-		rawURL = overrides.URL
-	}
-	if len(overrides.Query) > 0 {
-		patched, err := applyQueryOverrides(rawURL, overrides.Query)
-		if err != nil {
-			return Result{}, err
-		}
-		rawURL = patched
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, rawURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, src.Method, src.URL, bytes.NewReader(src.Body))
 	if err != nil {
 		return Result{}, fmt.Errorf("构造请求失败: %w", err)
 	}
@@ -141,68 +90,7 @@ func Replay(ctx context.Context, src Source, overrides Overrides) (Result, error
 	}
 
 	return Result{
-		Method: method, URL: rawURL, RequestHeaders: headers, RequestBody: body,
+		Method: src.Method, URL: src.URL, RequestHeaders: headers, RequestBody: src.Body,
 		StatusCode: resp.StatusCode, ResponseHeaders: respHeaders, ResponseBody: respBody,
 	}, nil
-}
-
-// applyQueryOverrides 在 rawURL 的 query 上字段级增删改（value=nil 删，其余继承），返回新 URL。
-func applyQueryOverrides(rawURL string, overrides map[string]*string) (string, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return "", fmt.Errorf("query overrides: 解析 URL 失败: %w", err)
-	}
-	q := u.Query()
-	for k, v := range overrides {
-		if v == nil {
-			q.Del(k)
-		} else {
-			q.Set(k, *v)
-		}
-	}
-	u.RawQuery = q.Encode()
-	return u.String(), nil
-}
-
-// applyBodyFieldOverrides 按 content-type 选 JSON/form 解析，字段级增删改（value=nil 删），其余继承。
-// JSON 体新值按 JSON 解析以保留数字/布尔/对象类型，失败则当字符串。不支持的 content-type 报错。
-func applyBodyFieldOverrides(body []byte, contentType string, overrides map[string]*string) ([]byte, error) {
-	ct := strings.ToLower(contentType)
-	switch {
-	case strings.Contains(ct, "json"):
-		obj := map[string]json.RawMessage{}
-		if len(bytes.TrimSpace(body)) > 0 {
-			if err := json.Unmarshal(body, &obj); err != nil {
-				return nil, fmt.Errorf("body_fields: 原 body 不是 JSON 对象，无法字段级修改（改用整体 body 替换）: %w", err)
-			}
-		}
-		for k, v := range overrides {
-			if v == nil {
-				delete(obj, k)
-				continue
-			}
-			if json.Valid([]byte(*v)) {
-				obj[k] = json.RawMessage(*v)
-			} else {
-				q, _ := json.Marshal(*v)
-				obj[k] = q
-			}
-		}
-		return json.Marshal(obj)
-	case strings.Contains(ct, "x-www-form-urlencoded"), ct == "":
-		vals, err := url.ParseQuery(string(body))
-		if err != nil {
-			return nil, fmt.Errorf("body_fields: 原 body 不是 form-urlencoded（改用整体 body 替换）: %w", err)
-		}
-		for k, v := range overrides {
-			if v == nil {
-				vals.Del(k)
-			} else {
-				vals.Set(k, *v)
-			}
-		}
-		return []byte(vals.Encode()), nil
-	default:
-		return nil, fmt.Errorf("body_fields: 不支持的 content-type %q（仅 JSON / form-urlencoded；其它请用整体 body 替换）", contentType)
-	}
 }

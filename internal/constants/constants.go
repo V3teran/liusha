@@ -23,9 +23,6 @@ const (
 	// ToolTimeoutBrowser 工具执行超时（浏览器自动化）
 	ToolTimeoutBrowser = 180 * time.Second
 
-	// MonitorInterval Monitor Agent 全局评估周期
-	MonitorInterval = 6 * time.Minute
-
 	// LogFlushInterval 日志刷新周期
 	LogFlushInterval = 1 * time.Second
 )

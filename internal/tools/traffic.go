@@ -61,25 +61,25 @@ var listTrafficSchema = json.RawMessage(`{
   }
 }`)
 
-type listTrafficTool struct {
+type trafficListTool struct {
 	registry.BaseTool
 	deps Deps
 }
 
-func newListTrafficTool(deps Deps, timeout time.Duration) *listTrafficTool {
-	t := &listTrafficTool{deps: deps}
+func newTrafficListTool(deps Deps, timeout time.Duration) *trafficListTool {
+	t := &trafficListTool{deps: deps}
 	t.SetTimeout(timeout)
 	return t
 }
 
-func (t *listTrafficTool) Name() string      { return "traffic_list" }
-func (t *listTrafficTool) ShortDesc() string { return "列出本次扫描历史 HTTP 流量摘要" }
-func (t *listTrafficTool) Desc() string {
+func (t *trafficListTool) Name() string      { return "traffic_list" }
+func (t *trafficListTool) ShortDesc() string { return "列出本次扫描历史 HTTP 流量摘要" }
+func (t *trafficListTool) Desc() string {
 	return "列出本次扫描范围内的历史 HTTP 流量摘要，可按 method/path/status 等过滤。"
 }
-func (t *listTrafficTool) Schema() json.RawMessage { return listTrafficSchema }
+func (t *trafficListTool) Schema() json.RawMessage { return listTrafficSchema }
 
-func (t *listTrafficTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
+func (t *trafficListTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
 	var a struct {
 		Source     string `json:"source"`
 		Method     string `json:"method"`
@@ -185,25 +185,25 @@ var viewTrafficSchema = json.RawMessage(`{
   "required": ["id"]
 }`)
 
-type viewTrafficTool struct {
+type trafficViewTool struct {
 	registry.BaseTool
 	deps Deps
 }
 
-func newViewTrafficTool(deps Deps, timeout time.Duration) *viewTrafficTool {
-	t := &viewTrafficTool{deps: deps}
+func newTrafficViewTool(deps Deps, timeout time.Duration) *trafficViewTool {
+	t := &trafficViewTool{deps: deps}
 	t.SetTimeout(timeout)
 	return t
 }
 
-func (t *viewTrafficTool) Name() string      { return "traffic_view" }
-func (t *viewTrafficTool) ShortDesc() string { return "查看单条历史流量完整内容" }
-func (t *viewTrafficTool) Desc() string {
+func (t *trafficViewTool) Name() string      { return "traffic_view" }
+func (t *trafficViewTool) ShortDesc() string { return "查看单条历史流量完整内容" }
+func (t *trafficViewTool) Desc() string {
 	return "取单条历史流量的完整 raw HTTP 请求+响应（headers/body 全量）。"
 }
-func (t *viewTrafficTool) Schema() json.RawMessage { return viewTrafficSchema }
+func (t *trafficViewTool) Schema() json.RawMessage { return viewTrafficSchema }
 
-func (t *viewTrafficTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
+func (t *trafficViewTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
 	var a struct {
 		ID string `json:"id"`
 	}

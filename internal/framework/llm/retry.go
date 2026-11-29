@@ -29,22 +29,6 @@ type RetryOptions struct {
 	Backoff529 time.Duration   // 单值（529 只重试 1 次）
 }
 
-// DefaultRetryOptions 返回内置退避表。429 档取长尾：并发型限流的恢复窗口以十秒计，
-// 短退避只会连撞几次后放弃；四个 Agent 并发调用的场景下，长尾 + 抖动让重试天然错峰。
-// 额度型限流（按小时、按天重置）不在这张表的射程内，由额度窗口冷却处理。
-func DefaultRetryOptions() RetryOptions {
-	return RetryOptions{
-		MaxRetries429: 4,
-		MaxRetries529: 1,
-		MaxRetries5xx: 2,
-		MaxRetriesNet: 2,
-		Backoff429:    []time.Duration{2 * time.Second, 8 * time.Second, 30 * time.Second, 60 * time.Second},
-		Backoff5xx:    []time.Duration{1 * time.Second, 4 * time.Second},
-		BackoffNet:    []time.Duration{1 * time.Second, 3 * time.Second},
-		Backoff529:    0, // 立即重试
-	}
-}
-
 // jitterDuration 等量抖动：在 [d/2, d) 均匀取值。固定退避表让并发调用方
 // 同相位重撞（第一轮全部 1s 后齐发），抖动把重试在时间窗内摊开。
 func jitterDuration(d time.Duration) time.Duration {

@@ -16,7 +16,7 @@ import (
 )
 
 // monitor 的两个工具是监察决策的出入口：
-// GetGlobalStateTool 汇总探索图态势；PublishDecisionTool 的 reject_action
+// TaskSurveyTool 汇总探索图态势；DecisionPublishTool 的 reject_action
 // 直接把动作置为已否决（执行者只认领 open、在途执行随状态变化中断，即真实生效路径）。
 
 func newGraphWithActions(t *testing.T) *explorationgraph.Store {
@@ -50,7 +50,7 @@ func newGraphWithActions(t *testing.T) *explorationgraph.Store {
 	return graph
 }
 
-func TestGetGlobalStateTool_SumsExplorationState(t *testing.T) {
+func TestTaskSurveyTool_SumsExplorationState(t *testing.T) {
 	graph := newGraphWithActions(t)
 	ctx := context.Background()
 
@@ -58,7 +58,7 @@ func TestGetGlobalStateTool_SumsExplorationState(t *testing.T) {
 	logger := zerolog.New(zerolog.NewTestWriter(t))
 	metricsCollector := metrics.NewCollector(graph, "t1", logger)
 
-	tool := NewGetGlobalStateTool(graph, "t1", metricsCollector)
+	tool := NewTaskSurveyTool(graph, "t1", metricsCollector)
 	out, err := tool.Execute(ctx, []byte(`{}`))
 	require.NoError(t, err)
 	require.Empty(t, out.Error)
@@ -74,7 +74,7 @@ func TestGetGlobalStateTool_SumsExplorationState(t *testing.T) {
 
 // 监察者判断「方向已被证伪」「最近提交的假设全部被证伪」「没有待验证的假设」都要看假设：
 // 全局状态按提交先后列出假设的陈述、验证状态与反驳原因；事实观察不在其列。
-func TestGetGlobalStateTool_ListsHypotheses(t *testing.T) {
+func TestTaskSurveyTool_ListsHypotheses(t *testing.T) {
 	graph := newGraphWithActions(t)
 	ctx := context.Background()
 	base := time.Unix(1700000000, 0)
@@ -94,7 +94,7 @@ func TestGetGlobalStateTool_ListsHypotheses(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	tool := NewGetGlobalStateTool(graph, "t1", metrics.NewCollector(graph, "t1", zerolog.Nop()))
+	tool := NewTaskSurveyTool(graph, "t1", metrics.NewCollector(graph, "t1", zerolog.Nop()))
 	out, err := tool.Execute(ctx, []byte(`{}`))
 	require.NoError(t, err)
 	require.Empty(t, out.Error)
@@ -114,7 +114,7 @@ func TestGetGlobalStateTool_ListsHypotheses(t *testing.T) {
 // 监察者判断「线索堆积着没人深挖」「追了总做不完」要看着等跟进的线索：全局状态按创建
 // 先后列出它们，带挂了多久与没做完、被否决的次数；被动作跟进的、已关闭的与普通事实都
 // 不在其列。
-func TestGetGlobalStateTool_ListsOpenLeads(t *testing.T) {
+func TestTaskSurveyTool_ListsOpenLeads(t *testing.T) {
 	graph := newGraphWithActions(t)
 	ctx := context.Background()
 	base := time.Now().Add(-30 * time.Minute)
@@ -155,7 +155,7 @@ func TestGetGlobalStateTool_ListsOpenLeads(t *testing.T) {
 		}, []explorationgraph.Edge{{TaskID: "t1", SrcID: id, Rel: explorationgraph.RelPursues, DstID: "lead-open"}}))
 	}
 
-	tool := NewGetGlobalStateTool(graph, "t1", metrics.NewCollector(graph, "t1", zerolog.Nop()))
+	tool := NewTaskSurveyTool(graph, "t1", metrics.NewCollector(graph, "t1", zerolog.Nop()))
 	out, err := tool.Execute(ctx, []byte(`{}`))
 	require.NoError(t, err)
 	require.Empty(t, out.Error)
@@ -173,10 +173,10 @@ func TestGetGlobalStateTool_ListsOpenLeads(t *testing.T) {
 	assert.Equal(t, 1, got.Vetoes)
 }
 
-func TestPublishDecisionTool_RejectAction_AppliesStateChange(t *testing.T) {
+func TestDecisionPublishTool_RejectAction_AppliesStateChange(t *testing.T) {
 	graph := newGraphWithActions(t)
 	ctx := observedCtx(t, graph, "t1")
-	tool := NewPublishDecisionTool(graph, &replanRecorder{}, "t1")
+	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1")
 
 	out, err := tool.Execute(ctx, decisionArgs(t, Decision{
 		Type: DecisionRejectAction, ActionID: "a-running", Problem: ProblemDuplicate,
@@ -194,7 +194,7 @@ func TestPublishDecisionTool_RejectAction_AppliesStateChange(t *testing.T) {
 
 // 否决带范围：重复只否决这一步，它跟进的线索带着否决理由重新待深挖；偏离目标评判的是
 // 这条线本身，被否决的动作所跟进的线索随之关闭。
-func TestPublishDecisionTool_RejectAction_ScopeSettlesThePursuedLead(t *testing.T) {
+func TestDecisionPublishTool_RejectAction_ScopeSettlesThePursuedLead(t *testing.T) {
 	graph := newGraphWithActions(t)
 	ctx := context.Background()
 	running := explorationgraph.StateRunning
@@ -209,7 +209,7 @@ func TestPublishDecisionTool_RejectAction_ScopeSettlesThePursuedLead(t *testing.
 		}, []explorationgraph.Edge{{TaskID: "t1", SrcID: id, Rel: explorationgraph.RelPursues, DstID: "lead-1"}}))
 	}
 	pursue("a-pursuit-1")
-	tool := NewPublishDecisionTool(graph, &replanRecorder{}, "t1")
+	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1")
 
 	out, err := tool.Execute(observedCtx(t, graph, "t1"), decisionArgs(t, Decision{
 		Type: DecisionRejectAction, ActionID: "a-pursuit-1", Problem: ProblemDuplicate,
@@ -244,7 +244,7 @@ func TestPublishDecisionTool_RejectAction_ScopeSettlesThePursuedLead(t *testing.
 }
 
 // 用户指派的动作体现人的明确意图，监察者无权否决；状态不得改变。
-func TestPublishDecisionTool_RejectAction_SparesUserAssigned(t *testing.T) {
+func TestDecisionPublishTool_RejectAction_SparesUserAssigned(t *testing.T) {
 	graph := newGraphWithActions(t)
 	open := explorationgraph.StateOpen
 	_, err := graph.CreateNode(context.Background(), explorationgraph.Node{
@@ -253,7 +253,7 @@ func TestPublishDecisionTool_RejectAction_SparesUserAssigned(t *testing.T) {
 	})
 	require.NoError(t, err)
 	ctx := observedCtx(t, graph, "t1")
-	tool := NewPublishDecisionTool(graph, &replanRecorder{}, "t1")
+	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1")
 
 	out, err := tool.Execute(ctx, decisionArgs(t, Decision{
 		Type: DecisionRejectAction, ActionID: "a-user", Problem: ProblemOffGoal, EvidenceIDs: []string{"a-user"}, Reason: "偏离",
@@ -265,40 +265,24 @@ func TestPublishDecisionTool_RejectAction_SparesUserAssigned(t *testing.T) {
 	assert.Equal(t, explorationgraph.StateOpen, *node.State)
 }
 
-// running_actions 时长视图是 monitor kill 决策的变量源（此前只给原始时间戳，
-// LLM 无从计算时长，20 分钟 kill 职责空转——e2e 实测 action 跑 30+ 分钟无人杀）。
+// running_actions 只列在途动作的指令（供判断重复与偏离），不带已运行时长：卡死由执行者看门狗处理，
+// 监察者不按时长判断。时长曾是监察者结束动作的决策变量，留着它只会诱导按时长否决长时间深挖的动作。
 func TestRunningActionViews(t *testing.T) {
-	now := time.Now()
 	running := explorationgraph.StateRunning
 	done := explorationgraph.StateCompleted
-	mk := func(id string, st explorationgraph.State, ageMin float64) explorationgraph.Node {
+	mk := func(id string, st explorationgraph.State) explorationgraph.Node {
 		return explorationgraph.Node{
 			ID: id, Kind: core.KindAction, State: &st,
-			Content:   json.RawMessage(`{"instruction":"做某事"}`),
-			UpdatedAt: now.Add(-time.Duration(ageMin * float64(time.Minute))),
+			Content: json.RawMessage(`{"instruction":"做某事"}`),
 		}
 	}
-	actions := []explorationgraph.Node{
-		mk("a-running-30m", running, 30),
-		mk("b-running-2m", running, 2),
-		mk("c-done", done, 99),      // 非 running 不进视图
-		mk("d-future", running, -5), // 时钟偏移防御：负时长归零
-	}
+	actions := []explorationgraph.Node{mk("a-running", running), mk("b-done", done), mk("c-running", running)}
 
-	views := (&GetGlobalStateTool{}).runningActionViews(actions, now)
-	if len(views) != 3 {
-		t.Fatalf("应只含 3 个 running 动作, got %d", len(views))
-	}
-	if views[0].ID != "a-running-30m" || views[0].RunningMinutes < 29.9 || views[0].RunningMinutes > 30.1 {
-		t.Fatalf("30 分钟动作时长应正确计算, got %+v", views[0])
-	}
-	if views[1].RunningMinutes < 1.9 || views[1].RunningMinutes > 2.1 {
-		t.Fatalf("2 分钟动作时长应正确计算, got %+v", views[1])
-	}
-	if views[2].RunningMinutes != 0 {
-		t.Fatalf("时钟偏移应归零, got %+v", views[2])
-	}
-	if views[0].Instruction != "做某事" {
-		t.Fatalf("视图应携带 instruction 供决策上下文, got %+v", views[0])
-	}
+	views := (&TaskSurveyTool{}).runningActionViews(actions)
+	require.Len(t, views, 2, "只含 running 动作")
+	assert.Equal(t, []RunningActionView{{ID: "a-running", Instruction: "做某事"}, {ID: "c-running", Instruction: "做某事"}}, views)
+
+	raw, err := json.Marshal(views[0])
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"id":"a-running","instruction":"做某事"}`, string(raw), "视图不带运行时长")
 }

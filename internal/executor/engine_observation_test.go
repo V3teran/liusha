@@ -37,7 +37,7 @@ func TestObservationOwnership_ByGeneratesEdgeAtWriteTime(t *testing.T) {
 
 	envelope := json.RawMessage(`{"kind":"steps","recipe":{"steps":"do"},"assert":{"description":"see x"}}`)
 
-	// 各 action 走 Engine 写入路径：建观察节点 + 落归属边
+	// 各 action 走 Engine 写入路径：建观察节点 + 落「动作 → 观察」的推导边
 	nodeA, err := engine.createObservationNode(ctx, taskID, "act-A",
 		Observation{Statement: "A 的假设", Category: explorationgraph.CategoryHypothesis, Repro: envelope})
 	if err != nil {

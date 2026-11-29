@@ -110,7 +110,7 @@ func corpusEntryJSON(e corpus.Entry, names map[string]string) gin.H {
 	}
 }
 
-// listQuery 解析列表与分面共用的筛选参数：search、scenario（标识）、general（只看通用）、source。
+// corpusListQuery 解析列表与分面共用的筛选参数：search、scenario（标识）、general（只看通用）、source。
 func corpusListQuery(c *gin.Context) (corpus.ListQuery, bool) {
 	q := corpus.ListQuery{
 		Search:   strings.TrimSpace(c.Query("search")),

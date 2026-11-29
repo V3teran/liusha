@@ -301,7 +301,7 @@ type PlanOutcome struct {
 // 里落两条记录、在时间线上推两次。
 func (e *Engine) planTools(graph *explorationgraph.Store, functionTools []string) []registry.Tool {
 	var out []registry.Tool
-	for _, tool := range []registry.Tool{NewObserveStateTool(graph), NewEvaluateProgressTool(graph)} {
+	for _, tool := range []registry.Tool{NewGraphReadTool(graph), NewProgressEvaluateTool(graph)} {
 		if !allowlist.Allows(functionTools, tool.Name()) {
 			continue
 		}

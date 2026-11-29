@@ -15,7 +15,7 @@ import (
 // 那是常态而非故障，非空时透出到 Status 供页面提示（如密文解不开）。
 type ModelSource func(ctx context.Context) (Models, string)
 
-// StaticModels 把固定模型包成 ModelSource（测试与「密钥恒定」的装配用）。
+// StaticModels 把固定模型包成 ModelSource（测试用：生产装配按次现取，见 ModelSource）。
 func StaticModels(m Models) ModelSource {
 	return func(context.Context) (Models, string) { return m, "" }
 }

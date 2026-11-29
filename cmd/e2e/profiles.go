@@ -26,8 +26,8 @@ var profiles = map[string]profile{
 	// full 综合扫描：开放性 brief，不剧透漏洞类型/路径。
 	// 压测 LLM 自主 recon 能力 + 多攻击面 spawn 决策。
 	//
-	// - MinObjectives=1: 单根 objective（onboard 幂等去重后每任务 1 个根目标；
-	//   次级目标由 Result 派生——0 result 时 1 即诚实上限，阈值 2 是双根 bug 时代的失真标定）
+	// - MinObjectives=1: 单根 objective（根目标随任务创建、每任务唯一；
+	//   派生目标由结果分析提出——0 result 时 1 即诚实上限）
 	// - MinActions=10: 综合扫描需要更多探索动作（recon + 多种利用方式）
 	// - MinResults=3: 2026-10-02 按实测重标（LLM 判定晋升链全通后单轮实产 4 result；
 	//   5 是晋升链断裂时代的拍脑袋值——refute 率高是质量闸门正常工作，不该用高阈值逼迫放水）

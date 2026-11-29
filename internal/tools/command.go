@@ -26,26 +26,26 @@ var runCommandSchema = json.RawMessage(`{
   "required": ["command"]
 }`)
 
-type runCommandTool struct {
+type commandRunTool struct {
 	registry.BaseTool
 	deps Deps
 }
 
-// newRunCommandTool 构造 command_run。超时钳制上限与工具结果窗口都来自 runtime 配置（出厂值
+// newCommandRunTool 构造 command_run。超时钳制上限与工具结果窗口都来自 runtime 配置（出厂值
 // 在 config.yaml，热改值在系统设置），装配处必须给出——工具不再内置出厂值的第二份：配置改了
 // 它不会跟着变，留着只会让人以为「没配也行」。
-func newRunCommandTool(deps Deps, timeout time.Duration) *runCommandTool {
+func newCommandRunTool(deps Deps, timeout time.Duration) *commandRunTool {
 	if deps.StepToolTimeoutSeconds <= 0 || deps.OutputWindowBytes <= 0 || timeout <= 0 {
 		panic("command_run 需要 runtime.step_tool_timeout_seconds 与 runtime.tool_output_window_bytes（均须为正，注册表级超时同源）：装配处未给出配置值")
 	}
-	t := &runCommandTool{deps: deps}
+	t := &commandRunTool{deps: deps}
 	t.SetTimeout(timeout)
 	return t
 }
 
-func (t *runCommandTool) Name() string      { return "command_run" }
-func (t *runCommandTool) ShortDesc() string { return "在沙箱内执行 shell 命令" }
-func (t *runCommandTool) Desc() string {
+func (t *commandRunTool) Name() string      { return "command_run" }
+func (t *commandRunTool) ShortDesc() string { return "在沙箱内执行 shell 命令" }
+func (t *commandRunTool) Desc() string {
 	desc := "在沙箱内执行完整 shell 命令（管道/重定向/环境变量），跑外部 CLI 工具。命令以 root 身份执行，sudo 不可用也无必要；预装清单外的命令也能写，但未安装的会报 command not found。" +
 		" 输出很长时你看到的只是开头和结尾，结果末尾写着总字节数和完整输出的文件路径：需要中间的内容就用 sed -n、grep 分段读那个文件，不要重跑命令。"
 	// 对外可达性契约：不告知时 LLM 会随手挑端口起监听（端口未对外发布时目标连
@@ -66,9 +66,9 @@ func (t *runCommandTool) Desc() string {
 	}
 	return desc
 }
-func (t *runCommandTool) Schema() json.RawMessage { return runCommandSchema }
+func (t *commandRunTool) Schema() json.RawMessage { return runCommandSchema }
 
-func (t *runCommandTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
+func (t *commandRunTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
 	var a struct {
 		Command        string `json:"command"`
 		TimeoutSeconds int    `json:"timeout_seconds"`

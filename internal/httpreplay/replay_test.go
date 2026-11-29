@@ -31,7 +31,7 @@ func TestReplay_TransportFailureIsMarked(t *testing.T) {
 
 	for name, u := range map[string]string{"EOF": hang.URL + "/search?q=x", "refused": refused} {
 		t.Run(name, func(t *testing.T) {
-			_, err := Replay(context.Background(), Source{Method: "GET", URL: u, Headers: json.RawMessage(`{}`)}, Overrides{})
+			_, err := Replay(context.Background(), Source{Method: "GET", URL: u, Headers: json.RawMessage(`{}`)})
 			if !errors.Is(err, ErrTransport) {
 				t.Fatalf("传输失败应带 ErrTransport，得 %v", err)
 			}
@@ -41,7 +41,7 @@ func TestReplay_TransportFailureIsMarked(t *testing.T) {
 
 // TestReplay_MalformedSourceIsNotTransport：请求本身构造不出来是确定性缺陷，不是传输失败。
 func TestReplay_MalformedSourceIsNotTransport(t *testing.T) {
-	_, err := Replay(context.Background(), Source{Method: "GET", URL: "http://127.0.0.1/", Headers: json.RawMessage(`[1,2]`)}, Overrides{})
+	_, err := Replay(context.Background(), Source{Method: "GET", URL: "http://127.0.0.1/", Headers: json.RawMessage(`[1,2]`)})
 	if err == nil || errors.Is(err, ErrTransport) {
 		t.Fatalf("headers 非法应报错且不标传输失败，得 %v", err)
 	}

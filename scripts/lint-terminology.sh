@@ -194,6 +194,25 @@ FORBIDDEN=(
   'get_global_state'
   'publish_decision'
   'replay_for_verification'
+  # 工具的 Go 类型与构造函数随工具名同为「对象_动词」语序（GraphReadTool、credentialReadTool……），旧语序不得回流。
+  'ObserveStateTool'
+  'EvaluateProgressTool'
+  'GetGlobalStateTool'
+  'PublishDecisionTool'
+  'driveBrowserTool'
+  'runCommandTool'
+  'searchCorpusTool'
+  'readCredentialsTool'
+  'writeCredentialTool'
+  'readSkillTool'
+  'listTrafficTool'
+  'viewTrafficTool'
+  # 已删除的旧概念：任务开局的 onboard（根目标改随任务创建）、探索图的「归属」关系（只剩推导、滋生、
+  #   跟进三种）、监察者按运行时长结束动作（移交执行者看门狗）、框架内置的第二份退避表（出厂值只在 config.yaml）。
+  'onboard'
+  '归属边'
+  'running_minutes'
+  'DefaultRetryOptions'
   # 接口路径与资源命名对齐（迁移见升级说明）：模型调用记录的列表、单条不再带 search / detail；
   #   档位路由的列表与单行是同一个资源 routes；发起对话挂在 /conversations 下；列表接口的文本筛选
   #   参数统一叫 search。旧路径与旧参数名不得回流。

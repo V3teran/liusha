@@ -97,7 +97,7 @@ func (o *execOutput) publish() ([]sandbox.Attachment, []string) {
 		name := e.Name()
 		staged := filepath.Join(o.dir, name)
 		if isCaptureFile(name) {
-			// 输出留档由收集器直接写进 out/（见 execCapture），不是本次执行的产物：它可能已在
+			// 输出留档由收集器直接写进 out/（见 exec_capture.go），不是本次执行的产物：它可能已在
 			// out/ 顶层、被本执行的暂存目录预置进来（甚至别次执行仍在写入），收编会把可能巨大
 			// 的文件 base64 进响应。模型经 cwd 或绝对路径照常能读它。
 			continue

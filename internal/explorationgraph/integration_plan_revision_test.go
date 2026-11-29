@@ -157,7 +157,7 @@ func TestActionHangsOnDirectionPostgres(t *testing.T) {
 	assert.Equal(t, map[string]string{underID: liveID, fallbackID: rootID}, ownership)
 }
 
-// TestTransitionStateKeepsIdentityPostgres 锁定 PG 端的元数据合并语义：带原因的
+// TestRejectAndWatermarkKeepIdentityPostgres 锁定 PG 端的元数据合并语义：带原因的
 // 否决与分析水位都只合并各自的键（state_reason / rejected_by、analyzed）：整体替换
 // metadata 会抹掉节点的来源、优先级等身份字段，而内存后端是合并语义，单测看不出来。
 func TestRejectAndWatermarkKeepIdentityPostgres(t *testing.T) {
