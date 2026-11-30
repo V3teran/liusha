@@ -3,10 +3,10 @@ package metrics
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
-	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -14,160 +14,53 @@ import (
 	"github.com/V3teran/liusha/internal/framework/core"
 )
 
-func TestMetricsCollector_Update(t *testing.T) {
-	ctx := context.Background()
-	graph := explorationgraph.NewMemoryStore()
-	taskID := "test-task"
-	logger := zerolog.New(zerolog.NewTestWriter(t))
-
-	collector := NewCollector(graph, taskID, logger)
-
-	// 创建一些 actions
-	for i := 0; i < 5; i++ {
-		action := explorationgraph.Node{
-			ID:      "action-" + string(rune(i)),
-			TaskID:  taskID,
-			Kind:    core.KindAction,
-			Content: json.RawMessage(`{}`),
-		}
-		_, err := graph.CreateNode(ctx, action)
+func addNodes(t *testing.T, g *explorationgraph.Store, kind core.NodeKind, n int, at time.Time) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		_, err := g.CreateNode(context.Background(), explorationgraph.Node{
+			ID: fmt.Sprintf("%s-%d-%d", kind, at.UnixNano(), i), TaskID: "t", Kind: kind,
+			Content: json.RawMessage(`{}`), CreatedAt: at,
+		})
 		require.NoError(t, err)
 	}
-
-	// 创建一些 results
-	for i := 0; i < 3; i++ {
-		result := explorationgraph.Node{
-			ID:      "result-" + string(rune(i)),
-			TaskID:  taskID,
-			Kind:    core.KindResult,
-			Content: json.RawMessage(`{}`),
-		}
-		_, err := graph.CreateNode(ctx, result)
-		require.NoError(t, err)
-	}
-
-	// 更新指标
-	err := collector.Update(ctx)
-	require.NoError(t, err)
-
-	// 获取指标
-	metrics := collector.Snapshot()
-
-	// 验证指标
-	assert.Equal(t, 5.0, metrics.ActionRatePerHour, "应该有 5 actions/hour")
-	assert.Equal(t, 3.0, metrics.ResultRatePerHour, "应该有 3 results/hour")
-	assert.Greater(t, metrics.AvgResultActionRatio, 0.0, "比率应该大于 0")
-
-	t.Logf("指标: %+v", metrics)
 }
 
-func TestMetricsCollector_IncrementalUpdate(t *testing.T) {
-	ctx := context.Background()
-	graph := explorationgraph.NewMemoryStore()
-	taskID := "test-task"
-	logger := zerolog.New(zerolog.NewTestWriter(t))
+func TestSnapshot_CountsTheLastHour(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	g := explorationgraph.NewMemoryStore()
+	addNodes(t, g, core.KindAction, 10, now.Add(-10*time.Minute))
+	addNodes(t, g, core.KindResult, 1, now.Add(-5*time.Minute))
+	c := &Collector{graph: g, taskID: "t", now: func() time.Time { return now }}
 
-	collector := NewCollector(graph, taskID, logger)
-
-	// 第一次更新：3 个 actions
-	for i := 0; i < 3; i++ {
-		action := explorationgraph.Node{
-			ID:      "action-1-" + string(rune(i)),
-			TaskID:  taskID,
-			Kind:    core.KindAction,
-			Content: json.RawMessage(`{}`),
-		}
-		_, err := graph.CreateNode(ctx, action)
-		require.NoError(t, err)
-	}
-
-	err := collector.Update(ctx)
+	s, err := c.Snapshot(context.Background())
 	require.NoError(t, err)
-
-	metrics1 := collector.Snapshot()
-	assert.Equal(t, 3.0, metrics1.ActionRatePerHour)
-
-	// 第二次更新：再添加 2 个 actions
-	time.Sleep(100 * time.Millisecond) // 确保时间戳不同
-	for i := 0; i < 2; i++ {
-		action := explorationgraph.Node{
-			ID:      "action-2-" + string(rune(i)),
-			TaskID:  taskID,
-			Kind:    core.KindAction,
-			Content: json.RawMessage(`{}`),
-		}
-		_, err := graph.CreateNode(ctx, action)
-		require.NoError(t, err)
-	}
-
-	err = collector.Update(ctx)
-	require.NoError(t, err)
-
-	metrics2 := collector.Snapshot()
-	assert.Equal(t, 5.0, metrics2.ActionRatePerHour, "应该累计到 5 actions/hour")
-
-	t.Logf("第一次: %+v", metrics1)
-	t.Logf("第二次: %+v", metrics2)
+	assert.Equal(t, 10.0, s.ActionRatePerHour)
+	assert.Equal(t, 1.0, s.ResultRatePerHour)
+	assert.InDelta(t, 0.1, s.AvgResultActionRatio, 1e-9)
 }
 
-func TestMetricsCollector_EmptyGraph(t *testing.T) {
-	ctx := context.Background()
-	graph := explorationgraph.NewMemoryStore()
-	taskID := "test-task"
-	logger := zerolog.New(zerolog.NewTestWriter(t))
+// 速率按节点的创建时间算：续跑时读到的两小时前的动作不是「本小时」的；没有新节点时窗口
+// 照样往前走，过了一小时旧值自然归零（不必等下一次写入才淘汰）。
+func TestSnapshot_OldNodesAgeOut(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	g := explorationgraph.NewMemoryStore()
+	addNodes(t, g, core.KindAction, 3, now.Add(-2*time.Hour))
+	addNodes(t, g, core.KindAction, 2, now.Add(-30*time.Minute))
+	c := &Collector{graph: g, taskID: "t", now: func() time.Time { return now }}
 
-	collector := NewCollector(graph, taskID, logger)
-
-	// 空图
-	err := collector.Update(ctx)
+	s, err := c.Snapshot(context.Background())
 	require.NoError(t, err)
+	assert.Equal(t, 2.0, s.ActionRatePerHour, "两小时前的动作不计入")
 
-	metrics := collector.Snapshot()
-
-	// 验证空指标
-	assert.Equal(t, 0.0, metrics.ActionRatePerHour)
-	assert.Equal(t, 0.0, metrics.ResultRatePerHour)
-	assert.Equal(t, 0.0, metrics.AvgResultActionRatio)
+	c.now = func() time.Time { return now.Add(time.Hour) }
+	s, err = c.Snapshot(context.Background())
+	require.NoError(t, err)
+	assert.Zero(t, s.ActionRatePerHour, "一小时没有新动作，速率归零")
+	assert.Zero(t, s.AvgResultActionRatio)
 }
 
-func TestMetricsCollector_Ratio(t *testing.T) {
-	ctx := context.Background()
-	graph := explorationgraph.NewMemoryStore()
-	taskID := "test-task"
-	logger := zerolog.New(zerolog.NewTestWriter(t))
-
-	collector := NewCollector(graph, taskID, logger)
-
-	// 创建 10 个 actions
-	for i := 0; i < 10; i++ {
-		action := explorationgraph.Node{
-			ID:      "action-" + string(rune(i)),
-			TaskID:  taskID,
-			Kind:    core.KindAction,
-			Content: json.RawMessage(`{}`),
-		}
-		_, err := graph.CreateNode(ctx, action)
-		require.NoError(t, err)
-	}
-
-	// 创建 1 个 result
-	result := explorationgraph.Node{
-		ID:      "result-1",
-		TaskID:  taskID,
-		Kind:    core.KindResult,
-		Content: json.RawMessage(`{}`),
-	}
-	_, err := graph.CreateNode(ctx, result)
+func TestSnapshot_EmptyGraph(t *testing.T) {
+	s, err := NewCollector(explorationgraph.NewMemoryStore(), "t").Snapshot(context.Background())
 	require.NoError(t, err)
-
-	// 更新指标
-	err = collector.Update(ctx)
-	require.NoError(t, err)
-
-	metrics := collector.Snapshot()
-
-	// 验证比率 = 1/10 = 0.1
-	assert.InDelta(t, 0.1, metrics.AvgResultActionRatio, 0.01, "比率应该约为 0.1")
-
-	t.Logf("指标: %+v", metrics)
+	assert.Equal(t, Snapshot{}, s)
 }

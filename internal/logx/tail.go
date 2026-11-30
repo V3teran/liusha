@@ -15,8 +15,10 @@ import (
 // ── 日志文件视图（「服务器日志」页数据面）────────────────────────────────────────
 // 写入端（New）把每进程日志落为 dir/{process}.log 的 JSON lines；本文件是同一
 // 布局的读取端：从文件尾部取窗口、逐行解析、按筛选保留最新 limit 条。
-// 游标（字节偏移）支撑增量轮询：客户端带上次响应的 cursors，之后每轮只读增量
-// 字节；文件比游标短（lumberjack 轮转/外部截断）时对该进程置 reset 整段重取。
+// 游标（文件身份 + 字节偏移）支撑增量轮询：客户端带上次响应的 cursors，之后每轮只读
+// 增量字节。文件身份变了（lumberjack 轮转：旧文件改名、新建同名文件）或文件比游标短
+// （外部截断）时对该进程置 reset、从文件开头重取——只看长度认不出轮转：页面长时间不轮询，
+// 新文件早已长过旧游标，旧偏移会落进新文件中间、漏掉开头。
 // 不引入第二日志事实源——UI 看到的与文件落地的永远一致。
 
 // ViewProcesses 是日志视图的进程域：进程名即 liusha 子命令名。serve 是单进程全组件
@@ -53,6 +55,13 @@ type Entry struct {
 	Fields   map[string]any `json:"fields,omitempty"`
 }
 
+// Cursor 是一个进程日志的续读点：File 是读到的那个文件的身份（取不到或文件不存在时为空，
+// 只按长度判断轮转），Offset 是其中下一次开始读的字节偏移。客户端原样回传，不解读 File。
+type Cursor struct {
+	File   string `json:"file"`
+	Offset int64  `json:"offset"`
+}
+
 // ReadQuery 描述一次尾读。Cursors 缺项的进程做尾窗口冷读（首次加载/筛选变化）。
 type ReadQuery struct {
 	// Processes 是 ViewProcesses 的子集；空 = 全部。
@@ -61,14 +70,14 @@ type ReadQuery struct {
 	Instance  string // 等值：pid@host；空 = 不筛
 	Search    string // 跨 message/error/caller/service/instance/fields 的大小写不敏感子串；空 = 不筛
 	Limit     int    // 每进程保留的最新条数
-	Cursors   map[string]int64
+	Cursors   map[string]Cursor
 }
 
 // ReadResult 里 Entries 跨进程按时间升序；Reset/Truncated 列进程名（缺省为空表）。
 type ReadResult struct {
-	Entries []Entry          `json:"entries"`
-	Cursors map[string]int64 `json:"cursors"`
-	// Reset：文件比游标短（轮转/截断），该进程数据已在本响应整段重取。
+	Entries []Entry           `json:"entries"`
+	Cursors map[string]Cursor `json:"cursors"`
+	// Reset：游标作废（文件已轮转或被截断），该进程数据已在本响应从文件开头重取。
 	Reset []string `json:"reset"`
 	// Truncated：更早的匹配行可能存在但未返回（只扫到尾窗口，或窗口内匹配超过
 	// Limit 丢了旧条）。冷窗口语义的诚实信号，前端据此提示「窗口外未加载」。
@@ -118,7 +127,7 @@ func (r *Reader) ReadLogs(q ReadQuery) (ReadResult, error) {
 	}
 	res := ReadResult{
 		Entries:   []Entry{},
-		Cursors:   make(map[string]int64, len(names)),
+		Cursors:   make(map[string]Cursor, len(names)),
 		Reset:     []string{},
 		Truncated: []string{},
 	}
@@ -148,25 +157,28 @@ func (r *Reader) ReadLogs(q ReadQuery) (ReadResult, error) {
 // 性能关键：先只做行边界字节扫描（GB/s 级），再从尾部倒序解析、凑满 limit
 // 即停——大文件的窗口内可能有几十万行，全量 json 解析只为了取最新几百条
 // 是数量级浪费；只有罕见的「筛选极少命中」才退化为整窗解析。
-func (r *Reader) readProcess(name string, q ReadQuery) (entries []Entry, next int64, reset, truncated bool, err error) {
+func (r *Reader) readProcess(name string, q ReadQuery) (entries []Entry, next Cursor, reset, truncated bool, err error) {
 	f, err := os.Open(r.filePath(name))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, 0, false, false, nil
+			return nil, Cursor{}, false, false, nil
 		}
-		return nil, 0, false, false, err
+		return nil, Cursor{}, false, false, err
 	}
 	defer func() { _ = f.Close() }()
 
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, 0, false, false, err
+		return nil, Cursor{}, false, false, err
 	}
 	size := fi.Size()
+	id := fileIdentity(f, fi)
 
-	cursor := q.Cursors[name]
-	if cursor > size {
-		// 文件比上次续读点短：已轮转/被截断，老游标作废、整段重取。
+	prev := q.Cursors[name]
+	cursor := prev.Offset
+	// 游标指向的不是这个文件（已轮转），或文件比续读点短（被截断）：老游标作废、从开头重取。
+	// 游标没有文件身份（上次文件还不存在，或平台取不到身份）时只能按长度判断。
+	if (prev.File != "" && prev.File != id) || cursor > size {
 		reset = true
 		cursor = 0
 	}
@@ -176,13 +188,13 @@ func (r *Reader) readProcess(name string, q ReadQuery) (entries []Entry, next in
 		truncated = start > cursor
 	}
 	if start >= size {
-		return []Entry{}, size, reset, truncated, nil
+		return []Entry{}, Cursor{File: id, Offset: size}, reset, truncated, nil
 	}
 
 	buf := make([]byte, size-start)
 	n, err := f.ReadAt(buf, start)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, 0, false, false, err
+		return nil, Cursor{}, false, false, err
 	}
 	buf = buf[:n] // stat 与 read 之间文件可能变短（轮转竞态），按实读截断
 
@@ -224,10 +236,9 @@ func (r *Reader) readProcess(name string, q ReadQuery) (entries []Entry, next in
 
 	// 续读点 = 最后一个完整行的行尾。尾行没有 \n 说明正在被写入，本轮不取，
 	// 游标停在它行首，写完整后下一轮读回；窗口内一个完整行都没有则游标不动。
+	next = Cursor{File: id, Offset: start}
 	if len(newlines) > 0 {
-		next = start + int64(newlines[len(newlines)-1]) + 1
-	} else {
-		next = start
+		next.Offset = start + int64(newlines[len(newlines)-1]) + 1
 	}
 	return entries, next, reset, truncated, nil
 }

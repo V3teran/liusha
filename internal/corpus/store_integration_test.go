@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -553,43 +554,82 @@ func TestSearch_FollowsLiveModelSource(t *testing.T) {
 	}
 }
 
-// TestResetVectors 锁定换向量模型时的收口语义：有向量的条目全部清空（旧模型向量作废），
-// 无向量的条目不受影响；清空后 pendingIndex 能重新扫到它们（补齐循环按新模型重嵌）。
-func TestResetVectors(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
+// switchableService 返回模型来源可热换的服务（模拟「模型」页改了检索模型）。
+func switchableService(t *testing.T, initial Models) (*Service, *Store, func(Models)) {
+	t.Helper()
+	store := NewStore(dbtest.NewPgPool(t))
+	var mu sync.Mutex
+	cur := initial
+	src := func(context.Context) (Models, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur, ""
 	}
-	e, _, _ := semanticModels()
-	kb, store := newService(t, e)
-	a := mustCreate(t, kb, Draft{Title: "条目一", Content: "内容一"})
-	b := mustCreate(t, kb, Draft{Title: "条目二", Content: "内容二"})
-	_ = b
+	set := func(m Models) {
+		mu.Lock()
+		defer mu.Unlock()
+		cur = m
+	}
+	return NewService(store, src, nil, zerolog.Nop()), store, set
+}
 
-	// 语义服务下两条都带着向量；重置应全部作废
-	n, err := kb.ResetVectors(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 2 {
-		t.Fatalf("两条都应被作废, got %d", n)
-	}
-	st, err := store.indexStats(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Pending != 2 {
-		t.Fatalf("两条都应回到待补齐: %+v", st)
-	}
-	// 重嵌后恢复
-	if _, err = kb.IndexPending(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{a.ID, b.ID} {
-		got, err := store.get(context.Background(), id)
-		if err != nil || !got.Indexed {
-			t.Fatalf("重嵌后应恢复向量(Indexed) id=%s: %+v err=%v", id, got, err)
-		}
-	}
+func namedModels(name string) Models {
+	return Models{Embedder: &fakeEmbedder{}, Reranker: &fakeReranker{}, EmbeddingModel: name, RerankModel: "fake-rerank"}
+}
+
+// 换向量模型：旧模型算的向量对新模型是错的。换了之后它们算待补齐、不进语义召回，补齐按新模型
+// 重嵌——不靠保存配置时另外作废一遍（那一步与保存不在一个事务里，中间的空档里迟到的写入会把
+// 旧向量写回）。只认向量是哪个模型算的。
+func TestEmbeddingModelSwitch_OldVectorsStaleUntilReembedded(t *testing.T) {
+	ctx := context.Background()
+	kb, store, set := switchableService(t, namedModels("embed-a"))
+	e := mustCreate(t, kb, Draft{Title: "诱饵串不提交", Content: "带 fake 字样的串是诱饵"})
+	require.True(t, e.Indexed)
+
+	set(namedModels("embed-b"))
+	st, err := kb.Status(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, IndexStats{Total: 1, Pending: 1}, st.Index, "旧模型的向量对新模型算待补齐")
+	got, _, err := kb.Get(ctx, e.ID)
+	require.NoError(t, err)
+	assert.False(t, got.Indexed)
+	dense, err := store.recallDense(ctx, (&fakeEmbedder{}).vec("诱饵"), "embed-b", Scope{}, 10)
+	require.NoError(t, err)
+	assert.Empty(t, dense, "旧模型的向量不进新模型的向量召回")
+
+	n, err := kb.IndexPending(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	st, err = kb.Status(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, st.Index.Pending)
+	dense, err = store.recallDense(ctx, (&fakeEmbedder{}).vec("诱饵"), "embed-b", Scope{}, 10)
+	require.NoError(t, err)
+	assert.Len(t, dense, 1)
+}
+
+// 换模型之前开始的补齐迟到地写回旧模型的向量：它不得把条目记成已按新模型建好索引。
+func TestIndexPending_LateWriteUnderOldModelStaysPending(t *testing.T) {
+	ctx := context.Background()
+	kb, store, _ := switchableService(t, namedModels("embed-b"))
+	stale := namedModels("embed-a")
+	staleEmb := stale.Embedder.(*fakeEmbedder)
+	lagging := NewService(store, StaticModels(stale), nil, zerolog.Nop())
+
+	staleEmb.fail.Store(true)
+	mustCreate(t, lagging, Draft{Title: "基线", Content: "先取基线再比较"})
+	staleEmb.fail.Store(false)
+	// 旧模型的补齐（换配置之前就开始了）此刻才写回
+	n, err := lagging.IndexPending(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	st, err := kb.Status(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, st.Index.Pending, "旧模型写回的向量对当前模型仍是待补齐")
+	n, err = kb.IndexPending(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "当前模型的补齐把它重嵌")
 }
 
 // recordingHealth 记录 Degraded / Healthy 的调用序列。
@@ -638,4 +678,37 @@ func TestSearch_ReportsSemanticHealth(t *testing.T) {
 	if len(health.events) != before {
 		t.Fatalf("字面路径不应上报: %v", health.events)
 	}
+}
+
+// 补齐在写锁下进行：api 的即时补齐与 runner 的巡检同时跑时，不重复向量化同一批条目，按旧模型
+// 开始的一方也不会覆盖另一方刚写下的新模型向量。锁被占着时补齐等它释放。
+func TestIndexPending_RunsUnderWriteLock(t *testing.T) {
+	models, emb, _ := semanticModels()
+	s, _ := newService(t, models)
+	ctx := context.Background()
+	emb.fail.Store(true)
+	mustCreate(t, s, Draft{Title: "解码", Content: "先解码再比较"})
+	emb.fail.Store(false)
+
+	held, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		_ = s.Exclusive(ctx, func(context.Context) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	done := make(chan int, 1)
+	go func() {
+		n, _ := s.IndexPending(ctx)
+		done <- n
+	}()
+	select {
+	case <-done:
+		t.Fatal("写锁被占着时补齐不应进行")
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	assert.Equal(t, 1, <-done)
 }

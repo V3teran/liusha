@@ -141,7 +141,8 @@ func singleValueHeaders(h map[string]string) map[string][]string {
 	return out
 }
 
-// writeHeaderLines 稳定输出 header 行：跳过逐跳/编码相关头（body 已解码），按需补 Host / Content-Length。
+// writeHeaderLines 稳定输出 header 行：跳过逐跳头与长度（按实际 body 重算），按需补 Host / Content-Length。
+// Content-Encoding 照实输出：快照正文解压成功时采集侧已删掉它，留着的就是正文仍是编码字节。
 // key 按字典序输出保证可复现；每个多值 header 独立成行（Set-Cookie 等 RFC 6265 语义）。
 func writeHeaderLines(b *strings.Builder, headers map[string][]string, bodyLen int, host string) {
 	keys := make([]string, 0, len(headers))
@@ -149,8 +150,8 @@ func writeHeaderLines(b *strings.Builder, headers map[string][]string, bodyLen i
 	for k := range headers {
 		lk := strings.ToLower(k)
 		switch lk {
-		case "content-encoding", "transfer-encoding":
-			continue // body 已解压/去分块，保留会让再解析误判
+		case "transfer-encoding":
+			continue // body 已去分块，保留会让再解析误判
 		case "content-length":
 			continue // 按实际 body 重算，避免与截断后长度不符
 		case "host":

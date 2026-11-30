@@ -39,3 +39,12 @@ func TestAssertion_HeaderPredicates(t *testing.T) {
 		})
 	}
 }
+
+// 响应体被截断时「不含某串」无从确认：后面没读到的部分可能就有。
+func TestAssertionEval_BodyNotContainsOnTruncatedBodyFails(t *testing.T) {
+	a := Assertion{BodyNotContains: []string{"error-marker"}}
+	passed, reasons := a.eval(httpreplay.Result{StatusCode: 200, ResponseBody: []byte("ok"), Truncated: true}, 1)
+	if passed {
+		t.Fatalf("截断的响应上 body_not_contains 不应判通过: %v", reasons)
+	}
+}

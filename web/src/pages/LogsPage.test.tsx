@@ -39,7 +39,7 @@ function makeProcess(overrides: Partial<LogProcessInfo> = {}): LogProcessInfo {
 }
 
 function makeResponse(entries: LogEntry[]): LogReadResponse {
-  return { entries, cursors: { api: 4096 }, reset: [], truncated: [] }
+  return { entries, cursors: { api: { file: '1000004-2a', offset: 4096 } }, reset: [], truncated: [] }
 }
 
 // React Query 需要 Provider；筛选态走 URL 需要 Router（对齐 FindingsPage 测试模式）。
@@ -66,6 +66,29 @@ describe('LogsPage', () => {
     mockedListLogProcesses.mockResolvedValue({
       processes: [makeProcess(), makeProcess({ name: 'proxy' })],
     })
+  })
+
+  // 续读时文件已轮转：旧日志被换成新文件开头起的内容，计数旁提示哪个进程轮转了，不悄悄换掉
+  it('增量续读遇到日志轮转：提示已从新文件开头重读', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      mockedReadLogs.mockResolvedValueOnce(makeResponse([makeEntry({ message: '轮转前' })]))
+      mockedReadLogs.mockResolvedValueOnce({
+        ...makeResponse([makeEntry({ offset: 0, message: '新文件第一条' })]),
+        reset: ['api'],
+      })
+      mockedReadLogs.mockResolvedValue(makeResponse([]))
+      renderPage()
+      expect(await screen.findByText('轮转前')).toBeTruthy()
+      expect(screen.queryByText(/日志已轮转/)).toBeNull()
+
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(await screen.findByText('新文件第一条')).toBeTruthy()
+      expect(screen.queryByText('轮转前')).toBeNull()
+      expect(screen.getByText(/api 日志已轮转，已从新文件开头重读/)).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('冷读渲染日志行（时间/级别/进程·实例/消息/caller）', async () => {

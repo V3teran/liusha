@@ -36,7 +36,7 @@ function ConsumerRow({ c }: { c: TrafficConsumer }) {
   )
 }
 
-// 流量详情面板（Burp 式）：按需出现在列表下方，展示单条完整流量。仅在选中某行后由页面挂载。
+// 流量详情面板：按需出现在列表下方，展示单条完整流量。仅在选中某行后由页面挂载。
 // 顶部元信息行（#序号 · 方法 · 状态 · URL · 时间 + 关闭按钮）让详情区自明「我在看哪条」——
 // 翻页/换筛选后选中行不在本页时（孤儿报文场景）仍可辨认，列表滚动后选中行滚出视口同理。
 // 其下为消费任务列表（M:N，空则隐藏；每个任务带它的跳转）；再下为请求/响应两块整条报文文本（各自带 原文/美化 切换）。
@@ -94,7 +94,7 @@ export function TrafficDetailPane({ detail, loading, error, onRetry, onClose }: 
           </section>
         )}
 
-        {/* 请求/响应：默认左右并排便于对照（Burp 做法）；仅极窄屏（<md）纵向堆叠避免字段截断。 */}
+        {/* 请求/响应：默认左右并排便于对照；仅极窄屏（<md）纵向堆叠避免字段截断。 */}
         <div className="grid min-w-0 gap-4 md:grid-cols-2">
           <RawMessageBlock title="请求" raw={detail.request_raw} emptyHint="无请求报文" />
           <RawMessageBlock title="响应" raw={detail.response_raw} emptyHint="无响应报文" />

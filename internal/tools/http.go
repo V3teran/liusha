@@ -42,6 +42,9 @@ var httpRequestSchema = json.RawMessage(`{
 const (
 	httpReqMaxTimeout   = 120
 	httpRespBodySnippet = 4096 // 回给 LLM 的响应体截断
+	// httpToolOverhead 是请求之外的收尾时间（流量落库、会话写回凭证库）：工具的外层时限 =
+	// 单次请求上限 + 它，外层不先于请求自己的时限掐断合法的慢响应。
+	httpToolOverhead = 10 * time.Second
 )
 
 // httpRequestTool 自带 per-task cookie jar 与凭证库（credential store）双向集成：
@@ -60,6 +63,11 @@ type httpRequestTool struct {
 	mu          sync.Mutex
 	jar         map[string]string // "host|name" → value（缓存）
 	lastWritten map[string]string // host → 上次写入 store 的 Cookie 头（防抖）
+
+	// syncMu 串行化凭证库的「读 → 合并 → 写」：同一任务的并行请求共用这个工具实例，各自的
+	// 写回交错时，较早那次的慢写会把库里较新的 Cookie 盖回旧值（后续请求优先注入库里的值），
+	// 具名身份的增量合并也会丢掉另一次的更新。会话写回在锁内取 jar 快照，最后写的总是最新值。
+	syncMu sync.Mutex
 }
 
 // sessionIdentityName 返回本 task 的自动会话身份名——命名权威在 credential
@@ -70,9 +78,9 @@ func sessionIdentityName(taskID string) string {
 	return credential.SessionIdentityName(taskID)
 }
 
-func newHTTPRequestTool(deps Deps, timeout time.Duration) *httpRequestTool {
+func newHTTPRequestTool(deps Deps) *httpRequestTool {
 	t := &httpRequestTool{deps: deps, jar: map[string]string{}, lastWritten: map[string]string{}}
-	t.SetTimeout(timeout)
+	t.SetTimeout(httpReqMaxTimeout*time.Second + httpToolOverhead)
 	return t
 }
 
@@ -300,8 +308,11 @@ func (t *httpRequestTool) syncNamedIdentityCookies(ctx context.Context, host, na
 	if t.deps.Creds == nil || host == "" {
 		return
 	}
+	t.syncMu.Lock()
+	defer t.syncMu.Unlock()
 	ids, err := t.deps.Creds.GetIdentitiesByHost(ctx, host)
 	if err != nil {
+		t.deps.Logger.Warn().Err(err).Str("host", host).Str("identity", name).Msg("http_request: 读身份失败，本次 Set-Cookie 未写回")
 		return
 	}
 	var target *credential.Identity
@@ -349,7 +360,9 @@ func (t *httpRequestTool) syncNamedIdentityCookies(ctx context.Context, host, na
 		kept = append(kept, credential.Credential{Type: credential.TypeHeaders, Key: "Cookie", Value: strings.Join(pairs, "; ")})
 	}
 	target.Credentials = kept
-	_ = t.deps.Creds.SaveIdentities(ctx, host, []credential.Identity{*target})
+	if err := t.deps.Creds.SaveIdentities(ctx, host, []credential.Identity{*target}); err != nil {
+		t.deps.Logger.Warn().Err(err).Str("host", host).Str("identity", name).Msg("http_request: 身份 Cookie 写回失败")
+	}
 }
 
 // syncSessionToStore 把当前会话 Cookie 头合并写入本任务的会话身份（③B：
@@ -359,8 +372,10 @@ func (t *httpRequestTool) syncSessionToStore(ctx context.Context, host string) {
 	if t.deps.Creds == nil || host == "" {
 		return
 	}
+	t.syncMu.Lock()
+	defer t.syncMu.Unlock()
 	mine := sessionIdentityName(t.deps.TaskID)
-	ch := t.cookieHeader(host)
+	ch := t.cookieHeader(host) // 锁内取快照：后写的一方拿到的是更新的 jar
 
 	t.mu.Lock()
 	last, seen := t.lastWritten[host]
@@ -371,12 +386,16 @@ func (t *httpRequestTool) syncSessionToStore(ctx context.Context, host string) {
 
 	// 合并语义：保留本 task 会话身份下非 Cookie 的其他凭证（凭证数量不定）
 	var session credential.Identity
-	if ids, err := t.deps.Creds.GetIdentitiesByHost(ctx, host); err == nil {
-		for _, id := range ids {
-			if id.Username == mine {
-				session = id
-				break
-			}
+	ids, err := t.deps.Creds.GetIdentitiesByHost(ctx, host)
+	if err != nil {
+		// 读不到就不写：按空身份写回会把这个会话身份下的其他凭证整个抹掉
+		t.deps.Logger.Warn().Err(err).Str("host", host).Msg("http_request: 读会话身份失败，本次 Set-Cookie 未写回")
+		return
+	}
+	for _, id := range ids {
+		if id.Username == mine {
+			session = id
+			break
 		}
 	}
 	session.Username = mine
@@ -395,7 +414,9 @@ func (t *httpRequestTool) syncSessionToStore(ctx context.Context, host string) {
 	session.Credentials = kept
 
 	if err := t.deps.Creds.SaveIdentities(ctx, host, []credential.Identity{session}); err != nil {
-		return // best-effort：写失败不阻塞响应返回，jar 缓存仍可用
+		// 写失败不阻塞响应返回，jar 缓存仍可用；不记防抖值，下次 Set-Cookie 再写
+		t.deps.Logger.Warn().Err(err).Str("host", host).Msg("http_request: 会话 Cookie 写回失败")
+		return
 	}
 	t.mu.Lock()
 	t.lastWritten[host] = ch

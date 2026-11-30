@@ -61,3 +61,28 @@ func TestSelectProfiles_RejectsRetiredModePrefix(t *testing.T) {
 		t.Fatal("已退役的 active: 前缀不应再被接受")
 	}
 }
+
+// 剧本的靶机地址由运行者给出、且只能是本地测试设施（回环或内网）：剧本里写死的地址
+// 归属一变，验收就会对不属于自己的主机发起测试。
+func TestParseTarget(t *testing.T) {
+	for _, ok := range []string{"http://127.0.0.1:34280", "http://192.168.1.5:34280/", "http://localhost:8080", "http://10.0.0.7", "http://[::1]:8080"} {
+		if _, err := parseTarget(ok); err != nil {
+			t.Errorf("%s 应接受: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "http://203.0.113.10:34280", "http://example.com", "ftp://127.0.0.1", "127.0.0.1:34280"} {
+		if _, err := parseTarget(bad); err == nil {
+			t.Errorf("%q 应拒绝", bad)
+		}
+	}
+}
+
+// 简报里写的是运行者给出的靶机地址，不带任何写死的地址。
+func TestBriefUsesTarget(t *testing.T) {
+	for name, p := range profiles {
+		b := p.brief("http://127.0.0.1:34280")
+		if !strings.Contains(b, "http://127.0.0.1:34280/login.php") {
+			t.Errorf("%s 的简报应指向给出的靶机: %s", name, b)
+		}
+	}
+}

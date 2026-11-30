@@ -127,6 +127,8 @@ export function DataTable<T>({ rows, columns, cellPadding = 'px-4', loading, has
                   onKeyDown={
                     clickable
                       ? (e) => {
+                          // 只在行本身拿着焦点时接手：行内控件（操作按钮等）冒泡上来的按键归它们自己
+                          if (e.target !== e.currentTarget) return
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault()
                             onRowClick(v)

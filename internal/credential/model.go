@@ -100,7 +100,7 @@ type Credential struct {
 // field=用户名，同名 upsert 覆盖；SaveIdentities 做 trim+小写归一）。
 // Role 为业务语义标签（如 admin / user / guest），上层用于授权矩阵推断。
 // 展示用的主机一律取存储键（CanonicalHost 归一的 host[:port]）——不在身份
-// 载荷里冗余存"录入原貌"地址（单一事实源；归一键即 Burp Host 列同款语义）。
+// 载荷里冗余存"录入原貌"地址（单一事实源；归一键是 host[:port]）。
 // CreatedAt 是录入时间（首次出现时刻，存储侧继承，更新不刷新）；
 // UpdatedAt 是最近修改时间（每次保存刷新）。两者均为纯观测元数据——
 // 不参与任何过期判定（本库零过期机制）。历史数据回填时调用方可显式指定。

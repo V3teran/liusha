@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/V3teran/liusha/internal/dbtest"
@@ -373,5 +374,51 @@ func TestErrorKindConstraintMatchesVocabulary(t *testing.T) {
 		if !slices.Contains(ErrorKinds, ErrorKindOf(c)) {
 			t.Errorf("分类 %v 映射到词表外的 %q", c, ErrorKindOf(c))
 		}
+	}
+}
+
+// 一条入不了库的记录不得连带丢掉同一批的其余记录：jsonb 拒收 \u0000（工具结果里的二进制
+// 输出常带 NUL，经 JSON 序列化成 \u0000 写进 messages），text 列拒收 NUL 字节，任务删掉之后
+// 缓冲里的记录还会撞外键。成批写入时一行出错整批作废，失败现场（错误信息、完整提示词）随之丢失。
+func TestStore_BadRowDoesNotDropBatch(t *testing.T) {
+	ctx := context.Background()
+	s, taskID := setup(t)
+	gone := "00000000-0000-0000-0000-000000000001" // 不存在的任务（已删除）
+
+	s.Append(Invocation{TaskID: &taskID, Provider: "p", Model: "m", Role: "planner"})
+	s.Append(Invocation{
+		TaskID: &taskID, Provider: "p", Model: "m", Role: "executor",
+		Messages: []byte(`[{"role":"tool","content":"ELF\u0000\u0000 bin \\u0000 literal"}]`),
+		Error:    "boom\x00tail",
+	})
+	s.Append(Invocation{TaskID: &gone, Provider: "p", Model: "m", Role: "evaluator"})
+	if err := s.Flush(ctx); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+
+	rows, err := s.ListAll(ctx, ListFilter{})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	roles := map[string]Invocation{}
+	for _, r := range rows {
+		roles[r.Role] = r
+	}
+	if _, ok := roles["planner"]; !ok {
+		t.Fatalf("同批的正常记录应落库，得 %d 行", len(rows))
+	}
+	ex, ok := roles["executor"]
+	if !ok {
+		t.Fatal("带 NUL 的记录应规范化后落库")
+	}
+	var content string
+	if err := s.pool.QueryRow(ctx, `SELECT messages->0->>'content' FROM llm_invocation WHERE role = 'executor'`).Scan(&content); err != nil {
+		t.Fatal(err)
+	}
+	if content != "ELF\ufffd\ufffd bin \\u0000 literal" {
+		t.Errorf("NUL 应换成替换字符、字面的反斜杠 u0000 不应被改写，得 %q", content)
+	}
+	if strings.Contains(ex.Error, "\x00") || !strings.Contains(ex.Error, "boom") {
+		t.Errorf("错误信息应去掉 NUL 保留其余: %q", ex.Error)
 	}
 }

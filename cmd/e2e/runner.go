@@ -7,11 +7,11 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// runProfiles 顺序跑被选的剧本：调 POST /chat → 轮询探索图。
-func runProfiles(ctx context.Context, profs []profile, api taskAPI, logger zerolog.Logger) error {
+// runProfiles 顺序跑被选的剧本（简报指向 target）：调 POST /chat → 轮询探索图。
+func runProfiles(ctx context.Context, profs []profile, target string, api taskAPI, logger zerolog.Logger) error {
 	for _, p := range profs {
 		// 走会话入口（POST /chat）
-		conversationID, taskID, err := createChatTask(api.base, api.session, p.brief)
+		conversationID, taskID, err := createChatTask(api.base, api.session, p.brief(target))
 		if err != nil {
 			return fmt.Errorf("profile %s: createChatTask: %w", p.name, err)
 		}

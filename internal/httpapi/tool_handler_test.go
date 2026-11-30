@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/V3teran/liusha/internal/agent"
 	"github.com/V3teran/liusha/internal/configstore"
@@ -86,7 +87,29 @@ func (f fakeToolCatalog) Get(_ context.Context, name string) (toolstore.Definiti
 			return t, nil
 		}
 	}
-	return toolstore.Definition{}, fmt.Errorf("tool %s 不存在", name)
+	return toolstore.Definition{}, fmt.Errorf("get tool %q: %w", name, pgx.ErrNoRows) // 与真实 store 同口径
+}
+
+// brokenToolCatalog 的读取一律失败（存储故障）。
+type brokenToolCatalog struct{ fakeToolCatalog }
+
+func (brokenToolCatalog) Get(context.Context, string) (toolstore.Definition, error) {
+	return toolstore.Definition{}, errors.New("connection refused")
+}
+
+// 读工具失败不是「工具不存在」：存储故障报 5xx（并记日志），不让调用方以为工具被删了。
+func TestToolHandlers_StorageFailureIs5xx(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	cfg := &fakeConfig{agents: twoAgents()}
+	r.GET("/tools/:name", getToolHandler(brokenToolCatalog{}, cfg, nil))
+	r.PUT("/tools/:name/agents/:code", assignToolHandler(brokenToolCatalog{}, cfg))
+	if w := serve(r, http.MethodGet, "/tools/nmap", ""); w.Code != http.StatusInternalServerError {
+		t.Fatalf("读取失败应 500，得 %d", w.Code)
+	}
+	if w := serve(r, http.MethodPut, "/tools/nmap/agents/executor", `{"involved":true}`); w.Code != http.StatusInternalServerError {
+		t.Fatalf("读取失败应 500，得 %d", w.Code)
+	}
 }
 
 func twoAgents() []agent.Agent {

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/V3teran/liusha/internal/cognition"
@@ -120,6 +121,13 @@ func (h *Handler) failTask(ctx context.Context, taskLogger zerolog.Logger, agent
 	writeCtx, cancel := terminalCtx(ctx)
 	defer cancel()
 	if setErr := h.AgentRuns.SetError(writeCtx, agentRunID); setErr != nil {
+		if errors.Is(setErr, agentrun.ErrNotLive) {
+			// run 行已由别处落定（恢复监控回收、任务终止级联）：任务不归本 run，不替它写结局——
+			// 后继 run 正在推进的任务会被这个迟到的失败终止掉。
+			taskLogger.Warn().Err(err).Str("agent_run_id", agentRunID).
+				Msg("本 run 已被回收：执行失败不写任务行")
+			return err
+		}
 		taskLogger.Warn().Err(setErr).Str("agent_run_id", agentRunID).
 			Msg("SetError 失败（task 留在 running，原始错误已透传给 caller）")
 	}

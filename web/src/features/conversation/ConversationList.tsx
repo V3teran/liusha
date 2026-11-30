@@ -323,9 +323,19 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
                     />
                   ) : (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium text-text" title={fullTitle(c)}>
+                      {/* 打开对话是这一行的主操作：原生按钮让键盘可聚焦、Enter 可打开（整行点击照旧） */}
+                      <button
+                        type="button"
+                        aria-current={c.id === activeId ? 'true' : undefined}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onSelect(c.id)
+                        }}
+                        className="min-w-0 truncate rounded text-left text-sm font-medium text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        title={fullTitle(c)}
+                      >
                         {displayTitle(c)}
-                      </span>
+                      </button>
                       <span
                         className="flex-shrink-0 whitespace-nowrap font-mono text-xs text-text-tertiary"
                         title={fullTime(c.created_at)}

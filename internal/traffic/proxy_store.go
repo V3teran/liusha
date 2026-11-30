@@ -133,6 +133,27 @@ func (s *ProxyStore) ClaimUnconsumedByHost(ctx context.Context, taskID, host str
 	return tag.RowsAffected(), nil
 }
 
+// CountUnconsumedByHost 数某 host 还有多少条未消费流量，至多数到 limit（调用方只关心够不够
+// 一批，不必数遍主机的全部历史）。「未消费」与 ClaimUnconsumedByHost 同一口径：未被活跃或
+// 已完成的 task 认领过。
+func (s *ProxyStore) CountUnconsumedByHost(ctx context.Context, host string, limit int) (int64, error) {
+	var n int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FROM (
+		    SELECT 1 FROM proxy_traffic p
+		    WHERE p.host=$1
+		      AND NOT EXISTS (
+		          SELECT 1 FROM traffic_task tt
+		          JOIN task t ON t.id = tt.task_id
+		          WHERE tt.traffic_id = p.id
+		            AND t.status IN ('active', 'completed'))
+		    LIMIT $2) AS unconsumed`, host, limit).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count unconsumed proxy_traffic for host %s: %w", host, err)
+	}
+	return n, nil
+}
+
 // ProxySummary 是 proxy_traffic 的瘦行（traffic_list 用）：不含 body / headers。
 // URL 是完整请求 URL（前端列表 url 列直显，比裸 path 更可读）；
 // ContentType 是响应主类型（列表 content-type 列 + 前端筛选 facet 命中值）。

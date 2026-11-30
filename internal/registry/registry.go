@@ -35,32 +35,6 @@ func chain(interceptors []Interceptor, final ExecuteFunc) ExecuteFunc {
 //  内置 Interceptor 实现
 // ─────────────────────────────────────────────
 
-// EvidenceCaptureInterceptor 将 cmd_output 类工具产出自动包装为 Signal。
-// 仅在 ToolResult.Signal 为 nil 且 Output 非空时补充。
-func EvidenceCaptureInterceptor(ctx context.Context, tool Tool, args []byte, next ExecuteFunc) (ToolResult, error) {
-	res, err := next(ctx, tool, args)
-	if err != nil {
-		return res, err
-	}
-	if res.Signal == nil && res.Output != "" {
-		content := res.Output
-		truncated := false
-		if len(content) > 4096 {
-			content = content[:4096]
-			truncated = true
-		}
-		res.Signal = &Signal{
-			Kind:       SignalCmdOutput,
-			ToolName:   tool.Name(),
-			Content:    content,
-			Detail:     res.Output,
-			Truncated:  truncated,
-			CapturedAt: time.Now(),
-		}
-	}
-	return res, err
-}
-
 // defaultToolTimeout 是工具未声明 Timeout 时的兜底超时。
 const defaultToolTimeout = 120 * time.Second
 
@@ -86,7 +60,7 @@ func ErrorMaskInterceptor(ctx context.Context, tool Tool, args []byte, next Exec
 	if ctx.Err() != nil {
 		return ToolResult{}, err // context 取消直接上抛，中断 ReAct
 	}
-	return ToolResult{Output: res.Output, Signal: res.Signal, Error: err.Error()}, nil
+	return ToolResult{Output: res.Output, Error: err.Error()}, nil
 }
 
 // ─────────────────────────────────────────────
@@ -102,13 +76,12 @@ type ToolRegistry struct {
 }
 
 // New 返回带默认 Interceptor 链的 ToolRegistry。
-// 链顺序：EvidenceCaptureInterceptor → TimeoutInterceptor → ErrorMaskInterceptor → Tool.Execute。
+// 链顺序：TimeoutInterceptor → ErrorMaskInterceptor → Tool.Execute。
 // 按需拦截器（工具调用录制/遥测）经 AddInterceptor 注入，插在 ErrorMaskInterceptor 之前。
 func New() *ToolRegistry {
 	return &ToolRegistry{
 		tools: make(map[string]Tool),
 		interceptors: []Interceptor{
-			EvidenceCaptureInterceptor,
 			TimeoutInterceptor,
 			ErrorMaskInterceptor,
 		},
@@ -127,16 +100,19 @@ func (r *ToolRegistry) Register(t Tool) {
 func (r *ToolRegistry) AddInterceptor(i Interceptor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// 插入到 ErrorMask 之前，保证 ErrorMask 始终是链的最后一道
-	last := len(r.interceptors) - 1
-	if last >= 0 {
-		r.interceptors = append(r.interceptors[:last], append([]Interceptor{i}, r.interceptors[last:]...)...)
+	// 插入到 ErrorMask 之前，保证 ErrorMask 始终是链的最后一道。写时复制：正在执行的调用持有
+	// 的是旧切片，原地插入会改写它们正在走的链。
+	next := make([]Interceptor, 0, len(r.interceptors)+1)
+	if last := len(r.interceptors) - 1; last >= 0 {
+		next = append(append(append(next, r.interceptors[:last]...), i), r.interceptors[last])
 	} else {
-		r.interceptors = append(r.interceptors, i)
+		next = append(next, i)
 	}
+	r.interceptors = next
 }
 
-// interceptorChain 返回当前拦截器链副本（execute/WrapTool 与 AddInterceptor 并发安全）。
+// interceptorChain 返回当前拦截器链的快照（AddInterceptor 写时复制，快照发布后不再被改写，
+// execute/WrapTool 与 AddInterceptor 因此可以并发）。
 func (r *ToolRegistry) interceptorChain() []Interceptor {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -169,7 +145,7 @@ func (r *ToolRegistry) Schemas() []llm.ToolSchema {
 // WrapTool 返回一个 Execute 走完整 Interceptor 链的装饰工具。
 //
 // 背景：ReAct runtime 直调 tool.Execute（不经 ToolRegistry.execute），拦截器链
-// （EvidenceCapture/Timeout/ErrorMask + AddInterceptor 注入的遥测）会被整体绕过。调用方在把工具装进 runtime 前先用本方法包一层，
+// （Timeout/ErrorMask + AddInterceptor 注入的遥测）会被整体绕过。调用方在把工具装进 runtime 前先用本方法包一层，
 // 即可让框架外的执行路径也走统一链。
 func (r *ToolRegistry) WrapTool(t Tool) Tool {
 	return &wrappedTool{inner: t, reg: r}

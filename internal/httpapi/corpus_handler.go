@@ -196,7 +196,12 @@ func (h corpusHandlers) status(c *gin.Context) {
 	// 语义检索配置在但最近一次调用失败（如密钥欠费）：带上降级信息——
 	// 配置层面的不可用（unavailable）与运行层的降级（degraded）分开表达。
 	if h.health != nil && st.Mode == corpus.ModeSemantic {
-		if rec, ok, err := h.health.Get(c.Request.Context()); err == nil && ok {
+		rec, ok, err := h.health.Get(c.Request.Context())
+		switch {
+		case err != nil:
+			// 读不到降级记录不拖垮整个状态接口：按配置态显示，留日志
+			apiLog.Warn().Err(err).Msg("读检索降级记录失败，知识库页不显示降级信息")
+		case ok:
 			out["degraded"] = rec.Reason
 			out["degraded_at"] = rec.At
 		}

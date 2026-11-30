@@ -145,15 +145,7 @@ func formatBrowserOutput(res sandbox.ExecResult, timeoutSeconds int) string {
 // 会让持续超时被计为成功。非零退出码不单独算失败（与 command_run 同口径：退出码
 // 的含义由输出内容说明）。
 func buildBrowserResult(output string, failed bool) registry.ToolResult {
-	res := registry.ToolResult{
-		Output: output,
-		Signal: &registry.Signal{
-			Kind:     registry.SignalCmdOutput,
-			ToolName: "browser_drive",
-			Content:  truncateOutput(output, 2048),
-			Detail:   output,
-		},
-	}
+	res := registry.ToolResult{Output: output}
 	if failed {
 		res.Error = output
 	}

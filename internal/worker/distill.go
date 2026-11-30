@@ -29,7 +29,9 @@ type distillPayload struct {
 func distillTaskID(taskID string) string { return "distill:" + taskID }
 
 // EnqueueDistill 投递一个任务的经验沉淀，timeout 是单次处理的时限。按任务幂等：该任务的沉淀
-// 还在队列里（排队、重试中或处理中）时不重复入队——处理时读的是任务的最新图面。
+// 还在队列里（排队、重试中或处理中）时不重复入队——处理时读的是任务的最新图面。重试耗尽而
+// 归档的旧条目不算在队列里：它占着同一个 ID 却不会再被消费，删掉它再投递——否则任务续接后
+// 再次收敛，投递返回成功、这次收敛的经验却没有人处理。
 func (c *Client) EnqueueDistill(ctx context.Context, taskID string, timeout time.Duration) error {
 	if taskID == "" {
 		return errors.New("worker: 沉淀任务的 taskID 不能为空")
@@ -38,13 +40,30 @@ func (c *Client) EnqueueDistill(ctx context.Context, taskID string, timeout time
 	if err != nil {
 		return fmt.Errorf("worker: 序列化沉淀载荷失败: %w", err)
 	}
-	_, err = c.c.EnqueueContext(ctx, asynq.NewTask(TaskTypeDistill, body,
-		asynq.Queue(QueueDistill),
-		asynq.TaskID(distillTaskID(taskID)),
-		asynq.MaxRetry(distillMaxRetry),
-		asynq.Timeout(timeout),
-	))
-	if err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
+	enqueue := func() error {
+		_, err := c.c.EnqueueContext(ctx, asynq.NewTask(TaskTypeDistill, body,
+			asynq.Queue(QueueDistill),
+			asynq.TaskID(distillTaskID(taskID)),
+			asynq.MaxRetry(distillMaxRetry),
+			asynq.Timeout(timeout),
+		))
+		return err
+	}
+	err = enqueue()
+	if errors.Is(err, asynq.ErrTaskIDConflict) {
+		info, ierr := c.insp.GetTaskInfo(QueueDistill, distillTaskID(taskID))
+		switch {
+		case ierr != nil:
+			return fmt.Errorf("worker: 查询任务 %s 的既有经验沉淀失败: %w", taskID, ierr)
+		case info.State != asynq.TaskStateArchived && info.State != asynq.TaskStateCompleted:
+			return nil // 还在队列里（排队、重试中或处理中）
+		}
+		if derr := c.insp.DeleteTask(QueueDistill, distillTaskID(taskID)); derr != nil {
+			return fmt.Errorf("worker: 清除任务 %s 已归档的经验沉淀失败: %w", taskID, derr)
+		}
+		err = enqueue()
+	}
+	if err != nil {
 		return fmt.Errorf("worker: 投递任务 %s 的经验沉淀失败: %w", taskID, err)
 	}
 	return nil

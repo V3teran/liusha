@@ -79,9 +79,10 @@ func scopeCond(s Scope, next int) (string, []any) {
 	return "(c.scenario = $" + strconv.Itoa(next) + " OR c.scenario IS NULL)", []any{*s.Scenario}
 }
 
-// recallDense 取向量最近邻。按场景过滤时 HNSW 先取近邻再过滤，会凑不够数；开启迭代扫描
-// 让索引在过滤后继续往下找（宽松顺序，外层再按距离排一次）。
-func (s *Store) recallDense(ctx context.Context, vec []float32, scope Scope, n int) ([]Entry, error) {
+// recallDense 取 model 算的向量里的最近邻（别的模型的向量不在同一个空间，距离没有意义）。
+// 按场景与模型过滤时 HNSW 先取近邻再过滤，会凑不够数；开启迭代扫描让索引在过滤后继续往下找
+// （宽松顺序，外层再按距离排一次）。
+func (s *Store) recallDense(ctx context.Context, vec []float32, model string, scope Scope, n int) ([]Entry, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("向量召回: %w", err)
@@ -90,15 +91,15 @@ func (s *Store) recallDense(ctx context.Context, vec []float32, scope Scope, n i
 	if _, err := tx.Exec(ctx, `SET LOCAL hnsw.iterative_scan = relaxed_order`); err != nil {
 		return nil, fmt.Errorf("向量召回: %w", err)
 	}
-	cond, args := scopeCond(scope, 3)
+	cond, args := scopeCond(scope, 4)
 	rows, err := tx.Query(ctx, `
 		WITH near AS MATERIALIZED (
 			SELECT c.id, c.embedding <=> $1 AS distance FROM corpus c
-			WHERE c.embedding IS NOT NULL AND `+cond+`
+			WHERE c.embedding_model = $3 AND `+cond+`
 			ORDER BY c.embedding <=> $1 LIMIT $2
 		)
 		SELECT `+entryCols+` FROM near JOIN corpus c ON c.id = near.id ORDER BY near.distance`,
-		append([]any{vectorArg(vec), n}, args...)...)
+		append([]any{vector{values: vec}.valuesArg(), n, model}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("向量召回: %w", err)
 	}
@@ -149,7 +150,7 @@ func collectHits(rows pgx.Rows) ([]Hit, error) {
 	for rows.Next() {
 		var h Hit
 		e := &h.Entry
-		if err := rows.Scan(&e.ID, &e.Title, &e.Content, &e.Scenario, &e.Source, &e.Indexed,
+		if err := rows.Scan(&e.ID, &e.Title, &e.Content, &e.Scenario, &e.Source, &e.vectorModel,
 			&e.Confirmations, &e.CreatedAt, &e.UpdatedAt, &h.Score); err != nil {
 			return nil, fmt.Errorf("读取召回结果: %w", err)
 		}
@@ -167,7 +168,7 @@ func (s *Store) rankSemantic(ctx context.Context, m Models, text string, scope S
 	if err != nil {
 		return nil, fmt.Errorf("查询向量化: %w", err)
 	}
-	dense, err := s.recallDense(ctx, vec, scope, recallSize)
+	dense, err := s.recallDense(ctx, vec, m.EmbeddingModel, scope, recallSize)
 	if err != nil {
 		return nil, err
 	}

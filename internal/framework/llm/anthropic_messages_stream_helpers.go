@@ -32,21 +32,11 @@ func anthropicRequest(systemBlocks []anthropic.TextBlockParam, msgs []anthropic.
 	return params
 }
 
-// processAnthropicStream 处理 Anthropic 流式响应
-// processAnthropicStream 处理 Anthropic 流式响应：start 按给定的输出上限建流。建流的错误要到
-// 首次读取才出现——那时还没有发出任何事件，所以上游嫌上限过大时可以降一半重建，消费方看不到。
-// 已经发出过事件就不再重建：重来会让增量重复。
-func processAnthropicStream(
-	ctx context.Context,
-	ch chan StreamEvent,
-	lim *OutputLimit,
-	limit int,
-	start func(limit int) *ssestream.Stream[anthropic.MessageStreamEventUnion],
-) {
+// processAnthropicStream 读完一条已建好的流（建流的失败由 stream 在返回前交还），把事件发进
+// ch；中途的失败以错误事件收尾。
+func processAnthropicStream(ctx context.Context, ch chan StreamEvent, stream *ssestream.Stream[anthropic.MessageStreamEventUnion]) {
 	defer close(ch)
-	emitted := false
 	emit := func(e StreamEvent) bool {
-		emitted = true
 		select {
 		case ch <- e:
 			return true
@@ -54,17 +44,8 @@ func processAnthropicStream(
 			return false
 		}
 	}
-	for {
-		err := drainAnthropicStream(ctx, start(limit), emit)
-		if err == nil {
-			return
-		}
-		if next, ok := lim.rejected(wrapAnthropicErr(err), limit); ok && !emitted {
-			limit = next
-			continue
-		}
+	if err := drainAnthropicStream(ctx, stream, emit); err != nil {
 		emit(StreamEvent{Kind: StreamError, Err: wrapAnthropicErr(err)})
-		return
 	}
 }
 

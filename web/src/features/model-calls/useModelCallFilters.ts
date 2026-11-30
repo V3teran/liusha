@@ -82,7 +82,7 @@ export function useModelCallFilters(): ModelCallUrlState {
   const resetFilters = () =>
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
-      for (const key of ['q', 'role', 'model', 'only_err', 'start', 'end', 'page', 'task', 'conversation']) next.delete(key)
+      for (const key of ['search', 'role', 'model', 'only_err', 'start', 'end', 'page', 'task', 'conversation']) next.delete(key)
       return next
     })
 

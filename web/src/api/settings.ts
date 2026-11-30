@@ -7,7 +7,7 @@
  */
 
 import { get, patch, del } from './client'
-import type { RuntimeSettings, SettingsByGroup, SettingsDetail, SettingsGroup, SetChange } from './types'
+import type { SettingsByGroup, SettingsDetail, SettingsGroup, SetChange } from './types'
 
 /** 一组设置的修改：数值字段为新值，名单字段为 SetChange。 */
 export type SettingsPatch<T> = {
@@ -32,9 +32,4 @@ export async function resetSettings<G extends SettingsGroup>(
 ): Promise<SettingsDetail<SettingsByGroup[G]>> {
   const suffix = field ? `/${encodeURIComponent(field)}` : ''
   return del<SettingsDetail<SettingsByGroup[G]>>(`/settings/${group}/overrides${suffix}`)
-}
-
-/** 工具运行时设置的生效值（模型调用页的超时判定与之同源）。 */
-export async function getRuntimeSettings(): Promise<RuntimeSettings> {
-  return (await getSettings('runtime')).values
 }

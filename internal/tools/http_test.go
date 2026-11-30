@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/V3teran/liusha/internal/credential"
+	"github.com/V3teran/liusha/internal/traffic"
 )
 
 // httpRequestTool 会话连续性（cookie jar）与回显保真度的通用契约测试。
 // 夹具全部 httptest 级——不依赖任何真实靶机。
 
 func newHTTPToolForTest() *httpRequestTool {
-	return newHTTPRequestTool(Deps{}, 5*time.Second)
+	return newHTTPRequestTool(Deps{})
 }
 
 func runHTTPTool(t *testing.T, tool *httpRequestTool, args string) map[string]interface{} {
@@ -250,7 +251,7 @@ func TestHTTPTool_ApplyStoredCredentials_MultiPosition(t *testing.T) {
 	creds.byHost[host] = creds.byHost["target.local"]
 	delete(creds.byHost, "target.local")
 
-	tool := newHTTPRequestTool(Deps{Creds: creds}, 5*time.Second)
+	tool := newHTTPRequestTool(Deps{Creds: creds})
 	out := runHTTPTool(t, tool, `{"url":"`+srv.URL+`/api","method":"POST"}`)
 
 	// 注入明细（不含值）
@@ -285,7 +286,7 @@ func TestHTTPTool_ExplicitWinsOverStore(t *testing.T) {
 		{Type: credential.TypeBody, Key: "password", Value: "from-store"},
 	}}}
 
-	tool := newHTTPRequestTool(Deps{Creds: creds}, 5*time.Second)
+	tool := newHTTPRequestTool(Deps{Creds: creds})
 	runHTTPTool(t, tool, `{"url":"`+srv.URL+`/api?token=explicit-token","method":"POST","headers":{"X-API-Key":"explicit"},"body":"password=explicit-pass"}`)
 }
 
@@ -305,7 +306,7 @@ func TestHTTPTool_JSONBodySkipsBodyCreds(t *testing.T) {
 		{Type: credential.TypeBody, Key: "password", Value: "x"},
 	}}}
 
-	tool := newHTTPRequestTool(Deps{Creds: creds}, 5*time.Second)
+	tool := newHTTPRequestTool(Deps{Creds: creds})
 	runHTTPTool(t, tool, `{"url":"`+srv.URL+`/api","headers":{"Content-Type":"application/json"},"body":"{\"a\":1}"}`)
 }
 
@@ -331,7 +332,7 @@ func TestHTTPTool_SetCookieSyncsToStore(t *testing.T) {
 		{Type: credential.TypeHeaders, Key: "X-Extra", Value: "keep-me"},
 	}}}
 
-	tool := newHTTPRequestTool(Deps{Creds: creds, TaskID: "t-1"}, 5*time.Second)
+	tool := newHTTPRequestTool(Deps{Creds: creds, TaskID: "t-1"})
 	runHTTPTool(t, tool, `{"url":"`+srv.URL+`/login"}`) // Set-Cookie → 入库
 
 	if len(creds.saves) != 1 {
@@ -398,7 +399,7 @@ func TestHTTPTool_CrossTaskSessionIsolation(t *testing.T) {
 	_ = srvA
 
 	// task A 的工具：注入自己的会话 ✓
-	toolA := newHTTPRequestTool(Deps{Creds: creds, TaskID: "task-A"}, 5*time.Second)
+	toolA := newHTTPRequestTool(Deps{Creds: creds, TaskID: "task-A"})
 	out := runHTTPTool(t, toolA, `{"url":"`+srv.URL+`/x","headers":{}}`)
 	reqObj := out["request"].(map[string]interface{})
 	hdrs, _ := reqObj["headers"].(map[string]interface{})
@@ -407,7 +408,7 @@ func TestHTTPTool_CrossTaskSessionIsolation(t *testing.T) {
 	}
 
 	// task B 的工具：A 的会话不可见（不注入）
-	toolB := newHTTPRequestTool(Deps{Creds: creds, TaskID: "task-B"}, 5*time.Second)
+	toolB := newHTTPRequestTool(Deps{Creds: creds, TaskID: "task-B"})
 	out = runHTTPTool(t, toolB, `{"url":"`+srv.URL+`/x","headers":{}}`)
 	reqObj = out["request"].(map[string]interface{})
 	hdrs, _ = reqObj["headers"].(map[string]interface{})
@@ -461,7 +462,7 @@ func TestHTTPTool_IdentitySemantics(t *testing.T) {
 			{Type: credential.TypeHeaders, Key: "Cookie", Value: "u=1"},
 		}},
 	}
-	tool := newHTTPRequestTool(Deps{Creds: creds, TaskID: "t-identity"}, 5*time.Second)
+	tool := newHTTPRequestTool(Deps{Creds: creds, TaskID: "t-identity"})
 
 	body := func(args string) string {
 		t.Helper()
@@ -520,4 +521,71 @@ func TestHTTPTool_IdentitySemantics(t *testing.T) {
 	}
 	// 匿名路径也不落会话：匿名请求 /refresh 不写任何身份。
 	_ = body(`{"url":"` + srv.URL + `/whoami", "identity":""}`)
+}
+
+// 生产注册的 http_request 外层时限装得下它自己声明的单次请求上限（timeout_seconds 至多
+// httpReqMaxTimeout 秒）：外层若用快速工具的 5 秒，合法的慢响应即使给了更长预算也会被掐断。
+func TestBuildTools_HTTPRequestTimeoutCoversDeclaredMax(t *testing.T) {
+	tools := BuildTools(Deps{AgentStore: &traffic.AgentStore{}}, []string{"http_request"})
+	if len(tools) != 1 {
+		t.Fatalf("应注册 http_request，得 %d 个工具", len(tools))
+	}
+	if d := tools[0].Timeout(); d <= httpReqMaxTimeout*time.Second {
+		t.Fatalf("外层时限 %s 应长于单次请求上限 %ds", d, httpReqMaxTimeout)
+	}
+}
+
+// gatedCreds 让第一次 SaveIdentities 停在入口，直到测试放行——固定「旧响应的慢写」与
+// 「新响应的写」的交错顺序。
+type gatedCreds struct {
+	*fakeCredsProvider
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedCreds) SaveIdentities(ctx context.Context, host string, ids []credential.Identity) error {
+	first := false
+	g.once.Do(func() { first = true })
+	if first {
+		close(g.entered)
+		<-g.release
+	}
+	return g.fakeCredsProvider.SaveIdentities(ctx, host, ids)
+}
+
+// 同一任务并行的两次请求各自收到 Set-Cookie：较早那次的写回慢了一步时，不得把库里较新的
+// 会话 Cookie 盖回旧值——后续请求优先注入库里的 Cookie，旧值会真的被用上。
+func TestSyncSessionToStore_SlowOlderWriteDoesNotRollBack(t *testing.T) {
+	creds := &gatedCreds{fakeCredsProvider: newFakeCreds(), entered: make(chan struct{}), release: make(chan struct{})}
+	tool := newHTTPRequestTool(Deps{Creds: creds, TaskID: "t-race"})
+	const host = "t.test:80"
+	mine := sessionIdentityName("t-race")
+
+	tool.storeCookies(host, []*http.Cookie{{Name: "sid", Value: "old"}})
+	done := make(chan struct{})
+	go func() { tool.syncSessionToStore(context.Background(), host); close(done) }()
+	<-creds.entered // 旧值的写回卡在入口
+
+	tool.storeCookies(host, []*http.Cookie{{Name: "sid", Value: "new"}})
+	newer := make(chan struct{})
+	go func() { tool.syncSessionToStore(context.Background(), host); close(newer) }()
+	time.Sleep(20 * time.Millisecond) // 让新响应的写回先跑（修复前它会先落库）
+	close(creds.release)
+	<-done
+	<-newer
+
+	ids, _ := creds.GetIdentitiesByHost(context.Background(), host)
+	for _, id := range ids {
+		if id.Username != mine {
+			continue
+		}
+		for _, c := range id.Credentials {
+			if c.Key == "Cookie" && c.Value != "sid=new" {
+				t.Fatalf("库里的会话 Cookie 被旧值盖回：%q", c.Value)
+			}
+		}
+		return
+	}
+	t.Fatal("应写入本任务的会话身份")
 }

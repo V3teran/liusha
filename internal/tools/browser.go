@@ -251,11 +251,3 @@ func browserDegraded(res sandbox.ExecResult) bool {
 		strings.Contains(res.Stderr, "watchdog") ||
 		strings.Contains(res.Stdout, "Event handler drive_browser.browser")
 }
-
-// truncateOutput 截断命令输出以适配 Signal.Content 上限。
-func truncateOutput(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	return s[:limit] + "\n...[truncated]"
-}

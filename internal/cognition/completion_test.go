@@ -213,3 +213,22 @@ func TestCompletionDetector_AbortReasonNeverLostToConcurrentCheck(t *testing.T) 
 		}
 	}
 }
+
+// 中止（暂停、停止、被回收）同样立即结束检测，不等定时兜底检查：任务行监视登记了停止原因
+// 之后才去停各 agent，停的过程里不能有别的结局（动作预算、收敛）抢先落定。
+func TestCompletionDetector_AbortStopsImmediately(t *testing.T) {
+	d := NewCompletionDetector(Config{
+		TaskID: detTask, Graph: explorationgraph.NewMemoryStore(), Logger: zerolog.Nop(), CheckInterval: time.Hour,
+	})
+	done := make(chan Result, 1)
+	go func() { done <- d.Start(context.Background()) }()
+
+	d.Abort(StopReasonPaused)
+
+	select {
+	case r := <-done:
+		assert.Equal(t, StopReasonPaused, r.StopReason)
+	case <-time.After(2 * time.Second):
+		t.Fatal("中止后检测器未结束")
+	}
+}

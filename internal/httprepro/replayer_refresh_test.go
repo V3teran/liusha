@@ -46,7 +46,7 @@ func TestReplaceSessionHeaders(t *testing.T) {
 	}`)
 	fresh := map[string]string{"cookie": "PHPSESSID=fresh; security=low"}
 
-	out := replaceSessionHeaders(recipe, fresh)
+	out := replaceSessionHeaders(recipe, fresh, "t")
 
 	var got struct {
 		Request struct {
@@ -76,7 +76,7 @@ func TestReplaceSessionHeaders(t *testing.T) {
 func TestReplaceSessionHeaders_NoSessionKeys(t *testing.T) {
 	// recipe 无任何会话头且候选也无会话头 → 原样返回（无变化不加轮次）
 	recipe := json.RawMessage(`{"request": {"method": "GET", "url": "http://t/a", "headers": {"Accept": "text/html"}}}`)
-	out := replaceSessionHeaders(recipe, map[string]string{"x-api-key": "v"})
+	out := replaceSessionHeaders(recipe, map[string]string{"x-api-key": "v"}, "t")
 	if string(out) != string(recipe) {
 		t.Errorf("无会话键时不应改写 recipe")
 	}

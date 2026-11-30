@@ -67,3 +67,22 @@ func TestResolveDecisions(t *testing.T) {
 	assert.Equal(t, actionAdd, got[6].action)
 	assert.Equal(t, actionRevise, got[8].action)
 }
+
+// 改写只在候选与目标同一适用范围时成立：依赖场景规定的候选改写通用条目，会让别的场景、
+// 无场景的任务读到只在原场景成立的内容；通用候选改写场景条目则把它窄化到一个场景。
+func TestRewriteKeepsScope(t *testing.T) {
+	web, ctf := "pentest", "ctf"
+	general := corpus.Entry{ID: "g"}
+	scoped := corpus.Entry{ID: "s", Scenario: &web}
+	other := corpus.Entry{ID: "o", Scenario: &ctf}
+	task := corpus.Scope{Scenario: &web}
+
+	assert.True(t, rewriteKeepsScope(task, Lesson{Scoped: true}, []corpus.Entry{scoped}))
+	assert.True(t, rewriteKeepsScope(task, Lesson{}, []corpus.Entry{general}))
+	assert.False(t, rewriteKeepsScope(task, Lesson{Scoped: true}, []corpus.Entry{general}), "场景专属候选不得改写通用条目")
+	assert.False(t, rewriteKeepsScope(task, Lesson{Scoped: true}, []corpus.Entry{scoped, general}), "合并里混了通用条目")
+	assert.False(t, rewriteKeepsScope(task, Lesson{}, []corpus.Entry{scoped}), "通用候选不得把场景条目改写成通用内容")
+	assert.False(t, rewriteKeepsScope(task, Lesson{Scoped: true}, []corpus.Entry{other}))
+	// 无场景的任务：候选只能是通用
+	assert.True(t, rewriteKeepsScope(corpus.Scope{}, Lesson{Scoped: true}, []corpus.Entry{general}))
+}

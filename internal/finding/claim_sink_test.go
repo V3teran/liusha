@@ -80,14 +80,14 @@ func TestClaimSink_TaskHostFallback(t *testing.T) {
 			if taskID != "task-1" {
 				t.Fatalf("taskID = %q, want task-1", taskID)
 			}
-			return "111.229.193.40:34280", nil
+			return "203.0.113.40:34280", nil
 		},
 	)
 	claim := evaluator.ConfirmedClaim{TaskID: "task-1", ResultNodeID: "n-1", Statement: "坐实"}
 	if err := sink.Record(context.Background(), claim); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
-	if len(store.saved) != 1 || store.saved[0].Host != "111.229.193.40:34280" {
+	if len(store.saved) != 1 || store.saved[0].Host != "203.0.113.40:34280" {
 		t.Fatalf("Host 未走兜底: %+v", store.saved)
 	}
 }

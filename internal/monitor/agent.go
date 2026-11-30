@@ -121,7 +121,7 @@ func New(cfg Config) *Agent {
 	reactRuntime := runtime.NewReActRuntime()
 
 	// 创建指标收集器
-	metricsCollector := metrics.NewCollector(cfg.Graph, cfg.TaskID, cfg.Logger)
+	metricsCollector := metrics.NewCollector(cfg.Graph, cfg.TaskID)
 
 	// 注册监察工具（function_tools 白名单过滤；nil=拒绝，[]=空集，["*"]=全量）
 	var registryTools []registry.Tool
@@ -262,11 +262,6 @@ func (a *Agent) evaluationFailure(err error, phase string) error {
 // 触发的提前评估，理由进评估目标。
 func (a *Agent) evaluate(ctx context.Context, reviewReasons []string) error {
 	a.logger.Info().Msg("starting global evaluation with ReActRuntime")
-
-	// 更新时间序列指标
-	if err := a.metricsCollector.Update(ctx); err != nil {
-		a.logger.Warn().Err(err).Msg("更新指标失败，继续评估")
-	}
 
 	// 构建评估目标
 	objective := a.buildEvaluationObjective(reviewReasons)

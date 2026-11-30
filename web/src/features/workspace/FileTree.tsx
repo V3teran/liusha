@@ -48,28 +48,35 @@ export function FileTree({
             <div
               style={{ paddingLeft: `${depth * 22 + 8}px` }}
               className={cn(
-                'flex items-center gap-1.5 rounded-lg py-1 text-left',
-                e.is_dir && 'cursor-pointer hover:bg-surface-2',
-                !e.is_dir && 'cursor-pointer hover:bg-surface-2',
+                'flex items-center gap-1.5 rounded-lg py-1 hover:bg-surface-2',
                 !e.is_dir && selected === e.path && 'bg-surface-2 text-text',
                 e.is_dir && 'text-text-secondary',
               )}
-              onClick={() => (e.is_dir ? onToggleDir(e.path) : onSelect(e.path))}
             >
-              {e.is_dir ? (
-                isCollapsedDir ? (
-                  <ChevronRight className="h-3.5 w-3.5 flex-shrink-0 opacity-60" />
+              {/* 主操作（展开目录 / 打开文件）是一个原生按钮：键盘可聚焦、Enter 与空格可激活；
+                  下载、删除是它的同级控件，不嵌套在里面 */}
+              <button
+                type="button"
+                aria-expanded={e.is_dir ? !isCollapsedDir : undefined}
+                aria-current={!e.is_dir && selected === e.path ? 'true' : undefined}
+                onClick={() => (e.is_dir ? onToggleDir(e.path) : onSelect(e.path))}
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                {e.is_dir ? (
+                  isCollapsedDir ? (
+                    <ChevronRight aria-hidden className="h-3.5 w-3.5 flex-shrink-0 opacity-60" />
+                  ) : (
+                    <ChevronDown aria-hidden className="h-3.5 w-3.5 flex-shrink-0 opacity-60" />
+                  )
                 ) : (
-                  <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 opacity-60" />
-                )
-              ) : (
-                <span className="w-3.5 flex-shrink-0" />
-              )}
-              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={rowTitle(e)}>
-                {e.is_dir && e.path.replace(/\/$/, '').split('/').length <= 2
-                  ? dirDisplayName(e)
-                  : base}
-              </span>
+                  <span className="w-3.5 flex-shrink-0" />
+                )}
+                <span className="min-w-0 flex-1 truncate font-mono text-xs" title={rowTitle(e)}>
+                  {e.is_dir && e.path.replace(/\/$/, '').split('/').length <= 2
+                    ? dirDisplayName(e)
+                    : base}
+                </span>
+              </button>
               {/* 两个钮各 24×24 命中区（WCAG 2.5.8）：原来是 14px 的裸图标紧挨着，下载与删除容易点错 */}
               <span className="hover-reveal flex flex-shrink-0 items-center">
                 <button

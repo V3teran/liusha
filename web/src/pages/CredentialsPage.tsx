@@ -18,12 +18,15 @@ import { controlClass } from '@/components/ui/control'
 import { FilterBar } from '@/components/FilterBar'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { confirmAction } from '@/components/ui/confirm'
+import { InlineError } from '@/components/ui/InlineError'
+import { toast } from '@/components/ui/toast'
+import { errorText } from '@/api/client'
 import { useUrlFilterFields, useUrlPageState } from '@/hooks/useUrlPageState'
 import { useSearchDraft } from '@/hooks/useDebouncedSearch'
 
 /**
  * 凭证库页面：全部目标的全部凭证一张密集表（行=登录身份，明文直显）。
- * 行内编辑范式（Airtable/Sheets）：点击角色或凭证单元格原地变输入框，
+ * 行内编辑：点击角色或凭证单元格原地变输入框，
  * Enter/失焦提交、Esc 取消——无任何弹层。主机与用户名锁定（换=删旧录新）。
  * 录入 = 点击「录入」在表头上方展开行内新行表单。
  *
@@ -69,6 +72,7 @@ export function CredentialsPage() {
   const [edit, setEdit] = useState<CellEdit | null>(null)
   const [creating, setCreating] = useState(false)
   const [newRow, setNewRow] = useState<NewRow>(EMPTY_NEW_ROW)
+  const [createError, setCreateError] = useState('')
 
   const { query, rows, total } = useCredentialList(filters.search, page, size)
   const saveMutation = useSaveCredentialIdentity()
@@ -84,8 +88,23 @@ export function CredentialsPage() {
   // ─── 行内编辑：以 rowId 反查行 → 改字段 → PUT 整个身份（后端按用户名 upsert）───
   const findRow = (rowId: string) => rows.find((r) => r.rowId === rowId) ?? null
 
-  const saveIdentity = (host: string, username: string, role: string, credentials: CredentialEntry[]) => {
-    saveMutation.mutate({ host, username, role, credentials })
+  // 行内写入：编辑框在提交时已收起，失败的原因走通知；restore 是失败时要放回的编辑草稿（输入不丢）
+  const saveIdentity = (
+    host: string,
+    username: string,
+    role: string,
+    credentials: CredentialEntry[],
+    restore?: CellEdit,
+  ) => {
+    saveMutation.mutate(
+      { host, username, role, credentials },
+      {
+        onError: (e) => {
+          toast.error(`保存失败：${errorText(e, '凭证未保存')}`)
+          if (restore) setEdit((cur) => cur ?? restore)
+        },
+      },
+    )
   }
 
   const beginEdit = (rowId: string, field: 'role' | 'cred' | 'cred-add', credIndex?: number) => {
@@ -110,28 +129,37 @@ export function CredentialsPage() {
     setEdit(null)
     if (!row) return
     const id = row.identity
+    const restore: CellEdit = { ...edit, value }
     if (edit.field === 'role') {
       if (value === id.role) return
-      saveIdentity(row.host, id.username, value, id.credentials)
+      saveIdentity(row.host, id.username, value, id.credentials, restore)
       return
     }
     const parsed = parseCredentialRawLine(value)
     if (!parsed) return // 无法解析的原始行：视作取消（已有值未受损）
     if (edit.field === 'cred' && edit.credIndex !== undefined) {
       const creds = id.credentials.map((c, i) => (i === edit.credIndex ? parsed : { ...c }))
-      saveIdentity(row.host, id.username, id.role, creds)
+      saveIdentity(row.host, id.username, id.role, creds, restore)
     } else {
-      saveIdentity(row.host, id.username, id.role, [...id.credentials.map((c) => ({ ...c })), parsed])
+      saveIdentity(row.host, id.username, id.role, [...id.credentials.map((c) => ({ ...c })), parsed], restore)
     }
   }
 
-  const deleteCred = (row: CredentialRow, credIndex: number) => {
+  const deleteCred = async (row: CredentialRow, credIndex: number) => {
     const id = row.identity
     if (id.credentials.length <= 1) {
       // 最后一条：等同删除该用户名（确认后走单删，语义一致）
-      handleDeleteIdentity(row.host, id.username)
+      void handleDeleteIdentity(row.host, id.username)
       return
     }
+    // 删其中一条同样不可恢复：确认框只写身份与条目名，不展示凭证值
+    const ok = await confirmAction({
+      title: '删除凭证',
+      message: `删除用户名 ${id.username} 在 ${row.host} 的凭证 ${id.credentials[credIndex]?.key ?? ''}？不可恢复。`,
+      confirmLabel: '确认删除',
+      danger: true,
+    })
+    if (!ok) return
     saveIdentity(row.host, id.username, id.role, id.credentials.filter((_, i) => i !== credIndex).map((c) => ({ ...c })))
   }
 
@@ -143,12 +171,16 @@ export function CredentialsPage() {
       danger: true,
     })
     if (!ok) return
-    deleteIdentity.mutate({ host, username })
+    deleteIdentity.mutate(
+      { host, username },
+      { onError: (e) => toast.error(`删除失败：${errorText(e, '凭证未删除')}`) },
+    )
   }
 
   const commitCreate = () => {
     if (!newRowValid(newRow)) return
     const parsed = parseCredentialRawLine(newRow.raw)!
+    setCreateError('')
     saveMutation.mutate(
       {
         host: newRow.host.trim(),
@@ -161,6 +193,7 @@ export function CredentialsPage() {
           setCreating(false)
           setNewRow(EMPTY_NEW_ROW)
         },
+        onError: (e) => setCreateError(errorText(e, '录入失败')),
       },
     )
   }
@@ -173,7 +206,7 @@ export function CredentialsPage() {
     onCommitEdit: (value?: string) => commitEdit(value),
     onCancelEdit: () => setEdit(null),
     onDeleteIdentity: handleDeleteIdentity,
-    onDeleteCred: deleteCred,
+    onDeleteCred: (row, credIndex) => void deleteCred(row, credIndex),
   }
 
   const hasFilter = filters.search !== ''
@@ -188,6 +221,7 @@ export function CredentialsPage() {
           onClick={() => {
             setCreating(true)
             setNewRow(EMPTY_NEW_ROW)
+            setCreateError('')
           }}
         >
           <Plus />
@@ -276,6 +310,7 @@ export function CredentialsPage() {
                     取消
                   </Button>
                 </div>
+                {createError && <InlineError className="sm:col-span-3 lg:col-span-5">{createError}</InlineError>}
               </div>
             )}
 

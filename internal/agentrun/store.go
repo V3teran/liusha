@@ -4,12 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/V3teran/liusha/internal/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// ErrNotLive 表示 run 已不在 pending|running：它的终态已由别处落定（恢复监控判停摆回收、
+// 任务终止级联）。持有这轮 run 的一方据此知道任务已不归它，不得再替任务写结局。
+var ErrNotLive = errors.New("agent run 已不是存活状态")
 
 // ErrNoRun 表示查询条件下不存在 agent run 行（LatestByTask 无行时返回）。
 var ErrNoRun = errors.New("agent run 不存在")
@@ -90,7 +95,7 @@ func (s *Store) SetCompleted(ctx context.Context, id string) error {
 		return fmt.Errorf("set completed %s: %w", id, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("agent run %s not in pending|running state", id)
+		return fmt.Errorf("%w: %s", ErrNotLive, id)
 	}
 	return nil
 }
@@ -105,7 +110,7 @@ func (s *Store) SetError(ctx context.Context, id string) error {
 		return fmt.Errorf("set error %s: %w", id, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("agent run %s not in pending|running state", id)
+		return fmt.Errorf("%w: %s", ErrNotLive, id)
 	}
 	return nil
 }
@@ -119,9 +124,27 @@ func (s *Store) SetAborted(ctx context.Context, id string) error {
 		return fmt.Errorf("set aborted %s: %w", id, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("agent run %s not in pending|running state", id)
+		return fmt.Errorf("%w: %s", ErrNotLive, id)
 	}
 	return nil
+}
+
+// ReclaimStale 把存活心跳已超过 staleAfter 没有续约的 running 回收到 to（error 或 aborted），
+// 返回是否发生迁移。心跳前置与迁移在同一条语句里：恢复监控扫描到过期心跳之后、回收之前，
+// run 若刚续约（长操作结束、新调用开始），回收落空，活着的 run 不会被判停摆、任务不会被重投。
+func (s *Store) ReclaimStale(ctx context.Context, id string, to Status, staleAfter time.Duration) (bool, error) {
+	if to != StatusError && to != StatusAborted {
+		return false, fmt.Errorf("reclaim stale %s: 只能回收到 error 或 aborted，得 %q", id, to)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE agent_run SET status=$2, updated_at=now()
+		WHERE id=$1 AND status='running'
+		  AND heartbeat_at < now() - $3 * INTERVAL '1 second'`,
+		id, string(to), staleAfter.Seconds())
+	if err != nil {
+		return false, fmt.Errorf("reclaim stale %s: %w", id, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // AbortPending 把仍为 pending 的运行置为 aborted（CAS：只认 pending），返回是否发生迁移。

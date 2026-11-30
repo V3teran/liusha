@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -30,7 +29,7 @@ func (r *replanRecorder) RequestReplan(reason string, seen *explorationgraph.Sur
 func observedCtx(t *testing.T, graph *explorationgraph.Store, taskID string) context.Context {
 	t.Helper()
 	ctx := withSeenSurface(context.Background())
-	tool := NewTaskSurveyTool(graph, taskID, metrics.NewCollector(graph, taskID, zerolog.Nop()))
+	tool := NewTaskSurveyTool(graph, taskID, metrics.NewCollector(graph, taskID))
 	out, err := tool.Execute(ctx, json.RawMessage(`{}`))
 	require.NoError(t, err)
 	require.Empty(t, out.Error)

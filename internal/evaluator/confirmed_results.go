@@ -52,6 +52,8 @@ const (
 const (
 	duplicateBasisJudge       = "judge"
 	duplicateBasisFingerprint = "fingerprint"
+	// duplicateBasisAdopted：同一「假设 + 配方」已验证过，沿用那次的结论（不重跑判定）
+	duplicateBasisAdopted = "adopted"
 )
 
 // confirmedResults 把任务的结果节点整理成判定输入里的既有结果清单：按创建先后，第 i 个的

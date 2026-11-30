@@ -1,6 +1,7 @@
 package llminvocation
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -68,12 +69,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 // 告警。入队不看调用方的 ctx：这里记的常常正是一次超时或被取消的调用，它的 ctx 到这里
 // 时已经结束——入队若随它一起放弃，丢掉的偏偏是失败现场。
 func (s *Store) Append(c Invocation) {
-	if len(c.Messages) == 0 {
-		c.Messages = []byte("[]")
-	}
-	if len(c.Result) == 0 {
-		c.Result = []byte("{}")
-	}
+	c = storable(c)
 	select {
 	case s.ch <- c:
 	default:
@@ -147,7 +143,9 @@ func (s *Store) run() {
 		ctx, cancel := context.WithTimeout(context.Background(), s.insertTimeout)
 		defer cancel()
 		if err := s.copyFromBatch(ctx, batch); err != nil {
-			s.log.Warn().Err(err).Int("rows", len(batch)).Msg("模型调用记录批量写入失败")
+			// 成批写入一行出错整批作废：逐行重写，只丢真正写不进去的行（如任务已删除撞外键）
+			s.log.Warn().Err(err).Int("rows", len(batch)).Msg("模型调用记录批量写入失败，逐行重写")
+			s.insertEach(ctx, batch)
 		}
 		batch = batch[:0]
 	}
@@ -183,6 +181,55 @@ func (s *Store) run() {
 		case <-s.closed:
 			drainAndFlush()
 			return
+		}
+	}
+}
+
+// storable 把一条记录规范成库能收的形态：空载荷补成空数组 / 空对象；text 列去掉 NUL 字节，
+// jsonb 列把 \u0000 换成替换字符——工具结果里的二进制输出常带 NUL，库拒收它会让整条记录、
+// 成批写入时连同整批一起写不进去。
+func storable(c Invocation) Invocation {
+	if len(c.Messages) == 0 {
+		c.Messages = []byte("[]")
+	}
+	if len(c.Result) == 0 {
+		c.Result = []byte("{}")
+	}
+	c.Messages, c.Result = jsonWithoutNUL(c.Messages), jsonWithoutNUL(c.Result)
+	for _, f := range []*string{&c.Provider, &c.Model, &c.FinishReason, &c.Error, &c.ErrorKind, &c.Role} {
+		*f = strings.ReplaceAll(*f, "\x00", "")
+	}
+	return c
+}
+
+// jsonWithoutNUL 把 JSON 文本里的 \u0000 转义换成 \ufffd。按转义逐个扫描：\\u0000 是字面的
+// 反斜杠加 u0000，不是 NUL，原样保留。没有 NUL 时原样返回（不复制）。
+func jsonWithoutNUL(b []byte) []byte {
+	if !bytes.Contains(b, []byte(`\u0000`)) {
+		return b
+	}
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); i++ {
+		if b[i] != '\\' || i+1 >= len(b) {
+			out = append(out, b[i])
+			continue
+		}
+		if b[i+1] == 'u' && i+6 <= len(b) && string(b[i+2:i+6]) == "0000" {
+			out = append(out, `\ufffd`...)
+			i += 5
+			continue
+		}
+		out = append(out, b[i], b[i+1]) // 其余转义成对照抄（含 \\）
+		i++
+	}
+	return out
+}
+
+// insertEach 逐行写入一批记录（批量写入失败后的退路）：写不进去的行记日志后丢弃，不连累其余行。
+func (s *Store) insertEach(ctx context.Context, batch []Invocation) {
+	for _, c := range batch {
+		if err := s.copyFromBatch(ctx, []Invocation{c}); err != nil {
+			s.log.Warn().Err(err).Str("role", c.Role).Str("model", c.Model).Msg("丢弃一条写不进去的模型调用记录")
 		}
 	}
 }

@@ -85,6 +85,10 @@ func (r PlanRevision) IsEmpty() bool {
 		len(r.AddedActions) == 0 && len(r.ClosedLeads) == 0
 }
 
+// leadRaceAttempts 是线索处置撞上并发修订时按新快照重做的次数上限：每次重做都由别的修订
+// 先处置了被引用的线索，正常情况下第二次即落定（那些引用按失效剔除）。
+const leadRaceAttempts = 3
+
 // RevisePlan 校验并原子应用一次规划修订。
 //
 // 校验在事务外基于当前图快照进行，剔除无效引用（见 RejectedReference）；随后
@@ -94,6 +98,11 @@ func (r PlanRevision) IsEmpty() bool {
 // 都没落，调用方下一轮按新快照整体重做即可。缺少依据、草稿节点本身不合法（类型 /
 // 来源 / 状态 / 归属 / 重复 ID）或水位引用了不存在的结果，属于调用方编程错误，直接
 // 返回错误。
+//
+// 线索的处置（认领、关闭）以修订开始时它待深挖为依据，提交时在线索上互斥地核对依据仍
+// 成立（排他前置，见 core.GraphChangeSet.Touches）：并发的另一次修订（新旧 run 短暂重叠）
+// 先处置了它，本次按新快照重做——那条引用按失效剔除，修订的其余部分照常落图，不会出现
+// 两个动作同时跟进一条线索、或已关闭的线索又有动作开跑。
 func (s *Store) RevisePlan(ctx context.Context, taskID string, rev PlanRevision) (RevisionReport, error) {
 	if rev.IsEmpty() {
 		return RevisionReport{}, nil
@@ -104,7 +113,16 @@ func (s *Store) RevisePlan(ctx context.Context, taskID string, rev PlanRevision)
 	if err := validateDrafts(taskID, rev); err != nil {
 		return RevisionReport{}, err
 	}
+	for attempt := 1; ; attempt++ {
+		report, err := s.revisePlanOnce(ctx, taskID, rev)
+		if !errors.Is(err, core.ErrGraphNodeChanged) || attempt >= leadRaceAttempts {
+			return report, err
+		}
+	}
+}
 
+// revisePlanOnce 按当前快照把修订译成变更集并应用一次（见 RevisePlan）。
+func (s *Store) revisePlanOnce(ctx context.Context, taskID string, rev PlanRevision) (RevisionReport, error) {
 	objectives, err := s.ListNodesByKind(ctx, taskID, core.KindObjective)
 	if err != nil {
 		return RevisionReport{}, fmt.Errorf("读取目标快照: %w", err)
@@ -184,6 +202,7 @@ type revisionBuilder struct {
 
 	closed  map[string]bool // 本次关闭的线索
 	pursued map[string]bool // 本次修订里已被认领的线索
+	touched map[string]bool // 已加了排他前置的线索
 
 	changes core.GraphChangeSet
 	report  RevisionReport
@@ -200,6 +219,7 @@ func newRevisionBuilder(s *Store, taskID string, objectives []Node, results map[
 		now:     time.Now(),
 		closed:  map[string]bool{},
 		pursued: map[string]bool{},
+		touched: map[string]bool{},
 	}
 }
 
@@ -295,6 +315,19 @@ func (b *revisionBuilder) claim(actionID, leadID string) {
 	}
 	b.edge(actionID, RelPursues, leadID)
 	b.pursued[leadID] = true
+	b.touchLead(leadID)
+}
+
+// touchLead 给被处置的线索加排他前置：提交时它须仍是修订开始时读到的版本（见 RevisePlan）。
+// 线索的处境变化——被关闭（批注）、被认领（排他前置本身）——都会改写它，版本不变即仍待深挖。
+func (b *revisionBuilder) touchLead(leadID string) {
+	if b.touched[leadID] {
+		return
+	}
+	b.touched[leadID] = true
+	b.changes.Touches = append(b.changes.Touches, core.GraphNodeVersion{
+		TaskID: b.taskID, NodeID: leadID, Version: b.leads[leadID].Version,
+	})
 }
 
 // closeLeads 关闭线索：类别与理由批注在线索上，它从此退出待跟进清单。引用的不是修订
@@ -318,6 +351,7 @@ func (b *revisionBuilder) closeLeads(closings []LeadClosing) {
 			continue
 		}
 		b.closed[c.LeadID] = true
+		b.touchLead(c.LeadID)
 		b.changes.Annotations = append(b.changes.Annotations, core.GraphNodeAnnotation{
 			TaskID: b.taskID, NodeID: c.LeadID, Once: true,
 			Metadata: map[string]interface{}{metaLeadClosed: map[string]interface{}{

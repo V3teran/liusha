@@ -613,7 +613,7 @@ export interface ModelCallFilters {
 // TrafficSummary 是流量列表行——不含 body/headers（大字段列表页不展示）。
 // url 为完整请求 URL（列表 url 列直显）；content_type 为响应主类型（列表 content-type 列 + 筛选命中值）。
 export interface TrafficSummary {
-  id: number // bigserial 抓包序号，列表 # 列直显（类 Burp #，稳定可引用）
+  id: number // bigserial 抓包序号，列表 # 列直显（稳定可引用）
   host: string
   method: string
   path: string
@@ -712,7 +712,7 @@ export interface CompactionSettings {
 // RuntimeSettings 工具运行时旋钮。
 export interface RuntimeSettings {
   step_tool_timeout_seconds: number // command_run 超时钳制上限秒（LLM 自传 timeout_seconds 的上界），>0
-  step_llm_timeout_seconds: number // 单步 LLM 看门狗超时秒（审计页超时判定同源），>0
+  step_llm_timeout_seconds: number // 单步 LLM 看门狗超时秒，>0
   tool_output_window_bytes: number // 单条工具结果进上下文的窗口字节：超过时留开头与结尾、中间省略（运行时统一收口），>0 且 ≤100000
 }
 
@@ -859,10 +859,16 @@ export interface LogProcessInfo {
   instances: string[]
 }
 
+// LogCursor 是一个进程日志的续读点：file 是读到的那个文件的身份（不解读，原样回传），offset 是字节偏移。
+export interface LogCursor {
+  file: string
+  offset: number
+}
+
 export interface LogReadResponse {
   entries: LogEntry[] // 跨进程按时间升序
-  cursors: Record<string, number> // 每进程续读偏移（下轮 cursor 参数回传）
-  reset: string[] // 文件比游标短（轮转/截断）而被整段重取的进程
+  cursors: Record<string, LogCursor> // 每进程续读点（下轮 cursor 参数回传）
+  reset: string[] // 游标已作废（文件轮转/截断）、本响应从文件开头重取的进程
   truncated: string[] // 只扫到尾窗口/超限丢旧行的进程（「窗口外未加载」提示用）
 }
 

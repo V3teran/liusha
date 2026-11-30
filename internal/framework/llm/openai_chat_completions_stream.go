@@ -20,23 +20,25 @@ func (g *chatCompletionsGen) StreamChat(ctx context.Context, msgs []Message, too
 	limit := g.limit.forCall(maxTokens)
 
 	// 2. 创建流式请求（字段被拒在建流时即以 4xx 返回：按新结论改写后重建；输出上限过大则减半）
+	setupCtx, capture := withResponseCapture(ctx)
 	var stream *openai.ChatCompletionStream
-	for attempt := 0; ; attempt++ {
+	for compatTries := 0; ; {
 		g.compat.apply(&creq, limit, nil)
-		stream, err = g.client.CreateChatCompletionStream(ctx, creq)
+		stream, err = g.client.CreateChatCompletionStream(setupCtx, creq)
 		if err != nil {
-			if next, ok := g.limit.rejected(wrapChatCompletionsErr(err), limit); ok {
+			if next, ok := g.limit.rejected(wrapChatCompletionsErr(err, nil), limit); ok {
 				limit = next
 				continue
 			}
-			if attempt < maxCompatRetries && g.compat.adapt(err, &creq) {
+			if compatTries < maxCompatRetries && g.compat.adapt(err, &creq) {
+				compatTries++
 				continue
 			}
 		}
 		break
 	}
 	if err != nil {
-		return nil, wrapChatCompletionsErr(err)
+		return nil, wrapChatCompletionsErr(err, capture.Header())
 	}
 
 	// 3. 启动异步处理

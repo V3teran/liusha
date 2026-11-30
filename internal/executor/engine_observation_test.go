@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
 
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
@@ -23,7 +25,7 @@ func TestObservationOwnership_ByGeneratesEdgeAtWriteTime(t *testing.T) {
 	ctx := context.Background()
 	const taskID = "t-harvest"
 
-	engine := NewEngine(EngineConfig{Graph: graph, Logger: zerolog.Nop()})
+	engine := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
 
 	mkAction := func(id string) {
 		st := explorationgraph.StateOpen
@@ -31,6 +33,7 @@ func TestObservationOwnership_ByGeneratesEdgeAtWriteTime(t *testing.T) {
 			ID: id, TaskID: taskID, Kind: core.KindAction, State: &st,
 			Content: json.RawMessage(`{"instruction":"x"}`),
 		})
+		holdAction(t, graph, taskID, id)
 	}
 	mkAction("act-A")
 	mkAction("act-B")
@@ -85,8 +88,9 @@ func TestProcessOutput_ReproNormalizedOnNode(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
 	out := &bytes.Buffer{}
 	e := NewEngine(EngineConfig{
-		Graph:  graph,
-		Logger: zerolog.New(out),
+		Graph:      graph,
+		AgentRunID: testRunID,
+		Logger:     zerolog.New(out),
 	})
 
 	action := explorationgraph.Node{
@@ -99,6 +103,7 @@ func TestProcessOutput_ReproNormalizedOnNode(t *testing.T) {
 	if _, err := graph.CreateNode(context.Background(), action); err != nil {
 		t.Fatalf("建 action 节点失败: %v", err)
 	}
+	holdAction(t, graph, action.TaskID, action.ID)
 
 	// 数组形状 repro + 标量断言——两种曾漏杀真假设的原始形状
 	rawRepro := json.RawMessage(`["登录获取会话","GET http://t.local/x?name=<script>alert(1)</script> 观察回显"]`)
@@ -109,7 +114,7 @@ func TestProcessOutput_ReproNormalizedOnNode(t *testing.T) {
 			"\"repro\":" + string(rawRepro) + "}]}\n```",
 	}
 
-	if err := e.processOutput(context.Background(), action, result); err != nil {
+	if _, err := e.processOutput(context.Background(), action, result); err != nil {
 		t.Fatalf("processOutput: %v", err)
 	}
 	hyps, err := graph.ListHypotheses(context.Background(), "t-norm", explorationgraph.VerificationPending, 0)
@@ -135,7 +140,7 @@ func TestProcessOutput_ReproNormalizedOnNode(t *testing.T) {
 // 事实写入即终态（无验证状态）——result 只承载经判定坐实的主张，事实永远不伪装成 result。
 func TestHarvestObservation_CategoryLifecycleSplit(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	e := NewEngine(EngineConfig{Graph: graph, Logger: zerolog.Nop()})
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
 	action := explorationgraph.Node{
 		ID: "act-split", TaskID: "t-split", Kind: core.KindAction,
 		Content: json.RawMessage(`{"instruction":"i"}`),
@@ -143,9 +148,10 @@ func TestHarvestObservation_CategoryLifecycleSplit(t *testing.T) {
 	if _, err := graph.CreateNode(context.Background(), action); err != nil {
 		t.Fatalf("建 action 失败: %v", err)
 	}
+	holdAction(t, graph, action.TaskID, action.ID)
 
 	// 事实：落图为终态
-	fact := e.harvestObservation(context.Background(), action, Observation{
+	fact := harvested(e, context.Background(), action, Observation{
 		Category:  explorationgraph.CategoryNote,
 		Statement: "会话已建立且过滤机制由 X 控制",
 	})
@@ -154,7 +160,7 @@ func TestHarvestObservation_CategoryLifecycleSplit(t *testing.T) {
 	}
 
 	// hypothesis：写入即待验证
-	hyp := e.harvestObservation(context.Background(), action, Observation{
+	hyp := harvested(e, context.Background(), action, Observation{
 		Category:  explorationgraph.CategoryHypothesis,
 		Statement: "X 参数存在可复现的注入现象",
 		Repro:     json.RawMessage(`{"kind":"steps","recipe":{"steps":"1. 发请求 2. 观察回显"},"assert":{"description":"看到回显"}}`),
@@ -164,7 +170,7 @@ func TestHarvestObservation_CategoryLifecycleSplit(t *testing.T) {
 	}
 
 	// 无配方的 hypothesis：落图前降级为事实（无配方的主张无从验证）
-	spec := e.harvestObservation(context.Background(), action, Observation{
+	spec := harvested(e, context.Background(), action, Observation{
 		Category:  explorationgraph.CategoryHypothesis,
 		Statement: "未实测的推测",
 	})
@@ -178,7 +184,7 @@ func TestHarvestObservation_CategoryLifecycleSplit(t *testing.T) {
 func TestHarvestObservation_FactWithoutReproIsNotNormalized(t *testing.T) {
 	var logs bytes.Buffer
 	graph := explorationgraph.NewMemoryStore()
-	e := NewEngine(EngineConfig{Graph: graph, Logger: zerolog.New(&logs)})
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.New(&logs)})
 	action := explorationgraph.Node{
 		ID: "act-fact", TaskID: "t-fact", Kind: core.KindAction,
 		Content: json.RawMessage(`{"instruction":"i"}`),
@@ -186,9 +192,10 @@ func TestHarvestObservation_FactWithoutReproIsNotNormalized(t *testing.T) {
 	if _, err := graph.CreateNode(context.Background(), action); err != nil {
 		t.Fatalf("建 action 失败: %v", err)
 	}
+	holdAction(t, graph, action.TaskID, action.ID)
 
 	fact := Observation{Category: explorationgraph.CategoryBehavior, Statement: "登录接口对错误密码返回 200 与提示文案"}
-	if e.harvestObservation(context.Background(), action, fact) == nil {
+	if harvested(e, context.Background(), action, fact) == nil {
 		t.Fatal("事实观察应落图")
 	}
 	if bytes.Contains(logs.Bytes(), []byte("repro 归一化失败")) {
@@ -200,7 +207,7 @@ func TestHarvestObservation_FactWithoutReproIsNotNormalized(t *testing.T) {
 // 内容里不再另存。
 func TestHarvestObservation_PriorityLivesOnNode(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	e := NewEngine(EngineConfig{Graph: graph, Logger: zerolog.Nop()})
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
 	action := explorationgraph.Node{
 		ID: "act-pri", TaskID: "t-pri", Kind: core.KindAction,
 		Content: json.RawMessage(`{"instruction":"i"}`),
@@ -208,8 +215,9 @@ func TestHarvestObservation_PriorityLivesOnNode(t *testing.T) {
 	if _, err := graph.CreateNode(context.Background(), action); err != nil {
 		t.Fatalf("建 action 失败: %v", err)
 	}
+	holdAction(t, graph, action.TaskID, action.ID)
 
-	node := e.harvestObservation(context.Background(), action, Observation{
+	node := harvested(e, context.Background(), action, Observation{
 		Category:  explorationgraph.CategoryHypothesis,
 		Statement: "管理接口未鉴权",
 		Priority:  " Critical ",
@@ -236,7 +244,7 @@ func TestHarvestObservation_PriorityLivesOnNode(t *testing.T) {
 // （每条事实都挂 priority=medium），impact/suggestion/repro 则随模型误填而混入。
 func TestHarvestObservation_FactDropsHypothesisOnlyFields(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	e := NewEngine(EngineConfig{Graph: graph, Logger: zerolog.Nop()})
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
 	action := explorationgraph.Node{
 		ID: "act-factpri", TaskID: "t-factpri", Kind: core.KindAction,
 		Content: json.RawMessage(`{"instruction":"i"}`),
@@ -244,6 +252,7 @@ func TestHarvestObservation_FactDropsHypothesisOnlyFields(t *testing.T) {
 	if _, err := graph.CreateNode(context.Background(), action); err != nil {
 		t.Fatalf("建 action 失败: %v", err)
 	}
+	holdAction(t, graph, action.TaskID, action.ID)
 
 	for _, tc := range []struct {
 		name string
@@ -260,7 +269,7 @@ func TestHarvestObservation_FactDropsHypothesisOnlyFields(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			node := e.harvestObservation(context.Background(), action, tc.obs)
+			node := harvested(e, context.Background(), action, tc.obs)
 			if node == nil || !node.IsFact() {
 				t.Fatalf("事实应落图为终态: %+v", node)
 			}
@@ -284,13 +293,14 @@ func TestHarvestObservation_FactDropsHypothesisOnlyFields(t *testing.T) {
 // 全量拷贝；流量本就在流量表里，按任务可查）。
 func TestHarvestObservation_NoExecutionTrace(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	e := NewEngine(EngineConfig{Graph: graph, Logger: zerolog.Nop()})
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
 	action := explorationgraph.Node{ID: "act-nt", TaskID: "t-nt", Kind: core.KindAction,
 		Content: json.RawMessage(`{"instruction":"i"}`)}
 	if _, err := graph.CreateNode(context.Background(), action); err != nil {
 		t.Fatal(err)
 	}
-	if e.harvestObservation(context.Background(), action, Observation{
+	holdAction(t, graph, action.TaskID, action.ID)
+	if harvested(e, context.Background(), action, Observation{
 		Category: explorationgraph.CategoryEntity, Statement: "登录页存在",
 	}) == nil {
 		t.Fatal("观察应落图")
@@ -360,7 +370,7 @@ func TestPursuedLeadLines(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("建动作失败: %v", err)
 	}
-	e := NewEngine(EngineConfig{Graph: graph, Logger: zerolog.Nop()})
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
 
 	got, err := e.pursuedLeadLines(ctx, action)
 	if err != nil {
@@ -415,7 +425,7 @@ func TestBuildSystemPrompt_AppendsScenario(t *testing.T) {
 // 按普通事实写入；假设带了线索也不采纳（它本身在复现门里推进）。写入时去掉首尾空白。
 func TestHarvestObservation_LeadOnlyOnACompleteFact(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	e := NewEngine(EngineConfig{Graph: graph, Logger: zerolog.Nop()})
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
 	action := explorationgraph.Node{
 		ID: "act-lead", TaskID: "t-lead", Kind: core.KindAction,
 		Content: json.RawMessage(`{"instruction":"i"}`),
@@ -423,10 +433,11 @@ func TestHarvestObservation_LeadOnlyOnACompleteFact(t *testing.T) {
 	if _, err := graph.CreateNode(context.Background(), action); err != nil {
 		t.Fatalf("建 action 失败: %v", err)
 	}
+	holdAction(t, graph, action.TaskID, action.ID)
 	spec := explorationgraph.LeadSpec{Next: " 用这个会话测其余模块 ", Question: " low 下是否同样可利用", Potential: "每多一个模块多一条主张 "}
 
 	// 三样齐备的事实：落图即线索，三样原样带上（去首尾空白）
-	lead := e.harvestObservation(context.Background(), action, Observation{
+	lead := harvested(e, context.Background(), action, Observation{
 		Category: explorationgraph.CategoryAccess, Statement: "admin/password 能登进后台", Lead: &spec,
 	})
 	if lead == nil || !lead.IsFact() {
@@ -446,7 +457,7 @@ func TestHarvestObservation_LeadOnlyOnACompleteFact(t *testing.T) {
 		"缺推进价值": {Next: "n", Question: "q"},
 		"只有空白":  {Next: " ", Question: "", Potential: "\t"},
 	} {
-		obs := e.harvestObservation(context.Background(), action, Observation{
+		obs := harvested(e, context.Background(), action, Observation{
 			Category: explorationgraph.CategoryBehavior, Statement: "环境对某个输入怎么反应", Lead: missing,
 		})
 		if obs == nil || !obs.IsFact() {
@@ -458,7 +469,7 @@ func TestHarvestObservation_LeadOnlyOnACompleteFact(t *testing.T) {
 	}
 
 	// 没写线索的事实
-	plain := e.harvestObservation(context.Background(), action, Observation{
+	plain := harvested(e, context.Background(), action, Observation{
 		Category: explorationgraph.CategoryEntity, Statement: "目标为 nginx",
 	})
 	if plain.IsLead() {
@@ -466,7 +477,7 @@ func TestHarvestObservation_LeadOnlyOnACompleteFact(t *testing.T) {
 	}
 
 	// 假设即便带了线索也不采纳（它走复现门，不走深挖线索通道）
-	hyp := e.harvestObservation(context.Background(), action, Observation{
+	hyp := harvested(e, context.Background(), action, Observation{
 		Category:  explorationgraph.CategoryHypothesis,
 		Statement: "参数存在可复现注入",
 		Lead:      &spec,
@@ -477,5 +488,74 @@ func TestHarvestObservation_LeadOnlyOnACompleteFact(t *testing.T) {
 	}
 	if hyp.IsLead() {
 		t.Fatalf("假设不应携带线索: %+v", hyp.Lead)
+	}
+}
+
+// 终稿的产出档：自报失败即失败；迭代预算耗尽即耗尽；其余完成。
+func TestOutcomeOf(t *testing.T) {
+	assert.Equal(t, OutcomeFailed, outcomeOf(&runtime.ReActResult{Status: runtime.ReActStatusSuccess}, &Output{Status: "failed"}))
+	assert.Equal(t, OutcomeFailed, outcomeOf(&runtime.ReActResult{Status: runtime.ReActStatusMaxIterations}, &Output{Status: " FAILED "}))
+	assert.Equal(t, OutcomeExhausted, outcomeOf(&runtime.ReActResult{Status: runtime.ReActStatusMaxIterations}, &Output{Status: "completed"}))
+	assert.Equal(t, OutcomeDone, outcomeOf(&runtime.ReActResult{Status: runtime.ReActStatusSuccess}, &Output{Status: "completed"}))
+}
+
+// 观察没能落图：报错，不按完成结束——动作的结论只写在观察里，丢了它们还记完成，
+// 规划者看到的是一个什么都没留下的「完成」。
+func TestProcessOutput_WriteFailureIsAnError(t *testing.T) {
+	graph := explorationgraph.NewMemoryStore()
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
+	// 动作节点不在图上：建观察的边必然失败（模拟存储故障）
+	action := explorationgraph.Node{ID: "act-missing", TaskID: "t-x", Kind: core.KindAction}
+	result := &runtime.ReActResult{FinalAnswer: `{"status":"completed","summary":"s","observations":[{"category":"note","statement":"事实"}]}`}
+	if _, err := e.processOutput(context.Background(), action, result); err == nil {
+		t.Fatal("观察写入失败应报错")
+	}
+}
+
+// harvested 收割一条观察并只取落图的节点（写入失败为 nil）。
+func harvested(e *Engine, ctx context.Context, action explorationgraph.Node, obs Observation) *explorationgraph.Node {
+	node, _ := e.harvestObservation(ctx, action, obs)
+	return node
+}
+
+// testRunID 是测试引擎的 run：观察只在动作仍由它持有时落图。
+const testRunID = "run-test"
+
+// holdAction 让 testRunID 认领动作（open → running）：生产里观察写在执行中的动作下。
+func holdAction(t *testing.T, graph *explorationgraph.Store, taskID, actionID string) {
+	t.Helper()
+	ok, err := graph.ClaimAction(context.Background(), taskID, actionID, testRunID)
+	if err != nil || !ok {
+		t.Fatalf("认领动作 %s 失败: ok=%v err=%v", actionID, ok, err)
+	}
+}
+
+// 动作在落图前被收回（否决、被新 run 重新认领）：旧 run 的观察一条都不落图，结果报成收回。
+func TestProcessOutput_RevokedActionWritesNothing(t *testing.T) {
+	graph := explorationgraph.NewMemoryStore()
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
+	action := explorationgraph.Node{ID: "act-rv", TaskID: "t-rv", Kind: core.KindAction, Content: json.RawMessage(`{"instruction":"i"}`)}
+	if _, err := graph.CreateNode(context.Background(), action); err != nil {
+		t.Fatal(err)
+	}
+	holdAction(t, graph, "t-rv", "act-rv")
+	// 被新 run 回收并重新认领
+	if ok, err := graph.ReleaseAction(context.Background(), "t-rv", "act-rv", testRunID); err != nil || !ok {
+		t.Fatalf("交还失败: %v", err)
+	}
+	if ok, err := graph.ClaimAction(context.Background(), "t-rv", "act-rv", "run-new"); err != nil || !ok {
+		t.Fatalf("新 run 认领失败: %v", err)
+	}
+	result := &runtime.ReActResult{FinalAnswer: `{"status":"completed","summary":"s","observations":[{"category":"hypothesis","statement":"注入","repro":{"kind":"steps","recipe":{"steps":"x"},"assert":{"description":"y"}}}]}`}
+	_, err := e.processOutput(context.Background(), action, result)
+	if !errors.Is(err, ErrActionRevoked) {
+		t.Fatalf("应报成收回，得 %v", err)
+	}
+	nodes, err := graph.ListNodesByKind(context.Background(), "t-rv", core.KindObservation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 0 {
+		t.Fatalf("被收回的动作下不得落观察: %+v", nodes)
 	}
 }

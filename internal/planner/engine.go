@@ -472,6 +472,12 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 			e.finishRound(ctx, result, response)
 			return PlanOutcome{}, err
 		}
+		if !response.ShouldContinue {
+			// 补全后的输出判定停止探索：与首轮就判停同样落定（契约要求此时 actions 为空，给了也不执行）
+			e.finishRound(ctx, result, response)
+			e.logger.Info().Str("reasoning", response.Reasoning).Msg("LLM 在追问后判定停止探索")
+			return PlanOutcome{Stop: true}, nil
+		}
 		if len(plan.problems) > 0 {
 			e.logger.Warn().Strs("problems", plan.describe()).Msg("追问之后仍有线索没有得到有效交代，这些线索本轮留待")
 		}
@@ -771,8 +777,14 @@ func planningOutputCheck(answer string) error {
 	if err := llm.ParseJSON(answer, &shape); err != nil {
 		return fmt.Errorf("取不出 JSON 对象: %w", err)
 	}
-	if _, ok := shape["should_continue"]; !ok {
+	raw, ok := shape["should_continue"]
+	if !ok {
 		return errors.New("JSON 里没有 should_continue")
+	}
+	// null 解进 bool 不报错、读成 false——没有结论的输出会被当成「停止探索」把任务收掉
+	var decided bool
+	if string(raw) == "null" || json.Unmarshal(raw, &decided) != nil {
+		return fmt.Errorf("should_continue 必须是 true 或 false，得 %s", raw)
 	}
 	return nil
 }

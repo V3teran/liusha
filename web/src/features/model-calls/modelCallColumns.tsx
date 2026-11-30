@@ -5,7 +5,7 @@ import { TokenPair } from '@/components/TokenPair'
 import { agentAccent, agentLabel } from '@/lib/agentColor'
 import { clockTime, dateOnly, fullTime, humanDuration } from '@/lib/format'
 import { modelCallStatus } from './modelCallStatus'
-import { isTimeout, latencyLevel, throughputLabel, type TimingLevel } from './llmTiming'
+import { latencyLevel, throughputLabel, type TimingLevel } from './llmTiming'
 
 const columnHelper = createColumnHelper<ModelCallSummary>()
 
@@ -33,7 +33,7 @@ const TIMING_DOT: Record<TimingLevel, string> = {
  * 面不存在；完整请求与响应原文在详情抽屉按需读。
  * 对话/批次不占列——行→详情抽屉里提供任务/对话跳转按钮（业务标识属于钻取视角，不是筛读视角）。
  */
-export function buildModelCallColumns(showProvider: boolean, llmTimeoutMs?: number) {
+export function buildModelCallColumns(showProvider: boolean) {
   return [
     columnHelper.display({
       id: 'seq',
@@ -103,24 +103,21 @@ export function buildModelCallColumns(showProvider: boolean, llmTimeoutMs?: numb
       header: '响应耗时',
       size: 136,
       // 不按数值列靠右：这一列由状态点打头，各行的点竖着对成一列才扫得出来；靠右会按耗时长短把点冲散
-      meta: { headerTitle: '模型响应耗时。流式另显首字延迟（TTFT）与输出速率（token/秒）；异常态（失败/超时/截断/内容过滤）内联显示在此列' },
+      meta: { headerTitle: '模型响应耗时。流式另显首字延迟（TTFT）与输出速率（token/秒）；异常态（失败/截断/内容过滤）内联显示在此列' },
       cell: (ctx) => {
         const v = ctx.row.original
-        const timeout = isTimeout(v, llmTimeoutMs)
-        const status = modelCallStatus(v, llmTimeoutMs)
-        // 失败/超时（critical）与截断/过滤（warn）同样值得内联——失败行只有整行红底
+        const status = modelCallStatus(v)
+        // 失败（critical）与截断/过滤（warn）同样值得内联——失败行只有整行红底
         // 无法回答「为什么失败」，且短耗时失败行会按分档落成绿色状态点（误导）。
-        const dot = status?.level === 'critical' || timeout ? 'bg-status-error' : TIMING_DOT[latencyLevel(v.latency_ms, v.out_tokens)]
+        const dot = status?.level === 'critical' ? 'bg-status-error' : TIMING_DOT[latencyLevel(v.latency_ms, v.out_tokens)]
         const statusColor = status?.level === 'critical' ? 'text-status-error' : 'text-status-warning'
         return (
           <span className="flex flex-col gap-px whitespace-nowrap text-sm">
             <span className="flex items-center gap-1.5">
               <i className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${dot}`} />
-              <span className="tabular-nums" title={timeout ? '达到 LLM 看门狗上限（5 分钟），该数字非真实响应耗时' : undefined}>
-                {humanDuration(v.latency_ms)}
-              </span>
-              {!timeout && status?.level !== 'critical' && throughputLabel(v, llmTimeoutMs) && (
-                <em className="text-xs font-normal not-italic text-text-tertiary">{throughputLabel(v, llmTimeoutMs)}</em>
+              <span className="tabular-nums">{humanDuration(v.latency_ms)}</span>
+              {status?.level !== 'critical' && throughputLabel(v) && (
+                <em className="text-xs font-normal not-italic text-text-tertiary">{throughputLabel(v)}</em>
               )}
             </span>
             {status && (

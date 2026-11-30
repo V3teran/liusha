@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -55,8 +54,7 @@ func TestTaskSurveyTool_SumsExplorationState(t *testing.T) {
 	ctx := context.Background()
 
 	// 创建 metrics collector
-	logger := zerolog.New(zerolog.NewTestWriter(t))
-	metricsCollector := metrics.NewCollector(graph, "t1", logger)
+	metricsCollector := metrics.NewCollector(graph, "t1")
 
 	tool := NewTaskSurveyTool(graph, "t1", metricsCollector)
 	out, err := tool.Execute(ctx, []byte(`{}`))
@@ -94,7 +92,7 @@ func TestTaskSurveyTool_ListsHypotheses(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	tool := NewTaskSurveyTool(graph, "t1", metrics.NewCollector(graph, "t1", zerolog.Nop()))
+	tool := NewTaskSurveyTool(graph, "t1", metrics.NewCollector(graph, "t1"))
 	out, err := tool.Execute(ctx, []byte(`{}`))
 	require.NoError(t, err)
 	require.Empty(t, out.Error)
@@ -155,7 +153,7 @@ func TestTaskSurveyTool_ListsOpenLeads(t *testing.T) {
 		}, []explorationgraph.Edge{{TaskID: "t1", SrcID: id, Rel: explorationgraph.RelPursues, DstID: "lead-open"}}))
 	}
 
-	tool := NewTaskSurveyTool(graph, "t1", metrics.NewCollector(graph, "t1", zerolog.Nop()))
+	tool := NewTaskSurveyTool(graph, "t1", metrics.NewCollector(graph, "t1"))
 	out, err := tool.Execute(ctx, []byte(`{}`))
 	require.NoError(t, err)
 	require.Empty(t, out.Error)
@@ -285,4 +283,25 @@ func TestRunningActionViews(t *testing.T) {
 	raw, err := json.Marshal(views[0])
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"id":"a-running","instruction":"做某事"}`, string(raw), "视图不带运行时长")
+}
+
+// 否决依据本轮所见的目标：读过态势之后目标被改写，旧判断（它可能是「偏离目标」）不得落成
+// 不可逆的否决——按新目标这一步也许正该做。拒绝本次决策，动作保持原状，要求重新看态势。
+func TestDecisionPublishTool_RejectAction_StaleGoalRefused(t *testing.T) {
+	graph := newGraphWithActions(t)
+	ctx := observedCtx(t, graph, "t1")
+	// 读过态势之后用户改写了目标（根目标版本推进）
+	require.NoError(t, graph.UpdateNodeContent(context.Background(), "obj-1", []byte(`{"description":"新目标"}`)))
+	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1")
+
+	out, err := tool.Execute(ctx, decisionArgs(t, Decision{
+		Type: DecisionRejectAction, ActionID: "a-running", Problem: ProblemOffGoal,
+		EvidenceIDs: []string{"a-done"}, Reason: "对象不在目标范围内",
+	}))
+	require.NoError(t, err)
+	assert.Contains(t, out.Error, "task_survey")
+
+	node, err := graph.GetNode(context.Background(), "a-running")
+	require.NoError(t, err)
+	assert.Equal(t, explorationgraph.StateOpen, *node.State, "依据失效的否决不得生效")
 }

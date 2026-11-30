@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -184,4 +185,80 @@ func TestRetrievalModel_SingleRow(t *testing.T) {
 	if row.BaseURL != "https://kept2.example.com" || row.EmbeddingModel != "embed-z2" {
 		t.Fatalf("清除应保留地址与模型名: %+v", row)
 	}
+}
+
+// TestRetrievalModel_KeepDoesNotResurrectClearedKey：不重填密钥的保存（KeepExistingKey）与清除
+// 并发时，保留的必须是保存落定那一刻行上的密钥，而不是语句开始时读到的快照——否则清除先提交、
+// 保存后拿到行锁，会把操作者刚清除的密钥写回，语义检索继续用它。
+func TestRetrievalModel_KeepDoesNotResurrectClearedKey(t *testing.T) {
+	if testing.Short() {
+		t.Skip("跳过集成测试")
+	}
+	ctx := context.Background()
+	pool := dbtest.NewPgPool(t)
+	defer pool.Close()
+	store := NewStore(pool)
+	if _, err := pool.Exec(ctx, "DELETE FROM retrieval_model"); err != nil {
+		t.Fatalf("清理: %v", err)
+	}
+	if _, err := store.UpsertRetrievalModel(ctx, RetrievalParams{
+		BaseURL: "https://gw.example.com", EncryptedAPIKey: []byte("sealed-old"), APIKeyLast4: "0000",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 清除方先锁住行：保存的语句此时开始（快照里还有旧密钥），在行锁上排队
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM retrieval_model WHERE id = true FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	saved := make(chan error, 1)
+	go func() {
+		_, err := store.UpsertRetrievalModel(ctx, RetrievalParams{BaseURL: "https://edited.example.com", KeepExistingKey: true})
+		saved <- err
+	}()
+	waitForLockWait(ctx, t, pool)
+	if _, err := tx.Exec(ctx, `UPDATE retrieval_model SET encrypted_api_key = '', api_key_last4 = '' WHERE id = true`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-saved; err != nil {
+		t.Fatalf("保存: %v", err)
+	}
+
+	row, err := store.GetRetrievalModel(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.HasKey() || row.APIKeyLast4 != "" {
+		t.Fatalf("已清除的密钥不得被写回: %+v", row)
+	}
+	if row.BaseURL != "https://edited.example.com" {
+		t.Fatalf("保存的其余字段应生效: %+v", row)
+	}
+}
+
+// waitForLockWait 等到库里有一条语句在等锁（并发测试的交错点）。
+func waitForLockWait(ctx context.Context, t *testing.T, pool interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("等待并发语句进入锁等待超时")
 }

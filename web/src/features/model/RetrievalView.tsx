@@ -111,7 +111,7 @@ export function RetrievalView() {
         {isLoading ? (
           <LoadingState className="py-10" />
         ) : isError ? (
-          <ErrorState message={error instanceof Error ? error.message : undefined} onRetry={() => void refetch()} />
+          <ErrorState message={errorText(error, '读取检索模型失败')} onRetry={() => void refetch()} />
         ) : (
           <div className="flex flex-col divide-y divide-border">
             {/* 服务地址与模型名：与「对话模型」表单同密度；空值保存即回出厂默认 */}
@@ -199,20 +199,23 @@ export function RetrievalView() {
           </div>
         )}
 
-        {/* 操作行：测试连接按表单当前值实测（不落库），保存整行落库 */}
-        <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
-          <Button size="sm" variant="ghost" disabled={busy} onClick={onTest}>
-            {diagnoseMutation.isPending ? '测试中…' : '测试连接'}
-          </Button>
-          {configured && !rotating && (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void onClearKey()}>
-              清除密钥
+        {/* 操作行：测试连接按表单当前值实测（不落库），保存整行落库。只在读到生效配置之后出现——
+            表单初值是空地址与空模型名，加载中或读取失败时保存会按空值把自定义接入恢复成出厂默认 */}
+        {model && (
+          <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
+            <Button size="sm" variant="ghost" disabled={busy} onClick={onTest}>
+              {diagnoseMutation.isPending ? '测试中…' : '测试连接'}
             </Button>
-          )}
-          <Button size="sm" disabled={busy || urlInvalid} onClick={onSave}>
-            {saveMutation.isPending ? '保存中…' : '保存'}
-          </Button>
-        </div>
+            {configured && !rotating && (
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void onClearKey()}>
+                清除密钥
+              </Button>
+            )}
+            <Button size="sm" disabled={busy || urlInvalid} onClick={onSave}>
+              {saveMutation.isPending ? '保存中…' : '保存'}
+            </Button>
+          </div>
+        )}
 
         {/* 诊断结果：两步就地展示，成功带耗时、失败带上游原因 */}
         {diagnosis && (

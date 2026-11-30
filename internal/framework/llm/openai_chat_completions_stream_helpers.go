@@ -9,8 +9,8 @@ import (
 	"github.com/sashabaranov/go-openai"
 )
 
-// prepareChatCompletionsRequest 准备 OpenAI 兼容流式请求的消息与工具（输出上限与温度
-// 由调用方经 requestCompat 写入——字段名随兼容结论而定）。
+// prepareChatCompletionsRequest 准备 OpenAI 兼容流式请求的消息与工具（输出上限、温度与流式
+// 用量由调用方经 requestCompat 写入——字段随兼容结论而定）。
 func prepareChatCompletionsRequest(msgs []Message, tools []ToolSchema, model string, supportsVision bool) (openai.ChatCompletionRequest, error) {
 	openaiMsgs, err := toChatCompletionsMessages(msgs, supportsVision)
 	if err != nil {
@@ -32,7 +32,12 @@ func prepareChatCompletionsRequest(msgs []Message, tools []ToolSchema, model str
 	return creq, nil
 }
 
-// processChatCompletionsStream 处理 OpenAI 兼容流式响应
+// processChatCompletionsStream 处理 OpenAI 兼容流式响应。
+//
+// 只有见到结束原因（finish_reason）才算这一路输出结束：在它之前读到流尾（连接被中途关闭）
+// 已收到的只是半段正文，按截断交还（不发收尾事件，CollectStream 给 ErrStreamTruncated），
+// 不当成正常结束的终稿。结束原因之后接着读到流尾：请求了流式用量时，用量在最后一帧
+// （choices 为空）里给出。
 func processChatCompletionsStream(ctx context.Context, stream *openai.ChatCompletionStream, ch chan StreamEvent) {
 	defer close(ch)
 	defer func() {
@@ -40,9 +45,10 @@ func processChatCompletionsStream(ctx context.Context, stream *openai.ChatComple
 	}()
 
 	partial := map[int]*ToolCall{}
-	// finish 是最后出现的 finish_reason（stop / length / tool_calls / content_filter）：
-	// 任何非空取值都说明这一路输出已经结束，length 即被输出上限截断。
+	// finish 是协议给出的结束原因（stop / length / tool_calls / content_filter）：非空即这一路
+	// 输出已经结束，length 即被输出上限截断。
 	finish := ""
+	usage := &Usage{}
 
 	emit := func(e StreamEvent) bool {
 		select {
@@ -59,10 +65,17 @@ func processChatCompletionsStream(ctx context.Context, stream *openai.ChatComple
 			break
 		}
 		if err != nil {
-			emit(StreamEvent{Kind: StreamError, Err: wrapChatCompletionsErr(err)})
+			if finish != "" {
+				break // 结束原因已到，只是没等到用量帧：输出是完整的
+			}
+			emit(StreamEvent{Kind: StreamError, Err: wrapChatCompletionsErr(err, nil)})
 			return
 		}
-		if len(chunk.Choices) == 0 {
+		if chunk.Usage != nil {
+			u := fromChatCompletionsUsage(*chunk.Usage)
+			usage = &u
+		}
+		if len(chunk.Choices) == 0 || finish != "" {
 			continue
 		}
 
@@ -75,12 +88,13 @@ func processChatCompletionsStream(ctx context.Context, stream *openai.ChatComple
 			if !emitPendingToolCalls(partial, emit) {
 				return
 			}
-			break
 		}
 	}
 
-	// OpenAI 流式 chunk 不返回 usage，发空 Usage
-	emit(StreamEvent{Kind: StreamDone, Usage: &Usage{}, FinishReason: finish})
+	if finish == "" {
+		return // 流在结束原因之前断开：不发收尾事件
+	}
+	emit(StreamEvent{Kind: StreamDone, Usage: usage, FinishReason: finish})
 }
 
 // handleChatCompletionsChunk 处理单个 OpenAI 兼容 chunk

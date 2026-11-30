@@ -232,8 +232,10 @@ func (d *Deps) run(
 		runs:   d.Runs,
 		goal:   root.Goal(),
 		stopRun: func(reason string) {
-			lifecycle.Stop()
+			// 先登记停止原因再停 agents：停 agents 要等在途工作退出，这段时间里检测器若先按
+			// 别的结局（动作预算）结束，暂停或停止就被报成了另一种结局。
 			stack.detector.Abort(reason)
+			lifecycle.Stop()
 		},
 		onGoalChanged: func() {
 			stack.plannerAgent.RequestReplan("任务目标已被用户调整：按新目标重新规划（按旧目标排出、尚未开始的动作已撤回）", nil)
@@ -534,7 +536,9 @@ func (d *Deps) buildExecutorAgent(
 		EventBus:    d.EventBus,
 		Logger:      d.Logger.With().Str("component", "executor_agent").Logger(),
 		MaxParallel: d.ActionParallelism, // open 动作并发执行（浏览器已按 action 隔离 tab）
-		Activity:    activity,
+		// 动作预算在派发处封顶；完成检测器按同一预算收尾（MaxActions）
+		ActionBudget: d.MaxActionsPerTask,
+		Activity:     activity,
 		StallTimeout: executor.StallTimeout(d.stepLLMTimeout(),
 			time.Duration(d.ToolLimits.StepToolTimeoutSeconds)*time.Second),
 	})

@@ -1,0 +1,29 @@
+import { describe, expect, it } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
+import type { ReactNode } from 'react'
+import { useAuditFilters } from './useAuditFilters'
+
+function renderFilters(initialEntry: string) {
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <MemoryRouter initialEntries={[initialEntry]}>{children}</MemoryRouter>
+  )
+  return renderHook(
+    () => ({ ...useAuditFilters(), search: useLocation().search }),
+    { wrapper },
+  )
+}
+
+describe('useAuditFilters', () => {
+  // 清空必须清掉读写所用的同一个参数：清错了名字，搜索词继续生效、列表仍被过滤
+  it('清空筛选同时清掉搜索词', () => {
+    const { result } = renderFilters('/audit?search=login&action=task.create&page=2')
+    expect(result.current.query).toBe('login')
+
+    act(() => result.current.resetFilters())
+
+    expect(result.current.query).toBe('')
+    expect(result.current.filters.action).toBe('')
+    expect(result.current.search).toBe('')
+  })
+})

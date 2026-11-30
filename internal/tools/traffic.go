@@ -3,12 +3,15 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"strconv"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/traffic"
@@ -224,23 +227,19 @@ func (t *trafficViewTool) Execute(ctx context.Context, args json.RawMessage) (re
 			return registry.ToolResult{Error: "traffic_view: agent 流量存储未装配"}, nil
 		}
 		rec, err := t.deps.AgentStore.GetByID(ctx, id)
-		if err != nil {
-			return registry.ToolResult{Error: fmt.Sprintf("traffic_view: agent 流量 %s 不存在", a.ID)}, nil
+		if err != nil || rec.TaskID != t.deps.TaskID {
+			return t.notFound(a.ID, err)
 		}
 		b, _ := json.MarshalIndent(agentTrafficView(rec), "", "  ")
-		return registry.ToolResult{
-			Output: string(b),
-			Signal: &registry.Signal{Kind: registry.SignalHTTPTrace, ToolName: "traffic_view",
-				Content: fmt.Sprintf("[agent] %s %s → %d", rec.Method, rec.URL, rec.StatusCode)},
-		}, nil
+		return registry.ToolResult{Output: string(b)}, nil
 
 	default: // trafficSourceProxy
 		if t.deps.ProxyStore == nil {
 			return registry.ToolResult{Error: "traffic_view: proxy 流量存储未装配"}, nil
 		}
 		rec, err := t.deps.ProxyStore.GetByID(ctx, id)
-		if err != nil {
-			return registry.ToolResult{Error: fmt.Sprintf("traffic_view: proxy 流量 %s 不存在", a.ID)}, nil
+		if err != nil || !consumedBy(rec, t.deps.TaskID) {
+			return t.notFound(a.ID, err)
 		}
 		type proxyView struct {
 			ID          int64  `json:"id"`
@@ -256,12 +255,28 @@ func (t *trafficViewTool) Execute(ctx context.Context, args json.RawMessage) (re
 			ResponseRaw: string(rec.ResponseRaw),
 		}
 		b, _ := json.MarshalIndent(v, "", "  ")
-		return registry.ToolResult{
-			Output: string(b),
-			Signal: &registry.Signal{Kind: registry.SignalHTTPTrace, ToolName: "traffic_view",
-				Content: fmt.Sprintf("[proxy] %s %s → %d", rec.Method, rec.URL, rec.StatusCode)},
-		}, nil
+		return registry.ToolResult{Output: string(b)}, nil
 	}
+}
+
+// notFound 回「不存在」：别的任务的流量与真不存在的同样回答——编号是全局自增的，换一个数字
+// 就是别的任务的记录（请求头、正文与会话都在里面），也不透露那条记录是否存在。
+// 读库失败另记日志（对模型同样回不存在）。
+func (t *trafficViewTool) notFound(ref string, err error) (registry.ToolResult, error) {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.deps.Logger.Warn().Err(err).Str("task_id", t.deps.TaskID).Str("traffic", ref).Msg("traffic_view: 读流量失败")
+	}
+	return registry.ToolResult{Error: fmt.Sprintf("traffic_view: 流量 %s 不存在（只能查看本任务的流量）", ref)}, nil
+}
+
+// consumedBy 判定代理流量是否归本任务：代理流量与任务是多对多，由 traffic_task 关联。
+func consumedBy(rec traffic.ProxyTraffic, taskID string) bool {
+	for _, c := range rec.ConsumedBy {
+		if c.TaskID == taskID {
+			return true
+		}
+	}
+	return false
 }
 
 // agentTrafficViewRecord 是 traffic_view 给出的一条 agent 流量：请求与响应体是文本。

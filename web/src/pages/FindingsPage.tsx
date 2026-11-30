@@ -115,7 +115,9 @@ export function FindingsPage() {
 
   const toggleSevFilter = (sev: string) => setFilters({ ...filters, severity: filters.severity === sev ? '' : sev })
 
-  const invalidateList = () => void queryClient.invalidateQueries({ queryKey: ['findings', 'list'] })
+  // 处置改的是状态与严重度：列表、页首统计、类型与任务分面都按它们聚合，一并重拉（详情刚写回，不重拉）
+  const invalidateAggregates = () =>
+    void queryClient.invalidateQueries({ queryKey: ['findings'], predicate: (q) => q.queryKey[1] !== 'detail' })
 
   const openDrawer = (f: FindingRow) => select(f.id)
 
@@ -124,7 +126,7 @@ export function FindingsPage() {
     try {
       const updated = await updateFindingTriage(payload.id, payload.status, payload.severity, payload.note)
       queryClient.setQueryData<FindingRow>(findingKeys.detail(updated.id), (prev) => (prev ? { ...prev, ...updated } : prev))
-      invalidateList()
+      invalidateAggregates()
     } catch {
       toast.error('处置保存失败，请重试')
     } finally {

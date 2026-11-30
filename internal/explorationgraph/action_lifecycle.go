@@ -206,3 +206,32 @@ func (s *Store) applyActionChange(ctx context.Context, changes core.GraphChangeS
 	}
 	return true, nil
 }
+
+// ErrActionNotHeld 表示动作已不由该 run 持有（不在 running，或已由别的 run 认领）：
+// 被否决、随任务收口而中止，或被新 run 回收。持有前提下的写入因此整体落空。
+var ErrActionNotHeld = errors.New("动作已不由本 run 持有")
+
+// CreateNodeWhileHeld 在动作仍由 runID 持有（running 且认领者是它）的前提下建节点与边，
+// 一同落定；已被收回时返回 ErrActionNotHeld，什么都不写。持有核对与写入在同一个事务里：
+// 先核对、再写入的两步之间，收回与重新认领会让旧 run 的观察落到别人的动作下。
+func (s *Store) CreateNodeWhileHeld(ctx context.Context, node Node, edges []Edge, actionID, runID string) error {
+	if runID == "" {
+		return fmt.Errorf("持有前提下写入需要 run ID（动作 %s）", actionID)
+	}
+	graphEdges := make([]*core.GraphEdge, 0, len(edges))
+	for i := range edges {
+		graphEdges = append(graphEdges, s.edgeToGraphEdge(&edges[i]))
+	}
+	err := s.graphStore.ApplyChangeSet(ctx, core.GraphChangeSet{
+		StatePreconditions: []core.GraphStatePrecondition{{
+			TaskID: node.TaskID, NodeID: actionID, State: string(StateRunning),
+			Guard: map[string]string{metaClaimedBy: runID},
+		}},
+		Nodes: []*core.GraphNode{s.nodeToGraphNode(node)},
+		Edges: graphEdges,
+	})
+	if errors.Is(err, core.ErrGraphStateConflict) {
+		return fmt.Errorf("%w: %s", ErrActionNotHeld, actionID)
+	}
+	return err
+}

@@ -67,11 +67,17 @@ func (s *Scheduler) fireDue(ctx context.Context) {
 	}
 }
 
-// fireOne 触发单个到点模板：克隆 assignment → 按 mode 展开每个 item 成 task → 回写 last/next_run_at。
+// fireOne 触发单个到点模板：认领本次触发（回写 last/next_run_at）→ 克隆 assignment → 展开每个
+// item 成 task。
+//
+// 先认领、再产生副作用：认领是带「仍是这次到点、仍启用」前置的单条 UPDATE，多副本同时到点、
+// 或读出之后被停用，都只有认领成功的一方往下走——认领排在克隆之后时，没认领到的副本已经建好
+// 批次、入了队。代价是至多一次：认领之后、展开之前进程退出，这次触发就此错过（与停用期间
+// 错过的不补跑同一口径），不会重复克隆一个批次。认领之前的失败（LLM 未就绪、场景不可用）
+// 不推进 next_run_at，下轮重试。
 //
 // 展开失败的单个 item 不回滚已建的 assignment/其余 item（与 API 单发路径"前面失败直接返错，
-// 不留中间状态"不同——这里是批量+定时场景，部分失败不该拖累整批，失败的 item 记 Warn 跳过，
-// 模板 next_run_at 仍照常推进，下次到点重新尝试）。
+// 不留中间状态"不同——这里是批量+定时场景，部分失败不该拖累整批，失败的 item 记 Warn 跳过）。
 func (s *Scheduler) fireOne(ctx context.Context, sched cronschedule.Schedule) error {
 	// 到点触发前校验 LLM 就绪：未就绪返回错误走「模板保留待下轮重试」的现成路径——
 	// 配置恢复后定时任务自动续上；不得在未就绪时先克隆出 assignment（部分状态）。
@@ -89,6 +95,16 @@ func (s *Scheduler) fireOne(ctx context.Context, sched cronschedule.Schedule) er
 		return fmt.Errorf("schedule %s 的场景 %s: %w", sched.ID, sched.Scenario, err)
 	}
 
+	ok, err := s.Schedules.MarkFired(ctx, sched.ID, time.Now(), *sched.NextRunAt)
+	if err != nil {
+		return fmt.Errorf("mark schedule %s fired: %w", sched.ID, err)
+	}
+	if !ok {
+		// next_run_at 已被其他副本改写，或模板已被停用：本副本放弃
+		s.Logger.Info().Str("schedule_id", sched.ID).Msg("定时模板已被其他副本触发或已停用，跳过")
+		return nil
+	}
+
 	scheduleID := sched.ID
 	// 模板条目是用户编写的目标描述（DispatchScheduled 是模板的唯一写入方），
 	// 克隆批次的来源即人工下发。
@@ -103,8 +119,8 @@ func (s *Scheduler) fireOne(ctx context.Context, sched cronschedule.Schedule) er
 
 	for _, item := range items {
 		// 与批量下发同一会话语义：每任务建独立会话并落用户 brief 消息（定时任务的执行
-		// 现场是可观测资产，哑巴任务只能看结果不能看过程）。expandItem 会链会话 + 落
-		// dispatched 节点。
+		// 现场是可观测资产，哑巴任务只能看结果不能看过程）。expandItem 链会话，展开成功后
+		// 落 dispatched 节点（与立即下发同一口径：时间线的任务边界、推理步数都按它取）。
 		var expandErr error
 		created, cerr := s.Conversations.CreateConversation(ctx, BriefTitle(item.Brief), "")
 		if cerr != nil {
@@ -112,7 +128,9 @@ func (s *Scheduler) fireOne(ctx context.Context, sched cronschedule.Schedule) er
 		} else if _, aerr := s.Conversations.AppendMessage(ctx, created.ID, conversation.RoleUser, conversation.KindMessage, item.Brief, nil); aerr != nil {
 			expandErr = fmt.Errorf("append user message: %w", aerr)
 		} else {
-			_, _, expandErr = s.Dispatcher.expandItem(ctx, asg.ID, item.Brief, created.ID, nil, 0, sc)
+			if _, _, expandErr = s.Dispatcher.expandItem(ctx, asg.ID, item.Brief, created.ID, nil, 0, sc); expandErr == nil {
+				s.Dispatcher.appendTaskStatus(ctx, created.ID, conversation.TaskStatusDispatched, "任务已下发，智能体启动中…", nil)
+			}
 		}
 		if expandErr != nil {
 			s.Logger.Warn().Err(expandErr).Str("schedule_id", sched.ID).Str("assignment_id", asg.ID).
@@ -120,16 +138,6 @@ func (s *Scheduler) fireOne(ctx context.Context, sched cronschedule.Schedule) er
 		}
 	}
 
-	firedAt := time.Now()
-	ok, err := s.Schedules.MarkFired(ctx, sched.ID, firedAt, *sched.NextRunAt)
-	if err != nil {
-		return fmt.Errorf("mark schedule %s fired: %w", sched.ID, err)
-	}
-	if !ok {
-		// next_run_at 已被其他副本改写：模板被抢先触发，本副本放弃
-		s.Logger.Info().Str("schedule_id", sched.ID).Msg("定时模板已被其他副本触发，跳过")
-		return nil
-	}
 	s.Logger.Info().Str("schedule_id", sched.ID).Str("assignment_id", asg.ID).Int("items", len(items)).
 		Msg("cron 定时模板已触发")
 	return nil

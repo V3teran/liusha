@@ -1,5 +1,4 @@
-// Package registry 定义工具接口、执行结果类型、Signal 证据类型，
-// 并实现带 Interceptor 链的 ToolRegistry。
+// Package registry 定义工具接口与执行结果类型，并实现带 Interceptor 链的 ToolRegistry。
 //
 // 依赖方向：registry ← executor ← dispatch
 package registry
@@ -11,47 +10,12 @@ import (
 )
 
 // ─────────────────────────────────────────────
-//  Signal（证据单元）
-// ─────────────────────────────────────────────
-
-// SignalKind 是证据的来源类型，决定可信权重。
-type SignalKind string
-
-// SignalFileContent 等枚举定义。
-const (
-	// SignalCmdOutput 等枚举证据来源类别，权重供 evidence 判定打分。
-	SignalCmdOutput SignalKind = "cmd_output" // 权重 1.0
-	// SignalHTTPTrace 等：证据来源类别枚举（注释为 evidence 打分权重）。
-	// SignalCmdOutput 命令输出；SignalHTTPTrace HTTP 轨迹；SignalFileContent 文件内容； // #nosec G101 // 枚举字面量，非凭证
-	// SignalCredentialDump 凭证导出；SignalNetworkScan 网络扫描；SignalScreenshot 截图。 // #nosec G101 // 枚举字面量，非凭证
-	// 行尾数字为 evidence 打分权重。
-	SignalHTTPTrace   SignalKind = "http_trace"   // 权重 0.9
-	SignalFileContent SignalKind = "file_content" // 权重 0.8
-	// #nosec G101 — credential_dump 是信号类别枚举值，非凭证。
-	SignalCredentialDump SignalKind = "credential_dump" // 权重 1.0
-	SignalNetworkScan    SignalKind = "network_scan"    // 权重 0.7
-	SignalScreenshot     SignalKind = "screenshot"      // 权重 0.3
-)
-
-// Signal 是工具执行产生的一条证据。
-type Signal struct {
-	Kind       SignalKind
-	ToolName   string // 产生此 Signal 的工具名
-	Content    string // ≤4096 字符摘要，注入 LLM 上下文
-	Detail     string // 完整内容，按需拉取
-	Truncated  bool
-	CapturedAt time.Time
-}
-
-// ─────────────────────────────────────────────
 //  ToolResult / Tool
 // ─────────────────────────────────────────────
 
-// ToolResult 是工具执行的返回值。
-// Error 非空时 Output 通常为空；Signal 携带可供 Verifier 使用的证据。
+// ToolResult 是工具执行的返回值。Error 非空时 Output 通常为空。
 type ToolResult struct {
 	Output string
-	Signal *Signal
 	Error  string // 工具错误的人类可读文本（非 Go error，不中断 ReAct 循环）
 }
 

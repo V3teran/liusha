@@ -1,4 +1,4 @@
-// Burp 式整条 HTTP 报文（起始行 + 头 + 体一体）的展示辅助。
+// 整条 HTTP 报文（起始行 + 头 + 体一体）的展示辅助。
 // 后端已把请求/响应各存为单一 raw 文本（唯一存储，无拆分冗余）；前端只做「原文 / 美化」两态切换。
 
 /** 报文头体分界：首个空行（CRLF 优先，兼容纯 LF）。返回 [head, body]；无分界则 body 为空。 */
@@ -11,7 +11,7 @@ export function splitHeadBody(raw: string): [string, string] {
 }
 
 /** 从整条报文头段解析 Content-Type 值（字段名大小写不敏感，保留参数如 charset）。无则空串。
- *  每条报文自带 Content-Type，故请求/响应各自据此判断能否美化，不依赖外部字段（更 Burp、更准）。 */
+ *  每条报文自带 Content-Type，故请求/响应各自据此判断能否美化，不依赖外部字段（更准）。 */
 export function contentTypeFromRaw(raw: string): string {
   const [head] = splitHeadBody(raw)
   for (const line of head.split(/\r?\n/)) {

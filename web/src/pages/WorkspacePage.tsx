@@ -4,6 +4,7 @@ import { lazy, Suspense, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronsDownUp, Download, FilePlus2, FolderPlus, RefreshCw, Trash2, X } from 'lucide-react'
 import {
+  createWorkspaceFile,
   deleteWorkspacePath,
   downloadWorkspacePath,
   getWorkspaceFile,
@@ -19,7 +20,8 @@ import { cn } from '@/lib/utils'
 import { FilterBar } from '@/components/FilterBar'
 import { FileTree } from '@/features/workspace/FileTree'
 import { EmptyState } from '@/components/ui/EmptyState'
-import { errorText } from '@/api/client'
+import { ApiError, errorText } from '@/api/client'
+import { InlineError } from '@/components/ui/InlineError'
 import { displayPath } from '@/features/workspace/displayPath'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
@@ -89,6 +91,8 @@ export function WorkspacePage() {
   selectedRef.current = selected
   const [creating, setCreating] = useState<'file' | 'dir' | null>(null)
   const [newName, setNewName] = useState('')
+  // 新建失败的就地提示（贴在输入框下）：重名时输入保留，改名即清除
+  const [createError, setCreateError] = useState('')
   const [notice, setNotice] = useState('')
 
   const dirty = fileQuery.data ? draft !== null && draft !== fileQuery.data.content : false
@@ -101,7 +105,9 @@ export function WorkspacePage() {
   // 保存：捕获发起时的文件与草稿快照。请求期间用户可能切到别的文件或继续输入——
   // 成功后只在「仍是同一文件、草稿未再变动」时清草稿，否则保留新编辑；失败保留草稿供重试。
   async function save() {
+    // 只保存读成功、可编辑的文件：没读到原文（或只读到前段）就写，会覆盖掉没见过的内容
     if (!selected || draft === null || saving) return
+    if (!fileQuery.data || fileQuery.data.binary || fileQuery.data.truncated) return
     const path = selected
     const snapshot = draft
     setSaving(true)
@@ -119,31 +125,48 @@ export function WorkspacePage() {
     }
   }
 
-  // 新建流：commitCreate 统一处理文件/目录两种提交。
+  function openCreate(kind: 'file' | 'dir') {
+    setCreating(kind)
+    setNewName('')
+    setCreateError('')
+  }
 
-  // 新建流统一提交：file 建空文件（建完打开编辑），dir 建目录（父级自动创建）。
+  function closeCreate() {
+    setCreating(null)
+    setCreateError('')
+  }
+
+  // 新建流统一提交：file 独占创建空文件（建完打开编辑；重名不覆盖，就地提示），dir 建目录（父级自动创建）。
   function commitCreate() {
     const p = newName.trim()
     if (!p || !creating) return
+    setCreateError('')
     if (creating === 'file') {
-      putWorkspaceFile(p, new Uint8Array())
+      createWorkspaceFile(p, new Uint8Array())
         .then(() => {
           setNotice(`已创建 ${displayPath(p)}`)
           setNewName('')
           setSelected(p)
-          setCreating(null)
+          setDraft(null)
+          closeCreate()
           refresh()
         })
-        .catch((e) => setNotice(`创建失败：${displayPath(p)}（${(e as Error).message}）`))
+        .catch((e) => {
+          if (e instanceof ApiError && e.status === 409) {
+            setCreateError(errorText(e, `${displayPath(p)} 已存在`))
+            return
+          }
+          setCreateError(`创建失败：${errorText(e, '未知错误')}`)
+        })
     } else {
       mkdirWorkspace(p)
         .then(() => {
           setNotice(`已创建目录 ${displayPath(p)}`)
           setNewName('')
-          setCreating(null)
+          closeCreate()
           refresh()
         })
-        .catch((e) => setNotice(`创建失败：${displayPath(p)}（${(e as Error).message}）`))
+        .catch((e) => setCreateError(`创建失败：${errorText(e, '未知错误')}`))
     }
   }
 
@@ -217,7 +240,7 @@ export function WorkspacePage() {
               variant="ghost"
               size="xs"
               className={cn(TOOL_ICON, creating === 'file' && 'bg-surface-2 text-text')}
-              onClick={() => { setCreating('file'); setNewName('') }}
+              onClick={() => openCreate('file')}
               title="新建文件"
               aria-label="新建文件"
               aria-pressed={creating === 'file'}
@@ -228,7 +251,7 @@ export function WorkspacePage() {
               variant="ghost"
               size="xs"
               className={cn(TOOL_ICON, creating === 'dir' && 'bg-surface-2 text-text')}
-              onClick={() => { setCreating('dir'); setNewName('') }}
+              onClick={() => openCreate('dir')}
               title="新建目录"
               aria-label="新建目录"
               aria-pressed={creating === 'dir'}
@@ -247,10 +270,13 @@ export function WorkspacePage() {
               <input
                 autoFocus
                 value={newName}
-                onChange={(e) => setNewName(e.target.value)}
+                onChange={(e) => {
+                  setNewName(e.target.value)
+                  setCreateError('')
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') commitCreate()
-                  if (e.key === 'Escape') setCreating(null)
+                  if (e.key === 'Escape') closeCreate()
                 }}
                 placeholder={creating === 'file' ? '新文件路径，如 task/work/poc.py' : '新目录路径，如 task/work'}
                 spellCheck={false}
@@ -260,11 +286,12 @@ export function WorkspacePage() {
               <Button size="sm" onClick={commitCreate} aria-label="确认新建" title="确认">
                 <Check />
               </Button>
-              <Button variant="ghost" size="sm" className="w-8 px-0" onClick={() => setCreating(null)} aria-label="取消新建" title="取消">
+              <Button variant="ghost" size="sm" className="w-8 px-0" onClick={closeCreate} aria-label="取消新建" title="取消">
                 <X />
               </Button>
             </div>
           )}
+          {creating && createError && <InlineError className="-mt-1.5 mb-3">{createError}</InlineError>}
           {treeQuery.isPending ? (
             <LoadingState />
           ) : treeQuery.isError && allEntries.length === 0 ? (
@@ -295,7 +322,10 @@ export function WorkspacePage() {
             <EmptyState kind="unselected" noun="文件" hint="选择一个文件查看内容。" />
           ) : fileQuery.isLoading ? (
             <LoadingState />
-          ) : fileQuery.data?.binary ? (
+          ) : !fileQuery.data ? (
+            // 读取失败不落进编辑器：空白编辑器里输入并保存，会用一份没见过原文的内容覆盖文件
+            <ErrorState message={errorText(fileQuery.error, '读取文件失败')} onRetry={() => void fileQuery.refetch()} />
+          ) : fileQuery.data.binary ? (
             <div className="space-y-2 p-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">

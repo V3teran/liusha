@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -17,9 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andybalholm/brotli"
+	"github.com/rs/zerolog"
+
 	"github.com/V3teran/liusha/internal/config"
 	"github.com/V3teran/liusha/internal/filter"
-	"github.com/rs/zerolog"
 )
 
 // fakePublisher 在内存中捕获 snapshot，避免单测起 Redis。
@@ -302,12 +305,79 @@ func TestDecompressIfEncoded_BoundedOutput(t *testing.T) {
 	_, _ = zw.Write(bytes.Repeat([]byte{0}, 8<<20)) // 8 MiB 零字节压缩后仅数 KB
 	_ = zw.Close()
 
-	out, err := decompressIfEncoded(gz.Bytes(), "gzip", 1024)
+	out, _, err := decompressIfEncoded(gz.Bytes(), "gzip", 1024)
 	if err != nil {
 		t.Fatalf("decompress: %v", err)
 	}
 	if len(out) != 1024 {
 		t.Fatalf("解压输出应被钳到 1024 字节，实际 %d", len(out))
+	}
+}
+
+// 浏览器缺省协商 gzip、deflate、br：三种都要解成明文，解开才算 ok（调用方据此剥编码头）。
+func TestDecompressIfEncoded_DecodesSupportedEncodings(t *testing.T) {
+	plain := []byte(`<html><body>hello, decoded body</body></html>`)
+	encoders := map[string]func(io.Writer) io.WriteCloser{
+		"gzip": func(w io.Writer) io.WriteCloser { return gzip.NewWriter(w) },
+		"deflate": func(w io.Writer) io.WriteCloser {
+			fw, _ := flate.NewWriter(w, flate.DefaultCompression)
+			return fw
+		},
+		"br": func(w io.Writer) io.WriteCloser { return brotli.NewWriter(w) },
+	}
+	for encoding, newWriter := range encoders {
+		t.Run(encoding, func(t *testing.T) {
+			var buf bytes.Buffer
+			w := newWriter(&buf)
+			if _, err := w.Write(plain); err != nil {
+				t.Fatalf("压缩: %v", err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatalf("压缩收尾: %v", err)
+			}
+
+			out, ok, err := decompressIfEncoded(buf.Bytes(), encoding, 1<<20)
+			if err != nil {
+				t.Fatalf("decompress: %v", err)
+			}
+			if !ok {
+				t.Fatalf("%s 正文应被解开（ok=true）", encoding)
+			}
+			if !bytes.Equal(out, plain) {
+				t.Fatalf("解压结果应为原明文，实际 %q", out)
+			}
+		})
+	}
+}
+
+// br 同样要钳住解压输出：高膨胀率的压缩体解压结果不得超过上限。
+func TestDecompressIfEncoded_BrotliBoundedOutput(t *testing.T) {
+	var buf bytes.Buffer
+	bw := brotli.NewWriter(&buf)
+	_, _ = bw.Write(bytes.Repeat([]byte{0}, 8<<20)) // 8 MiB 零字节压缩后仅数十字节
+	_ = bw.Close()
+
+	out, ok, err := decompressIfEncoded(buf.Bytes(), "br", 1024)
+	if err != nil {
+		t.Fatalf("decompress: %v", err)
+	}
+	if !ok {
+		t.Fatal("br 正文应被解开（ok=true）")
+	}
+	if len(out) != 1024 {
+		t.Fatalf("解压输出应被钳到 1024 字节，实际 %d", len(out))
+	}
+}
+
+// 损坏的 br 正文解不开：如实报错、交还原字节，调用方保留编码头。
+func TestDecompressIfEncoded_CorruptBrotli(t *testing.T) {
+	corrupt := []byte{0xff, 0xff, 0xff, 0xff}
+	out, ok, err := decompressIfEncoded(corrupt, "br", 1024)
+	if err == nil || ok {
+		t.Fatalf("损坏的 br 正文应报错且 ok=false，得 ok=%v err=%v", ok, err)
+	}
+	if !bytes.Equal(out, corrupt) {
+		t.Fatalf("解不开时应交还原字节，实际 %q", out)
 	}
 }
 
@@ -477,5 +547,29 @@ func TestServer_ResolvesTargetsWithSystemResolver(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK || string(body) != "hello from app.internal:"+port {
 		t.Fatalf("应经系统解析代理到后端，得 %d %q", resp.StatusCode, body)
+	}
+}
+
+// 解不开的编码（zstd 等）正文保留原字节，归档报文就得照实声明它的编码：剥掉编码头，
+// 读报文的人与程序会把压缩字节当明文。
+func TestServer_OnResponse_UndecodedKeepsEncoding(t *testing.T) {
+	srv, pub := newTestServer(t, "127.0.0.1:0", t.TempDir(), defaultCfg())
+
+	resp := makeResponse(t, "GET", "http://x.example.com/", nil, 200, []byte{0x28, 0xb5, 0x2f, 0xfd})
+	resp.Header.Set("Content-Encoding", "zstd")
+	if err := srv.onResponse(resp, nil); err != nil {
+		t.Fatalf("onResponse: %v", err)
+	}
+	snap := pub.Snapshots()[0]
+	if !strings.Contains(string(snap.ResponseRaw()), "Content-Encoding: zstd\r\n") {
+		t.Fatalf("没解开的正文，报文应保留编码头:\n%s", snap.ResponseRaw())
+	}
+}
+
+// 请求体从不解压：请求带的编码头同样照实保留。
+func TestSnapshot_RequestRawKeepsEncoding(t *testing.T) {
+	s := &TrafficSnapshot{Method: "POST", URI: "/u", Host: "x", RequestHeaders: map[string]string{"content-encoding": "gzip"}, RequestBody: []byte{0x1f, 0x8b}}
+	if !strings.Contains(string(s.RequestRaw()), "Content-Encoding: gzip\r\n") {
+		t.Fatalf("请求报文应保留编码头:\n%s", s.RequestRaw())
 	}
 }

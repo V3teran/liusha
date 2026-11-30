@@ -2,7 +2,9 @@ package server
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,22 +77,17 @@ func (o *execOutput) publish() ([]sandbox.Attachment, []string) {
 			warnings = append(warnings, fmt.Sprintf("file '%s' skipped (count limit %d reached)", name, maxFileCount))
 			return
 		}
-		info, err := os.Stat(path)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("stat '%s': %v", name, err))
-			return
-		}
-		if total+info.Size() > maxTotalSize {
+		data, err := readProduct(path, maxTotalSize-total)
+		if errors.Is(err, errTooLarge) {
 			warnings = append(warnings, fmt.Sprintf("file '%s' skipped (would exceed total limit %dKB)", name, maxTotalSize/1024))
 			return
 		}
-		data, err := os.ReadFile(path) // #nosec G304 // 路径限于本任务产物目录
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("read '%s': %v", name, err))
 			return
 		}
 		files = append(files, sandbox.Attachment{Name: name, B64: base64.StdEncoding.EncodeToString(data)})
-		total += info.Size()
+		total += int64(len(data))
 	}
 
 	for _, e := range entries {
@@ -108,6 +105,12 @@ func (o *execOutput) publish() ([]sandbox.Attachment, []string) {
 				// 不进 out。out 里本就有的点文件会被预置链接（links 里有名字），照常走下面的流程。
 				continue
 			}
+		}
+		if !e.IsDir() && !e.Type().IsRegular() {
+			// 命名管道、符号链接、设备文件不是产物：打开命名管道会阻塞在没有写方的读上，符号链接
+			// 会把产物目录之外的文件带出去。随暂存目录删除，不进 out/（工作区读它们同样会卡住）。
+			warnings = append(warnings, fmt.Sprintf("'%s' skipped (not a regular file)", name))
+			continue
 		}
 		target := filepath.Join(o.shared, name)
 		if info, ok := o.prelinked(name, staged); ok {
@@ -140,6 +143,45 @@ func (o *execOutput) publish() ([]sandbox.Attachment, []string) {
 		}
 	}
 	return files, warnings
+}
+
+// errTooLarge 表示产物超出剩余的附件额度。
+var errTooLarge = errors.New("超出附件额度")
+
+// readProduct 读一个产物文件，至多 limit 字节：只认普通文件（不跟随符号链接、打开不阻塞），
+// 读到的超过 limit 返回 errTooLarge。大小以实际读到的为准——命令留下的后台进程可能还在往里写，
+// 先看大小再整读挡不住它继续变大。
+func readProduct(path string, limit int64) ([]byte, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	if before.Size() > limit {
+		return nil, errTooLarge
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|openNonBlock, 0) // #nosec G304 // 路径限于本任务产物目录
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
+		return nil, errors.New("file changed while being read")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errTooLarge
+	}
+	return data, nil
 }
 
 // prelinked 判断暂存目录里的 name 是否仍是 stageOutput 预置的那个文件（与预置时记下的身份

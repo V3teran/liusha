@@ -3,6 +3,7 @@ package distill
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
+	"github.com/V3teran/liusha/internal/task"
 )
 
 func texts(ms []material) []string {
@@ -94,7 +96,9 @@ func TestCollect_ClassifiesTrajectory(t *testing.T) {
 	}
 
 	s := &Service{graph: g, logger: zerolog.Nop()}
-	got := strings.Join(texts(s.collect(ctx, "t")), "\n")
+	ms, err := s.collect(ctx, "t")
+	require.NoError(t, err)
+	got := strings.Join(texts(ms), "\n")
 
 	for _, want := range []string{
 		"|true|证伪的主张：错的主张（原因：claim_invalid；说明：证据不足）",
@@ -137,4 +141,50 @@ func TestAdmit_EvidenceGate(t *testing.T) {
 
 	kept, _ = admit(lessons[:1], ms, false)
 	assert.False(t, kept[0].Scoped, "没有任务场景时一律为通用")
+}
+
+// failingGraph 读某一类节点时失败（模拟存储故障或取消）。
+type failingGraph struct {
+	*explorationgraph.Store
+	failKind core.NodeKind
+}
+
+func (g failingGraph) ListNodesByKind(ctx context.Context, taskID string, kind core.NodeKind) ([]explorationgraph.Node, error) {
+	if kind == g.failKind {
+		return nil, errors.New("读失败")
+	}
+	return g.Store.ListNodesByKind(ctx, taskID, kind)
+}
+
+// 材料没采全不得当成「没有弯路」：唯一的弯路恰好在读失败的那一类里时，沉淀会以成功结束、
+// 队列不再重试，这次的经验永久丢失。采集失败交还错误，由队列重试。
+func TestCollect_ReadFailureIsAnError(t *testing.T) {
+	for _, kind := range []core.NodeKind{core.KindObservation, core.KindResult, core.KindAction} {
+		s := &Service{graph: failingGraph{Store: explorationgraph.NewMemoryStore(), failKind: kind}, logger: zerolog.Nop()}
+		_, err := s.collect(context.Background(), "t")
+		assert.Error(t, err, "读 %s 失败应报错", kind)
+	}
+}
+
+// statusReader 返回给定状态的任务。
+type statusReader struct{ status task.Status }
+
+func (r statusReader) GetByID(_ context.Context, id string) (task.Task, error) {
+	return task.Task{ID: id, Status: r.status}, nil
+}
+
+// 排队期间任务被续接（重开）或又被终止：沉淀的前提「任务自然收敛」已不成立，图上是一段
+// 没有收敛的过程，不提炼、不调模型（Service 没装 router，调了即 panic）。
+func TestDistillTask_SkipsTaskNoLongerCompleted(t *testing.T) {
+	g := explorationgraph.NewMemoryStore()
+	failed := explorationgraph.StateFailed
+	require.NoError(t, g.CreateNodeWithEdges(context.Background(), explorationgraph.Node{
+		ID: "a", TaskID: "t", Kind: core.KindAction, State: &failed, Content: json.RawMessage(`{"instruction":"失败的事"}`),
+	}, nil))
+	for _, st := range []task.Status{task.StatusActive, task.StatusAborted} {
+		s := &Service{graph: g, tasks: statusReader{status: st}, logger: zerolog.Nop()}
+		out, err := s.DistillTask(context.Background(), "t")
+		require.NoError(t, err, st)
+		assert.Zero(t, out.Total(), st)
+	}
 }

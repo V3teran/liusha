@@ -105,6 +105,11 @@ func (t *TaskSurveyTool) Execute(ctx context.Context, _ json.RawMessage) (regist
 		return registry.ToolResult{Error: fmt.Sprintf("read surface: %v", err)}, nil
 	}
 
+	rates, err := t.metricsCollector.Snapshot(ctx)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("read metrics: %v", err)}, nil
+	}
+
 	// 构建状态快照（在途动作的指令供判断重复与偏离；卡死由执行者看门狗处理）
 	state := GlobalState{
 		Objective:      ObjectiveView{ID: root.ID, Goal: root.Goal()},
@@ -113,7 +118,7 @@ func (t *TaskSurveyTool) Execute(ctx context.Context, _ json.RawMessage) (regist
 		Hypotheses:     hypothesisViews(observations),
 		OpenLeads:      openLeadViews(openLeads, time.Now()),
 		RunningActions: t.runningActionViews(allActions),
-		Metrics:        t.metricsCollector.Snapshot(),
+		Metrics:        rates,
 	}
 
 	// 序列化为 JSON
@@ -352,6 +357,15 @@ func (t *DecisionPublishTool) rejectAction(ctx context.Context, decision Decisio
 	}
 	if node.SourceType == explorationgraph.SourceUser {
 		return fmt.Sprintf("reject_action 拒绝：动作 %s 是用户指派的，只有用户能否决", decision.ActionID)
+	}
+	// 否决不可逆（规划者不得重提等效动作，部分类别还关闭线索），只能依据仍然成立的目标：
+	// 读过态势之后目标被改写，按旧目标得出的判断作废。
+	basis, err := t.graph.GoalBasis(ctx, t.taskID)
+	if err != nil {
+		return fmt.Sprintf("reject_action 失败: %v", err)
+	}
+	if seen := lastSeen(ctx); seen == nil || seen.Goal != basis.Version {
+		return "reject_action 拒绝：本轮态势读取之后任务目标已变化，先重新调用 task_survey，按新目标判断"
 	}
 	ok, err := t.graph.RejectAction(ctx, t.taskID, decision.ActionID, explorationgraph.SourceMonitor,
 		rejectionScope(decision.Problem), decision.statement())

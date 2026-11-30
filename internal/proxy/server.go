@@ -20,6 +20,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/config"
 	"github.com/V3teran/liusha/internal/filter"
+	"github.com/andybalholm/brotli"
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/martian/v3"
 	"github.com/projectdiscovery/proxify"
@@ -238,14 +239,17 @@ func (s *Server) onResponse(resp *http.Response, _ *martian.Context) error {
 	//      user prompt 后写 jsonb 时被 PG 拒收。只改快照的头部副本，转发响应原样不动。
 	snapHeader := resp.Header.Clone()
 	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" {
-		if decoded, derr := decompressIfEncoded(respBody, encoding, decompressLimit(fs.maxResponseBodyBytes)); derr != nil {
+		decoded, ok, derr := decompressIfEncoded(respBody, encoding, decompressLimit(fs.maxResponseBodyBytes))
+		switch {
+		case derr != nil:
 			s.logger.Warn().Err(derr).Str("encoding", encoding).
-				Msg("解压响应失败，快照保留原始字节（下游可能含二进制乱码）")
-		} else {
+				Msg("解压响应失败，快照保留原始字节与编码头")
+		case ok:
 			respBody = decoded
 			snapHeader.Del("Content-Encoding") // 快照正文已是明文
 			snapHeader.Del("Content-Length")   // 长度已变
 		}
+		// 不支持的编码：正文是原字节，编码头照实保留——剥掉它，压缩字节会被当成明文
 	}
 
 	// 3) 构造 snapshot 并注入 source。
@@ -347,28 +351,28 @@ func (s *Server) SwapFilter(f *filter.TrafficFilter, maxReqBody, maxRespBody int
 
 // decompressIfEncoded 按 Content-Encoding 解压响应 body。
 //
-// 支持 gzip / deflate（标准库）。br（Brotli）需要第三方库（andybalholm/brotli），
-// 暂不支持——遇到时返回原样字节，调用方决定是否容忍。
+// 支持 gzip / deflate（标准库）与 br（andybalholm/brotli）——浏览器缺省协商的三种；
+// zstd 等其余编码不解，返回原样字节并报告没解开。
 //
 // 设计动机：HTTP 服务端常按 Accept-Encoding 协商压缩响应（DVWA 等典型场景），
 // 压缩字节流含  /  等 binary，被原样塞进 user prompt 后写入 PG jsonb
 // 列会被拒收（PG 不允许 jsonb 字符串含  ）。在最早的 proxy 层解压一次，
 // 下游 traffic / runner / LLM 都用解压后的明文。
 //
-// 失败时返回原 body + error（让 caller 决定降级策略）。
+// ok 报告正文是否已是明文：失败返回原 body + error，不支持的编码返回原 body 且 ok=false（调用方据此保留编码头）。
 // limit 是解压输出的硬上限（字节）：压缩体的采集上限挡不住高膨胀率的解压炸弹，
 // 解压侧必须独立钳制，超出部分截断丢弃。
-func decompressIfEncoded(body []byte, encoding string, limit int64) ([]byte, error) {
+func decompressIfEncoded(body []byte, encoding string, limit int64) (decoded []byte, ok bool, err error) {
 	encoding = strings.ToLower(strings.TrimSpace(encoding))
 	if encoding == "" || encoding == "identity" {
-		return body, nil
+		return body, true, nil
 	}
 	var reader io.Reader
 	switch encoding {
 	case "gzip":
 		gz, err := gzip.NewReader(bytes.NewReader(body))
 		if err != nil {
-			return body, fmt.Errorf("gzip.NewReader: %w", err)
+			return body, false, fmt.Errorf("gzip.NewReader: %w", err)
 		}
 		defer func() { _ = gz.Close() }()
 		reader = gz
@@ -376,15 +380,17 @@ func decompressIfEncoded(body []byte, encoding string, limit int64) ([]byte, err
 		fr := flate.NewReader(bytes.NewReader(body))
 		defer func() { _ = fr.Close() }()
 		reader = fr
+	case "br":
+		reader = brotli.NewReader(bytes.NewReader(body))
 	default:
-		// br / zstd 等暂不支持——保留原始字节，下游若含二进制需自处理。
-		return body, nil
+		// zstd 等暂不支持：交还原字节并如实报告没解开，调用方保留编码头。
+		return body, false, nil
 	}
-	decoded, err := io.ReadAll(io.LimitReader(reader, limit))
+	out, err := io.ReadAll(io.LimitReader(reader, limit))
 	if err != nil {
-		return body, fmt.Errorf("read decompressed (%s): %w", encoding, err)
+		return body, false, fmt.Errorf("read decompressed (%s): %w", encoding, err)
 	}
-	return decoded, nil
+	return out, true, nil
 }
 
 // defaultDecompressLimit 是未配置响应采集上限时的解压输出兜底上限。

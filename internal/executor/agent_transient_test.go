@@ -83,3 +83,26 @@ func TestExecuteAction_ConfigErrorNotReleased(t *testing.T) {
 	n := runExecuteAction(t, store, fmt.Errorf("ReAct 执行失败: LLM 调用失败: %w", &llm.HTTPError{Code: 401}))
 	assert.Equal(t, explorationgraph.StateFailed, *n.State, "配置错误不得被瞬时分支交还")
 }
+
+// fixedOutcomeExecutor 以给定产出档正常返回。
+type fixedOutcomeExecutor struct{ outcome Outcome }
+
+func (e fixedOutcomeExecutor) Execute(context.Context, explorationgraph.Node) (Outcome, error) {
+	return e.outcome, nil
+}
+
+// 执行者在终稿里自报失败（status=failed）：动作按失败结束。记成完成，规划者会把没做成的
+// 一步读成做完了，认领的线索也会因「做完却没有新东西」被当成干涸关闭。
+func TestExecuteAction_DeclaredFailureEndsFailed(t *testing.T) {
+	store := explorationgraph.NewMemoryStore()
+	newOpenAction(t, store, "a1")
+	a := NewAgent(AgentConfig{
+		TaskID: "t1", AgentRunID: "run-1", Graph: store,
+		Executor: fixedOutcomeExecutor{outcome: OutcomeFailed},
+		EventBus: bus.New(context.Background()), Logger: zerolog.Nop(),
+	})
+	_ = a.executeAction(context.Background(), mustNode(t, store, "a1"))
+	got := mustNode(t, store, "a1")
+	require.NotNil(t, got.State)
+	assert.Equal(t, explorationgraph.StateFailed, *got.State)
+}

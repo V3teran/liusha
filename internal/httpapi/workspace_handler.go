@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -20,6 +22,7 @@ type WorkspaceFileAPI interface {
 	Tree() ([]workspace.Entry, error)
 	Read(rel string) (workspace.FileContent, error)
 	Write(rel string, data []byte) error
+	Create(rel string, data []byte) error
 	Mkdir(rel string) error
 	Delete(rel string) error
 	OpenFile(rel string) (*os.File, os.FileInfo, error)
@@ -181,6 +184,32 @@ func putWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"path": rel, "size": len(data)})
+	}
+}
+
+// postWorkspaceFileHandler 处理 POST /workspaces/content?path=：新建文件（body 为原始字节，可为空）。
+// 与 PUT 的创建或覆盖不同，同名文件或目录已存在即 409、原内容不动——页面的「新建文件」走这里。
+func postWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		rel := c.Query("path")
+		data, err := io.ReadAll(io.LimitReader(c.Request.Body, maxUploadBytes+1))
+		if err != nil {
+			respondErr(c, http.StatusBadRequest, err)
+			return
+		}
+		if len(data) > maxUploadBytes {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "内容超过 8MiB 上限"})
+			return
+		}
+		if err := api.Create(rel, data); err != nil {
+			if errors.Is(err, workspace.ErrExists) {
+				respondErr(c, http.StatusConflict, fmt.Errorf("%s 已存在，换一个名字或直接打开它编辑", rel))
+				return
+			}
+			respondErr(c, http.StatusBadRequest, err)
+			return
+		}
+		c.JSON(http.StatusCreated, gin.H{"path": rel, "size": len(data)})
 	}
 }
 

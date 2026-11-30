@@ -23,4 +23,7 @@ const (
 	// OutcomeExhausted 迭代预算耗尽（ReAct 终态 max_iterations）：有产出但未收敛。
 	// 与 failed（错误）语义区分——处置应当增预算或拆动作，而非原样重跑。
 	OutcomeExhausted Outcome = "exhausted"
+	// OutcomeFailed 执行者在终稿里自报没做成（输出契约 status=failed）：观察照常落图，
+	// 动作按失败结束——它与执行出错同属故障，不是「做完了却没有新东西」。
+	OutcomeFailed Outcome = "failed"
 )

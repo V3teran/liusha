@@ -15,18 +15,21 @@ import { fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { WorkspacePage } from './WorkspacePage'
 import {
+  createWorkspaceFile,
   deleteWorkspacePath,
   getWorkspaceFile,
   getWorkspaceTree,
   putWorkspaceFile,
 } from '@/api/workspaces'
 import { ConfirmHost } from '@/components/ui/confirm'
+import { ApiError } from '@/api/client'
 
 
 vi.mock('@/api/workspaces', () => ({
   getWorkspaceTree: vi.fn(),
   getWorkspaceFile: vi.fn(),
   putWorkspaceFile: vi.fn(),
+  createWorkspaceFile: vi.fn(),
   mkdirWorkspace: vi.fn(),
   deleteWorkspacePath: vi.fn(),
   downloadWorkspacePath: vi.fn(),
@@ -35,6 +38,7 @@ vi.mock('@/api/workspaces', () => ({
 const mockedTree = getWorkspaceTree as unknown as ReturnType<typeof vi.fn>
 const mockedFile = getWorkspaceFile as unknown as ReturnType<typeof vi.fn>
 const mockedPut = putWorkspaceFile as unknown as ReturnType<typeof vi.fn>
+const mockedCreate = createWorkspaceFile as unknown as ReturnType<typeof vi.fn>
 
 function makeEntry(path: string, isDir = false) {
   return { path, depth: path.split('/').length - (isDir ? 1 : 0), size: 8, is_dir: isDir, mod_time: '2026-11-01T10:00:00Z' }
@@ -110,6 +114,27 @@ describe('WorkspacePage', () => {
     expect(screen.getByDisplayValue('edited')).toBeInTheDocument()
   })
 
+  // 读取失败不得落进可编辑的空白编辑器：在空白里输入并保存，会用一份用户从没见过的内容覆盖原文
+  it('文件读取失败：显示可重试的错误，不给编辑器与保存', async () => {
+    mockedTree.mockResolvedValue([makeEntry('task-abc/work/poc.py')])
+    mockedFile.mockReset()
+    mockedFile.mockRejectedValueOnce(new Error('502 bad gateway'))
+    mockedFile.mockResolvedValue({
+      path: 'task-abc/work/poc.py', binary: false, content: 'old', size: 3,
+      truncated: false, mod_time: '2026-11-01T10:00:01Z',
+    })
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(await screen.findByText('poc.py'))
+    expect(await screen.findByText(/502 bad gateway/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('文件内容编辑器')).toBeNull()
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: /重试/ }))
+    expect(await screen.findByDisplayValue('old')).toBeInTheDocument()
+  })
+
   it('超大文件只读预览：无保存入口，不能编辑（避免用前段覆盖全文）', async () => {
     mockedTree.mockResolvedValue([makeEntry('task-abc/out/big.log')])
     mockedFile.mockResolvedValue({
@@ -159,9 +184,11 @@ describe('WorkspacePage', () => {
     await waitFor(() => expect(screen.queryByText('notes.txt')).toBeNull())
   })
 
-  it('新建文件走根相对路径（点按钮展开输入，确认提交）', async () => {
+  it('新建文件走独占创建、根相对路径（点按钮展开输入，确认提交）', async () => {
     mockedTree.mockResolvedValue([])
-    mockedPut.mockResolvedValue(undefined)
+    mockedPut.mockReset()
+    mockedCreate.mockReset()
+    mockedCreate.mockResolvedValue(undefined)
     const user = userEvent.setup()
     renderPage()
 
@@ -170,8 +197,64 @@ describe('WorkspacePage', () => {
     await user.type(input, 'task-new/work/poc.py')
     await user.click(screen.getByLabelText('确认新建'))
     await waitFor(() => {
-      expect(mockedPut).toHaveBeenCalledWith('task-new/work/poc.py', expect.any(Uint8Array))
+      expect(mockedCreate).toHaveBeenCalledWith('task-new/work/poc.py', expect.any(Uint8Array))
     })
+    expect(mockedPut).not.toHaveBeenCalled()
+  })
+
+  // 「新建」重名不得清空已有文件：不发覆盖写，就地提示重名，输入保留供改名
+  it('新建文件重名：就地提示、不发覆盖写，原文件内容不变', async () => {
+    const files: Record<string, string> = { 'task-abc/work/poc.py': 'original' }
+    mockedTree.mockResolvedValue([makeEntry('task-abc/work/poc.py')])
+    mockedPut.mockReset()
+    mockedPut.mockImplementation((p: string, data: Uint8Array) => {
+      files[p] = new TextDecoder().decode(data)
+      return Promise.resolve()
+    })
+    mockedCreate.mockReset()
+    mockedCreate.mockImplementation((p: string, data: Uint8Array) => {
+      if (p in files) return Promise.reject(new ApiError('POST', 409, `${p} 已存在，换一个名字或直接打开它编辑`))
+      files[p] = new TextDecoder().decode(data)
+      return Promise.resolve()
+    })
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(await screen.findByLabelText('新建文件'))
+    await user.type(await screen.findByLabelText('新建路径'), 'task-abc/work/poc.py')
+    await user.click(screen.getByLabelText('确认新建'))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('task-abc/work/poc.py 已存在')
+    expect(mockedPut).not.toHaveBeenCalled()
+    expect(files['task-abc/work/poc.py']).toBe('original')
+    expect(screen.getByLabelText('新建路径')).toHaveValue('task-abc/work/poc.py')
+
+    // 改名后错误消失
+    await user.type(screen.getByLabelText('新建路径'), '2')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  // 展开目录、打开文件是树的主操作：键盘用户要能聚焦并激活它们，目录报告展开状态
+  it('键盘：目录按钮带展开状态、Enter 折叠，文件按钮 Enter 打开', async () => {
+    mockedTree.mockResolvedValue([makeEntry('task-abc/', true), makeEntry('task-abc/poc.py')])
+    mockedFile.mockResolvedValue({
+      path: 'task-abc/poc.py', binary: false, content: 'body', size: 4,
+      truncated: false, mod_time: '2026-11-01T10:00:01Z',
+    })
+    const user = userEvent.setup()
+    renderPage()
+
+    const dir = await screen.findByRole('button', { name: 'task-abc' })
+    expect(dir).toHaveAttribute('aria-expanded', 'true')
+    const file = screen.getByRole('button', { name: 'poc.py' })
+    file.focus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByDisplayValue('body')).toBeInTheDocument()
+
+    dir.focus()
+    await user.keyboard('{Enter}')
+    expect(dir).toHaveAttribute('aria-expanded', 'false')
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'poc.py' })).toBeNull())
   })
 
   it('点击目录折叠/展开子节点，折叠全部收起所有组', async () => {

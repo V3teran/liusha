@@ -16,14 +16,6 @@ vi.mock('@/api/modelCalls', () => ({
   getModelCallDetail: vi.fn(),
 }))
 
-// runtime 现读（LLM 看门狗同源）：mock 避免测试内真实 fetch。
-vi.mock('@/api/settings', () => ({
-  getRuntimeSettings: vi.fn().mockResolvedValue({
-    step_tool_timeout_seconds: 1800,
-    step_llm_timeout_seconds: 300,
-  }),
-}))
-
 const mockedSearch = listModelCalls as unknown as ReturnType<typeof vi.fn>
 const mockedStat = getModelCallStat as unknown as ReturnType<typeof vi.fn>
 const mockedGetDetail = getModelCallDetail as unknown as ReturnType<typeof vi.fn>
@@ -106,6 +98,19 @@ describe('ModelCallsPage', () => {
     // 角色在表格徽章与下拉选项里都显示中文名（同一份身份登记），不显示英文角色名
     expect(screen.getAllByText('规划').length).toBeGreaterThan(0)
     expect(screen.queryByText('planner')).toBeNull()
+  })
+
+  // 看门狗超时的调用以失败落库；没有错误的行是成功拿到了结果。拿此刻的看门狗配置（300 秒）
+  // 去比一条耗时 400 秒、成功返回的历史调用，曾把它标成「超时、未获得响应」并藏掉吞吐。
+  it('耗时超过当前看门狗配置的成功调用：不标超时，照常给吞吐', async () => {
+    setupDefaultMocks()
+    mockedSearch.mockResolvedValue({
+      total: 1, page: 1, size: 50,
+      items: [makeSummary({ latency_ms: 400_000, out_tokens: 8_000 })],
+    })
+    renderPage()
+    expect(await screen.findByText('20.0 t/s')).toBeInTheDocument()
+    expect(screen.queryByText('超时')).toBeNull()
   })
 
   it('统计 chip 来自服务端聚合（getModelCallStat）', async () => {

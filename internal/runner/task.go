@@ -9,6 +9,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/agentrun"
 	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/cognition"
 	"github.com/V3teran/liusha/internal/conversation"
@@ -44,6 +45,18 @@ func (h *Handler) executeTask(
 		writeCtx, cancel := terminalCtx(ctx)
 		defer cancel()
 		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			// 等沙盒期间 run 自身到期：与 run 超时同样收尾（run 与任务都落 aborted），不当成停机
+			// 留给恢复监控续跑——到期的 run 续跑多少次都会在同一处到期。
+			if runErr := h.AgentRuns.SetAborted(writeCtx, p.AgentRunID); runErr != nil {
+				if errors.Is(runErr, agentrun.ErrNotLive) {
+					taskLogger.Info().Msg("本 run 已被回收：超时不写任务行")
+					return nil
+				}
+				taskLogger.Warn().Err(runErr).Msg("超时 run 终态回写失败（由僵尸 run 回收兜底）")
+			}
+			h.finishTimedOutTask(writeCtx, taskLogger, p, taskID, cognition.Report{StopReason: cognition.StopReasonCancelled})
+			return nil
 		case ctx.Err() != nil:
 			// 等沙盒期间停机：与停机中断同样收尾。
 			if runErr := h.AgentRuns.SetAborted(writeCtx, p.AgentRunID); runErr != nil {
@@ -65,16 +78,6 @@ func (h *Handler) executeTask(
 				fmt.Errorf("沙盒拒绝请求，请检查 sandbox.url / sandbox.token 配置: %w", err))
 		}
 	}
-	// run 无论以何种原因结束（收敛、终止、暂停、停机中断、出错），都结束本任务在沙盒里遗留
-	// 的进程与浏览器会话：续跑的 run 从探索图恢复，不依赖上一 run 的进程。独立 ctx——任务
-	// ctx 此时可能已取消。唯一的例外是被回收且任务已有后继 run：沙盒归它（见 sandboxHandedOver）。
-	handedOver := false
-	defer func() {
-		if !handedOver {
-			h.releaseSandbox(taskLogger, taskID)
-		}
-	}()
-
 	// 执行四Agent认知循环（测试以 runLoop 替身指定循环的结局）
 	loop := h.runLoop
 	if loop == nil {
@@ -84,7 +87,17 @@ func (h *Handler) executeTask(
 
 	exit := classifyRunExit(ctx.Err(), err, report.StopReason)
 
-	// 终态回写的独立短超时 ctx——任务 ctx 可能已被上游超时收紧。
+	// run 无论以何种原因结束（收敛、终止、暂停、停机中断、出错），都结束本任务在沙盒里遗留
+	// 的进程与浏览器会话：续跑的 run 从探索图恢复，不依赖上一 run 的进程。先释放、再落 run
+	// 终态：run 行一落终态存活名额就空出来，暂停后立刻继续、续接都能马上建出后继 run，排在
+	// 后面的释放会结束后继已经起来的进程。唯一的例外是任务已有后继 run（本 run 已被回收）：
+	// 沙盒归它（见 sandboxHandedOver）。
+	handedOver := h.sandboxHandedOver(taskLogger, taskID, p.AgentRunID)
+	if !handedOver {
+		h.releaseSandbox(taskLogger, taskID)
+	}
+
+	// 终态回写的独立短超时 ctx——任务 ctx 可能已被上游超时收紧；在释放之后起算。
 	doneCtx, doneCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer doneCancel()
 
@@ -93,7 +106,6 @@ func (h *Handler) executeTask(
 	// 曾有一轮 run 被判停摆并重投之后继续在进程里跑了四十分钟，与四轮后继 run 同时在同一个
 	// 任务上规划。
 	if exit == runExitReclaimed {
-		handedOver = h.sandboxHandedOver(doneCtx, taskLogger, taskID, p.AgentRunID)
 		taskLogger.Info().Bool("sandbox_handed_over", handedOver).
 			Msg("本 run 已被回收：任务由后继 run 接手，收尾不写 run 行与任务行")
 		// 任务已被恢复监控终止时（中断达上限），会话身份照常回收；任务还在进行就不动。
@@ -143,6 +155,13 @@ func (h *Handler) executeTask(
 	} else {
 		runErr = h.AgentRuns.SetCompleted(doneCtx, p.AgentRunID)
 	}
+	if errors.Is(runErr, agentrun.ErrNotLive) {
+		// 与回收赛跑输了：恢复监控在任务行监视察觉之前已落定 run 行、任务归后继 run。
+		// 迟到的结论不写任务行（收敛会把后继正在推进的任务落成完成，超时会终止它）。
+		taskLogger.Info().Bool("sandbox_handed_over", handedOver).
+			Msg("本 run 已被回收：迟到的结论不写任务行")
+		return nil
+	}
 	if runErr != nil {
 		taskLogger.Warn().Err(runErr).Str("agent_run_id", p.AgentRunID).Msg("agent_run 终态回写失败（审计面残留 running）")
 	}
@@ -163,9 +182,10 @@ func (h *Handler) executeTask(
 // finishConvergedTask 处理自然收敛（或动作预算用尽）的任务终态、时间线与经验沉淀的投递。
 func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string, report cognition.Report) {
 	if err := h.completeTask(doneCtx, taskID, report); errors.Is(err, task.ErrStaleConvergence) {
-		// 收敛之后目标被调整或又有了待执行动作：本 run 按它的依据收敛了，任务却还有事
-		// 要做——保持 active，由恢复监控的「搁浅任务」规则以新 run 续跑。
-		taskLogger.Info().Msg("收敛之后任务目标已调整或有了新的待执行动作：任务保持进行中，由恢复监控续跑")
+		// 收敛之后任务被暂停、目标被调整或又有了待执行动作：本 run 按它的依据收敛了，任务
+		// 却还有事要做——保持 active，由恢复监控的「搁浅任务」规则以新 run 续跑（暂停中的
+		// 等用户继续）。
+		taskLogger.Info().Msg("收敛之后任务被暂停、目标已调整或有了新的待执行动作：任务保持进行中")
 	} else if err != nil {
 		taskLogger.Warn().Err(err).Msg("task 完成迁移被拒（保持既有终态）")
 	} else {
@@ -193,11 +213,13 @@ func (h *Handler) completeTask(ctx context.Context, taskID string, report cognit
 	return h.Tasks.Complete(ctx, taskID)
 }
 
-// sandboxHandedOver 报告被回收的 run 退出时，任务在沙盒里的进程与浏览器会话是否已归后继 run：
-// 任务另有存活的 run（恢复监控重投的）就是。没有后继（任务已暂停或被终止，只回收了 run 行）
-// 时由本 run 释放。读不到时按已移交处理：两种错的代价不对称——多留的进程下次释放同一任务时
+// sandboxHandedOver 报告 run 退出时，任务在沙盒里的进程与浏览器会话是否已归后继 run：任务
+// 另有存活的 run（本 run 已被回收、恢复监控重投了新的）就是。本 run 仍持有任务，或被回收却
+// 没有后继（任务已暂停或被终止，只回收了 run 行）时由本 run 释放。读不到时按已移交处理：两种错的代价不对称——多留的进程下次释放同一任务时
 // 一并清理，错释放会打断后继 run 正在跑的工具、在探索图上留下假失败。
-func (h *Handler) sandboxHandedOver(ctx context.Context, taskLogger zerolog.Logger, taskID, runID string) bool {
+func (h *Handler) sandboxHandedOver(taskLogger zerolog.Logger, taskID, runID string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	live, err := h.AgentRuns.LiveByTask(ctx, taskID)
 	if err != nil {
 		taskLogger.Warn().Err(err).Msg("读取任务的存活 run 失败：沙盒任务资源按已移交处理，本 run 不释放")
@@ -357,13 +379,18 @@ func classifyRunExit(ctxErr, err error, stopReason string) runExit {
 	if errors.Is(ctxErr, context.Canceled) {
 		return runExitInterrupted
 	}
+	if err == nil && stopReason == cognition.StopReasonTerminated {
+		return runExitTerminated
+	}
+	// run 自身到期先于执行出错判定：截止时间到了，循环带着截止错误返回（初始化期间到期）
+	// 同样是超时——按出错收尾会把超时记成故障。
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
+		return runExitTimedOut
+	}
 	if err != nil {
 		return runExitFailed
 	}
-	switch {
-	case stopReason == cognition.StopReasonTerminated:
-		return runExitTerminated
-	case errors.Is(ctxErr, context.DeadlineExceeded) || stopReason == cognition.StopReasonCancelled:
+	if stopReason == cognition.StopReasonCancelled {
 		return runExitTimedOut
 	}
 	return runExitCompleted

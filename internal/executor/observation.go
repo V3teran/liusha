@@ -75,23 +75,17 @@ func (e *Engine) createObservationNode(
 	}
 	node.Content = content
 
-	// action → observation 关系边与节点原子落库
-	if actionID != "" {
-		edge := explorationgraph.Edge{
-			TaskID:    taskID,
-			SrcID:     actionID,
-			Rel:       explorationgraph.RelGenerates,
-			DstID:     node.ID,
-			CreatedAt: time.Now(),
-		}
-		if err := e.graph.CreateNodeWithEdges(ctx, node, []explorationgraph.Edge{edge}); err != nil {
-			return nil, fmt.Errorf("create node with edges: %w", err)
-		}
-		return &node, nil
+	// 「动作 → 观察」边与节点原子落库，以动作仍由本 run 持有为前提：落图前的持有核对之后、
+	// 写入之前被收回（否决、收口、被新 run 回收并重新认领）的，旧 run 的观察不得落到图上
+	edge := explorationgraph.Edge{
+		TaskID:    taskID,
+		SrcID:     actionID,
+		Rel:       explorationgraph.RelGenerates,
+		DstID:     node.ID,
+		CreatedAt: time.Now(),
 	}
-
-	if _, err := e.graph.CreateNode(ctx, node); err != nil {
-		return nil, fmt.Errorf("create node: %w", err)
+	if err := e.graph.CreateNodeWhileHeld(ctx, node, []explorationgraph.Edge{edge}, actionID, e.agentRunID); err != nil {
+		return nil, fmt.Errorf("create observation: %w", err)
 	}
 	return &node, nil
 }

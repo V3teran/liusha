@@ -5,7 +5,7 @@
 // 是同一事实源，不引入任何日志传输/存储中间层。
 //
 // GET /logs/processes：进程文件概况（存在性/大小/近期实例），筛选下拉用。
-// GET /logs：尾读 + 游标增量轮询（cursor=name:offset 逗号串）。
+// GET /logs：尾读 + 游标增量轮询（cursor=name:file:offset 逗号串，file 是文件身份）。
 
 package httpapi
 
@@ -73,21 +73,22 @@ func parseLogQuery(c *gin.Context) (logx.ReadQuery, error) {
 	return q, nil
 }
 
-// parseLogCursor 解析 name:offset 逗号串。视图域之外的进程名忽略（客户端从
-// 全进程视图切到单进程视图时带着多余游标是正常流程），语法/数值错误才报错。
-func parseLogCursor(s string) (map[string]int64, error) {
-	out := make(map[string]int64)
+// parseLogCursor 解析 name:file:offset 逗号串（file 是上次响应给的文件身份，可为空，原样回传）。
+// 视图域之外的进程名忽略（客户端从全进程视图切到单进程视图时带着多余游标是正常流程），
+// 语法/数值错误才报错。
+func parseLogCursor(s string) (map[string]logx.Cursor, error) {
+	out := make(map[string]logx.Cursor)
 	for _, part := range strings.Split(s, ",") {
-		name, off, found := strings.Cut(strings.TrimSpace(part), ":")
-		if !found || name == "" {
-			return nil, fmt.Errorf("非法 cursor 段 %q（应为 name:offset）", part)
+		segs := strings.Split(strings.TrimSpace(part), ":")
+		if len(segs) != 3 || segs[0] == "" {
+			return nil, fmt.Errorf("非法 cursor 段 %q（应为 name:file:offset）", part)
 		}
-		v, err := strconv.ParseInt(off, 10, 64)
+		v, err := strconv.ParseInt(segs[2], 10, 64)
 		if err != nil || v < 0 {
 			return nil, fmt.Errorf("非法 cursor 偏移 %q", part)
 		}
-		if slices.Contains(logx.ViewProcesses, name) {
-			out[name] = v
+		if slices.Contains(logx.ViewProcesses, segs[0]) {
+			out[segs[0]] = logx.Cursor{File: segs[1], Offset: v}
 		}
 	}
 	return out, nil
@@ -104,7 +105,9 @@ func logProcessesHandler(api LogsAPI) gin.HandlerFunc {
 //
 // 返回：
 //
-//	{ entries: [...按时间升序], cursors: {进程: 续读偏移}, reset: [...], truncated: [...] }
+//	{ entries: [...按时间升序], cursors: {进程: {file: 文件身份, offset: 续读偏移}}, reset: [...], truncated: [...] }
+//
+// reset 列出游标已作废（文件轮转或被截断）、本响应从文件开头重取的进程。
 func readLogsHandler(api LogsAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		q, err := parseLogQuery(c)

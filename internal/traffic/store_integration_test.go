@@ -428,3 +428,78 @@ func TestRetention_DeleteOlderThan(t *testing.T) {
 		t.Fatalf("agent 流量应删除 1 条, got %d", deleted)
 	}
 }
+
+// TestProxyStore_CountUnconsumedByHost 锁定「剩余未消费」与 ClaimUnconsumedByHost 同一口径：
+// 被活跃或已完成的 task 认领过的不算，只被 aborted task 认领过的算（可回收重分析），别的 host
+// 不算；计数至多数到 limit。
+func TestProxyStore_CountUnconsumedByHost(t *testing.T) {
+	ctx := context.Background()
+	pool, activeTask := newProxyTask(t)
+	s := NewProxyStore(pool)
+	tasks := task.NewStore(pool)
+	const host = "count.example.com"
+
+	appendN := func(h string, n int) {
+		t.Helper()
+		for range n {
+			if _, err := s.Append(ctx, ProxyTraffic{Host: h, Method: "GET", URL: "http://" + h + "/", Path: "/"}); err != nil {
+				t.Fatalf("append: %v", err)
+			}
+		}
+	}
+	count := func(limit int) int64 {
+		t.Helper()
+		n, err := s.CountUnconsumedByHost(ctx, host, limit)
+		if err != nil {
+			t.Fatalf("count unconsumed: %v", err)
+		}
+		return n
+	}
+
+	if got := count(100); got != 0 {
+		t.Fatalf("没有流量时应为 0，得 %d", got)
+	}
+
+	appendN(host, 5)
+	appendN("other.example.com", 4)
+	if got := count(100); got != 5 {
+		t.Fatalf("应只数本 host 的 5 条，得 %d", got)
+	}
+	if got := count(3); got != 3 {
+		t.Fatalf("计数应至多数到 limit=3，得 %d", got)
+	}
+
+	// 活跃 task 领走 2 条 → 剩 3。
+	if _, err := s.ClaimUnconsumedByHost(ctx, activeTask, host, 2); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if got := count(100); got != 3 {
+		t.Fatalf("活跃 task 认领的不算剩余，应得 3，得 %d", got)
+	}
+
+	// 另一个 task 领走 2 条后中止 → 这 2 条可回收，仍算剩余。
+	aborted, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "aborted batch"})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if _, err := s.ClaimUnconsumedByHost(ctx, aborted.ID, host, 2); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if got := count(100); got != 1 {
+		t.Fatalf("活跃中的第二个 task 认领后应剩 1，得 %d", got)
+	}
+	if _, err := tasks.Abort(ctx, aborted.ID, "test"); err != nil {
+		t.Fatalf("abort: %v", err)
+	}
+	if got := count(100); got != 3 {
+		t.Fatalf("aborted task 认领的可回收，应剩 3，得 %d", got)
+	}
+
+	// 已完成 task 认领的视为已分析，不算剩余。
+	if _, err := pool.Exec(ctx, `UPDATE task SET status='completed' WHERE id=$1`, activeTask); err != nil {
+		t.Fatalf("complete task: %v", err)
+	}
+	if got := count(100); got != 3 {
+		t.Fatalf("已完成 task 认领的不算剩余，应剩 3，得 %d", got)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -54,18 +55,55 @@ func (s *Store) GetConversation(ctx context.Context, id string) (Conversation, e
 	return c, nil
 }
 
-// DeleteConversation 删除会话及其消息（message FK ON DELETE CASCADE 自动连带删）。
-// 不动关联的 task / finding（task_id FK 是 SET NULL，渗透成果以 task 为根，不因删会话丢失）。
-// id 不存在返回包装 pgx.ErrNoRows 的错误。
+// ErrTaskActive 表示对话关联的任务仍在进行，拒绝删除对话（先停后删）。
+var ErrTaskActive = errors.New("对话关联的任务仍在进行")
+
+// DeleteConversation 删除对话及其消息（不存在返回包装的 pgx.ErrNoRows），前提是它关联的任务不在进行中（没有任务的照常删）。
+// 判定与删除在同一事务里、并以共享锁读任务行：对话里追加要求重开任务时先锁任务行，两者
+// 串行——不会在判定之后、删除之前被续接，留下一个正在跑、对话却没了的任务；续接若排在
+// 删除之后，它写不进已删的对话，整笔回滚。
 func (s *Store) DeleteConversation(ctx context.Context, id string) error {
-	tag, err := s.pool.Exec(ctx, "DELETE FROM conversation WHERE id=$1", id)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var active bool
+		err := tx.QueryRow(ctx, `
+			SELECT COALESCE((SELECT t.status = 'active' FROM task t WHERE t.id = c.task_id FOR SHARE OF t), false)
+			FROM conversation c WHERE c.id = $1 FOR UPDATE OF c`, id).Scan(&active)
+		if err != nil {
+			return fmt.Errorf("delete conversation %s: %w", id, err)
+		}
+		if active {
+			return ErrTaskActive
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM conversation WHERE id=$1", id); err != nil {
+			return fmt.Errorf("delete conversation %s: %w", id, err)
+		}
+		return nil
+	})
+}
+
+// ExclusiveDispatch 在对话级的分流锁下执行 fn：「对话还没有任务就为它建一个」是读后写，
+// 同一对话里接连发出的两条要执行的消息若各自读到「还没有任务」，会各建一个——对话只连得上
+// 后建的那个，先建的任务在后台跑着、对话里却停不掉。fn 里重新读对话再决定建任务还是追加。
+// 锁跨进程（api 多副本同样互斥），随连接持有，fn 返回即释放；不同对话互不阻塞。
+func (s *Store) ExclusiveDispatch(ctx context.Context, id string, fn func(ctx context.Context) error) error {
+	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
-		return fmt.Errorf("delete conversation %s: %w", id, err)
+		return fmt.Errorf("获取对话 %s 的分流锁: %w", id, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("delete conversation %s: %w", id, pgx.ErrNoRows)
+	defer conn.Release()
+	key := "conversation-dispatch/" + id
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended($1, 0))`, key); err != nil {
+		return fmt.Errorf("获取对话 %s 的分流锁: %w", id, err)
 	}
-	return nil
+	defer func() {
+		// 用独立上下文释放：fn 超时或被取消时仍要放锁（连接回池前必须解锁）。
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, key); err != nil {
+			_ = conn.Conn().Close(uctx) // 解锁失败就关掉连接，会话结束锁随之释放
+		}
+	}()
+	return fn(ctx)
 }
 
 // ResolveConversationByTask 反向解析：task id → 关联的对话 id。一个任务至多一个对话
@@ -217,6 +255,18 @@ func (s *Store) SetTitle(ctx context.Context, id, title string) error {
 	return nil
 }
 
+// ReplaceTitle 只在标题仍是 expected 时改成 title（自动生成的标题回填用），返回是否写入：
+// 生成标题要几秒，期间用户手动改了名，生成结果不得覆盖手工标题。空串与 NULL 同义。
+func (s *Store) ReplaceTitle(ctx context.Context, id, expected, title string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE conversation SET title=NULLIF($1,''), updated_at=now()
+		WHERE id=$2 AND COALESCE(title,'') = $3`, title, id, expected)
+	if err != nil {
+		return false, fmt.Errorf("replace conversation %s title: %w", id, err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // LinkTask 把会话关联到一个 task（会话发起任务后回填）。
 func (s *Store) LinkTask(ctx context.Context, conversationID, taskID string) error {
 	_, err := s.pool.Exec(ctx,
@@ -334,11 +384,12 @@ func (s *Store) ListMessages(ctx context.Context, conversationID string, afterSe
 	return out, nil
 }
 
-// LatestMessages 取会话最近 n 条「真实对话消息」：kind=message 且 role ∈
-// user/assistant——agent 过程事件（tool/思考/任务状态）与提示节点一律排除，
-// 返回按时间正序。这是 chat / qa / 意图分类的会话记忆入口：多轮对话的上下文
+// LatestMessages 取会话里序号小于 beforeSeq 的最近 n 条「真实对话消息」：kind=message 且
+// role ∈ user/assistant——agent 过程事件（tool/思考/任务状态）与提示节点一律排除，返回按
+// 时间正序。beforeSeq 是当前这条消息的序号：上文截在它之前，当前消息与之后到达的消息都不
+// 进上文（按正文排除做不到——交给回答的文本可能拼接过附件，同一对话也可能有同文消息）。这是 chat / qa / 意图分类的会话记忆入口：多轮对话的上下文
 // 拼装、指代消解都从本方法取料，与时间线回放（ListMessages，含事件）分工明确。
-func (s *Store) LatestMessages(ctx context.Context, conversationID string, n int) ([]Message, error) {
+func (s *Store) LatestMessages(ctx context.Context, conversationID string, beforeSeq int64, n int) ([]Message, error) {
 	if n <= 0 {
 		return nil, nil
 	}
@@ -347,8 +398,8 @@ func (s *Store) LatestMessages(ctx context.Context, conversationID string, n int
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+msgCols+` FROM message
-		WHERE conversation_id=$1 AND kind='message' AND role IN ('user','assistant')
-		ORDER BY seq DESC LIMIT $2`, conversationID, n)
+		WHERE conversation_id=$1 AND seq < $2 AND kind='message' AND role IN ('user','assistant')
+		ORDER BY seq DESC LIMIT $3`, conversationID, beforeSeq, n)
 	if err != nil {
 		return nil, fmt.Errorf("latest messages of %s: %w", conversationID, err)
 	}

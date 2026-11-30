@@ -29,16 +29,8 @@ func (f *fakeRetrievalDiagnoser) DiagnoseRetrieval(_ context.Context, spec Retri
 	return f.res, f.err
 }
 
-// fakeIndex 记录向量收口调用次数。
-type fakeIndex struct {
-	resets int64
-	kicks  int64
-}
-
-func (f *fakeIndex) ResetVectors(context.Context) (int64, error) {
-	atomic.AddInt64(&f.resets, 1)
-	return 1, nil
-}
+// fakeIndex 记录即时补齐的调用次数。
+type fakeIndex struct{ kicks int64 }
 
 func (f *fakeIndex) KickVectorBackfill() { atomic.AddInt64(&f.kicks, 1) }
 
@@ -85,7 +77,8 @@ func TestGetRetrieval_StoredValues(t *testing.T) {
 	}
 }
 
-// TestSaveRetrieval_ConfigAndKey：保存地址/模型/密钥；向量模型换了 → 作废旧向量 + 即时补齐。
+// TestSaveRetrieval_ConfigAndKey：保存地址/模型/密钥，随即补齐向量（换了向量模型时旧模型的
+// 向量即按待补齐处理，不另作废）。
 func TestSaveRetrieval_ConfigAndKey(t *testing.T) {
 	fm := &fakeModel{}
 	idx := &fakeIndex{}
@@ -106,36 +99,11 @@ func TestSaveRetrieval_ConfigAndKey(t *testing.T) {
 	if string(saved.EncryptedAPIKey) != "sealed:"+plaintext {
 		t.Fatalf("明文未经加密路径: %q", saved.EncryptedAPIKey)
 	}
-	if atomic.LoadInt64(&idx.resets) != 1 {
-		t.Fatalf("默认 → 自定义向量模型应作废旧向量, resets=%d", idx.resets)
-	}
 	if atomic.LoadInt64(&idx.kicks) != 1 {
 		t.Fatalf("保存后应触发即时补齐, kicks=%d", idx.kicks)
 	}
 	if body["retrieval"].(map[string]any)["key_present"] != true {
 		t.Fatalf("响应应提示已设置: %v", body)
-	}
-}
-
-// TestSaveRetrieval_SameModelNoReset：向量模型未换（含把默认显式填进去）不重置，但仍即时补齐。
-func TestSaveRetrieval_SameModelNoReset(t *testing.T) {
-	fm := &fakeModel{retrieval: llmconfig.RetrievalModel{EncryptedAPIKey: []byte("sealed:x")}}
-	idx := &fakeIndex{}
-	srv := newTestServer(t, Deps{Models: fm, KeyEncrypter: fakeEncrypter{}, RetrievalModelIndex: idx})
-	defer srv.Close()
-
-	code, _ := doJSON(t, "PUT", srv.URL+"/api/models/retrieval", map[string]string{
-		"base_url": "", "embedding_model": "", "rerank_model": "", // 全默认 = 与生效值相同
-		"api_key": plaintext,
-	})
-	if code != http.StatusOK {
-		t.Fatalf("status=%d", code)
-	}
-	if atomic.LoadInt64(&idx.resets) != 0 {
-		t.Fatalf("向量模型未换不应作废旧向量, resets=%d", idx.resets)
-	}
-	if atomic.LoadInt64(&idx.kicks) != 1 {
-		t.Fatalf("保存后仍应即时补齐, kicks=%d", idx.kicks)
 	}
 }
 

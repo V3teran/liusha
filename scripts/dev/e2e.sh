@@ -6,6 +6,7 @@
 #   ./scripts/dev/e2e.sh xss         # XSS 专项扫描
 #   ./scripts/dev/e2e.sh full        # 综合开放性扫描：开放性 brief 压测 LLM 自主 recon
 #   ./scripts/dev/e2e.sh xss full    # 多选（空格分隔，按参数顺序串行）
+#   靶机地址经 LIUSHA_E2E_TARGET 给出（本地 DVWA 的根地址，只接受 localhost 或回环 / 内网 IP）
 #
 # 清空范围（每次执行都做一次）：
 #   - postgres：运行时表动态 TRUNCATE（豁免用户配置/登录资产/迁移台账）
@@ -28,6 +29,8 @@ HEALTHZ_WAIT_SECONDS="${HEALTHZ_WAIT_SECONDS:-120}"  # 含编译 liusha 的时�
 LOG_DIR="$LIUSHA_DATA_DIR/logs"
 WORKSPACE_DIR="$LIUSHA_DATA_DIR/workspace"
 export LIUSHA_E2E_API_BASE="${LIUSHA_E2E_API_BASE:-http://localhost:8580}"  # 与 run-svc.sh 默认端口一致
+# 靶机：本地 DVWA 的根地址（回环或内网 IP，cmd/e2e 校验）。清库之前就查，缺了不白清一次库。
+: "${LIUSHA_E2E_TARGET:?未设置 LIUSHA_E2E_TARGET：给出本地靶机的根地址，如 http://192.168.1.5:34280}"
 
 echo "===== 1/6 跑 migrate（确保 schema 跟得上代码改动）====="
 # migrate 必须在 TRUNCATE 之前——否则代码里新增的表（如 finding_relation）尚未创建，

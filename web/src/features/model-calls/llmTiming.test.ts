@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
   durationLevel,
-  isTimeout,
   latencyLevel,
   throughputLabel,
   throughputLevel,
@@ -49,23 +48,6 @@ describe('latencyLevel', () => {
 })
 
 
-describe('isTimeout', () => {
-  it('达到看门狗上限即判为超时打点', () => {
-    expect(isTimeout({ latency_ms: 300_000 }, 300_000)).toBe(true)
-    expect(isTimeout({ latency_ms: 300_003 }, 300_000)).toBe(true) // 真实数据里的超时值
-    expect(isTimeout({ latency_ms: 8_000 }, 300_000)).toBe(false)
-  })
-
-  // 上限以系统配置为准，页面不另记一个出厂值。
-  it('上限未知（系统配置还没读到）时不判超时', () => {
-    expect(isTimeout({ latency_ms: 300_003 })).toBe(false)
-  })
-
-  it('部署方改了上限，同一个耗时不再算超时', () => {
-    expect(isTimeout({ latency_ms: 300_003 }, 900_000)).toBe(false)
-  })
-})
-
 describe('throughputLabel', () => {
   it('正常调用给出 t/s', () => {
     expect(throughputLabel({ latency_ms: 2_000, out_tokens: 100 })).toBe('50.0 t/s')
@@ -76,8 +58,8 @@ describe('throughputLabel', () => {
     expect(throughputLabel({ latency_ms: 0, out_tokens: 100 })).toBe('')
   })
 
-  // 超时打点的分母是被看门狗截断的时长，算出来的速率是假的。
-  it('超时打点不给速率', () => {
-    expect(throughputLabel({ latency_ms: 300_003, out_tokens: 500 }, 300_000)).toBe('')
+  // 耗时长的成功调用照样给速率：速率是这次调用自己的事实，与此刻的看门狗配置无关
+  it('长耗时的成功调用照样给速率', () => {
+    expect(throughputLabel({ latency_ms: 300_000, out_tokens: 6_000 })).toBe('20.0 t/s')
   })
 })

@@ -5,7 +5,7 @@ import { ModelCallFilterBar } from '@/features/model-calls/ModelCallFilterBar'
 import { ModelCallTable } from '@/features/model-calls/ModelCallTable'
 import { ModelCallDrawer } from '@/features/model-calls/ModelCallDrawer'
 import { useModelCallFilters } from '@/features/model-calls/useModelCallFilters'
-import { useModelCallFacets, useModelCallSearch, useModelCallStat, useModelCallDetail, useRuntimeSettings } from '@/features/model-calls/useModelCallQueries'
+import { useModelCallFacets, useModelCallSearch, useModelCallStat, useModelCallDetail } from '@/features/model-calls/useModelCallQueries'
 import type { ModelCallSummary } from '@/api/types'
 import { cacheRatePct, compactNumber, humanTokens } from '@/lib/format'
 import { PaginationToolbar } from '@/components/ui/PaginationToolbar'
@@ -33,11 +33,6 @@ export function ModelCallsPage() {
   // 50 条/页时会显示「调用 50」而分页器写「共 197 条」，同屏自相矛盾。
   const statQuery = useModelCallStat({ search: query, ...filters })
   const stats = statQuery.data
-
-  // 单步 LLM 看门狗（runtime 配置现读）：审计页「超时」判定与 runner 执行同源——
-  // 此前前端硬编码 300s，后端调看门狗会让超时判定全错。
-  const runtimeQuery = useRuntimeSettings()
-  const llmTimeoutMs = runtimeQuery.data ? runtimeQuery.data.step_llm_timeout_seconds * 1000 : undefined
 
   const detailQuery = useModelCallDetail(selectedId)
 
@@ -119,7 +114,6 @@ export function ModelCallsPage() {
             loading={searchQueryResult.isPending}
             hasFilter={hasFilter || !!query}
             showProvider={showProvider}
-            llmTimeoutMs={llmTimeoutMs}
             meta={{ startIndex: (page - 1) * size }}
             onRowClick={openDetail}
           />
@@ -132,7 +126,6 @@ export function ModelCallsPage() {
         loading={detailQuery.isPending && selectedId != null}
         error={detailQuery.isError ? (detailQuery.error instanceof Error ? detailQuery.error.message : '加载详情失败') : ''}
         onRetry={() => void detailQuery.refetch()}
-        llmTimeoutMs={llmTimeoutMs}
         onOpenChange={(open) => {
           if (!open) select('')
         }}

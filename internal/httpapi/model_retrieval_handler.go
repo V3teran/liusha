@@ -4,8 +4,8 @@
 // 空字段 = 出厂默认（Jina），与对话 provider 的表单同构但只保留有意义的字段（单值鉴权、
 // 启用开关等对话专属概念不在此列）。密钥加密落库（cryptx.Cipher，与 provider 密钥同一套
 // 机制），前端直填明文仅在本次请求内持有。未配置密钥时知识库只做字面检索，对话与任务不受
-// 影响。保存后触发向量收口：更换了向量模型则旧向量全部作废（不同模型的向量不可混用），
-// 随即立即补齐，不等周期巡检。
+// 影响。保存后立即补齐向量，不等周期巡检：每条向量记着算它的模型，换了向量模型，旧模型的向量
+// 即不参与召回、按待补齐处理（不同模型的向量不可混用），保存这一步就是切换。
 
 package httpapi
 
@@ -49,11 +49,10 @@ type RetrievalDiagnoser interface {
 	DiagnoseRetrieval(ctx context.Context, spec RetrievalProbeSpec) (RetrievalDiagnosis, error)
 }
 
-// RetrievalModelIndex 是检索模型保存后的向量收口（api 组件注入 corpus.Service 适配器）：
-// 更换向量模型时旧向量全部作废（ResetVectors），随即立即补齐（KickVectorBackfill，异步
-// 不阻塞保存响应；调用时新配置已落库并失效缓存，补齐读到的是新值）。nil 时不收口（单测）。
+// RetrievalModelIndex 是检索模型保存后的即时补齐（api 组件注入 corpus.Service 适配器）：
+// KickVectorBackfill 异步、不阻塞保存响应；调用时新配置已落库并失效缓存，补齐按新的向量
+// 模型重嵌（旧模型的向量对新模型就是待补齐，不需要另外作废）。nil 时不补齐（单测）。
 type RetrievalModelIndex interface {
-	ResetVectors(ctx context.Context) (int64, error)
 	KickVectorBackfill()
 }
 
@@ -80,17 +79,12 @@ func getRetrievalHandler(api ModelAPI) gin.HandlerFunc {
 }
 
 // saveRetrievalHandler 处理 PUT /models/retrieval：保存配置与密钥（保存不强制先测试通过，
-// 与 provider 一致）。更换了向量模型时旧向量全部作废并立即补齐。
+// 与 provider 一致），随即补齐向量。
 func saveRetrievalHandler(api ModelAPI, enc KeyEncrypter, index RetrievalModelIndex) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b retrievalBody
 		if err := c.ShouldBindJSON(&b); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法: " + err.Error()})
-			return
-		}
-		prev, err := api.RetrievalModel(c.Request.Context())
-		if err != nil {
-			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
 		p := llmconfig.RetrievalParams{
@@ -119,13 +113,6 @@ func saveRetrievalHandler(api ModelAPI, enc KeyEncrypter, index RetrievalModelIn
 		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
-		}
-		// 向量收口：向量模型变了，旧向量（按旧模型算的）对新模型是错的，全部作废后立即重嵌
-		if index != nil && effectiveEmbeddingModel(prev) != effectiveEmbeddingModel(row) {
-			if _, err := index.ResetVectors(c.Request.Context()); err != nil {
-				respondErr(c, http.StatusInternalServerError, err)
-				return
-			}
 		}
 		if index != nil {
 			index.KickVectorBackfill()
@@ -179,8 +166,7 @@ func diagnoseRetrievalHandler(api ModelAPI, d RetrievalDiagnoser) gin.HandlerFun
 	}
 }
 
-// effectiveEmbeddingModel 是向量模型名的生效值（空 = 出厂默认）——换模型判定用它，
-// 不比较原始填写值（把默认显式填进去不算换）。
+// effectiveEmbeddingModel 是向量模型名的生效值（空 = 出厂默认）。
 func effectiveEmbeddingModel(r llmconfig.RetrievalModel) string {
 	if r.EmbeddingModel == "" {
 		return embedding.EmbeddingModelName

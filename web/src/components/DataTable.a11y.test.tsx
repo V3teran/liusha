@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { createColumnHelper } from '@tanstack/react-table'
 import { DataTable } from './DataTable'
 
@@ -38,5 +39,36 @@ describe('DataTable 无障碍语义', () => {
     render(<DataTable<Row> rows={[{ id: 'a', name: 'A' }]} columns={columns as never} loading={false} emptyNoun="数据" emptyHint="" />)
     expect(screen.queryByRole('grid')).toBeNull()
     expect(screen.getByRole('table')).toBeTruthy()
+  })
+
+  // 行内的控件自己处理 Enter / 空格：行级处理器只在行本身拿着焦点时接手。曾在冒泡上来的
+  // keydown 里 preventDefault 并打开详情，按钮的键盘激活被取消（任务行的「停止任务」按 Enter 没反应）。
+  it('焦点在行内按钮上按 Enter：执行按钮，不打开行', async () => {
+    const user = userEvent.setup()
+    const onRowClick = vi.fn()
+    const onAct = vi.fn()
+    const actionColumns = [col.accessor('name', { header: '名称', cell: (c) => (
+      // 与真实的操作列一样拦下点击冒泡（点击不打开行由列自己负责）
+      <button type="button" onClick={(e) => { e.stopPropagation(); onAct() }}>操作 {c.getValue()}</button>
+    ) })]
+    render(
+      <DataTable<Row>
+        rows={[{ id: 'a', name: 'A' }]}
+        columns={actionColumns as never}
+        loading={false}
+        emptyNoun="数据" emptyHint=""
+        onRowClick={onRowClick}
+        ariaLabel="测试列表"
+      />,
+    )
+    screen.getByRole('button', { name: '操作 A' }).focus()
+    await user.keyboard('{Enter}')
+    expect(onAct).toHaveBeenCalledTimes(1)
+    expect(onRowClick).not.toHaveBeenCalled()
+
+    // 行本身拿着焦点时照常打开
+    screen.getByRole('grid').querySelector<HTMLElement>('tbody tr')!.focus()
+    await user.keyboard('{Enter}')
+    expect(onRowClick).toHaveBeenCalledTimes(1)
   })
 })

@@ -12,12 +12,7 @@ import (
 // 1. 工具循环：最近 N 次调用都是同一个工具
 // 2. 思维循环：最近 N 次思考内容高度相似
 //
-// 业界实践：
-// - AutoGPT: 检测连续 3 次相同工具调用
-// - LangChain: 检测连续 5 次相同 action
-// - CrewAI: 检测连续 4 次相同操作
-//
-// 本实现采用更宽松的阈值（可配置），避免误杀正常的重复操作。
+// 阈值偏宽松（可配置）：深挖时连续调用同一工具是正常形态，阈值太紧会误杀正常的重复操作。
 type LoopDetectionMiddleware struct {
 	// MaxConsecutiveSameTools 是触发循环检测的连续相同工具次数阈值
 	MaxConsecutiveSameTools int

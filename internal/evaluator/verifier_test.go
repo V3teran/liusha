@@ -8,6 +8,7 @@ import (
 	"maps"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ type fakeGraphStore struct {
 	nodes         []explorationgraph.Node
 	edges         []explorationgraph.Edge
 	metadata      map[string]json.RawMessage // nodeID → 最近一次 metadata 补丁
-	verID         string
+	settleErr     error
 }
 
 // VerificationCount 返回已记录的验证条数（并发安全读）。
@@ -36,42 +37,58 @@ func (f *fakeGraphStore) VerificationCount() int {
 	return len(f.verifications)
 }
 
-func (f *fakeGraphStore) RecordVerification(_ context.Context, v explorationgraph.Verification) (string, error) {
+// SettleHypothesis 记下一次结论落定：审计、结果节点与溯源边、假设标记。settleErr 非空时
+// 什么都不记、原样返回。
+func (f *fakeGraphStore) SettleHypothesis(_ context.Context, st explorationgraph.HypothesisSettlement) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.settleErr != nil {
+		return f.settleErr
+	}
+	v := st.Verification
 	f.verifications = append(f.verifications, v)
-	return f.verID, nil
-}
-
-func (f *fakeGraphStore) CreateNode(_ context.Context, n explorationgraph.Node) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if n.ID == "" {
-		n.ID = "node-" + string(n.Kind)
+	if st.Result != nil {
+		f.nodes = append(f.nodes, *st.Result)
+		f.edges = append(f.edges, explorationgraph.Edge{TaskID: v.TaskID, SrcID: v.NodeID, Rel: explorationgraph.RelGenerates, DstID: st.Result.ID})
 	}
-	f.nodes = append(f.nodes, n)
-	return n.ID, nil
-}
-
-func (f *fakeGraphStore) CreateNodeWithEdges(_ context.Context, n explorationgraph.Node, edges []explorationgraph.Edge) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if n.ID == "" {
-		n.ID = "node-" + string(n.Kind)
+	b, err := json.Marshal(st.Mark)
+	if err != nil {
+		return err
 	}
-	f.nodes = append(f.nodes, n)
-	f.edges = append(f.edges, edges...)
-	return nil
-}
-
-func (f *fakeGraphStore) UpdateNodeMetadata(_ context.Context, id string, metadata json.RawMessage) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.metadata == nil {
 		f.metadata = map[string]json.RawMessage{}
 	}
-	f.metadata[id] = metadata
+	f.metadata[v.NodeID] = b
 	return nil
+}
+
+func (f *fakeGraphStore) GetNode(_ context.Context, id string) (*explorationgraph.Node, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.nodes {
+		if f.nodes[i].ID == id {
+			n := f.nodes[i]
+			return &n, nil
+		}
+	}
+	return nil, fmt.Errorf("node %s not found", id)
+}
+
+// ConfirmingVerification 取坐实结果的那次验证：生成它的假设最早的一条坐实审计。
+func (f *fakeGraphStore) ConfirmingVerification(_ context.Context, resultID string) (explorationgraph.Verification, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, e := range f.edges {
+		if e.DstID != resultID {
+			continue
+		}
+		for _, v := range f.verifications {
+			if v.NodeID == e.SrcID && v.Outcome == explorationgraph.VerificationConfirmed {
+				return v, nil
+			}
+		}
+	}
+	return explorationgraph.Verification{}, fmt.Errorf("坐实结果 %s 的验证: not found", resultID)
 }
 
 func (f *fakeGraphStore) ListResults(_ context.Context, _ string) ([]explorationgraph.Node, error) {
@@ -130,7 +147,7 @@ func baseClaim() Claim {
 
 // 复现坐实：落 confirmed verification + 晋升 verified 节点。
 func TestPromote_Confirmed(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-99"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"poc":"x"}`), DurationMs: 42}}, fw).
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
@@ -155,7 +172,7 @@ func TestPromote_Confirmed(t *testing.T) {
 
 // 复现证伪：落 refuted verification 留档，但不进图。铁律——图只存坐实态。
 func TestPromote_Refuted(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-1"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"reason":"no repro"}`)}}, fw).
 		WithJudge(stubJudge{verdict: VerdictRefuted})
@@ -194,7 +211,7 @@ func TestPromote_JudgeRefuteReason(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run("given_"+tc.given, func(t *testing.T) {
-			w := &fakeGraphStore{verID: "ver-rr"}
+			w := &fakeGraphStore{}
 			v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t/x"}`)}}, &fakeClaimSink{}).
 				WithJudge(stubJudge{verdict: VerdictRefuted, reasoning: "x", refuteReason: tc.given})
 			if _, err := v.Promote(context.Background(), baseClaim()); err != nil {
@@ -221,7 +238,7 @@ func TestPromote_JudgeRefuteReason(t *testing.T) {
 
 // 同验证键沿用证伪结论时，反驳原因与理由一并沿用：图上同一结论的标记形状一致。
 func TestAgent_AdoptedRefutationCarriesDetail(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-d2"}
+	w := &fakeGraphStore{}
 	promoter := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":true}`)}}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictRefuted, reasoning: "与对照无差异", refuteReason: RefuteClaimInvalid})
 	graph := explorationgraph.NewMemoryStore()
@@ -231,6 +248,7 @@ func TestAgent_AdoptedRefutationCarriesDetail(t *testing.T) {
 	for _, id := range []string{"obs-1", "obs-2"} {
 		if _, err := graph.CreateNode(context.Background(), explorationgraph.Node{
 			ID: id, TaskID: "t-adopt", Kind: core.KindObservation, Content: json.RawMessage(`{"statement":"same hypothesis"}`),
+			VerificationStatus: pendingStatus(),
 		}); err != nil {
 			t.Fatalf("预建假设节点 %s 失败: %v", id, err)
 		}
@@ -274,18 +292,22 @@ func (f *flakyReplayer) Replay(context.Context, json.RawMessage) (Result, error)
 	return Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}, nil
 }
 
-// markSyncedGraph 让门的假设标记同时落到评估者读取的图上（内存图不支持审计链，
-// 审计与结果节点仍写 fakeGraphStore）：去重表据图上的反驳原因决定能否沿用。
+// markSyncedGraph 让门的假设标记同时落到评估者读取的图上（审计与结果节点仍写
+// fakeGraphStore）：去重表据图上的反驳原因决定能否沿用。
 type markSyncedGraph struct {
 	*fakeGraphStore
 	marks *explorationgraph.Store
 }
 
-func (g markSyncedGraph) UpdateNodeMetadata(ctx context.Context, id string, metadata json.RawMessage) error {
-	if err := g.fakeGraphStore.UpdateNodeMetadata(ctx, id, metadata); err != nil {
+func (g markSyncedGraph) SettleHypothesis(ctx context.Context, st explorationgraph.HypothesisSettlement) error {
+	if err := g.fakeGraphStore.SettleHypothesis(ctx, st); err != nil {
 		return err
 	}
-	return g.marks.UpdateNodeMetadata(ctx, id, metadata)
+	b, err := json.Marshal(st.Mark)
+	if err != nil {
+		return err
+	}
+	return g.marks.UpdateNodeMetadata(ctx, st.Verification.NodeID, b)
 }
 
 // 证据没拿到（not_reproducible）不是对「假设+配方」的定论：规划者按它安排重新取得、
@@ -294,7 +316,7 @@ func (g markSyncedGraph) UpdateNodeMetadata(ctx context.Context, id string, meta
 func TestAgent_NotReproducibleIsNotAdoptedForSameRecipe(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
 	replayer := &flakyReplayer{failures: 1}
-	gateGraph := markSyncedGraph{fakeGraphStore: &fakeGraphStore{verID: "ver-r1"}, marks: graph}
+	gateGraph := markSyncedGraph{fakeGraphStore: &fakeGraphStore{}, marks: graph}
 	promoter := gateWith(gateGraph, replayer, &fakeClaimSink{}).WithJudge(stubJudge{verdict: VerdictConfirmed})
 	a := NewAgent(AgentConfig{
 		TaskID: "t-retry", Gate: promoter, EventBus: bus.New(context.Background()), Graph: graph, Logger: zerolog.Nop(),
@@ -302,6 +324,7 @@ func TestAgent_NotReproducibleIsNotAdoptedForSameRecipe(t *testing.T) {
 	for _, id := range []string{"obs-1", "obs-2"} {
 		if _, err := graph.CreateNode(context.Background(), explorationgraph.Node{
 			ID: id, TaskID: "t-retry", Kind: core.KindObservation, Content: json.RawMessage(`{"statement":"X 参数存在可复现注入"}`),
+			VerificationStatus: pendingStatus(),
 		}); err != nil {
 			t.Fatalf("预建假设节点 %s 失败: %v", id, err)
 		}
@@ -354,7 +377,7 @@ func TestPromote_ReplayError(t *testing.T) {
 // 没有机器复现通道的配方形状：门回显配方交给评估者自主取证，验证档位 judge_only——
 // 晋升门不因缺少某种形状的通道而拒绝晋升。
 func TestPromote_KindWithoutChannelGoesJudgeOnly(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-steps"}
+	w := &fakeGraphStore{}
 	var seen json.RawMessage
 	v := gateWith(w, fakeReplayer{err: errors.New("不应走到 stub 通道")}, &fakeClaimSink{}).
 		WithJudge(judgeFunc(func(_ context.Context, in JudgeInput) (Verdict, error) {
@@ -407,7 +430,7 @@ func TestPromote_Validation(t *testing.T) {
 // LLM 判定全链：机器重放 + judge confirmed → 晋升 + 坐实主张交付管道。
 // 交付物的归属（agent_run_id 等）由交付管道构造时注入，门只透传载荷。
 func TestPromote_LLMJudgeConfirmedDeliversClaim(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-j1"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"status_code":200}`)}}, fw).
 		WithJudge(stubJudge{verdict: VerdictConfirmed, reasoning: "证据语义坐实"})
@@ -423,7 +446,7 @@ func TestPromote_LLMJudgeConfirmedDeliversClaim(t *testing.T) {
 		t.Fatalf("应交付 1 条坐实主张, got %d", len(fw.claims))
 	}
 	c := fw.claims[0]
-	if c.TaskID != "asg-1" || c.ResultNodeID != node.ID || c.VerificationID != "ver-j1" {
+	if c.TaskID != "asg-1" || c.ResultNodeID != node.ID || c.VerificationID != w.verifications[0].ID {
 		t.Fatalf("交付载荷回指不符: %+v", c)
 	}
 	if c.Statement == "" || len(c.Evidence) == 0 || len(c.Repro) == 0 {
@@ -436,7 +459,7 @@ func TestPromote_LLMJudgeConfirmedDeliversClaim(t *testing.T) {
 
 // LLM 判定 refuted：机器断言通过（橡皮图章）也被语义否决——不晋升不落 finding。
 func TestPromote_LLMJudgeRefutesRubberStamp(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-j2"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"status_code":200}`)}}, fw).
 		WithJudge(stubJudge{verdict: VerdictRefuted, reasoning: "200 只证明页面活着"})
@@ -455,7 +478,7 @@ func TestPromote_LLMJudgeRefutesRubberStamp(t *testing.T) {
 
 // LLM 判定失败 = 本次未出结论：返回错误，绝不回退机器断言（机器不持判定权）。
 func TestPromote_JudgeErrorLeavesPending(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-j3"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{}`)}}, fw).
 		WithJudge(errJudge{})
@@ -474,7 +497,7 @@ func TestPromote_JudgeErrorLeavesPending(t *testing.T) {
 
 // 未装配 judge = 无晋升能力（机器不持判定权）。
 func TestPromote_NoJudgeNoPromotion(t *testing.T) {
-	v := gateWith(&fakeGraphStore{verID: "v"}, fakeReplayer{res: Result{Evidence: json.RawMessage(`{}`)}}, &fakeClaimSink{})
+	v := gateWith(&fakeGraphStore{}, fakeReplayer{res: Result{Evidence: json.RawMessage(`{}`)}}, &fakeClaimSink{})
 	if _, err := v.Promote(context.Background(), baseClaim()); err == nil {
 		t.Fatal("无 judge 应报错")
 	}
@@ -483,7 +506,7 @@ func TestPromote_NoJudgeNoPromotion(t *testing.T) {
 // 机器护栏：executor 断言全部未命中（assert_passed=false）= 无支持坐实的证据，
 // 直接机器证伪——不进 judge（judge 曾在 404+未命中证据下仍 confirmed，e2e 实测）。
 func TestPromote_MachineGuardRefutesWhenAssertFails(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-mg1"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	judgeCalled := false
 	j := judgeFunc(func(context.Context, JudgeInput) (Verdict, error) {
@@ -513,7 +536,7 @@ func TestPromote_MachineGuardRefutesWhenAssertFails(t *testing.T) {
 // 机器护栏不误伤：assert_passed=true 的证据照常进 judge；无 assert_passed 字段
 // （无复现通道时的配方回显）不阻断。
 func TestPromote_MachineGuardPassesThrough(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-mg2"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 
 	passed := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, fw).
@@ -522,7 +545,7 @@ func TestPromote_MachineGuardPassesThrough(t *testing.T) {
 		t.Fatalf("断言命中应正常进 judge 并晋升: node=%v err=%v", node, err)
 	}
 
-	noField := gateWith(&fakeGraphStore{verID: "ver-mg3"}, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"kind":"steps"}`)}}, fw).
+	noField := gateWith(&fakeGraphStore{}, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"kind":"steps"}`)}}, fw).
 		WithJudge(stubJudge{verdict: VerdictRefuted})
 	if node, err := noField.Promote(context.Background(), baseClaim()); err != nil || node != nil {
 		t.Fatalf("配方回显不应被护栏拦截: node=%v err=%v", node, err)
@@ -549,7 +572,7 @@ func (s stubJudge) Judge(context.Context, JudgeInput) (Verdict, error) {
 // 同一配方（字节级相同）只判定一次：第二次进门的 Claim 沿用既有判定——
 // 不再烧 judge、不再重复写 finding，假设节点标记同步流转。
 func TestAgent_VerifyObservationDeduplicatesSameRecipe(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-d1"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	promoter := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":true}`)}}, fw).
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
@@ -566,10 +589,11 @@ func TestAgent_VerifyObservationDeduplicatesSameRecipe(t *testing.T) {
 	// 三个独立假设节点共用同一配方（第二、三个应命中去重）
 	for _, id := range []string{"obs-1", "obs-2", "obs-3"} {
 		_, err := graph.CreateNode(context.Background(), explorationgraph.Node{
-			ID:      id,
-			TaskID:  "t-dedup",
-			Kind:    core.KindObservation,
-			Content: json.RawMessage(`{"statement":"same hypothesis"}`),
+			ID:                 id,
+			TaskID:             "t-dedup",
+			Kind:               core.KindObservation,
+			Content:            json.RawMessage(`{"statement":"same hypothesis"}`),
+			VerificationStatus: pendingStatus(),
 		})
 		if err != nil {
 			t.Fatalf("预建假设节点 %s 失败: %v", id, err)
@@ -626,7 +650,7 @@ func (s *replayJudge) Judge(_ context.Context, in JudgeInput) (Verdict, error) {
 // 评估者复放的审计落 verification.evidence.replays（预跑 + 每次判定复放），
 // 且 evaluator 不越权写观察节点——confirmed 只写 1 个 result 节点。
 func TestPromote_JudgeReplaysAuditedNotGraphWritten(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-r1"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	j := &replayJudge{verdict: VerdictConfirmed, times: 2}
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":true}`), DurationMs: 10}}, fw).
@@ -671,7 +695,7 @@ func TestPromote_JudgeReplaysAuditedNotGraphWritten(t *testing.T) {
 // 证伪：不写任何节点（铁律——图只存坐实态），审计链仍完整，
 // 且假设节点被回写 refuted 验证标记（图可回答"试过没有"——防死假设复活）。
 func TestPromote_RefutedWritesNoNodes(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-r2"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	j := &replayJudge{verdict: VerdictRefuted, times: 1}
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t/x"}`)}}, fw).
@@ -709,7 +733,7 @@ func (errJudge) Judge(context.Context, JudgeInput) (Verdict, error) {
 // 并发语义：信号量取号在工作协程内——验证占满并发时事件循环不被阻塞
 // （队头阻塞曾使后续 attempt 的接收卡到当前验证完成）。
 func TestAgent_VerifyConcurrencyDoesNotBlockEventLoop(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-c1"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	// 慢验证：复放 sleep 300ms，占住并发额度
 	promoter := gateWith(w, slowReplayer{d: 300 * time.Millisecond, res: Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":true}`)}}, fw).
@@ -760,7 +784,7 @@ func (s slowReplayer) Replay(ctx context.Context, _ json.RawMessage) (Result, er
 // 语义去重：同一主张（同指纹）的第二次确认折叠为既有结果的佐证——
 // 不新建 result、不重写 finding，假设节点标记 duplicate_of 并指向既有发现。
 func TestPromote_SemanticDedupFoldsDuplicateConfirmations(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-d1"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	fp := json.RawMessage(`{"class":"weak_config","target":"GET http://t.local:8080/admin/","point":"name"}`)
 	replayRes := Result{Evidence: json.RawMessage(`{"url":"http://t.local:8080/admin/?name=p","assert_passed":true}`), DurationMs: 5}
@@ -850,11 +874,12 @@ func existingResult(id, statement, key string) explorationgraph.Node {
 // 的佐证——指纹是自由文本的精确匹配，认不出换了措辞、类别或输入项的同一主张，认得出的是判定。
 // 判定输入里带着既有结果的清单；审计链记下归属与依据。
 func TestPromote_JudgeDeclaredDuplicateFoldsAcrossFingerprints(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-j1"}
+	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	const existing = "XSS (Stored) 页面的 txtName 未过滤即入库，其他用户浏览时执行脚本"
 	const existingKey = "stored_xss|post http://t.local/xss_s|txtname"
 	w.nodes = append(w.nodes, existingResult("res-1", existing, existingKey))
+	seedConfirmingVerification(w, "res-1", "ver-original")
 	judge := &recordingJudge{verdict: Verdict{
 		Verdict:     VerdictConfirmed,
 		Reasoning:   "mtxMessage 同样未过滤即入库",
@@ -876,6 +901,11 @@ func TestPromote_JudgeDeclaredDuplicateFoldsAcrossFingerprints(t *testing.T) {
 	if len(fw.claims) != 1 || fw.claims[0].ResultNodeID != "res-1" || fw.claims[0].Statement != existing {
 		t.Fatalf("交付应指向既有结果: %+v", fw.claims)
 	}
+	// 补交付的载荷是那条结果自己的（坐实它的那次验证），不拿本次确认的证据去配原结果的陈述：
+	// 按结果节点幂等入账之后，这个组合就再也纠正不了
+	if c := fw.claims[0]; c.VerificationID != "ver-original" || string(c.Evidence) != `{"original":true}` {
+		t.Fatalf("交付应取原坐实验证的载荷: ver=%s evidence=%s", c.VerificationID, c.Evidence)
+	}
 
 	// 评估者拿到的既有结果清单：短号按创建先后，陈述与指纹规范键都在
 	if got := judge.input.Confirmed; len(got) != 1 || got[0] != (ConfirmedResult{NodeID: "res-1", Statement: existing, Fingerprint: existingKey}) {
@@ -890,8 +920,9 @@ func TestPromote_JudgeDeclaredDuplicateFoldsAcrossFingerprints(t *testing.T) {
 		Basis       string `json:"duplicate_basis"`
 		Fingerprint string `json:"claim_fingerprint"`
 	}
-	if len(w.verifications) != 1 || json.Unmarshal(w.verifications[0].Evidence, &ev) != nil {
-		t.Fatalf("应有一条审计: %+v", w.verifications)
+	// 第一条是预置的原坐实验证，本次再确认的审计在其后
+	if len(w.verifications) != 2 || json.Unmarshal(w.verifications[1].Evidence, &ev) != nil {
+		t.Fatalf("本次应新增一条审计: %+v", w.verifications)
 	}
 	if ev.DuplicateOf != "res-1" || ev.Basis != duplicateBasisJudge || ev.Fingerprint != "stored_xss|post http://t.local/xss_s|mtxmessage" {
 		t.Fatalf("审计应记下归属（评估者判定）与这次的指纹: %+v", ev)
@@ -915,7 +946,7 @@ func TestPromote_UnresolvedDuplicateReferenceFallsBackToFingerprint(t *testing.T
 		{"指纹相同，按指纹折叠", "txtname", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := &fakeGraphStore{verID: "ver-j2"}
+			w := &fakeGraphStore{}
 			w.nodes = append(w.nodes, existingResult("res-1", "XSS (Stored) 页面的 txtName 未过滤即入库", existingKey))
 			judge := &recordingJudge{verdict: Verdict{
 				Verdict:     VerdictConfirmed,
@@ -947,7 +978,7 @@ func TestPromote_UnresolvedDuplicateReferenceFallsBackToFingerprint(t *testing.T
 
 // 评估者指明了再次确认、却没给指纹时照样折叠：再次确认是判定，不依赖指纹。
 func TestPromote_JudgeDeclaredDuplicateWithoutFingerprint(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-j3"}
+	w := &fakeGraphStore{}
 	w.nodes = append(w.nodes, existingResult("res-1", "备份目录可匿名下载", "info_disclosure|get http://t.local/backups/|"))
 	judge := &recordingJudge{verdict: Verdict{Verdict: VerdictConfirmed, DuplicateOf: "res-1"}}
 
@@ -968,7 +999,7 @@ func TestPromote_JudgeDeclaredDuplicateWithoutFingerprint(t *testing.T) {
 // 折叠对照的是判定之后的结果集：这次判定进行期间，并行的验证坐实了同一主张——它读结果集
 // 时还没有这条结果，折叠时必须在，否则同一条主张落成两条结果。
 func TestPromote_FoldSeesResultsConfirmedDuringJudge(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-p1"}
+	w := &fakeGraphStore{}
 	const key = "sql_injection|get http://t.local/items|id"
 	fp := json.RawMessage(`{"class":"sql_injection","target":"GET http://t.local/items","point":"id"}`)
 	// 判定进行期间落图的并行结果
@@ -990,7 +1021,7 @@ func TestPromote_FoldSeesResultsConfirmedDuringJudge(t *testing.T) {
 
 // 读不到既有结果时验证不继续：再次确认的归属与指纹对照都以它为准，读不到就无从判定。
 func TestPromote_FailsWhenExistingResultsUnreadable(t *testing.T) {
-	gate := gateWith(&listFailingGraphStore{fakeGraphStore: &fakeGraphStore{verID: "ver-x"}}, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
+	gate := gateWith(&listFailingGraphStore{fakeGraphStore: &fakeGraphStore{}}, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
 	if _, err := gate.Promote(context.Background(), baseClaim()); err == nil {
 		t.Fatal("既有结果读不到时应报错，留待重试")
@@ -1016,7 +1047,7 @@ func TestPromote_ClaimClassRecordedAndDelivered(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			w := &fakeGraphStore{verID: "ver-c"}
+			w := &fakeGraphStore{}
 			fw := &fakeClaimSink{}
 			v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, fw).
 				WithJudge(stubJudge{verdict: VerdictConfirmed, reasoning: "坐实", fingerprint: json.RawMessage(tc.fp)})
@@ -1042,7 +1073,7 @@ func TestPromote_ClaimClassRecordedAndDelivered(t *testing.T) {
 
 // 指纹缺失（评估者没给 finding 字段）时去重静默降级——照常晋升，不因缺指纹丢发现。
 func TestPromote_MissingFingerprintPromotesNormally(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-d2"}
+	w := &fakeGraphStore{}
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictConfirmed, reasoning: "无指纹"})
 	node, err := v.Promote(context.Background(), baseClaim())
@@ -1053,7 +1084,7 @@ func TestPromote_MissingFingerprintPromotesNormally(t *testing.T) {
 
 // invalid_recipe 终局的审计链不得因空 repro 丢失：空配方以空对象留档。
 func TestAgent_InvalidRecipeAuditSurvivesEmptyRepro(t *testing.T) {
-	promoter := gateWith(&fakeGraphStore{verID: "ver-nr2"}, fakeReplayer{err: fmt.Errorf("Replayer: 解析配方信封失败: unexpected end of JSON input")}, &fakeClaimSink{}).
+	promoter := gateWith(&fakeGraphStore{}, fakeReplayer{err: fmt.Errorf("Replayer: 解析配方信封失败: unexpected end of JSON input")}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictRefuted})
 
 	// coalesceRepro 是审计不丢记录的修复行：空配方归一为空对象
@@ -1115,7 +1146,7 @@ func TestPromote_JudgeReceivesHypothesisStatement(t *testing.T) {
 		got = in.Hypothesis
 		return Verdict{Verdict: VerdictRefuted, Reasoning: "x"}, nil
 	})
-	v := gateWith(&fakeGraphStore{verID: "ver-h"}, fakeReplayer{res: Result{Evidence: json.RawMessage(`{}`)}}, &fakeClaimSink{}).WithJudge(j)
+	v := gateWith(&fakeGraphStore{}, fakeReplayer{res: Result{Evidence: json.RawMessage(`{}`)}}, &fakeClaimSink{}).WithJudge(j)
 	if _, err := v.Promote(context.Background(), baseClaim()); err != nil {
 		t.Fatalf("Promote: %v", err)
 	}
@@ -1143,7 +1174,7 @@ func (f *failingClaimSink) Record(_ context.Context, c ConfirmedClaim) error {
 // 节点收账——把交付失败当验证失败会重跑复现，并把已坐实主张按不可复现错驳
 // （实测：交付反复失败曾令坐实成果整批出圈、台账永久缺失）。
 func TestPromote_DeliveryFailureDoesNotBlockConfirmation(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-f1"}
+	w := &fakeGraphStore{}
 	sink := &failingClaimSink{fails: 1}
 	fp := json.RawMessage(`{"class":"weak_config","target":"GET http://t.local/q","point":"id"}`)
 	gate := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t.local/q?id=1"}`)}}, sink).
@@ -1209,4 +1240,72 @@ func TestRedeliver_CarriesClaimClass(t *testing.T) {
 	if len(sink.claims) != 1 || sink.claims[0].Class != "sql_injection" {
 		t.Fatalf("补交付的类别 = %+v", sink.claims)
 	}
+}
+
+// lateReplayJudge 模拟工具超时：发起一次复放后不等它返回就交出判定（工具运行时超时即返回，
+// 不等工具协程退出）。复放在判定落定、审计开始序列化之后才完成。
+type lateReplayJudge struct {
+	done chan struct{}
+}
+
+func (j *lateReplayJudge) Judge(_ context.Context, in JudgeInput) (Verdict, error) {
+	go func() {
+		defer close(j.done)
+		_, _ = in.Replay(context.Background())
+	}()
+	return Verdict{Verdict: VerdictRefuted, Reasoning: "复放超时，按已有证据判定"}, nil
+}
+
+// gatedReplayer 第一次（预跑）立即返回，之后的复放等 release 才返回。
+type gatedReplayer struct {
+	calls   atomic.Int32
+	release chan struct{}
+}
+
+func (r *gatedReplayer) Replay(context.Context, json.RawMessage) (Result, error) {
+	if r.calls.Add(1) > 1 {
+		<-r.release
+	}
+	return Result{Evidence: json.RawMessage(`{"assert_passed":true}`), DurationMs: 1}, nil
+}
+
+// 判定落定之后才完成的复放（工具超时后仍在跑的协程）不得与审计的读取竞争，也不得改写已经
+// 落库的审计：审计取判定落定那一刻的复放记录。
+func TestPromote_LateReplayAfterVerdictIsNotRaced(t *testing.T) {
+	w := &fakeGraphStore{}
+	r := &gatedReplayer{release: make(chan struct{})}
+	j := &lateReplayJudge{done: make(chan struct{})}
+	v := gateWith(w, r, &fakeClaimSink{}).WithJudge(j)
+
+	// 迟到的复放与审计序列化交错：判定返回后放行复放
+	go func() { close(r.release) }()
+	if _, err := v.Promote(context.Background(), baseClaim()); err != nil {
+		t.Fatalf("Promote 出错: %v", err)
+	}
+	<-j.done
+	var ev struct {
+		ReplayCount int `json:"replay_count"`
+	}
+	if err := json.Unmarshal(w.verifications[0].Evidence, &ev); err != nil {
+		t.Fatalf("证据应可解析: %v", err)
+	}
+	if ev.ReplayCount < 1 {
+		t.Fatalf("审计至少含预跑, got %d", ev.ReplayCount)
+	}
+}
+
+// pendingStatus 是待验证的验证状态（预建假设节点用：结论只落给仍待验证的假设）。
+func pendingStatus() *explorationgraph.VerificationStatus {
+	p := explorationgraph.VerificationPending
+	return &p
+}
+
+// seedConfirmingVerification 给既有结果补上坐实它的验证（假设 →(generates)→ 结果 + 坐实审计）。
+func seedConfirmingVerification(w *fakeGraphStore, resultID, verID string) {
+	hyp := "hyp-of-" + resultID
+	w.edges = append(w.edges, explorationgraph.Edge{SrcID: hyp, Rel: explorationgraph.RelGenerates, DstID: resultID})
+	w.verifications = append(w.verifications, explorationgraph.Verification{
+		ID: verID, NodeID: hyp, Outcome: explorationgraph.VerificationConfirmed,
+		Evidence: json.RawMessage(`{"original":true}`), Repro: json.RawMessage(`{}`),
+	})
 }

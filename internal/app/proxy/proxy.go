@@ -56,7 +56,12 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 	settingStore := settingstore.New(pool, cache, settingstore.DefaultsFrom(cfg))
 	proxyCfg := cfg.Proxy
 
-	filterCfg := proxyFilterConfig(ctx, settingStore, proxyCfg, logger)
+	// 启动时读不到生效值（DB 抖动）用部署默认，保证 proxy 能启动；之后任一次失效广播都会热换到生效值。
+	filterCfg, err := proxyFilterConfig(ctx, settingStore, proxyCfg)
+	if err != nil {
+		logger.Warn().Err(err).Msg("读 proxy_filter 组失败，启动时先用部署默认过滤规则")
+		filterCfg = proxyCfg
+	}
 	publisher, err := proxy.NewPublisher(rdb, int64(proxyCfg.StreamMaxLen))
 	if err != nil {
 		return fmt.Errorf("构造流量发布器: %w", err)
@@ -81,16 +86,15 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 	}
 
 	// 热换过滤链：proxy_filter 组失效（前端改「系统」后广播）→ 重读生效值、重建链原子换入。
-	// 重读失败只告警、保留旧链。
 	cache.OnInvalidate(func(_ context.Context, keys []string) {
 		if !slices.Contains(keys, settingstore.KeyProxyFilter) {
 			return
 		}
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		next := proxyFilterConfig(rctx, settingStore, proxyCfg, logger)
-		server.SwapFilter(filter.NewTrafficFilter(next), next.MaxRequestBodyBytes, next.MaxResponseBodyBytes)
-		logger.Info().Msg("proxy_filter 已热换（过滤链 + body 上限原子替换）")
+		reloadFilter(rctx, settingStore, proxyCfg, func(next config.ProxyConfig) {
+			server.SwapFilter(filter.NewTrafficFilter(next), next.MaxRequestBodyBytes, next.MaxResponseBodyBytes)
+		}, logger)
 	})
 	go func() {
 		if err := cache.Subscribe(ctx); err != nil && !errors.Is(err, context.Canceled) {
@@ -175,14 +179,29 @@ func freeLoopbackAddr() (string, error) {
 	return addr, nil
 }
 
-// proxyFilterConfig 把 proxy_filter 组的生效值写入部署配置的过滤字段。读失败（DB 抖动）降级
-// 保留部署默认，保证 proxy 能启动；之后任一次失效广播都会热换到生效值。
-// 只覆盖过滤相关字段（黑白名单 + body 上限），监听与 Stream 等基础设施字段不入库。
-func proxyFilterConfig(ctx context.Context, store *settingstore.Store, base config.ProxyConfig, logger zerolog.Logger) config.ProxyConfig {
-	pf, err := store.ProxyFilter(ctx)
+// filterSource 读 proxy_filter 组的生效值（*settingstore.Store）。
+type filterSource interface {
+	ProxyFilter(ctx context.Context) (settingstore.ProxyFilterSettings, error)
+}
+
+// reloadFilter 重读生效值并经 swap 换链。读失败保留正在生效的链：换回部署默认会撤掉用户
+// 收窄的采集范围（自定义白名单比部署默认窄时，此前排除的主机流量会进入采集）。
+func reloadFilter(ctx context.Context, src filterSource, base config.ProxyConfig, swap func(config.ProxyConfig), logger zerolog.Logger) {
+	next, err := proxyFilterConfig(ctx, src, base)
 	if err != nil {
-		logger.Warn().Err(err).Msg("读 proxy_filter 组失败，降级用部署默认过滤规则")
-		return base
+		logger.Error().Err(err).Msg("重读 proxy_filter 组失败：保留现有过滤链，下次失效广播或重启时再读")
+		return
+	}
+	swap(next)
+	logger.Info().Msg("proxy_filter 已热换（过滤链 + body 上限原子替换）")
+}
+
+// proxyFilterConfig 把 proxy_filter 组的生效值写入部署配置的过滤字段。
+// 只覆盖过滤相关字段（黑白名单 + body 上限），监听与 Stream 等基础设施字段不入库。
+func proxyFilterConfig(ctx context.Context, src filterSource, base config.ProxyConfig) (config.ProxyConfig, error) {
+	pf, err := src.ProxyFilter(ctx)
+	if err != nil {
+		return config.ProxyConfig{}, fmt.Errorf("读 proxy_filter 组: %w", err)
 	}
 	base.AllowHosts = pf.AllowHosts
 	base.ExcludeMethods = pf.ExcludeMethods
@@ -193,5 +212,5 @@ func proxyFilterConfig(ctx context.Context, store *settingstore.Store, base conf
 	base.ExcludeStatusCodes = pf.ExcludeStatusCodes
 	base.MaxRequestBodyBytes = pf.MaxRequestBodyBytes
 	base.MaxResponseBodyBytes = pf.MaxResponseBodyBytes
-	return base
+	return base, nil
 }

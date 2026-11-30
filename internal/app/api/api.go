@@ -225,6 +225,7 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			ProviderProber:      llmprobe.New(llmStore, llmKeyCipher),
 			RetrievalDiagnoser:  retrievalDiagnoser{models: llmStore, cipher: llmKeyCipher},
 			RetrievalModelIndex: retrievalIndex{kb: kb, logger: logger},
+			RetrievalHealth:     retrievalstatus.New(rdb),
 			Settings:            settingStore,
 			Traffic:             proxyTrafficStore,
 			Overview:            overview.NewStore(pool),
@@ -387,28 +388,20 @@ func (d retrievalDiagnoser) DiagnoseRetrieval(ctx context.Context, spec httpapi.
 	return diag, nil
 }
 
-// retrievalIndex 实现 httpapi.RetrievalModelIndex：保存检索模型后的向量收口。
-// ResetVectors 在向量模型更换时作废全部旧向量（不同模型的向量不可混在一个空间）；
-// KickVectorBackfill 随即异步补齐（即时生效，不必等 runner 的周期巡检）。补齐与 runner
-// 共用同一份 IndexPending，知识库写锁保证两个进程不重复 embed 同一批条目。补齐失败不
-// 重试——runner 周期巡检兜底（≤10 分钟）。
+// retrievalIndex 实现 httpapi.RetrievalModelIndex：保存检索模型后即时补齐向量（不必等 runner
+// 的周期巡检）。换了向量模型时旧模型的向量即按待补齐处理，补齐按新模型重嵌。与 runner 共用同一份
+// IndexPending（它在知识库写锁下进行，两个进程不重复向量化同一批条目）。补齐失败不重试——runner
+// 周期巡检兜底（≤10 分钟）。
 type retrievalIndex struct {
 	kb     *corpus.Service
 	logger zerolog.Logger
-}
-
-func (i retrievalIndex) ResetVectors(ctx context.Context) (int64, error) {
-	return i.kb.ResetVectors(ctx)
 }
 
 func (i retrievalIndex) KickVectorBackfill() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		err := i.kb.Exclusive(ctx, func(ctx context.Context) error {
-			_, err := i.kb.IndexPending(ctx)
-			return err
-		})
+		_, err := i.kb.IndexPending(ctx)
 		if err != nil && ctx.Err() == nil {
 			i.logger.Warn().Err(err).Msg("检索模型已保存，向量补齐未完成（runner 周期巡检将兜底）")
 			return

@@ -48,6 +48,7 @@ func TestEvaluator_PromoteAgainstRealStore(t *testing.T) {
 		_, _ = pool.Exec(ctx, `DELETE FROM exploration_verification WHERE task_id=$1`, taskID)
 	}()
 
+	pending := explorationgraph.VerificationPending
 	mkClaim := func(loc string) evaluator.Claim {
 		// 晋升门落 observation → result 溯源边 + 审计链 node_id：假设节点必须真实在图，
 		// 且 ID 是合法 uuid（exploration_verification.node_id 为 uuid 列）。
@@ -57,6 +58,8 @@ func TestEvaluator_PromoteAgainstRealStore(t *testing.T) {
 			TaskID:  taskID,
 			Kind:    core.KindObservation,
 			Content: json.RawMessage(`{"statement":"SQLi at ` + loc + `","repro":{}}`),
+			// 待验证：结论只落给仍待验证的假设
+			VerificationStatus: &pending,
 		}); err != nil {
 			t.Fatalf("预建假设节点失败: %v", err)
 		}
@@ -135,6 +138,7 @@ func TestEvaluator_WritesOnlyResultNodes(t *testing.T) {
 		_, _ = pool.Exec(ctx, `DELETE FROM exploration_verification WHERE task_id=$1`, taskID)
 	}()
 
+	pending := explorationgraph.VerificationPending
 	promote := func(verdict string) (*explorationgraph.Node, error) {
 		v := gateWith(store, stubReplayer{res: evaluator.Result{
 			Evidence: json.RawMessage(`{"url":"http://t.local/x"}`), DurationMs: 5,
@@ -147,6 +151,8 @@ func TestEvaluator_WritesOnlyResultNodes(t *testing.T) {
 			TaskID:  taskID,
 			Kind:    core.KindObservation,
 			Content: json.RawMessage(`{"statement":"s","repro":{}}`),
+			// 待验证：结论只落给仍待验证的假设
+			VerificationStatus: &pending,
 		}); err != nil {
 			return nil, err
 		}

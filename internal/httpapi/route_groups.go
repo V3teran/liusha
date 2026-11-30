@@ -22,17 +22,25 @@ func registerCredentialsRoutes(r gin.IRouter, d Deps) {
 	r.DELETE("/credentials/:host/usernames/:username", deleteCredentialIdentityHandler(d.Credentials, d.CredentialAudit))
 }
 
+// registerWorkspaceRoutes 注册任务工作区的文件路由。
+func registerWorkspaceRoutes(r gin.IRouter, d Deps) {
+	if d.Workspaces == nil {
+		return
+	}
+	r.GET("/workspaces/tree", getWorkspaceTreeHandler(d.Workspaces, d.WorkspaceLabels))
+	r.GET("/workspaces/raw", getWorkspaceRawHandler(d.Workspaces))
+	r.GET("/workspaces/content", getWorkspaceFileHandler(d.Workspaces))
+	r.PUT("/workspaces/content", putWorkspaceFileHandler(d.Workspaces))
+	r.POST("/workspaces/content", postWorkspaceFileHandler(d.Workspaces))
+	r.DELETE("/workspaces", deleteWorkspacePathHandler(d.Workspaces))
+}
+
 // registerFindingsRoutes 注册漏洞管理路由
 func registerFindingsRoutes(r gin.IRouter, d Deps) {
 	if d.Findings == nil {
 		return
 	}
 	// 静态子路由须先于 :id 类路由注册避免冲突
-	r.GET("/workspaces/tree", getWorkspaceTreeHandler(d.Workspaces, d.WorkspaceLabels))
-	r.GET("/workspaces/raw", getWorkspaceRawHandler(d.Workspaces))
-	r.GET("/workspaces/content", getWorkspaceFileHandler(d.Workspaces))
-	r.PUT("/workspaces/content", putWorkspaceFileHandler(d.Workspaces))
-	r.DELETE("/workspaces", deleteWorkspacePathHandler(d.Workspaces))
 	r.GET("/findings", listFindingsHandler(d.Findings))
 	r.GET("/findings/stat", findingStatHandler(d.Findings))
 	r.GET("/findings/tasks", findingTaskFacetsHandler(d.Findings))

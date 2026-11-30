@@ -246,25 +246,10 @@ func sortGraphNodes(nodes []*core.GraphNode, orderBy string) {
 	})
 }
 
-// CreateNodeWithEdges 创建节点及边，失败时回滚本次已写入的部分——
-// 与 Postgres 事务实现保持一致的"全有或全无"语义。
+// CreateNodeWithEdges 在单锁内创建节点及边：经变更集先校验、再统一生效——与 Postgres 事务
+// 实现一样全有或全无，并发读者也看不到没有溯源边的节点或终将回滚的节点。
 func (s *GraphStore) CreateNodeWithEdges(ctx context.Context, node *core.GraphNode, edges []*core.GraphEdge) error {
-	if err := s.CreateNode(ctx, node); err != nil {
-		return err
-	}
-	created := make([]*core.GraphEdge, 0, len(edges))
-	for _, edge := range edges {
-		if err := s.CreateEdge(ctx, edge); err != nil {
-			// 回滚：删除已建的边与节点
-			for _, e := range created {
-				_ = s.DeleteEdge(ctx, e.From, e.To, e.Relation)
-			}
-			_ = s.DeleteNode(ctx, node.ID)
-			return err
-		}
-		created = append(created, edge)
-	}
-	return nil
+	return s.ApplyChangeSet(ctx, core.GraphChangeSet{Nodes: []*core.GraphNode{node}, Edges: edges})
 }
 
 // ApplyChangeSet 在单锁内先校验整个变更集、再统一生效——任一校验不过即原样
@@ -275,6 +260,15 @@ func (s *GraphStore) ApplyChangeSet(_ context.Context, changes core.GraphChangeS
 	defer s.mu.Unlock()
 
 	if err := s.checkPreconditions(changes.Preconditions); err != nil {
+		return err
+	}
+	if err := s.checkTouches(changes.Touches); err != nil {
+		return err
+	}
+	if err := s.checkStatePreconditions(changes.StatePreconditions); err != nil {
+		return err
+	}
+	if err := s.checkUnique(changes.Unique); err != nil {
 		return err
 	}
 	newNodes, err := s.checkNewNodes(changes.Nodes)
@@ -313,6 +307,64 @@ func (s *GraphStore) checkPreconditions(preconditions []core.GraphNodeVersion) e
 		}
 		if node.Version != p.Version {
 			return fmt.Errorf("precondition %s version %d≠%d: %w", p.NodeID, node.Version, p.Version, core.ErrVersionMismatch)
+		}
+	}
+	return nil
+}
+
+// checkTouches 校验排他前置：节点存在、属于声明的任务且版本仍是读取时的版本（调用方持锁）。
+func (s *GraphStore) checkTouches(touches []core.GraphNodeVersion) error {
+	for _, t := range touches {
+		if t.TaskID == "" || t.NodeID == "" {
+			return fmt.Errorf("touch requires task_id and node_id")
+		}
+		node, ok := s.nodes[t.NodeID]
+		if !ok || node.TaskID != t.TaskID {
+			return fmt.Errorf("touch %s: %w", t.NodeID, core.ErrGraphNodeNotFound)
+		}
+		if node.Version != t.Version {
+			return fmt.Errorf("touch %s version %d≠%d: %w", t.NodeID, node.Version, t.Version, core.ErrGraphNodeChanged)
+		}
+	}
+	return nil
+}
+
+// checkStatePreconditions 校验状态前置：节点存在、属于声明的任务、处于给定状态且元数据满足
+// Guard（调用方持锁）。
+func (s *GraphStore) checkStatePreconditions(preconditions []core.GraphStatePrecondition) error {
+	for _, p := range preconditions {
+		if p.TaskID == "" || p.NodeID == "" || p.State == "" {
+			return fmt.Errorf("state precondition requires task_id, node_id and state")
+		}
+		node, ok := s.nodes[p.NodeID]
+		if !ok || node.TaskID != p.TaskID || node.State != p.State || !guardHolds(node, p.Guard) {
+			return fmt.Errorf("precondition %s state %s: %w", p.NodeID, p.State, core.ErrGraphStateConflict)
+		}
+	}
+	return nil
+}
+
+// checkUnique 校验唯一前置：同任务、同类型的既有节点中没有元数据键等于给定值的（调用方持锁）。
+// 有多个时取最早创建的那个（与 Postgres 实现同序）。
+func (s *GraphStore) checkUnique(constraints []core.GraphUniqueConstraint) error {
+	for _, u := range constraints {
+		if u.TaskID == "" || u.Kind == "" || u.Key == "" || u.Value == "" {
+			return fmt.Errorf("unique constraint requires task_id, kind, key and value")
+		}
+		var first *core.GraphNode
+		for _, n := range s.nodes {
+			if n.TaskID != u.TaskID || n.Kind != u.Kind {
+				continue
+			}
+			if v, ok := n.Metadata[u.Key].(string); !ok || v != u.Value {
+				continue
+			}
+			if first == nil || n.CreatedAt.Before(first.CreatedAt) {
+				first = n
+			}
+		}
+		if first != nil {
+			return &core.GraphUniqueConflict{ExistingID: first.ID}
 		}
 	}
 	return nil
@@ -358,9 +410,10 @@ func checkTransitions(transitions []core.GraphStateTransition, lookup func(strin
 }
 
 // checkAnnotations 校验批注目标存在且属于声明的任务；一次性批注（Once）的键
-// 不得已在节点上，也不得已由本批更早的批注写入（与 Postgres 逐条 UPDATE 同序）。
+// 不得已在节点上，也不得已由本批更早的批注写入；Guard 按本条批注之前的元数据（含本批
+// 更早的批注）判定（与 Postgres 逐条 UPDATE 同序）。
 func checkAnnotations(annotations []core.GraphNodeAnnotation, lookup func(string) (*core.GraphNode, bool)) error {
-	written := map[string]map[string]bool{} // 本批已写入的键：nodeID → keys
+	written := map[string]map[string]interface{}{} // 本批已写入的键值：nodeID → key → value
 	for _, a := range annotations {
 		if a.TaskID == "" || a.NodeID == "" || len(a.Metadata) == 0 {
 			return fmt.Errorf("annotation requires task_id, node_id and metadata")
@@ -370,16 +423,27 @@ func checkAnnotations(annotations []core.GraphNodeAnnotation, lookup func(string
 			return fmt.Errorf("annotate %s: %w", a.NodeID, core.ErrGraphNodeNotFound)
 		}
 		if written[a.NodeID] == nil {
-			written[a.NodeID] = map[string]bool{}
+			written[a.NodeID] = map[string]interface{}{}
+		}
+		current := func(k string) (interface{}, bool) {
+			if v, ok := written[a.NodeID][k]; ok {
+				return v, true
+			}
+			v, ok := node.Metadata[k]
+			return v, ok
 		}
 		for k := range a.Metadata {
-			_, onNode := node.Metadata[k]
-			if a.Once && (onNode || written[a.NodeID][k]) {
+			if _, set := current(k); a.Once && set {
 				return fmt.Errorf("annotate %s: key %q already set: %w", a.NodeID, k, core.ErrGraphStateConflict)
 			}
 		}
-		for k := range a.Metadata {
-			written[a.NodeID][k] = true
+		for k, want := range a.Guard {
+			if got, _ := current(k); got != want {
+				return fmt.Errorf("annotate %s: guard %q: %w", a.NodeID, k, core.ErrGraphStateConflict)
+			}
+		}
+		for k, v := range a.Metadata {
+			written[a.NodeID][k] = v
 		}
 	}
 	return nil
@@ -415,6 +479,12 @@ func (s *GraphStore) applyChangeSet(changes core.GraphChangeSet) {
 			nodeCopy.UpdatedAt = now
 		}
 		s.nodes[node.ID] = nodeCopy
+	}
+	// 排他前置改写一次节点（版本递增，与 Postgres 的空改写触发版本递增一致）
+	for _, t := range changes.Touches {
+		node := s.nodes[t.NodeID]
+		node.Version++
+		node.UpdatedAt = now
 	}
 	// 逐条迁移（与 Postgres 每条 UPDATE 各自触发版本递增一致）
 	for _, t := range changes.Transitions {

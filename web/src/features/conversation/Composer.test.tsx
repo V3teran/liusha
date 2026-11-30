@@ -261,5 +261,27 @@ describe('Composer 跨会话', () => {
     rerender(<Composer convId="c2" onStarted={vi.fn()} onAppended={vi.fn()} />)
     expect(screen.queryByText('a.txt')).toBeNull()
   })
+
+  // 发送在途时切到别的对话：回执属于发出它的那个对话。曾在回执到达后按旧对话补拉、写进
+  // 正在看的新对话的时间线，还把新对话标成「正在思考」、清掉在新对话里刚输入的内容。
+  it('发送在途时切了对话：不补拉、不置思考、不清新输入', async () => {
+    let resolve!: (v: { intent: 'action' }) => void
+    vi.mocked(followUp).mockImplementation(() => new Promise((r) => (resolve = r)))
+    useConversationStore.setState({ thinking: false }) // reset() 刻意保留思考态，前面的用例会留下它
+    const onAppended = vi.fn()
+    const { rerender } = render(<Composer convId="a" onStarted={vi.fn()} onAppended={onAppended} />)
+    await userEvent.type(screen.getByPlaceholderText(/继续提问/), '在 A 里问')
+    await userEvent.click(screen.getByRole('button', { name: '发送' }))
+
+    rerender(<Composer convId="b" onStarted={vi.fn()} onAppended={onAppended} />)
+    const box = screen.getByPlaceholderText(/继续提问/)
+    fireEvent.change(box, { target: { value: '在 B 里问' } })
+    resolve({ intent: 'action' })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '发送' })).toBeEnabled())
+    expect(onAppended).not.toHaveBeenCalled()
+    expect(useConversationStore.getState().thinking).toBe(false)
+    expect(box).toHaveValue('在 B 里问')
+  })
 })
 

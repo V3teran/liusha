@@ -1,6 +1,7 @@
 package db
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,23 @@ func TestRedisOptions_Rejects(t *testing.T) {
 	for _, u := range []string{"", "127.0.0.1:6379", "http://h:6379"} {
 		if _, err := RedisOptions(config.RedisConfig{URL: u}); err == nil {
 			t.Fatalf("redis.url=%q 应报错", u)
+		}
+	}
+}
+
+// 连接串写错时报错不得带出连接串原文：redis.url 里写着密码，启动错误会进标准错误与容器日志。
+func TestRedisOptions_ParseErrorHidesSecret(t *testing.T) {
+	for _, u := range []string{
+		"redis://:s3cr3t-pw@host:63 79/0",   // 端口写错
+		"redis://:s3cr3t-pw%zz@host:6379/0", // 转义写错
+		"redis://:s3cr3t-pw@host:6379/x",    // 库号写错
+	} {
+		_, err := RedisOptions(config.RedisConfig{URL: u})
+		if err == nil {
+			t.Fatalf("%q 应报错", u)
+		}
+		if strings.Contains(err.Error(), "s3cr3t-pw") {
+			t.Fatalf("报错带出了密码: %v", err)
 		}
 	}
 }

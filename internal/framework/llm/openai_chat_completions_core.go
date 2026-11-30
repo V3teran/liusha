@@ -39,8 +39,8 @@ type chatCompletionsGen struct {
 	compat          *requestCompat // 可选请求字段的兼容结论（运行期自适应）
 }
 
-// maxCompatRetries 是同一请求因字段被拒而改写重发的上限（输出上限字段、温度各一次）。
-const maxCompatRetries = 2
+// maxCompatRetries 是同一请求因字段被拒而改写重发的上限（输出上限字段、温度、流式用量各一次）。
+const maxCompatRetries = 3
 
 // NewOpenAIChatCompletions 构造无状态 Generator。
 //
@@ -114,16 +114,18 @@ func (g *chatCompletionsGen) GenerateWithOptions(ctx context.Context, msgs []Mes
 		req.ReasoningEffort = string(g.reasoningEffort)
 	}
 
+	ctx, capture := withResponseCapture(ctx)
 	var resp openai.ChatCompletionResponse
-	for attempt := 0; ; attempt++ {
+	for compatTries := 0; ; {
 		g.compat.apply(&req, limit, opts.Temperature)
 		resp, err = g.client.CreateChatCompletion(ctx, req)
 		if err != nil {
-			if next, ok := g.limit.rejected(wrapChatCompletionsErr(err), limit); ok {
+			if next, ok := g.limit.rejected(wrapChatCompletionsErr(err, nil), limit); ok {
 				limit = next
 				continue // 上游嫌输出上限过大（模型的上限低于配置）：降一半重发
 			}
-			if attempt < maxCompatRetries && g.compat.adapt(err, &req) {
+			if compatTries < maxCompatRetries && g.compat.adapt(err, &req) {
+				compatTries++
 				continue // 上游明确拒绝了某个可选字段：按新结论改写后重发
 			}
 		}
@@ -132,7 +134,7 @@ func (g *chatCompletionsGen) GenerateWithOptions(ctx context.Context, msgs []Mes
 	if err != nil {
 		// 增强错误信息：消息数量 + roles 形状摘要，便于远程排障（4xx 多为序列形状问题）
 		return Result{}, fmt.Errorf("openai chat completions generate (provider=%s, model=%s, msg_count=%d, tool_count=%d, shape=%s): %w",
-			g.provider, g.model, len(openaiMsgs), len(openaiTools), messageShape(openaiMsgs), wrapChatCompletionsErr(err))
+			g.provider, g.model, len(openaiMsgs), len(openaiTools), messageShape(openaiMsgs), wrapChatCompletionsErr(err, capture.Header()))
 	}
 	if len(resp.Choices) == 0 {
 		return Result{}, fmt.Errorf("openai chat completions generate（provider=%s, model=%s）: 0 choices: %w", g.provider, g.model, ErrUnexpectedResponse)
@@ -141,19 +143,29 @@ func (g *chatCompletionsGen) GenerateWithOptions(ctx context.Context, msgs []Mes
 }
 
 // wrapChatCompletionsErr 把 openai SDK 错误归一为 *HTTPError（retry 分类按状态码工作）。
-// SDK 的错误对象不暴露响应头，限流的恢复时刻只能从错误体里写明的重置时间取；
-// 标准的 Retry-After 头在这里拿不到。
-func wrapChatCompletionsErr(err error) error {
+// SDK 有两种 HTTP 错误：错误体是协议的 JSON 时是 APIError，不是（网关的 HTML 错误页）时是
+// RequestError——两种都带状态码，漏掉后者，502 不按瞬时故障重试、401 不按配置错误止损。
+// SDK 的错误对象不带响应头：限流的恢复时刻优先取传输层记下的 Retry-After 头（header，
+// 取不到为 nil），其次是错误体里写明的重置时间。
+func wrapChatCompletionsErr(err error, header http.Header) error {
 	if err == nil {
 		return nil
 	}
+	code := 0
 	var apiErr *openai.APIError
-	if !errors.As(err, &apiErr) {
+	var reqErr *openai.RequestError
+	switch {
+	case errors.As(err, &apiErr):
+		code = apiErr.HTTPStatusCode
+	case errors.As(err, &reqErr):
+		code = reqErr.HTTPStatusCode
+	}
+	if code == 0 {
 		return err
 	}
-	he := &HTTPError{Code: apiErr.HTTPStatusCode, Inner: err}
-	if apiErr.HTTPStatusCode == http.StatusTooManyRequests {
-		he.RetryAt = retryAtFromMessage(apiErr.Error(), time.Now())
+	he := &HTTPError{Code: code, Inner: err}
+	if code == http.StatusTooManyRequests {
+		he.RetryAt = retryAtOf(header, err.Error(), time.Now())
 	}
 	return he
 }

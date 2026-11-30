@@ -45,9 +45,24 @@ type Result struct {
 	StatusCode      int
 	ResponseHeaders map[string]string
 	ResponseBody    []byte
+	// Truncated：响应体超过上限，ResponseBody 只是开头的 respLimit 字节。
+	Truncated bool
 }
 
-// Replay 把 src 原样直连重发。TLS 跳过校验（pentest 目标常自签名）。
+// client 是全部重放共用的客户端：共用连接池（每次新建 Transport 而不关闭，空闲连接与
+// 它们的读写协程要等对端超时才释放）；不跟随重定向——执行时的 http_request 同样不跟随，
+// 配方记下的是那条请求自己的响应（3xx 本身就可能是主张），跟随还会把请求发到配方之外的地址。
+var client = &http.Client{
+	Transport: &http.Transport{
+		Proxy:           nil,
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // pentest target may use self-signed cert
+		IdleConnTimeout: 90 * time.Second,
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	Timeout:       dialTimeout,
+}
+
+// Replay 把 src 原样直连重发一次，不跟随重定向。TLS 跳过校验（目标常自签名）。
 func Replay(ctx context.Context, src Source) (Result, error) {
 	// headers 解析失败直接报错：headers 多含认证凭据，空头重放丢认证 → 误导性结果。key 统一小写。
 	rawHeaders := map[string]string{}
@@ -69,19 +84,21 @@ func Replay(ctx context.Context, src Source) (Result, error) {
 		req.Header.Set(k, v)
 	}
 
-	client := &http.Client{
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // pentest target may use self-signed cert
-		},
-		Timeout: dialTimeout,
-	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %w", ErrTransport, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, respLimit))
+	// 多读一个字节判定截断；读失败（对端中途断开、超时）说明没拿到完整响应，与没拿到响应同类。
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, respLimit+1))
+	if err != nil {
+		return Result{}, fmt.Errorf("%w: 读取响应体: %w", ErrTransport, err)
+	}
+	truncated := len(respBody) > respLimit
+	if truncated {
+		respBody = respBody[:respLimit]
+	}
 	respHeaders := map[string]string{}
 	for k, v := range resp.Header {
 		if len(v) > 0 {
@@ -92,5 +109,6 @@ func Replay(ctx context.Context, src Source) (Result, error) {
 	return Result{
 		Method: src.Method, URL: src.URL, RequestHeaders: headers, RequestBody: src.Body,
 		StatusCode: resp.StatusCode, ResponseHeaders: respHeaders, ResponseBody: respBody,
+		Truncated: truncated,
 	}, nil
 }

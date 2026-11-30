@@ -34,3 +34,11 @@ func TestNextRun_RejectsInvalidExpr(t *testing.T) {
 		t.Fatal("非法 cron_expr 应报错")
 	}
 }
+
+// 语法合法却永远不会匹配的表达式（2 月 31 日）：没有下一次触发时间，必须报错——零时间
+// 写进 next_run_at 意味着「每轮都已到点」，模板会每 30 秒克隆一个批次。
+func TestNextRun_RejectsExprThatNeverMatches(t *testing.T) {
+	if _, err := NextRun("0 0 31 2 *", time.Now()); err == nil {
+		t.Fatal("永不匹配的 cron_expr 应报错")
+	}
+}

@@ -152,4 +152,28 @@ describe('检索模型分区', () => {
     // 清除后地址与模型名的表单值仍在
     expect(screen.getByLabelText('服务地址')).toHaveValue('https://api.jina.ai')
   })
+
+  // 没读到生效配置就不给保存与测试：表单初值是空地址与空模型名，保存即按空值把部署方的自定义
+  // 恢复成出厂默认（向量模型随之改变时还会作废全部旧向量）
+  it('读取失败：只给重试，不给保存与测试连接', async () => {
+    mGet.mockReset()
+    mGet.mockRejectedValueOnce(new Error('502'))
+    mGet.mockResolvedValue(row({ base_url: 'https://emb.internal' }))
+    const user = userEvent.setup()
+    renderView()
+    const retry = await screen.findByRole('button', { name: '重试' })
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '测试连接' })).toBeNull()
+    await user.click(retry)
+    expect(await screen.findByDisplayValue('https://emb.internal')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '保存' })).toBeInTheDocument()
+  })
+
+  it('加载中：不给保存', () => {
+    mGet.mockReturnValue(new Promise(() => {}))
+    renderView()
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
+    expect(mSave).not.toHaveBeenCalled()
+  })
 })
+

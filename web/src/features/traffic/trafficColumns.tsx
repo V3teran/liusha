@@ -9,7 +9,7 @@ import { methodColor, statusColor } from './httpStatus'
 
 const columnHelper = createColumnHelper<TrafficSummary>()
 
-// # 抓包序号列：直显 bigserial id（单调、跨分页稳定、可引用，等价 Burp 的 #）。
+// # 抓包序号列：直显 bigserial id（单调、跨分页稳定、可引用）。
 // 紧凑右对齐、等宽数字，不喧宾夺主。
 // 数值列统一「表头与值同靠右」（tabular-nums 按位对齐便于比大小）；文本/徽章列同靠左。
 const seqCol = columnHelper.accessor('id', {

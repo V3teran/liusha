@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -32,6 +33,30 @@ func TestCreateTasks_OverlongGoalIs400(t *testing.T) {
 		_ = resp.Body.Close()
 		if resp.StatusCode != 400 {
 			t.Errorf("%s 应 400，得 %d", body, resp.StatusCode)
+		}
+	}
+}
+
+// scheduleStoreDown 模拟建定时模板时存储故障。
+type scheduleStoreDown struct{ overlongDispatch }
+
+func (scheduleStoreDown) DispatchScheduled(context.Context, string, string, []string, string, *string) (string, time.Time, error) {
+	return "", time.Time{}, errors.New("insert cron_schedule: connection refused")
+}
+
+// 建定时模板：cron 写错是调用方可修复的输入错误（400，且不触达服务层）；存储故障是服务端
+// 故障（5xx）——一律报 400 会让调用方去改一份本来没错的参数。
+func TestCreateTasks_ScheduledErrorStatus(t *testing.T) {
+	srv := newTestServer(t, Deps{TaskDispatch: scheduleStoreDown{}})
+	defer srv.Close()
+	for body, want := range map[string]int{
+		`{"title":"t","briefs":["a"],"cron":"not a cron"}`: 400,
+		`{"title":"t","briefs":["a"],"cron":"0 3 * * *"}`:  500,
+	} {
+		resp := doReq(t, "POST", srv.URL+"/api/tasks", body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s 应 %d，得 %d", body, want, resp.StatusCode)
 		}
 	}
 }

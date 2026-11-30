@@ -98,6 +98,8 @@ type priorVerdict struct {
 	refuteReason string
 	refuteDetail string
 	tier         string
+	source       string // 得出这个结论的假设节点（沿用时记进审计，追溯得到依据）
+	resultID     string // 坐实时的结果节点（沿用即折叠为它的佐证）
 }
 
 // settled 报告这个结论能否沿用给同一「假设+配方」的再次验证：坐实，或证伪原因是对假设
@@ -453,20 +455,8 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 		Int("attempts", attempts).
 		Msg("验证反复失败达上限，标记验证失败出圈")
 
-	mark, mErr := json.Marshal(map[string]interface{}{
-		"verification_status": explorationgraph.VerificationRefuted,
-		"refute_reason":       refuteReason,
-	})
-	if mErr != nil {
-		return
-	}
-	if uErr := a.graph.UpdateNodeMetadata(ctx, observationID, mark); uErr != nil {
-		a.logger.Error().Err(uErr).Str("observation_id", observationID).Msg("出圈标记写入失败")
-	}
-
-	// 审计链留档：invalid_recipe / judge_unavailable 都是验证结论（前者是
-	// 配方无法被本门执行，后者是评估环节不可用），证伪/失败都落
-	// exploration_verification，保证全链路可回放。
+	// 审计与出圈标记一同落定：invalid_recipe / judge_unavailable 都是验证结论（前者是配方
+	// 无法被本门执行，后者是评估环节不可用），全链路可回放；只在落定之后才发布证伪事件。
 	audit := map[string]interface{}{
 		"refute_reason":   refuteReason,
 		"reason":          cause.Error(),
@@ -475,18 +465,27 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 	if refuteReason == RefuteInvalidRecipe {
 		audit["invalid_recipe"] = true
 	}
-	if _, vErr := a.graph.RecordVerification(ctx, explorationgraph.Verification{
-		ID:        uuid.New().String(),
-		TaskID:    a.taskID,
-		NodeID:    observationID,
-		Repro:     coalesceRepro(claim.Repro),
-		Outcome:   explorationgraph.VerificationRefuted,
-		Evidence:  mustJSON(audit),
-		CreatedAt: time.Now(),
-	}); vErr != nil {
-		a.logger.Warn().Err(vErr).Str("observation_id", observationID).Msg("invalid_recipe 审计留档失败")
+	err := a.graph.SettleHypothesis(ctx, explorationgraph.HypothesisSettlement{
+		Verification: explorationgraph.Verification{
+			ID:        uuid.New().String(),
+			TaskID:    a.taskID,
+			NodeID:    observationID,
+			Repro:     coalesceRepro(claim.Repro),
+			Outcome:   explorationgraph.VerificationRefuted,
+			Evidence:  mustJSON(audit),
+			CreatedAt: time.Now(),
+		},
+		Mark: hypothesisMark{status: explorationgraph.VerificationRefuted, refuteReason: refuteReason}.metadata(),
+	})
+	switch {
+	case errors.Is(err, explorationgraph.ErrHypothesisSettled):
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，出圈作废")
+		return
+	case err != nil:
+		// 没落定：假设仍待验证，下轮轮询会重新派发
+		a.logger.Error().Err(err).Str("observation_id", observationID).Msg("出圈结论落定失败")
+		return
 	}
-
 	a.eventBus.PublishVerificationRefuted(a.taskID, observationID)
 }
 
@@ -568,7 +567,7 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 			Str("observation_id", observationID).
 			Str("previous_status", string(prev.status)).
 			Msg("同验证键已验证，沿用既有结论")
-		return a.adoptPriorVerdict(ctx, observationID, prev)
+		return a.adoptPriorVerdict(ctx, observationID, claim, prev)
 	}
 
 	verifyCtx, cancel := context.WithTimeout(ctx, verifyTimeout)
@@ -576,6 +575,12 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 
 	// 调用 PromotionGate 验证
 	node, err := a.gate.Promote(verifyCtx, claim)
+	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
+		// 另一轮验证（新旧 run 重叠、验证锁被强制释放后的重复派发）先落定了它：本轮作废，
+		// 不发事件、不计失败
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，本轮结论作废")
+		return nil
+	}
 	if err != nil {
 		// 区分超时错误和其他错误
 		if isContextTimeoutError(err) {
@@ -621,40 +626,67 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 	return nil
 }
 
-// adoptPriorVerdict 把既有验证结论落到当前假设节点上（验证键命中的同假设
-// 同配方假设），标记与原结论同形。
-func (a *Agent) adoptPriorVerdict(ctx context.Context, observationID string, prev priorVerdict) error {
-	mark := map[string]interface{}{
-		"verification_status": prev.status,
+// adoptPriorVerdict 把既有验证结论落到当前假设节点上（验证键命中的同假设同配方假设）：
+// 标记与原结论同形，审计记下沿用了哪条假设的结论（坐实的还记下折叠到的结果），与标记一同
+// 落定——不重跑判定，但事后追溯得到依据。坐实事件指向那条结果。
+func (a *Agent) adoptPriorVerdict(ctx context.Context, observationID string, claim Claim, prev priorVerdict) error {
+	audit := map[string]interface{}{
+		"verdict":      verdictOf(prev.status),
+		"adopted_from": prev.source,
+	}
+	if prev.tier != "" {
+		audit["verification_tier"] = prev.tier
 	}
 	if prev.refuteReason != "" {
-		mark["refute_reason"] = prev.refuteReason
+		audit["refute_reason"] = prev.refuteReason
 	}
-	if prev.refuteDetail != "" {
-		mark["refute_detail"] = prev.refuteDetail
+	if prev.resultID != "" {
+		audit["duplicate_of"] = prev.resultID
+		audit["duplicate_basis"] = duplicateBasisAdopted
 	}
-	m, err := json.Marshal(mark)
+	err := a.graph.SettleHypothesis(ctx, explorationgraph.HypothesisSettlement{
+		Verification: explorationgraph.Verification{
+			ID:        uuid.New().String(),
+			TaskID:    a.taskID,
+			NodeID:    observationID,
+			Repro:     coalesceRepro(claim.Repro),
+			Outcome:   prev.status,
+			Evidence:  mustJSON(audit),
+			CreatedAt: time.Now(),
+		},
+		Mark: hypothesisMark{status: prev.status, refuteReason: prev.refuteReason, refuteDetail: prev.refuteDetail}.metadata(),
+	})
+	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，不再沿用")
+		return nil
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("沿用既有判定落定失败: %w", err)
 	}
-
-	if err := a.graph.UpdateNodeMetadata(ctx, observationID, m); err != nil {
-		return fmt.Errorf("沿用既有判定写标记失败: %w", err)
-	}
-
 	if prev.status == explorationgraph.VerificationConfirmed {
-		a.eventBus.PublishVerificationPassed(a.taskID, observationID)
+		a.eventBus.PublishVerificationPassed(a.taskID, prev.resultID)
 	} else {
 		a.eventBus.PublishVerificationRefuted(a.taskID, observationID)
 	}
 	return nil
 }
 
+// verdictOf 把验证状态译成判定契约的取值（审计的 verdict 键与判定同一口径）。
+func verdictOf(status explorationgraph.VerificationStatus) string {
+	if status == explorationgraph.VerificationConfirmed {
+		return VerdictConfirmed
+	}
+	return VerdictRefuted
+}
+
 // priorVerdictFrom 从假设节点刚落定的验证结论导出去重条目（验证状态 +
 // refute_reason / refute_detail + verification_tier）：同验证键沿用时标记形状保持一致。
 // 读不到标记时退化为仅验证状态——去重不因读取失败失效。
 func (a *Agent) priorVerdictFrom(ctx context.Context, observationID string, node *explorationgraph.Node) priorVerdict {
-	pv := priorVerdict{status: promoteOutcome(node)}
+	pv := priorVerdict{status: promoteOutcome(node), source: observationID}
+	if node != nil {
+		pv.resultID = node.ID
+	}
 	if a.graph == nil { // 测试替身可无图运行——去重退化为仅验证状态
 		return pv
 	}

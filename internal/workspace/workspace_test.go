@@ -3,9 +3,12 @@ package workspace
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -304,5 +307,97 @@ func TestSymlinkEscapeRejected(t *testing.T) {
 	}
 	if _, err := os.Stat(secret); err != nil {
 		t.Fatalf("宿主文件被删除: %v", err)
+	}
+}
+
+// 归档整个批次同样排除各任务的会话状态与顶层暂存区：排除按工作区根判定，
+// 不按下载目录的相对路径——按相对路径判，下载批次时看到的是 <任务>/state，浏览器登录态
+// 会被打进可分享的 ZIP。
+func TestZipToBatchExcludesStateAndHidden(t *testing.T) {
+	store := newTestStore(t)
+	if err := store.Write("asg-1/t1/out/poc.py", []byte("print(1)")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		filepath.Join("asg-1", "t1", "state", "chromium", "Cookies"),
+		filepath.Join(".staging", "c1", "a.txt"),
+	} {
+		full := filepath.Join(store.Root(), p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("secret"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{"asg-1"} {
+		var buf bytes.Buffer
+		if err := store.ZipTo(dir, &buf); err != nil {
+			t.Fatalf("ZipTo(%q): %v", dir, err)
+		}
+		zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sawPoc bool
+		for _, f := range zr.File {
+			if strings.Contains(f.Name, "state") || strings.Contains(f.Name, ".staging") {
+				t.Fatalf("ZipTo(%q) 不应包含会话状态或暂存区: %s", dir, f.Name)
+			}
+			sawPoc = sawPoc || strings.HasSuffix(f.Name, "out/poc.py")
+		}
+		if !sawPoc {
+			t.Fatalf("ZipTo(%q) 应包含任务产物", dir)
+		}
+	}
+}
+
+// 搬入与同名上传交错：两边不能都报成功——搬入的检查与改名不是一个原子操作时，上传在两步之间
+// 建出的同名文件会被改名静默顶掉，两个引用指向同一份内容。
+func TestMoveFileNeverOverwritesConcurrentCreate(t *testing.T) {
+	s := newTestStore(t)
+	for i := 0; i < 500; i++ {
+		src, dst := fmt.Sprintf("in/src-%d", i), fmt.Sprintf("inbox/f-%d", i)
+		if err := s.Write(src, []byte("moved")); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var moveErr, writeErr error
+		wg.Add(2)
+		go func() { defer wg.Done(); moveErr = s.MoveFile(src, dst) }()
+		go func() { defer wg.Done(); _, writeErr = s.WriteFrom(dst, strings.NewReader("uploaded"), 1<<10) }()
+		wg.Wait()
+		if moveErr == nil && writeErr == nil {
+			got, _ := os.ReadFile(filepath.Join(s.Root(), "inbox", fmt.Sprintf("f-%d", i)))
+			t.Fatalf("第 %d 轮搬入与上传都报成功，留下的是 %q：另一份被静默覆盖", i, got)
+		}
+		if moveErr != nil && !errors.Is(moveErr, ErrExists) {
+			t.Fatalf("搬入失败只应是 ErrExists: %v", moveErr)
+		}
+	}
+}
+
+// 新建是独占创建：同名文件（或目录）已存在时报 ErrExists，原内容一字不动——
+// 「新建」若走覆盖写，重名就是清空别人的文件。
+func TestCreateNeverOverwritesExisting(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.Create("task-1/out/poc.py", []byte("print(1)\n")); err != nil {
+		t.Fatalf("首次新建: %v", err)
+	}
+	if err := s.Create("task-1/out/poc.py", nil); !errors.Is(err, ErrExists) {
+		t.Fatalf("重名新建应报 ErrExists，得 %v", err)
+	}
+	fc, err := s.Read("task-1/out/poc.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fc.Content != "print(1)\n" {
+		t.Fatalf("重名新建不得改动原文件，内容变成 %q", fc.Content)
+	}
+	if err := s.Create("task-1/out", nil); !errors.Is(err, ErrExists) {
+		t.Fatalf("与目录重名应报 ErrExists，得 %v", err)
+	}
+	if err := s.Create("../escape", nil); err == nil {
+		t.Fatal("穿越路径应被拒绝")
 	}
 }

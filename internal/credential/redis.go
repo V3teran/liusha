@@ -55,24 +55,29 @@ func CanonicalHost(addr string) string {
 	if i := strings.Index(h, "://"); i >= 0 {
 		h = h[i+3:]
 	}
+	// 路径 / query / fragment：先切掉，@ 只在主机段里才是用户信息分隔符——路径或查询里的 @
+	// 若先被当成分隔符，http://a/?x=@b 会落成 b 的键（凭据交给了别的主机）
+	if i := strings.IndexAny(h, "/?#"); i >= 0 {
+		h = h[:i]
+	}
 	// userinfo@
 	if i := strings.LastIndex(h, "@"); i >= 0 {
 		h = h[i+1:]
 	}
-	// 路径 / query / fragment
-	if i := strings.IndexAny(h, "/?#"); i >= 0 {
-		h = h[:i]
+	// IPv6 字面量：带端口时保留方括号（[::1]:8080），不带端口时去掉。去掉方括号再拼端口，
+	// [2001:db8::1]:8080 会与地址 2001:db8::1:8080 落到同一个键。
+	if strings.HasPrefix(h, "[") {
+		end := strings.Index(h, "]")
+		if end < 0 {
+			return h // 缺右括号：原样交给 ValidateHost 拒绝
+		}
+		rest := h[end+1:]
+		if strings.HasPrefix(rest, ":") {
+			return h[:end+1] + rest
+		}
+		return h[1:end]
 	}
 	// 尾点去除（DNS 绝对名书写形态）；端口保留。
-	if i := strings.Index(h, "]"); i >= 0 {
-		// IPv6 字面量：剥方括号后原样保留（含其端口）。
-		rest := h[i+1:]
-		host := strings.Trim(h[:i+1], "[]")
-		if strings.HasPrefix(rest, ":") && isAllDigits(rest[1:]) {
-			return host + rest
-		}
-		return host
-	}
 	return strings.TrimSuffix(h, ".")
 }
 
@@ -101,18 +106,25 @@ func ValidateHost(host string) error {
 	if net.ParseIP(host) != nil {
 		return nil
 	}
-	name, port := host, ""
-	if i := strings.LastIndex(host, ":"); i >= 0 {
-		name, port = host[:i], host[i+1:]
-		if !validPort(port) {
+	if strings.HasPrefix(host, "[") { // IPv6 带端口：[地址]:端口
+		end := strings.Index(host, "]")
+		if end < 0 || !strings.HasPrefix(host[end+1:], ":") || !strings.Contains(host[1:end], ":") || net.ParseIP(host[1:end]) == nil {
+			return fmt.Errorf("%w：%q", ErrInvalidHost, host)
+		}
+		if !validPort(host[end+2:]) {
 			return fmt.Errorf("%w：%q 的端口须为 1–65535", ErrInvalidHost, host)
 		}
-		if strings.Contains(name, ":") { // IPv6 + 端口（CanonicalHost 去掉了方括号）
-			if net.ParseIP(name) == nil {
-				return fmt.Errorf("%w：%q", ErrInvalidHost, host)
-			}
-			return nil
+		return nil
+	}
+	name := host
+	if i := strings.LastIndex(host, ":"); i >= 0 {
+		name = host[:i]
+		if !validPort(host[i+1:]) {
+			return fmt.Errorf("%w：%q 的端口须为 1–65535", ErrInvalidHost, host)
 		}
+	}
+	if strings.Contains(name, ":") { // 冒号只出现在 IPv6 里，而 IPv6 已在上面认过
+		return fmt.Errorf("%w：%q", ErrInvalidHost, host)
 	}
 	if net.ParseIP(name) != nil || validHostname(name) {
 		return nil

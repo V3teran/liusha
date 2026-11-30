@@ -32,6 +32,11 @@ func (g *fieldGate) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body["stream"] == true {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(openAIOK))
 }
@@ -106,6 +111,60 @@ func TestRequestCompat_OmitsRejectedTemperature(t *testing.T) {
 	}
 	if _, has := g.requests[len(g.requests)-1]["temperature"]; has {
 		t.Fatal("重发请求不应再带 temperature")
+	}
+}
+
+// 兼容端点不认流式用量（stream_options）：省略后重发，结论保留——流式调用不因请求用量而失败。
+func TestRequestCompat_OmitsRejectedStreamOptions(t *testing.T) {
+	g := &fieldGate{rejects: map[string]string{
+		"stream_options": "Unrecognized request argument supplied: stream_options",
+	}}
+	gen := compatGen(t, g, OutputLimitMaxTokens).(*chatCompletionsGen)
+	for range 2 {
+		ch, err := gen.StreamChat(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil, 0)
+		if err != nil {
+			t.Fatalf("应省略流式用量后成功: %v", err)
+		}
+		if _, err := CollectStream(context.Background(), ch, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(g.requests) != 3 {
+		t.Fatalf("只应在第一次撞拒一次，实际 %d 次请求", len(g.requests))
+	}
+	if _, has := g.requests[2]["stream_options"]; has {
+		t.Fatal("学到结论后不应再带 stream_options")
+	}
+}
+
+// 「不支持这个字段」不是「上限过大」：错误里点名了 max_tokens，但该做的是换字段，不是把上限
+// 一路减半——按正式量级的上限（131072）验证：换字段后照原值发出，也不在池里记下更小的上限
+// （记下了，同一账户上这个模型此后每次调用都被截断）。
+func TestRequestCompat_UnsupportedFieldDoesNotLowerLimit(t *testing.T) {
+	g := &fieldGate{rejects: map[string]string{
+		"max_tokens": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+	}}
+	srv := httptest.NewServer(http.HandlerFunc(g.handler))
+	t.Cleanup(srv.Close)
+	pool := NewClientPool()
+	gen, err := BuildGeneratorWithKey(context.Background(), ProviderSpec{
+		Code: "p", Type: ProviderTypeOpenAIChatCompletions, BaseURL: srv.URL, Model: "m", APIKey: "k",
+		MaxTokens: 131072, OutputLimitParam: OutputLimitMaxTokens,
+	}, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gen.Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil); err != nil {
+		t.Fatalf("换字段后应成功: %v", err)
+	}
+	if len(g.requests) != 2 {
+		t.Fatalf("应撞拒一次后换字段，实际 %d 次请求", len(g.requests))
+	}
+	if got := g.requests[1]["max_completion_tokens"]; got != float64(131072) {
+		t.Fatalf("换字段后应照配置的上限发出，得 %v", got)
+	}
+	if cap := pool.outputLimitCap(srv.URL+"|k", "m"); cap != 0 {
+		t.Fatalf("不应记下更小的上限，得 %d", cap)
 	}
 }
 

@@ -71,14 +71,7 @@ func (t *credentialReadTool) Execute(ctx context.Context, args json.RawMessage) 
 	if err != nil {
 		return registry.ToolResult{Error: fmt.Sprintf("credential_read: marshal failed: %v", err)}, nil
 	}
-	return registry.ToolResult{
-		Output: string(b),
-		Signal: &registry.Signal{
-			Kind:     registry.SignalCredentialDump,
-			ToolName: "credential_read",
-			Content:  fmt.Sprintf("返回 %d 条身份", len(identities)),
-		},
-	}, nil
+	return registry.ToolResult{Output: string(b)}, nil
 }
 
 // ─── credential_write ────────────────────────────────────────────────────────

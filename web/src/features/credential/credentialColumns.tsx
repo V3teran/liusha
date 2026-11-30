@@ -25,7 +25,7 @@ export function credentialRawLine(c: CredentialEntry): string {
   return `[${c.type}] ${c.key}: ${c.value}`
 }
 
-// ─── 行内编辑（Airtable/Sheets 范式：点击单元格即编辑，无弹层）─────────────
+// ─── 行内编辑（点击单元格即编辑，无弹层）─────────────
 // 编辑回调经 table.options.meta 注入（react-table 惯用法）。
 // 主机与用户名锁定（换=删旧录新），可编辑的只有角色与凭证条目。
 
@@ -102,7 +102,7 @@ export function parseCredentialRawLine(line: string): CredentialEntry | null {
   return { type, key: rest.slice(0, ci).trim(), value: rest.slice(ci + 1).trim() }
 }
 
-/** 主机列：存储键原样（CanonicalHost 归一的 host[:port]，Burp 的 Host 列同款语义）。 */
+/** 主机列：存储键原样（CanonicalHost 归一的 host[:port]）。 */
 const addressCol = columnHelper.accessor('host', {
   id: 'host',
   header: '主机',
@@ -164,6 +164,10 @@ const roleCol = columnHelper.accessor('identity.role', {
           onCancel={meta.onCancelEdit}
         />
       )
+    }
+    // 会话身份是系统保留名，写入接口拒绝改它：只读展示，不给编辑入口
+    if (row.identity.kind === 'session') {
+      return <span className="block min-w-0 truncate px-1 py-0.5 text-xs text-text-secondary">{ctx.getValue() || '—'}</span>
     }
     return (
       <span
@@ -232,12 +236,21 @@ const valuesCol = columnHelper.accessor('identity.credentials', {
       )
     }
 
+    // 会话身份只读（写入接口拒绝系统保留名）：只列原始行，可复制，不给编辑、单删与添加
+    const readOnly = row.identity.kind === 'session'
     return (
       <div className="hover-reveal-scope flex min-w-0 items-start gap-1">
         <div className="min-w-0 flex-1">
           {creds.length === 0 && <span className="text-xs text-text-secondary">—</span>}
           {creds.map((c, i) => {
             const line = credentialRawLine(c)
+            if (readOnly) {
+              return (
+                <div key={i} className="truncate px-1 font-mono text-xs leading-[1.6] text-text" title={line}>
+                  {line}
+                </div>
+              )
+            }
             return (
               <div key={i} className="flex items-center gap-1">
                 <span
@@ -267,6 +280,7 @@ const valuesCol = columnHelper.accessor('identity.credentials', {
           })}
           {/* 读屏名包含看得见的「添加」（WCAG 2.5.3）：原来的「新增凭证」与可见文字对不上，
               语音控制用户说「点击添加」点不中 */}
+          {!readOnly && (
           <button
             type="button"
             aria-label="添加凭证"
@@ -276,6 +290,7 @@ const valuesCol = columnHelper.accessor('identity.credentials', {
           >
             <Plus className="h-3 w-3" /> 添加
           </button>
+          )}
         </div>
         {creds.length > 0 && (
           <CopyButton

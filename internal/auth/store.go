@@ -28,6 +28,8 @@ var (
 	ErrAccountNotFound    = errors.New("auth: 账号不存在")
 	ErrAlreadyInitialized = errors.New("auth: 管理员已初始化")
 	ErrSessionInvalid     = errors.New("auth: 会话无效或已过期")
+	// ErrCredentialsChanged：签发会话时账号的密码已不是比对通过的那一份（比对之后改了密）。
+	ErrCredentialsChanged = errors.New("auth: 凭据已变更")
 )
 
 // Account 是控制面登录账号。
@@ -126,10 +128,13 @@ func (s *Store) ReplacePassword(ctx context.Context, accountID int64, passwordHa
 	return nil
 }
 
-// CreateSession 为账号签发新会话，返回值 token 是仅此刻可见的明文（写入 Cookie）。
+// CreateSession 为通过密码比对的账号签发新会话，返回值 token 是仅此刻可见的明文（写入 Cookie）。
+// acct 是比对时读到的那一行：签发以它的密码哈希仍是当前哈希为前置，并对账号行加共享锁——
+// 比对之后、签发之前提交的改密让签发落空（ErrCredentialsChanged）；签发先落定的，改密要等它
+// 提交，随后的吊销照样删掉它。两种交错下旧密码换来的会话都活不过改密。
 // 顺带清理已死会话行（滑动过期或超绝对上限）——这是唯一无界增长的来源（登录即新增行），
 // 登出/改密只删当时的活跃行；best-effort，清理失败不阻断登录。
-func (s *Store) CreateSession(ctx context.Context, accountID int64) (token string, exp time.Time, err error) {
+func (s *Store) CreateSession(ctx context.Context, acct Account) (token string, exp time.Time, err error) {
 	_, _ = s.pool.Exec(ctx, `
 		DELETE FROM account_session
 		WHERE expires_at < now() OR created_at < now() - make_interval(secs => $1)`,
@@ -142,12 +147,19 @@ func (s *Store) CreateSession(ctx context.Context, accountID int64) (token strin
 	token = base64.RawURLEncoding.EncodeToString(raw)
 	sum := sha256.Sum256([]byte(token))
 	exp = time.Now().Add(SessionTTL)
-	if _, err := s.pool.Exec(ctx, `
+	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO account_session (token_hash, account_id, expires_at)
-		VALUES ($1, $2, $3)`,
-		hex.EncodeToString(sum[:]), accountID, exp,
-	); err != nil {
+		SELECT $1, a.id, $3
+		FROM account a
+		WHERE a.id = $2 AND a.password_hash = $4
+		FOR SHARE`,
+		hex.EncodeToString(sum[:]), acct.ID, exp, acct.PasswordHash,
+	)
+	if err != nil {
 		return "", time.Time{}, fmt.Errorf("auth: create session: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return "", time.Time{}, ErrCredentialsChanged
 	}
 	return token, exp, nil
 }

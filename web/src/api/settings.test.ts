@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { getRuntimeSettings, getSettings, patchSettings, resetSettings } from './settings'
+import { getSettings, patchSettings, resetSettings } from './settings'
 
 // 假 fetch：断言 settings.ts 打的 URL/method/body 与后端 /settings/:group 契约一致。
 function mockFetch(status: number, json: unknown) {
@@ -44,10 +44,5 @@ describe('settings API 客户端', () => {
     await resetSettings('runtime', 'tool_output_window_bytes')
     expect(fn.mock.calls[0][0]).toBe('/api/settings/runtime/overrides/tool_output_window_bytes')
     expect(fn.mock.calls[0][1].method).toBe('DELETE')
-  })
-
-  it('getRuntimeSettings 返回生效值（审计页超时判定同源）', async () => {
-    mockFetch(200, detail)
-    expect(await getRuntimeSettings()).toEqual({ tool_output_window_bytes: 65536 })
   })
 })

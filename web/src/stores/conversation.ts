@@ -20,7 +20,7 @@ interface ConversationState {
   liveOrder: string[]
   // 「正在思考」占位：用户消息发出 → 首个 AI 信号（增量帧或 assistant 消息落地）
   // 之间的空窗指示。空窗 = 异步意图分类 + 首 token 延迟（可达十几秒），
-  // 无占位则用户无从区分「在干活」与「挂了」（业界 ChatGPT/Claude 同款范式）。
+  // 无占位则用户无从区分「在干活」与「挂了」。
   thinking: boolean
   beginThinking(): void
   ingest(m: Message): void

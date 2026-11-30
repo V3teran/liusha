@@ -170,3 +170,32 @@ func TestFunctionToolCategoriesHaveNames(t *testing.T) {
 		}
 	}
 }
+
+// 执行与追加拦截器并发：正在执行的调用走的是取到的那份快照，追加不得原地改写它。
+func TestRegistry_AddInterceptorConcurrentWithExecute(t *testing.T) {
+	reg := New()
+	tool := reg.WrapTool(&fakeTool{name: "t", output: "ok"})
+	noop := func(ctx context.Context, tl Tool, args []byte, next ExecuteFunc) (ToolResult, error) {
+		return next(ctx, tl, args)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				if res, err := tool.Execute(context.Background(), json.RawMessage(`{}`)); err != nil || res.Output != "ok" {
+					t.Errorf("执行结果异常: %+v %v", res, err)
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				reg.AddInterceptor(noop)
+			}
+		}()
+	}
+	wg.Wait()
+}

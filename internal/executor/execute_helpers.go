@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -246,13 +247,14 @@ func (e *Engine) executeReActRuntime(
 	return result, nil
 }
 
-// processOutput 解析 Executor 终稿并把观察落图。假设写入即待验证，评估者从图上取，
-// 执行侧不另构造验证载荷。
+// processOutput 解析 Executor 终稿并把观察落图，返回解析出的输出。假设写入即待验证，评估者
+// 从图上取，执行侧不另构造验证载荷。有观察没能落图即报错：动作的结论只写在观察里，丢了
+// 它们还按完成结束，规划者看到的是一个什么都没留下的「完成」（认领的线索还会因此被当成干涸）。
 func (e *Engine) processOutput(
 	ctx context.Context,
 	action explorationgraph.Node,
 	result *runtime.ReActResult,
-) error {
+) (*Output, error) {
 	output := ParseOutput(result)
 	e.logger.Info().
 		Str("action_id", action.ID).
@@ -262,25 +264,40 @@ func (e *Engine) processOutput(
 		Msg("解析 Executor 输出")
 
 	anyObserved := false
+	var writeErr error
 	for _, obs := range output.Observations {
-		if e.harvestObservation(ctx, action, obs) != nil {
-			anyObserved = true
+		if _, err := e.harvestObservation(ctx, action, obs); err != nil {
+			if errors.Is(err, explorationgraph.ErrActionNotHeld) {
+				// 写入途中被收回：外部决定已落图，其余观察同样不该写（也写不进去）
+				return output, fmt.Errorf("%w: %w", ErrActionRevoked, err)
+			}
+			writeErr = errors.Join(writeErr, err)
+			continue
 		}
+		anyObserved = true
+	}
+	if writeErr != nil {
+		return output, fmt.Errorf("观察落图失败: %w", writeErr)
 	}
 
 	// 图完整性不变式：动作完结必须给图留下可见输出。终稿没有任何观察落图时
 	// （实测 82% 的 completed 动作无任何 observation 节点），
 	// 以执行总结落一条 state 观察——「图 = 共享状态面」不因输出路由偏好破。
 	if !anyObserved {
-		e.ensureSummaryObservation(ctx, action, output)
+		if err := e.ensureSummaryObservation(ctx, action, output); err != nil {
+			if errors.Is(err, explorationgraph.ErrActionNotHeld) {
+				return output, fmt.Errorf("%w: %w", ErrActionRevoked, err)
+			}
+			return output, fmt.Errorf("执行总结落图失败: %w", err)
+		}
 	}
 
-	return nil
+	return output, nil
 }
 
-// ensureSummaryObservation 为零观察完结的动作补一条执行总结观察（state 类，
+// ensureSummaryObservation 为零观察完结的动作补一条执行总结观察（note 类，
 // 写入即终态）——规划者在图上至少能看到该动作的结论，而不是只剩指令回显。
-func (e *Engine) ensureSummaryObservation(ctx context.Context, action explorationgraph.Node, output *Output) {
+func (e *Engine) ensureSummaryObservation(ctx context.Context, action explorationgraph.Node, output *Output) error {
 	summary := strings.TrimSpace(output.Summary)
 	if summary == "" {
 		summary = "执行完结（无总结产出）"
@@ -289,20 +306,22 @@ func (e *Engine) ensureSummaryObservation(ctx context.Context, action exploratio
 		Category:  explorationgraph.CategoryNote,
 		Statement: "执行总结：" + summary,
 	}
-	if e.harvestObservation(ctx, action, obs) != nil {
-		e.logger.Info().
-			Str("action_id", action.ID).
-			Msg("动作零观察完结，已补执行总结观察（图完整性不变式）")
+	if _, err := e.harvestObservation(ctx, action, obs); err != nil {
+		return err
 	}
+	e.logger.Info().
+		Str("action_id", action.ID).
+		Msg("动作零观察完结，已补执行总结观察（图完整性不变式）")
+	return nil
 }
 
 // harvestObservation 收割单个观察：类别归一 → 配方归一 → 落 observation 节点，返回落图
-// 的节点。失败返回 nil（单条观察失败不中止同 action 的其余观察）。
+// 的节点；写入失败返回错误（调用方收齐其余观察后再上报）。
 func (e *Engine) harvestObservation(
 	ctx context.Context,
 	action explorationgraph.Node,
 	obs Observation,
-) *explorationgraph.Node {
+) (*explorationgraph.Node, error) {
 	// 类别边界归一化：模型输出是外部输入，三种失真三种处置——
 	//   漏写（空值）：按形状推断，有配方即主张（配方是主张意图的最强证据），
 	//     无配方落 note；观察本体永远比分类标签值钱，不因漏标签丢弃。
@@ -361,7 +380,7 @@ func (e *Engine) harvestObservation(
 			Err(err).
 			Str("action_id", action.ID).
 			Msg("创建 observation 节点失败")
-		return nil
+		return nil, err
 	}
 	e.logger.Info().
 		Str("action_id", action.ID).
@@ -369,7 +388,7 @@ func (e *Engine) harvestObservation(
 		Str("statement", obs.Statement).
 		Str("category", string(obs.Category)).
 		Msg("创建 observation 节点成功")
-	return node
+	return node, nil
 }
 
 // outputNarrative 把执行协议转成时间线人读叙述：状态 + 观察数 + 总结。

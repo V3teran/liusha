@@ -249,6 +249,7 @@ func registerRouteGroups(r gin.IRouter, d Deps) {
 	registerOverviewRoutes(r, d)
 	registerCredentialsRoutes(r, d)
 	registerFindingsRoutes(r, d)
+	registerWorkspaceRoutes(r, d)
 	registerLLMInvocationRoutes(r, d)
 	registerAgentConfigRoutes(r, d)
 	registerSkillRoutes(r, d)

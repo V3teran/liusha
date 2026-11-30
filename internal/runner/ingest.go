@@ -67,7 +67,7 @@ type InternalSink interface {
 //   - 405 method 非 POST
 //   - 401 token 不匹配
 //   - 400 JSON 解析失败 / agent_run_id 缺失
-//   - 503 ingestor 队列已满（背压——沙箱应退避重试）
+//   - 503 ingestor 没有收下：队列已满（背压——沙箱应退避重试）或正在停机
 //   - 200 成功（不返 body，节省带宽）
 func NewIngestHandler(sink InternalSink, token string, logger zerolog.Logger) http.HandlerFunc {
 	configured := strings.TrimSpace(token) != ""
@@ -124,8 +124,8 @@ func NewIngestHandler(sink InternalSink, token string, logger zerolog.Logger) ht
 		}
 
 		if !sink.SubmitInternal(snap) {
-			logger.Warn().Str("agent_run_id", req.AgentRunID).Msg("ingest 队列已满，背压 503（沙箱应退避重试）")
-			http.Error(w, "ingest queue full", http.StatusServiceUnavailable)
+			logger.Warn().Str("agent_run_id", req.AgentRunID).Msg("ingest 未收下（队列已满或正在停机），回 503")
+			http.Error(w, "ingest unavailable: queue full or shutting down", http.StatusServiceUnavailable)
 			return
 		}
 

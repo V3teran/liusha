@@ -21,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/V3teran/liusha/internal/cronschedule"
 	"github.com/V3teran/liusha/internal/task"
 )
 
@@ -181,10 +182,14 @@ func createTasksHandler(api TaskDispatchAPI) gin.HandlerFunc {
 		}
 
 		if cronExpr := strings.TrimSpace(req.Cron); cronExpr != "" {
+			if _, err := cronschedule.NextRun(cronExpr, time.Now()); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "cron 表达式非法: " + err.Error()})
+				return
+			}
 			scheduleID, nextRunAt, err := api.DispatchScheduled(c.Request.Context(),
 				strings.TrimSpace(req.Title), strings.TrimSpace(req.Description), briefs, cronExpr, req.Scenario)
 			if err != nil {
-				respondErr(c, http.StatusBadRequest, err) // cron 非法等入参错
+				respondErr(c, http.StatusInternalServerError, err) // 目标超长、场景不可用、模型未配置由 respondErr 收敛为 400
 				return
 			}
 			c.JSON(http.StatusCreated, gin.H{

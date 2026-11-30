@@ -366,24 +366,29 @@ type Stat struct {
 }
 
 // StatFiltered 按筛选聚合 status/severity 分布（单条 SQL 条件计数，与翻页无关）。
+// 严重度按词表 Severities 逐档计数：分档与词表同出一处，增删档位不会漏算某一档。
 func (s *Store) StatFiltered(ctx context.Context, f LedgerFilter) (Stat, error) {
 	where, args := ledgerWhere(f)
-	q := `SELECT count(*),
-			count(*) FILTER (WHERE f.status = 'open'),
-			count(*) FILTER (WHERE f.status = 'confirmed'),
-			count(*) FILTER (WHERE f.severity = 'critical'),
-			count(*) FILTER (WHERE f.severity = 'high'),
-			count(*) FILTER (WHERE f.severity = 'medium'),
-			count(*) FILTER (WHERE f.severity = 'low')
-` + ledgerFrom + where
+	cols := []string{"count(*)", "count(*) FILTER (WHERE f.status = 'open')", "count(*) FILTER (WHERE f.status = 'confirmed')"}
+	for _, sev := range Severities {
+		cols = append(cols, fmt.Sprintf("count(*) FILTER (WHERE f.severity = '%s')", sev)) // 词表常量，非用户输入
+	}
+	q := "SELECT " + strings.Join(cols, ", ") + "\n" + ledgerFrom + where
 	var st Stat
-	var open, confirmed, critical, high, medium, low int
-	if err := s.pool.QueryRow(ctx, q, args...).
-		Scan(&st.Total, &open, &confirmed, &critical, &high, &medium, &low); err != nil {
+	var open, confirmed int
+	bySeverity := make([]int, len(Severities))
+	dest := []any{&st.Total, &open, &confirmed}
+	for i := range bySeverity {
+		dest = append(dest, &bySeverity[i])
+	}
+	if err := s.pool.QueryRow(ctx, q, args...).Scan(dest...); err != nil {
 		return Stat{}, fmt.Errorf("stat findings: %w", err)
 	}
 	st.ByStatus = map[string]int{"open": open, "confirmed": confirmed}
-	st.BySeverity = map[string]int{"critical": critical, "high": high, "medium": medium, "low": low}
+	st.BySeverity = make(map[string]int, len(Severities))
+	for i, sev := range Severities {
+		st.BySeverity[sev] = bySeverity[i]
+	}
 	return st, nil
 }
 

@@ -26,12 +26,12 @@ type Store struct{ pool *pgxpool.Pool }
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 // entryCols 是读取条目的列（与 scanEntry 一一对应；c 是 corpus 的别名）。
-const entryCols = `c.id, c.title, c.content, c.scenario, c.source, c.embedding IS NOT NULL,
+const entryCols = `c.id, c.title, c.content, c.scenario, c.source, coalesce(c.embedding_model, ''),
 	(SELECT count(*) FROM corpus_confirmation f WHERE f.entry_id = c.id), c.created_at, c.updated_at`
 
 func scanEntry(row pgx.Row) (Entry, error) {
 	var e Entry
-	err := row.Scan(&e.ID, &e.Title, &e.Content, &e.Scenario, &e.Source, &e.Indexed,
+	err := row.Scan(&e.ID, &e.Title, &e.Content, &e.Scenario, &e.Source, &e.vectorModel,
 		&e.Confirmations, &e.CreatedAt, &e.UpdatedAt)
 	return e, err
 }
@@ -52,11 +52,25 @@ func collectEntries(rows pgx.Rows) ([]Entry, error) {
 	return out, nil
 }
 
-func vectorArg(v []float32) any {
-	if len(v) == 0 {
+// vector 是一条向量与算出它的模型（不同模型的向量不在一个空间里，见 Entry.vectorModel）。
+// 零值 = 没有向量。
+type vector struct {
+	values []float32
+	model  string
+}
+
+func (v vector) valuesArg() any {
+	if len(v.values) == 0 {
 		return nil
 	}
-	return pgvector.NewVector(v)
+	return pgvector.NewVector(v.values)
+}
+
+func (v vector) modelArg() any {
+	if len(v.values) == 0 {
+		return nil
+	}
+	return v.model
 }
 
 // isDuplicate 判断是否撞上正文唯一约束。
@@ -102,14 +116,14 @@ func (s *Store) exclusive(ctx context.Context, fn func(ctx context.Context) erro
 	return fn(ctx)
 }
 
-// insert 写入一条新知识（embedding 可空）。正文已存在返回 ErrDuplicate。
-func (s *Store) insert(ctx context.Context, d Draft, embedding []float32) (Entry, error) {
+// insert 写入一条新知识（向量可空）。正文已存在返回 ErrDuplicate。
+func (s *Store) insert(ctx context.Context, d Draft, vec vector) (Entry, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO corpus (title, content, scenario, source, embedding, content_hash)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO corpus (title, content, scenario, source, embedding, embedding_model, content_hash)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id`,
-		d.Title, d.Content, d.Scenario, d.Source, vectorArg(embedding), contentHash(d.Content)).Scan(&id)
+		d.Title, d.Content, d.Scenario, d.Source, vec.valuesArg(), vec.modelArg(), contentHash(d.Content)).Scan(&id)
 	if err != nil {
 		return Entry{}, fmt.Errorf("写入知识条目: %w", s.mapWriteErr(ctx, err, d.Content))
 	}
@@ -157,16 +171,18 @@ type fields struct {
 	Source   string
 }
 
-// updateIf 在条目仍是 seen 版本时改写它。textChanged 时一并替换向量（embedding 为空即清空，
+// updateIf 在条目仍是 seen 版本时改写它。textChanged 时一并替换向量（vec 为零值即清空，
 // 留给 IndexPending 补齐——旧文本的向量对新文本是错的，宁可暂缺）。
-func (s *Store) updateIf(ctx context.Context, id string, seen time.Time, f fields, textChanged bool, embedding []float32) error {
+func (s *Store) updateIf(ctx context.Context, id string, seen time.Time, f fields, textChanged bool, vec vector) error {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE corpus SET title = $3, content = $4, scenario = $5, source = $6,
 			content_hash = $7,
 			embedding = CASE WHEN $8 THEN $9::vector ELSE embedding END,
+			embedding_model = CASE WHEN $8 THEN $10::text ELSE embedding_model END,
 			updated_at = now()
 		WHERE id = $1 AND updated_at = $2`,
-		id, seen, f.Title, f.Content, f.Scenario, f.Source, contentHash(f.Content), textChanged, vectorArg(embedding))
+		id, seen, f.Title, f.Content, f.Scenario, f.Source, contentHash(f.Content), textChanged,
+		vec.valuesArg(), vec.modelArg())
 	if err != nil {
 		return fmt.Errorf("改写知识条目: %w", s.mapWriteErr(ctx, err, f.Content))
 	}
@@ -200,30 +216,23 @@ func (s *Store) confirm(ctx context.Context, entryID, taskID string) error {
 	return nil
 }
 
-// pendingIndex 取尚无向量的条目（旧的先补）。
-func (s *Store) pendingIndex(ctx context.Context, limit int) ([]Entry, error) {
+// pendingIndex 取还没有 model 算的向量的条目（没有向量，或向量是别的模型算的；旧的先补）。
+func (s *Store) pendingIndex(ctx context.Context, model string, limit int) ([]Entry, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+entryCols+` FROM corpus c
-		WHERE c.embedding IS NULL ORDER BY c.updated_at LIMIT $1`, limit)
+		WHERE c.embedding_model IS DISTINCT FROM $1 ORDER BY c.updated_at LIMIT $2`, model, limit)
 	if err != nil {
 		return nil, fmt.Errorf("读取待补向量的条目: %w", err)
 	}
 	return collectEntries(rows)
 }
 
-// resetVectors 清空全部条目的向量，返回受影响行数。换向量模型时调用：不同模型的向量
-// 不可混在一个空间里，旧向量对新模型是错的，作废后由补齐循环按新模型重嵌。
-func (s *Store) resetVectors(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE corpus SET embedding = NULL WHERE embedding IS NOT NULL`)
-	if err != nil {
-		return 0, fmt.Errorf("reset corpus vectors: %w", err)
-	}
-	return tag.RowsAffected(), nil
-}
-
 // setEmbedding 在条目仍是 seen 版本时写入向量；版本变了说明文本已改，这个向量作废。
-func (s *Store) setEmbedding(ctx context.Context, id string, seen time.Time, embedding []float32) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE corpus SET embedding = $3 WHERE id = $1 AND updated_at = $2`,
-		id, seen, vectorArg(embedding))
+// 向量连同算它的模型一起写：换模型之前开始的补齐迟到地写回，写下的是旧模型的名字，
+// 对当前模型仍是待补齐，不会被当成新模型的向量。
+func (s *Store) setEmbedding(ctx context.Context, id string, seen time.Time, vec vector) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE corpus SET embedding = $3, embedding_model = $4
+		WHERE id = $1 AND updated_at = $2`,
+		id, seen, vec.valuesArg(), vec.modelArg())
 	if err != nil {
 		return false, fmt.Errorf("写入向量: %w", err)
 	}
@@ -233,12 +242,14 @@ func (s *Store) setEmbedding(ctx context.Context, id string, seen time.Time, emb
 // IndexStats 是向量索引的覆盖情况。
 type IndexStats struct {
 	Total   int
-	Pending int // 尚无向量
+	Pending int // 还没有当前向量模型算的向量
 }
 
-func (s *Store) indexStats(ctx context.Context) (IndexStats, error) {
+// indexStats 统计 model 的索引覆盖（model 空 = 语义检索不可用，按有无向量计）。
+func (s *Store) indexStats(ctx context.Context, model string) (IndexStats, error) {
 	var st IndexStats
-	if err := s.pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE embedding IS NULL) FROM corpus`).
+	if err := s.pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE embedding_model IS NULL
+		OR ($1 <> '' AND embedding_model <> $1)) FROM corpus`, model).
 		Scan(&st.Total, &st.Pending); err != nil {
 		return IndexStats{}, fmt.Errorf("统计知识库索引: %w", err)
 	}
@@ -377,7 +388,7 @@ func (s *Store) facets(ctx context.Context, q ListQuery) (Facets, error) {
 
 // merge 在一个事务里把 absorbed 并入 keep：keep 改写为新文本，absorbed 的印证转给 keep 后删除
 // absorbed，再记下 taskID 的印证。任一条目已不是读到时的版本（被改过或删除）返回 ErrStale。
-func (s *Store) merge(ctx context.Context, keep Entry, absorbed []Entry, f fields, embedding []float32, taskID string) error {
+func (s *Store) merge(ctx context.Context, keep Entry, absorbed []Entry, f fields, vec vector, taskID string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("合并知识条目: %w", err)
@@ -422,8 +433,9 @@ func (s *Store) merge(ctx context.Context, keep Entry, absorbed []Entry, f field
 		return fmt.Errorf("删除被合并的条目: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE corpus SET title = $2, content = $3, content_hash = $4, embedding = $5::vector, updated_at = now()
-		WHERE id = $1`, keep.ID, f.Title, f.Content, contentHash(f.Content), vectorArg(embedding)); err != nil {
+		UPDATE corpus SET title = $2, content = $3, content_hash = $4, embedding = $5::vector,
+			embedding_model = $6::text, updated_at = now()
+		WHERE id = $1`, keep.ID, f.Title, f.Content, contentHash(f.Content), vec.valuesArg(), vec.modelArg()); err != nil {
 		if isDuplicate(err) {
 			return ErrDuplicate
 		}

@@ -99,8 +99,22 @@ func NewClient(cfg Config) (*Client, error) {
 		rerankURL:   base + "/v1/rerank",
 		model:       model,
 		rerankModel: rerankModel,
-		httpc:       &http.Client{Timeout: httpTimeout},
+		httpc:       &http.Client{Timeout: httpTimeout, CheckRedirect: sameOriginRedirect},
 	}, nil
+}
+
+// sameOriginRedirect 只跟随同一处（协议、主机、端口都相同）的重定向。请求带着密钥与知识
+// 正文：标准库对同主机换端口的跳转照带 Authorization，307/308 还会把请求体原样重发，
+// 跳到别处就是把它们交给了另一个服务。
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("检索模型服务重定向次数过多")
+	}
+	from, to := via[0].URL, req.URL
+	if !strings.EqualFold(from.Scheme, to.Scheme) || !strings.EqualFold(from.Host, to.Host) {
+		return errors.New("检索模型服务把请求重定向到了别处，已中止：密钥与请求内容不随重定向带出")
+	}
+	return nil
 }
 
 // Models 用配置构造知识库的语义检索模型；密钥为空返回零值（知识库只做字面检索）。
@@ -125,6 +139,7 @@ type embedRequest struct {
 
 type embedResponse struct {
 	Data []struct {
+		Index     *int      `json:"index"` // 对应输入的下标（协议字段；个别实现不给）
 		Embedding []float32 `json:"embedding"`
 	} `json:"data"`
 }
@@ -162,12 +177,21 @@ func (c *Client) embed(ctx context.Context, task string, texts []string) ([][]fl
 	if len(resp.Data) != len(texts) {
 		return nil, fmt.Errorf("embedding: 期望 %d 个向量，得到 %d", len(texts), len(resp.Data))
 	}
+	// 按协议的 index 归位：接口可以乱序返回，按响应顺序绑定会把向量记到别的条目名下（数量、
+	// 维度都对得上，召回却失真）。都没给 index 时只有响应顺序可用。
 	out := make([][]float32, len(resp.Data))
 	for i, d := range resp.Data {
 		if len(d.Embedding) != EmbedDim {
 			return nil, fmt.Errorf("向量维度 %d 与库结构 %d 不符，请换 %d 维的向量模型", len(d.Embedding), EmbedDim, EmbedDim)
 		}
-		out[i] = d.Embedding
+		at := i
+		if d.Index != nil {
+			at = *d.Index
+		}
+		if at < 0 || at >= len(out) || out[at] != nil {
+			return nil, fmt.Errorf("embedding: 响应的向量下标 %d 越界或重复，认不出向量属于哪条输入", at)
+		}
+		out[at] = d.Embedding
 	}
 	return out, nil
 }

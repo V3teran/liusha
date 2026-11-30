@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -333,8 +334,33 @@ func (s *GraphStore) ApplyChangeSet(ctx context.Context, changes core.GraphChang
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if err := s.ApplyChangeSetTx(ctx, tx, changes); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit tx: %w", err)
+	}
+	return nil
+}
+
+// ApplyChangeSetTx 在调用方事务内应用变更集（语义同 ApplyChangeSet）：变更集要与图之外的
+// 写入（如验证审计链）一同落定时用它。出错时调用方须回滚事务。
+func (s *GraphStore) ApplyChangeSetTx(ctx context.Context, tx pgx.Tx, changes core.GraphChangeSet) error {
 	for _, p := range changes.Preconditions {
 		if err := s.checkPrecondition(ctx, tx, p); err != nil {
+			return err
+		}
+	}
+	if err := s.touch(ctx, tx, changes.Touches); err != nil {
+		return err
+	}
+	for _, p := range changes.StatePreconditions {
+		if err := s.checkStatePrecondition(ctx, tx, p); err != nil {
+			return err
+		}
+	}
+	for _, u := range changes.Unique {
+		if err := s.checkUnique(ctx, tx, u); err != nil {
 			return err
 		}
 	}
@@ -370,10 +396,6 @@ func (s *GraphStore) ApplyChangeSet(ctx context.Context, changes core.GraphChang
 			return err
 		}
 	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit tx: %w", err)
-	}
 	return nil
 }
 
@@ -397,6 +419,79 @@ func (s *GraphStore) checkPrecondition(ctx context.Context, tx pgx.Tx, p core.Gr
 	return nil
 }
 
+// touch 在事务内执行排他前置（见 GraphChangeSet.Touches）：以读取时的版本为条件改写节点
+// 一次（版本触发器递增）。并发的另一事务已改写它并提交，则版本条件不成立；未提交则在行锁
+// 上等它落定后按新版本重判。按节点 ID 定序加锁，两个事务排他同一组节点时不会互相死锁。
+func (s *GraphStore) touch(ctx context.Context, tx pgx.Tx, touches []core.GraphNodeVersion) error {
+	ordered := slices.Clone(touches)
+	slices.SortFunc(ordered, func(a, b core.GraphNodeVersion) int { return strings.Compare(a.NodeID, b.NodeID) })
+	for _, t := range ordered {
+		if t.TaskID == "" || t.NodeID == "" {
+			return errors.New("touch requires task_id and node_id")
+		}
+		tag, err := tx.Exec(ctx, `UPDATE `+s.nodeTable+` SET version = version WHERE id = $1 AND task_id = $2 AND version = $3`,
+			t.NodeID, t.TaskID, t.Version)
+		if err != nil {
+			return fmt.Errorf("touch %s: %w", t.NodeID, err)
+		}
+		if tag.RowsAffected() > 0 {
+			continue
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+s.nodeTable+` WHERE id = $1 AND task_id = $2)`,
+			t.NodeID, t.TaskID).Scan(&exists); err != nil {
+			return fmt.Errorf("touch %s: %w", t.NodeID, err)
+		}
+		if !exists {
+			return fmt.Errorf("touch %s: %w", t.NodeID, core.ErrGraphNodeNotFound)
+		}
+		return fmt.Errorf("touch %s version %d: %w", t.NodeID, t.Version, core.ErrGraphNodeChanged)
+	}
+	return nil
+}
+
+// checkStatePrecondition 在事务内校验一条状态前置并共享锁定该节点：并发改写它的状态先提交
+// 则前置不成立，未提交则等它落定后再判定；判定之后节点被锁定到本事务提交。
+func (s *GraphStore) checkStatePrecondition(ctx context.Context, tx pgx.Tx, p core.GraphStatePrecondition) error {
+	if p.TaskID == "" || p.NodeID == "" || p.State == "" {
+		return errors.New("state precondition requires task_id, node_id and state")
+	}
+	query, args := appendMetadataGuard(`SELECT 1 FROM `+s.nodeTable+` WHERE id = $1 AND task_id = $2 AND state = $3`,
+		[]interface{}{p.NodeID, p.TaskID, p.State}, p.Guard)
+	var one int
+	err := tx.QueryRow(ctx, query+` FOR SHARE`, args...).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("precondition %s state %s: %w", p.NodeID, p.State, core.ErrGraphStateConflict)
+	}
+	if err != nil {
+		return fmt.Errorf("precondition %s: %w", p.NodeID, err)
+	}
+	return nil
+}
+
+// checkUnique 在事务内校验一条唯一前置：先按（任务, 类型, 键, 值）取事务级咨询锁，让带同一
+// 前置的并发变更集串行，再查既有节点——后到的一方在锁上等先到的一方提交，查得到它的节点。
+func (s *GraphStore) checkUnique(ctx context.Context, tx pgx.Tx, u core.GraphUniqueConstraint) error {
+	if u.TaskID == "" || u.Kind == "" || u.Key == "" || u.Value == "" {
+		return errors.New("unique constraint requires task_id, kind, key and value")
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		"graph-unique:"+u.TaskID+":"+u.Kind+":"+u.Key+":"+u.Value); err != nil {
+		return fmt.Errorf("lock unique %s: %w", u.Key, err)
+	}
+	var id string
+	err := tx.QueryRow(ctx, `SELECT id::text FROM `+s.nodeTable+`
+		WHERE task_id = $1 AND kind = $2 AND metadata->>$3 = $4
+		ORDER BY created_at LIMIT 1`, u.TaskID, u.Kind, u.Key, u.Value).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check unique %s: %w", u.Key, err)
+	}
+	return &core.GraphUniqueConflict{ExistingID: id}
+}
+
 // transitionSQL 构造一条条件迁移：状态前置 + Guard 的逐键相等前置。
 func (s *GraphStore) transitionSQL(t core.GraphStateTransition) (string, []interface{}) {
 	query := `
@@ -404,14 +499,19 @@ func (s *GraphStore) transitionSQL(t core.GraphStateTransition) (string, []inter
 		SET state = $1, updated_at = $2
 		WHERE id = $3 AND task_id = $4 AND state = $5`
 	args := []interface{}{t.To, time.Now(), t.NodeID, t.TaskID, t.From}
-	keys := make([]string, 0, len(t.Guard))
-	for k := range t.Guard {
+	return appendMetadataGuard(query, args, t.Guard)
+}
+
+// appendMetadataGuard 给 UPDATE 追加元数据前置：guard 的每个键在节点元数据里须等于给定值。
+func appendMetadataGuard(query string, args []interface{}, guard map[string]string) (string, []interface{}) {
+	keys := make([]string, 0, len(guard))
+	for k := range guard {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
 		query += fmt.Sprintf(" AND metadata->>$%d = $%d", len(args)+1, len(args)+2)
-		args = append(args, k, t.Guard[k])
+		args = append(args, k, guard[k])
 	}
 	return query, args
 }
@@ -436,9 +536,10 @@ func (s *GraphStore) annotate(ctx context.Context, tx pgx.Tx, a core.GraphNodeAn
 		for k := range a.Metadata {
 			keys = append(keys, k)
 		}
-		query += ` AND NOT (COALESCE(metadata, '{}'::jsonb) ?| $5::text[])`
+		query += fmt.Sprintf(` AND NOT (COALESCE(metadata, '{}'::jsonb) ?| $%d::text[])`, len(args)+1)
 		args = append(args, keys)
 	}
+	query, args = appendMetadataGuard(query, args, a.Guard)
 	tag, err := tx.Exec(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("annotate %s: %w", a.NodeID, err)
@@ -446,7 +547,7 @@ func (s *GraphStore) annotate(ctx context.Context, tx pgx.Tx, a core.GraphNodeAn
 	if tag.RowsAffected() > 0 {
 		return nil
 	}
-	if a.Once {
+	if a.Once || len(a.Guard) > 0 {
 		var exists bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+s.nodeTable+` WHERE id = $1 AND task_id = $2)`,
 			a.NodeID, a.TaskID).Scan(&exists); err != nil {

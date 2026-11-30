@@ -13,7 +13,8 @@ import (
 // 收尾调用的输入是整轮消息历史（含全部思考块），扩展思考对新预算的消耗随
 // 历史长度增长——固定预算下「思考吃满、正文被截断」是确定性失败，同预算
 // 重试没有意义。这里按 2× 逐次放大输出预算，并在重试间注入纠偏指令、如实说明
-// 上一次为什么没写完。返回最后一次响应与错误；err 非 nil 时响应不可用。
+// 上一次为什么没写完。三次都没写完时返回最后一次响应与错误（响应的正文可能为空）；调用失败时
+// 返回零值响应与错误。
 //
 // 预算只有一个上界：provider 配置的单次最大输出（Router 标在 provider 上，llm.OutputLimitOf）。
 // 调用方给了更小的预算（如判定的 1500）从它起、翻倍放大到这个上界；没给就按它——收尾不该
@@ -134,9 +135,13 @@ func (r *reactRuntime) forceFinalAnswer(
 	result.AddUserMessage(ask)
 
 	resp, err := r.completeForced(ctx, config, result, retryWith)
+	if strings.TrimSpace(resp.Content) != "" {
+		// 没写完的最后一份草稿也留下成为终稿：调用方按各自的解析兜底处理，不退回到更早
+		// 那一版没通过验收的
+		appendForcedResult(result, resp)
+	}
 	if err != nil {
 		return fmt.Errorf("force final answer failed: %w", err)
 	}
-	appendForcedResult(result, resp)
 	return nil
 }

@@ -68,9 +68,9 @@ describe('renderMarkdown', () => {
   })
 
   it('裸 URL 后紧跟中文时，链接在 URL 处截断（不吞中文）', () => {
-    const html = renderMarkdown('对http://111.229.193.40:34280进行全面侦察，产出清单。')
+    const html = renderMarkdown('对http://203.0.113.40:34280进行全面侦察，产出清单。')
     // 链接 href 只到端口，中文不并入
-    expect(html).toContain('href="http://111.229.193.40:34280"')
+    expect(html).toContain('href="http://203.0.113.40:34280"')
     expect(html).not.toContain('34280进行')
     // 中文以普通文本保留
     expect(html).toContain('进行全面侦察')

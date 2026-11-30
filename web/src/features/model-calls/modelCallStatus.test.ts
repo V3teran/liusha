@@ -7,21 +7,11 @@ describe('modelCallStatus', () => {
     expect(s).toEqual({ level: 'critical', label: '失败', detail: '连接超时' })
   })
 
-  it('latency_ms 达到看门狗上限 → critical/超时（优先于 finish_reason）', () => {
-    const s = modelCallStatus({ latency_ms: 300_000, error_message: '', error_kind: '', finish_reason: 'stop' }, 300_000)
-    expect(s?.level).toBe('critical')
-    expect(s?.label).toBe('超时')
-    expect(s?.detail).toBe('达到 LLM 看门狗上限（5 分钟），未获得响应')
-  })
-
-  // 上限以系统配置为准：页面不另记一个出厂值，详情里写的是实际生效的值。
-  it('上限未知时不判超时；上限不同时同一个耗时的结论与文案都跟着变', () => {
+  // 看门狗超时的调用在后端一律以失败落库（带错误正文）：没有错误的行就是成功返回了结果。
+  // 曾拿「当前」看门狗配置与历史耗时比，配置调低之后，成功拿到结果的历史调用被标成「超时、未获得响应」。
+  it('没有错误的行不按耗时推断超时，无论耗时多长', () => {
     const row = { latency_ms: 300_000, error_message: '', error_kind: '', finish_reason: 'stop' }
     expect(modelCallStatus(row)).toBeNull()
-    expect(modelCallStatus(row, 600_000)).toBeNull()
-    expect(modelCallStatus({ ...row, latency_ms: 120_000 }, 120_000)?.detail).toBe(
-      '达到 LLM 看门狗上限（2 分钟），未获得响应',
-    )
   })
 
   it('finish_reason=length → warn/截断', () => {

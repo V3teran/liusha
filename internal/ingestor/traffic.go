@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -50,6 +51,10 @@ type ConversationCreator interface {
 // 有界 → 满时 SubmitInternal 返 false，handler 回 503 给沙箱明确背压信号。
 const internalQueueSize = 1024
 
+// internalDrainTimeout 是停机时排空 internal 队列剩余流量的时限：排空协程退出前把已收下的
+// 流量落库，没排完的记条数（runner 的停机宽限有限，不能为它无限等）。
+const internalDrainTimeout = 5 * time.Second
+
 // Stream 消费参数：消费组是多副本共享的负载均衡单元；每次读取的条数、阻塞等待与出错后的
 // 重试间隔是读取循环的内部机制。
 const (
@@ -82,15 +87,18 @@ const (
 
 // Traffic 是流量入口的 Stream 消费者。
 type Traffic struct {
-	rdb           *redis.Client
-	stream        string
-	group         string
-	name          string
-	internalCh    chan *proxy.TrafficSnapshot
-	readBatch     int64
-	readBlock     time.Duration
-	retryDelay    time.Duration
-	recreateDelay time.Duration
+	rdb        *redis.Client
+	stream     string
+	group      string
+	name       string
+	internalCh chan *proxy.TrafficSnapshot
+	// internalMu 守住 internalClosed 与入队：排空协程退出时关闸，之后 SubmitInternal 一律拒收。
+	internalMu     sync.RWMutex
+	internalClosed bool
+	readBatch      int64
+	readBlock      time.Duration
+	retryDelay     time.Duration
+	recreateDelay  time.Duration
 
 	assignments   *assignment.Store   // 聚合建代理捕获 assignment（一切 task 皆属某 assignment）
 	tasks         *task.Store         // 代理捕获 task 建/查
@@ -161,8 +169,14 @@ func NewTraffic(ctx context.Context, deps Deps) (*Traffic, error) {
 }
 
 // SubmitInternal 把 active 沙箱抓的 internal 流量直接入进程内队列（非阻塞），跳过 redis。
-// 返回 false 表示队列已满——调用方（runner 的流量回灌接口 NewIngestHandler）据此回 503，给沙箱背压信号。
+// 返回 false 表示没有收下：队列已满，或已停机关闸（排空协程已退出，入队也没人取）——调用方
+// （runner 的流量回灌接口 NewIngestHandler）据此回 503，沙箱知道没送达。
 func (t *Traffic) SubmitInternal(snap *proxy.TrafficSnapshot) bool {
+	t.internalMu.RLock()
+	defer t.internalMu.RUnlock()
+	if t.internalClosed {
+		return false
+	}
 	select {
 	case t.internalCh <- snap:
 		return true
@@ -171,14 +185,39 @@ func (t *Traffic) SubmitInternal(snap *proxy.TrafficSnapshot) bool {
 	}
 }
 
-// drainInternal 消费进程内 internal 队列 → handleInternalSnap 落库。ctx 取消即返回。
+// drainInternal 消费进程内 internal 队列 → handleInternalSnap 落库。ctx 取消时先关闸（之后
+// 不再收下新流量），再在时限内把已收下的排空，没排完的记条数——已回过 200 的流量不能悄悄丢。
 func (t *Traffic) drainInternal(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			t.closeInternal()
 			return
 		case snap := <-t.internalCh:
 			t.handleInternalSnap(ctx, snap)
+		}
+	}
+}
+
+// closeInternal 关闸并在时限内排空 internal 队列的剩余流量。
+func (t *Traffic) closeInternal() {
+	t.internalMu.Lock()
+	t.internalClosed = true
+	t.internalMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), internalDrainTimeout)
+	defer cancel()
+	for {
+		select {
+		case snap := <-t.internalCh:
+			if ctx.Err() != nil {
+				t.logger.Warn().Int("dropped", len(t.internalCh)+1).
+					Msg("停机排空 internal 流量超时，剩余流量未落库")
+				return
+			}
+			t.handleInternalSnap(ctx, snap)
+		default:
+			return
 		}
 	}
 }
@@ -388,7 +427,8 @@ func (t *Traffic) handleExternalSnap(ctx context.Context, snap *proxy.TrafficSna
 // 建 task → 领取该 host 未消费流量（traffic_task 关联）→ 按领到的流量定稿任务目标 → 绑会话 → enqueue。
 //
 // 领取跨实例幂等（见 traffic.ProxyStore.ClaimUnconsumedByHost）。领到 0 条说明流量已被
-// 别的 task 消费或全部滞留锁定，回滚建的 task（abort）避免空任务。
+// 别的 task 消费或全部滞留锁定，回滚建的 task（abort）避免空任务。领满一批而库里仍有剩余时
+// 为剩余流量重开窗口（reopenForBacklog）。
 func (t *Traffic) spawnProxyTask(ctx context.Context, host string) {
 	// 代理捕获的任务用缺省场景；缺省场景被用户停用或删除时即无场景。读取失败（库故障）时放弃
 	// 这次下发：流量保持未消费，下一批到来时重试——不能因读失败建出无场景的任务（快照一旦落定，
@@ -435,6 +475,7 @@ func (t *Traffic) spawnProxyTask(ctx context.Context, host string) {
 		_, _ = t.tasks.Abort(ctx, tk.ID, "无未消费流量可分析")
 		return
 	}
+	t.reopenForBacklog(ctx, taskLogger, host, claimed)
 
 	// 取本批已认领流量的清单（供首条任务说明列出 method/path/status）；失败则降级为空清单
 	// （首条说明仍显示条数，只是列不出明细），不阻塞分析。
@@ -457,6 +498,30 @@ func (t *Traffic) spawnProxyTask(ctx context.Context, host string) {
 	conversationLogger.Info().
 		Str("host", host).Int64("traffic", claimed).
 		Msg("代理捕获 task 已建并入 executor 队列")
+}
+
+// reopenForBacklog 在领满一批后为该 host 的剩余流量重开窗口（见 aggregator.reopen）：
+// 窗口在抢锁时就清零了，不重开的话剩余行永远等不到触发。没领满说明已经领空，恰好领满而库里
+// 没有剩余也不重开——否则超时补偿会再建一个领不到流量的空任务。失败只告警：剩余行仍在库里，
+// 该 host 的下一条新流量会开窗口把它们一并领走。
+func (t *Traffic) reopenForBacklog(ctx context.Context, logger zerolog.Logger, host string, claimed int64) {
+	batch := t.agg.batchN()
+	if claimed < int64(batch) {
+		return
+	}
+	remaining, err := t.proxyStore.CountUnconsumedByHost(ctx, host, batch)
+	if err != nil {
+		logger.Warn().Err(err).Str("host", host).Msg("查询剩余代理流量失败（剩余流量等下一条新流量开窗口）")
+		return
+	}
+	if remaining == 0 {
+		return
+	}
+	if err := t.agg.reopen(ctx, host, remaining); err != nil {
+		logger.Warn().Err(err).Str("host", host).Msg("为剩余代理流量重开窗口失败（剩余流量等下一条新流量开窗口）")
+		return
+	}
+	logger.Info().Str("host", host).Int64("remaining", remaining).Msg("本批之外仍有积压，已为剩余流量重开窗口")
 }
 
 // handleInternalSnap 处理沙盒自产流量：按 run 反查 task_id，落 agent_traffic，不 enqueue。

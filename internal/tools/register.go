@@ -46,7 +46,7 @@ func BuildTools(deps Deps, names []string) []registry.Tool {
 	}
 	// http_request（带抓流的 typed HTTP——晋升链复现原语的采集前端，mitm 缺位时的对位物）
 	if deps.AgentStore != nil {
-		add(newHTTPRequestTool(deps, constants.ToolTimeoutQuick))
+		add(newHTTPRequestTool(deps)) // 外层时限由单次请求上限推导（timeout_seconds 至多 120 秒）
 	}
 
 	// sandbox（命令执行慢且不安全，浏览器更慢）

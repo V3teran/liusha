@@ -23,6 +23,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/explorationgraph"
+	"github.com/V3teran/liusha/internal/framework/core"
 	fwllm "github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/task"
 )
@@ -32,18 +33,25 @@ type TaskReader interface {
 	GetByID(ctx context.Context, id string) (task.Task, error)
 }
 
+// GraphReader 是沉淀读取探索图所需的方法。
+type GraphReader interface {
+	ListNodesByKind(ctx context.Context, taskID string, kind core.NodeKind) ([]explorationgraph.Node, error)
+	ListEdgesByTask(ctx context.Context, taskID string) ([]explorationgraph.Edge, error)
+	RootObjectiveOf(ctx context.Context, taskID string) (explorationgraph.Node, bool, error)
+}
+
 // Service 是任务经验沉淀服务（runner 装配一次，任务自然收敛后由队列调用）。
 type Service struct {
 	router     *fwllm.Router
 	complexity fwllm.Complexity // 提炼与整合是分析综合，medium 足够
-	graph      *explorationgraph.Store
+	graph      GraphReader
 	tasks      TaskReader
 	corpus     *corpus.Service
 	logger     zerolog.Logger
 }
 
 // New 构造经验沉淀服务。
-func New(router *fwllm.Router, graph *explorationgraph.Store, tasks TaskReader, kb *corpus.Service, logger zerolog.Logger) *Service {
+func New(router *fwllm.Router, graph GraphReader, tasks TaskReader, kb *corpus.Service, logger zerolog.Logger) *Service {
 	return &Service{
 		router:     router,
 		complexity: fwllm.ComplexityMedium,
@@ -67,16 +75,22 @@ func (o Outcome) Total() int { return o.Added + o.Confirmed + o.Revised }
 
 // DistillTask 沉淀一个已自然收敛的任务。任务目标取图上的根目标（运行中调整过也以最终为准），
 // 场景取任务行的快照。没有弯路材料时不调 LLM。LLM 调用挂审计归属（role=distill + taskID）。
+//
+// 沉淀排在队列里，消费时任务可能已被续接（重开）甚至又被终止：图上不再是一段收敛了的过程，
+// 不沉淀。写入前再核对一次——提炼要调一次模型，其间任务同样可能被续接。
 func (s *Service) DistillTask(ctx context.Context, taskID string) (Outcome, error) {
 	ctx = fwllm.WithCallMeta(ctx, fwllm.CallMeta{TaskID: taskID, Role: "distill"})
-	materials := s.collect(ctx, taskID)
+	tk, settled, err := s.completedTask(ctx, taskID)
+	if err != nil || !settled {
+		return Outcome{}, err
+	}
+	materials, err := s.collect(ctx, taskID)
+	if err != nil {
+		return Outcome{}, fmt.Errorf("采集材料: %w", err)
+	}
 	if !hasDetour(materials) {
 		s.logger.Info().Str("task_id", taskID).Msg("任务过程没有付出代价的地方，无可沉淀的经验")
 		return Outcome{}, nil
-	}
-	tk, err := s.tasks.GetByID(ctx, taskID)
-	if err != nil {
-		return Outcome{}, fmt.Errorf("读取任务: %w", err)
 	}
 	root, ok, err := s.graph.RootObjectiveOf(ctx, taskID)
 	if err != nil {
@@ -97,6 +111,9 @@ func (s *Service) DistillTask(ctx context.Context, taskID string) (Outcome, erro
 
 	var out Outcome
 	err = s.corpus.Exclusive(ctx, func(ctx context.Context) error {
+		if _, settled, err := s.completedTask(ctx, taskID); err != nil || !settled {
+			return err
+		}
 		var err error
 		out, err = s.consolidate(ctx, tk, lessons)
 		return err
@@ -107,6 +124,20 @@ func (s *Service) DistillTask(ctx context.Context, taskID string) (Outcome, erro
 	s.logger.Info().Str("task_id", taskID).Int("added", out.Added).Int("confirmed", out.Confirmed).
 		Int("revised", out.Revised).Int("merged", out.Merged).Msg("任务经验沉淀完成")
 	return out, nil
+}
+
+// completedTask 读取任务并报告它是否仍是自然收敛的结局（completed）。不是即不沉淀。
+func (s *Service) completedTask(ctx context.Context, taskID string) (task.Task, bool, error) {
+	tk, err := s.tasks.GetByID(ctx, taskID)
+	if err != nil {
+		return task.Task{}, false, fmt.Errorf("读取任务: %w", err)
+	}
+	if tk.Status != task.StatusCompleted {
+		s.logger.Info().Str("task_id", taskID).Str("status", string(tk.Status)).
+			Msg("任务已不是收敛结局（排队期间被续接或终止），不沉淀")
+		return tk, false, nil
+	}
+	return tk, true, nil
 }
 
 // complete 发一次 LLM 调用并把回复解析进 v。解析失败记日志并返回 ok=false。

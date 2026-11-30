@@ -101,6 +101,9 @@ type Writer interface {
 	AppendMessage(ctx context.Context, conversationID string, role conversation.Role, kind conversation.Kind, content string, metadata json.RawMessage) (conversation.Message, error)
 }
 
+// finalWriteTimeout 是一轮终稿落库与广播的时限（与时间线工具事件同一口径）。
+const finalWriteTimeout = 5 * time.Second
+
 // laneBuffer 是单个 agent 的待发增量双通道桶。
 type laneBuffer struct {
 	text     string
@@ -118,6 +121,11 @@ type Stream struct {
 	mu      sync.Mutex
 	pending map[string]*laneBuffer // agent → 待发增量
 	order   []string               // agent 首次出现序（发布与前端渲染保序）
+
+	// publishMu 把「取走待发增量 → 发出」作为一个整体排队：合批冲刷与一轮的终态共用这一条
+	// 发布序列。只锁 mu 时，冲刷取走增量、锁外发送的空当里终态可以先发出——前端清掉活动气泡
+	// 之后，迟到的增量又把这一轮重新显示成活动中。
+	publishMu sync.Mutex
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -193,6 +201,8 @@ func (s *Stream) registered(agent string) bool {
 // flush 把当前待发增量按 agent 快照后发布（锁内快照、锁外网络调用）。
 // 同 agent 内先发 thinking 后发 text——与模型产出时序一致。
 func (s *Stream) flush() {
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
 	s.mu.Lock()
 	if len(s.pending) == 0 {
 		s.mu.Unlock()
@@ -251,13 +261,16 @@ func (t agentTap) ThinkingDelta(chunk string) {
 	t.s.mu.Unlock()
 }
 
-// Done 结束当前一轮：先冲刷该 agent 的待发增量（保序），再落终态消息并广播。
+// Done 结束当前一轮：先冲刷该 agent 的待发增量（保序），再落终态消息并广播。整个过程排在
+// 发布序列里（见 publishMu）：正在发出的那批增量一定先于终态到达。
 // 终稿为空时仍落一条终态——终态帧是前端清空气泡的信号，不可省。
 func (t agentTap) Done(ctx context.Context, round Round) {
 	if t.s.conversationID == "" {
 		return
 	}
 	round.ID = RoundID(ctx)
+	t.s.publishMu.Lock()
+	defer t.s.publishMu.Unlock()
 	t.s.mu.Lock()
 	buf := t.s.pending[t.agent]
 	delete(t.s.pending, t.agent)
@@ -288,13 +301,17 @@ func (t agentTap) publishFinal(round Round) {
 		t.s.logger.Warn().Err(err).Str("agent", t.agent).Msg("reasoning 元数据序列化失败")
 		return
 	}
-	msg, err := t.s.writer.AppendMessage(t.s.ctx, t.s.conversationID,
+	// 落库与广播用自己的时限，不沿用流的生命周期：流关闭之后才结束的一轮照样落库（终态帧是
+	// 前端清空气泡的信号），库卡住时也不把这一轮的 agent 一直挂住。
+	ctx, cancel := context.WithTimeout(context.Background(), finalWriteTimeout)
+	defer cancel()
+	msg, err := t.s.writer.AppendMessage(ctx, t.s.conversationID,
 		conversation.RoleAssistant, conversation.KindEvent, textx.TruncateRunes(round.Summary, maxSummaryRunes, "…（截断）"), meta)
 	if err != nil {
 		t.s.logger.Warn().Err(err).Str("agent", t.agent).Msg("reasoning 终稿落库失败（气泡清理将延迟到重连）")
 		return
 	}
-	if err := t.s.pub.PublishMessage(t.s.ctx, t.s.conversationID, msg); err != nil {
+	if err := t.s.pub.PublishMessage(ctx, t.s.conversationID, msg); err != nil {
 		t.s.logger.Warn().Err(err).Str("agent", t.agent).Msg("reasoning 终态广播失败（重连补历史可见）")
 	}
 }

@@ -7,7 +7,7 @@ import (
 
 // login_limiter.go：登录/初始化端点的内存防爆破限流。
 //
-// 三维度计数，任一维度触发锁定即拒绝：
+// 三维度计数（放行即记一次尝试，成功登录清零——计的是没有成功的尝试），任一维度触发锁定即拒绝：
 //   - 组合维度（username+IP，阈值 comboLockFails）：常态防爆破——同一来源对同一账号反复试错；
 //   - 账号维度（username，阈值 usernameLockFails）：防轮换来源绕过——分布式/伪造 XFF 轮换
 //     时组合维度形同虚设，账号维度兜底，保证对单一账号的尝试速率仍有硬上限；
@@ -50,25 +50,22 @@ func comboKey(username, ip string) string { return "c:" + username + "|" + ip }
 func accountKey(username string) string   { return "u:" + username }
 func sourceKey(ip string) string          { return "ip:" + ip }
 
-// allow 报告该 username+IP 当前是否放行（三个维度都未处于锁定期）。
-func (l *loginLimiter) allow(username, ip string) bool {
+// admit 在三个维度都未锁定时放行，并当即为三个维度各记一次尝试；成功登录经 reset 清零。
+// 放行与记账在同一把锁里：先放行、校验失败后再记账，并发的一批请求会在任何一次记账之前
+// 全部进入高成本的密码校验，同时发多少个请求就是多少次猜测。
+func (l *loginLimiter) admit(username, ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.unlocked(comboKey(username, ip)) &&
-		l.unlocked(accountKey(username)) &&
-		l.unlocked(sourceKey(ip))
-}
-
-// fail 记一次凭据失败，三个维度同时累计；各自达到阈值即进入锁定期并重新计数。
-func (l *loginLimiter) fail(username, ip string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	if !l.unlocked(comboKey(username, ip)) || !l.unlocked(accountKey(username)) || !l.unlocked(sourceKey(ip)) {
+		return false
+	}
 	l.bump(comboKey(username, ip), comboLockFails)
 	l.bump(accountKey(username), usernameLockFails)
 	l.bump(sourceKey(ip), ipLockFails)
 	if len(l.fails) > pruneThreshold {
 		l.pruneLocked()
 	}
+	return true
 }
 
 // retryAfter 返回三个维度中最长的剩余锁定秒数；未锁定返回 0。
@@ -101,7 +98,7 @@ func (l *loginLimiter) unlocked(key string) bool {
 	return st == nil || time.Now().After(st.blockedTill)
 }
 
-// bump 累计一次失败并在达阈值时进入锁定期。
+// bump 累计一次尝试并在达阈值时进入锁定期。
 func (l *loginLimiter) bump(key string, threshold int) {
 	st := l.fails[key]
 	if st == nil {

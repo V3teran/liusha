@@ -231,6 +231,15 @@ func toChatCompletionsTools(tools []ToolSchema) ([]openai.Tool, error) {
 	return out, nil
 }
 
+// fromChatCompletionsUsage 把协议的用量换成内部 Usage（流式与非流式同一口径）。
+func fromChatCompletionsUsage(u openai.Usage) Usage {
+	out := Usage{InTokens: u.PromptTokens, OutTokens: u.CompletionTokens}
+	if u.PromptTokensDetails != nil {
+		out.CachedTokens = u.PromptTokensDetails.CachedTokens
+	}
+	return out
+}
+
 // fromChatCompletionsResponse 把 ChatCompletionResponse 转成内部 Result。
 func fromChatCompletionsResponse(resp openai.ChatCompletionResponse, provider, model string) Result {
 	choice := resp.Choices[0]
@@ -239,13 +248,7 @@ func fromChatCompletionsResponse(resp openai.ChatCompletionResponse, provider, m
 		FinishReason: string(choice.FinishReason),
 		Provider:     provider,
 		Model:        model,
-		Usage: Usage{
-			InTokens:  resp.Usage.PromptTokens,
-			OutTokens: resp.Usage.CompletionTokens,
-		},
-	}
-	if resp.Usage.PromptTokensDetails != nil {
-		res.Usage.CachedTokens = resp.Usage.PromptTokensDetails.CachedTokens
+		Usage:        fromChatCompletionsUsage(resp.Usage),
 	}
 	for _, tc := range choice.Message.ToolCalls {
 		res.ToolCalls = append(res.ToolCalls, ToolCall{

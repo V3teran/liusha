@@ -97,11 +97,16 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
     try {
       if (convId) {
         const beforeSeq = lastSeq
+        const sentBrief = brief
         // 已绑定任务的会话沿用任务自己的场景，不带场景字段。
         await (scenarioControl?.mode === 'pick'
           ? followUp(convId, brief, attachments, scenario ?? undefined)
           : followUp(convId, brief, attachments))
-        setBrief('')
+        // 发出的那段已送达：输入框里还是它才清（期间又输入了新内容就留着）
+        setBrief((cur) => (cur === sentBrief ? '' : cur))
+        // 回执属于发出它的对话：在途期间切走了，补拉、思考态与附件都不碰正在看的这个对话
+        // （回到那个对话时整段重载，消息自然在）
+        if (convIdRef.current !== convId) return
         setAttachments([])
         beginThinking()
         onAppended(beforeSeq)

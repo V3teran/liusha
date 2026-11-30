@@ -43,39 +43,41 @@ func readContent(n explorationgraph.Node) statement {
 	return c
 }
 
-// collect 从探索图汇集提炼材料。读失败只告警并让对应的桶缺席——沉淀尽力而为。
-func (s *Service) collect(ctx context.Context, taskID string) []material {
-	var detours, results, facts, yielded []string
+// collect 从探索图汇集提炼材料。任何一类读失败即报错：缺了的那一类可能正是唯一的弯路，
+// 把没采全当成「没有弯路」会以成功结束、队列不再重试。
+func (s *Service) collect(ctx context.Context, taskID string) ([]material, error) {
+	var detours, results, facts []string
 
-	if nodes, err := s.graph.ListNodesByKind(ctx, taskID, core.KindObservation); err != nil {
-		s.logger.Warn().Err(err).Msg("读取观察节点失败（事实与证伪的主张缺席）")
-	} else {
-		for _, n := range nodes {
-			c := readContent(n)
-			switch {
-			case c.Statement == "":
-			case n.IsFact():
-				facts = append(facts, "确认的事实："+c.Statement)
-			case n.HasVerificationStatus(explorationgraph.VerificationRefuted):
-				detours = append(detours, refutedText(c.Statement, n.RefuteReason(), n.RefuteDetail()))
-			}
+	observations, err := s.graph.ListNodesByKind(ctx, taskID, core.KindObservation)
+	if err != nil {
+		return nil, fmt.Errorf("读取观察节点: %w", err)
+	}
+	for _, n := range observations {
+		c := readContent(n)
+		switch {
+		case c.Statement == "":
+		case n.IsFact():
+			facts = append(facts, "确认的事实："+c.Statement)
+		case n.HasVerificationStatus(explorationgraph.VerificationRefuted):
+			detours = append(detours, refutedText(c.Statement, n.RefuteReason(), n.RefuteDetail()))
 		}
 	}
 
-	if nodes, err := s.graph.ListNodesByKind(ctx, taskID, core.KindResult); err != nil {
-		s.logger.Warn().Err(err).Msg("读取结果节点失败（坐实的结果缺席）")
-	} else {
-		for _, n := range nodes {
-			if c := readContent(n); c.Statement != "" {
-				results = append(results, "坐实的结果："+c.Statement)
-			}
+	resultNodes, err := s.graph.ListNodesByKind(ctx, taskID, core.KindResult)
+	if err != nil {
+		return nil, fmt.Errorf("读取结果节点: %w", err)
+	}
+	for _, n := range resultNodes {
+		if c := readContent(n); c.Statement != "" {
+			results = append(results, "坐实的结果："+c.Statement)
 		}
 	}
 
-	actionDetours, actionYields := s.actionMaterials(ctx, taskID)
-	detours = append(detours, actionDetours...)
-	yielded = append(yielded, actionYields...)
-	return assembleMaterials(detours, results, facts, yielded)
+	actionDetours, yielded, err := s.actionMaterials(ctx, taskID, observations)
+	if err != nil {
+		return nil, err
+	}
+	return assembleMaterials(append(detours, actionDetours...), results, facts, yielded), nil
 }
 
 func refutedText(st, reason, detail string) string {
@@ -87,22 +89,15 @@ func refutedText(st, reason, detail string) string {
 }
 
 // actionMaterials 按动作的结局分类：失败、被否决、做完却没有产出任何观察的是弯路；有产出的
-// 是正路（附产出数）。被中止与尚未结束的动作不入材料。
-func (s *Service) actionMaterials(ctx context.Context, taskID string) (detours, yielded []string) {
+// 是正路（附产出数）。被中止与尚未结束的动作不入材料。obs 是任务的全部观察节点。
+func (s *Service) actionMaterials(ctx context.Context, taskID string, obs []explorationgraph.Node) (detours, yielded []string, err error) {
 	actions, err := s.graph.ListNodesByKind(ctx, taskID, core.KindAction)
 	if err != nil {
-		s.logger.Warn().Err(err).Msg("读取动作节点失败（动作的结局缺席）")
-		return nil, nil
+		return nil, nil, fmt.Errorf("读取动作节点: %w", err)
 	}
 	edges, err := s.graph.ListEdgesByTask(ctx, taskID)
 	if err != nil {
-		s.logger.Warn().Err(err).Msg("读取边失败（动作的产出缺席）")
-		return nil, nil
-	}
-	obs, err := s.graph.ListNodesByKind(ctx, taskID, core.KindObservation)
-	if err != nil {
-		s.logger.Warn().Err(err).Msg("读取观察节点失败（动作的产出缺席）")
-		return nil, nil
+		return nil, nil, fmt.Errorf("读取边: %w", err)
 	}
 	isObs := make(map[string]bool, len(obs))
 	for _, o := range obs {
@@ -136,7 +131,7 @@ func (s *Service) actionMaterials(ctx context.Context, taskID string) (detours, 
 			}
 		}
 	}
-	return detours, yielded
+	return detours, yielded, nil
 }
 
 // assembleMaterials 按桶优先级组装并编号：弯路、结果、事实、有产出的动作。单条截断；预算

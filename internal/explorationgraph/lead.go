@@ -215,12 +215,7 @@ func deriveLeads(observations, actions []Node, edges []Edge) []Lead {
 		return nil
 	}
 	// 创建先后是推导的契约之一，不依赖存储的返回顺序；同一时刻创建的按 ID 定序，结果确定。
-	slices.SortStableFunc(leads, func(a, b Lead) int {
-		if byTime := a.CreatedAt.Compare(b.CreatedAt); byTime != 0 {
-			return byTime
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
+	slices.SortStableFunc(leads, func(a, b Lead) int { return compareCreation(&a.Node, &b.Node) })
 	actionByID := make(map[string]*Node, len(actions))
 	for i := range actions {
 		actionByID[actions[i].ID] = &actions[i]
@@ -247,16 +242,28 @@ func deriveLeads(observations, actions []Node, edges []Edge) []Lead {
 		}
 	}
 
-	// 同一陈述 → 报出过它的动作：判断一次跟进有没有留下新东西时，别的动作已经报过同一
-	// 陈述的观察不算新。
-	reporters := map[string]map[string]bool{}
+	// 同一陈述 → 报出过它的观察（按创建先后）：判断一次跟进有没有留下新东西时，报出那一刻
+	// 别的动作已经报过同一陈述的观察不算新。只看报出之前的——后来别的动作复述同一事实，
+	// 不能反过来抹掉早先那次跟进的结局。
+	reports := map[string][]*Node{}
 	for i := range observations {
 		if statement := observations[i].Statement(); statement != "" {
-			if reporters[statement] == nil {
-				reporters[statement] = map[string]bool{}
-			}
-			reporters[statement][producer[observations[i].ID]] = true
+			reports[statement] = append(reports[statement], &observations[i])
 		}
+	}
+	for _, list := range reports {
+		slices.SortStableFunc(list, compareCreation)
+	}
+	novel := func(obs *Node) bool {
+		for _, earlier := range reports[obs.Statement()] {
+			if compareCreation(earlier, obs) >= 0 {
+				return true
+			}
+			if producer[earlier.ID] != producer[obs.ID] {
+				return false
+			}
+		}
+		return true
 	}
 
 	for i := range leads {
@@ -278,7 +285,7 @@ func deriveLeads(observations, actions []Node, edges []Edge) []Lead {
 			case StateOpen, StateRunning:
 				lead.InFlight = true
 			case StateCompleted:
-				concluded, progressed := pursuitOutcome(produced[action.ID], obsByID, producer, reporters)
+				concluded, progressed := pursuitOutcome(produced[action.ID], obsByID, novel)
 				switch {
 				case concluded:
 					lead.close(ClosureConcluded, "")
@@ -302,8 +309,9 @@ func deriveLeads(observations, actions []Node, edges []Edge) []Lead {
 
 // pursuitOutcome 判定一次已完成的跟进把线索推到了哪一步：报出了主张即有结论；没有主张
 // 但留下了新东西（新的线索、别处没报过的事实）即推进了；什么都没留下即干涸。杂记
-// （note）不算新东西——它是兜底类别，动作零观察完结时系统补的执行总结也落在这里。
-func pursuitOutcome(observationIDs []string, obsByID map[string]*Node, producer map[string]string, reporters map[string]map[string]bool) (concluded, progressed bool) {
+// （note）不算新东西——它是兜底类别，动作零观察完结时系统补的执行总结也落在这里。novel
+// 判定一条事实在报出时是否别处还没报过。
+func pursuitOutcome(observationIDs []string, obsByID map[string]*Node, novel func(*Node) bool) (concluded, progressed bool) {
 	for _, id := range observationIDs {
 		obs, ok := obsByID[id]
 		if !ok {
@@ -315,11 +323,19 @@ func pursuitOutcome(observationIDs []string, obsByID map[string]*Node, producer 
 		case obs.IsLead():
 			progressed = true
 		case !obs.IsFact() || !informativeCategory(obs.Category()):
-		case len(reporters[obs.Statement()]) <= 1:
+		case novel(obs):
 			progressed = true
 		}
 	}
 	return false, progressed
+}
+
+// compareCreation 按创建先后给节点定序，同一时刻创建的按 ID 定序（结果确定）。
+func compareCreation(a, b *Node) int {
+	if byTime := a.CreatedAt.Compare(b.CreatedAt); byTime != 0 {
+		return byTime
+	}
+	return strings.Compare(a.ID, b.ID)
 }
 
 // informativeCategory 判断观察类别是否陈述了世界的状态：对象清单与三类机制事实是，

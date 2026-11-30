@@ -7,18 +7,17 @@ interface ModelCallTableProps {
   loading: boolean
   hasFilter: boolean
   showProvider: boolean
-  llmTimeoutMs?: number
   meta: ModelCallTableMeta
   onRowClick: (row: ModelCallSummary) => void
 }
 
 // 密集审计表：列定义在 modelCallColumns 单点声明，表外壳走 DataTable 通用组件。
-export function ModelCallTable({ rows, loading, hasFilter, showProvider, llmTimeoutMs, meta, onRowClick }: ModelCallTableProps) {
+export function ModelCallTable({ rows, loading, hasFilter, showProvider, meta, onRowClick }: ModelCallTableProps) {
   return (
     <DataTable
       ariaLabel="LLM 调用列表"
       rows={rows}
-      columns={buildModelCallColumns(showProvider, llmTimeoutMs) as never}
+      columns={buildModelCallColumns(showProvider) as never}
       stickyHeader
       loading={loading}
       hasFilter={hasFilter}

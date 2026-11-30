@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/V3teran/liusha/internal/agentrun"
 	"github.com/V3teran/liusha/internal/assignment"
 	"github.com/V3teran/liusha/internal/attachment"
@@ -306,9 +308,11 @@ func (s *Service) appendTaskStatus(ctx context.Context, conversationID, status, 
 // 单发（createTask，建单元素 assignment 后展开 1 条）与批量/定时（Scheduler，建多元素
 // assignment 后逐条展开）复用同一份展开逻辑，只是 assignment 的建法不同（单发 vs 批量/cron）。
 //
-// 任务目标 = brief + 附件清单。attachments 是随消息提交的附件引用（可空）：task 落位后
-// 整批搬进 inbox（路径含任务 ID，所以先建任务），清单（沙盒路径）追加进目标——agent 从
-// 目标里直接拿到可读路径。标题与批次名取自 brief，不含清单。
+// 任务目标 = brief + 附件清单。attachments 是随消息提交的附件引用（可空）：先定下任务 ID、
+// 把附件整批搬进它的 inbox（路径含任务 ID），清单（沙盒路径）追加进目标，再以完整目标建
+// 任务——agent 从目标里直接拿到可读路径。任务一入库就是可领取、可恢复的：先建任务再补
+// 清单，落位或补写失败时请求报错，恢复监控却会把这条目标残缺的任务当成搁浅任务开跑。
+// 标题与批次名取自 brief，不含清单。
 // userMsgSeq 是携带这批附件的用户消息 seq（0 = 无会话消息）：落位后据它改写
 // 消息 metadata 的引用路径（暂存 → inbox），时间线芯片随之指向文件的新家。
 func (s *Service) expandItem(ctx context.Context, assignmentID, brief, conversationID string, attachments []attachment.Ref, userMsgSeq int64, sc *task.Scenario) (string, string, error) {
@@ -317,9 +321,23 @@ func (s *Service) expandItem(ctx context.Context, assignmentID, brief, conversat
 	if err := s.requireLLMReady(ctx); err != nil {
 		return "", "", err
 	}
+	taskID := uuid.NewString()
+	goal := brief
+	var materialized []attachment.Ref
+	if len(attachments) > 0 {
+		var err error
+		if materialized, err = s.materialize(conversationID, assignmentID, taskID, attachments); err != nil {
+			return "", "", err
+		}
+		goal += s.Attachments.Manifest(materialized)
+		if err := task.ValidateGoal(goal); err != nil {
+			return "", "", err
+		}
+	}
 	tk, err := s.Tasks.Create(ctx, task.NewParams{
+		ID:           taskID,
 		AssignmentID: assignmentID,
-		Goal:         brief,
+		Goal:         goal,
 		Scenario:     sc,
 	})
 	if err != nil {
@@ -333,18 +351,7 @@ func (s *Service) expandItem(ctx context.Context, assignmentID, brief, conversat
 		}
 	}
 
-	goal := brief
-	if len(attachments) > 0 {
-		materialized, err := s.materialize(conversationID, assignmentID, tk.ID, attachments)
-		if err != nil {
-			return "", "", err
-		}
-		goal += s.Attachments.Manifest(materialized)
-		s.relinkMessageAttachments(ctx, conversationID, userMsgSeq, materialized)
-		if err := s.Tasks.SetGoal(ctx, tk.ID, goal); err != nil {
-			return "", "", fmt.Errorf("写入附件清单: %w", err)
-		}
-	}
+	s.relinkMessageAttachments(ctx, conversationID, userMsgSeq, materialized)
 
 	tid, err := s.enqueuePlannerRun(ctx, tk.ID, conversationID)
 	if err != nil {
@@ -492,19 +499,13 @@ func (s *Service) TerminateTask(ctx context.Context, taskID string) error {
 
 // DeleteConversation 满足 httpapi.ConversationDeleter：删会话+消息，但关联 task 仍在跑时拒删。
 // 「先停后删」的服务端把关——返回 httpapi.ErrConversationTaskActive → handler 映射 409。
-// 防「删了会话、扫描脱缰后台跑、UI 再停不掉、还在烧 token」的孤儿：不变量在服务端守，不靠前端。
-// 仅在确证 active 时拦截；无 task / 终态 / task 读不到则照常删。
+// 防「删了会话、任务脱缰后台跑、UI 再停不掉、还在烧 token」的孤儿：不变量在服务端守，不靠前端；
+// 判定与删除同事务、与续接串行（见 conversation.Store.DeleteConversation）。
 func (s *Service) DeleteConversation(ctx context.Context, conversationID string) error {
-	fetched, err := s.Conversations.GetConversation(ctx, conversationID)
-	if err != nil {
-		return err
-	}
-	if fetched.TaskID != "" {
-		if tk, gerr := s.Tasks.GetByID(ctx, fetched.TaskID); gerr == nil && tk.Status == task.StatusActive {
+	if err := s.Conversations.DeleteConversation(ctx, conversationID); err != nil {
+		if errors.Is(err, conversation.ErrTaskActive) {
 			return httpapi.ErrConversationTaskActive
 		}
-	}
-	if err := s.Conversations.DeleteConversation(ctx, conversationID); err != nil {
 		return err
 	}
 	// 会话删除收口：暂存区附件随会话消失（从未随消息下发的中转件没有存在意义）。
@@ -563,7 +564,7 @@ func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attac
 	// 纯附件消息先折算再分类——空文本分类是噪音输入，且必须与 StartChatTask
 	// 同一口径（同一份折算规则喂给意图闸，两条入口不各判各的）。
 	content = effectiveBrief(content, attachments)
-	kind, err := s.classifyIntent(ctx, conversationID, content)
+	kind, err := s.classifyIntent(ctx, conversationID, userMsgSeq, content)
 	if err != nil {
 		// 会话内入口无 HTTP 响应可承载失败——发可见提示，不静默降级 qa
 		// （那会把用户的动作请求悄悄变成聊天回答）。
@@ -572,22 +573,27 @@ func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attac
 	}
 	isAction := kind == intent.Action
 
-	// 纯聊天会话（无 task）：action 升级为扫描（建 task + 绑会话）；否则通用助手回答。
+	// 纯聊天会话（无 task）：action 升级为任务（建 task + 绑会话）；否则通用助手回答。
 	if taskID == "" {
 		if !isAction {
-			if err := chat.New(s).Answer(ctx, conversationID, s.withInlineTexts(content, conversationID, "", "", attachments)); err != nil {
+			if err := chat.New(s).Answer(ctx, conversationID, userMsgSeq, s.withInlineTexts(content, conversationID, "", "", attachments)); err != nil {
 				chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("纯聊天回答失败")
 				s.publishNotice(ctx, conversationID, "（回答生成失败，请重试）")
 			}
 			return
 		}
-		if _, _, err := s.createTask(ctx, content, conversationID, attachments, userMsgSeq, sc); err != nil {
-			chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("扫描下发失败")
+		linked, err := s.startTaskForConversation(ctx, conversationID, content, attachments, userMsgSeq, sc)
+		if err != nil {
+			chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("任务下发失败")
 			s.publishNotice(ctx, conversationID, "（任务下发失败："+err.Error()+"）")
 			return
 		}
-		go s.genTitle(conversationID, content) //nolint:gosec // G118：标题生成独立生命周期
-		return
+		if linked == "" {
+			go s.genTitle(conversationID, content) //nolint:gosec // G118：标题生成独立生命周期
+			return
+		}
+		// 同一对话里先到的消息已建了任务：这条按已绑任务的追加语义处理
+		taskID = linked
 	}
 
 	// 已绑 task 的会话：action → 追加到同一 task 的目标（finding 累积，不新建）；qa → 就已有 finding 提问。
@@ -609,10 +615,30 @@ func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attac
 		}
 		return
 	}
-	if err := qa.New(s).Answer(ctx, conversationID, taskID, s.withInlineTexts(content, conversationID, taskID, tk.AssignmentID, attachments)); err != nil {
+	if err := qa.New(s).Answer(ctx, conversationID, taskID, userMsgSeq, s.withInlineTexts(content, conversationID, taskID, tk.AssignmentID, attachments)); err != nil {
 		chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("qa 回答失败")
 		s.publishNotice(ctx, conversationID, "（回答生成失败，请重试）")
 	}
+}
+
+// startTaskForConversation 在对话级分流锁下为纯聊天对话建任务：先重读对话，若同一对话里
+// 先到的消息已经建了任务（两条要执行的消息接连发出，分类时都读到「还没有任务」），不再另建，
+// 返回那个任务的 ID 交调用方按追加语义处理；否则建任务并返回空串。
+func (s *Service) startTaskForConversation(ctx context.Context, conversationID, content string, attachments []attachment.Ref, userMsgSeq int64, sc *task.Scenario) (string, error) {
+	linked := ""
+	err := s.Conversations.ExclusiveDispatch(ctx, conversationID, func(ctx context.Context) error {
+		fetched, err := s.Conversations.GetConversation(ctx, conversationID)
+		if err != nil {
+			return err
+		}
+		if fetched.TaskID != "" {
+			linked = fetched.TaskID
+			return nil
+		}
+		_, _, err = s.createTask(ctx, content, conversationID, attachments, userMsgSeq, sc)
+		return err
+	})
+	return linked, err
 }
 
 // attachmentMeta 把附件引用序列化进用户消息 metadata（时间线渲染芯片 + 回看）。
@@ -932,12 +958,12 @@ func (s *Service) StartChatTask(ctx context.Context, brief string, attachments [
 		return "", "", fmt.Errorf("append user message: %w", err)
 	}
 
-	kind, clsErr := s.classifyIntent(ctx, conversationID, dispatchBrief)
+	kind, clsErr := s.classifyIntent(ctx, conversationID, msg.Seq, dispatchBrief)
 	if clsErr != nil {
 		return conversationID, "", clsErr
 	}
 	if kind != intent.Action {
-		go s.answerChatAsync(conversationID, s.withInlineTexts(dispatchBrief, conversationID, "", "", attachments)) //nolint:gosec // G118：回答独立于请求生命周期
+		go s.answerChatAsync(conversationID, msg.Seq, s.withInlineTexts(dispatchBrief, conversationID, "", "", attachments)) //nolint:gosec // G118：回答独立于请求生命周期
 		return conversationID, "", nil
 	}
 
@@ -958,22 +984,14 @@ const (
 	recentTurnMaxRunes = 4000 // 单条钳制 rune（与时间线落库截断同口径）
 )
 
-// History 满足 chat/qa.Deps：取会话的对话上文。LatestMessages 取最近 N 条
-// 真实对话消息（agent 过程事件天然排除），从最新往回收纳、超总预算丢最旧，
-// 最后剔除与当前消息内容相同的末条 user（当前消息已由入口先落库，避免重复
-// 进上下文——按内容自尾匹配对重复消息同样正确）。
-func (s *Service) History(ctx context.Context, conversationID, excludeContent string) ([]fwllm.Message, error) {
-	msgs, err := s.Conversations.LatestMessages(ctx, conversationID, recentTurnCount+1)
+// History 满足 chat/qa.Deps：取会话里当前消息（序号 beforeSeq）之前的对话上文。LatestMessages
+// 取最近 N 条真实对话消息（agent 过程事件天然排除），从最新往回收纳、超总预算丢最旧。当前
+// 消息已由入口先落库，按序号截在它之前——不按正文排除：交给回答的文本可能拼接过附件，同一
+// 对话也可能接连发出同文消息。
+func (s *Service) History(ctx context.Context, conversationID string, beforeSeq int64) ([]fwllm.Message, error) {
+	msgs, err := s.Conversations.LatestMessages(ctx, conversationID, beforeSeq, recentTurnCount)
 	if err != nil {
 		return nil, err
-	}
-	// 自尾剔除当前消息（末条 content 相同的 user；按元素删除而非截断，
-	// 保住其后可能存在的并发消息）
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == conversation.RoleUser && msgs[i].Content == excludeContent {
-			msgs = append(msgs[:i], msgs[i+1:]...)
-			break
-		}
 	}
 	// 从最新往回收纳，超预算即止（丢最旧保最新）
 	kept := make([]fwllm.Message, 0, len(msgs))
@@ -996,14 +1014,14 @@ func (s *Service) History(ctx context.Context, conversationID, excludeContent st
 // classifyIntent 用 simple 档模型判定消息意图。provider 不可用返回显式 error
 // （入口方自行决定报错还是提示），不静默降级 qa。会话上文读取失败仅告警并
 // 去上文分类——分类闸失明才是主功能失效，上文只是指代消解的增强。
-func (s *Service) classifyIntent(ctx context.Context, conversationID, content string) (intent.Kind, error) {
+func (s *Service) classifyIntent(ctx context.Context, conversationID string, msgSeq int64, content string) (intent.Kind, error) {
 	ctx = withConversation(ctx, conversationID)
 	g, err := s.Router.generator(ctx, "inspector")
 	if err != nil {
 		chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("意图分类 provider 失败")
 		return intent.QA, fmt.Errorf("intent classify provider: %w", err)
 	}
-	recent, hErr := s.History(ctx, conversationID, content)
+	recent, hErr := s.History(ctx, conversationID, msgSeq)
 	if hErr != nil {
 		chatLog.Warn().Err(hErr).Str("conversation_id", conversationID).Msg("读会话上文失败，去上文分类")
 		recent = nil
@@ -1013,18 +1031,24 @@ func (s *Service) classifyIntent(ctx context.Context, conversationID, content st
 
 // answerChatAsync 纯聊天的异步回答：增量经 SSE 打字机流出，全文落库兜底。
 // 回答生成慢（数十秒级），独立 context 不随请求结束被 cancel。
-func (s *Service) answerChatAsync(conversationID, brief string) {
+func (s *Service) answerChatAsync(conversationID string, msgSeq int64, brief string) {
 	ctx, cancel := context.WithTimeout(withConversation(context.Background(), conversationID), dispatchAnswerTimeout)
 	defer cancel()
-	if err := chat.New(s).Answer(ctx, conversationID, brief); err != nil {
+	if err := chat.New(s).Answer(ctx, conversationID, msgSeq, brief); err != nil {
 		chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("纯聊天回答失败")
 		s.publishNotice(ctx, conversationID, "（回答生成失败，请重试）")
 	}
 }
 
+// noticeWriteTimeout 是失败提示落库与广播的时限。
+const noticeWriteTimeout = 5 * time.Second
+
 // publishNotice 落一条 assistant 提示消息并广播（异步分支失败/忙碌时给时间线的可见反馈，
-// 替代原 409/500 错误路径——异步分支没有 HTTP 响应可承载错误）。
+// 替代原 409/500 错误路径——异步分支没有 HTTP 响应可承载错误）。用自己的时限、不随调用方
+// 取消：失败常常正是调用方的预算耗尽，沿用那个已到期的 ctx 提示就写不进去。
 func (s *Service) publishNotice(ctx context.Context, conversationID, text string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), noticeWriteTimeout)
+	defer cancel()
 	payload, err := s.AppendAssistant(ctx, conversationID, text, "")
 	if err != nil {
 		chatLog.Warn().Err(err).Str("conversation_id", conversationID).Str("text", text).Msg("提示消息落库失败")
@@ -1042,6 +1066,12 @@ func (s *Service) genTitle(conversationID, brief string) {
 	if err != nil {
 		return
 	}
+	// 记下生成开始时的标题：生成要几秒，期间用户手动改了名，结果就不回填（见 ReplaceTitle）。
+	before, err := s.Conversations.GetConversation(ctx, conversationID)
+	if err != nil {
+		chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("读取对话标题失败，不生成标题")
+		return
+	}
 	// 标题只需要大意：brief 钳长后进 prompt（标题生成是单发便宜档调用，
 	// 不该为病态长 brief 买单）。
 	prompt := "把下面的渗透测试任务描述总结成一个不超过 16 字的简短中文标题，" +
@@ -1057,7 +1087,9 @@ func (s *Service) genTitle(conversationID, brief string) {
 	if title == "" {
 		return
 	}
-	_ = s.Conversations.SetTitle(ctx, conversationID, title)
+	if _, err := s.Conversations.ReplaceTitle(ctx, conversationID, before.Title, title); err != nil {
+		chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("回填生成的标题失败")
+	}
 }
 
 // batchTitle 是批次（及定时模板）的名称：未填写时取首个目标的摘要，与对话发起的批次

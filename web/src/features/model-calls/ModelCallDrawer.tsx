@@ -9,7 +9,7 @@ import { agentAccent, agentLabel } from '@/lib/agentColor'
 import { cacheRatePct, fullTime, humanDuration, humanTokens } from '@/lib/format'
 import { contentToText, extractReasoning, msgColor, toMsgView } from './llmMessage'
 import { modelCallStatus } from './modelCallStatus'
-import { isTimeout, throughputLabel } from './llmTiming'
+import { throughputLabel } from './llmTiming'
 import { toToolCalls } from './toolCalls'
 import { ToolCallCard } from './ToolCallCard'
 import { DialogClose } from '@/components/ui/DialogClose'
@@ -23,7 +23,6 @@ interface ModelCallDrawerProps {
   loading: boolean
   error: string
   onRetry: () => void
-  llmTimeoutMs?: number // 单步 LLM 看门狗（runtime 配置现读；超时判定同源）
   onOpenChange: (open: boolean) => void
 }
 
@@ -31,7 +30,7 @@ interface ModelCallDrawerProps {
 // messages 是 OpenAI 风格消息数组，按条渲染（role 标签 + 正文）；结构不符时退化为 JSON 展示。
 // 解析逻辑（contentToText/toMsgView/reasoning 提取）已抽到同目录 llmMessage.ts 独立测试；
 // 复制状态机抽到 useCopyToClipboard；重复的「标题+复制按钮+内容」结构抽到 CopySection。
-export function ModelCallDrawer({ open, detail, loading, error, onRetry, llmTimeoutMs, onOpenChange }: ModelCallDrawerProps) {
+export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenChange }: ModelCallDrawerProps) {
   const { copiedKey, copy } = useCopyToClipboard()
   const jumps = !detail
     ? []
@@ -67,7 +66,7 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, llmTime
   const messagesRaw = !inputDelta && rawMessages != null ? JSON.stringify(rawMessages, null, 2) : ''
 
   const { accent: roleColor } = agentAccent(detail?.role)
-  const status = detail ? modelCallStatus(detail, llmTimeoutMs) : null
+  const status = detail ? modelCallStatus(detail) : null
 
   const returnFocus = useReturnFocus(open)
   return (
@@ -155,11 +154,7 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, llmTime
                     <dt className="text-xs text-text-secondary">响应耗时</dt>
                     <dd className="font-mono text-sm text-text">
                       总时长 {humanDuration(detail.latency_ms)}
-                      {isTimeout(detail, llmTimeoutMs) ? (
-                        <span className="font-semibold text-status-error"> · 看门狗超时</span>
-                      ) : (
-                        throughputLabel(detail, llmTimeoutMs) && ` · ${throughputLabel(detail, llmTimeoutMs)}`
-                      )}
+                      {!detail.error_message && throughputLabel(detail) && ` · ${throughputLabel(detail)}`}
                     </dd>
                     {detail.agent_run_id && (
                       <>

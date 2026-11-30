@@ -113,7 +113,21 @@ func (r *Replayer) WithCredentials(creds credential.Provider, host string) *Repl
 	return r
 }
 
-// injectSessionContext 给 recipe 的 request/baseline 补全会话头（缺才补，
+// targetsHost 判定一条请求（配方里的 request / baseline JSON）是否发往 host：按凭证库同一口径
+// （CanonicalHost，端口参与）比较。配方是模型写的，URL 可以指向任何地方——凭证库里某个主机的
+// 会话头只能交给那个主机。取不到 URL 的按不是处理。
+func targetsHost(req json.RawMessage, host string) bool {
+	var r struct {
+		URL string `json:"url"`
+	}
+	if json.Unmarshal(req, &r) != nil || r.URL == "" {
+		return false
+	}
+	want := credential.CanonicalHost(host)
+	return want != "" && credential.CanonicalHost(r.URL) == want
+}
+
+// injectSessionContext 给 recipe 里发往目标主机的 request/baseline 补全会话头（缺才补，
 // 配方显式带的头优先）。
 func (r *Replayer) injectSessionContext(ctx context.Context, recipe json.RawMessage) json.RawMessage {
 	if r.creds == nil || len(recipe) == 0 {
@@ -154,6 +168,9 @@ func (r *Replayer) injectSessionContext(ctx context.Context, recipe json.RawMess
 	}
 
 	apply := func(req json.RawMessage) (json.RawMessage, bool) {
+		if !targetsHost(req, r.host) {
+			return req, false
+		}
 		var m map[string]json.RawMessage
 		// "null" 合法 JSON 会解出 nil map 不报错——后续 m["headers"]= 会 panic
 		if err := json.Unmarshal(req, &m); err != nil || m == nil {
@@ -347,9 +364,9 @@ func (r *Replayer) sessionRefreshCandidates(ctx context.Context) []struct {
 	return out
 }
 
-// replaceSessionHeaders 把 recipe（request/baseline）里的会话类头整体替换为
+// replaceSessionHeaders 把 recipe 里发往 host 的 request/baseline 的会话类头整体替换为
 // 候选身份的头值（其余头保留）。返回替换后的 recipe JSON。
-func replaceSessionHeaders(recipe json.RawMessage, headers map[string]string) json.RawMessage {
+func replaceSessionHeaders(recipe json.RawMessage, headers map[string]string, host string) json.RawMessage {
 	var rc struct {
 		Request  json.RawMessage `json:"request"`
 		Baseline json.RawMessage `json:"baseline"`
@@ -358,6 +375,9 @@ func replaceSessionHeaders(recipe json.RawMessage, headers map[string]string) js
 		return recipe
 	}
 	apply := func(req json.RawMessage) (json.RawMessage, bool) {
+		if !targetsHost(req, host) {
+			return req, false
+		}
 		var m map[string]json.RawMessage
 		if err := json.Unmarshal(req, &m); err != nil || m == nil {
 			return req, false
@@ -452,7 +472,7 @@ func (r *Replayer) replayEnvelope(ctx context.Context, env repro.Envelope) (eval
 	// 会话新鲜度守卫：断言失败 + 认证弹跳 → 池凭据替换重试。
 	if !ev.AssertPassed && authBounced(lastRes) {
 		for _, cand := range r.sessionRefreshCandidates(ctx) {
-			refreshedRaw := replaceSessionHeaders(env.Recipe, cand.headers)
+			refreshedRaw := replaceSessionHeaders(env.Recipe, cand.headers, r.host)
 			var refreshedCore struct {
 				Request  SelfContainedRequest  `json:"request"`
 				Baseline *SelfContainedRequest `json:"baseline"`
@@ -611,6 +631,12 @@ func (a Assertion) eval(res httpreplay.Result, durationMs int64) (bool, []string
 		}
 	}
 	for _, absent := range a.BodyNotContains {
+		if res.Truncated && !strings.Contains(body, absent) {
+			// 只读到开头的一段：没读到的部分可能就有，「不含」无从确认。
+			passed = false
+			reasons = append(reasons, fmt.Sprintf("body 无 %q 无从确认：响应体超过上限被截断 ✗", absent))
+			continue
+		}
 		if strings.Contains(body, absent) {
 			passed = false
 			reasons = append(reasons, fmt.Sprintf("body 不应含 %q 却含 ✗", absent))
