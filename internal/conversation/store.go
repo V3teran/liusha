@@ -242,10 +242,12 @@ func (s *Store) CountConversations(ctx context.Context, f ListFilter) (int, erro
 	return n, nil
 }
 
-// SetTitle 回填会话标题（首条消息摘要）。空 title 存 NULL。
+// SetTitle 是人改标题（PATCH /conversations/:id），标题记为人工（title_manual），此后自动
+// 生成的标题不再覆盖它。空 title 存 NULL，同时撤销人工标记：没有手工标题可保护。
 func (s *Store) SetTitle(ctx context.Context, id, title string) error {
-	tag, err := s.pool.Exec(ctx,
-		"UPDATE conversation SET title=NULLIF($1,''), updated_at=now() WHERE id=$2", title, id)
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE conversation SET title=NULLIF($1,''), title_manual=($1 <> ''), updated_at=now()
+		WHERE id=$2`, title, id)
 	if err != nil {
 		return fmt.Errorf("set conversation %s title: %w", id, err)
 	}
@@ -255,14 +257,14 @@ func (s *Store) SetTitle(ctx context.Context, id, title string) error {
 	return nil
 }
 
-// ReplaceTitle 只在标题仍是 expected 时改成 title（自动生成的标题回填用），返回是否写入：
-// 生成标题要几秒，期间用户手动改了名，生成结果不得覆盖手工标题。空串与 NULL 同义。
-func (s *Store) ReplaceTitle(ctx context.Context, id, expected, title string) (bool, error) {
+// SetGeneratedTitle 回填自动生成的标题，只在标题不是人改的时写入，返回是否写入。人改标题
+// 无论发生在生成开始之前还是生成期间，都由同一个条件拦下。
+func (s *Store) SetGeneratedTitle(ctx context.Context, id, title string) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE conversation SET title=NULLIF($1,''), updated_at=now()
-		WHERE id=$2 AND COALESCE(title,'') = $3`, title, id, expected)
+		WHERE id=$2 AND NOT title_manual`, title, id)
 	if err != nil {
-		return false, fmt.Errorf("replace conversation %s title: %w", id, err)
+		return false, fmt.Errorf("set conversation %s generated title: %w", id, err)
 	}
 	return tag.RowsAffected() > 0, nil
 }

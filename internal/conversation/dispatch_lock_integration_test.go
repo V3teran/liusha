@@ -114,34 +114,51 @@ func TestDeleteConversation(t *testing.T) {
 	}
 }
 
-// 自动标题只在标题仍是生成开始时那一版时回填：异步生成标题期间用户手动改了名，生成结果
-// 不得覆盖手工标题。
-func TestReplaceTitle_OnlyIfUnchanged(t *testing.T) {
+// 自动生成的标题不覆盖人改的标题：纯聊天对话先被改过名、之后在对话里升级成任务，生成开始时
+// 读到的已经是手工标题，按「标题仍是生成开始时那一版」判定拦不住它（曾经如此）；生成期间改名
+// 同理。没被人改过的照常回填；把标题清空即撤销人工标记。
+func TestSetGeneratedTitle_NeverOverwritesManualTitle(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	ctx := context.Background()
 	store := conversation.NewStore(pool)
-	c, err := store.CreateConversation(ctx, "首条消息摘要", "")
+	title := func(id string) string {
+		t.Helper()
+		got, err := store.GetConversation(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Title
+	}
+
+	auto, err := store.CreateConversation(ctx, "首条消息摘要", "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if ok, err := store.SetGeneratedTitle(ctx, auto.ID, "生成的标题"); err != nil || !ok {
+		t.Fatalf("没被人改过的标题应回填，得 ok=%v err=%v", ok, err)
+	}
+	if got := title(auto.ID); got != "生成的标题" {
+		t.Fatalf("应回填生成的标题，得 %q", got)
+	}
 
-	if err := store.SetTitle(ctx, c.ID, "我改的名字"); err != nil {
-		t.Fatal(err)
-	}
-	ok, err := store.ReplaceTitle(ctx, c.ID, "首条消息摘要", "生成的标题")
-	if err != nil || ok {
-		t.Fatalf("标题已被改过，不应回填，得 ok=%v err=%v", ok, err)
-	}
-	got, err := store.GetConversation(ctx, c.ID)
+	manual, err := store.CreateConversation(ctx, "首条消息摘要", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Title != "我改的名字" {
-		t.Fatalf("手工标题应保留，得 %q", got.Title)
+	if err := store.SetTitle(ctx, manual.ID, "我改的名字"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.SetGeneratedTitle(ctx, manual.ID, "生成的标题"); err != nil || ok {
+		t.Fatalf("人改过的标题不应被回填，得 ok=%v err=%v", ok, err)
+	}
+	if got := title(manual.ID); got != "我改的名字" {
+		t.Fatalf("手工标题应保留，得 %q", got)
 	}
 
-	ok, err = store.ReplaceTitle(ctx, c.ID, "我改的名字", "生成的标题")
-	if err != nil || !ok {
-		t.Fatalf("标题未变时应回填，得 ok=%v err=%v", ok, err)
+	if err := store.SetTitle(ctx, manual.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.SetGeneratedTitle(ctx, manual.ID, "生成的标题"); err != nil || !ok {
+		t.Fatalf("清空标题后没有手工标题可保护，应回填，得 ok=%v err=%v", ok, err)
 	}
 }

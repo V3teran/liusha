@@ -114,7 +114,7 @@ export async function deleteConversation(convId: string): Promise<void> {
   if (!res.ok) throw new Error(`DELETE /conversations/${convId} → ${res.status}`)
 }
 
-// 重命名会话标题（PATCH /conversations/:id）。空 title → 后端存 NULL，展示回落首条消息摘要。
+// 重命名会话标题（PATCH /conversations/:id）：标题不能为空白（后端回 400）；改过名的对话不再被自动生成的标题覆盖。
 export async function renameConversation(convId: string, title: string): Promise<void> {
   await patch(`/conversations/${convId}`, { title })
 }

@@ -1057,19 +1057,13 @@ func (s *Service) publishNotice(ctx context.Context, conversationID, text string
 	_ = s.Publish(ctx, conversationID, payload)
 }
 
-// genTitle 用 simple 档模型把 brief 总结成 ≤16 字的简短标题，回填 conversation.title。
-// 异步调用（独立 context，不随请求结束被 cancel）；失败静默（保留 BriefTitle 兜底）。
+// genTitle 用 simple 档模型把 brief 总结成 ≤16 字的简短标题，回填 conversation.title（人改过的
+// 标题不覆盖）。异步调用（独立 context，不随请求结束被 cancel）；失败静默（保留 BriefTitle 兜底）。
 func (s *Service) genTitle(conversationID, brief string) {
 	ctx, cancel := context.WithTimeout(withConversation(context.Background(), conversationID), 20*time.Second)
 	defer cancel()
 	g, err := s.Router.generator(ctx, "inspector") // simple 档，便宜
 	if err != nil {
-		return
-	}
-	// 记下生成开始时的标题：生成要几秒，期间用户手动改了名，结果就不回填（见 ReplaceTitle）。
-	before, err := s.Conversations.GetConversation(ctx, conversationID)
-	if err != nil {
-		chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("读取对话标题失败，不生成标题")
 		return
 	}
 	// 标题只需要大意：brief 钳长后进 prompt（标题生成是单发便宜档调用，
@@ -1087,7 +1081,8 @@ func (s *Service) genTitle(conversationID, brief string) {
 	if title == "" {
 		return
 	}
-	if _, err := s.Conversations.ReplaceTitle(ctx, conversationID, before.Title, title); err != nil {
+	// 人改过的标题不覆盖（改名在生成之前或期间都一样，见 SetGeneratedTitle）。
+	if _, err := s.Conversations.SetGeneratedTitle(ctx, conversationID, title); err != nil {
 		chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("回填生成的标题失败")
 	}
 }
