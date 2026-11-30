@@ -198,6 +198,7 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			Auth:                authStore,
 			AuthAudit:           auditStore,
 			CookieSecure:        cfg.API.CookieSecure,
+			TrustedProxies:      cfg.API.TrustedProxies,
 			Version:             version,
 			Workspaces:          workspaceStore,
 			WorkspaceLabels:     taskStore,

@@ -113,6 +113,9 @@ services:
       <<: [*liusha-env, *sandbox-env]
       LIUSHA_ADMIN_INITIAL_PASSWORD: ${LIUSHA_ADMIN_INITIAL_PASSWORD:?LIUSHA_ADMIN_INITIAL_PASSWORD 未设置}
       LIUSHA_LLM_ENCRYPTION_KEY: ${LIUSHA_LLM_ENCRYPTION_KEY:?LIUSHA_LLM_ENCRYPTION_KEY 未设置}
+      # 只采信 console 网段（nginx）转来的 X-Forwarded-For，见文末 networks
+      LIUSHA_API_TRUSTED_PROXIES: ${LIUSHA_CONSOLE_SUBNET:-10.255.80.0/29}
+    networks: [default, console]
     volumes:
       - *config
       - *workspace
@@ -131,6 +134,7 @@ services:
     restart: unless-stopped
     ports:
       - "${LIUSHA_CONSOLE_HOST_PORT:-50080}:80"
+    networks: [console]
     volumes:
       - ./deployments/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
@@ -221,3 +225,12 @@ services:
       timeout: 3s
       retries: 3
       start_period: 20s
+
+networks:
+  # nginx 与 api 之间的专用网段：网段里只有这两个容器，api 只采信从这里转来的 X-Forwarded-For
+  # （api.trusted_proxies）。不信任整个容器网络：沙盒执行模型写的命令，同在 default 网络里，
+  # 信任它就等于让它能伪造来源地址、绕过登录限流。网段与宿主或其它网络冲突时在 .env 改。
+  console:
+    ipam:
+      config:
+        - subnet: ${LIUSHA_CONSOLE_SUBNET:-10.255.80.0/29}

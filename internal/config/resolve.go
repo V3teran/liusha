@@ -110,6 +110,7 @@ func invalidValues(c AppConfig) []violation {
 	positive("api.write_timeout_seconds", int64(c.API.WriteTimeoutSeconds))
 	positive("api.read_header_timeout_seconds", int64(c.API.ReadHeaderTimeoutSeconds))
 	positive("api.shutdown_timeout_seconds", int64(c.API.ShutdownTimeoutSeconds))
+	invalid = append(invalid, invalidTrustedProxies(c.API.TrustedProxies)...)
 
 	positive("postgres.max_conns", int64(c.Postgres.MaxConns))
 	nonNegative("postgres.min_conns", int64(c.Postgres.MinConns))
@@ -252,4 +253,19 @@ func validHostPort(addr string) bool {
 	}
 	n, err := strconv.Atoi(port)
 	return err == nil && n >= 1 && n <= 65535
+}
+
+// invalidTrustedProxies 列出可信反代名单里既不是 IP 也不是 CIDR 的条目（与 api 设置可信反代时的
+// 解析同一口径）。
+func invalidTrustedProxies(list []string) []violation {
+	var invalid []violation
+	for _, p := range list {
+		if net.ParseIP(p) != nil {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(p); err != nil {
+			invalid = append(invalid, violation{"api.trusted_proxies", fmt.Sprintf("%q 不是 IP 地址或 CIDR", p)})
+		}
+	}
+	return invalid
 }

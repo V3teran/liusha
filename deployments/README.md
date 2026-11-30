@@ -266,6 +266,25 @@ make dev-down             # 收工（-v 清数据）
 宿主上的组件由 `scripts/dev/env.sh` 按 `.env` 拼出连接串，经宿主端口访问容器；runner 经
 `127.0.0.1:58591` 调用容器里的沙盒，沙盒的浏览器流量回灌到 `host.docker.internal:8590`。
 
+## 从 0.16 升级到 0.17
+
+**可信反代（`config.yaml` 新增 `api.trusted_proxies`）**
+
+登录限流与审计里的来源地址取自 `X-Forwarded-For`，此前 api 采信整个私网转来的这个头：局域网里的
+任何机器（以及与 api 同在容器网络里的沙盒，它执行的是模型写的命令）都能伪造来源地址、绕过登录
+限流。现在只采信名单里的反代。配置文件缺这个键会拒绝启动，升级时在 `api` 段加上：
+
+```yaml
+api:
+  trusted_proxies: ["127.0.0.0/8", "::1/128"]
+```
+
+- 二进制、单镜像：照上面写，客户端直连或经本机反代访问控制台都不用再配别的。在别的机器上放了反向
+  代理的，把那台机器的地址（IP 或 CIDR）加进名单。
+- 多镜像：换用新的 `compose.yaml`。nginx 与 api 之间多了一个专用网段 `console`（缺省
+  `10.255.80.0/29`），compose 把它交给 api 的 `LIUSHA_API_TRUSTED_PROXIES`。网段与宿主或其它网络冲突时
+  在 `.env` 设 `LIUSHA_CONSOLE_SUBNET`。
+
 ## 从 0.15 升级到 0.16
 
 **模型接入（「模型」页与 `/api/models` 接口）**

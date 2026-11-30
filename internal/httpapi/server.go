@@ -27,6 +27,9 @@ type Deps struct {
 	// CookieSecure 控制会话 Cookie 的 Secure 属性（配置 api.cookie_secure）：经 HTTPS
 	// 访问时 true；纯 http 访问须 false（否则浏览器不种）。
 	CookieSecure bool
+	// TrustedProxies 是可信反代（配置 api.trusted_proxies）：只采信它们追加的 X-Forwarded-For。
+	// 空 = 不信任任何反代（ClientIP 即连接地址）。
+	TrustedProxies []string
 	// Version 是程序版本（构建时注入，liusha version 打印的就是它），控制台侧栏经 GET /version 取它显示。
 	// 由 api 组件从入口接过来注入；不依赖任何存储，路由总是注册。
 	Version string
@@ -164,16 +167,7 @@ func NewServer(d Deps) http.Handler {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 
-	// 代理信任收敛到私网段：部署模型里反代（nginx）与 api 同宿主/同 compose 网络，
-	// 其追加的 X-Forwarded-For 可信；直连来源伪造的 XFF 一律忽略。gin 默认信任
-	// 0.0.0.0/0——不显式收窄，ClientIP（访问日志与登录限流键）可被任意伪造。
-	if err := r.SetTrustedProxies([]string{
-		"127.0.0.0/8", "::1/128",
-		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-		"fc00::/7",
-	}); err != nil {
-		apiLog.Error().Err(err).Msg("SetTrustedProxies 失败（静态 CIDR 不应失败）")
-	}
+	trustProxies(r, d.TrustedProxies)
 
 	// 请求访问日志：API 可观测性的底座（此前请求级踪迹只有错误响应与 SSE
 	// 诊断，成功请求完全无痕）。/healthz 是探活高频路径，跳过防刷屏。

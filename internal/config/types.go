@@ -100,6 +100,10 @@ type APIConfig struct {
 	// CookieSecure 给会话 Cookie 加 Secure 属性：经 HTTPS 访问时设 true；
 	// 纯 http 访问必须 false，否则浏览器不保存会话。
 	CookieSecure bool `mapstructure:"cookie_secure"`
+	// TrustedProxies 是可信反代的地址（IP 或 CIDR）：只有来自这些对端的请求，其 X-Forwarded-For
+	// 才被采信为客户端地址（登录限流与审计里的来源 IP 用它）；其余对端一律按连接地址算。
+	// 空 = 不信任任何反代。
+	TrustedProxies []string `mapstructure:"trusted_proxies"`
 }
 
 // AdminConfig 是初始管理员。

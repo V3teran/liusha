@@ -35,6 +35,7 @@ liusha 是多 agent 协作、基于 LLM 的自动化渗透测试平台（仅限�
 - 密钥一律走环境变量（`.env`：二进制、单镜像、多镜像、本地开发共用模板 `.env.example`；二进制放在程序旁、经 `-env-file` 显式读入），不进代码、配置文件、日志与提交；CI 跑 gitleaks。LLM 密钥的出站规则见「LLM 密钥」。
 - 环境变量命名：liusha 的变量一律以 `LIUSHA_` 开头，这个命名空间有四种用途——配置覆盖（名字即配置键 `LIUSHA_<键>`，覆盖 `config.yaml`）、`LIUSHA_CONFIG`（配置文件位置）、部署变量（`.env` 里给容器与 compose 用、liusha 不读，如 `LIUSHA_POSTGRES_PASSWORD`、`LIUSHA_CONSOLE_HOST_PORT`）、沙盒注入给命令的任务变量（`LIUSHA_TASK_ID` 等）；开发工具的参数用 `LIUSHA_E2E_*`。部署变量与开发参数不得与配置键同名（`internal/config` 的 `envnames_test.go` 守住，新增时登记）。新增密钥也是一个配置键（文件里留空），不另起变量名、不在代码里直接读环境变量。
 - 沙盒执行 LLM 编写的任意命令：命令环境去掉全部继承的 `LIUSHA_` 变量（liusha 的配置、密钥、部署变量都在这个前缀下，见 `internal/sandbox/server` 的 `scrubEnv`），再注入任务变量；因此 liusha 的任何变量都不得起不带前缀的名字。沙盒令牌只在沙盒进程内：任务进程只拿到沙盒本机接口（回环地址 + 本机口令，`localAPI`）的地址，浏览器流量经它由沙盒带令牌转发给 runner，不得为任何需求把令牌注入命令环境。沙盒端口与令牌不得对外暴露。
+- 客户端地址（登录限流、审计里的来源 IP）只采信 `api.trusted_proxies` 名单内对端转来的 `X-Forwarded-For`（`httpapi` 的 `trustProxies`；名单无效时一个都不信，不退回框架缺省的「信任全部」）。出厂只信回环；多镜像只信 nginx 与 api 专用的 `console` 网段——不信任整个容器网络，沙盒与 api 同在其中。
 - `scripts/dev/e2e.sh` 每次执行都会 TRUNCATE 运行时表、FLUSHDB 并清日志——在有需要保留数据的库上不要跑；只想跑剧本用 `make e2e-xss` / `make e2e-full`（不清库）。
 - 本地实测创建的任务、定时模板、临时 provider 用完清理（停止 / 删除），不留下会持续触发或消耗 LLM 额度的东西。
 
