@@ -63,6 +63,7 @@ liusha 是多 agent 协作、基于 LLM 的自动化渗透测试平台（仅限�
   - `liusha sandbox` 按视角加载配置（`config.View` / `LoadView`；沙盒的范围声明在 `sandbox.ConfigView`，经 `config.ProcessView` 构造）：只要求这些键齐全、取值有效，其余段不读不查。配置文件别的段加键、删键、改值都不要求重建沙盒镜像。
   - 沙盒入口新读的配置项要登记进 `ConfigView`：漏了不报错，按视角加载出来是零值。测试按源码核对入口读的字段与 `ConfigView` 互相覆盖。
   - 其余子命令与 `serve` 仍整份加载：配置文件与程序不一致时立刻发现，这条不变。
+  - 例外是 runner 与沙盒之间的协议（`internal/sandbox` 的请求、响应与语义）：改了它沙盒镜像就必须重建。协议版本 `sandbox.ProtocolVersion` 随每次协议改动递增，沙盒经盘点接口报告，runner 开跑时比对——错位不悄悄降级，任务以「需重建沙盒镜像」结束，把版本错位变成明确报错。
 - `web`：Go 包 `web` 在带 `webdist` 构建标签时嵌入 `web/dist`（不带时嵌入占位页，`go build` / `go test` 不依赖前端构建）。`web/src`：`pages/*Page.tsx` 页面编排，`features/<领域>/` 领域实现，`components/` 公共组件（`ui/` 为基础控件），`api/` 后端客户端，`lib/` 跨领域工具，`styles/design-tokens.css` 设计 Token，`index.css` 全局层（弹层层级、动效）。
 - 部署：二进制、单镜像、多镜像三种方式。仓库根 `Dockerfile` 构建 `liusha` 镜像；`compose.yaml`（多镜像）；`deployments/sandbox`（沙盒镜像）、`deployments/single`（单镜像）、`deployments/nginx`（多镜像用的反向代理配置）。说明见 `deployments/README.md`。`scripts/release` 是发布打包与第三方声明生成。
 - `vendor/`：Go 依赖入库，镜像以 `-mod=vendor` 构建。改依赖必须用 `make tidy`（tidy 后同步 vendor）。
@@ -109,7 +110,7 @@ cd web && pnpm build && pnpm test                           # build = tsc -b（�
 ### 任务生命周期与控制面
 
 - task 状态只有 `active` / `completed` / `aborted`；暂停是 `active` 的子状态（`paused` 标记），不改 status。agent_run 状态为 `pending` / `running` / `completed` / `aborted` / `error`；每个任务至多一个存活 run（部分唯一索引兜底，并发生产者先建者赢）。
-- 暂停 / 继续 / 停止只写任务行，统一入口 `POST /tasks/:id/control`。运行中的循环每 5 秒轮询任务行（`cognition/task_watch.go`）：看到 `paused` 或终态就停 agents、结束本 run。继续时若上一 run 已退出则重投新 run（从探索图续跑），未退出则原地继续。同一节奏也读自己这一轮 run 的行：已被恢复监控回收（不再是 running）即以「被回收」退出——不写 run 行与任务行、不回收会话身份，沙盒任务资源跟随后继 run（任务另有存活的 run 时不释放，迟到的释放会打断它正在跑的工具；没有后继时才由本 run 释放）。曾有一轮 run 被判停摆并重投之后继续在进程里跑了四十分钟，与四轮后继 run 同时在同一个任务上规划。
+- 暂停 / 继续 / 停止只写任务行，统一入口 `POST /tasks/:id/control`。运行中的循环每 5 秒轮询任务行（`cognition/task_watch.go`）：看到 `paused` 或终态就停 agents、结束本 run。继续时若上一 run 已退出则重投新 run（从探索图续跑），未退出则原地继续。同一节奏也读自己这一轮 run 的行：已被恢复监控回收（不再是 running）即以「被回收」退出——不写 run 行与任务行、不回收会话身份，沙盒任务资源跟随后继 run（任务另有存活的 run 时不释放，迟到的释放会打断它正在跑的工具；没有后继时才由本 run 释放，释放以本 run 的名义发出，后继 run 已在沙盒里立起 run 栅栏就不结束任何东西，见「沙盒资源按任务释放」）。曾有一轮 run 被判停摆并重投之后继续在进程里跑了四十分钟，与四轮后继 run 同时在同一个任务上规划。
 - run 收尾按退出原因分流（`runner/task.go` 的 `classifyRunExit`），这张表决定 run 与 task 各落什么状态：
 
 | 退出原因 | run | task |
@@ -120,7 +121,7 @@ cd web && pnpm build && pnpm test                           # build = tsc -b（�
 | run 超时 | aborted | aborted |
 | 暂停 | aborted | 保持 active + paused |
 | 进程停机 / asynq 租约丢失（handler ctx 被取消） | aborted | 保持 active，由恢复监控续跑 |
-| 本 run 被回收（run 行已被恢复监控落定，后继 run 已接手） | 不写 | 不写；沙盒任务资源只在任务没有存活的后继 run 时释放 |
+| 本 run 被回收（run 行已被恢复监控落定，后继 run 已接手） | 不写 | 不写；沙盒任务资源只在任务没有存活的后继 run 时释放，且沙盒按 run 序号判定后继还没接手（run 栅栏不比本 run 新）才真正结束 |
 | 开始时沙盒暂不可达（连不上 / 5xx），退避重试 2 分钟仍不可达 | error | 保持 active，由恢复监控续跑（计入重投上限，持续不可达时落 aborted） |
 | 执行出错 | error | aborted |
 
@@ -181,7 +182,7 @@ cd web && pnpm build && pnpm test                           # build = tsc -b（�
 - 存活心跳（`runner/heartbeat.go`）是恢复监控判定 run 是否还在被推进的唯一输入，不是另一个判定方：由持有这轮 run 的进程续约（每 30 秒一拍），并且只在「有新的模型调用、工具调用开始，或有未到期的在途操作」时续约——进程被硬杀、或活着但卡住了都会停，而在等一个有超时的长操作时不会。模型调用的截止时间由调用链登记（须在单步看门狗之内），工具调用的超时由遥测拦截器登记，规划者失败后的冷却也是（`planner.Agent.holdCooldown`，期限是下一次可规划的最早时刻）：循环里凡是有期限的等待都经 `cognition.RunActivity` 登记为在途操作——冷却封顶两分钟，与回收阈值缺省 120 秒相当，不登记的话账户限流时一次退避就足以让活着的 run 被判停摆、白白重投。没有任何在途工作、也没有有期限等待的 run 就是停摆：规划者「等待」而图上没有在途工作时没有别的机制会叫醒它（监察者对静止的图不评估），由恢复监控重投是它的出路。不要改回按调用记录判定：记录在操作结束时才写，长操作在途时是空白，单路执行一个要跑十分钟的命令会在第 6 分钟被回收重投、从头再跑（实测）。也不要另加判死机制：整套部署停机后重启，它会与恢复监控抢着处置同一批任务（曾有的任务心跳回收器因此删除）。
 - runner 停机顺序（`internal/app/runner` 的 `shutdown`）：停流量入口与后台循环 → 停止取新任务 → 中断在途 run（handler ctx 取消，按停机中断收尾）并等收尾落地（至多 `runner.drain_timeout_seconds`）→ HTTP 服务。asynq 自身停机既不通知在途 handler、也不等被取消的 handler 返回，所以中断信号走 asynq 之外的 ctx（`internal/app/runner` 的 `taskServer`）；容器部署的停止宽限须长于该宽限期（compose `stop_grace_period`、单镜像 `--stop-timeout`）。沙盒是独立组件，不随 runner 停；`serve` 中沙盒在底层（`app.Serve` 逆序停层），runner 排空后才停沙盒——在途工具若以「沙盒不可用」失败会作为动作结果写进探索图，续跑时 planner 看到的是假失败。
 - 沙盒进程模型（`internal/sandbox/server`）：命令文本写入脚本文件交给 `sandbox.shell`（POSIX sh，全平台同一命令语言）执行，不经命令行传递。沙盒启动的每个进程（一条命令、一个浏览器服务）连同子孙是归属任务的进程组（`procGroup`）：命令超时只结束它的组，任务释放结束任务的全部组。实现按平台：Linux 与 macOS 按 `LIUSHA_TASK_ID` 从进程环境识别（/proc、sysctl `kern.procargs2`；沙盒重启后照样认领上一实例的进程），Windows 用嵌套作业对象（不允许脱离——Windows 上的 sh 运行时会让子进程自动脱离允许脱离的作业）。shell 缺省自动查找（`resolveShell`：PATH 中的 sh，Windows 上再找 Git for Windows）。浏览器服务由沙盒经本机接口按需启动，不由命令派生：它要活过单条命令、又随任务释放结束。浏览器身份是任务内的身份名（`default`、`admin`……），agent、工具与流量记录都只见身份名；任务隔离由沙盒按命令所属任务完成（端点放在 `<端点目录>/<任务ID>/<身份名>.json`），不要把任务 ID 拼进身份名。交给 agent 的路径一律经 `sandbox.AgentPath`（正斜杠形式）。任务目录只有 `out` 与 `state`（state 不进文件面）：命令的 cwd 与 `$OUTPUT_DIR` 是本次执行的暂存目录（`execOutput`——预置 `out` 既有顶层文件的硬链接，结束把新文件收编进 `out` 并归属本次执行，cwd 里的点条目按 scratch 丢弃），没有独立的 work 目录。命令输出由沙盒有界收集（`exec_capture.go`：内存里只留末尾 64 MiB，落盘文件至多 1 GiB），输出合计超过调用方给的落盘阈值（`command_run` 传工具结果窗口）时两个流以时间戳命名（`.stdout`/`.stderr`）直接落盘到任务产物目录 `out/` 顶层——操作员在工作空间页看得到，命令可以分段读；`publish` 按沙盒生成的文件名跳过收编（留档不是产物，且它可能在别次执行仍在写入时被预置进那次执行的暂存目录）。
-- 沙盒资源按任务释放：一次 run 无论因何结束（收敛、终止、暂停、停机中断、出错），runner 都调用沙盒 `POST /tasks/{id}/release`，结束该任务遗留的进程组与浏览器会话；续跑的 run 从探索图恢复，不依赖上一 run 的进程。任务开始时向沙盒查询安装状态，工具可用 = agent 允许 ∩ 沙盒已安装（`cognition.restrictToInstalled`）；沙盒暂不可达先退避等待、等满仍不可达按出错收尾（见上表），沙盒拒绝请求（4xx，如令牌错误）则任务以错误结束。
+- 沙盒资源按任务释放：一次 run 无论因何结束（收敛、终止、暂停、停机中断、出错），runner 都调用沙盒 `POST /tasks/{id}/release`，结束该任务遗留的进程组与浏览器会话；续跑的 run 从探索图恢复，不依赖上一 run 的进程。命令与释放都以 run 的名义发出，`agent_run_id` 与 `run_seq` 必填（缺即 400，释放还要带批次以找到任务目录）：`run_seq` 是 `agent_run.seq`（数据库 identity，只增不减，同一任务里后建的 run 一定更大；不用 `created_at`——墙上时钟校时回拨会乱序），runner 开跑时读 run 行取得，经 `cognition.Deps` → `tools.Deps` 带进每条 `ExecRequest`。沙盒给每个任务立 run 栅栏（`server/fence.go`：见过的最大序号，原子写到任务的 `state/` 下，沙盒重启照样生效）：序号比栅栏小的 run 已被后继接手——它的命令回 409、不启动进程（工具把原因交还给模型，run 自己的任务行监视随后让它退出），它的释放不结束任何东西、响应 `handed_over_to` 写明接手的 run；比栅栏大的先推进栅栏再执行或释放（没执行过命令就收尾的新 run 同样把栅栏推到它）。先后只认序号、不认到达沙盒的顺序：回收前没执行过命令的旧 run，第一条命令可能晚于后继到达，按到达顺序它会抢走栅栏，退出时的释放就结束了后继的全部进程。runner 释放前还查数据库里有没有后继 run（`sandboxHandedOver`），查完到释放之间后继才开始执行命令的窗口由栅栏兜住；推进与释放对同一任务串行，释放进行期间到达的新命令等它做完才启动。协议没有兼容退路：协议版本（`sandbox.ProtocolVersion`）经盘点接口报告，runner 开跑时比对，不一致（含不报告版本的旧沙盒）即以「需重建沙盒镜像」按出错收尾。任务开始时向沙盒查询安装状态，工具可用 = agent 允许 ∩ 沙盒已安装（`cognition.restrictToInstalled`）；沙盒暂不可达先退避等待、等满仍不可达按出错收尾（见上表），沙盒拒绝请求（4xx，如令牌错误）则任务以错误结束。
 - 任务级会话身份的回收见「凭证库」。
 
 ### 运行中引导

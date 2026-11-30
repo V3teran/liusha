@@ -94,6 +94,7 @@ func (t *commandRunTool) Execute(ctx context.Context, args json.RawMessage) (reg
 		AssignmentID:        t.deps.AssignmentID,
 		TaskID:              t.deps.TaskID,
 		AgentRunID:          t.deps.AgentRunID,
+		RunSeq:              t.deps.RunSeq,
 		Command:             a.Command,
 		TimeoutSeconds:      a.TimeoutSeconds,
 		Tag:                 a.Tag,

@@ -42,7 +42,7 @@ func (s *rejectingSandbox) Exec(context.Context, sandbox.ExecRequest) (sandbox.E
 	return sandbox.ExecResult{}, errors.New("not used")
 }
 
-func (s *rejectingSandbox) Release(context.Context, string) (sandbox.ReleaseResult, error) {
+func (s *rejectingSandbox) Release(context.Context, string, sandbox.ReleaseRequest) (sandbox.ReleaseResult, error) {
 	return sandbox.ReleaseResult{}, errors.New("not used")
 }
 

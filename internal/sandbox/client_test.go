@@ -27,8 +27,13 @@ func fakeSandbox(t *testing.T, token string) *httptest.Server {
 		_ = json.NewEncoder(w).Encode(Inventory{Tools: map[string]bool{"nmap": true, "sqlmap": false}, Browser: BrowserStatus{Installed: true}})
 	})
 	mux.HandleFunc("POST /tasks/{id}/release", func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("id") != "task-1" {
-			http.Error(w, "wrong task", http.StatusBadRequest)
+		var req ReleaseRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if r.PathValue("id") != "task-1" || req.AssignmentID != "asg" || req.AgentRunID != "run-1" || req.RunSeq != 7 {
+			http.Error(w, "wrong task or run", http.StatusBadRequest)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(ReleaseResult{Processes: 2, Browsers: 1})
@@ -57,8 +62,20 @@ func TestHTTPClient_CallsWithToken(t *testing.T) {
 	if err != nil || !inv.Tools["nmap"] || inv.Tools["sqlmap"] || !inv.Browser.Installed {
 		t.Fatalf("Inventory: inv=%+v err=%v", inv, err)
 	}
-	rel, err := c.Release(ctx, "task-1")
-	if err != nil || rel.Processes != 2 || rel.Browsers != 1 {
+	rel, err := c.Release(ctx, "task-1", ReleaseRequest{AssignmentID: "asg", AgentRunID: "run-1", RunSeq: 7})
+	if err != nil || rel.Processes != 2 || rel.Browsers != 1 || rel.HandedOverTo != "" {
+		t.Fatalf("Release: res=%+v err=%v", rel, err)
+	}
+}
+
+// 沙盒判定请求方已被接手时，客户端把接手的 run 原样交给调用方。
+func TestHTTPClient_ReleaseHandedOver(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"processes":0,"browsers":0,"handed_over_to":"run-2"}`))
+	}))
+	t.Cleanup(srv.Close)
+	rel, err := NewClient(srv.URL, "tok").Release(context.Background(), "task-1", ReleaseRequest{AssignmentID: "asg", AgentRunID: "run-1", RunSeq: 7})
+	if err != nil || rel.HandedOverTo != "run-2" {
 		t.Fatalf("Release: res=%+v err=%v", rel, err)
 	}
 }

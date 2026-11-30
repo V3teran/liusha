@@ -73,9 +73,18 @@ func (h *harness) decode(t *testing.T, method, path string, body io.Reader, out 
 // execTask 在指定任务下执行命令。
 func (h *harness) execTask(t *testing.T, taskID, command string) sandbox.ExecResult {
 	t.Helper()
-	body, _ := json.Marshal(sandbox.ExecRequest{AssignmentID: "asg", TaskID: taskID, AgentRunID: "a", Command: command, TimeoutSeconds: 10})
+	body, _ := json.Marshal(sandbox.ExecRequest{AssignmentID: "asg", TaskID: taskID, AgentRunID: "a", RunSeq: 1, Command: command, TimeoutSeconds: 10})
 	var res sandbox.ExecResult
 	h.decode(t, http.MethodPost, "/exec", bytes.NewReader(body), &res)
+	return res
+}
+
+// release 以测试 run（execTask 用的同一个）的名义释放任务。
+func (h *harness) release(t *testing.T, taskID string) sandbox.ReleaseResult {
+	t.Helper()
+	body, _ := json.Marshal(sandbox.ReleaseRequest{AssignmentID: "asg", AgentRunID: "a", RunSeq: 1})
+	var res sandbox.ReleaseResult
+	h.decode(t, http.MethodPost, "/tasks/"+taskID+"/release", bytes.NewReader(body), &res)
 	return res
 }
 
@@ -154,8 +163,7 @@ func TestRelease_KillsOnlyOwnTaskProcesses(t *testing.T) {
 		t.Fatal("命令结束后后台进程应保留到任务释放")
 	}
 
-	var res sandbox.ReleaseResult
-	h.decode(t, http.MethodPost, "/tasks/task-a/release", nil, &res)
+	res := h.release(t, "task-a")
 	if res.Processes < 1 { // Windows 上 sh 运行时派生的进程可能不止一个
 		t.Fatalf("应结束 task-a 的进程, got %+v", res)
 	}
@@ -167,11 +175,11 @@ func TestRelease_KillsOnlyOwnTaskProcesses(t *testing.T) {
 	}
 
 	// 再次释放是空操作。
-	h.decode(t, http.MethodPost, "/tasks/task-a/release", nil, &res)
+	res = h.release(t, "task-a")
 	if res.Processes != 0 {
 		t.Fatalf("重复释放应为空操作, got %+v", res)
 	}
-	h.decode(t, http.MethodPost, "/tasks/task-b/release", nil, &res)
+	res = h.release(t, "task-b")
 	if !waitGone(t, pidB) {
 		t.Fatal("task-b 释放后其进程应被结束")
 	}
@@ -181,8 +189,7 @@ func TestRelease_KillsOnlyOwnTaskProcesses(t *testing.T) {
 func TestRelease_ForgetsFinishedGroups(t *testing.T) {
 	h := newHarness(t)
 	h.execTask(t, "task-a", "true")
-	var res sandbox.ReleaseResult
-	h.decode(t, http.MethodPost, "/tasks/task-a/release", nil, &res)
+	res := h.release(t, "task-a")
 	if res.Processes != 0 {
 		t.Fatalf("已结束的命令不应留下可结束的进程, got %+v", res)
 	}

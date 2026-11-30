@@ -19,8 +19,10 @@ type Client interface {
 	Exec(ctx context.Context, req ExecRequest) (ExecResult, error)
 	// Inventory 返回沙盒实际安装的工具与浏览器能力。
 	Inventory(ctx context.Context) (Inventory, error)
-	// Release 结束任务在沙盒里遗留的全部进程与浏览器会话（只动该任务，不影响并发任务）。
-	Release(ctx context.Context, taskID string) (ReleaseResult, error)
+	// Release 以 req 里的 run 的名义结束任务在沙盒里遗留的全部进程与浏览器会话（只动该任务，
+	// 不影响并发任务）。任务已被更新的 run 接手时沙盒不结束任何东西，结果的 HandedOverTo 写明
+	// 接手的 run（见 ReleaseRequest）。
+	Release(ctx context.Context, taskID string, req ReleaseRequest) (ReleaseResult, error)
 }
 
 // StatusError 是沙盒以非 200 状态拒绝请求。
@@ -92,11 +94,11 @@ func (c *HTTPClient) Inventory(ctx context.Context) (Inventory, error) {
 }
 
 // Release 实现 Client。
-func (c *HTTPClient) Release(ctx context.Context, taskID string) (ReleaseResult, error) {
+func (c *HTTPClient) Release(ctx context.Context, taskID string, req ReleaseRequest) (ReleaseResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
 	var res ReleaseResult
-	if err := c.do(ctx, http.MethodPost, "/tasks/"+url.PathEscape(taskID)+"/release", nil, &res); err != nil {
+	if err := c.do(ctx, http.MethodPost, "/tasks/"+url.PathEscape(taskID)+"/release", req, &res); err != nil {
 		return ReleaseResult{}, err
 	}
 	return res, nil

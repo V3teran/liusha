@@ -3,7 +3,9 @@
 //	GET  /healthz              健康检查（无需令牌）
 //	POST /exec                 以配置的 POSIX shell 执行一条命令（$OUTPUT_DIR 产物作为附件返回）
 //	GET  /tools                工具清单中各 CLI 工具与浏览器能力的安装状态
-//	POST /tasks/{id}/release   结束任务遗留的全部进程组与浏览器会话
+//	POST /tasks/{id}/release   结束任务遗留的全部进程组与浏览器会话（请求方的 run 已被接手时不动）
+//
+// /exec 与释放都以 run 的名义发出（run ID 与序号必填），沙盒按序号给每个任务立栅栏（见 fence.go）。
 //
 // 除 /healthz 外都要求 Authorization: Bearer <令牌>。
 //
@@ -22,6 +24,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/V3teran/liusha/internal/sandbox"
 )
 
 // 附件上限：单文件不限（视口截图 200KB+、复杂页 1-2MB 都合理），
@@ -64,6 +68,8 @@ type Server struct {
 	// local 是本机接口（ListenAndServe 启动它之后才有地址）。
 	local    localAPI
 	browsers *browserServices
+	// taskLocks 串行化同一任务的 run 栅栏推进与释放（见 fence.go）。
+	taskLocks *taskLocks
 	// browsersPath 是本机已装浏览器内核的位置：命令的 HOME 指向任务状态目录，按 HOME 推算
 	// 的缺省位置会漂到每个任务各一份（每个任务重新下载内核）。沙盒按自身环境解析后显式注入。
 	browsersPath string
@@ -78,6 +84,7 @@ func New(cfg Config) *Server {
 		browsersPath: browsersPath(),
 		local:        localAPI{key: newLocalKey()},
 		browsers:     newBrowserServices(),
+		taskLocks:    newTaskLocks(),
 	}
 	s.inventory = newInventoryCache(s.probeInventory)
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
@@ -168,6 +175,7 @@ func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {
 		// 只有请求方在首次探测结束前放弃时才会走到这里，响应已无人接收
 		return
 	}
+	inv.ProtocolVersion = sandbox.ProtocolVersion
 	writeJSON(w, http.StatusOK, inv)
 }
 

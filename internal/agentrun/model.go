@@ -24,8 +24,11 @@ const (
 // Run 是 agent_run 表行的 Go 表示——一次执行的状态快照。结局的原因不在这里：任务终止
 // 原因记在任务行（task.abort_reason），停止原因记在时间线终态节点，出错细节记日志。
 type Run struct {
-	ID        string
-	TaskID    string // 所属 task.id
+	ID     string
+	TaskID string // 所属 task.id
+	// Seq 是 run 的序号（数据库 identity，只增不减）：同一任务里后建的 run 更大。随沙盒命令与释放
+	// 发出，沙盒据此认出已被后继 run 接手的旧 run（见 sandbox.ExecRequest.RunSeq）。
+	Seq       int64
 	Status    Status
 	CreatedAt time.Time
 	UpdatedAt time.Time

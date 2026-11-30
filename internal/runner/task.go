@@ -25,7 +25,9 @@ import (
 // ─────────────────────────────────────────────────────────────
 
 // executeTask 是单个任务的执行全生命周期：沙箱获取 → 驱动认知循环 → 会话身份
-// 回收 → agent_run/task 终态回写。tk 是开跑时读到的任务行（目标主机在本 run 内取定）。
+// 回收 → agent_run/task 终态回写。tk 是开跑时读到的任务行（目标主机在本 run 内取定）；
+// runSeq 是本 run 的序号（agent_run.seq），随沙盒命令与释放发出，沙盒的 run 栅栏据此认出
+// 已被后继 run 接手的旧 run。
 // 所有任务都走同一条链；taskLogger 是 Handle() 在任务作用域派生的 logger
 // （task_id/assignment_id/conv 自动附加），本函数与下游（runCognition →
 // cognition.Deps）全部经它出日志。
@@ -33,6 +35,7 @@ func (h *Handler) executeTask(
 	ctx context.Context,
 	p worker.Payload,
 	tk task.Task,
+	runSeq int64,
 	taskLogger zerolog.Logger,
 ) error {
 	taskID := p.TaskID
@@ -78,12 +81,20 @@ func (h *Handler) executeTask(
 				fmt.Errorf("沙盒拒绝请求，请检查 sandbox.url / sandbox.token 配置: %w", err))
 		}
 	}
+	// 沙盒程序与主程序的协议版本必须一致（多镜像部署里沙盒镜像要单独重建，常常落后于主程序）：
+	// 协议不一致时命令与释放的语义对不上——旧沙盒不认 run 栅栏，被接手的 run 迟到的释放会结束
+	// 后继的进程。不悄悄降级：版本错位不会自愈，任务以错误结束并写明怎么处理。
+	if installed.ProtocolVersion != sandbox.ProtocolVersion {
+		return h.failTask(ctx, taskLogger, p.AgentRunID, taskID, p.ConversationID,
+			fmt.Errorf("沙盒程序与主程序协议版本不一致（沙盒 %d，主程序 %d），需重建沙盒镜像",
+				installed.ProtocolVersion, sandbox.ProtocolVersion))
+	}
 	// 执行四Agent认知循环（测试以 runLoop 替身指定循环的结局）
 	loop := h.runLoop
 	if loop == nil {
 		loop = h.runCognition
 	}
-	report, err := loop(ctx, taskLogger, tk, p.AgentRunID, virtualHost, p.ConversationID, installed)
+	report, err := loop(ctx, taskLogger, tk, p.AgentRunID, runSeq, virtualHost, p.ConversationID, installed)
 
 	exit := classifyRunExit(ctx.Err(), err, report.StopReason)
 
@@ -91,10 +102,12 @@ func (h *Handler) executeTask(
 	// 的进程与浏览器会话：续跑的 run 从探索图恢复，不依赖上一 run 的进程。先释放、再落 run
 	// 终态：run 行一落终态存活名额就空出来，暂停后立刻继续、续接都能马上建出后继 run，排在
 	// 后面的释放会结束后继已经起来的进程。唯一的例外是任务已有后继 run（本 run 已被回收）：
-	// 沙盒归它（见 sandboxHandedOver）。
+	// 沙盒归它。这里先按数据库判定（见 sandboxHandedOver）；查完到释放之间后继 run 才开始执行
+	// 命令的窗口由沙盒按代际判定兜住——释放以本 run 的名义发出，本 run 在沙盒里已被接手就不
+	// 结束任何东西（见 releaseSandbox）。
 	handedOver := h.sandboxHandedOver(taskLogger, taskID, p.AgentRunID)
 	if !handedOver {
-		h.releaseSandbox(taskLogger, taskID)
+		h.releaseSandbox(taskLogger, taskID, sandbox.ReleaseRequest{AssignmentID: tk.AssignmentID, AgentRunID: p.AgentRunID, RunSeq: runSeq})
 	}
 
 	// 终态回写的独立短超时 ctx——任务 ctx 可能已被上游超时收紧；在释放之后起算。
@@ -215,8 +228,10 @@ func (h *Handler) completeTask(ctx context.Context, taskID string, report cognit
 
 // sandboxHandedOver 报告 run 退出时，任务在沙盒里的进程与浏览器会话是否已归后继 run：任务
 // 另有存活的 run（本 run 已被回收、恢复监控重投了新的）就是。本 run 仍持有任务，或被回收却
-// 没有后继（任务已暂停或被终止，只回收了 run 行）时由本 run 释放。读不到时按已移交处理：两种错的代价不对称——多留的进程下次释放同一任务时
-// 一并清理，错释放会打断后继 run 正在跑的工具、在探索图上留下假失败。
+// 没有后继（任务已暂停或被终止，只回收了 run 行）时由本 run 释放。读不到时按已移交处理：两种
+// 错的代价不对称——多留的进程下次释放同一任务时一并清理，错释放会打断后继 run 正在跑的工具、
+// 在探索图上留下假失败。查询与释放之间后继 run 才建出并开始执行命令的窗口这里看不到，由沙盒
+// 按代际判定兜住（见 releaseSandbox）；这道查询仍要留着：旧版沙盒不认 run。
 func (h *Handler) sandboxHandedOver(taskLogger zerolog.Logger, taskID, runID string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -396,14 +411,21 @@ func classifyRunExit(ctxErr, err error, stopReason string) runExit {
 	return runExitCompleted
 }
 
-// releaseSandbox 结束任务在沙盒里遗留的进程与浏览器会话（best-effort，失败只告警：
-// 遗留进程不影响任务结局，下次释放同一任务时一并清理）。
-func (h *Handler) releaseSandbox(taskLogger zerolog.Logger, taskID string) {
+// releaseSandbox 以 run 的名义（ID 与建行时刻）结束任务在沙盒里遗留的进程与浏览器会话
+// （best-effort，失败只告警：遗留进程不影响任务结局，下次释放同一任务时一并清理）。沙盒判定
+// 任务已被更新的 run 接手（比本 run 晚建、已在沙盒里执行过命令）时不结束任何东西：资源归接手
+// 的 run，由它收尾时释放。旧版沙盒不认 run，照旧无条件释放。
+func (h *Handler) releaseSandbox(taskLogger zerolog.Logger, taskID string, run sandbox.ReleaseRequest) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res, err := h.Sandbox.Release(ctx, taskID)
+	res, err := h.Sandbox.Release(ctx, taskID, run)
 	if err != nil {
 		taskLogger.Warn().Err(err).Msg("释放沙盒任务资源失败")
+		return
+	}
+	if res.HandedOverTo != "" {
+		taskLogger.Info().Str("handed_over_to", res.HandedOverTo).
+			Msg("沙盒里的任务已由后继 run 接手：本 run 不释放，资源归后继 run")
 		return
 	}
 	taskLogger.Info().Int("processes", res.Processes).Int("browsers", res.Browsers).Msg("沙盒任务资源已释放")

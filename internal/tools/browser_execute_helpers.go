@@ -52,6 +52,7 @@ func (t *browserDriveTool) executeBrowserCommand(ctx context.Context, command st
 		AssignmentID:   t.deps.AssignmentID,
 		TaskID:         t.deps.TaskID,
 		AgentRunID:     t.deps.AgentRunID,
+		RunSeq:         t.deps.RunSeq,
 		Command:        command,
 		TimeoutSeconds: timeoutSeconds,
 		Tag:            "browser_drive",

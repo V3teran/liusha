@@ -28,6 +28,10 @@ func validateExecRequest(req *sandbox.ExecRequest, w http.ResponseWriter) bool {
 			return false
 		}
 	}
+	if req.RunSeq <= 0 {
+		writeError(w, http.StatusBadRequest, "run_seq must be > 0")
+		return false
+	}
 	if req.Command == "" {
 		writeError(w, http.StatusBadRequest, "command required")
 		return false

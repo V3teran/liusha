@@ -214,3 +214,15 @@ func TestBrowserDrive_SelfHealScopedToIdentity(t *testing.T) {
 		}
 	}
 }
+
+// 浏览器命令同样带上 run 的 ID 与序号（见 TestCommandRunExecute_CarriesRunIdentity）。
+func TestBrowserDrive_CarriesRunIdentity(t *testing.T) {
+	fake := &fakeSandboxClient{responses: []sandbox.ExecResult{{Stdout: "viewport: 1920x1080\n[exit_code: 0]"}}}
+	tool := newBrowserDriveTool(Deps{Sandbox: fake, AgentRunID: "run-1", RunSeq: 7}, 5*time.Second)
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"state"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.reqs) == 0 || fake.reqs[0].AgentRunID != "run-1" || fake.reqs[0].RunSeq != 7 {
+		t.Fatalf("沙盒应收到 run 的 ID 与序号, got %+v", fake.reqs)
+	}
+}

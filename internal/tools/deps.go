@@ -25,7 +25,10 @@ type Deps struct {
 	TaskID       string
 	AssignmentID string // 批次 ID（沙盒工作区一级分组 /root/liusha/workspace/<assignmentID>/<taskID>）
 	AgentRunID   string // 本轮认知循环的 agent_run.id（工具调用/证据归属）
-	Host         string
+	// RunSeq 是本轮 run 的序号（agent_run.seq），随沙盒命令发出（sandbox.ExecRequest），沙盒的
+	// run 栅栏据此认出已被后继 run 接手的旧 run。
+	RunSeq int64
+	Host   string
 	// Logger 是任务作用域 logger（cognition 注入，自动带 task_id）；工具内部的
 	// 降级/异常路径（如 store 查询失败）经它留痕。零值 = 丢弃输出（测试用）。
 	Logger zerolog.Logger

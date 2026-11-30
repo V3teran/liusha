@@ -112,7 +112,7 @@ func waitHealthy(t *testing.T, h *harness) {
 
 func execEnv(t *testing.T, h *harness, command string) string {
 	t.Helper()
-	body, _ := json.Marshal(sandbox.ExecRequest{AssignmentID: "asg", TaskID: "task", AgentRunID: "run-1", Command: command, TimeoutSeconds: 10})
+	body, _ := json.Marshal(sandbox.ExecRequest{AssignmentID: "asg", TaskID: "task", AgentRunID: "run-1", RunSeq: 1, Command: command, TimeoutSeconds: 10})
 	var res sandbox.ExecResult
 	h.decode(t, http.MethodPost, "/exec", bytes.NewReader(body), &res)
 	return res.Stdout

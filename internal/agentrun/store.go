@@ -35,7 +35,7 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 // colsSelect 是所有 SELECT 路径的统一列序，与 scanRun() 的字段顺序一一对应。
 const colsSelect = `id, ` +
-	`task_id::text AS task_id, ` +
+	`task_id::text AS task_id, seq, ` +
 	`status, created_at, updated_at, heartbeat_at`
 
 // Create 插入一行 pending agent 运行，返回新 id。run 不携带输入：它要做的事（任务目标）
@@ -225,5 +225,5 @@ func (s *Store) ListByTask(ctx context.Context, taskID string, limit int) ([]Run
 
 // scanRun 是 colsSelect 列序的统一反序列化点。
 func scanRun(r db.RowScanner, t *Run) error {
-	return r.Scan(&t.ID, &t.TaskID, &t.Status, &t.CreatedAt, &t.UpdatedAt, &t.HeartbeatAt)
+	return r.Scan(&t.ID, &t.TaskID, &t.Seq, &t.Status, &t.CreatedAt, &t.UpdatedAt, &t.HeartbeatAt)
 }

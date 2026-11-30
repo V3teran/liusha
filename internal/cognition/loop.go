@@ -58,6 +58,9 @@ type Deps struct {
 	// 停机中断续跑、僵尸回收重投），循环不能自行按任务反查（曾取最早的 run，续跑的
 	// 产出全部错记到早已结束的首个 run）。
 	AgentRunID string
+	// RunSeq 是这个 run 的序号（agent_run.seq，runner 开跑时从 run 行读到），随沙盒命令发出，沙盒
+	// 据此认出已被后继 run 接手的旧 run（见 sandbox.ExecRequest.RunSeq）。
+	RunSeq int64
 	// Scenario 是任务的场景块（scenario.Render，由 runner 按任务行的场景快照渲染；空 = 无场景）：
 	// 四个 agent 的系统提示词末尾拼同一份。与章程并列的独立输入，不拼进章程。
 	Scenario string
@@ -353,6 +356,9 @@ func (d *Deps) assembleStack(
 			Creds:        d.Creds,
 			Sandbox:      sb,         // command_run/browser_drive 依赖；nil 时这两个工具不注册
 			Skills:       skillsView, // skill_read 依赖；声明为空时不注册
+
+			// 沙盒命令带上 run 的序号（沙盒的 run 栅栏据此判定先后）
+			RunSeq: d.RunSeq,
 
 			// command_run 超时钳制与工具结果窗口（系统配置 runtime 组快照）
 			StepToolTimeoutSeconds: d.ToolLimits.StepToolTimeoutSeconds,

@@ -168,3 +168,16 @@ func TestCommandRunExecute_ClampsToConfiguredCeiling(t *testing.T) {
 		t.Fatalf("未自传超时应取默认再被钳到 2 秒，沙盒收到 %d 秒", sb.got.TimeoutSeconds)
 	}
 }
+
+// 沙盒命令带上 run 的 ID 与序号：沙盒的 run 栅栏按序号认出已被后继 run 接手的旧 run。
+func TestCommandRunExecute_CarriesRunIdentity(t *testing.T) {
+	sb := &scriptedSandbox{}
+	tool := newCommandRunTool(Deps{Sandbox: sb, AgentRunID: "run-1", RunSeq: 7,
+		StepToolTimeoutSeconds: 60, OutputWindowBytes: 65536}, time.Minute)
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"true"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if sb.got.AgentRunID != "run-1" || sb.got.RunSeq != 7 {
+		t.Fatalf("沙盒应收到 run 的 ID 与序号, got %q %d", sb.got.AgentRunID, sb.got.RunSeq)
+	}
+}

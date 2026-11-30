@@ -3,12 +3,9 @@
 package server
 
 import (
-	"net/http"
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/V3teran/liusha/internal/sandbox"
 )
 
 // escapedSleepPID 让命令留下一个以新会话脱离命令进程组的长命进程（浏览器服务早先即如此
@@ -34,8 +31,7 @@ func TestRelease_KillsEscapedTaskProcesses(t *testing.T) {
 	h := newHarness(t)
 	pidA, pidB := spawnEscaped(t, h, "task-a"), spawnEscaped(t, h, "task-b")
 
-	var res sandbox.ReleaseResult
-	h.decode(t, http.MethodPost, "/tasks/task-a/release", nil, &res)
+	res := h.release(t, "task-a")
 	if res.Processes < 1 {
 		t.Fatalf("应结束脱离进程组的进程, got %+v", res)
 	}
@@ -56,8 +52,7 @@ func TestRelease_ReclaimsProcessesOfPreviousInstance(t *testing.T) {
 	t.Cleanup(func() { killProcess(plainPID) })
 
 	after := newHarness(t, func(c *Config) { c.WorkspaceDir = before.root })
-	var res sandbox.ReleaseResult
-	after.decode(t, http.MethodPost, "/tasks/task-a/release", nil, &res)
+	res := after.release(t, "task-a")
 	if !waitGone(t, pid) || !waitGone(t, plainPID) {
 		t.Fatalf("新实例释放任务应结束上一实例启动的进程, got %+v", res)
 	}

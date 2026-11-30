@@ -52,22 +52,24 @@ func (r *reclaimRecorder) deletedCount() int {
 
 // recordingSandbox 记下释放调用；安装状态查询正常返回。
 type recordingSandbox struct {
-	mu       sync.Mutex
-	releases int
+	mu         sync.Mutex
+	releases   int
+	releasedAs []sandbox.ReleaseRequest // 每次释放带的 run
 }
 
 func (s *recordingSandbox) Inventory(context.Context) (sandbox.Inventory, error) {
-	return sandbox.Inventory{}, nil
+	return sandbox.Inventory{ProtocolVersion: sandbox.ProtocolVersion}, nil
 }
 
 func (s *recordingSandbox) Exec(context.Context, sandbox.ExecRequest) (sandbox.ExecResult, error) {
 	return sandbox.ExecResult{}, errors.New("not used")
 }
 
-func (s *recordingSandbox) Release(context.Context, string) (sandbox.ReleaseResult, error) {
+func (s *recordingSandbox) Release(_ context.Context, _ string, run sandbox.ReleaseRequest) (sandbox.ReleaseResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.releases++
+	s.releasedAs = append(s.releasedAs, run)
 	return sandbox.ReleaseResult{}, nil
 }
 
@@ -91,7 +93,7 @@ func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
 	sb := &recordingSandbox{}
 	creds := &reclaimRecorder{}
 	h := &Handler{AgentRuns: runs, Tasks: tasks, Sandbox: sb, Creds: creds, Logger: zerolog.Nop()}
-	h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, string, string, sandbox.Inventory) (cognition.Report, error) {
+	h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Inventory) (cognition.Report, error) {
 		return cognition.Report{StopReason: cognition.StopReasonReclaimed}, nil
 	}
 	startedRun := func(t *testing.T) (task.Task, string) {
@@ -110,7 +112,7 @@ func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
 	_, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
 	require.NoError(t, err)
 
-	require.NoError(t, h.executeTask(ctx, worker.Payload{AgentRunID: old, TaskID: tk.ID}, tk, zerolog.Nop()))
+	require.NoError(t, h.executeTask(ctx, worker.Payload{AgentRunID: old, TaskID: tk.ID}, tk, 1, zerolog.Nop()))
 
 	oldRow, err := runs.GetByID(ctx, old)
 	require.NoError(t, err)
@@ -124,7 +126,7 @@ func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
 	// 暂停中的任务只回收了 run 行、没有后继：遗留的进程由本 run 释放
 	tk, lone := startedRun(t)
 	require.NoError(t, runs.SetAborted(ctx, lone))
-	require.NoError(t, h.executeTask(ctx, worker.Payload{AgentRunID: lone, TaskID: tk.ID}, tk, zerolog.Nop()))
+	require.NoError(t, h.executeTask(ctx, worker.Payload{AgentRunID: lone, TaskID: tk.ID}, tk, 1, zerolog.Nop()))
 	assert.Equal(t, 1, sb.releaseCount(), "没有后继 run 时由本 run 释放沙盒任务资源")
 	assert.Equal(t, 0, creds.deletedCount(), "暂停中的任务续跑时复用登录态，不回收")
 
@@ -133,7 +135,7 @@ func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
 	_, err = tasks.Abort(ctx, tk.ID, "runner 连续中断 4 次")
 	require.NoError(t, err)
 	require.NoError(t, runs.SetAborted(ctx, last))
-	require.NoError(t, h.executeTask(ctx, worker.Payload{AgentRunID: last, TaskID: tk.ID}, tk, zerolog.Nop()))
+	require.NoError(t, h.executeTask(ctx, worker.Payload{AgentRunID: last, TaskID: tk.ID}, tk, 1, zerolog.Nop()))
 	assert.Equal(t, 2, sb.releaseCount())
 	assert.Equal(t, 1, creds.deletedCount(), "任务确已结束，会话身份回收")
 }
@@ -155,7 +157,7 @@ func TestReclaimedRun_LateOutcomeDoesNotTouchTask(t *testing.T) {
 		"出错": func() (cognition.Report, error) { return cognition.Report{}, errors.New("模型配置错误") },
 	} {
 		t.Run(name, func(t *testing.T) {
-			h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, string, string, sandbox.Inventory) (cognition.Report, error) {
+			h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Inventory) (cognition.Report, error) {
 				return outcome()
 			}
 			tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
@@ -167,7 +169,7 @@ func TestReclaimedRun_LateOutcomeDoesNotTouchTask(t *testing.T) {
 			_, err = runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
 			require.NoError(t, err)
 
-			_ = h.executeTask(ctx, worker.Payload{AgentRunID: old, TaskID: tk.ID}, tk, zerolog.Nop())
+			_ = h.executeTask(ctx, worker.Payload{AgentRunID: old, TaskID: tk.ID}, tk, 1, zerolog.Nop())
 
 			row, err := tasks.GetByID(ctx, tk.ID)
 			require.NoError(t, err)
@@ -184,11 +186,11 @@ type statusAtReleaseSandbox struct {
 	seen  agentrun.Status
 }
 
-func (s *statusAtReleaseSandbox) Release(ctx context.Context, taskID string) (sandbox.ReleaseResult, error) {
+func (s *statusAtReleaseSandbox) Release(ctx context.Context, taskID string, run sandbox.ReleaseRequest) (sandbox.ReleaseResult, error) {
 	if r, err := s.runs.GetByID(ctx, s.runID); err == nil {
 		s.seen = r.Status
 	}
-	return s.recordingSandbox.Release(ctx, taskID)
+	return s.recordingSandbox.Release(ctx, taskID, run)
 }
 
 // 沙盒先释放、再交出任务：run 行一落终态，存活名额就空出来了——暂停后立刻继续、续接都能
@@ -212,13 +214,54 @@ func TestRunExit_ReleasesSandboxBeforeHandingOver(t *testing.T) {
 
 			sb := &statusAtReleaseSandbox{runs: runs, runID: runID}
 			h := &Handler{AgentRuns: runs, Tasks: tasks, Sandbox: sb, Creds: &reclaimRecorder{}, Logger: zerolog.Nop()}
-			h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, string, string, sandbox.Inventory) (cognition.Report, error) {
+			h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Inventory) (cognition.Report, error) {
 				return cognition.Report{StopReason: stop}, nil
 			}
-			require.NoError(t, h.executeTask(ctx, worker.Payload{AgentRunID: runID, TaskID: tk.ID}, tk, zerolog.Nop()))
+			require.NoError(t, h.executeTask(ctx, worker.Payload{AgentRunID: runID, TaskID: tk.ID}, tk, 1, zerolog.Nop()))
 
 			assert.Equal(t, 1, sb.releaseCount())
+			assert.Equal(t, []string{runID}, releasedRunIDs(sb.releasedAs), "释放应以本 run 的名义发出，沙盒据此判定它是否已被接手")
 			assert.Equal(t, agentrun.StatusRunning, sb.seen, "释放时本 run 应仍持有任务（run 行未落终态）")
 		})
 	}
+}
+
+func releasedRunIDs(reqs []sandbox.ReleaseRequest) []string {
+	ids := make([]string, 0, len(reqs))
+	for _, r := range reqs {
+		ids = append(ids, r.AgentRunID)
+	}
+	return ids
+}
+
+// 开跑时读到的 run 序号一路带到认知循环（沙盒命令经它发出）与收尾的释放：沙盒的 run 栅栏按它
+// 认出已被后继接手的旧 run——按到达沙盒的顺序判定时，回收前没执行过命令的旧 run 晚到的第一条
+// 命令会抢走栅栏，它退出时的释放就结束了后继 run 的全部进程。
+func TestHandle_SandboxCallsCarryRunSeq(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.NewPgPool(t)
+	tasks := task.NewStore(pool)
+	runs := agentrun.NewStore(pool)
+	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
+	require.NoError(t, err)
+	runID, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
+	require.NoError(t, err)
+	row, err := runs.GetByID(ctx, runID)
+	require.NoError(t, err)
+
+	sb := &recordingSandbox{}
+	h := &Handler{AgentRuns: runs, Tasks: tasks, Heartbeats: NewHeartbeats(), Sandbox: sb, Creds: &reclaimRecorder{}, Logger: zerolog.Nop()}
+	var loopSaw int64
+	h.runLoop = func(_ context.Context, _ zerolog.Logger, _ task.Task, _ string, seq int64, _, _ string, _ sandbox.Inventory) (cognition.Report, error) {
+		loopSaw = seq
+		return cognition.Report{StopReason: cognition.StopReasonPaused}, nil
+	}
+	require.NoError(t, h.Handle(ctx, worker.Payload{AgentRunID: runID, TaskID: tk.ID, TaskRole: worker.RoleAgent}))
+
+	require.Positive(t, row.Seq)
+	assert.Equal(t, row.Seq, loopSaw, "认知循环应拿到 run 的序号")
+	require.Len(t, sb.releasedAs, 1)
+	assert.Equal(t, runID, sb.releasedAs[0].AgentRunID)
+	assert.Equal(t, row.Seq, sb.releasedAs[0].RunSeq, "释放应带上 run 的序号")
+	assert.Equal(t, tk.AssignmentID, sb.releasedAs[0].AssignmentID, "释放应带上任务所属批次（沙盒据此找到任务目录）")
 }
