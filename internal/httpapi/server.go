@@ -47,9 +47,9 @@ type Deps struct {
 	Workspaces WorkspaceFileAPI
 	// WorkspaceLabels 给工作区批次 / 任务目录取显示名（nil = 目录按 ID 显示）。
 	WorkspaceLabels WorkspaceLabelsAPI
-	// Invocations 为 nil 时 /llm/invocations 系列路由不注册。
-	// 由 api 组件注入 *llminvocation.Store（自动满足 InvocationsAPI 窄接口）。
-	Invocations InvocationsAPI
+	// ModelCalls 为 nil 时 /model-calls 系列路由不注册。
+	// 由 api 组件注入 *llminvocation.Store（自动满足 ModelCallsAPI 窄接口）。
+	ModelCalls ModelCallsAPI
 	// 会话式平台（任一为 nil 时对应路由不注册）：
 	//   Chat          POST /conversations 发起会话（api 组件注入 *dispatch.Service）
 	//   Conversations GET /conversations[/:id/messages]（*conversation.Store 满足）
@@ -244,7 +244,7 @@ func registerRouteGroups(r gin.IRouter, d Deps) {
 	registerCredentialsRoutes(r, d)
 	registerFindingsRoutes(r, d)
 	registerWorkspaceRoutes(r, d)
-	registerLLMInvocationRoutes(r, d)
+	registerModelCallRoutes(r, d)
 	registerAgentConfigRoutes(r, d)
 	registerSkillRoutes(r, d)
 	registerScenarioRoutes(r, d)

@@ -51,7 +51,7 @@ export async function listModelCalls(
   if (page > 1) params.set('page', String(page))
   if (size > 0) params.set('size', String(size))
   const q = params.toString()
-  return get<ModelCallListResponse>(`/llm/invocations?${q}`)
+  return get<ModelCallListResponse>(`/model-calls?${q}`)
 }
 
 /**
@@ -64,7 +64,7 @@ export async function getModelCallStat(
 ): Promise<ModelCallSearchStat> {
   const params = invocationFilterParams(filters)
   params.set('search', search)
-  return get<ModelCallSearchStat>(`/llm/invocations/stat?${params.toString()}`)
+  return get<ModelCallSearchStat>(`/model-calls/stat?${params.toString()}`)
 }
 
 /** 角色 / 模型筛选的选项（来自整个筛选结果集，不是当前页）。 */
@@ -83,12 +83,12 @@ export async function getModelCallFacets(
 ): Promise<ModelCallFacets> {
   const params = invocationFilterParams(filters)
   params.set('search', search)
-  return get<ModelCallFacets>(`/llm/invocations/facets?${params.toString()}`)
+  return get<ModelCallFacets>(`/model-calls/facets?${params.toString()}`)
 }
 
 /**
  * 拉取单条 LLM 调用的完整原文（含 messages/result），列表页点击钻取用。
  */
 export async function getModelCallDetail(id: number): Promise<ModelCallDetail> {
-  return get<ModelCallDetail>(`/llm/invocations/${id}`)
+  return get<ModelCallDetail>(`/model-calls/${id}`)
 }

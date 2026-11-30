@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// fakeInvocations 是 InvocationsAPI 的内存实现，用于路由级单测。
-type fakeInvocations struct {
+// fakeModelCalls 是 ModelCallsAPI 的内存实现，用于路由级单测。
+type fakeModelCalls struct {
 	rows      []llminvocation.Invocation
 	byID      map[int64]llminvocation.Invocation
 	agg       llminvocation.Aggregate
@@ -24,28 +24,28 @@ type fakeInvocations struct {
 	facets    llminvocation.Facets
 }
 
-func (f *fakeInvocations) Facets(_ context.Context, ftr llminvocation.ListFilter) (llminvocation.Facets, error) {
+func (f *fakeModelCalls) Facets(_ context.Context, ftr llminvocation.ListFilter) (llminvocation.Facets, error) {
 	f.gotFacetF = ftr
 	return f.facets, f.err
 }
 
-func (f *fakeInvocations) Flush(_ context.Context) error { return nil }
+func (f *fakeModelCalls) Flush(_ context.Context) error { return nil }
 
-func (f *fakeInvocations) ListAll(_ context.Context, ftr llminvocation.ListFilter) ([]llminvocation.Invocation, error) {
+func (f *fakeModelCalls) ListAll(_ context.Context, ftr llminvocation.ListFilter) ([]llminvocation.Invocation, error) {
 	f.gotFilter = ftr
 	return f.rows, f.err
 }
 
-func (f *fakeInvocations) CountAll(_ context.Context, _ llminvocation.ListFilter) (int, error) {
+func (f *fakeModelCalls) CountAll(_ context.Context, _ llminvocation.ListFilter) (int, error) {
 	return len(f.rows), f.err
 }
 
-func (f *fakeInvocations) AggregateAll(_ context.Context, ftr llminvocation.ListFilter) (llminvocation.Aggregate, error) {
+func (f *fakeModelCalls) AggregateAll(_ context.Context, ftr llminvocation.ListFilter) (llminvocation.Aggregate, error) {
 	f.gotAggF = ftr
 	return f.agg, f.err
 }
 
-func (f *fakeInvocations) GetDetailByID(_ context.Context, id int64) (llminvocation.Invocation, error) {
+func (f *fakeModelCalls) GetDetailByID(_ context.Context, id int64) (llminvocation.Invocation, error) {
 	v, ok := f.byID[id]
 	if !ok {
 		return llminvocation.Invocation{}, pgx.ErrNoRows
@@ -56,13 +56,13 @@ func (f *fakeInvocations) GetDetailByID(_ context.Context, id int64) (llminvocat
 func TestLLMInvocationsHandler_Detail(t *testing.T) {
 	t.Run("200 返回完整行含 messages/result", func(t *testing.T) {
 		taskID := "t1"
-		fake := &fakeInvocations{byID: map[int64]llminvocation.Invocation{
+		fake := &fakeModelCalls{byID: map[int64]llminvocation.Invocation{
 			5: {ID: 5, TaskID: &taskID, Messages: []byte(`[{"role":"user"}]`), Result: []byte(`{"x":1}`)},
 		}}
-		srv := newTestServer(t, Deps{Invocations: fake})
+		srv := newTestServer(t, Deps{ModelCalls: fake})
 		defer srv.Close()
 
-		req, _ := http.NewRequest("GET", srv.URL+"/api/llm/invocations/5", nil)
+		req, _ := http.NewRequest("GET", srv.URL+"/api/model-calls/5", nil)
 		req.AddCookie(testSessionCookie())
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -86,11 +86,11 @@ func TestLLMInvocationsHandler_Detail(t *testing.T) {
 
 func TestLLMInvocationsHandler_SearchStat(t *testing.T) {
 	t.Run("200 返回筛选结果集的合计（与翻页无关）", func(t *testing.T) {
-		fake := &fakeInvocations{agg: llminvocation.Aggregate{Calls: 197, InTokens: 509245, OutTokens: 40121, CachedTokens: 148800, LatencyMs: 12345678}}
-		srv := newTestServer(t, Deps{Invocations: fake})
+		fake := &fakeModelCalls{agg: llminvocation.Aggregate{Calls: 197, InTokens: 509245, OutTokens: 40121, CachedTokens: 148800, LatencyMs: 12345678}}
+		srv := newTestServer(t, Deps{ModelCalls: fake})
 		defer srv.Close()
 
-		req, _ := http.NewRequest("GET", srv.URL+"/api/llm/invocations/stat?only_err=1", nil)
+		req, _ := http.NewRequest("GET", srv.URL+"/api/model-calls/stat?only_err=1", nil)
 		req.AddCookie(testSessionCookie())
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -118,11 +118,11 @@ func TestLLMInvocationsHandler_SearchStat(t *testing.T) {
 
 // 角色 / 模型选项走服务端：与列表同一套筛选参数透传。
 func TestLLMInvocationsHandler_Facets(t *testing.T) {
-	fake := &fakeInvocations{facets: llminvocation.Facets{Roles: []string{"executor", "planner"}, Models: []string{"glm"}}}
-	srv := newTestServer(t, Deps{Invocations: fake})
+	fake := &fakeModelCalls{facets: llminvocation.Facets{Roles: []string{"executor", "planner"}, Models: []string{"glm"}}}
+	srv := newTestServer(t, Deps{ModelCalls: fake})
 	defer srv.Close()
 
-	code, body := doJSON(t, "GET", srv.URL+"/api/llm/invocations/facets?model=glm&only_err=1", nil)
+	code, body := doJSON(t, "GET", srv.URL+"/api/model-calls/facets?model=glm&only_err=1", nil)
 	if code != 200 {
 		t.Fatalf("status=%d", code)
 	}
@@ -137,9 +137,9 @@ func TestLLMInvocationsHandler_Facets(t *testing.T) {
 
 // 时间范围写错时 400，而不是悄悄不筛；列表、统计、分面同一口径。
 func TestLLMInvocationsHandler_InvalidTimeRejected(t *testing.T) {
-	srv := newTestServer(t, Deps{Invocations: &fakeInvocations{}})
+	srv := newTestServer(t, Deps{ModelCalls: &fakeModelCalls{}})
 	defer srv.Close()
-	for _, path := range []string{"/api/llm/invocations", "/api/llm/invocations/stat", "/api/llm/invocations/facets"} {
+	for _, path := range []string{"/api/model-calls", "/api/model-calls/stat", "/api/model-calls/facets"} {
 		for _, q := range []string{"start=bad", "end=2026-02-30T00:00:00Z"} {
 			resp := doReq(t, "GET", srv.URL+path+"?"+q, "")
 			_ = resp.Body.Close()
@@ -154,15 +154,15 @@ func TestLLMInvocationsHandler_InvalidTimeRejected(t *testing.T) {
 // 收到同一份范围；不是合法的 ID 时 400，而不是把它带进 SQL。
 func TestLLMInvocationsHandler_Scope(t *testing.T) {
 	taskID, conversationID := uuid.NewString(), uuid.NewString()
-	fake := &fakeInvocations{}
-	srv := newTestServer(t, Deps{Invocations: fake})
+	fake := &fakeModelCalls{}
+	srv := newTestServer(t, Deps{ModelCalls: fake})
 	defer srv.Close()
 
-	want := llminvocation.ListFilter{TaskID: taskID, ConversationID: conversationID, Limit: defaultInvocationPageSize}
+	want := llminvocation.ListFilter{TaskID: taskID, ConversationID: conversationID, Limit: defaultModelCallPageSize}
 	for _, path := range []string{
-		"/api/llm/invocations",
-		"/api/llm/invocations/stat",
-		"/api/llm/invocations/facets",
+		"/api/model-calls",
+		"/api/model-calls/stat",
+		"/api/model-calls/facets",
 	} {
 		code, _ := doJSON(t, "GET", srv.URL+path+"?task="+taskID+"&conversation="+conversationID, nil)
 		if code != 200 {
@@ -182,7 +182,7 @@ func TestLLMInvocationsHandler_Scope(t *testing.T) {
 	}
 
 	for _, param := range []string{"task", "conversation"} {
-		resp := doReq(t, "GET", srv.URL+"/api/llm/invocations?"+param+"=not-a-uuid", "")
+		resp := doReq(t, "GET", srv.URL+"/api/model-calls?"+param+"=not-a-uuid", "")
 		_ = resp.Body.Close()
 		if resp.StatusCode != 400 {
 			t.Errorf("%s 不是合法的 ID 应 400，得 %d", param, resp.StatusCode)
@@ -192,19 +192,19 @@ func TestLLMInvocationsHandler_Scope(t *testing.T) {
 
 // 文本筛选参数叫 search，与其它列表接口（任务、发现、流量……）同名；列表、统计、分面都认。
 func TestLLMInvocationsHandler_TextFilter(t *testing.T) {
-	fake := &fakeInvocations{}
-	srv := newTestServer(t, Deps{Invocations: fake})
+	fake := &fakeModelCalls{}
+	srv := newTestServer(t, Deps{ModelCalls: fake})
 	defer srv.Close()
 
-	code, _ := doJSON(t, "GET", srv.URL+"/api/llm/invocations?search=conv-1", nil)
+	code, _ := doJSON(t, "GET", srv.URL+"/api/model-calls?search=conv-1", nil)
 	if code != 200 {
 		t.Fatalf("状态码=%d，期望 200", code)
 	}
-	want := llminvocation.ListFilter{Search: "conv-1", Limit: defaultInvocationPageSize}
+	want := llminvocation.ListFilter{Search: "conv-1", Limit: defaultModelCallPageSize}
 	if fake.gotFilter != want {
 		t.Errorf("列表收到的筛选 = %+v，期望 %+v", fake.gotFilter, want)
 	}
-	code, _ = doJSON(t, "GET", srv.URL+"/api/llm/invocations/stat?search=conv-1", nil)
+	code, _ = doJSON(t, "GET", srv.URL+"/api/model-calls/stat?search=conv-1", nil)
 	if code != 200 {
 		t.Fatalf("统计状态码=%d，期望 200", code)
 	}

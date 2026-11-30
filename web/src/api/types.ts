@@ -546,9 +546,9 @@ export interface FindingListResponse {
 }
 
 /* ============================================================
-   模型调用记录（列表 GET /llm/invocations + 统计 stat + 分面 facets + 单条 :id）
+   模型调用记录（列表 GET /model-calls + 统计 stat + 分面 facets + 单条 :id）
    列表/详情接口分离：列表不带 messages/result（大字段，未用不传），
-   详情走 GET /llm/invocations/:id 按需拉。
+   详情走 GET /model-calls/:id 按需拉。
    筛选（q/role/model/仅错误/时间范围）由服务端做，统计与列表吃同一套参数。
    ============================================================ */
 // ModelCallSummary 是列表行——不含 messages/result。
@@ -583,7 +583,7 @@ export interface ModelCallListResponse {
   size: number
   items: ModelCallSummary[]
 }
-// ModelCallSearchStat 是 GET /llm/invocations/stat 的当前筛选合计
+// ModelCallSearchStat 是 GET /model-calls/stat 的当前筛选合计
 // （整个筛选结果集，与翻页无关）——审计页统计 chip 数据源。
 export interface ModelCallSearchStat {
   calls: number

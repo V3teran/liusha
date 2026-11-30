@@ -6,7 +6,7 @@ import {
   listModelCalls,
 } from './modelCalls'
 
-// 假 fetch：断言 modelCalls.ts 打的 URL 与后端 /llm/invocations 的契约一致——列表就是资源本身，
+// 假 fetch：断言 modelCalls.ts 打的 URL 与后端 /model-calls 的契约一致——列表就是资源本身，
 // 统计与分面是它的两个侧面，单条是 /:id；文本筛选参数叫 search。
 function mockFetch(json: unknown) {
   const fn = vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve(json) })
@@ -19,11 +19,11 @@ const calledUrl = (fn: ReturnType<typeof vi.fn>) => fn.mock.calls[0][0] as strin
 afterEach(() => vi.unstubAllGlobals())
 
 describe('modelCalls API 客户端', () => {
-  it('列表打 GET /llm/invocations，文本筛选参数是 search', async () => {
+  it('列表打 GET /model-calls，文本筛选参数是 search', async () => {
     const fn = mockFetch({ items: [], total: 0, page: 1, size: 50 })
     await listModelCalls('conv-1', 2, 50, { role: 'planner', task: 't-1' })
     const url = new URL(calledUrl(fn), 'http://x')
-    expect(url.pathname).toBe('/api/llm/invocations')
+    expect(url.pathname).toBe('/api/model-calls')
     expect(url.searchParams.get('search')).toBe('conv-1')
     expect(url.searchParams.get('role')).toBe('planner')
     expect(url.searchParams.get('task')).toBe('t-1')
@@ -35,18 +35,18 @@ describe('modelCalls API 客户端', () => {
     const fn = mockFetch({ calls: 3 })
     await getModelCallStat('conv-1', { onlyErr: true })
     const stat = new URL(calledUrl(fn), 'http://x')
-    expect(stat.pathname).toBe('/api/llm/invocations/stat')
+    expect(stat.pathname).toBe('/api/model-calls/stat')
     expect(stat.searchParams.get('search')).toBe('conv-1')
     expect(stat.searchParams.get('only_err')).toBe('1')
 
     const facets = mockFetch({ roles: ['planner'], models: ['m'] })
     await getModelCallFacets('')
-    expect(new URL(calledUrl(facets), 'http://x').pathname).toBe('/api/llm/invocations/facets')
+    expect(new URL(calledUrl(facets), 'http://x').pathname).toBe('/api/model-calls/facets')
   })
 
-  it('单条是 /llm/invocations/:id', async () => {
+  it('单条是 /model-calls/:id', async () => {
     const fn = mockFetch({ id: 7 })
     await getModelCallDetail(7)
-    expect(calledUrl(fn)).toBe('/api/llm/invocations/7')
+    expect(calledUrl(fn)).toBe('/api/model-calls/7')
   })
 })

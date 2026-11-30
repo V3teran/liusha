@@ -285,6 +285,17 @@ api:
   `10.255.80.0/29`），compose 把它交给 api 的 `LIUSHA_API_TRUSTED_PROXIES`。网段与宿主或其它网络冲突时
   在 `.env` 设 `LIUSHA_CONSOLE_SUBNET`。
 
+**接口地址改名**
+
+模型调用记录的接口改为与页面同名的资源（只影响自己调接口的脚本与集成；控制台已跟着改，不用操作）：
+
+| 原来 | 现在 |
+|---|---|
+| `GET /llm/invocations` | `GET /model-calls` |
+| `GET /llm/invocations/stat` | `GET /model-calls/stat` |
+| `GET /llm/invocations/facets` | `GET /model-calls/facets` |
+| `GET /llm/invocations/:id` | `GET /model-calls/:id` |
+
 ## 从 0.15 升级到 0.16
 
 **模型接入（「模型」页与 `/api/models` 接口）**

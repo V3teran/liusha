@@ -49,17 +49,17 @@ func registerFindingsRoutes(r gin.IRouter, d Deps) {
 	r.PATCH("/findings/:id/status", uuidID, updateFindingStatusHandler(d.Findings))
 }
 
-// registerLLMInvocationRoutes 注册 LLM 调用记录路由
-func registerLLMInvocationRoutes(r gin.IRouter, d Deps) {
-	if d.Invocations == nil {
+// registerModelCallRoutes 注册模型调用记录路由
+func registerModelCallRoutes(r gin.IRouter, d Deps) {
+	if d.ModelCalls == nil {
 		return
 	}
 	// 注意：更具体的路由必须在通配路由之前注册
 	// 静态子路由先于参数路由注册，避免 gin 树冲突：stat / facets 是列表的两个侧面，:id 取单条。
-	r.GET("/llm/invocations", listLlmInvocationsHandler(d.Invocations))
-	r.GET("/llm/invocations/stat", llmInvocationsStatHandler(d.Invocations))
-	r.GET("/llm/invocations/facets", llmInvocationsFacetsHandler(d.Invocations))
-	r.GET("/llm/invocations/:id", getLlmInvocationHandler(d.Invocations))
+	r.GET("/model-calls", listModelCallsHandler(d.ModelCalls))
+	r.GET("/model-calls/stat", modelCallStatHandler(d.ModelCalls))
+	r.GET("/model-calls/facets", modelCallFacetsHandler(d.ModelCalls))
+	r.GET("/model-calls/:id", getModelCallHandler(d.ModelCalls))
 }
 
 // registerAgentConfigRoutes 注册 agent 配置路由

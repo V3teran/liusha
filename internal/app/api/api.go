@@ -206,7 +206,7 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			CredentialAudit:     auditStore,
 			TaskStatus:          dispatch.TaskStatusAdapter{Tasks: taskStore},
 			Findings:            findStore,
-			Invocations:         invocationStore,
+			ModelCalls:          invocationStore,
 			AuditReader:         auditStore,
 			Chat:                dispatchService,
 			FollowUp:            dispatchService,
