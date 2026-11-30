@@ -1,15 +1,17 @@
 package proxy
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/projectdiscovery/martian/v3/mitm"
-	"github.com/projectdiscovery/proxify/pkg/certs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -62,11 +64,28 @@ func TestEnsureCA_ReusesExistingRoot(t *testing.T) {
 	assert.Equal(t, first.Fingerprint, second.Fingerprint)
 }
 
-// 旧版本由代理库生成、有效期一年的证书：换成永久证书并报告已更换。
+// oneYearCA 模拟旧版本生成的根证书：别的名字、有效期一年。
+func oneYearCA(t *testing.T) (*x509.Certificate, *rsa.PrivateKey) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Old CA"},
+		NotBefore: now, NotAfter: now.Add(365 * 24 * time.Hour),
+		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert, key
+}
+
+// 旧版本生成、有效期一年的证书：换成永久证书并报告已更换。
 func TestEnsureCA_ReplacesExpiringRoot(t *testing.T) {
 	dir := t.TempDir()
-	cert, key, err := mitm.NewAuthority("Proxify CA", "Proxify CA", 365*24*time.Hour)
-	require.NoError(t, err)
+	cert, key := oneYearCA(t)
 	writePEM(t, filepath.Join(dir, caCertFile), "CERTIFICATE", cert.Raw)
 	writePEM(t, filepath.Join(dir, caKeyFile), "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key))
 
@@ -102,16 +121,23 @@ func TestEnsureCA_RegeneratesMismatchedPair(t *testing.T) {
 	})
 }
 
-// 代理库能加载生成的证书，并用它签发站点证书。
-func TestEnsureCA_LoadableByMITM(t *testing.T) {
+// EnsureCA 交出的根证书（不论新生成还是沿用已有的）带着签发站点证书所需的私钥：
+// 签出的站点证书以下载给客户端的那份 PEM 为信任根即可校验通过。
+func TestEnsureCA_SignsVerifiableLeaves(t *testing.T) {
 	dir := t.TempDir()
 	_, _, err := EnsureCA(dir)
 	require.NoError(t, err)
-	require.NoError(t, certs.LoadCerts(dir))
-	raw, err := certs.GetRawCA()
+	ca, _, err := EnsureCA(dir) // 沿用已有的证书
 	require.NoError(t, err)
-	disk, _ := os.ReadFile(filepath.Join(dir, caCertFile))
-	assert.Equal(t, disk, raw.Bytes())
+	li, err := newLeafIssuer(ca)
+	require.NoError(t, err)
+	leaf, err := li.certificate("app.example.test:443")
+	require.NoError(t, err)
+
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(ca.PEM))
+	_, err = leaf.Leaf.Verify(x509.VerifyOptions{DNSName: "app.example.test", Roots: roots})
+	require.NoError(t, err)
 }
 
 func writePEM(t *testing.T, path, typ string, der []byte) {

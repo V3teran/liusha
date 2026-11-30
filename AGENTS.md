@@ -20,7 +20,7 @@ liusha 是多 agent 协作、基于 LLM 的自动化渗透测试平台（仅限�
 | 组件 | 子命令（实现） | 职责 |
 |---|---|---|
 | api | `api`（`internal/app/api`，gin，:8580） | HTTP API、控制台前端（`web/dist` 编入程序）、鉴权、LLM 接入首装引导、定时调度器 |
-| proxy | `proxy`（`internal/app/proxy`，:8588） | MITM 代理：过滤后把流量写入 Redis Stream（runner 摄入、按主机攒批下发 `proxy` 来源任务）；管理根证书，上报运行状态（`internal/proxystatus`，控制台「代理接入」读它） |
+| proxy | `proxy`（`internal/app/proxy`，:8588） | MITM 代理（标准库自建，`internal/proxy`）：过滤后把流量写入 Redis Stream（runner 摄入、按主机攒批下发 `proxy` 来源任务）；管理根证书，上报运行状态（`internal/proxystatus`，控制台「代理接入」读它） |
 | runner | `runner`（`internal/app/runner`，:8590） | Asynq 消费者：跑 planner / executor / evaluator / monitor 四 agent；接收沙盒回灌流量；恢复监控与清扫器 |
 | sandbox | `sandbox`（`internal/app/sandbox`，:8591） | 执行工具命令的常驻服务（令牌鉴权）；单镜像 / 多镜像时跑在本地构建的 Kali 镜像里，二进制部署（Linux / macOS / Windows）时工具即本机所装 |
 | 存储 | PostgreSQL 17+（pgvector）+ Redis | PG 存业务数据；Redis 承载队列、事件流、凭证库 |
@@ -192,6 +192,14 @@ cd web && pnpm build && pnpm test                           # build = tsc -b（�
 - 调整目标：撤回规划者排好、尚未开始的动作（用户指派与执行中的不动）；任务行监视发现目标变化即通知规划者重规划、监察者复核在途动作（`monitor.Agent.RequestReview`）；在途的那一轮规划当场取消——它的结论以旧目标为依据，落图时注定被拒，等它跑完只是白等。正在进行的那次规划因目标依据前置不成立而整批作废。通知只是加速，正确性靠图上的依据。
 - 对话里被判定为「要执行」的消息以「补充要求：…（含附件清单）」追加到目标末尾（`appendRequirement`，同调整目标语义）：任务进行中（含暂停中）原地追加；已结束则在同一事务里重开任务并追加，提交后起新一轮 run。
 - 指派的动作来源 user：执行者按来源装配「按指令执行、不扩大范围」的指导，规划视野里标「用户指派」，派发时排在规划者排出的全部动作之前（见「并发模型 · 派发先后」），监察者不能否决它。
+
+### MITM 代理（`internal/proxy`）
+
+- 只用标准库：外层监听只认绝对 URI 的 HTTP 请求与 CONNECT，其余回 400（指向代理自己的请求会形成回环）。CONNECT 隧道按客户端的首字节分流：TLS 握手用根证书即时签发的站点证书解密（ALPN 只给 http/1.1），大写字母按明文 HTTP 解析，其余原样双向转发、不采集；隧道里的请求一律连 CONNECT 目标，Host 头原样转发，过滤链也按实际目标判主机。
+- 消息体一律边读边转发，不整读进内存：采集经 `bodyCapture` 只截前 `max_request_body_bytes` / `max_response_body_bytes` 字节（内存上限即采集上限）。曾经的代理库在回调之前整读请求体与分块响应，大上传能打满内存、SSE 经代理收不到，入库的请求体也一直为空。
+- 过滤分两步：请求侧的规则在转发前判定（被过滤的只转发，不包采集、不改请求头），完整的链在响应头到达时判定；快照在响应体「采满上限 / 读到结尾 / 被关闭」先到的那一刻发布一次——SSE、长连接可能几个小时不结束。
+- 转发尽量不改动流量：不替客户端协商压缩，客户端自己的 `X-Forwarded-*` 原样转发、代理不添加；只有要采集的交换把 `Accept-Encoding` 收窄到快照解得开的编码（白名单）。上游不校验证书、接受 TLS 1.0 起（测试目标常为老旧或自签服务），不走环境代理，每次交换一条新的上游连接。
+- 停止时关监听器、等在途的普通请求至多 5 秒，再中止其余的并关掉全部隧道（被劫持的连接不归 `http.Server` 管，由各自挂在服务 ctx 上的钩子关闭）。
 
 ### 定时下发
 
