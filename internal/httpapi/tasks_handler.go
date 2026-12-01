@@ -21,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/cronschedule"
 	"github.com/V3teran/liusha/internal/task"
 )
@@ -300,7 +301,11 @@ type TaskControlAPI interface {
 }
 
 // taskControlHandler 处理 POST /tasks/:id/control {"action":"pause|resume|terminate"}。
-func taskControlHandler(api TaskControlAPI) gin.HandlerFunc {
+//
+// 控制是人对运行中任务的人工干预，成功即落审计（谁在什么时候对哪个任务做了什么）：停止是
+// 破坏性操作，操作审计里它是最有价值的一类事件。冲突（终态任务收到暂停/继续）没有发生状态
+// 迁移，不落。aud 为 nil（单测装配）时跳过。
+func taskControlHandler(api TaskControlAPI, aud TaskAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
 		var req struct {
@@ -332,6 +337,33 @@ func taskControlHandler(api TaskControlAPI) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendTaskAudit(c, aud, id, map[string]string{
+			"pause":     audit.ActionTaskPause,
+			"resume":    audit.ActionTaskResume,
+			"terminate": audit.ActionTaskAbort,
+		}[req.Action])
 		c.JSON(http.StatusOK, gin.H{"ok": true, "action": req.Action})
+	}
+}
+
+// TaskAudit 是任务操作审计出口（*audit.Store 满足 AuthAudit 的形态）；nil 时控制不落审计（单测），生产必配。
+type TaskAudit = AuthAudit
+
+// appendTaskAudit 落一条任务操作审计：操作者取认证层写入的账号；写入失败只记日志不阻塞控制本身。
+func appendTaskAudit(c *gin.Context, aud TaskAudit, taskID, action string) {
+	if aud == nil {
+		return
+	}
+	actor := authActorAnon
+	if name := c.GetString(ctxAccountName); name != "" {
+		actor = authActorPrefix + name
+	}
+	if _, err := aud.Append(c.Request.Context(), audit.Event{
+		Actor:      actor,
+		Action:     action,
+		TargetKind: "task",
+		TargetID:   taskID,
+	}); err != nil {
+		apiLog.Error().Err(err).Str("action", action).Str("task", taskID).Msg("任务控制审计写入失败")
 	}
 }

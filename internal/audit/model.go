@@ -37,6 +37,8 @@ const (
 	ActorRunner = "runner"
 
 	ActionTaskAbort        = "task.abort"
+	ActionTaskPause        = "task.pause"
+	ActionTaskResume       = "task.resume"
 	ActionTaskCreate       = "task.create"
 	ActionCredentialSet    = "credential.set"    // #nosec G101 // 枚举字面量，非凭证
 	ActionCredentialDelete = "credential.delete" // #nosec G101 // 枚举字面量，非凭证
@@ -50,5 +52,6 @@ const (
 // 库里只存已发生过的事件，词表是「可能发生的动作」）。
 var FacetActions = []string{
 	ActionAuthLogin, ActionAuthLoginFailed, ActionAuthLogout, ActionAuthPassword,
-	ActionTaskCreate, ActionTaskAbort, ActionCredentialSet, ActionCredentialDelete,
+	ActionTaskCreate, ActionTaskPause, ActionTaskResume, ActionTaskAbort,
+	ActionCredentialSet, ActionCredentialDelete,
 }

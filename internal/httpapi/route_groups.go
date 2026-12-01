@@ -130,7 +130,7 @@ func registerTasksRoutes(r gin.IRouter, d Deps) {
 		r.GET("/tasks/:id/run", uuidID, getTaskRunHandler(d.TaskReader, d.LiveRuns))
 	}
 	if d.TaskControl != nil {
-		r.POST("/tasks/:id/control", uuidID, taskControlHandler(d.TaskControl))
+		r.POST("/tasks/:id/control", uuidID, taskControlHandler(d.TaskControl, d.TaskAudit))
 	}
 	if d.TaskSteering != nil {
 		if d.Tasks != nil {

@@ -197,6 +197,7 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 		Handler: httpapi.NewServer(httpapi.Deps{
 			Auth:                authStore,
 			AuthAudit:           auditStore,
+			TaskAudit:           auditStore,
 			CookieSecure:        cfg.API.CookieSecure,
 			TrustedProxies:      cfg.API.TrustedProxies,
 			Version:             version,
