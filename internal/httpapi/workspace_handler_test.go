@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -124,5 +126,96 @@ func TestWorkspaceTree_LabelsBatchAndTaskDirs(t *testing.T) {
 	}
 	if len(labels.gotAssignments) != 1 || len(labels.gotTasks) != 1 {
 		t.Fatalf("只查询 UUID 形态的批次 / 任务目录: %v %v", labels.gotAssignments, labels.gotTasks)
+	}
+}
+
+// memWorkspace 是 WorkspaceFileAPI 的内存替身：只实现新建 / 写 / 读，其余不在这些用例的路径上。
+type memWorkspace struct {
+	files  map[string][]byte
+	writes int // 覆盖写（Write）的调用次数
+}
+
+func (m *memWorkspace) Tree() ([]workspace.Entry, error) { return nil, nil }
+func (m *memWorkspace) Read(rel string) (workspace.FileContent, error) {
+	data, ok := m.files[rel]
+	if !ok {
+		return workspace.FileContent{}, os.ErrNotExist
+	}
+	return workspace.FileContent{Path: rel, Content: string(data), Size: int64(len(data))}, nil
+}
+func (m *memWorkspace) Write(rel string, data []byte) error {
+	m.writes++
+	m.files[rel] = append([]byte(nil), data...)
+	return nil
+}
+func (m *memWorkspace) Create(rel string, data []byte) error {
+	if _, ok := m.files[rel]; ok {
+		return workspace.ErrExists
+	}
+	m.files[rel] = append([]byte(nil), data...)
+	return nil
+}
+func (m *memWorkspace) Mkdir(string) error  { return nil }
+func (m *memWorkspace) Delete(string) error { return nil }
+func (m *memWorkspace) OpenFile(string) (*os.File, os.FileInfo, error) {
+	return nil, nil, os.ErrNotExist
+}
+func (m *memWorkspace) ZipTo(string, io.Writer) error { return nil }
+
+func newWorkspaceCreateServer(m *memWorkspace) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/workspaces/content", postWorkspaceFileHandler(m))
+	return r
+}
+
+func postContent(r *gin.Engine, rel, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/workspaces/content?path="+url.QueryEscape(rel), strings.NewReader(body)))
+	return w
+}
+
+// 新建文件：不存在时 201 落盘。
+func TestWorkspaceCreate_NewFileIs201(t *testing.T) {
+	m := &memWorkspace{files: map[string][]byte{}}
+	w := postContent(newWorkspaceCreateServer(m), "t/out/poc.py", "x")
+	if w.Code != http.StatusCreated {
+		t.Fatalf("新建应回 201，得 %d: %s", w.Code, w.Body.String())
+	}
+	if string(m.files["t/out/poc.py"]) != "x" {
+		t.Fatalf("内容未落盘: %v", m.files)
+	}
+}
+
+// 重名新建：409 带中文原因，原文件内容不变、不走覆盖写。
+func TestWorkspaceCreate_ExistingIs409AndUntouched(t *testing.T) {
+	m := &memWorkspace{files: map[string][]byte{"t/out/poc.py": []byte("keep")}}
+	w := postContent(newWorkspaceCreateServer(m), "t/out/poc.py", "")
+	if w.Code != http.StatusConflict {
+		t.Fatalf("重名新建应回 409，得 %d", w.Code)
+	}
+	var body struct{ Error string }
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || !strings.Contains(body.Error, "已存在") {
+		t.Fatalf("错误体应带中文原因: %s", w.Body.String())
+	}
+	if string(m.files["t/out/poc.py"]) != "keep" || m.writes != 0 {
+		t.Fatalf("重名新建不得改动原文件: %q writes=%d", m.files["t/out/poc.py"], m.writes)
+	}
+}
+
+// 非法路径：400。
+func TestWorkspaceCreate_InvalidPathIs400(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ws, err := workspace.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Close() })
+	r := gin.New()
+	r.POST("/workspaces/content", postWorkspaceFileHandler(ws))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/workspaces/content?path="+url.QueryEscape("../x"), nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("穿越路径应回 400，得 %d", w.Code)
 	}
 }

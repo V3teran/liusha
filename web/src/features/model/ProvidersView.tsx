@@ -180,12 +180,13 @@ export function ProvidersView() {
               className="min-w-0 flex-1 sm:w-72 sm:flex-none"
               value={query}
               onChange={setQuery}
-              placeholder="搜索 provider 或模型名"
+              placeholder="搜索名称、模型…"
               ariaLabel="搜索 provider"
             />
-            <Button size="sm" onClick={() => (isNew && draft ? requestCollapse() : requestSwitch(null))}>
+            {/* 窄屏只留图标（与知识库页头同一做法）：卡头一行要放下搜索框，文字钮会把搜索挤到放不下提示 */}
+            <Button size="sm" aria-label="新建" onClick={() => (isNew && draft ? requestCollapse() : requestSwitch(null))}>
               <Plus />
-              新建
+              <span className="hidden sm:inline">新建</span>
             </Button>
           </div>
         </div>
@@ -227,7 +228,7 @@ export function ProvidersView() {
             {filtered.map((p) =>
               // 展开中的行：行头保留（收起入口），编辑面板在行头下方下拉展开。
               draft && !isNew && draft.code === p.code ? (
-                <li key={p.code} ref={panelRef} className="group/row">
+                <li key={p.code} ref={panelRef} className="hover-reveal-scope">
                   <div className="flex items-stretch">
                     <RowHeader
                       p={p}
@@ -265,7 +266,7 @@ export function ProvidersView() {
                   />
                 </li>
               ) : (
-                <li key={p.code} className="group/row flex items-stretch">
+                <li key={p.code} className="hover-reveal-scope flex items-stretch">
                   <RowHeader
                     p={p}
                     expanded={false}

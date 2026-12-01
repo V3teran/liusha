@@ -203,3 +203,43 @@ func TestRun_RefillsSlotsWithoutWaitingForSlowAction(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, explorationgraph.StateRunning, *n.State, "慢动作仍在执行，新动作已被认领")
 }
+
+// 动作预算是派发的硬上限：完成检测器只是事后轮询，并发认领会在它察觉之前超出预算
+// （预算 2、并发 3、图上 4 个待执行动作：曾经 3 个一起开跑）。已执行过的（跨 run 的图上计数）
+// 与已占位还没认领的都算进预算。
+func TestRun_ActionBudgetCapsDispatch(t *testing.T) {
+	store := explorationgraph.NewMemoryStore()
+	// 上一轮 run 已经执行过一个
+	done := explorationgraph.StateCompleted
+	_, err := store.CreateNode(context.Background(), explorationgraph.Node{
+		ID: "prev", TaskID: "t1", Kind: core.KindAction, State: &done, SourceType: explorationgraph.SourcePlanner,
+		Content: []byte(`{"instruction":"prev"}`), Metadata: []byte(`{"claimed_by":"run-0"}`),
+	})
+	require.NoError(t, err)
+	for _, id := range []string{"a", "b", "c", "d"} {
+		seedAction(t, store, id)
+	}
+	exec := newGatedExecutor("a", "b", "c", "d")
+	a := NewAgent(AgentConfig{
+		TaskID: "t1", AgentRunID: "run-1", Graph: store, Executor: exec,
+		EventBus: bus.New(context.Background()), Logger: zerolog.Nop(), MaxParallel: 3, ActionBudget: 3,
+	})
+	stop := runAgent(t, a)
+	defer stop()
+	defer func() {
+		for _, g := range exec.gates {
+			close(g)
+		}
+	}()
+
+	exec.waitStarted(t, "a")
+	exec.waitStarted(t, "b")
+	require.NoError(t, a.dispatch(context.Background()))
+	// 占位在 dispatch 内同步发生：返回时没有第三个占位，就不会有第三个动作开跑
+	a.slotsMu.Lock()
+	assert.Len(t, a.slots, 2, "并发还有空位，但预算不许再派发")
+	a.slotsMu.Unlock()
+	exec.mu.Lock()
+	defer exec.mu.Unlock()
+	assert.ElementsMatch(t, []string{"a", "b"}, exec.started, "预算 3 已执行 1：本 run 至多再开 2 个（并发开跑，先后不定）")
+}

@@ -17,7 +17,7 @@ func newTestStore(t *testing.T) *Store {
 }
 
 // 回归：Flush() 曾经是「channel 空了就 sleep(flushInterval+100ms)」，导致每次查询前
-// 白等 1.1s（GET /llm/invocations 等只读接口场景 channel 几乎总是空的）。
+// 白等 1.1s（GET /model-calls 等只读接口场景 channel 几乎总是空的）。
 // 现在改成请求-确认（flushReq channel），没有待落库数据时应几乎零延迟返回。
 func TestFlush_NoDataReturnsImmediately(t *testing.T) {
 	s := newTestStore(t)

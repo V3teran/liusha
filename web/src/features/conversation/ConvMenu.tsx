@@ -51,7 +51,7 @@ export function ConvMenu({
           aria-label="更多"
           // 不冒泡到行：点 ⋯ 不等于点开这个对话
           onClick={(e) => e.stopPropagation()}
-          className="mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-text-secondary opacity-0 hover:bg-surface focus:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
+          className="hover-reveal mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-surface"
         >
           <span className="text-base leading-none">⋯</span>
         </button>

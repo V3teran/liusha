@@ -110,7 +110,7 @@ export function dayKey(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-/** 相对时间：刚刚 / N分钟前 / N小时前 / 昨天 / YYYY-MM-DD（对齐 ChatGPT/Claude 列表惯例）。 */
+/** 相对时间：刚刚 / N分钟前 / N小时前 / 昨天 / YYYY-MM-DD。 */
 export function relativeTime(iso: string): string {
   if (!iso) return ''
   const d = new Date(iso)

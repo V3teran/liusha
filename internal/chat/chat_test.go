@@ -17,6 +17,7 @@ type fakeDeps struct {
 	appended  string
 	published bool
 	history   []llm.Message // History 返回的上文（nil=空）
+	sawBefore int64         // History 收到的截断序号
 	sawMsgs   []llm.Message // GenerateStream 实际收到的消息序列（拼装断言用）
 }
 
@@ -47,15 +48,9 @@ func (f *fakeDeps) GenerateStream(_ context.Context, msgs []llm.Message, _ []llm
 	return res, nil
 }
 
-func (f *fakeDeps) History(_ context.Context, _, exclude string) ([]llm.Message, error) {
-	out := make([]llm.Message, 0, len(f.history))
-	for _, m := range f.history {
-		if m.Role == llm.RoleUser && m.Content == exclude {
-			continue // 适配器契约：排除与当前消息相同的末条 user
-		}
-		out = append(out, m)
-	}
-	return out, nil
+func (f *fakeDeps) History(_ context.Context, _ string, beforeSeq int64) ([]llm.Message, error) {
+	f.sawBefore = beforeSeq
+	return f.history, nil
 }
 
 func (f *fakeDeps) PublishDelta(_ context.Context, _, _, _ string) error { return nil }
@@ -74,7 +69,7 @@ func TestAnswer(t *testing.T) {
 	d := &fakeDeps{genReply: "你好，想测哪个目标？直接描述即可开始。"}
 	svc := New(d)
 
-	err := svc.Answer(context.Background(), "conv1", "在吗")
+	err := svc.Answer(context.Background(), "conv1", 7, "在吗")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,16 +84,12 @@ func TestAnswer(t *testing.T) {
 	}
 }
 
-// TestAnswer_OversizedMessageClamped 病态超长消息进上下文前被钳制：
-// 末条 user 有界，且当前消息不在历史里重复出现（History 按原文匹配剔除）。
+// TestAnswer_OversizedMessageClamped 病态超长消息进上下文前被钳制：末条 user 有界。
 func TestAnswer_OversizedMessageClamped(t *testing.T) {
 	huge := strings.Repeat("贴", 40000) // 40k runes > 32k 上限
-	d := &fakeDeps{
-		genReply: "收到",
-		history:  []llm.Message{{Role: llm.RoleUser, Content: huge}}, // History 原样返回（含当前消息）
-	}
+	d := &fakeDeps{genReply: "收到"}
 	svc := New(d)
-	if err := svc.Answer(context.Background(), "conv1", huge); err != nil {
+	if err := svc.Answer(context.Background(), "conv1", 3, huge); err != nil {
 		t.Fatal(err)
 	}
 	last := d.sawMsgs[len(d.sawMsgs)-1]
@@ -107,7 +98,7 @@ func TestAnswer_OversizedMessageClamped(t *testing.T) {
 	// 探针必须按 rune 切（huge[:30000] 是字节切片，只取到 1 万字会让计数失真）
 	probe := string([]rune(huge)[:30000])
 	assert.Equal(t, 1, strings.Count(strings.Join(contentOf(d.sawMsgs), "\x00"), probe),
-		"当前消息只应出现一次（历史剔除按原文匹配，不受钳制影响）")
+		"当前消息只应出现一次")
 }
 
 func contentOf(msgs []llm.Message) []string {
@@ -131,7 +122,7 @@ func TestAnswer_HistoryInjected(t *testing.T) {
 		},
 	}
 	svc := New(d)
-	if err := svc.Answer(context.Background(), "conv1", "换 8443 再试"); err != nil {
+	if err := svc.Answer(context.Background(), "conv1", 9, "换 8443 再试"); err != nil {
 		t.Fatal(err)
 	}
 	// system + 4 条上文 + 当前消息
@@ -141,5 +132,18 @@ func TestAnswer_HistoryInjected(t *testing.T) {
 	}
 	if got[len(got)-1].Content != "换 8443 再试" {
 		t.Errorf("末条应是当前消息，得 %q", got[len(got)-1].Content)
+	}
+}
+
+// 上文按当前消息的序号截断：带可内联附件时交给回答的文本拼接过附件内容，与库里的原文不同，
+// 按正文排除不掉当前消息；同一对话的同文消息按正文排除还会互相误删。
+func TestAnswer_HistoryCutAtCurrentSeq(t *testing.T) {
+	d := &fakeDeps{genReply: "看过了"}
+	svc := New(d)
+	if err := svc.Answer(context.Background(), "conv1", 42, "看看附件\n\n【附件 a.txt】\n内容"); err != nil {
+		t.Fatal(err)
+	}
+	if d.sawBefore != 42 {
+		t.Fatalf("上文应截在当前消息（序号 42）之前，得 %d", d.sawBefore)
 	}
 }

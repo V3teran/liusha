@@ -34,6 +34,10 @@ func TestClassifyRunExit(t *testing.T) {
 		{"进程停机：handler ctx 取消", context.Canceled, nil, "context_cancelled", runExitInterrupted},
 		{"进程停机且循环带出取消错误", context.Canceled, fmt.Errorf("cognition: %w", context.Canceled), "", runExitInterrupted},
 		{"停机与暂停同时发生：按暂停（任务同样不动）", context.Canceled, nil, cognition.StopReasonPaused, runExitPaused},
+		// run 自身的截止时间到了，循环带着截止错误返回（初始化期间到期）：仍是超时，不是执行出错
+		{"run 超时且循环带出截止错误", context.DeadlineExceeded, fmt.Errorf("初始化: %w", context.DeadlineExceeded), "", runExitTimedOut},
+		// 用户停止之后恰逢 run 到期：任务行已由停止方写定，仍按停止处理（不再终止一次）
+		{"用户停止且恰逢 run 到期", context.DeadlineExceeded, nil, cognition.StopReasonTerminated, runExitTerminated},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

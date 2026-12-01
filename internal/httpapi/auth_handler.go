@@ -30,7 +30,7 @@ import (
 // 直接对具体 store 调用，api 全程没有任何未认证的建号端点。
 type AuthStore interface {
 	AccountByUsername(ctx context.Context, username string) (auth.Account, error)
-	CreateSession(ctx context.Context, accountID int64) (token string, exp time.Time, err error)
+	CreateSession(ctx context.Context, acct auth.Account) (token string, exp time.Time, err error)
 	SessionByToken(ctx context.Context, token string) (auth.Session, error)
 	SlideSession(ctx context.Context, tokenHash string) (time.Time, error)
 	DeleteSession(ctx context.Context, token string) error
@@ -101,12 +101,11 @@ func loginHandler(api AuthStore, aud AuthAudit, limiter *loginLimiter, secure bo
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法: " + err.Error()})
 			return
 		}
-		if !limiter.allow(req.Username, c.ClientIP()) {
+		if !limiter.admit(req.Username, c.ClientIP()) {
 			tooManyAttempts(c, limiter.retryAfter(req.Username, c.ClientIP()))
 			return
 		}
 		reject := func() {
-			limiter.fail(req.Username, c.ClientIP())
 			appendAuthAudit(c, aud, authActorAnon, authActionLoginFailed, req.Username, gin.H{"ip": c.ClientIP()})
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "用户名或密码错误"})
 		}
@@ -124,12 +123,17 @@ func loginHandler(api AuthStore, aud AuthAudit, limiter *loginLimiter, secure bo
 			reject()
 			return
 		}
-		limiter.reset(req.Username, c.ClientIP())
-		token, exp, err := api.CreateSession(c.Request.Context(), acct.ID)
+		token, exp, err := api.CreateSession(c.Request.Context(), acct)
+		if errors.Is(err, auth.ErrCredentialsChanged) {
+			// 比对之后密码被改了：比对通过的是旧密码，按失败处理
+			reject()
+			return
+		}
 		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		limiter.reset(req.Username, c.ClientIP())
 		setSessionCookie(c, token, secondsUntil(exp), secure)
 		appendAuthAudit(c, aud, authActorPrefix+acct.Username, authActionLogin, acct.Username, gin.H{"ip": c.ClientIP()})
 		c.JSON(http.StatusOK, gin.H{"username": acct.Username})

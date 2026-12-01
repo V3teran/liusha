@@ -100,13 +100,13 @@ export function ConversationsPage({ source }: ConversationsPageProps) {
   const backToList = () => setCurrentConv('')
 
   // 新会话建立：落到它（改写「新对话」这条历史）+ 刷左列表（否则新会话不出现，要手动点 ↻）。
-  const onStarted = (convID: string) => {
-    setCurrentConv(convID, { replace: true })
+  const onStarted = (convId: string) => {
+    setCurrentConv(convId, { replace: true })
     void convListRef.current?.refresh()
   }
   // 删除的若是当前打开会话→清空选中（改写当前历史，后退不再回到已删除的对话）；删别的不影响当前视图。
-  const onConvDeleted = (convID: string) => {
-    if (convID === currentConv) setCurrentConv('', { replace: true })
+  const onConvDeleted = (convId: string) => {
+    if (convId === currentConv) setCurrentConv('', { replace: true })
   }
 
   const emptyState =

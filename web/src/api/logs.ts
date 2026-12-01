@@ -5,7 +5,7 @@
  */
 
 import { get } from './client'
-import type { LogFilters, LogProcessInfo, LogReadResponse } from './types'
+import type { LogCursor, LogFilters, LogProcessInfo, LogReadResponse } from './types'
 
 /** 进程日志文件概况（存在性/大小/近期实例），「日志」页筛选下拉用。 */
 export function listLogProcesses(): Promise<{ processes: LogProcessInfo[] }> {
@@ -15,12 +15,12 @@ export function listLogProcesses(): Promise<{ processes: LogProcessInfo[] }> {
 /**
  * 尾读进程日志（「日志」页）。
  *
- * cursor 传上次响应的 cursors（name:offset 逗号串）即增量轮询：后端只读增量
- * 字节；文件轮转时响应的 reset 列出被整段重取的进程。首次加载 cursor 传 null。
+ * cursor 传上次响应的 cursors 即增量轮询（编码为 name:file:offset 逗号串，file 是文件身份）：
+ * 后端只读增量字节；文件轮转或被截断时响应的 reset 列出从新文件开头重取的进程。首次加载 cursor 传 null。
  */
 export function readLogs(
   filters: LogFilters,
-  cursor: Record<string, number> | null,
+  cursor: Record<string, LogCursor> | null,
   limit: number,
 ): Promise<LogReadResponse> {
   const params = new URLSearchParams({ limit: String(limit) })
@@ -30,7 +30,7 @@ export function readLogs(
   if (filters.search) params.set('search', filters.search)
   if (cursor) {
     const cur = Object.entries(cursor)
-      .map(([name, offset]) => `${name}:${offset}`)
+      .map(([name, c]) => `${name}:${c.file}:${c.offset}`)
       .join(',')
     if (cur) params.set('cursor', cur)
   }

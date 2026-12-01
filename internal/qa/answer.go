@@ -14,9 +14,9 @@ import (
 type Deps interface {
 	// FindingsSummary 返回该 (conversationID, taskID) 关联 task 的 finding 文本摘要。
 	FindingsSummary(ctx context.Context, conversationID, taskID string) (string, error)
-	// History 取本会话的对话上文（user/assistant，排除当前这条与 agent 过程
-	// 事件，时间正序、已钳制）——多轮会话记忆的来源。读取失败返回 error。
-	History(ctx context.Context, conversationID, excludeContent string) ([]llm.Message, error)
+	// History 取本会话里序号小于 beforeSeq（当前这条消息）的对话上文（user/assistant，
+	// 排除 agent 过程事件，时间正序、已钳制）——多轮会话记忆的来源。读取失败返回 error。
+	History(ctx context.Context, conversationID string, beforeSeq int64) ([]llm.Message, error)
 	// GenerateStream 流式生成：正文与扩展思考增量分别回调（可空）。
 	GenerateStream(ctx context.Context, msgs []llm.Message, tools []llm.ToolSchema, onText, onThinking func(chunk string)) (llm.Result, error)
 	// PublishDelta 广播一帧增量（channel ∈ {text, thinking}）。
@@ -46,14 +46,14 @@ const maxUserMessageRunes = 32000
 
 // Answer 读漏洞台账与会话上文 → LLM 生成回答 → 落 assistant 消息 + publish SSE。
 // 多轮问答：上文参与拼装（连续追问不失忆），finding 快照仍附在末条 user 上。
-func (s *Service) Answer(ctx context.Context, conversationID, taskID, question string) error {
+func (s *Service) Answer(ctx context.Context, conversationID, taskID string, msgSeq int64, question string) error {
 	findings, err := s.deps.FindingsSummary(ctx, conversationID, taskID)
 	if err != nil {
 		return fmt.Errorf("读 finding: %w", err)
 	}
-	// 剔除当前消息按原文匹配（库里存的是原文），钳制只在构造末条消息时
-	// 生效——顺序反了会让匹配失效，当前消息在历史与末尾各出现一次。
-	history, err := s.deps.History(ctx, conversationID, question)
+	// 上文按序号截在当前消息之前（msgSeq 是它落库的序号）：交给这里的文本可能拼接过附件，
+	// 与库里的原文不同，按正文排除不掉。
+	history, err := s.deps.History(ctx, conversationID, msgSeq)
 	if err != nil {
 		return fmt.Errorf("读会话上文: %w", err)
 	}

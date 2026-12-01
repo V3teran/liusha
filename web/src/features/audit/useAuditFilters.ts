@@ -4,7 +4,7 @@ import { useUrlPageState } from '@/hooks/useUrlPageState'
 import type { AuditFilters } from '@/api/audit'
 
 // 筛选态迁移进 URL search params（对齐模型调用页同款规则）：
-// 参数名 q / action / start / end / page / size；offset 分页。
+// 参数名 search / action / start / end / page / size；offset 分页。
 
 export interface AuditUrlState {
   query: string
@@ -64,7 +64,7 @@ export function useAuditFilters(): AuditUrlState {
   const resetFilters = () =>
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
-      for (const key of ['q', 'action', 'start', 'end', 'page']) next.delete(key)
+      for (const key of ['search', 'action', 'start', 'end', 'page']) next.delete(key)
       return next
     })
 

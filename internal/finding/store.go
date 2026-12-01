@@ -366,24 +366,29 @@ type Stat struct {
 }
 
 // StatFiltered 按筛选聚合 status/severity 分布（单条 SQL 条件计数，与翻页无关）。
+// 严重度按词表 Severities 逐档计数：分档与词表同出一处，增删档位不会漏算某一档。
 func (s *Store) StatFiltered(ctx context.Context, f LedgerFilter) (Stat, error) {
 	where, args := ledgerWhere(f)
-	q := `SELECT count(*),
-			count(*) FILTER (WHERE f.status = 'open'),
-			count(*) FILTER (WHERE f.status = 'confirmed'),
-			count(*) FILTER (WHERE f.severity = 'critical'),
-			count(*) FILTER (WHERE f.severity = 'high'),
-			count(*) FILTER (WHERE f.severity = 'medium'),
-			count(*) FILTER (WHERE f.severity = 'low')
-` + ledgerFrom + where
+	cols := []string{"count(*)", "count(*) FILTER (WHERE f.status = 'open')", "count(*) FILTER (WHERE f.status = 'confirmed')"}
+	for _, sev := range Severities {
+		cols = append(cols, fmt.Sprintf("count(*) FILTER (WHERE f.severity = '%s')", sev)) // 词表常量，非用户输入
+	}
+	q := "SELECT " + strings.Join(cols, ", ") + "\n" + ledgerFrom + where
 	var st Stat
-	var open, confirmed, critical, high, medium, low int
-	if err := s.pool.QueryRow(ctx, q, args...).
-		Scan(&st.Total, &open, &confirmed, &critical, &high, &medium, &low); err != nil {
+	var open, confirmed int
+	bySeverity := make([]int, len(Severities))
+	dest := []any{&st.Total, &open, &confirmed}
+	for i := range bySeverity {
+		dest = append(dest, &bySeverity[i])
+	}
+	if err := s.pool.QueryRow(ctx, q, args...).Scan(dest...); err != nil {
 		return Stat{}, fmt.Errorf("stat findings: %w", err)
 	}
 	st.ByStatus = map[string]int{"open": open, "confirmed": confirmed}
-	st.BySeverity = map[string]int{"critical": critical, "high": high, "medium": medium, "low": low}
+	st.BySeverity = make(map[string]int, len(Severities))
+	for i, sev := range Severities {
+		st.BySeverity[sev] = bySeverity[i]
+	}
 	return st, nil
 }
 
@@ -396,11 +401,12 @@ func (s *Store) UpdateTriage(ctx context.Context, id, status, severity, note str
 	if id == "" {
 		return Finding{}, fmt.Errorf("%w：id 必填", ErrInvalidTriage)
 	}
-	if !validStatus(status) {
-		return Finding{}, fmt.Errorf("%w：状态 %q 须为 open/confirmed/fixed/false_positive/accepted", ErrInvalidTriage, status)
+	status = strings.ToLower(strings.TrimSpace(status))
+	if !ValidStatus(status) {
+		return Finding{}, fmt.Errorf("%w：状态 %q 须为 %s", ErrInvalidTriage, status, strings.Join(Statuses, "/"))
 	}
 	severity = strings.ToLower(strings.TrimSpace(severity))
-	if severity != "" && !slices.Contains(Severities, severity) {
+	if severity != "" && !ValidSeverity(severity) {
 		return Finding{}, fmt.Errorf("%w：严重度 %q 须为 %s", ErrInvalidTriage, severity, strings.Join(Severities, "/"))
 	}
 	// severity 用 NULLIF 空跳过：传空保留原值，非空覆盖。COALESCE 让 SQL 单句表达「空则不改」。
@@ -422,13 +428,13 @@ func (s *Store) UpdateTriage(ctx context.Context, id, status, severity, note str
 // ErrInvalidTriage 表示处置请求不合法（状态或严重度取值不对），是调用方可修复的输入错误。
 var ErrInvalidTriage = errors.New("处置不合法")
 
-// validStatus 校验 triage 五态（与 DB CHECK 约束 finding_status_check 一致）。
-func validStatus(s string) bool {
-	switch s {
-	case "open", "confirmed", "fixed", "false_positive", "accepted":
-		return true
-	}
-	return false
+// Statuses 是人工处置的五个状态（与库里的 CHECK 约束 finding_status_check 一致）：处置与
+// 台账筛选都只认这几档。
+var Statuses = []string{"open", "confirmed", "fixed", "false_positive", "accepted"}
+
+// ValidStatus 报告取值是否是处置状态词表里的一档（大小写与空白从宽）；空值不算。
+func ValidStatus(s string) bool {
+	return slices.Contains(Statuses, strings.ToLower(strings.TrimSpace(s)))
 }
 
 // ledgerCols 是台账 JOIN 查询的列序（= colsSelect 但每列显式加 f. 前缀）。

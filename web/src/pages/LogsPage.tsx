@@ -51,9 +51,10 @@ export function LogsPage() {
     setFollow(true)
   }, [filters])
 
+  // 新增按追加量算（stream.appended），不按条数差：桶满之后每进一条就丢一条最旧的，条数不变
   useEffect(() => {
-    const delta = entries.length - prevCountRef.current
-    prevCountRef.current = entries.length
+    const delta = stream.appended - prevCountRef.current
+    prevCountRef.current = stream.appended
     if (delta <= 0) return
     if (follow && live) {
       const el = listRef.current
@@ -62,7 +63,7 @@ export function LogsPage() {
     } else if (live) {
       setPending((p) => p + delta)
     }
-  }, [entries, follow, live])
+  }, [stream.appended, follow, live])
 
   const onScroll = useCallback(() => {
     const el = listRef.current
@@ -145,6 +146,7 @@ export function LogsPage() {
               <span>
                 {stream.loading && entries.length === 0 ? '加载中…' : `共 ${entries.length} 条`}
                 {stream.truncated.size > 0 && ' · 窗口外更早未加载'}
+                {stream.rotated.size > 0 && ` · ${[...stream.rotated].join('、')} 日志已轮转，已从新文件开头重读`}
                 {!live && ' · 已暂停'}
               </span>
             )}
@@ -194,12 +196,11 @@ export function LogsPage() {
         </Select>
 
         <SearchInput
-          className="w-64"
           value={search.draft}
           onChange={search.setDraft}
           onSubmit={search.submit}
           onRefresh={stream.refresh}
-          placeholder="搜索消息、error、业务字段…"
+          placeholder="搜索消息、错误、字段…"
           ariaLabel="搜索日志"
         />
       </FilterBar>

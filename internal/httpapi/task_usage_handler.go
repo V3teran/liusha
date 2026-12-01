@@ -31,12 +31,12 @@ type ToolUsageAggregator interface {
 // elapsed_ms 是墙钟（发起→结束，扣除续接前的停顿），即「等了多久」；llm_latency_ms 与
 // tool_duration_ms 是各调用耗时之和，子代理并发时两者之和会大于墙钟。
 type taskUsage struct {
-	Tokens          tokenUsage `json:"tokens"`
-	LLMInvocations  int        `json:"llm_calls"`
-	LLMLatencyMs    int64      `json:"llm_latency_ms"`
-	ToolInvocations int        `json:"tool_calls"`
-	ToolDurationMs  int64      `json:"tool_duration_ms"`
-	ElapsedMs       int64      `json:"elapsed_ms"`
+	Tokens              tokenUsage `json:"tokens"`
+	LLMInvocationCount  int        `json:"llm_calls"`
+	LLMLatencyMs        int64      `json:"llm_latency_ms"`
+	ToolInvocationCount int        `json:"tool_calls"`
+	ToolDurationMs      int64      `json:"tool_duration_ms"`
+	ElapsedMs           int64      `json:"elapsed_ms"`
 	// ByRole 把同一批调用按调用方分开（任务详情的「智能体调用情况」）；各项之和等于上面的合计
 	ByRole []roleUsage `json:"by_role"`
 }
@@ -49,12 +49,12 @@ type tokenUsage struct {
 
 // roleUsage 是某一个调用方名下的用量：四个智能体，或历史压缩等不在认知循环里的调用方。
 type roleUsage struct {
-	Role            string     `json:"role"`
-	Tokens          tokenUsage `json:"tokens"`
-	LLMInvocations  int        `json:"llm_calls"`
-	LLMLatencyMs    int64      `json:"llm_latency_ms"`
-	ToolInvocations int        `json:"tool_calls"`
-	ToolDurationMs  int64      `json:"tool_duration_ms"`
+	Role                string     `json:"role"`
+	Tokens              tokenUsage `json:"tokens"`
+	LLMInvocationCount  int        `json:"llm_calls"`
+	LLMLatencyMs        int64      `json:"llm_latency_ms"`
+	ToolInvocationCount int        `json:"tool_calls"`
+	ToolDurationMs      int64      `json:"tool_duration_ms"`
 }
 
 // mergeRoleUsage 把模型调用与工具调用两份按角色的分组合成一份：只在一侧出现的主角照列
@@ -74,19 +74,19 @@ func mergeRoleUsage(llm []llminvocation.RoleAggregate, tools []toolinvocation.Ro
 	for _, r := range llm {
 		u := roleOf(r.Role)
 		u.Tokens = tokenUsage{In: r.InTokens, Out: r.OutTokens, Cached: r.CachedTokens}
-		u.LLMInvocations = r.Calls
+		u.LLMInvocationCount = r.Calls
 		u.LLMLatencyMs = r.LatencyMs
 	}
 	for _, r := range tools {
 		u := roleOf(r.Role)
-		u.ToolInvocations = r.Calls
+		u.ToolInvocationCount = r.Calls
 		u.ToolDurationMs = r.DurationMs
 	}
 	out := make([]roleUsage, 0, len(order))
 	for _, name := range order {
 		out = append(out, *byRole[name])
 	}
-	calls := func(u roleUsage) int { return u.LLMInvocations + u.ToolInvocations }
+	calls := func(u roleUsage) int { return u.LLMInvocationCount + u.ToolInvocationCount }
 	sort.SliceStable(out, func(i, j int) bool {
 		if calls(out[i]) != calls(out[j]) {
 			return calls(out[i]) > calls(out[j])
@@ -133,13 +133,13 @@ func getTaskUsageHandler(tasks TaskReader, llm LLMUsageAggregator, tools ToolUsa
 			return
 		}
 		c.JSON(http.StatusOK, taskUsage{
-			Tokens:          tokenUsage{In: la.InTokens, Out: la.OutTokens, Cached: la.CachedTokens},
-			LLMInvocations:  la.Calls,
-			LLMLatencyMs:    la.LatencyMs,
-			ToolInvocations: ta.Calls,
-			ToolDurationMs:  ta.DurationMs,
-			ElapsedMs:       t.Elapsed(time.Now()).Milliseconds(),
-			ByRole:          mergeRoleUsage(lr, tr),
+			Tokens:              tokenUsage{In: la.InTokens, Out: la.OutTokens, Cached: la.CachedTokens},
+			LLMInvocationCount:  la.Calls,
+			LLMLatencyMs:        la.LatencyMs,
+			ToolInvocationCount: ta.Calls,
+			ToolDurationMs:      ta.DurationMs,
+			ElapsedMs:           t.Elapsed(time.Now()).Milliseconds(),
+			ByRole:              mergeRoleUsage(lr, tr),
 		})
 	}
 }

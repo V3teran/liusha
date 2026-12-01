@@ -4,17 +4,18 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { NewTaskDialog } from './NewTaskDialog'
 import { createTasks } from '@/api/tasks'
+import { useToastStore } from '@/components/ui/toast'
 
 vi.mock('@/api/tasks', () => ({ createTasks: vi.fn() }))
 vi.mock('@/features/scenarios/ScenarioSelect', () => ({ ScenarioSelect: () => null }))
 
 const mCreate = createTasks as unknown as ReturnType<typeof vi.fn>
 
-function renderDialog() {
+function renderDialog(onOpenChange = vi.fn()) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
-      <NewTaskDialog open onOpenChange={vi.fn()} />
+      <NewTaskDialog open onOpenChange={onOpenChange} />
     </QueryClientProvider>,
   )
 }
@@ -46,5 +47,18 @@ describe('NewTaskDialog', () => {
     await user.click(screen.getByRole('button', { name: '创建' }))
     await waitFor(() => expect(mCreate).toHaveBeenCalled())
     expect(mCreate.mock.calls[0][0]).toMatchObject({ description: '每周复扫', cron: '0 9 * * 1' })
+  })
+
+  // 成功即关弹层、结果走通知：曾停留 1.2 秒展示成功态，其间按钮与快捷键可再次提交原表单，
+  // 重复创建批次或定时模板；关了又开，旧定时器还会把新表单关掉。
+  it('创建成功立即关闭，结果用通知反馈', async () => {
+    const user = userEvent.setup()
+    const onOpenChange = vi.fn()
+    renderDialog(onOpenChange)
+    await user.type(screen.getByRole('textbox', { name: '任务目标' }), '扫描 http://a.test')
+    await user.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(mCreate).toHaveBeenCalledTimes(1)
+    expect(useToastStore.getState().items.some((t) => t.tone === 'success')).toBe(true)
   })
 })

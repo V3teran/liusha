@@ -23,7 +23,7 @@ func TestRestrictToInstalled(t *testing.T) {
 
 	// 「全部」展开为工具全集再剔除未安装；浏览器不可用时 browser_drive 出局，其余函数工具保留。
 	got := d.restrictToInstalled(agent.Agent{Config: agent.Config{FunctionTools: []string{"*"}, CliTools: []string{"*"}}})
-	if slices.Contains(got.FunctionTools, tools.DriveBrowser) || !slices.Contains(got.FunctionTools, "http_request") {
+	if slices.Contains(got.FunctionTools, tools.BrowserDrive) || !slices.Contains(got.FunctionTools, "http_request") {
 		t.Fatalf("函数工具 = %v", got.FunctionTools)
 	}
 	if !slices.Equal(got.CliTools, []string{"ffuf", "nmap"}) {
@@ -42,8 +42,8 @@ func TestRestrictToInstalled(t *testing.T) {
 
 	// 浏览器可用时 browser_drive 回到名单。
 	d.Installed.Browser.Installed = true
-	got = d.restrictToInstalled(agent.Agent{Config: agent.Config{FunctionTools: []string{tools.DriveBrowser}}})
-	if !slices.Equal(got.FunctionTools, []string{tools.DriveBrowser}) {
+	got = d.restrictToInstalled(agent.Agent{Config: agent.Config{FunctionTools: []string{tools.BrowserDrive}}})
+	if !slices.Equal(got.FunctionTools, []string{tools.BrowserDrive}) {
 		t.Fatalf("函数工具 = %v", got.FunctionTools)
 	}
 }

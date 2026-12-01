@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -50,6 +51,10 @@ func TestLoad_Template(t *testing.T) {
 	// 即占满，再多只会让调用排到预算的一半而放弃（动作重做）。账户上限改动时这里要一并复核。
 	if cfg.API.ListenAddr != "0.0.0.0:8580" || cfg.Runner.Concurrency != 3 || cfg.Runner.URL != "http://127.0.0.1:8590" {
 		t.Fatalf("取值与 config.yaml 不符: api=%q concurrency=%d runner.url=%q", cfg.API.ListenAddr, cfg.Runner.Concurrency, cfg.Runner.URL)
+	}
+	// 出厂只信回环上的反代：直连部署（二进制、单镜像）里客户端自己写的 X-Forwarded-For 一律不采信。
+	if !slices.Equal(cfg.API.TrustedProxies, []string{"127.0.0.0/8", "::1/128"}) {
+		t.Fatalf("api.trusted_proxies 出厂值 = %v，期望只含回环", cfg.API.TrustedProxies)
 	}
 	// 并发相关的出厂值钉在这里：它们是实测得出的（见 config.yaml 的注释），改动必须是有意为之。
 	if c := cfg.LLM; c.AccountConcurrency != 4 {
@@ -172,6 +177,9 @@ func TestLoad_InvalidValueFails(t *testing.T) {
 		// 鉴权头名由部署方填：写错了启动时就报出，而不是等到每次检索都失败、原因埋在工具输出里
 		{"  auth_header: \"\"                    # 鉴权头名，留空 = Authorization", "  auth_header: \"bad:name\"", "web_search.auth_header"},
 		{"  auth_header: \"\"                    # 鉴权头名，留空 = Authorization", "  auth_header: \"bad header\"", "web_search.auth_header"},
+		// 反代名单写错了启动时就报出：否则 ClientIP 的采信范围与部署方以为的不一样
+		{"  trusted_proxies: [\"127.0.0.0/8\", \"::1/128\"]", "  trusted_proxies: [nginx]", "api.trusted_proxies"},
+		{"  trusted_proxies: [\"127.0.0.0/8\", \"::1/128\"]", "  trusted_proxies: [10.0.0.0/33]", "api.trusted_proxies"},
 		// 相对路径依赖进程工作目录：以服务方式运行时不可靠，拒绝。
 		{"data_dir: ~/data/liusha", "data_dir: data/liusha", "data_dir"},
 	} {
@@ -244,6 +252,19 @@ func TestLoad_EnvOverridesFile(t *testing.T) {
 	}
 	if cfg.Runner.URL != "http://127.0.0.1:8590" {
 		t.Fatalf("值为空串的环境变量不应覆盖文件，runner.url = %q", cfg.Runner.URL)
+	}
+}
+
+// 名单类的键也能由环境变量给：逗号分隔（多镜像部署经 compose 把 nginx 所在网段交给 api）；
+// 单个 IP 与 CIDR 都认。
+func TestLoad_TrustedProxiesFromEnv(t *testing.T) {
+	t.Setenv("LIUSHA_API_TRUSTED_PROXIES", "172.30.80.0/24,10.1.2.3")
+	cfg, err := Load(templatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"172.30.80.0/24", "10.1.2.3"}; !slices.Equal(cfg.API.TrustedProxies, want) {
+		t.Fatalf("api.trusted_proxies = %v，期望 %v", cfg.API.TrustedProxies, want)
 	}
 }
 

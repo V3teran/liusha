@@ -4,9 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
@@ -26,8 +25,41 @@ func (g *PromotionGate) validateClaim(a Claim) error {
 	return nil
 }
 
-// createReplayFunction 创建重放闭包，记录完整证据链
-func (g *PromotionGate) createReplayFunction(a Claim, replays *[]replayRecord) func(context.Context, string) (Result, error) {
+// replayLog 是一次验证的复放记录。复放经评估者的工具调用发起，工具运行时超时即返回、不等
+// 工具协程退出：迟到的复放会在判定落定之后才完成，与审计的读取并发。记录因此加锁，并在判定
+// 落定时封存（seal）——审计取那一刻的快照，之后完成的复放不再入账（判定没有看到它们）。
+type replayLog struct {
+	mu      sync.Mutex
+	records []replayRecord
+	sealed  bool
+}
+
+func (l *replayLog) add(rec replayRecord) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.sealed {
+		return
+	}
+	l.records = append(l.records, rec)
+}
+
+// snapshot 返回当前记录的副本（不封存）：机器护栏在判定之前读，此时没有并发的复放。
+func (l *replayLog) snapshot() []replayRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]replayRecord(nil), l.records...)
+}
+
+// seal 封存记录并返回快照：判定已落定，之后完成的复放不再改变审计。
+func (l *replayLog) seal() []replayRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sealed = true
+	return append([]replayRecord(nil), l.records...)
+}
+
+// createReplayFunction 创建重放闭包，把每次复放（含失败）记进 log。
+func (g *PromotionGate) createReplayFunction(a Claim, log *replayLog) func(context.Context, string) (Result, error) {
 	return func(rctx context.Context, phase string) (Result, error) {
 		res, err := g.replay(rctx, a.Repro)
 		rec := replayRecord{Phase: phase, DurationMs: res.DurationMs}
@@ -36,7 +68,7 @@ func (g *PromotionGate) createReplayFunction(a Claim, replays *[]replayRecord) f
 		} else {
 			rec.Evidence = res.Evidence
 		}
-		*replays = append(*replays, rec)
+		log.add(rec)
 		return res, err
 	}
 }
@@ -54,14 +86,13 @@ func (g *PromotionGate) executePrerun(ctx context.Context, replay func(context.C
 func (g *PromotionGate) checkMachineGuard(
 	ctx context.Context,
 	a Claim,
-	hyp string,
 	res Result,
 	replays []replayRecord,
 ) (*explorationgraph.Node, bool, error) {
 	// 机器护栏：executor 声明的断言全部未命中 = 配方声称的特征根本没出现
 	// 不存在任何支持坐实的机器证据，直接 refuted、不进 judge
 	if !assertPassedInEvidence(res.Evidence) {
-		node, err := g.refuteEarly(ctx, a, hyp, res, replays)
+		node, err := g.refuteEarly(ctx, a, res, replays)
 		return node, false, err
 	}
 	return nil, true, nil
@@ -104,31 +135,6 @@ func aggregateEvidence(res Result, tier, verdict string, reasoning string, repla
 	return final, evaluation
 }
 
-// recordVerification 记录验证结果到审计链。
-// node_id 指向被验证的假设节点——审计链回答"谁被验证了"。
-func (g *PromotionGate) recordVerification(
-	ctx context.Context,
-	a Claim,
-	outcome explorationgraph.VerificationStatus,
-	evaluation []byte,
-	durationMs int64,
-) (string, error) {
-	verID, err := g.graph.RecordVerification(ctx, explorationgraph.Verification{
-		ID:         uuid.New().String(),
-		TaskID:     a.TaskID,
-		NodeID:     a.NodeID,
-		Repro:      a.Repro,
-		Outcome:    outcome,
-		Evidence:   evaluation,
-		DurationMs: durationMs,
-		CreatedAt:  time.Now(),
-	})
-	if err != nil {
-		return "", fmt.Errorf("verifier: 记录 verification 失败: %w", err)
-	}
-	return verID, nil
-}
-
 // hypothesisMark 是假设节点验证标记的载荷：结论与归属。
 // 溯源细节（验证记录 ID/档位/时刻）以 exploration_verification 行为权威事实，
 // 节点 metadata 只留结论键——mark 里不重复落指针与时间戳。
@@ -138,49 +144,24 @@ type hypothesisMark struct {
 	refuteDetail string // 评估者证伪时的理由（机器判出的证伪没有）
 }
 
-// markHypothesisNode 在假设节点上回写验证结论：验证状态流转（pending → confirmed /
-// refuted，轮询方以 pending 圈定待验证集合），证伪时附证伪原因。
-func (g *PromotionGate) markHypothesisNode(
-	ctx context.Context,
-	a Claim,
-	m hypothesisMark,
-) {
-	if a.NodeID == "" {
-		return
-	}
-
-	mark := map[string]interface{}{
-		"verification_status": m.status,
-	}
+// metadata 是写到假设节点上的结论键：验证状态流转（pending → confirmed / refuted，轮询方
+// 以 pending 圈定待验证集合），证伪时附证伪原因与理由。
+func (m hypothesisMark) metadata() map[string]interface{} {
+	mark := map[string]interface{}{"verification_status": string(m.status)}
 	if m.refuteReason != "" {
 		mark["refute_reason"] = m.refuteReason
 	}
 	if m.refuteDetail != "" {
 		mark["refute_detail"] = m.refuteDetail
 	}
-
-	b, mErr := json.Marshal(mark)
-	if mErr != nil {
-		return
-	}
-
-	if uErr := g.graph.UpdateNodeMetadata(ctx, a.NodeID, b); uErr != nil && g.logger != nil {
-		g.logger.Warn().Err(uErr).Str("node_id", a.NodeID).Msg("假设节点验证标记写入失败（不影响判定）")
-	}
+	return mark
 }
 
-// createVerifiedNode 创建已验证的 result 节点，并落 observation → result 的
-// generates 溯源边——推导链 objective →(generates)→ action →(generates)→
-// observation →(generates)→ result 全程可溯，result 不是图孤儿。
-// fingerprintKey 非空时随 metadata 落库，作为后续语义去重的对照键；class 非空时一同落库，
-// 是交付给出主张类别的出处。
-func (g *PromotionGate) createVerifiedNode(
-	ctx context.Context,
-	a Claim,
-	nodeID string,
-	fingerprintKey string,
-	class string,
-) (*explorationgraph.Node, error) {
+// verifiedNode 构造坐实新主张的 result 节点（与「假设 →(generates)→ 结果」溯源边一同落定，
+// 推导链 objective → action → observation → result 全程可溯）。fingerprintKey 非空时随 metadata
+// 落库，作为后续语义去重的对照键；class 非空时一同落库，是交付给出主张类别的出处。
+func verifiedNode(a Claim, nodeID, fingerprintKey, class string) explorationgraph.Node {
+	now := time.Now()
 	node := explorationgraph.Node{
 		ID:         nodeID,
 		TaskID:     a.TaskID,
@@ -188,8 +169,8 @@ func (g *PromotionGate) createVerifiedNode(
 		Content:    a.Content,
 		Priority:   explorationgraph.Priority(a.Priority),
 		SourceType: explorationgraph.SourceEvaluator,
-		CreatedAt:  time.Now(),
-		UpdatedAt:  time.Now(),
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 	meta := map[string]string{}
 	if fingerprintKey != "" {
@@ -203,24 +184,5 @@ func (g *PromotionGate) createVerifiedNode(
 			node.Metadata = b
 		}
 	}
-
-	if a.NodeID != "" {
-		edge := explorationgraph.Edge{
-			TaskID:    a.TaskID,
-			SrcID:     a.NodeID,
-			Rel:       explorationgraph.RelGenerates,
-			DstID:     nodeID,
-			CreatedAt: time.Now(),
-		}
-		if err := g.graph.CreateNodeWithEdges(ctx, node, []explorationgraph.Edge{edge}); err != nil {
-			return nil, fmt.Errorf("verifier: 晋升节点失败: %w", err)
-		}
-		return &node, nil
-	}
-
-	if _, err := g.graph.CreateNode(ctx, node); err != nil {
-		return nil, fmt.Errorf("verifier: 晋升节点失败: %w", err)
-	}
-
-	return &node, nil
+	return node
 }

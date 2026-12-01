@@ -2,32 +2,33 @@ package httpapi
 
 import (
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// TestLoginLimiter_ComboDimension 验证组合维度：同 username+IP 连续 5 次失败锁定该组合，
+// TestLoginLimiter_ComboDimension 验证组合维度：同 username+IP 连续 5 次尝试（未成功）锁定该组合，
 // 换 IP 即新组合（各自独立计数），成功登录清零。
 func TestLoginLimiter_ComboDimension(t *testing.T) {
 	l := newLoginLimiter()
 	for i := 0; i < comboLockFails; i++ {
-		if !l.allow("admin", "1.1.1.1") {
-			t.Fatalf("第 %d 次失败前应放行", i+1)
+		if !l.admit("admin", "1.1.1.1") {
+			t.Fatalf("第 %d 次尝试应放行", i+1)
 		}
-		l.fail("admin", "1.1.1.1")
 	}
-	if l.allow("admin", "1.1.1.1") {
+	if l.admit("admin", "1.1.1.1") {
 		t.Fatal("达阈值后同组合应锁定")
 	}
 	if l.retryAfter("admin", "1.1.1.1") <= 0 {
 		t.Fatal("锁定中 retryAfter 应大于 0")
 	}
-	if !l.allow("admin", "2.2.2.2") {
+	if !l.admit("admin", "2.2.2.2") {
 		t.Fatal("换源 IP 是新组合，不应被原组合锁定连坐")
 	}
 
 	l.reset("admin", "1.1.1.1")
-	if !l.allow("admin", "1.1.1.1") {
+	if !l.admit("admin", "1.1.1.1") {
 		t.Fatal("成功登录应清零组合维度")
 	}
 }
@@ -40,20 +41,19 @@ func TestLoginLimiter_AccountDimension(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		ip := fmt.Sprintf("10.0.0.%d", i+1)
 		for j := 0; j < 4; j++ {
-			if !l.allow("admin", ip) {
+			if !l.admit("admin", ip) {
 				t.Fatalf("组合未达阈值却被拒（ip=%s, 第 %d 次）", ip, j+1)
 			}
-			l.fail("admin", ip)
 		}
 	}
-	if l.allow("admin", "9.9.9.9") {
+	if l.admit("admin", "9.9.9.9") {
 		t.Fatal("账号维度达阈值后，任何来源都应被拒")
 	}
-	if l.allow("admin", "8.8.8.8") {
+	if l.admit("admin", "8.8.8.8") {
 		t.Fatal("账号锁定对新来源同样生效")
 	}
 	// 其他账号不受连坐。
-	if !l.allow("other", "1.1.1.1") {
+	if !l.admit("other", "1.1.1.1") {
 		t.Fatal("账号维度只锁目标账号，不得连坐其他账号")
 	}
 }
@@ -65,15 +65,14 @@ func TestLoginLimiter_SourceDimension(t *testing.T) {
 	l := newLoginLimiter()
 	for i := 0; i < ipLockFails; i++ {
 		username := fmt.Sprintf("spray-user-%d", i)
-		if !l.allow(username, "6.6.6.6") {
+		if !l.admit(username, "6.6.6.6") {
 			t.Fatalf("第 %d 个用户名在来源锁定前应放行", i+1)
 		}
-		l.fail(username, "6.6.6.6")
 	}
-	if l.allow("brand-new-user", "6.6.6.6") {
+	if l.admit("brand-new-user", "6.6.6.6") {
 		t.Fatal("来源达阈值后，换任何用户名都应被拒")
 	}
-	if !l.allow("anyone", "7.7.7.7") {
+	if !l.admit("anyone", "7.7.7.7") {
 		t.Fatal("来源维度只锁该来源，不得连坐其他来源")
 	}
 }
@@ -88,7 +87,28 @@ func TestLoginLimiter_LockoutExpiry(t *testing.T) {
 	l.mu.Lock()
 	l.fails[accountKey("admin")] = &loginFailState{blockedTill: time.Now().Add(-time.Second)}
 	l.mu.Unlock()
-	if !l.allow("admin", "1.1.1.1") {
+	if !l.admit("admin", "1.1.1.1") {
 		t.Fatal("锁定期已过应恢复放行")
+	}
+}
+
+// 放行即记一次尝试：并发的一批请求不能在任何一次失败记账之前全部放进高成本的密码校验——
+// 否则同时发 1000 个请求就是 1000 次猜测，限流形同虚设。
+func TestLoginLimiter_ConcurrentAttemptsAreCapped(t *testing.T) {
+	l := newLoginLimiter()
+	var admitted atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if l.admit("admin", "1.1.1.1") {
+				admitted.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := admitted.Load(); got != comboLockFails {
+		t.Fatalf("并发尝试应只放行 %d 次，得 %d", comboLockFails, got)
 	}
 }

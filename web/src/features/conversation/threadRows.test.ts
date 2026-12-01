@@ -60,25 +60,25 @@ describe('inFlightToolCalls', () => {
 // call_id 关联配对：并发同名工具乱序完成（call1 call2 result2 result1）时
 // FIFO 会把 result2 配给 call1——事件内联身份后按 ID 精确配对。
 describe('call_id 配对', () => {
-  function toolMsgWithID(
+  function toolMsgWithId(
     seq: number,
     kind: 'tool_call' | 'tool_result',
     agent: string,
     tool: string,
-    callID?: string,
+    callId?: string,
   ): Message {
     const m = toolMsg(seq, kind, agent, tool)
-    if (callID) m.metadata!.call_id = callID
+    if (callId) m.metadata!.call_id = callId
     return m
   }
 
   it('乱序完成按 call_id 精确配对（FIFO 会错配的场景）', async () => {
     const { pairToolResults } = await import('./threadRows')
     const msgs = [
-      toolMsgWithID(1, 'tool_call', 'executor', 'http_request', 'c1'),
-      toolMsgWithID(2, 'tool_call', 'executor', 'http_request', 'c2'),
-      toolMsgWithID(3, 'tool_result', 'executor', 'http_request', 'c2'), // B 先完成
-      toolMsgWithID(4, 'tool_result', 'executor', 'http_request', 'c1'),
+      toolMsgWithId(1, 'tool_call', 'executor', 'http_request', 'c1'),
+      toolMsgWithId(2, 'tool_call', 'executor', 'http_request', 'c2'),
+      toolMsgWithId(3, 'tool_result', 'executor', 'http_request', 'c2'), // B 先完成
+      toolMsgWithId(4, 'tool_result', 'executor', 'http_request', 'c1'),
     ]
     const pairs = pairToolResults(msgs)
     expect(pairs.matched.get(2)?.seq).toBe(3) // c2 的 result（seq3）配给 call2——FIFO 会错配给 call1
@@ -90,7 +90,7 @@ describe('call_id 配对', () => {
     const { pairToolResults } = await import('./threadRows')
     const msgs = [
       toolMsg(1, 'tool_call', 'executor', 'http_request'), // 历史无 call_id
-      toolMsgWithID(2, 'tool_result', 'executor', 'http_request', 'lost'),
+      toolMsgWithId(2, 'tool_result', 'executor', 'http_request', 'lost'),
     ]
     const pairs = pairToolResults(msgs)
     expect(pairs.orphanResults.length).toBe(1)
@@ -114,13 +114,13 @@ describe('call_id 配对', () => {
 describe('buildThreadRows：工具事件归到所属的轮', () => {
   const deps = { dayKey: () => '', dayLabel: () => '' }
 
-  function toolMsgInRound(seq: number, kind: 'tool_call' | 'tool_result', agent: string, roundID: string): Message {
+  function toolMsgInRound(seq: number, kind: 'tool_call' | 'tool_result', agent: string, roundId: string): Message {
     const m = toolMsg(seq, kind, agent, 'command_run')
-    m.metadata!.round_id = roundID
+    m.metadata!.round_id = roundId
     return m
   }
-  function reasoningInRound(seq: number, agent: string, roundID: string): Message {
-    const m = { ...base, seq, role: 'assistant', kind: 'event', content: '结论', metadata: { kind: 'reasoning', agent_name: agent, round_id: roundID } }
+  function reasoningInRound(seq: number, agent: string, roundId: string): Message {
+    const m = { ...base, seq, role: 'assistant', kind: 'event', content: '结论', metadata: { kind: 'reasoning', agent_name: agent, round_id: roundId } }
     return m as Message
   }
 

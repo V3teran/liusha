@@ -14,13 +14,15 @@ type fakeDeps struct {
 	appended  string
 	published bool
 	history   []llm.Message // History 返回的上文（nil=空）
+	sawBefore int64         // History 收到的截断序号
 }
 
 func (f *fakeDeps) FindingsSummary(_ context.Context, _, _ string) (string, error) {
 	return f.findings, nil
 }
 
-func (f *fakeDeps) History(_ context.Context, _, _ string) ([]llm.Message, error) {
+func (f *fakeDeps) History(_ context.Context, _ string, beforeSeq int64) ([]llm.Message, error) {
+	f.sawBefore = beforeSeq
 	return f.history, nil
 }
 
@@ -63,9 +65,12 @@ func TestAnswer(t *testing.T) {
 		genReply: "那个 SQLi 在登录框，参数 user 未过滤。",
 	}
 	svc := New(d)
-	err := svc.Answer(context.Background(), "conv1", "scan1", "解释下那个 SQLi")
+	err := svc.Answer(context.Background(), "conv1", "scan1", 12, "解释下那个 SQLi")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if d.sawBefore != 12 {
+		t.Errorf("上文应截在当前消息（序号 12）之前，得 %d", d.sawBefore)
 	}
 	if d.appended != "那个 SQLi 在登录框，参数 user 未过滤。" {
 		t.Errorf("应落 assistant 回答，得 %q", d.appended)

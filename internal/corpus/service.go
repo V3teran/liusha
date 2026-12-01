@@ -15,7 +15,7 @@ import (
 // 那是常态而非故障，非空时透出到 Status 供页面提示（如密文解不开）。
 type ModelSource func(ctx context.Context) (Models, string)
 
-// StaticModels 把固定模型包成 ModelSource（测试与「密钥恒定」的装配用）。
+// StaticModels 把固定模型包成 ModelSource（测试用：生产装配按次现取，见 ModelSource）。
 func StaticModels(m Models) ModelSource {
 	return func(context.Context) (Models, string) { return m, "" }
 }
@@ -59,11 +59,11 @@ type Status struct {
 
 // Status 返回检索能力与索引覆盖情况。
 func (s *Service) Status(ctx context.Context) (Status, error) {
-	st, err := s.store.indexStats(ctx)
+	models, reason := s.current(ctx)
+	st, err := s.store.indexStats(ctx, vectorSpace(models))
 	if err != nil {
 		return Status{}, err
 	}
-	models, reason := s.current(ctx)
 	out := Status{Mode: ModeLexical, Unavailable: reason, Index: st}
 	if models.Semantic() {
 		out.Mode = ModeSemantic
@@ -85,6 +85,10 @@ func (s *Service) Search(ctx context.Context, q Query) (Result, error) {
 	}
 	res.Threshold = threshold
 	res.Hits = keep(res.Hits, threshold, q.limit())
+	space := s.space(ctx)
+	for i := range res.Hits {
+		res.Hits[i].Entry = indexedIn(space, res.Hits[i].Entry)
+	}
 	return res, nil
 }
 
@@ -140,12 +144,32 @@ func (s *Service) rank(ctx context.Context, text string, scope Scope) (Result, e
 	return Result{Mode: ModeLexical, Hits: hits}, nil
 }
 
-// embed 为条目文本生成向量；语义检索当前不可用返回 nil。失败只记日志、返回 nil——条目照常
-// 写入，向量由 IndexPending 补齐。
-func (s *Service) embed(ctx context.Context, text string) []float32 {
+// vectorSpace 是 models 的向量空间标识（算向量的模型名）；语义检索不可用为空。
+func vectorSpace(m Models) string {
+	if !m.Semantic() {
+		return ""
+	}
+	return m.EmbeddingModel
+}
+
+// space 是当前的向量空间（见 vectorSpace）。
+func (s *Service) space(ctx context.Context) string {
+	m, _ := s.current(ctx)
+	return vectorSpace(m)
+}
+
+// indexedIn 标出条目在向量空间 space 里是否已建好索引（Entry.Indexed）。
+func indexedIn(space string, e Entry) Entry {
+	e.Indexed = space != "" && e.vectorModel == space
+	return e
+}
+
+// embed 为条目文本生成向量，连同算它的模型；语义检索当前不可用返回零值。失败只记日志、返回
+// 零值——条目照常写入，向量由 IndexPending 补齐。
+func (s *Service) embed(ctx context.Context, text string) vector {
 	models, _ := s.current(ctx)
 	if !models.Semantic() {
-		return nil
+		return vector{}
 	}
 	vecs, err := models.Embedder.EmbedPassage(ctx, []string{text})
 	if err != nil || len(vecs) != 1 {
@@ -153,12 +177,12 @@ func (s *Service) embed(ctx context.Context, text string) []float32 {
 			s.health.Degraded(ctx, err.Error())
 		}
 		s.logger.Warn().Err(err).Msg("知识条目向量化失败，先写入、稍后补齐")
-		return nil
+		return vector{}
 	}
 	if s.health != nil {
 		s.health.Healthy(ctx)
 	}
-	return vecs[0]
+	return vector{values: vecs[0], model: models.EmbeddingModel}
 }
 
 // Create 写入一条新知识。正文已存在返回 ErrDuplicate。
@@ -167,7 +191,11 @@ func (s *Service) Create(ctx context.Context, d Draft) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
-	return s.store.insert(ctx, d, s.embed(ctx, Text(d.Title, d.Content)))
+	e, err := s.store.insert(ctx, d, s.embed(ctx, Text(d.Title, d.Content)))
+	if err != nil {
+		return Entry{}, err
+	}
+	return indexedIn(s.space(ctx), e), nil
 }
 
 // Get 读取一条知识与印证过它的任务。
@@ -180,7 +208,7 @@ func (s *Service) Get(ctx context.Context, id string) (Entry, []Confirmation, er
 	if err != nil {
 		return Entry{}, nil, err
 	}
-	return e, cs, nil
+	return indexedIn(s.space(ctx), e), cs, nil
 }
 
 // Page 是一页列表。
@@ -197,6 +225,10 @@ func (s *Service) List(ctx context.Context, q ListQuery) (Page, error) {
 	items, total, err := s.store.list(ctx, q)
 	if err != nil {
 		return Page{}, err
+	}
+	space := s.space(ctx)
+	for i := range items {
+		items[i] = indexedIn(space, items[i])
 	}
 	return Page{Items: items, Total: total}, nil
 }
@@ -241,7 +273,7 @@ func (s *Service) Update(ctx context.Context, id string, p Patch) (Entry, error)
 		return Entry{}, err
 	}
 	textChanged := f.Title != cur.Title || f.Content != cur.Content
-	var vec []float32
+	var vec vector
 	if textChanged {
 		f.Source = SourceExpert
 		vec = s.embed(ctx, Text(f.Title, f.Content))
@@ -249,7 +281,11 @@ func (s *Service) Update(ctx context.Context, id string, p Patch) (Entry, error)
 	if err := s.store.updateIf(ctx, id, cur.UpdatedAt, f, textChanged, vec); err != nil {
 		return Entry{}, err
 	}
-	return s.store.get(ctx, id)
+	e, err := s.store.get(ctx, id)
+	if err != nil {
+		return Entry{}, err
+	}
+	return indexedIn(s.space(ctx), e), nil
 }
 
 // ErrAuthored 表示条目是人工内容，不能被收尾整合改写。
@@ -319,16 +355,38 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 // indexBatch 是一次补齐的条目数（一次向量化请求）。
 const indexBatch = 32
 
-// IndexPending 为尚无向量的条目补齐向量，返回补齐的条数。语义检索当前不可用时什么都不做。
-// 条目在补齐期间被改写过的跳过（新文本的向量由改写方生成或下一轮补齐）。
+// IndexPending 为还没有当前向量模型算的向量的条目补齐向量（没有向量的、换向量模型之前算的），
+// 返回补齐的条数。语义检索当前不可用时什么都不做。条目在补齐期间被改写过的跳过（新文本的向量
+// 由改写方生成或下一轮补齐）；补齐期间换了向量模型，写下的向量带着开始时的模型名，对新模型仍是
+// 待补齐，由下一轮按新模型重嵌。
+//
+// 整个补齐在知识库写锁下进行：api（保存检索模型后的即时补齐）与 runner（周期巡检）会同时补，
+// 不加锁就会重复向量化同一批条目，按旧模型开始的一方还会把另一方刚写下的新模型向量覆盖掉。
+// 不得在 Exclusive 里调用它（写锁不可重入）。
 func (s *Service) IndexPending(ctx context.Context) (int, error) {
-	models, _ := s.current(ctx)
-	if !models.Semantic() {
+	if s.space(ctx) == "" {
 		return 0, nil
 	}
 	done := 0
+	err := s.store.exclusive(ctx, func(ctx context.Context) error {
+		// 拿到锁之后再取模型：等锁期间可能换了向量模型，按等锁之前的模型补就是白补
+		models, _ := s.current(ctx)
+		space := vectorSpace(models)
+		if space == "" {
+			return nil
+		}
+		n, err := s.indexPending(ctx, models.Embedder, space)
+		done = n
+		return err
+	})
+	return done, err
+}
+
+// indexPending 是 IndexPending 在写锁内的补齐循环。
+func (s *Service) indexPending(ctx context.Context, embedder Embedder, space string) (int, error) {
+	done := 0
 	for {
-		batch, err := s.store.pendingIndex(ctx, indexBatch)
+		batch, err := s.store.pendingIndex(ctx, space, indexBatch)
 		if err != nil || len(batch) == 0 {
 			return done, err
 		}
@@ -336,7 +394,7 @@ func (s *Service) IndexPending(ctx context.Context) (int, error) {
 		for i, e := range batch {
 			texts[i] = e.Text()
 		}
-		vecs, err := models.Embedder.EmbedPassage(ctx, texts)
+		vecs, err := embedder.EmbedPassage(ctx, texts)
 		if err != nil {
 			if s.health != nil {
 				s.health.Degraded(ctx, err.Error())
@@ -348,7 +406,7 @@ func (s *Service) IndexPending(ctx context.Context) (int, error) {
 		}
 		progressed := false
 		for i, e := range batch {
-			ok, err := s.store.setEmbedding(ctx, e.ID, e.UpdatedAt, vecs[i])
+			ok, err := s.store.setEmbedding(ctx, e.ID, e.UpdatedAt, vector{values: vecs[i], model: space})
 			if err != nil {
 				return done, err
 			}
@@ -364,13 +422,6 @@ func (s *Service) IndexPending(ctx context.Context) (int, error) {
 			s.health.Healthy(ctx)
 		}
 	}
-}
-
-// ResetVectors 清空全部条目的向量，返回作废的条数。换向量模型时在保存路径调用：
-// 旧模型的向量对新模型是错的，作废后由补齐循环（api 即时触发 + runner 周期巡检）按
-// 新模型重嵌，保证全库同一个向量空间。
-func (s *Service) ResetVectors(ctx context.Context) (int64, error) {
-	return s.store.resetVectors(ctx)
 }
 
 // ImportSection 是导入预览里的一条：切分出的条目与它是否与已有正文重复（重复的导入时跳过）。

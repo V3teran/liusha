@@ -1,4 +1,4 @@
-// LLM 消息/结果解析：从 LlmInvocationDrawer 抽出的纯函数，脱离 JSX 可独立单测。
+// LLM 消息/结果解析：从 ModelCallDrawer 抽出的纯函数，脱离 JSX 可独立单测。
 // messages 与 result 是框架层 llm.Message / llm.Response 的 JSON（审计直出契约，小写 json tag 键）。
 
 export interface MsgView {

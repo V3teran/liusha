@@ -183,6 +183,11 @@ const StopReasonConverged = "task_converged"
 // 收敛决定任务结束，是控制信号：直接调用不会丢失，事件总线满即丢弃的语义不适合它。
 func (d *CompletionDetector) Converge(reason string, basis explorationgraph.GoalBasis) {
 	d.converged.Store(&convergence{reason: reason, basis: basis})
+	d.nudge()
+}
+
+// nudge 唤醒检测循环立即判定（已有待处理的唤醒时不重复）。
+func (d *CompletionDetector) nudge() {
 	select {
 	case d.wake <- struct{}{}:
 	default:
@@ -203,8 +208,10 @@ func (d *CompletionDetector) Fail(err error) {
 	}
 }
 
-// Abort 手动中止任务
+// Abort 以给定原因中止本 run（暂停、停止、被回收），立即唤醒检测循环：中止优先于其它结局，
+// 登记之后不得再等一个检查周期，让动作预算之类的结局在这段空当里抢先落定。
 func (d *CompletionDetector) Abort(reason string) {
 	d.abortReason.Store(&reason)
 	d.logger.Info().Str("reason", reason).Msg("手动触发中止")
+	d.nudge()
 }

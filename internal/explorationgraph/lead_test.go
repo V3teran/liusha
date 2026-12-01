@@ -250,6 +250,43 @@ func TestDeriveLeads_OutcomeFollowsStopReason(t *testing.T) {
 	}
 }
 
+// 一条事实算不算新，看它报出的那一刻别的动作有没有报过同一陈述：跟进动作先报出的事实，
+// 后来被别的动作复述，不改变那次跟进已有的结局（推进了，线索仍待深挖）；反过来，别的动作
+// 先报过的，跟进动作再报不算新（干涸）。
+func TestDeriveLeads_NoveltyFollowsReportOrder(t *testing.T) {
+	const statement = "提交需要页面里的 token"
+	at := func(n Node, offset time.Duration) Node { n.CreatedAt = leadBase.Add(offset); return n }
+	cases := []struct {
+		name        string
+		mine, other time.Duration // 跟进动作 / 别的动作报出这条事实的时刻
+		wantClosure LeadClosureKind
+	}{
+		{name: "先发现、后被复述：推进了", mine: time.Minute, other: 2 * time.Minute},
+		{name: "别人先报过、跟进再报：干涸", mine: 2 * time.Minute, other: time.Minute, wantClosure: ClosureDry},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mine := at(observation("mine", "access", statement), c.mine)
+			theirs := at(observation("theirs", "access", statement), c.other)
+			nodes := []Node{factLead("lead"), mine, theirs}
+			actions := []Node{plannedAction("act", StateCompleted), plannedAction("other", StateCompleted)}
+			edges := append(generatedBy("act", mine), generatedBy("other", theirs)...)
+			edges = append(edges, pursuitEdge("act", "lead"))
+
+			leads := deriveLeads(nodes, actions, edges)
+			require.Len(t, leads, 1)
+			if c.wantClosure == "" {
+				assert.Nil(t, leads[0].Closure, "线索开着")
+				assert.Equal(t, 1, leads[0].Progressed)
+				assert.True(t, leads[0].Pending())
+				return
+			}
+			require.NotNil(t, leads[0].Closure)
+			assert.Equal(t, c.wantClosure, leads[0].Closure.Kind)
+		})
+	}
+}
+
 // 同一条线索累计被否决两次（都只否决这一步）即关闭：否决与重开不再来回打转，关闭理由带
 // 最近一次否决的说法。
 func TestDeriveLeads_ClosesAfterSecondVeto(t *testing.T) {

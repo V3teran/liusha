@@ -16,6 +16,8 @@ func TestPlanningOutputCheck(t *testing.T) {
 		"```json\n{\"should_continue\":false,\"reasoning\":\"收口\"}\n```":            true,
 		"先摸清对象面，再沿线索深挖。\n\n```json\n{\"should_continue\":true,\"actions\":[]}\n```": true,
 		`{"reasoning":"还没想好"}`:                                                      false,
+		`{"should_continue":null,"reasoning":"还没想好"}`:                               false,
+		`{"should_continue":"false"}`:                                               false,
 		"无需再规划。":                                                                    false,
 		"":                                                                          false,
 	} {

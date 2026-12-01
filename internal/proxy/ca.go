@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// 根证书文件名：MITM 代理库从证书目录按这两个名字加载 CA（证书 PEM、PKCS#1 私钥 PEM）。
+// 根证书文件名：证书 PEM 与 PKCS#1 私钥 PEM，都在证书目录下。
 const (
 	caCertFile = "cacert.pem"
 	caKeyFile  = "cakey.pem"
@@ -30,15 +30,19 @@ const caCommonName = "liusha CA"
 // 时间」：根证书永久有效，客户端信任一次即可，不会因证书到期而突然无法解密 HTTPS。
 var caNotAfter = time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
 
-// CA 是正在使用的根证书：PEM 供客户端下载安装，指纹供核对客户端装的是不是这一张。
+// CA 是正在使用的根证书：PEM 供客户端下载安装，指纹供核对客户端装的是不是这一张；
+// 证书与私钥只在本包内用于签发站点证书（leafIssuer）。
 type CA struct {
 	PEM         []byte
 	Fingerprint string // SHA-256，冒号分隔的大写十六进制（与各系统证书详情的写法一致）
+
+	cert *x509.Certificate
+	key  *rsa.PrivateKey
 }
 
 // EnsureCA 保证证书目录里是一张 liusha 生成的永久根证书，返回它。
 //
-// 目录里没有证书、证书或私钥不可用、或不是永久有效的 liusha 根证书（如旧版本由代理库生成的、
+// 目录里没有证书、证书或私钥不可用、或不是永久有效的 liusha 根证书（如旧版本生成的、
 // 有效期一年的证书），都重新生成：旧证书到期后代理无法启动，只能趁早换掉。replaced 为 true
 // 表示换掉了已有的证书，已信任旧证书的客户端需要重新安装。
 func EnsureCA(dir string) (ca CA, replaced bool, err error) {
@@ -48,7 +52,7 @@ func EnsureCA(dir string) (ca CA, replaced bool, err error) {
 	switch {
 	case certErr == nil && keyErr == nil:
 		if usableCA(certPEM, keyPEM) {
-			ca, err := newCA(certPEM)
+			ca, err := newCA(certPEM, keyPEM)
 			return ca, false, err
 		}
 		replaced = true
@@ -72,7 +76,7 @@ func EnsureCA(dir string) (ca CA, replaced bool, err error) {
 	if err := writeFileAtomic(certPath, certPEM, 0o644); err != nil {
 		return CA{}, false, fmt.Errorf("写入根证书: %w", err)
 	}
-	ca, err = newCA(certPEM)
+	ca, err = newCA(certPEM, keyPEM)
 	return ca, replaced, err
 }
 
@@ -82,11 +86,7 @@ func usableCA(certPEM, keyPEM []byte) bool {
 	if err != nil {
 		return false
 	}
-	block, _ := pem.Decode(keyPEM)
-	if block == nil {
-		return false
-	}
-	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+	key, err := parseKey(keyPEM)
 	if err != nil {
 		return false
 	}
@@ -95,12 +95,28 @@ func usableCA(certPEM, keyPEM []byte) bool {
 		cert.IsCA && cert.Subject.CommonName == caCommonName && cert.NotAfter.Equal(caNotAfter)
 }
 
-func newCA(certPEM []byte) (CA, error) {
+func newCA(certPEM, keyPEM []byte) (CA, error) {
 	cert, err := parseCert(certPEM)
 	if err != nil {
 		return CA{}, err
 	}
-	return CA{PEM: certPEM, Fingerprint: fingerprint(cert.Raw)}, nil
+	key, err := parseKey(keyPEM)
+	if err != nil {
+		return CA{}, err
+	}
+	return CA{PEM: certPEM, Fingerprint: fingerprint(cert.Raw), cert: cert, key: key}, nil
+}
+
+func parseKey(keyPEM []byte) (*rsa.PrivateKey, error) {
+	block, _ := pem.Decode(keyPEM)
+	if block == nil {
+		return nil, errors.New("根证书私钥不是 PEM 编码")
+	}
+	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("解析根证书私钥: %w", err)
+	}
+	return key, nil
 }
 
 func parseCert(certPEM []byte) (*x509.Certificate, error) {
@@ -115,7 +131,7 @@ func parseCert(certPEM []byte) (*x509.Certificate, error) {
 	return cert, nil
 }
 
-// generateCA 生成永久有效的根证书与私钥（PEM）。只用于签发代理为各站点临时生成的证书。
+// generateCA 生成永久有效的根证书与私钥（PEM）。只用于签发代理为各站点即时生成的证书。
 func generateCA(now time.Time) (certPEM, keyPEM []byte, err error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

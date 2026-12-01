@@ -9,12 +9,12 @@
 import { API_BASE } from './client'
 import type { AttachmentRef } from './types'
 
-export async function uploadAttachment(file: File, conversationID?: string): Promise<AttachmentRef> {
+export async function uploadAttachment(file: File, conversationId?: string): Promise<AttachmentRef> {
   const form = new FormData()
   form.append('file', file)
-  if (conversationID) form.append('conversation_id', conversationID)
-  const path = conversationID
-    ? `/conversations/${encodeURIComponent(conversationID)}/attachments`
+  if (conversationId) form.append('conversation_id', conversationId)
+  const path = conversationId
+    ? `/conversations/${encodeURIComponent(conversationId)}/attachments`
     : '/attachments'
   const res = await fetch(API_BASE + path, { method: 'POST', body: form })
   if (!res.ok) {
@@ -32,6 +32,6 @@ export async function uploadAttachment(file: File, conversationID?: string): Pro
 }
 
 /** 附件下载 URL（工作区 raw 通道；时间线芯片与预览共用）。 */
-export function attachmentDownloadURL(path: string): string {
+export function attachmentDownloadUrl(path: string): string {
   return `/api/workspaces/raw?path=${encodeURIComponent(path)}`
 }

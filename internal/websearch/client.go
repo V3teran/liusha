@@ -73,34 +73,27 @@ func New(endpoint, authHeader, apiKey string) *Client {
 		authHeader: textproto.CanonicalMIMEHeaderKey(authHeader),
 		apiKey:     apiKey,
 	}
-	// 重定向时由自己决定带不带密钥：标准库只会摘掉 Authorization，配了别的头名时缺省会
-	// 跟着重定向把密钥带去别的主机
+	// 只跟随同一处的重定向：密钥可能在鉴权头里，也可能写在接口地址的参数里——标准库只会
+	// 摘掉发往别处的 Authorization，配了别的头名时会照带；跟随跨源跳转时还把上一跳的完整
+	// 地址写进 Referer，地址里的密钥与查询词随之到了落点。所以跨源跳转一律中止。
 	c.http = &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("搜索接口重定向次数过多")
 		}
-		if c.carriesSecret(req, via) {
-			return errors.New("搜索接口把请求重定向到了别处，已中止：密钥不随重定向带出")
+		if !sameOrigin(via[0].URL, req.URL) && !isUpgrade(via[0].URL, req.URL) {
+			return errors.New("搜索接口把请求重定向到了别处，已中止：密钥与查询词不随重定向带出")
 		}
 		return nil
 	}}
 	return c
 }
 
-// carriesSecret 报告这次重定向后的请求会不会把密钥带离原主机。
-//
-// req 是即将发出的下一跳，via 是已经发出的各跳（via[0] 是最初发给搜索接口的那个）。标准库生成
-// 后续请求时已经删掉发往别处的 Authorization（按主机名判定，不看端口）；这里补上自定义头名，
-// 并连端口一起比——同主机不同端口是另一个服务。
-func (c *Client) carriesSecret(req *http.Request, via []*http.Request) bool {
-	if c.apiKey == "" || len(via) == 0 {
-		return false
-	}
-	if !strings.Contains(req.Header.Get(c.authHeader), c.apiKey) {
-		return false // 这一跳本来就不带密钥
-	}
-	from, to := via[0].URL, req.URL
-	return !sameOrigin(from, to)
+// isUpgrade 报告 b 是不是 a 的 https 升级：同一主机，http 缺省端口升到 https 缺省端口。
+// 传输只是变得更安全，收件方不变。
+func isUpgrade(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, "http") && strings.EqualFold(b.Scheme, "https") &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		(a.Port() == "" || a.Port() == "80") && (b.Port() == "" || b.Port() == "443")
 }
 
 // sameOrigin 报告两个地址是不是同一处（协议、主机、端口都相同）。比较前把 scheme 与 host

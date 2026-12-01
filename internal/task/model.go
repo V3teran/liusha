@@ -1,4 +1,4 @@
-// Package task 实现扫描任务（task 表）的 model + store。
+// Package task 实现任务（task 表）的 model + store。
 //
 // 业务定位：任务是一个目标的测试，探索图、漏洞、运行、LLM / 工具调用都按 task_id 挂在它名下；
 // 对话是人与任务交互的通道，一个任务至多一个对话（对话删除后任务仍在）。
@@ -76,6 +76,9 @@ func (t Task) Elapsed(now time.Time) time.Duration {
 // NewParams 是 Store.Create 的入参：AssignmentID 必填（一切 task 皆属某 assignment），
 // Goal 必填；Scenario 可空（无场景）。
 type NewParams struct {
+	// ID 是预先分配的任务 ID（可空，空则由库生成）：要在任务入库之前把东西落在任务名下
+	// （附件搬进任务的 inbox）的调用方先定 ID，任务一建出来目标就是完整的。
+	ID           string
 	AssignmentID string
 	Goal         string
 	Scenario     *Scenario

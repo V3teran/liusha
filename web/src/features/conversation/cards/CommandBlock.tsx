@@ -1,5 +1,5 @@
 import { Download, User } from 'lucide-react'
-import { attachmentDownloadURL } from '@/api/attachments'
+import { attachmentDownloadUrl } from '@/api/attachments'
 import type { AttachmentRef } from '@/api/types'
 import { humanBytes, relativeTime, fullTime } from '@/lib/format'
 import { CopyButton } from '@/components/CopyButton'
@@ -29,7 +29,7 @@ export function CommandBlock({ content, createdAt, attachments, copied, onCopy }
                 {attachments.map((a) => (
                   <a
                     key={a.path}
-                    href={attachmentDownloadURL(a.path)}
+                    href={attachmentDownloadUrl(a.path)}
                     download={a.name}
                     title={`下载 ${a.name}（${humanBytes(a.size)}）`}
                     className="inline-flex max-w-[240px] items-center gap-1.5 rounded-lg border border-accent/20 bg-background/60 px-2 py-1 text-xs text-accent transition-colors hover:border-accent hover:bg-accent/10"

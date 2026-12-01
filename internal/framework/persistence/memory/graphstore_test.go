@@ -523,3 +523,82 @@ func TestGraphStore_ApplyChangeSet_VersionPrecondition(t *testing.T) {
 		t.Fatalf("版本前置只读不写，不应改变前置节点版本: %d→%d", current.Version, after.Version)
 	}
 }
+
+// 节点 + 溯源边对并发读者是原子的：边的端点不存在而整体失败时，读者在任何时刻都看不到
+// 那个节点（逐步写入再回滚的实现会让它短暂可见）。
+func TestGraphStore_CreateNodeWithEdges_AtomicForReaders(t *testing.T) {
+	store := NewGraphStore()
+	ctx := context.Background()
+	stop := make(chan struct{})
+	seen := make(chan bool, 1)
+	go func() {
+		found := false
+		for {
+			select {
+			case <-stop:
+				seen <- found
+				return
+			default:
+				if _, err := store.GetNode(ctx, "doomed"); err == nil {
+					found = true
+				}
+			}
+		}
+	}()
+	for i := 0; i < 2000; i++ {
+		err := store.CreateNodeWithEdges(ctx,
+			&core.GraphNode{ID: "doomed", Kind: string(core.KindResult), TaskID: "t", Metadata: map[string]interface{}{}},
+			[]*core.GraphEdge{{TaskID: "t", From: "missing", To: "doomed", Relation: "generates"}})
+		require.Error(t, err)
+	}
+	close(stop)
+	assert.False(t, <-seen, "终将回滚的节点不应被并发读者看到")
+}
+
+// 批注的 Guard：元数据不满足时整批不生效，满足时生效；同批更早的批注计入判定。
+func TestGraphStore_ApplyChangeSet_AnnotationGuard(t *testing.T) {
+	store := NewGraphStore()
+	ctx := context.Background()
+	require.NoError(t, store.CreateNode(ctx, &core.GraphNode{ID: "h", Kind: string(core.KindObservation), TaskID: "t",
+		Metadata: map[string]interface{}{"verification_status": "pending"}}))
+
+	settle := func(status string) error {
+		return store.ApplyChangeSet(ctx, core.GraphChangeSet{Annotations: []core.GraphNodeAnnotation{{
+			TaskID: "t", NodeID: "h", Metadata: map[string]interface{}{"verification_status": status},
+			Guard: map[string]string{"verification_status": "pending"},
+		}}})
+	}
+	require.NoError(t, settle("confirmed"))
+	assert.ErrorIs(t, settle("refuted"), core.ErrGraphStateConflict, "已落定的结论不得被另一轮覆盖")
+	n, err := store.GetNode(ctx, "h")
+	require.NoError(t, err)
+	assert.Equal(t, "confirmed", n.Metadata["verification_status"])
+}
+
+// 排他前置：版本仍是读取时的版本才生效，并改写一次节点（版本递增）——拿着同一版本的
+// 第二个变更集看到版本已变，整批不生效。
+func TestGraphStore_ApplyChangeSet_Touch(t *testing.T) {
+	store := NewGraphStore()
+	ctx := context.Background()
+	require.NoError(t, store.CreateNode(ctx, &core.GraphNode{ID: "lead", Kind: string(core.KindObservation), TaskID: "t", Metadata: map[string]interface{}{}}))
+	read, err := store.GetNode(ctx, "lead")
+	require.NoError(t, err)
+
+	claim := func(id string) error {
+		return store.ApplyChangeSet(ctx, core.GraphChangeSet{
+			Touches: []core.GraphNodeVersion{{TaskID: "t", NodeID: "lead", Version: read.Version}},
+			Nodes:   []*core.GraphNode{{ID: id, Kind: string(core.KindAction), TaskID: "t", Metadata: map[string]interface{}{}}},
+			Edges:   []*core.GraphEdge{{TaskID: "t", From: id, To: "lead", Relation: "pursues"}},
+		})
+	}
+	require.NoError(t, claim("a1"))
+	assert.ErrorIs(t, claim("a2"), core.ErrGraphNodeChanged, "拿着旧版本的排他决定落空")
+	_, err = store.GetNode(ctx, "a2")
+	assert.Error(t, err, "落空的变更集整批不生效")
+	after, err := store.GetNode(ctx, "lead")
+	require.NoError(t, err)
+	assert.Equal(t, read.Version+1, after.Version, "排他前置改写一次节点")
+
+	err = store.ApplyChangeSet(ctx, core.GraphChangeSet{Touches: []core.GraphNodeVersion{{TaskID: "t", NodeID: "missing", Version: 1}}})
+	assert.ErrorIs(t, err, core.ErrGraphNodeNotFound)
+}

@@ -2,7 +2,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import { ChevronRight } from 'lucide-react'
 import type { CorpusEntry, CorpusSearchResult } from '@/api/corpus'
 import { Badge } from '@/components/ui/Badge'
-import { corpusScopeLabel, corpusSourceColor, corpusSourceLabel } from '@/lib/corpus'
+import { corpusScopeLabel, corpusSourceColor, corpusSourceLabel } from './corpus'
 import { shortDateTime } from '@/lib/format'
 
 // 知识列表与检索结果共用的单元格：同一条目，同一种呈现。

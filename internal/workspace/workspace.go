@@ -197,25 +197,18 @@ func (s *Store) Read(rel string) (FileContent, error) {
 	if err != nil {
 		return FileContent{}, err
 	}
-	f, err := s.r.Open(clean)
+	f, info, err := s.openRegular(clean, rel)
 	if err != nil {
 		return FileContent{}, err
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return FileContent{}, err
-	}
-	if info.IsDir() {
-		return FileContent{}, fmt.Errorf("%s 是目录", rel)
-	}
 
-	data := make([]byte, MaxReadBytes)
-	n, err := f.Read(data)
-	if err != nil && n == 0 {
-		return FileContent{}, err
+	// 读到结尾或上限为止：空文件读到的是空内容（单次 f.Read 对空文件返回 io.EOF，不是错误），
+	// io.Reader 也允许单次调用返回少于请求的字节数。
+	data, err := io.ReadAll(io.LimitReader(f, MaxReadBytes))
+	if err != nil {
+		return FileContent{}, fmt.Errorf("read %s: %w", rel, err)
 	}
-	data = data[:n]
 	content := string(data)
 	binary := !utf8.Valid(data)
 	if binary {
@@ -226,7 +219,7 @@ func (s *Store) Read(rel string) (FileContent, error) {
 		Binary:    binary,
 		Content:   content,
 		Size:      info.Size(),
-		Truncated: info.Size() > int64(n),
+		Truncated: info.Size() > int64(len(data)),
 		ModTime:   info.ModTime(),
 	}, nil
 }
@@ -237,7 +230,21 @@ func (s *Store) OpenFile(rel string) (*os.File, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	f, err := s.r.Open(clean)
+	info, err := s.r.Stat(clean)
+	if err != nil {
+		return nil, nil, err
+	}
+	if info.IsDir() {
+		return nil, nil, fmt.Errorf("%s 是目录（目录下载走 ZipTo）", rel)
+	}
+	return s.openRegular(clean, rel)
+}
+
+// openRegular 只读打开根内的一个普通文件。工作区内容来自沙盒，命令能在里面建命名管道、
+// 设备文件：打开命名管道的读会一直等写方，读、下载、归档请求就此挂住。所以打开不阻塞
+// （openNonBlock），打开后按句柄确认是普通文件，其余一律拒绝。
+func (s *Store) openRegular(clean, rel string) (*os.File, os.FileInfo, error) {
+	f, err := s.r.OpenFile(clean, os.O_RDONLY|openNonBlock, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -246,9 +253,12 @@ func (s *Store) OpenFile(rel string) (*os.File, os.FileInfo, error) {
 		_ = f.Close()
 		return nil, nil, err
 	}
-	if info.IsDir() {
+	if !info.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, nil, fmt.Errorf("%s 是目录（目录下载走 ZipTo）", rel)
+		if info.IsDir() {
+			return nil, nil, fmt.Errorf("%s 是目录", rel)
+		}
+		return nil, nil, fmt.Errorf("%s 不是普通文件", rel)
 	}
 	return f, info, nil
 }
@@ -286,8 +296,10 @@ func (s *Store) ZipTo(rel string, w io.Writer) error {
 		if p != clean {
 			arc = strings.TrimPrefix(p, clean+"/")
 		}
-		// 目录归档同样排除会话状态子树（数据保留在盘，不进交付包）
-		if arc != "." && (arc == StateDirName || strings.HasPrefix(arc, StateDirName+"/")) {
+		// 目录归档与文件树同一口径排除会话状态子树与顶层暂存区（数据保留在盘，不进交付包）：
+		// 按工作区根的路径 p 判定——按下载目录的相对路径判，归档整个批次时看到的是
+		// <任务>/state，各任务的浏览器登录态会被打进可分享的 ZIP。
+		if p != clean && (isStatePath(p) || isHiddenPath(p)) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -297,8 +309,9 @@ func (s *Store) ZipTo(rel string, w io.Writer) error {
 			_, err = zw.Create(path.Join(base, arc) + "/")
 			return err
 		}
-		// 不归档符号链接：交付包只收真实文件（指向根内的链接也不展开，避免重复与环）。
-		if d.Type()&fs.ModeSymlink != 0 {
+		// 只归档普通文件：符号链接不展开（避免重复与环），命名管道、设备文件不是产物（打开
+		// 命名管道会一直等写方，整个下载就此挂住）。
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		dInfo, err := d.Info()
@@ -311,7 +324,7 @@ func (s *Store) ZipTo(rel string, w io.Writer) error {
 		if err != nil {
 			return err
 		}
-		f, err := fsys.Open(p)
+		f, _, err := s.openRegular(p, p)
 		if err != nil {
 			return err
 		}
@@ -337,6 +350,36 @@ func (s *Store) Write(rel string, data []byte) error {
 	}
 	// 工作区文件是共享工件（沙箱回连/交付下载），0640 组可读为刻意选择，非密钥。
 	return s.r.WriteFile(clean, data, 0o640)
+}
+
+// Create 新建工作区内的一个文件（父目录自动创建；空数据合法）。与 Write 不同，它是独占创建：
+// 同名文件或目录已存在即返回 ErrExists，原内容不动——「新建」若走覆盖写，重名就清空了已有文件。
+// 名字的占用与创建是同一个原子操作（O_EXCL），并发同名新建只有一个成功。
+func (s *Store) Create(rel string, data []byte) error {
+	clean, err := s.resolve(rel)
+	if err != nil {
+		return err
+	}
+	if err := s.r.MkdirAll(path.Dir(clean), 0o750); err != nil {
+		return err
+	}
+	f, err := s.r.OpenFile(clean, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+	if errors.Is(err, fs.ErrExist) {
+		return ErrExists
+	}
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr == nil {
+		writeErr = closeErr
+	}
+	if writeErr != nil {
+		_ = s.r.Remove(clean) // 写到一半失败不留半成品：名字是本次新建占的
+		return writeErr
+	}
+	return nil
 }
 
 // ErrTooLarge 报告写入内容超出大小上限（半成品文件已清理）。
@@ -422,9 +465,11 @@ func (s *Store) ReadDir(rel string) ([]fs.FileInfo, error) {
 	return out, nil
 }
 
-// MoveFile 把工作区内一个文件改移到新相对路径（同根内 rename，不跨文件系统）。
+// MoveFile 把工作区内一个文件改移到新相对路径（同根内，不跨文件系统）。
 // 目标已存在返回 ErrExists（不覆盖）——重名消解由调用方决定（附件落位要
 // 保住双方：inbox 里可能是早前上传的同名件，不能静默顶掉）。
+// 先建硬链接再删源：建链接在目标已存在时原子失败，占名与落位是同一个操作。先查目标再改名
+// 不行——查过之后并发上传建出的同名文件会被改名顶掉，两边都报成功。
 func (s *Store) MoveFile(oldRel, newRel string) error {
 	src, err := s.resolve(oldRel)
 	if err != nil {
@@ -434,15 +479,20 @@ func (s *Store) MoveFile(oldRel, newRel string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.r.Lstat(dst); err == nil {
-		return ErrExists
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
 	if err := s.r.MkdirAll(path.Dir(dst), 0o750); err != nil {
 		return err
 	}
-	return s.r.Rename(src, dst)
+	if err := s.r.Link(src, dst); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return ErrExists
+		}
+		return err
+	}
+	if err := s.r.Remove(src); err != nil {
+		_ = s.r.Remove(dst) // 源删不掉就撤回落位：不留下两处同一份文件
+		return err
+	}
+	return nil
 }
 
 // Mkdir 创建工作区内的一级目录（父目录自动创建）。

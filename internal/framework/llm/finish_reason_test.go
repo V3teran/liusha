@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -111,6 +112,28 @@ data: [DONE]
 	}
 }
 
+// 流在结束原因到达之前就断了（连接被中途关闭）：已收到的半段正文不是终稿，按截断交还，
+// 不聚合成一次正常结束的调用。
+func TestChatCompletionsStreamWithoutFinishIsTruncated(t *testing.T) {
+	const body = `data: {"id":"c1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"{\"a\":"},"finish_reason":null}]}
+
+`
+	srv := sseServer(t, body)
+	cfg := openai.DefaultConfig("test")
+	cfg.BaseURL = srv.URL + "/v1"
+	gen, err := NewOpenAIChatCompletions(context.Background(), "p", OpenAIChatCompletionsConfig{Model: "m", Limit: NewClientPool().OutputLimitFor(srv.URL, "test", "m", 4096)}, openai.NewClientWithConfig(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CollectStream(context.Background(), ch, nil, nil); !errors.Is(err, ErrStreamTruncated) {
+		t.Fatalf("没有结束原因就断流应是 ErrStreamTruncated，得 %v", err)
+	}
+}
+
 // 收尾事件不带结束原因（适配器取不到）：仍按 stop 聚合——能走到收尾的流没有被截断或出错。
 func TestCollectStreamDoneWithoutFinishReasonIsStop(t *testing.T) {
 	resp, err := CollectStream(context.Background(), feed(StreamEvent{Kind: StreamDone}), nil, nil)
@@ -169,5 +192,43 @@ func TestInstrumentProvider_StreamRecordsFinishReason(t *testing.T) {
 	}
 	if rec.Err != "" {
 		t.Errorf("被截断不是失败，error_message 应为空，实际 %q", rec.Err)
+	}
+}
+
+// 流式调用请求并记下用量：用量在结束原因之后、choices 为空的最后一帧里给出。不请求、不读，
+// 任务用量与调用审计都会把真实消耗记成零。
+func TestChatCompletionsStreamRecordsUsage(t *testing.T) {
+	var sent map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"id":"c1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}
+
+data: {"id":"c1","object":"chat.completion.chunk","model":"m","choices":[],"usage":{"prompt_tokens":120,"completion_tokens":7,"total_tokens":127,"prompt_tokens_details":{"cached_tokens":100}}}
+
+data: [DONE]
+
+`)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := openai.DefaultConfig("test")
+	cfg.BaseURL = srv.URL + "/v1"
+	gen, err := NewOpenAIChatCompletions(context.Background(), "p", OpenAIChatCompletionsConfig{Model: "m", Limit: NewClientPool().OutputLimitFor(srv.URL, "test", "m", 4096)}, openai.NewClientWithConfig(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := CollectStream(context.Background(), ch, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts, _ := sent["stream_options"].(map[string]any); opts["include_usage"] != true {
+		t.Fatalf("流式请求应请求用量，得 %v", sent["stream_options"])
+	}
+	if resp.Usage != (Usage{InTokens: 120, OutTokens: 7, CachedTokens: 100}) || resp.Content != "ok" {
+		t.Fatalf("应记下最后一帧的用量，得 %+v", resp)
 	}
 }

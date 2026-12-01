@@ -18,7 +18,7 @@ type Kind string
 
 // 意图分类结果：action（让 agent 动手）/ qa（就已有结果提问）。
 const (
-	Action Kind = "action" // 触发/继续扫描
+	Action Kind = "action" // 触发/继续任务
 	QA     Kind = "qa"     // 就已有结果提问
 )
 
@@ -51,8 +51,11 @@ const classifyMaxRunes = 8000
 // 前缀；更长的输出是在回答或执行消息，即使碰巧提到 action 也不算数。
 const maxLabelRunes = 24
 
-// labelWord 匹配作为独立单词出现的类别名（前后不是字母、数字或下划线）。
-var labelWord = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])(action|qa)(?:$|[^a-z0-9_])`)
+// labelPrefix 是类别名前面允许出现的说明（「分类结果：」一类，可省）。
+var labelPrefix = regexp.MustCompile(`^(?:分类结果|分类|类别|结果)\s*[：:]?\s*`)
+
+// labelDecoration 是类别名两侧允许的装饰：空白、引号、Markdown 标记与句末标点。
+const labelDecoration = " \t\r\n\"'`*_~。．.！!「」“”‘’"
 
 // Classify 调 simple 档模型分类。recent 是最近对话轮次（时间正序、可空）——
 // 仅为消解「继续/再来一次」类指代；分类对象始终是最新一条。
@@ -109,22 +112,20 @@ func classifyInput(userMessage string, recent []llm.Message) string {
 	return b.String()
 }
 
-// parseKind 从模型输出里认出类别：容忍大小写、空白、标点、引号与 Markdown 标记；
-// 只认简短、且只出现一种类别的输出（「action 或 qa」这类两者都提到的不算）。
+// parseKind 从模型输出里认出类别：去掉两侧的装饰（大小写、空白、引号、Markdown 标记、
+// 句末标点）与可省的「分类结果：」前缀后，剩下的必须恰好是一个类别名。只看「出现了哪个
+// 类别名」会把「not action」「action/qa」「不是 action」读成 action，平白启动一个任务。
 func parseKind(out string) (Kind, bool) {
 	out = strings.TrimSpace(out)
 	if utf8.RuneCountInString(out) > maxLabelRunes {
 		return "", false
 	}
-	found := map[Kind]bool{}
-	for _, m := range labelWord.FindAllStringSubmatch(out, -1) {
-		found[Kind(strings.ToLower(m[1]))] = true
-	}
-	if len(found) != 1 {
+	label := strings.Trim(out, labelDecoration)
+	label = strings.Trim(labelPrefix.ReplaceAllString(label, ""), labelDecoration)
+	switch kind := Kind(strings.ToLower(label)); kind {
+	case Action, QA:
+		return kind, true
+	default:
 		return "", false
 	}
-	for k := range found {
-		return k, true
-	}
-	return "", false
 }

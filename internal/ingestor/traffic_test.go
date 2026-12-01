@@ -1,6 +1,7 @@
 package ingestor
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -30,6 +31,21 @@ func TestSubmitInternal_Backpressure(t *testing.T) {
 	<-tr.internalCh
 	if !tr.SubmitInternal(&proxy.TrafficSnapshot{AgentRunID: "h"}) {
 		t.Fatal("腾出空位后 SubmitInternal 应返回 true")
+	}
+}
+
+// 停机关闸：消费 internal 队列的协程退出之后，队列里不会再有人取。此后入队若仍返回成功，
+// 回灌接口照样回 200、数据却丢了——沙盒以为送达，不会重试。排空协程退出即关闸，之后一律拒收
+// （handler 回 503，沙盒知道没收下）。
+func TestSubmitInternal_RejectedAfterDrainStops(t *testing.T) {
+	tr := &Traffic{internalCh: make(chan *proxy.TrafficSnapshot, 4)}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { tr.drainInternal(ctx); close(done) }()
+	cancel()
+	<-done
+	if tr.SubmitInternal(&proxy.TrafficSnapshot{AgentRunID: "h"}) {
+		t.Fatal("排空协程退出之后 SubmitInternal 应拒收")
 	}
 }
 

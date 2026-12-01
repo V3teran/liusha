@@ -93,3 +93,28 @@ func TestRun_MixedIterationsAndForcedUsage(t *testing.T) {
 		t.Fatalf("FinalAnswer = %q", result.FinalAnswer)
 	}
 }
+
+// 收尾三次都没写完：最后一份实际交回的草稿留在历史里成为终稿（调用方按各自的解析兜底），
+// 不退回到更早那一版没通过验收的说明；收尾失败的原因记在 InternalError。
+func TestRun_ForcedExhaustedKeepsLastDraft(t *testing.T) {
+	truncated := func(s string) llm.Response { return llm.Response{Content: s, FinishReason: "length"} }
+	provider := &recordingProvider{mockLLMProvider: mockLLMProvider{responses: []llm.Response{
+		{Content: "先摸清对象面再深挖。"}, // 自然停止，没通过验收
+		truncated(`{"should_continue":tr`),
+		truncated(`{"should_continue":true,"act`),
+		truncated(`{"should_continue":true,"actions":[{"in`),
+	}}}
+	result, err := NewReActRuntime().Run(context.Background(), &ReActConfig{
+		LLMProvider: provider, MaxIterations: 3, Objective: "hi",
+		OutputFormatPrompt: "规划者", OutputCheck: planCheck,
+	})
+	if err != nil {
+		t.Fatalf("Run err: %v", err)
+	}
+	if result.FinalAnswer != `{"should_continue":true,"actions":[{"in` {
+		t.Fatalf("终稿应是最后一份草稿，得 %q", result.FinalAnswer)
+	}
+	if result.InternalError == nil {
+		t.Fatal("收尾失败的原因应记在 InternalError")
+	}
+}

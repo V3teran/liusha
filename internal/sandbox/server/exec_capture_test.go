@@ -179,7 +179,7 @@ func TestOutputCapture_SpillFailureKeepsOutput(t *testing.T) {
 func TestHandleExec_SavesFullOutputOverThreshold(t *testing.T) {
 	h := newHarness(t)
 	body, err := json.Marshal(sandbox.ExecRequest{
-		AssignmentID: "asg", TaskID: "task", AgentRunID: "run",
+		AssignmentID: "asg", TaskID: "task", AgentRunID: "run", RunSeq: 1,
 		Command:             `printf 'out-%03d\n' $(seq 1 300); printf 'err\n' >&2`,
 		TimeoutSeconds:      30,
 		SaveOutputOverBytes: 100,
@@ -219,7 +219,7 @@ func TestHandleExec_SavesFullOutputOverThreshold(t *testing.T) {
 // 合计没超过阈值：原样返回，不落盘。
 func TestHandleExec_UnderThresholdDoesNotSave(t *testing.T) {
 	h := newHarness(t)
-	body, _ := json.Marshal(sandbox.ExecRequest{AssignmentID: "asg", TaskID: "task", AgentRunID: "run",
+	body, _ := json.Marshal(sandbox.ExecRequest{AssignmentID: "asg", TaskID: "task", AgentRunID: "run", RunSeq: 1,
 		Command: `printf 'out-%03d\n' $(seq 1 10)`, TimeoutSeconds: 30, SaveOutputOverBytes: 1000})
 	var res sandbox.ExecResult
 	h.decode(t, http.MethodPost, "/exec", bytes.NewReader(body), &res)
@@ -256,7 +256,7 @@ func TestHandleExec_NoThresholdKeepsLegacyBehaviour(t *testing.T) {
 // 落盘阈值为负是请求错误。
 func TestHandleExec_NegativeThresholdIsRejected(t *testing.T) {
 	h := newHarness(t)
-	body, _ := json.Marshal(sandbox.ExecRequest{AssignmentID: "asg", TaskID: "task", AgentRunID: "run",
+	body, _ := json.Marshal(sandbox.ExecRequest{AssignmentID: "asg", TaskID: "task", AgentRunID: "run", RunSeq: 1,
 		Command: "echo hi", TimeoutSeconds: 5, SaveOutputOverBytes: -1})
 	resp, err := h.do(http.MethodPost, "/exec", bytes.NewReader(body))
 	if err != nil {
@@ -332,7 +332,7 @@ func captureFilesIn(t *testing.T, dir string) []string {
 // 留档不是产物，不该被 base64 进后续执行的结果；留档本体也不该被动过。
 func TestHandleExec_CaptureIsNotAProductOfLaterExecs(t *testing.T) {
 	h := newHarness(t)
-	body, _ := json.Marshal(sandbox.ExecRequest{AssignmentID: "asg", TaskID: "task", AgentRunID: "run",
+	body, _ := json.Marshal(sandbox.ExecRequest{AssignmentID: "asg", TaskID: "task", AgentRunID: "run", RunSeq: 1,
 		Command: `printf 'out-%03d
 ' $(seq 1 30)`, TimeoutSeconds: 30, SaveOutputOverBytes: 100})
 	var res sandbox.ExecResult

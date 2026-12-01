@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -30,7 +29,7 @@ func (r *replanRecorder) RequestReplan(reason string, seen *explorationgraph.Sur
 func observedCtx(t *testing.T, graph *explorationgraph.Store, taskID string) context.Context {
 	t.Helper()
 	ctx := withSeenSurface(context.Background())
-	tool := NewGetGlobalStateTool(graph, taskID, metrics.NewCollector(graph, taskID, zerolog.Nop()))
+	tool := NewTaskSurveyTool(graph, taskID, metrics.NewCollector(graph, taskID))
 	out, err := tool.Execute(ctx, json.RawMessage(`{}`))
 	require.NoError(t, err)
 	require.Empty(t, out.Error)
@@ -46,11 +45,11 @@ func decisionArgs(t *testing.T, d Decision) json.RawMessage {
 
 // request_replan 直接交给规划者（控制信号不走可丢的事件总线，也不写进图），并带上监察者
 // 作出判断时所见的图面：规划者处理时据它判断请求是否已过时。理由里写明问题类别与证据。
-func TestPublishDecision_RequestReplanReachesPlannerWithSeenSurface(t *testing.T) {
+func TestDecisionPublish_RequestReplanReachesPlannerWithSeenSurface(t *testing.T) {
 	graph := newGraphWithActions(t)
 	ctx := observedCtx(t, graph, "t1")
 	planner := &replanRecorder{}
-	tool := NewPublishDecisionTool(graph, planner, "t1")
+	tool := NewDecisionPublishTool(graph, planner, "t1")
 
 	out, err := tool.Execute(ctx, decisionArgs(t, Decision{
 		Type: DecisionRequestReplan, Problem: ProblemStalled, EvidenceIDs: []string{"a-done", "a-running"},
@@ -70,10 +69,10 @@ func TestPublishDecision_RequestReplanReachesPlannerWithSeenSurface(t *testing.T
 }
 
 // 决策必须基于本轮亲见的态势：没看过全局态势就发决策，拒绝。
-func TestPublishDecision_RequiresObservedState(t *testing.T) {
+func TestDecisionPublish_RequiresObservedState(t *testing.T) {
 	graph := newGraphWithActions(t)
 	planner := &replanRecorder{}
-	tool := NewPublishDecisionTool(graph, planner, "t1")
+	tool := NewDecisionPublishTool(graph, planner, "t1")
 
 	out, err := tool.Execute(withSeenSurface(context.Background()), decisionArgs(t, Decision{
 		Type: DecisionRequestReplan, Problem: ProblemStalled, EvidenceIDs: []string{"a-done"}, Reason: "停滞",
@@ -85,7 +84,7 @@ func TestPublishDecision_RequiresObservedState(t *testing.T) {
 
 // 决策必须指明是哪一类功能障碍、引用本任务里真实存在的证据：「无需干预」这类没有问题的
 // 判断表达不成一次决策（实测：监察者写着「本轮无需干预」却请求了重规划）。
-func TestPublishDecision_RequiresProblemAndEvidence(t *testing.T) {
+func TestDecisionPublish_RequiresProblemAndEvidence(t *testing.T) {
 	graph := newGraphWithActions(t)
 	ctx := observedCtx(t, graph, "t1")
 	_, err := graph.CreateNode(context.Background(), explorationgraph.Node{
@@ -108,7 +107,7 @@ func TestPublishDecision_RequiresProblemAndEvidence(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			planner := &replanRecorder{}
-			tool := NewPublishDecisionTool(graph, planner, "t1")
+			tool := NewDecisionPublishTool(graph, planner, "t1")
 			out, err := tool.Execute(ctx, decisionArgs(t, c.decision))
 			require.NoError(t, err)
 			assert.Contains(t, out.Error, c.wantErr)
@@ -118,7 +117,7 @@ func TestPublishDecision_RequiresProblemAndEvidence(t *testing.T) {
 }
 
 // reject_action 只能否决本任务的 action：其他任务的节点、本任务的非 action 节点都拒绝且不改状态。
-func TestPublishDecision_RejectActionRefusesForeignOrNonAction(t *testing.T) {
+func TestDecisionPublish_RejectActionRefusesForeignOrNonAction(t *testing.T) {
 	graph := newGraphWithActions(t)
 	ctx := observedCtx(t, graph, "t1")
 	stateOpen := explorationgraph.StateOpen
@@ -130,7 +129,7 @@ func TestPublishDecision_RejectActionRefusesForeignOrNonAction(t *testing.T) {
 	}
 	foreign := mk("other-task", core.KindAction)
 	objective := mk("t1", core.KindObjective)
-	tool := NewPublishDecisionTool(graph, &replanRecorder{}, "t1")
+	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1")
 
 	for _, id := range []string{foreign, objective} {
 		res, err := tool.Execute(ctx, decisionArgs(t, Decision{

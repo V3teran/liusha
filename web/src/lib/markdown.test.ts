@@ -52,6 +52,15 @@ describe('renderMarkdown', () => {
     expect(doc.querySelector('pre')?.getAttribute('tabindex')).toBe('0')
   })
 
+  // 表格按内容宽度排版、放不下时在自己的容器里横向滚动：原先表格压到容器宽度，窄屏上短的中文
+  // 标签被逐字拆成竖排（「待深挖线索」占了五行）。滚动容器可聚焦，键盘也能左右滚。
+  it('表格包在可聚焦的横向滚动容器里', () => {
+    const doc = new DOMParser().parseFromString(renderMarkdown('| 状态 | 数量 |\n| --- | --- |\n| 待深挖线索 | 3 |'), 'text/html')
+    const table = doc.querySelector('table')
+    expect(table?.parentElement?.classList.contains('table-scroll')).toBe(true)
+    expect(table?.parentElement?.getAttribute('tabindex')).toBe('0')
+  })
+
   it('行内代码不被包 code-block（只包围栏代码块）', () => {
     const html = renderMarkdown('这是 `inline` 代码')
     expect(html).not.toContain('code-block')
@@ -59,9 +68,9 @@ describe('renderMarkdown', () => {
   })
 
   it('裸 URL 后紧跟中文时，链接在 URL 处截断（不吞中文）', () => {
-    const html = renderMarkdown('对http://111.229.193.40:34280进行全面侦察，产出清单。')
+    const html = renderMarkdown('对http://203.0.113.40:34280进行全面侦察，产出清单。')
     // 链接 href 只到端口，中文不并入
-    expect(html).toContain('href="http://111.229.193.40:34280"')
+    expect(html).toContain('href="http://203.0.113.40:34280"')
     expect(html).not.toContain('34280进行')
     // 中文以普通文本保留
     expect(html).toContain('进行全面侦察')

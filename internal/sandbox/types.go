@@ -4,6 +4,14 @@
 // Authorization: Bearer <sandbox.token>。
 package sandbox
 
+// ProtocolVersion 是 runner 与沙盒之间的协议版本，沙盒经盘点接口（GET /tools）报告它。沙盒镜像
+// 由部署方本地构建、常常落后于主程序（见 AGENTS.md「仓库地图」），协议有不兼容的改动时这里
+// 递增：runner 在任务开始时比对，不一致就以明确原因收尾，不悄悄降级。
+//
+//	1：引入版本号之前（沙盒不报告本字段，读到 0 同样视为不一致）
+//	2：/exec 与释放都必须带 run 的 ID 与序号（run_seq），沙盒按序号给每个任务立栅栏
+const ProtocolVersion = 2
+
 // TrafficIngestPath 是 runner 接收沙盒浏览器回灌流量的路由（反方向的协议：沙盒带令牌调用
 // runner）。runner 注册它，沙盒以 runner.url 加它拼出回灌地址。
 const TrafficIngestPath = "/internal/v1/traffic/ingest"
@@ -15,14 +23,19 @@ const TrafficIngestPath = "/internal/v1/traffic/ingest"
 //   - TaskID：任务 ID，工作区二级目录，也是进程归属与按任务释放的单位；必填
 //   - AgentRunID：本次 run 的 ID，注入命令环境（LIUSHA_AGENT_RUN_ID）：命令产生的回灌流量据此
 //     归属到 run；不参与目录分层；必填
+//   - RunSeq：本次 run 的序号，任务的 run 栅栏据此判定先后（见字段说明）；必填（>0）
 //   - Command：sh -c 解析的完整命令（支持管道 / 重定向 / $env）
 //   - TimeoutSeconds：本次命令硬超时（秒），超时连同进程组一起被杀
 //   - Tag：运维标签（如 "sqlmap-l5"），仅用于日志 / 诊断，不影响执行
 //   - SaveOutputOverBytes：落盘阈值，见字段说明
 type ExecRequest struct {
-	AssignmentID   string `json:"assignment_id"`
-	TaskID         string `json:"task_id"`
-	AgentRunID     string `json:"agent_run_id"`
+	AssignmentID string `json:"assignment_id"`
+	TaskID       string `json:"task_id"`
+	AgentRunID   string `json:"agent_run_id"`
+	// RunSeq 是 run 的序号（agent_run.seq，数据库序列给出，严格递增）：同一任务的后继 run 一定比
+	// 前一个大。沙盒在任务目录里记着见过的最大序号（run 栅栏）：比它小的 run 已被更新的 run 接手，
+	// 命令以 409 拒绝、不启动；比它大的先推进栅栏再执行。
+	RunSeq         int64  `json:"run_seq"`
 	Command        string `json:"command"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
 	Tag            string `json:"tag,omitempty"`
@@ -63,6 +76,8 @@ type Attachment struct {
 
 // Inventory 是 GET /tools 的响应：沙盒实际具备的执行能力。
 type Inventory struct {
+	// ProtocolVersion 是沙盒实现的协议版本（见 ProtocolVersion 常量）；旧版沙盒不报告，读到 0。
+	ProtocolVersion int `json:"protocol_version"`
 	// Tools 是工具清单中每个 CLI 工具是否已安装（在沙盒的 PATH 中可执行）。
 	Tools map[string]bool `json:"tools"`
 	// Browser 是浏览器能力（browser_drive 依赖）。
@@ -76,8 +91,21 @@ type BrowserStatus struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// ReleaseRequest 是 POST /tasks/{id}/release 的请求体，三个字段都必填。
+//
+// 释放以 run 的名义发出：RunSeq 比任务的 run 栅栏小（任务已被更新的 run 接手）时不结束任何
+// 东西，响应的 HandedOverTo 写明接手的 run；否则照常释放，比栅栏大时先把栅栏推到它（它没执行
+// 过命令就收尾，此后更早的 run 的命令照样被拒绝）。AssignmentID 定位任务目录——栅栏落在那里。
+type ReleaseRequest struct {
+	AssignmentID string `json:"assignment_id"`
+	AgentRunID   string `json:"agent_run_id"`
+	RunSeq       int64  `json:"run_seq"`
+}
+
 // ReleaseResult 是 POST /tasks/{id}/release 的响应：本次释放清理掉的资源数。
 type ReleaseResult struct {
 	Processes int `json:"processes"` // 结束的进程数
 	Browsers  int `json:"browsers"`  // 关闭的浏览器会话数
+	// HandedOverTo 非空表示释放没有执行：任务已由这个 run 接手，资源归它。
+	HandedOverTo string `json:"handed_over_to,omitempty"`
 }

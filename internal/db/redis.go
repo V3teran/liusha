@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -20,7 +21,7 @@ func RedisOptions(cfg config.RedisConfig) (*redis.Options, error) {
 	}
 	opts, err := redis.ParseURL(cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("解析 redis.url: %w", err)
+		return nil, fmt.Errorf("解析 redis.url: %w", redactURLError(err))
 	}
 	opts.PoolSize = cfg.PoolSize
 	opts.MinIdleConns = cfg.MinIdleConns
@@ -42,4 +43,14 @@ func NewRedis(ctx context.Context, cfg config.RedisConfig) (*redis.Client, error
 		return nil, fmt.Errorf("ping redis %s: %w", opts.Addr, err)
 	}
 	return c, nil
+}
+
+// redactURLError 去掉解析错误里的连接串原文：url.Parse 的错误整条带着输入（含密码），
+// 启动错误会写进标准错误与容器日志。只留下错误本身（端口、转义、库号哪里写错）。
+func redactURLError(err error) error {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		return uerr.Err
+	}
+	return err
 }

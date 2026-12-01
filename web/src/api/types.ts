@@ -115,7 +115,7 @@ export interface TaskUsage {
 
 /* ============================================================
    配置管理（agent 资源 CRUD）
-   小写键（Go gin.H DTO：agentJSON 单点序列化）。
+   小写键（Go gin.H DTO：agentJson 单点序列化）。
    ============================================================ */
 
 // ── 出厂默认 + 用户自定义 ─────────────────────────────────────────────
@@ -287,7 +287,7 @@ export interface ToolDetail {
    模型配置（GET/POST/PUT/DELETE /models）
    两资源对应后端 llm_provider / llm_role_route（事实源在 DB）。
    解析链：档位（simple/medium/complex）→ provider code。
-   小写键（Go gin.H DTO：providerJSON/roleRouteJSON 单点序列化）。
+   小写键（Go gin.H DTO：providerJson/roleRouteJson 单点序列化）。
    安全铁律：密钥值前端仅在保存时明文提交一次（走 HTTPS），后端 AES-256-GCM 加密落库，
    任何 GET 响应都不回传密钥值；key_present 仅提示该 provider 是否已有可用密钥来源。
    ============================================================ */
@@ -546,13 +546,13 @@ export interface FindingListResponse {
 }
 
 /* ============================================================
-   模型调用记录（列表 GET /llm/invocations + 统计 stat + 分面 facets + 单条 :id）
+   模型调用记录（列表 GET /model-calls + 统计 stat + 分面 facets + 单条 :id）
    列表/详情接口分离：列表不带 messages/result（大字段，未用不传），
-   详情走 GET /llm/invocations/:id 按需拉。
+   详情走 GET /model-calls/:id 按需拉。
    筛选（q/role/model/仅错误/时间范围）由服务端做，统计与列表吃同一套参数。
    ============================================================ */
-// LLMInvocationSummary 是列表行——不含 messages/result。
-export interface LLMInvocationSummary {
+// ModelCallSummary 是列表行——不含 messages/result。
+export interface ModelCallSummary {
   id: number
   agent_run_id: string | null
   task_id: string | null
@@ -570,45 +570,30 @@ export interface LLMInvocationSummary {
   role: string // 调用者角色：planner / executor / evaluator / monitor，以及不在认知循环里的 inspector / compaction / distill
   created_at: string
 }
-// LLMInvocationDetail 是点击钻取的完整行（messages/result 为后端 inline jsonb，结构不定 → unknown）。
+// ModelCallDetail 是点击钻取的完整行（messages/result 为后端 inline jsonb，结构不定 → unknown）。
 // source 是下发来源 direct|proxy（详情 JOIN assignment 派生）——对话跳转按钮据此定 tab。
-export interface LLMInvocationDetail extends LLMInvocationSummary {
+export interface ModelCallDetail extends ModelCallSummary {
   messages: unknown
   result: unknown
   source?: Source | '' // 无关联批次（如独立调用）为空串
 }
-export interface LLMInvocationsResponse {
+export interface ModelCallListResponse {
   total: number // 跨页总数（对齐流量/发现模块的 offset 分页口径）
   page: number
   size: number
-  items: LLMInvocationSummary[]
+  items: ModelCallSummary[]
 }
-// LLMInvocationSearchStat 是 GET /llm/invocations/stat 的当前筛选合计
+// ModelCallSearchStat 是 GET /model-calls/stat 的当前筛选合计
 // （整个筛选结果集，与翻页无关）——审计页统计 chip 数据源。
-export interface LLMInvocationSearchStat {
+export interface ModelCallSearchStat {
   calls: number
   in_tokens: number
   out_tokens: number
   cached_tokens: number
   latency_ms: number
 }
-// LLMInvocationStat 是 GET /llm/invocations/:task_id/stat 的数据库层聚合（吃同一套筛选参数）。
-export interface LLMInvocationStat {
-  task_id: string
-  calls: number
-  in_tokens: number
-  out_tokens: number
-  cached_tokens: number
-  latency_ms: number
-}
-// LLMInvocationFacets 是筛选下拉候选（服务端 distinct，恒为该 task 全集）。
-export interface LLMInvocationFacets {
-  task_id: string
-  roles: string[]
-  models: string[]
-}
-// LLMInvocationFilters 是前端持有的筛选态，序列化进 query 后由服务端筛。
-export interface LLMInvocationFilters {
+// ModelCallFilters 是前端持有的筛选态，序列化进 query 后由服务端筛。
+export interface ModelCallFilters {
   /** 范围：从任务或对话跳来时只看它名下的调用（二者至多一个非空，见 features/relations/scope.ts） */
   task?: string
   conversation?: string
@@ -628,7 +613,7 @@ export interface LLMInvocationFilters {
 // TrafficSummary 是流量列表行——不含 body/headers（大字段列表页不展示）。
 // url 为完整请求 URL（列表 url 列直显）；content_type 为响应主类型（列表 content-type 列 + 筛选命中值）。
 export interface TrafficSummary {
-  id: number // bigserial 抓包序号，列表 # 列直显（类 Burp #，稳定可引用）
+  id: number // bigserial 抓包序号，列表 # 列直显（稳定可引用）
   host: string
   method: string
   path: string
@@ -727,7 +712,7 @@ export interface CompactionSettings {
 // RuntimeSettings 工具运行时旋钮。
 export interface RuntimeSettings {
   step_tool_timeout_seconds: number // command_run 超时钳制上限秒（LLM 自传 timeout_seconds 的上界），>0
-  step_llm_timeout_seconds: number // 单步 LLM 看门狗超时秒（审计页超时判定同源），>0
+  step_llm_timeout_seconds: number // 单步 LLM 看门狗超时秒，>0
   tool_output_window_bytes: number // 单条工具结果进上下文的窗口字节：超过时留开头与结尾、中间省略（运行时统一收口），>0 且 ≤100000
 }
 
@@ -874,10 +859,16 @@ export interface LogProcessInfo {
   instances: string[]
 }
 
+// LogCursor 是一个进程日志的续读点：file 是读到的那个文件的身份（不解读，原样回传），offset 是字节偏移。
+export interface LogCursor {
+  file: string
+  offset: number
+}
+
 export interface LogReadResponse {
   entries: LogEntry[] // 跨进程按时间升序
-  cursors: Record<string, number> // 每进程续读偏移（下轮 cursor 参数回传）
-  reset: string[] // 文件比游标短（轮转/截断）而被整段重取的进程
+  cursors: Record<string, LogCursor> // 每进程续读点（下轮 cursor 参数回传）
+  reset: string[] // 游标已作废（文件轮转/截断）、本响应从文件开头重取的进程
   truncated: string[] // 只扫到尾窗口/超限丢旧行的进程（「窗口外未加载」提示用）
 }
 

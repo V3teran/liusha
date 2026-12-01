@@ -3,12 +3,15 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"strconv"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/traffic"
@@ -61,25 +64,25 @@ var listTrafficSchema = json.RawMessage(`{
   }
 }`)
 
-type listTrafficTool struct {
+type trafficListTool struct {
 	registry.BaseTool
 	deps Deps
 }
 
-func newListTrafficTool(deps Deps, timeout time.Duration) *listTrafficTool {
-	t := &listTrafficTool{deps: deps}
+func newTrafficListTool(deps Deps, timeout time.Duration) *trafficListTool {
+	t := &trafficListTool{deps: deps}
 	t.SetTimeout(timeout)
 	return t
 }
 
-func (t *listTrafficTool) Name() string      { return "traffic_list" }
-func (t *listTrafficTool) ShortDesc() string { return "列出本次扫描历史 HTTP 流量摘要" }
-func (t *listTrafficTool) Desc() string {
-	return "列出本次扫描范围内的历史 HTTP 流量摘要，可按 method/path/status 等过滤。"
+func (t *trafficListTool) Name() string      { return "traffic_list" }
+func (t *trafficListTool) ShortDesc() string { return "列出本次任务的历史 HTTP 流量摘要" }
+func (t *trafficListTool) Desc() string {
+	return "列出本次任务范围内的历史 HTTP 流量摘要，可按 method/path/status 等过滤。"
 }
-func (t *listTrafficTool) Schema() json.RawMessage { return listTrafficSchema }
+func (t *trafficListTool) Schema() json.RawMessage { return listTrafficSchema }
 
-func (t *listTrafficTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
+func (t *trafficListTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
 	var a struct {
 		Source     string `json:"source"`
 		Method     string `json:"method"`
@@ -185,25 +188,25 @@ var viewTrafficSchema = json.RawMessage(`{
   "required": ["id"]
 }`)
 
-type viewTrafficTool struct {
+type trafficViewTool struct {
 	registry.BaseTool
 	deps Deps
 }
 
-func newViewTrafficTool(deps Deps, timeout time.Duration) *viewTrafficTool {
-	t := &viewTrafficTool{deps: deps}
+func newTrafficViewTool(deps Deps, timeout time.Duration) *trafficViewTool {
+	t := &trafficViewTool{deps: deps}
 	t.SetTimeout(timeout)
 	return t
 }
 
-func (t *viewTrafficTool) Name() string      { return "traffic_view" }
-func (t *viewTrafficTool) ShortDesc() string { return "查看单条历史流量完整内容" }
-func (t *viewTrafficTool) Desc() string {
+func (t *trafficViewTool) Name() string      { return "traffic_view" }
+func (t *trafficViewTool) ShortDesc() string { return "查看单条历史流量完整内容" }
+func (t *trafficViewTool) Desc() string {
 	return "取单条历史流量的完整 raw HTTP 请求+响应（headers/body 全量）。"
 }
-func (t *viewTrafficTool) Schema() json.RawMessage { return viewTrafficSchema }
+func (t *trafficViewTool) Schema() json.RawMessage { return viewTrafficSchema }
 
-func (t *viewTrafficTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
+func (t *trafficViewTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
 	var a struct {
 		ID string `json:"id"`
 	}
@@ -224,23 +227,19 @@ func (t *viewTrafficTool) Execute(ctx context.Context, args json.RawMessage) (re
 			return registry.ToolResult{Error: "traffic_view: agent 流量存储未装配"}, nil
 		}
 		rec, err := t.deps.AgentStore.GetByID(ctx, id)
-		if err != nil {
-			return registry.ToolResult{Error: fmt.Sprintf("traffic_view: agent 流量 %s 不存在", a.ID)}, nil
+		if err != nil || rec.TaskID != t.deps.TaskID {
+			return t.notFound(a.ID, err)
 		}
 		b, _ := json.MarshalIndent(agentTrafficView(rec), "", "  ")
-		return registry.ToolResult{
-			Output: string(b),
-			Signal: &registry.Signal{Kind: registry.SignalHTTPTrace, ToolName: "traffic_view",
-				Content: fmt.Sprintf("[agent] %s %s → %d", rec.Method, rec.URL, rec.StatusCode)},
-		}, nil
+		return registry.ToolResult{Output: string(b)}, nil
 
 	default: // trafficSourceProxy
 		if t.deps.ProxyStore == nil {
 			return registry.ToolResult{Error: "traffic_view: proxy 流量存储未装配"}, nil
 		}
 		rec, err := t.deps.ProxyStore.GetByID(ctx, id)
-		if err != nil {
-			return registry.ToolResult{Error: fmt.Sprintf("traffic_view: proxy 流量 %s 不存在", a.ID)}, nil
+		if err != nil || !consumedBy(rec, t.deps.TaskID) {
+			return t.notFound(a.ID, err)
 		}
 		type proxyView struct {
 			ID          int64  `json:"id"`
@@ -256,12 +255,28 @@ func (t *viewTrafficTool) Execute(ctx context.Context, args json.RawMessage) (re
 			ResponseRaw: string(rec.ResponseRaw),
 		}
 		b, _ := json.MarshalIndent(v, "", "  ")
-		return registry.ToolResult{
-			Output: string(b),
-			Signal: &registry.Signal{Kind: registry.SignalHTTPTrace, ToolName: "traffic_view",
-				Content: fmt.Sprintf("[proxy] %s %s → %d", rec.Method, rec.URL, rec.StatusCode)},
-		}, nil
+		return registry.ToolResult{Output: string(b)}, nil
 	}
+}
+
+// notFound 回「不存在」：别的任务的流量与真不存在的同样回答——编号是全局自增的，换一个数字
+// 就是别的任务的记录（请求头、正文与会话都在里面），也不透露那条记录是否存在。
+// 读库失败另记日志（对模型同样回不存在）。
+func (t *trafficViewTool) notFound(ref string, err error) (registry.ToolResult, error) {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.deps.Logger.Warn().Err(err).Str("task_id", t.deps.TaskID).Str("traffic", ref).Msg("traffic_view: 读流量失败")
+	}
+	return registry.ToolResult{Error: fmt.Sprintf("traffic_view: 流量 %s 不存在（只能查看本任务的流量）", ref)}, nil
+}
+
+// consumedBy 判定代理流量是否归本任务：代理流量与任务是多对多，由 traffic_task 关联。
+func consumedBy(rec traffic.ProxyTraffic, taskID string) bool {
+	for _, c := range rec.ConsumedBy {
+		if c.TaskID == taskID {
+			return true
+		}
+	}
+	return false
 }
 
 // agentTrafficViewRecord 是 traffic_view 给出的一条 agent 流量：请求与响应体是文本。

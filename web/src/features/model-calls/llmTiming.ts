@@ -1,10 +1,10 @@
 // LLM 调用时延分档：把延迟/TTFT 判成 good/warn/bad 三档，供审计表配色。
 //
-// 阈值取自业界日志页（NewAPI usage-logs）的做法：
+// 分档原则：
 //   - 总时长优先按**吞吐**判（输出快就不算慢，长输出本该耗时久）；输出太少时吞吐没有统计意义，
 //     退化为按纯耗时判。
 //   - TTFT 按纯耗时判（首 token 与输出量无关）。
-import type { LLMInvocationSummary } from '@/api/types'
+import type { ModelCallSummary } from '@/api/types'
 
 export type TimingLevel = 'good' | 'warn' | 'bad'
 
@@ -35,22 +35,11 @@ export function latencyLevel(latencyMs: number, outTokens: number): TimingLevel 
 }
 
 /**
- * 是否为看门狗超时打点（此时延迟数字不代表真实响应耗时）。上限以系统配置为准（/api/settings/runtime
- * 现读，由页面传入）；页面不另记一个出厂值——出厂值只在 config.yaml 一处，这里写死一份，部署方改了
- * 配置就会判错。上限未知（配置还没读到）时不判。
+ * 输出速率文案（t/s）；无法计算时返回空串。失败的调用由调用方不展示速率（分母不是一次完整的
+ * 生成）。不拿看门狗配置推断超时：被看门狗打断的调用一律以失败落库（带错误正文），没有错误的
+ * 行就是成功返回了结果；拿此刻的配置去比历史耗时，配置调低之后成功的调用会被判成超时。
  */
-export function isTimeout(v: Pick<LLMInvocationSummary, 'latency_ms'>, timeoutMs?: number): boolean {
-  return timeoutMs !== undefined && v.latency_ms >= timeoutMs
-}
-
-/**
- * 输出速率文案（t/s）；无法计算时返回空串。
- * 超时打点不给速率——分母是被截断的看门狗时长，算出来没有意义。
- */
-export function throughputLabel(
-  v: Pick<LLMInvocationSummary, 'latency_ms' | 'out_tokens'>,
-  timeoutMs?: number,
-): string {
-  if (v.latency_ms <= 0 || v.out_tokens <= 0 || isTimeout(v, timeoutMs)) return ''
+export function throughputLabel(v: Pick<ModelCallSummary, 'latency_ms' | 'out_tokens'>): string {
+  if (v.latency_ms <= 0 || v.out_tokens <= 0) return ''
   return `${(v.out_tokens / (v.latency_ms / 1000)).toFixed(1)} t/s`
 }

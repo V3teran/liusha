@@ -194,15 +194,43 @@ FORBIDDEN=(
   'get_global_state'
   'publish_decision'
   'replay_for_verification'
-  # 接口路径与资源命名对齐（迁移见升级说明）：模型调用记录的列表、单条不再带 search / detail；
-  #   档位路由的列表与单行是同一个资源 routes；发起对话挂在 /conversations 下；列表接口的文本筛选
-  #   参数统一叫 search。旧路径与旧参数名不得回流。
-  'llm/invocations/search'
-  'llm/invocations/detail'
+  # 工具的 Go 类型与构造函数随工具名同为「对象_动词」语序（GraphReadTool、credentialReadTool……），旧语序不得回流。
+  'ObserveStateTool'
+  'EvaluateProgressTool'
+  'GetGlobalStateTool'
+  'PublishDecisionTool'
+  'driveBrowserTool'
+  'runCommandTool'
+  'searchCorpusTool'
+  'readCredentialsTool'
+  'writeCredentialTool'
+  'readSkillTool'
+  'listTrafficTool'
+  'viewTrafficTool'
+  # 已删除的旧概念：任务开局的 onboard（根目标改随任务创建）、探索图的「归属」关系（只剩推导、滋生、
+  #   跟进三种）、监察者按运行时长结束动作（移交执行者看门狗）、框架内置的第二份退避表（出厂值只在 config.yaml）。
+  'onboard'
+  '归属边'
+  'running_minutes'
+  'DefaultRetryOptions'
+  # 命名统一：前端「模型调用」实体只叫 ModelCall（不再有 LLMInvocation* / LlmInvocation* 类型与组件；后端的
+  #   llminvocation 包与 handler 是另一层的现行名，不在此列）；批次只叫 assignment（DispatchAssignment）。
+  'LlmInvocationDrawer'
+  'useLlmInvocationDetail'
+  'llmInvocationStatus'
+  'LLMInvocationSummary'
+  'LLMInvocationFilters'
+  'LLMInvocationSearchStat'
+  'DispatchBatch'
+  # 接口路径与资源命名对齐（迁移见升级说明）：模型调用记录的资源叫 model-calls，与页面同名
+  #   （旧的 /llm/invocations 及其 search / detail 子路径都不再有）；档位路由的列表与单行是同一个
+  #   资源 routes；发起对话挂在 /conversations 下；列表接口的文本筛选参数统一叫 search。
+  #   旧路径与旧参数名不得回流。
+  'llm/invocations'
   'models/routing'
   '"/chat"'
   'api/chat'
-  '(agents|scenarios|skills|tools|llm/invocations)\?[a-z_=&]*q='
+  '(agents|scenarios|skills|tools|model-calls)\?[a-z_=&]*q='
   # 页面地址是与后端资源同名的一级路径；模型调用页的地址与代码标识符随页面名走。
   '/config/(agents|scenarios|tools|skills|models|system)([^A-Za-z]|$)'
   'llm-audit'
@@ -300,11 +328,11 @@ FORBIDDEN_EXEMPT=(
   'thinking_budget|| `thinking_budget_tokens` | `reasoning_effort` |'
   # 升级文档里的接口与页面地址对照表（旧地址带反引号写在表里）：只豁免表里的行本身。
   #   每条写「术语||豁免串」。
-  'llm/invocations/search|| `GET /llm/invocations/search'
-  'llm/invocations/detail||`/llm/invocations/detail'
+  'llm/invocations|| `GET /llm/invocations'
+  'llm/invocations||`/llm/invocations/detail'
   'models/routing|| `GET /models/routing'
   '"/chat"||`POST /chat`'
-  '(agents|scenarios|skills|tools|llm/invocations)\?[a-z_=&]*q=||`q`'
+  '(agents|scenarios|skills|tools|model-calls)\?[a-z_=&]*q=||`q`'
   '/config/(agents|scenarios|tools|skills|models|system)([^A-Za-z]|$)||`/config/'
   'llm-audit||`/llm-audit`'
 )

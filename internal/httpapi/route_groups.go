@@ -22,17 +22,25 @@ func registerCredentialsRoutes(r gin.IRouter, d Deps) {
 	r.DELETE("/credentials/:host/usernames/:username", deleteCredentialIdentityHandler(d.Credentials, d.CredentialAudit))
 }
 
+// registerWorkspaceRoutes 注册任务工作区的文件路由。
+func registerWorkspaceRoutes(r gin.IRouter, d Deps) {
+	if d.Workspaces == nil {
+		return
+	}
+	r.GET("/workspaces/tree", getWorkspaceTreeHandler(d.Workspaces, d.WorkspaceLabels))
+	r.GET("/workspaces/raw", getWorkspaceRawHandler(d.Workspaces))
+	r.GET("/workspaces/content", getWorkspaceFileHandler(d.Workspaces))
+	r.PUT("/workspaces/content", putWorkspaceFileHandler(d.Workspaces))
+	r.POST("/workspaces/content", postWorkspaceFileHandler(d.Workspaces))
+	r.DELETE("/workspaces", deleteWorkspacePathHandler(d.Workspaces))
+}
+
 // registerFindingsRoutes 注册漏洞管理路由
 func registerFindingsRoutes(r gin.IRouter, d Deps) {
 	if d.Findings == nil {
 		return
 	}
 	// 静态子路由须先于 :id 类路由注册避免冲突
-	r.GET("/workspaces/tree", getWorkspaceTreeHandler(d.Workspaces, d.WorkspaceLabels))
-	r.GET("/workspaces/raw", getWorkspaceRawHandler(d.Workspaces))
-	r.GET("/workspaces/content", getWorkspaceFileHandler(d.Workspaces))
-	r.PUT("/workspaces/content", putWorkspaceFileHandler(d.Workspaces))
-	r.DELETE("/workspaces", deleteWorkspacePathHandler(d.Workspaces))
 	r.GET("/findings", listFindingsHandler(d.Findings))
 	r.GET("/findings/stat", findingStatHandler(d.Findings))
 	r.GET("/findings/tasks", findingTaskFacetsHandler(d.Findings))
@@ -41,17 +49,17 @@ func registerFindingsRoutes(r gin.IRouter, d Deps) {
 	r.PATCH("/findings/:id/status", uuidID, updateFindingStatusHandler(d.Findings))
 }
 
-// registerLLMInvocationRoutes 注册 LLM 调用记录路由
-func registerLLMInvocationRoutes(r gin.IRouter, d Deps) {
-	if d.Invocations == nil {
+// registerModelCallRoutes 注册模型调用记录路由
+func registerModelCallRoutes(r gin.IRouter, d Deps) {
+	if d.ModelCalls == nil {
 		return
 	}
 	// 注意：更具体的路由必须在通配路由之前注册
 	// 静态子路由先于参数路由注册，避免 gin 树冲突：stat / facets 是列表的两个侧面，:id 取单条。
-	r.GET("/llm/invocations", listLlmInvocationsHandler(d.Invocations))
-	r.GET("/llm/invocations/stat", llmInvocationsStatHandler(d.Invocations))
-	r.GET("/llm/invocations/facets", llmInvocationsFacetsHandler(d.Invocations))
-	r.GET("/llm/invocations/:id", getLlmInvocationHandler(d.Invocations))
+	r.GET("/model-calls", listModelCallsHandler(d.ModelCalls))
+	r.GET("/model-calls/stat", modelCallStatHandler(d.ModelCalls))
+	r.GET("/model-calls/facets", modelCallFacetsHandler(d.ModelCalls))
+	r.GET("/model-calls/:id", getModelCallHandler(d.ModelCalls))
 }
 
 // registerAgentConfigRoutes 注册 agent 配置路由
@@ -122,7 +130,7 @@ func registerTasksRoutes(r gin.IRouter, d Deps) {
 		r.GET("/tasks/:id/run", uuidID, getTaskRunHandler(d.TaskReader, d.LiveRuns))
 	}
 	if d.TaskControl != nil {
-		r.POST("/tasks/:id/control", uuidID, taskControlHandler(d.TaskControl))
+		r.POST("/tasks/:id/control", uuidID, taskControlHandler(d.TaskControl, d.TaskAudit))
 	}
 	if d.TaskSteering != nil {
 		if d.Tasks != nil {

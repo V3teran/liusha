@@ -32,6 +32,7 @@ func TestHandleExec_Timeout_KillsProcessGroup(t *testing.T) {
 		TaskID:         "test-task",
 		AssignmentID:   "test-assignment",
 		AgentRunID:     "test-kill-pg",
+		RunSeq:         1,
 		Command:        "sleep 100 | tail",
 		TimeoutSeconds: 1,
 		Tag:            "kill-pg",
@@ -92,6 +93,7 @@ func TestHandleExec_BackgroundOrphan_DoesNotHangPastWaitDelay(t *testing.T) {
 		TaskID:         "test-task",
 		AssignmentID:   "test-assignment",
 		AgentRunID:     "test-bg-orphan",
+		RunSeq:         1,
 		Command:        "sleep 30 &",
 		TimeoutSeconds: 60,
 		Tag:            "bg-orphan",
@@ -132,6 +134,7 @@ func TestHandleExec_Normal_Succeeds(t *testing.T) {
 		TaskID:         "test-task",
 		AssignmentID:   "test-assignment",
 		AgentRunID:     "test-baseline",
+		RunSeq:         1,
 		Command:        "echo hello && echo err >&2",
 		TimeoutSeconds: 5,
 		Tag:            "baseline",
@@ -187,6 +190,7 @@ func TestHandleExec_AgentRunIDValidation(t *testing.T) {
 				TaskID:         "test-task",
 				AssignmentID:   "test-assignment",
 				AgentRunID:     c.agentID,
+				RunSeq:         1,
 				Command:        "echo x",
 				TimeoutSeconds: 5,
 				Tag:            "validate",
@@ -244,6 +248,7 @@ func TestHandleExec_PerTaskIsolation(t *testing.T) {
 			AssignmentID:   assignmentID,
 			TaskID:         taskID,
 			AgentRunID:     agentID,
+			RunSeq:         1,
 			Command:        cmd,
 			TimeoutSeconds: 5,
 			Tag:            "isolation",
@@ -296,7 +301,7 @@ func TestHandleExec_PerTaskIsolation(t *testing.T) {
 	}
 
 	// assignment_id 缺失 → 400（两级分层为必填契约）。
-	body, _ := json.Marshal(sandbox.ExecRequest{TaskID: "t", AgentRunID: "a", Command: "true", TimeoutSeconds: 5})
+	body, _ := json.Marshal(sandbox.ExecRequest{TaskID: "t", AgentRunID: "a", RunSeq: 1, Command: "true", TimeoutSeconds: 5})
 	resp, err := h.do(http.MethodPost, "/exec", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("POST: %v", err)

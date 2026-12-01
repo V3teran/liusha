@@ -26,13 +26,19 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // colsSelect 是所有 SELECT / RETURNING 路径的统一列序，与 scan() 字段一一对应。
 const colsSelect = "id, cron_expr, payload, title, description, COALESCE(scenario, ''), enabled, next_run_at, last_run_at, created_at"
 
-// NextRun 解析标准 5 段 cron 表达式，返回 from 之后的下一次触发时间。
+// NextRun 解析标准 5 段 cron 表达式，返回 from 之后的下一次触发时间。语法合法却永远不会
+// 匹配的表达式（如 2 月 31 日）没有下一次，同样报错：零时间写进 next_run_at 等于「每轮
+// 都已到点」，模板会每个调度周期克隆一个批次。
 func NextRun(expr string, from time.Time) (time.Time, error) {
 	sched, err := cron.ParseStandard(expr)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("解析 cron_expr %q: %w", expr, err)
 	}
-	return sched.Next(from), nil
+	next := sched.Next(from)
+	if next.IsZero() {
+		return time.Time{}, fmt.Errorf("cron_expr %q 永远不会触发（没有匹配的日期）", expr)
+	}
+	return next, nil
 }
 
 // Create 建一个新定时模板；cron_expr 当场校验并算出首次 next_run_at。
@@ -172,10 +178,10 @@ func (s *Store) ListDue(ctx context.Context, now time.Time) ([]Schedule, error) 
 	return out, rows.Err()
 }
 
-// MarkFired 触发后回写 last_run_at=firedAt，并按该模板的 cron_expr 推算下一次
-// next_run_at。expectedNextRunAt 是触发方看到的到点时间（ListDue 返回值）：
-// 单条 UPDATE 带此前置条件做乐观锁——多副本同时到点时只有一家改写成功，
-// 其余收到 false 跳过，杜绝同一模板重复触发整个批次。
+// MarkFired 认领一次触发：回写 last_run_at=firedAt，并按该模板的 cron_expr 推算下一次
+// next_run_at。expectedNextRunAt 是触发方看到的到点时间（ListDue 返回值）：单条 UPDATE
+// 带此前置条件与「仍启用」做乐观锁——多副本同时到点时只有一家改写成功，读出之后被停用的
+// 模板也认领不到，其余收到 false 跳过。调用方须在任何副作用之前认领。
 func (s *Store) MarkFired(ctx context.Context, id string, firedAt, expectedNextRunAt time.Time) (bool, error) {
 	c, err := s.GetByID(ctx, id)
 	if err != nil {
@@ -186,7 +192,7 @@ func (s *Store) MarkFired(ctx context.Context, id string, firedAt, expectedNextR
 		return false, err
 	}
 	tag, err := s.pool.Exec(ctx,
-		"UPDATE cron_schedule SET last_run_at=$1, next_run_at=$2 WHERE id=$3 AND next_run_at=$4",
+		"UPDATE cron_schedule SET last_run_at=$1, next_run_at=$2 WHERE id=$3 AND next_run_at=$4 AND enabled",
 		firedAt, next, id, expectedNextRunAt,
 	)
 	if err != nil {

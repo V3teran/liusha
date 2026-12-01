@@ -156,7 +156,7 @@ func (m *RunRecoveryMonitor) recoverOnce(ctx context.Context) error {
 				Bool("paused", z.paused).
 				Bool("terminal", z.terminal).
 				Msg("暂停/终态任务存在僵尸 run，仅回收 run 行（不重投）")
-			if err := m.agentRuns.SetAborted(ctx, z.runID); err != nil {
+			if _, err := m.agentRuns.ReclaimStale(ctx, z.runID, agentrun.StatusAborted, m.timeout); err != nil {
 				m.logger.Error().Err(err).Str("agent_run_id", z.runID).Msg("僵尸 run 行回收失败")
 			}
 			continue
@@ -169,9 +169,16 @@ func (m *RunRecoveryMonitor) recoverOnce(ctx context.Context) error {
 			Dur("timeout", m.timeout).
 			Msg("检测到僵尸 run（存活心跳停止续约），回收并重投")
 
-		// 旧 run 标记失败（UI 与审计如实反映中断）。
-		if err := m.agentRuns.SetError(ctx, z.runID); err != nil {
-			m.logger.Error().Err(err).Str("agent_run_id", z.runID).Msg("旧 run 标记失败")
+		// 旧 run 标记失败（UI 与审计如实反映中断）。回收以心跳仍过期为前置：扫描之后刚续约的
+		// run 还活着，回收落空即不处置；回收失败也不处置——任务仍归旧 run，重投会让两轮同时跑。
+		reclaimed, err := m.agentRuns.ReclaimStale(ctx, z.runID, agentrun.StatusError, m.timeout)
+		if err != nil {
+			m.logger.Error().Err(err).Str("agent_run_id", z.runID).Msg("旧 run 标记失败，本轮不处置")
+			continue
+		}
+		if !reclaimed {
+			m.logger.Info().Str("agent_run_id", z.runID).Msg("run 在扫描之后已续约或已落定，不回收")
+			continue
 		}
 
 		// 尝试上限：连续中断防崩溃循环（每次重投都从 planner 重新规划）。

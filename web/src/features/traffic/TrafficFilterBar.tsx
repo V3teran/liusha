@@ -88,12 +88,11 @@ export function TrafficFilterBar({ filters, contentTypes, onChange, onReset, onR
       </Select>
 
       <SearchInput
-        className="w-56"
         value={search.draft}
         onChange={search.setDraft}
         onSubmit={search.submit}
         onRefresh={onRefresh}
-        placeholder="搜索主机、URL（* 通配）"
+        placeholder="搜索主机、URL，* 通配"
         ariaLabel="搜索主机或 URL（支持 * 通配）"
       />
 

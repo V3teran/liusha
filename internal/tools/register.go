@@ -25,13 +25,13 @@ func BuildTools(deps Deps, names []string) []registry.Tool {
 
 	// credentials（快速读写，并发安全）
 	if deps.Creds != nil {
-		add(newReadCredentialsTool(deps, constants.ToolTimeoutQuick))
-		add(newWriteCredentialTool(deps, constants.ToolTimeoutQuick))
+		add(newCredentialReadTool(deps, constants.ToolTimeoutQuick))
+		add(newCredentialWriteTool(deps, constants.ToolTimeoutQuick))
 	}
 
 	// corpus（检索含向量化与重排，可能较慢）
 	if deps.Corpus != nil {
-		add(newSearchCorpusTool(deps, constants.ToolTimeoutLong))
+		add(newCorpusSearchTool(deps, constants.ToolTimeoutLong))
 	}
 
 	// web search（一次检索要等搜索接口查完，时长中等）
@@ -41,25 +41,25 @@ func BuildTools(deps Deps, names []string) []registry.Tool {
 
 	// traffic（读取可能较慢，replay 更慢且不安全）
 	if deps.ProxyStore != nil || deps.AgentStore != nil {
-		add(newListTrafficTool(deps, constants.ToolTimeoutLong))
-		add(newViewTrafficTool(deps, constants.ToolTimeoutMedium))
+		add(newTrafficListTool(deps, constants.ToolTimeoutLong))
+		add(newTrafficViewTool(deps, constants.ToolTimeoutMedium))
 	}
 	// http_request（带抓流的 typed HTTP——晋升链复现原语的采集前端，mitm 缺位时的对位物）
 	if deps.AgentStore != nil {
-		add(newHTTPRequestTool(deps, constants.ToolTimeoutQuick))
+		add(newHTTPRequestTool(deps)) // 外层时限由单次请求上限推导（timeout_seconds 至多 120 秒）
 	}
 
 	// sandbox（命令执行慢且不安全，浏览器更慢）
 	if deps.Sandbox != nil {
-		add(newRunCommandTool(deps, runCommandTimeout(deps))) // 注册表级超时 = runtime.step_tool_timeout_seconds（同源钳制）
-		add(newDriveBrowserTool(deps, constants.ToolTimeoutBrowser))
+		add(newCommandRunTool(deps, runCommandTimeout(deps))) // 注册表级超时 = runtime.step_tool_timeout_seconds（同源钳制）
+		add(newBrowserDriveTool(deps, constants.ToolTimeoutBrowser))
 	}
 
 	// skill（读取技能文档，快速且安全）——Reader 是按 agent.skills 声明建的
 	// 白名单视图（DB 事实源 + 多级缓存后端）；nil（未装配）不注册。
 	// 声明为空的 agent 由装配层（cognition）直接不传 Reader，不会走到这里。
 	if deps.Skills != nil {
-		add(newReadSkillTool(deps.Skills, constants.ToolTimeoutQuick))
+		add(newSkillReadTool(deps.Skills, constants.ToolTimeoutQuick))
 	}
 
 	if names == nil {

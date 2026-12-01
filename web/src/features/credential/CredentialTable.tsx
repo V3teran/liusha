@@ -97,6 +97,8 @@ export function CredentialTable({
                   aria-selected={selected}
                   onClick={() => onRowClick(v)}
                   onKeyDown={(e) => {
+                    // 只在行本身拿着焦点时接手：行内的编辑框与删除按钮冒泡上来的按键归它们自己
+                    if (e.target !== e.currentTarget) return
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault()
                       onRowClick(v)

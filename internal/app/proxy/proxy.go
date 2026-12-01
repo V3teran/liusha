@@ -4,7 +4,7 @@
 // runner 的 ingestor。过滤规则的生效值 = 部署默认叠加前端「系统」的自定义，改后经
 // 多级缓存的失效广播热换过滤链，因此本组件也连 PostgreSQL 并订阅失效总线。
 //
-// 单个公开监听：listen_addr → sanitizer（URI 修补）→ 回环上系统分配的端口 → proxify。
+// 单个公开监听 listen_addr：MITM 代理直接在上面服务（绝对 URI 的 HTTP 请求与 CONNECT 隧道）。
 // 沙盒自产流量不经本组件（浏览器经 CDP 抓取回灌 runner，CLI 工具直连不抓），避免
 // agent 自己的流量回灌代理流量分析形成自激。存活检测探 listen_addr 的 TCP。
 //
@@ -56,22 +56,21 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 	settingStore := settingstore.New(pool, cache, settingstore.DefaultsFrom(cfg))
 	proxyCfg := cfg.Proxy
 
-	filterCfg := proxyFilterConfig(ctx, settingStore, proxyCfg, logger)
+	// 启动时读不到生效值（DB 抖动）用部署默认，保证 proxy 能启动；之后任一次失效广播都会热换到生效值。
+	filterCfg, err := proxyFilterConfig(ctx, settingStore, proxyCfg)
+	if err != nil {
+		logger.Warn().Err(err).Msg("读 proxy_filter 组失败，启动时先用部署默认过滤规则")
+		filterCfg = proxyCfg
+	}
 	publisher, err := proxy.NewPublisher(rdb, int64(proxyCfg.StreamMaxLen))
 	if err != nil {
 		return fmt.Errorf("构造流量发布器: %w", err)
-	}
-	// MITM 代理只在回环上供入口转发，端口由系统分配：它不对外，没有理由占一个固定端口、
-	// 让部署方去避让冲突。
-	mitmAddr, err := freeLoopbackAddr()
-	if err != nil {
-		return err
 	}
 	server, err := proxy.NewServer(proxy.ServerDeps{
 		Filter:     filter.NewTrafficFilter(filterCfg),
 		Publisher:  publisher,
 		Cfg:        filterCfg, // body 上限属 proxy_filter 组，与过滤链同源
-		ListenAddr: mitmAddr,
+		ListenAddr: proxyCfg.ListenAddr,
 		CertDir:    cfg.CertDir(),
 		Source:     "external",
 		Logger:     logger.With().Str("listener", "external").Logger(),
@@ -81,16 +80,15 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 	}
 
 	// 热换过滤链：proxy_filter 组失效（前端改「系统」后广播）→ 重读生效值、重建链原子换入。
-	// 重读失败只告警、保留旧链。
 	cache.OnInvalidate(func(_ context.Context, keys []string) {
 		if !slices.Contains(keys, settingstore.KeyProxyFilter) {
 			return
 		}
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		next := proxyFilterConfig(rctx, settingStore, proxyCfg, logger)
-		server.SwapFilter(filter.NewTrafficFilter(next), next.MaxRequestBodyBytes, next.MaxResponseBodyBytes)
-		logger.Info().Msg("proxy_filter 已热换（过滤链 + body 上限原子替换）")
+		reloadFilter(rctx, settingStore, proxyCfg, func(next config.ProxyConfig) {
+			server.SwapFilter(filter.NewTrafficFilter(next), next.MaxRequestBodyBytes, next.MaxResponseBodyBytes)
+		}, logger)
 	})
 	go func() {
 		if err := cache.Subscribe(ctx); err != nil && !errors.Is(err, context.Canceled) {
@@ -98,18 +96,9 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		}
 	}()
 
-	proxyCtx, stopProxy := context.WithCancel(ctx)
-	defer stopProxy()
-	failed := make(chan error, 2)
+	failed := make(chan error, 1)
 	go func() {
-		logger.Info().Str("loopback", mitmAddr).Msg("mitm proxy starting")
-		if err := server.Run(proxyCtx); err != nil && !errors.Is(err, context.Canceled) {
-			failed <- fmt.Errorf("MITM 代理退出: %w", err)
-		}
-	}()
-	go func() {
-		logger.Info().Str("public", proxyCfg.ListenAddr).Str("upstream", mitmAddr).Msg("uri sanitizer listening")
-		if err := proxy.RunExternalSanitizer(proxyCtx, proxyCfg.ListenAddr, mitmAddr); err != nil {
+		if err := server.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			failed <- fmt.Errorf("代理入口 %s 退出: %w", proxyCfg.ListenAddr, err)
 		}
 	}()
@@ -161,28 +150,29 @@ func publicAddr(cfg config.ProxyConfig) string {
 	return cfg.ListenAddr
 }
 
-// freeLoopbackAddr 向系统要一个回环上的空闲端口。MITM 代理库只接受地址字符串、自行监听，
-// 不能交给它已建好的监听器，所以先占位取端口再释放；释放到它监听之间的窗口极短。
-func freeLoopbackAddr() (string, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", fmt.Errorf("分配 MITM 代理的回环端口: %w", err)
-	}
-	addr := l.Addr().String()
-	if err := l.Close(); err != nil {
-		return "", fmt.Errorf("分配 MITM 代理的回环端口: %w", err)
-	}
-	return addr, nil
+// filterSource 读 proxy_filter 组的生效值（*settingstore.Store）。
+type filterSource interface {
+	ProxyFilter(ctx context.Context) (settingstore.ProxyFilterSettings, error)
 }
 
-// proxyFilterConfig 把 proxy_filter 组的生效值写入部署配置的过滤字段。读失败（DB 抖动）降级
-// 保留部署默认，保证 proxy 能启动；之后任一次失效广播都会热换到生效值。
-// 只覆盖过滤相关字段（黑白名单 + body 上限），监听与 Stream 等基础设施字段不入库。
-func proxyFilterConfig(ctx context.Context, store *settingstore.Store, base config.ProxyConfig, logger zerolog.Logger) config.ProxyConfig {
-	pf, err := store.ProxyFilter(ctx)
+// reloadFilter 重读生效值并经 swap 换链。读失败保留正在生效的链：换回部署默认会撤掉用户
+// 收窄的采集范围（自定义白名单比部署默认窄时，此前排除的主机流量会进入采集）。
+func reloadFilter(ctx context.Context, src filterSource, base config.ProxyConfig, swap func(config.ProxyConfig), logger zerolog.Logger) {
+	next, err := proxyFilterConfig(ctx, src, base)
 	if err != nil {
-		logger.Warn().Err(err).Msg("读 proxy_filter 组失败，降级用部署默认过滤规则")
-		return base
+		logger.Error().Err(err).Msg("重读 proxy_filter 组失败：保留现有过滤链，下次失效广播或重启时再读")
+		return
+	}
+	swap(next)
+	logger.Info().Msg("proxy_filter 已热换（过滤链 + body 上限原子替换）")
+}
+
+// proxyFilterConfig 把 proxy_filter 组的生效值写入部署配置的过滤字段。
+// 只覆盖过滤相关字段（黑白名单 + body 上限），监听与 Stream 等基础设施字段不入库。
+func proxyFilterConfig(ctx context.Context, src filterSource, base config.ProxyConfig) (config.ProxyConfig, error) {
+	pf, err := src.ProxyFilter(ctx)
+	if err != nil {
+		return config.ProxyConfig{}, fmt.Errorf("读 proxy_filter 组: %w", err)
 	}
 	base.AllowHosts = pf.AllowHosts
 	base.ExcludeMethods = pf.ExcludeMethods
@@ -193,5 +183,5 @@ func proxyFilterConfig(ctx context.Context, store *settingstore.Store, base conf
 	base.ExcludeStatusCodes = pf.ExcludeStatusCodes
 	base.MaxRequestBodyBytes = pf.MaxRequestBodyBytes
 	base.MaxResponseBodyBytes = pf.MaxResponseBodyBytes
-	return base
+	return base, nil
 }

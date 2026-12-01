@@ -15,9 +15,9 @@ import (
 
 // Deps 是纯聊天所需的最小依赖（api 组件注入实现；是 qa.Deps 去掉 FindingsSummary 的子集）。
 type Deps interface {
-	// History 取本会话的对话上文（user/assistant，排除当前这条与 agent 过程
-	// 事件，时间正序、已钳制）——多轮会话记忆的来源。读取失败返回 error。
-	History(ctx context.Context, conversationID, excludeContent string) ([]llm.Message, error)
+	// History 取本会话里序号小于 beforeSeq（当前这条消息）的对话上文（user/assistant，
+	// 排除 agent 过程事件，时间正序、已钳制）——多轮会话记忆的来源。读取失败返回 error。
+	History(ctx context.Context, conversationID string, beforeSeq int64) ([]llm.Message, error)
 	// GenerateStream 流式生成：正文与扩展思考增量分别回调（可空；provider 不
 	// 支持流式时退化为一次完整回调或不回调）。
 	GenerateStream(ctx context.Context, msgs []llm.Message, tools []llm.ToolSchema, onText, onThinking func(chunk string)) (llm.Result, error)
@@ -36,7 +36,7 @@ type Service struct{ deps Deps }
 // New 构造纯聊天服务。
 func New(deps Deps) *Service { return &Service{deps: deps} }
 
-const systemPrompt = `你是渗透测试助手，正在与用户闲聊或答疑（当前没有正在进行的扫描任务）。
+const systemPrompt = `你是渗透测试助手，正在与用户闲聊或答疑（当前没有正在进行的任务）。
 用简洁中文回答用户的问题或消息。若用户想发起渗透测试/扫描，提示对方直接描述目标与测试类型即可开始。`
 
 // maxUserMessageRunes 是当前用户消息进 LLM 上下文的上限（rune）。正常消息
@@ -46,10 +46,10 @@ const maxUserMessageRunes = 32000
 
 // Answer 取会话上文 → 用通用助手回答当前消息 → 落 assistant 消息 + publish SSE。
 // 不读 finding、不触发扫描。多轮对话：上文参与拼装（连续追问不失忆）。
-func (s *Service) Answer(ctx context.Context, conversationID, message string) error {
-	// 剔除当前消息按原文匹配（库里存的是原文），钳制只在构造末条消息时
-	// 生效——顺序反了会让匹配失效，当前消息在历史与末尾各出现一次。
-	history, err := s.deps.History(ctx, conversationID, message)
+func (s *Service) Answer(ctx context.Context, conversationID string, msgSeq int64, message string) error {
+	// 上文按序号截在当前消息之前（msgSeq 是它落库的序号）：交给这里的文本可能拼接过附件，
+	// 与库里的原文不同，按正文排除不掉。
+	history, err := s.deps.History(ctx, conversationID, msgSeq)
 	if err != nil {
 		return fmt.Errorf("读会话上文: %w", err)
 	}

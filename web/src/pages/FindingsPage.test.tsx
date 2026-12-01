@@ -333,6 +333,28 @@ describe('FindingsPage', () => {
     )
   })
 
+  // 处置改的是状态与严重度：页首统计与分面按这两样聚合，只重拉列表会让它们停在旧口径
+  it('保存 triage：统计与分面随列表一起重拉', async () => {
+    const user = userEvent.setup()
+    const finding = makeFinding({ id: 'f-stat', status: 'open', triage_note: '' })
+    mockedListFindings.mockResolvedValue(makeListResponse([finding]))
+    mockedUpdateFindingTriage.mockResolvedValue({ ...finding, status: 'confirmed' })
+    renderPage()
+
+    await user.click(await screen.findByText('SQL 注入漏洞'))
+    await screen.findByRole('button', { name: '保存处置' })
+    await waitFor(() => expect(mockedGetFindingStat).toHaveBeenCalled())
+    const statCalls = mockedGetFindingStat.mock.calls.length
+    const facetCalls = vi.mocked(getFindingClassFacets).mock.calls.length
+
+    await user.type(screen.getByPlaceholderText(/处置思路/), '已核实')
+    await user.click(screen.getByRole('button', { name: '保存处置' }))
+    await waitFor(() => expect(mockedUpdateFindingTriage).toHaveBeenCalled())
+
+    await waitFor(() => expect(mockedGetFindingStat.mock.calls.length).toBeGreaterThan(statCalls))
+    await waitFor(() => expect(vi.mocked(getFindingClassFacets).mock.calls.length).toBeGreaterThan(facetCalls))
+  })
+
   it('保存 triage 失败时弹出失败通知', async () => {
     const user = userEvent.setup()
     const finding = makeFinding({ id: 'f-fail', status: 'open', triage_note: '' })

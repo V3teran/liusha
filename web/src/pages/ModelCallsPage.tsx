@@ -3,10 +3,10 @@ import { useMemo } from 'react'
 import { useSelectedParam } from '@/hooks/useSelectedParam'
 import { ModelCallFilterBar } from '@/features/model-calls/ModelCallFilterBar'
 import { ModelCallTable } from '@/features/model-calls/ModelCallTable'
-import { LlmInvocationDrawer } from '@/features/model-calls/LlmInvocationDrawer'
+import { ModelCallDrawer } from '@/features/model-calls/ModelCallDrawer'
 import { useModelCallFilters } from '@/features/model-calls/useModelCallFilters'
-import { useModelCallFacets, useModelCallSearch, useModelCallStat, useLlmInvocationDetail, useRuntimeSettings } from '@/features/model-calls/useModelCallQueries'
-import type { LLMInvocationSummary } from '@/api/types'
+import { useModelCallFacets, useModelCallSearch, useModelCallStat, useModelCallDetail } from '@/features/model-calls/useModelCallQueries'
+import type { ModelCallSummary } from '@/api/types'
 import { cacheRatePct, compactNumber, humanTokens } from '@/lib/format'
 import { PaginationToolbar } from '@/components/ui/PaginationToolbar'
 import { StatChip } from '@/components/StatChip'
@@ -34,14 +34,9 @@ export function ModelCallsPage() {
   const statQuery = useModelCallStat({ search: query, ...filters })
   const stats = statQuery.data
 
-  // 单步 LLM 看门狗（runtime 配置现读）：审计页「超时」判定与 runner 执行同源——
-  // 此前前端硬编码 300s，后端调看门狗会让超时判定全错。
-  const runtimeQuery = useRuntimeSettings()
-  const llmTimeoutMs = runtimeQuery.data ? runtimeQuery.data.step_llm_timeout_seconds * 1000 : undefined
+  const detailQuery = useModelCallDetail(selectedId)
 
-  const detailQuery = useLlmInvocationDetail(selectedId)
-
-  const openDetail = (row: LLMInvocationSummary) => select(String(row.id))
+  const openDetail = (row: ModelCallSummary) => select(String(row.id))
 
   const rows = searchQueryResult.data?.items ?? []
   const total = searchQueryResult.data?.total ?? 0
@@ -119,20 +114,18 @@ export function ModelCallsPage() {
             loading={searchQueryResult.isPending}
             hasFilter={hasFilter || !!query}
             showProvider={showProvider}
-            llmTimeoutMs={llmTimeoutMs}
             meta={{ startIndex: (page - 1) * size }}
             onRowClick={openDetail}
           />
         )}
       </div>
 
-      <LlmInvocationDrawer
+      <ModelCallDrawer
         open={selectedId != null}
         detail={detailQuery.data ?? null}
         loading={detailQuery.isPending && selectedId != null}
         error={detailQuery.isError ? (detailQuery.error instanceof Error ? detailQuery.error.message : '加载详情失败') : ''}
         onRetry={() => void detailQuery.refetch()}
-        llmTimeoutMs={llmTimeoutMs}
         onOpenChange={(open) => {
           if (!open) select('')
         }}

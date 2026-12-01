@@ -49,12 +49,17 @@ type Entry struct {
 	Content  string
 	Scenario *string // 所属场景标识；nil = 通用
 	Source   string
-	// Indexed 表示已有向量（语义召回可见）；向量化失败的条目由 IndexPending 补齐。
+	// Indexed 表示已有当前向量模型算的向量（语义召回可见）；没有的（向量化失败、换了向量模型）
+	// 由 IndexPending 补齐。由 Service 按当前向量模型标出（见 indexedIn）。
 	Indexed bool
 	// Confirmations 是印证过它的任务数。
 	Confirmations int
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+
+	// vectorModel 是算出它向量的模型（空 = 没有向量）。不同模型的向量不在一个空间里，
+	// 只有当前向量模型算的才算建好了索引。
+	vectorModel string
 }
 
 // Text 是条目参与向量化与重排的文本：标题 + 正文（与词元生成列 corpus_terms(title || ' ' || content) 同一范围）。

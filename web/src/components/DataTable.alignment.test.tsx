@@ -21,6 +21,31 @@ const columns = [
 
 const side = (el: Element) => (/\btext-right\b/.test(el.className) ? 'right' : 'left')
 
+// 隐藏的列不占列宽：colgroup 与最小宽度只按显示着的列算。若 colgroup 仍按全部列生成，
+// 第 N 个 <col> 的宽度会错配到第 N 个显示着的列上，表格还会按隐藏列撑出横向滚动。
+describe('列可见性', () => {
+  it('隐藏列后 colgroup 与最小宽度只按显示着的列计算', () => {
+    const sized = [
+      col.accessor('name', { header: '名称', size: 200 }),
+      col.accessor('count', { header: '数量', size: 80 }),
+    ]
+    const { container } = render(
+      <DataTable<Row>
+        rows={[{ id: 'a', name: '甲', count: 3 }]}
+        columns={sized}
+        loading={false}
+        emptyNoun="数据"
+        emptyHint=""
+        columnVisibility={{ name: false }}
+      />,
+    )
+    expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['数量'])
+    const cols = container.querySelectorAll('colgroup > col')
+    expect([...cols].map((c) => (c as HTMLElement).style.width)).toEqual(['80px'])
+    expect((container.querySelector('table') as HTMLElement).style.minWidth).toBe('80px')
+  })
+})
+
 // 全站列表的对齐只有一个规则、一个声明点：列定义用 meta.align 声明靠右，表头与单元格由表格外壳
 // 一同对齐——文本、时间、徽章列靠左，数值列靠右。此前对齐写在各列的单元格里、表头另靠声明，
 // 两处各写一遍就会错位（「表头靠左、值靠右」，或同一个 Tokens 列在两张表里两种对齐）。

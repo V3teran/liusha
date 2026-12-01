@@ -147,7 +147,7 @@ describe('SettingsPage', () => {
     const timeout = await screen.findByDisplayValue('60')
     await user.clear(timeout)
     await user.type(timeout, '120')
-    const search = screen.getByPlaceholderText('搜索配置项')
+    const search = screen.getByRole('textbox', { name: '搜索配置项' })
     await user.type(search, '代理')
     await user.clear(search)
     expect(screen.getByDisplayValue('120')).toBeInTheDocument()
@@ -181,7 +181,7 @@ describe('SettingsPage', () => {
     expect(screen.getByText('代理流量过滤规则')).toBeInTheDocument()
 
     // 输入搜索关键词
-    const searchInput = screen.getByPlaceholderText('搜索配置项')
+    const searchInput = screen.getByRole('textbox', { name: '搜索配置项' })
     await user.type(searchInput, '压缩')
 
     // 只显示匹配的分区
@@ -196,7 +196,7 @@ describe('SettingsPage', () => {
 
     await screen.findByText('上下文压缩')
 
-    const searchInput = screen.getByPlaceholderText('搜索配置项')
+    const searchInput = screen.getByRole('textbox', { name: '搜索配置项' })
     await user.type(searchInput, '流量')
 
     expect(screen.getByText('上下文压缩')).not.toBeVisible()
@@ -210,7 +210,7 @@ describe('SettingsPage', () => {
 
     await screen.findByText('上下文压缩')
 
-    const searchInput = screen.getByPlaceholderText('搜索配置项')
+    const searchInput = screen.getByRole('textbox', { name: '搜索配置项' })
     await user.type(searchInput, '不存在的配置项xyz')
 
     expect(screen.getByText('上下文压缩')).not.toBeVisible()
@@ -225,7 +225,7 @@ describe('SettingsPage', () => {
 
     await screen.findByText('上下文压缩')
 
-    const searchInput = screen.getByPlaceholderText('搜索配置项')
+    const searchInput = screen.getByRole('textbox', { name: '搜索配置项' })
     await user.type(searchInput, '压缩')
 
     // 只显示一个分区

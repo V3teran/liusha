@@ -93,3 +93,44 @@ func (p *stubCredProvider) DeleteIdentity(_ context.Context, _, _ string) (bool,
 func (p *stubCredProvider) ListHosts(_ context.Context) ([]credential.HostSummary, error) {
 	return nil, nil
 }
+
+// 凭据只给目标主机：配方里的请求是模型写的，URL 可能指向别的主机（外部资源、第三方回调）。
+// 目标主机的会话头注入到那里就是把登录态交给了别人。
+func TestInjectSessionContext_OnlyTargetHost(t *testing.T) {
+	r := NewReplayer().WithCredentials(&stubCredProvider{identities: []credential.Identity{
+		{Username: "admin", Credentials: []credential.Credential{
+			{Type: credential.TypeHeaders, Key: "Cookie", Value: "PHPSESSID=secret"},
+		}},
+	}}, "t.local:8080")
+
+	recipe := json.RawMessage(`{"request":{"method":"GET","url":"http://other.example:8080/x"},` +
+		`"baseline":{"method":"GET","url":"http://T.local:8080/y"}}`)
+	out := r.injectSessionContext(context.Background(), recipe)
+
+	var rc struct {
+		Request  struct{ Headers map[string]string } `json:"request"`
+		Baseline struct{ Headers map[string]string } `json:"baseline"`
+	}
+	if err := json.Unmarshal(out, &rc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if rc.Request.Headers["cookie"] != "" {
+		t.Fatalf("别的主机不应拿到目标的会话头，得 %q", rc.Request.Headers["cookie"])
+	}
+	if rc.Baseline.Headers["cookie"] != "PHPSESSID=secret" {
+		t.Fatalf("目标主机（大小写不同）应注入，得 %q", rc.Baseline.Headers["cookie"])
+	}
+	// 端口不同即不同主机（与凭证库的键同一口径）
+	out = r.injectSessionContext(context.Background(), json.RawMessage(`{"request":{"method":"GET","url":"http://t.local:9090/x"}}`))
+	if err := json.Unmarshal(out, &rc); err != nil || rc.Request.Headers["cookie"] != "" {
+		t.Fatalf("端口不同不应注入: %v %q", err, rc.Request.Headers["cookie"])
+	}
+}
+
+func TestReplaceSessionHeaders_OnlyTargetHost(t *testing.T) {
+	recipe := json.RawMessage(`{"request":{"method":"GET","url":"http://other.example/x","headers":{"X-A":"1"}}}`)
+	out := replaceSessionHeaders(recipe, map[string]string{"cookie": "PHPSESSID=fresh"}, "t.local")
+	if string(out) != string(recipe) {
+		t.Fatalf("别的主机的请求不应被换上会话头，得 %s", out)
+	}
+}

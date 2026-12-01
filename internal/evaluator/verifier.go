@@ -12,9 +12,10 @@
 //	    → 按信封 kind 选复现通道采证（recipe/assert 对本包不透明，形状归各配方形状；
 //	      没有通道的形状回显配方，由评估者自主取证）
 //	    → LLMJudge 终判（机器采证，LLM 持判定权；输入带着本任务已坐实的结果）
-//	    → RecordVerification(confirmed/refuted)  // 审计链：replays[] 含预跑+评估者每次复放
+//	    → SettleHypothesis：审计（replays[] 含预跑+评估者每次复放）、假设标记、坐实时的结果
+//	      节点与溯源边一同落定，以假设仍待验证为前置
 //	    → confirmed: 是既有结果的再次确认（评估者指明，或指纹规范键相同）→ 折叠为它的佐证
-//	    → confirmed: 否则 CreateNode(result) 进图 + 写 finding 表
+//	    → confirmed: 否则建 result 节点进图，再交付（finding 表）
 //	    └ refuted:   不进图（证据留 exploration_verification 供审计）
 //
 // 配方怎么执行归各配方形状的复现通道（装配时经 WithReplayer 注册），门只认 Replayer
@@ -43,13 +44,12 @@ import (
 // 图的写权限不变式：planner 写 objective/action，executor 写 observation，
 // evaluator 只**新建** result（晋升）；对既有假设节点仅做 metadata 验证标记
 // （verification_status + refute_reason），不新建节点。复放证据不走图——
-// 落 exploration_verification 审计链。ListResults 供晋升前的语义去重对照。
+// 落 exploration_verification 审计链。ListResults 供晋升前的语义去重对照；GetNode 与
+// ConfirmingVerification 供交付按结果节点重建载荷（折叠到既有结果时交付的是那条结果自己的）。
 type graphStore interface {
-	RecordVerification(ctx context.Context, v explorationgraph.Verification) (string, error)
-	CreateNode(ctx context.Context, n explorationgraph.Node) (string, error)
-	CreateNodeWithEdges(ctx context.Context, n explorationgraph.Node, edges []explorationgraph.Edge) error
-	UpdateNodeMetadata(ctx context.Context, id string, metadata json.RawMessage) error
+	SettleHypothesis(ctx context.Context, st explorationgraph.HypothesisSettlement) error
 	ListResults(ctx context.Context, taskID string) ([]explorationgraph.Node, error)
+	ConfirmedResultReader
 }
 
 // ConfirmedClaim 是复现门坐实一条主张后交给交付管道的完整输入：门只透传通用字段
@@ -283,8 +283,8 @@ func (g *PromotionGate) Promote(ctx context.Context, a Claim) (*explorationgraph
 	}
 
 	// 2. 创建重放闭包
-	var replays []replayRecord
-	replay := g.createReplayFunction(a, &replays)
+	log := &replayLog{}
+	replay := g.createReplayFunction(a, log)
 
 	// 3. 预跑阶段
 	res, err := g.executePrerun(ctx, replay)
@@ -301,7 +301,7 @@ func (g *PromotionGate) Promote(ctx context.Context, a Claim) (*explorationgraph
 	tier := g.verificationTier(a.Repro)
 
 	// 5. 机器护栏检查
-	if node, shouldContinue, err := g.checkMachineGuard(ctx, a, hyp, res, replays); !shouldContinue {
+	if node, shouldContinue, err := g.checkMachineGuard(ctx, a, res, log.snapshot()); !shouldContinue {
 		return node, err
 	}
 
@@ -315,8 +315,8 @@ func (g *PromotionGate) Promote(ctx context.Context, a Claim) (*explorationgraph
 		return nil, err
 	}
 
-	// 7. 聚合证据
-	final, evaluation := aggregateEvidence(res, tier, verdict.Verdict, verdict.Reasoning, replays)
+	// 7. 聚合证据：判定已落定，封存复放记录（之后才完成的复放判定没看到，不入审计）
+	final, evaluation := aggregateEvidence(res, tier, verdict.Verdict, verdict.Reasoning, log.seal())
 
 	// 8. 坐实先定归属：是既有结果的再次确认就折叠为它的佐证。评估者的指明优先——它对照过
 	// 既有结果的陈述；没有指明再按指纹规范键精确匹配（指纹缺失或形状损坏则不折叠）。
@@ -341,93 +341,131 @@ func (g *PromotionGate) Promote(ctx context.Context, a Claim) (*explorationgraph
 			}
 		}
 	}
-	if duplicate != nil {
-		evaluation = withDuplicateInfo(evaluation, duplicate.ID, basis, fingerprintKey)
-	}
 
-	// 9. 处理判定结果并记录验证到审计链
-	outcome := explorationgraph.VerificationRefuted
-	if verdict.Verdict == VerdictConfirmed {
-		outcome = explorationgraph.VerificationConfirmed
-	}
-	verID, err := g.recordVerification(ctx, a, outcome, evaluation, final.DurationMs)
-	if err != nil {
+	// 9. 落定结论：审计、假设标记、坐实新主张时的结果节点与溯源边一同落定（以假设仍待验证
+	// 为前置）。同一主张的结果被并行的验证先建出时，改为折叠到那条结果上重新落定。
+	if verdict.Verdict == VerdictRefuted {
+		mark := hypothesisMark{
+			status:       explorationgraph.VerificationRefuted,
+			refuteReason: g.judgeRefuteReason(a.NodeID, verdict.RefuteReason),
+			refuteDetail: verdict.Reasoning,
+		}
+		_, err := g.settle(ctx, a, mark, evaluation, final.DurationMs, nil, "")
 		return nil, err
 	}
-
-	// 10. 落图先于假设标记：标记会把假设移出待验证集合，必须等结果节点落地。
-	// 交付尽力而为（见 deliverClaim）：验证结论以审计链与图为准，交付是幂等投影，
-	// 缺口由 runner 的周期补交付收账——交付故障拖不垮验证，也不再把假设按
-	// 不可复现错驳（实测：交付反复失败曾令已坐实主张整批出圈）。
-	mark := hypothesisMark{status: outcome}
-	var promoted *explorationgraph.Node
-	switch {
-	case verdict.Verdict == VerdictRefuted:
-		// 11. 证伪：不进图；反驳原因取评估者的分类（证据没拿到 / 断言无鉴别力 / 主张不成立）
-		mark.refuteReason = g.judgeRefuteReason(a.NodeID, verdict.RefuteReason)
-		mark.refuteDetail = verdict.Reasoning
-	case duplicate != nil:
-		// 12. 语义重复：既有发现即归属——不新建节点，返回既有节点让上游事件指向它
-		// （新证据已在审计链 replays 里）。重放交付：补齐既有节点此前可能失败的交付，
-		// finding 按结果节点幂等，不会重复或改写已有记录。归属与依据记在审计链（withDuplicateInfo）。
-		if g.logger != nil {
-			g.logger.Info().
-				Str("node_id", a.NodeID).
-				Str("duplicate_of", duplicate.ID).
-				Str("duplicate_basis", basis).
-				Str("fingerprint", fingerprintKey).
-				Msg("本次确认是既有结果的再次确认，折叠为佐证")
+	for {
+		audit := evaluation
+		if duplicate != nil {
+			audit = withDuplicateInfo(evaluation, duplicate.ID, basis, fingerprintKey)
 		}
-		if err := g.deliverClaim(ctx, a, *duplicate, verID, final, tier); err != nil {
-			return nil, err
+		mark := hypothesisMark{status: explorationgraph.VerificationConfirmed}
+		if duplicate != nil {
+			// 10. 语义重复：既有结果即归属，不新建节点，返回它让上游事件指向它（新证据在审计链里）
+			if _, err := g.settle(ctx, a, mark, audit, final.DurationMs, nil, ""); err != nil {
+				return nil, err
+			}
+			if g.logger != nil {
+				g.logger.Info().
+					Str("node_id", a.NodeID).
+					Str("duplicate_of", duplicate.ID).
+					Str("duplicate_basis", basis).
+					Str("fingerprint", fingerprintKey).
+					Msg("本次确认是既有结果的再次确认，折叠为佐证")
+			}
+			// 补齐那条结果此前可能失败的交付：载荷取它自己的（坐实它的那次验证），不掺本次确认
+			g.redeliver(ctx, duplicate.ID)
+			return duplicate, nil
 		}
-		promoted = duplicate
-	default:
-		// 13. 创建已验证节点（指纹规范键与主张类别随 metadata 落库：前者供后续去重对照，后者随交付给出）
-		node, err := g.createVerifiedNode(ctx, a, uuid.New().String(), fingerprintKey, class)
+		// 11. 新主张：建结果节点（指纹规范键与主张类别随 metadata 落库：前者供后续去重对照，
+		// 后者随交付给出）
+		node := verifiedNode(a, uuid.New().String(), fingerprintKey, class)
+		verID, err := g.settle(ctx, a, mark, audit, final.DurationMs, &node, claimFingerprintMetadataKey)
+		var exists *explorationgraph.ResultExistsError
+		if errors.As(err, &exists) {
+			existingNode, gerr := g.graph.GetNode(ctx, exists.ID)
+			if gerr != nil {
+				return nil, fmt.Errorf("verifier: 读取既有 result 失败: %w", gerr)
+			}
+			duplicate, basis = existingNode, duplicateBasisFingerprint
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		// 14. 交付：坐实主张交给装配时注入的交付管道
-		if err := g.deliverClaim(ctx, a, *node, verID, final, tier); err != nil {
-			return nil, err
-		}
-		promoted = node
+		// 12. 交付：尽力而为（见 deliverClaim）。载荷与补交付同一份：结果节点 + 坐实它的这次验证
+		g.deliverClaim(ctx, node, verID, audit, a.Repro, tier, final.DurationMs)
+		return &node, nil
 	}
-
-	// 15. 在假设节点上回写验证标记
-	g.markHypothesisNode(ctx, a, mark)
-	return promoted, nil
 }
 
-// deliverClaim 把坐实主张交给交付管道，尽力而为：失败只告警、不影响验证结论与
-// 假设标记。交付按结果节点幂等，台账缺口由 runner 的周期补交付按同一载荷收账；
-// 把交付失败当验证失败会重跑复现、按不可复现错驳已坐实的主张。
-func (g *PromotionGate) deliverClaim(
+// settle 把一次验证的结论落定（见 explorationgraph.HypothesisSettlement），返回审计记录 ID。
+// result 非空时一同建结果节点与溯源边，uniqueKey 是它在同任务结果中不得重复的 metadata 键。
+func (g *PromotionGate) settle(
 	ctx context.Context,
 	a Claim,
+	m hypothesisMark,
+	evaluation []byte,
+	durationMs int64,
+	result *explorationgraph.Node,
+	uniqueKey string,
+) (string, error) {
+	verID := uuid.New().String()
+	err := g.graph.SettleHypothesis(ctx, explorationgraph.HypothesisSettlement{
+		Verification: explorationgraph.Verification{
+			ID:         verID,
+			TaskID:     a.TaskID,
+			NodeID:     a.NodeID,
+			Repro:      coalesceRepro(a.Repro),
+			Outcome:    m.status,
+			Evidence:   evaluation,
+			DurationMs: durationMs,
+			CreatedAt:  time.Now(),
+		},
+		Mark:            m.metadata(),
+		Result:          result,
+		ResultUniqueKey: uniqueKey,
+	})
+	if err != nil {
+		return "", fmt.Errorf("verifier: 落定验证结论失败: %w", err)
+	}
+	return verID, nil
+}
+
+// deliverClaim 把坐实主张交给交付管道，尽力而为：失败只告警、不影响验证结论与假设标记。
+// 交付按结果节点幂等，台账缺口由 runner 的周期补交付按同一载荷收账（结果节点 + 坐实它的
+// 那次验证的审计证据）；把交付失败当验证失败会重跑复现、按不可复现错驳已坐实的主张。
+func (g *PromotionGate) deliverClaim(
+	ctx context.Context,
 	node explorationgraph.Node,
 	verID string,
-	res Result,
+	evidence, repro json.RawMessage,
 	tier string,
-) error {
-	if g.sink == nil || node.Kind != core.KindResult {
-		return nil
+	durationMs int64,
+) {
+	if g.sink == nil {
+		return
 	}
-	claim, err := confirmedClaim(node, verID, res.Evidence, a.Repro, tier, res.DurationMs)
+	claim, err := confirmedClaim(node, verID, evidence, repro, tier, durationMs)
 	if err != nil {
 		// 载荷组装是确定性变换，失败即坐实材料损坏：如实告警，留补交付按结果节点重试。
 		if g.logger != nil {
 			g.logger.Error().Err(err).Str("node_id", node.ID).Msg("坐实主张交付载荷组装失败（补交付将重试）")
 		}
-		return nil
+		return
 	}
-	if err := g.sink.Record(ctx, claim); err != nil {
-		if g.logger != nil {
-			g.logger.Error().Err(err).Str("node_id", node.ID).Msg("坐实主张交付失败（周期补交付将收账）")
-		}
+	if err := g.sink.Record(ctx, claim); err != nil && g.logger != nil {
+		g.logger.Error().Err(err).Str("node_id", node.ID).Msg("坐实主张交付失败（周期补交付将收账）")
 	}
-	return nil
+}
+
+// redeliver 按结果节点补交付（折叠到既有结果时）：尽力而为，失败留给周期补交付。
+func (g *PromotionGate) redeliver(ctx context.Context, resultID string) {
+	if g.sink == nil {
+		return
+	}
+	if err := Redeliver(ctx, g.graph, g.sink, resultID); err != nil && g.logger != nil {
+		g.logger.Error().Err(err).Str("node_id", resultID).Msg("既有结果补交付失败（周期补交付将收账）")
+	}
 }
 
 // confirmedClaim 由结果节点与坐实它的那次验证组装交付载荷（正常交付与补交付共用一份）。
@@ -575,24 +613,12 @@ func (g *PromotionGate) refuteByQualityGate(ctx context.Context, a Claim, cause 
 		"reason":            cause.Error(),
 		"phase":             "prerun",
 	})
-
-	_, err := g.graph.RecordVerification(ctx, explorationgraph.Verification{
-		ID:        uuid.New().String(),
-		TaskID:    a.TaskID,
-		NodeID:    a.NodeID,
-		Repro:     a.Repro,
-		Outcome:   explorationgraph.VerificationRefuted,
-		Evidence:  evaluation,
-		CreatedAt: time.Now(),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("verifier: 质量拒绝留档失败: %w", err)
-	}
-
-	g.markHypothesisNode(ctx, a, hypothesisMark{
+	if _, err := g.settle(ctx, a, hypothesisMark{
 		status:       explorationgraph.VerificationRefuted,
 		refuteReason: RefuteAssertNotDiscriminative,
-	})
+	}, evaluation, 0, nil, ""); err != nil {
+		return nil, err
+	}
 	if g.logger != nil {
 		g.logger.Info().
 			Str("node_id", a.NodeID).
@@ -602,37 +628,16 @@ func (g *PromotionGate) refuteByQualityGate(ctx context.Context, a Claim, cause 
 	return nil, nil
 }
 
-// refuteEarly 断言未命中时的机器证伪路径：落 verification 审计（不打扰 judge）、
-// 给假设节点打 refuted 标记、发布 refuted 事件语义（node=nil）。
-func (g *PromotionGate) refuteEarly(
-	ctx context.Context,
-	a Claim, hyp string, res Result, replays []replayRecord,
-) (*explorationgraph.Node, error) {
-	const verdict = VerdictRefuted
+// refuteEarly 断言未命中时的机器证伪路径：不打扰 judge，审计与 refuted 标记一同落定
+// （node=nil 即证伪）。
+func (g *PromotionGate) refuteEarly(ctx context.Context, a Claim, res Result, replays []replayRecord) (*explorationgraph.Node, error) {
 	const reasoning = "机器护栏：复现断言全部未命中（配方声称的特征未出现），无支持坐实的证据，不经评估者直接证伪"
-	tier := g.verificationTier(a.Repro)
-	evaluation := withReplayLog(res.Evidence, tier, verdict, reasoning, replays)
-
-	_, err := g.graph.RecordVerification(ctx, explorationgraph.Verification{
-		ID:         uuid.New().String(),
-		TaskID:     a.TaskID,
-		NodeID:     a.NodeID,
-		Repro:      a.Repro,
-		Outcome:    explorationgraph.VerificationRefuted,
-		Evidence:   evaluation,
-		DurationMs: res.DurationMs,
-		CreatedAt:  time.Now(),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("verifier: 记录 verification 失败: %w", err)
-	}
-	_ = hyp // refute 路径不复用假设对象
-
-	g.markHypothesisNode(ctx, a, hypothesisMark{
+	evaluation := withReplayLog(res.Evidence, g.verificationTier(a.Repro), VerdictRefuted, reasoning, replays)
+	_, err := g.settle(ctx, a, hypothesisMark{
 		status:       explorationgraph.VerificationRefuted,
 		refuteReason: RefuteNotReproducible,
-	})
-	return nil, nil
+	}, evaluation, res.DurationMs, nil, "")
+	return nil, err
 }
 
 func withReplayLog(evaluation json.RawMessage, tier, verdict, reasoning string, replays []replayRecord) json.RawMessage {

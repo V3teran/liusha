@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/V3teran/liusha/internal/attachment"
@@ -50,11 +51,9 @@ const multipartOverhead = 64 << 10
 // 字段 conversation_id 取（空 = 新会话尚未创建 → pending 暂存）。
 func uploadAttachmentHandler(up AttachmentUploader, ctx AttachmentContext, sizeCap int64, convIDOf func(*gin.Context) string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		convID := convIDOf(c)
-
-		// 上限在 multipart 解析前挂上（第一道闸）；表单边界/字段的固有开销按
-		// 64 KiB 计——超限文件在这一层就拒收，不做全量接收。文件本体超过
-		// sizeCap 的精确拦截在落盘层（WriteFrom 按字节截断），两道闸语义不同。
+		// 上限在 multipart 解析前挂上（第一道闸）：取会话 ID 也会解析表单，必须排在它之后。
+		// 表单边界/字段的固有开销按 64 KiB 计——超限请求在这一层就拒收，不做全量接收。
+		// 文件本体超过 sizeCap 的精确拦截在落盘层（WriteFrom 按字节截断），两道闸语义不同。
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, sizeCap+multipartOverhead)
 		fh, err := c.FormFile("file")
 		if err != nil {
@@ -68,6 +67,14 @@ func uploadAttachmentHandler(up AttachmentUploader, ctx AttachmentContext, sizeC
 			}
 			c.JSON(http.StatusBadRequest, gin.H{"error": "file required（multipart 字段 file）"})
 			return
+		}
+
+		convID := convIDOf(c)
+		if convID != "" {
+			if _, err := uuid.Parse(convID); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "conversation_id 不是合法的 UUID", "conversation_id": convID})
+				return
+			}
 		}
 
 		var assignmentID, taskID string

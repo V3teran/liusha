@@ -138,6 +138,17 @@ describe('ConversationList', () => {
     expect(onSelect).toHaveBeenCalledWith('c1')
   })
 
+  // 打开对话是这一行的主操作：键盘用户要能聚焦它并用 Enter 打开，不只是「更多」菜单能聚焦
+  it('键盘：聚焦对话的打开按钮按 Enter 即打开', async () => {
+    mockPage([mkConv({ id: 'c1', title: '我要扫描 key.com' })])
+    const { onSelect } = renderList()
+    const open = await screen.findByRole('button', { name: /key\.com/ })
+    open.focus()
+    await userEvent.keyboard('{Enter}')
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(onSelect).toHaveBeenCalledWith('c1')
+  })
+
   it('allowNew=true 时显示新会话按钮，点击调用 onNew', async () => {
     mockPage([])
     const { onNew } = renderList({ allowNew: true })

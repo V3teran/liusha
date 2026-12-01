@@ -210,6 +210,30 @@ func TestClient_APIKeyNotLeakedOnCrossHostRedirect(t *testing.T) {
 	}
 }
 
+// 密钥写在接口地址的参数里（没配鉴权头）时同样不得外带：跟随跨源跳转时，标准库把上一跳的
+// 完整地址写进 Referer，落点就拿到了地址里的密钥与查询词。跨源跳转一律中止。
+func TestClient_KeyInEndpointNotLeakedOnCrossHostRedirect(t *testing.T) {
+	reached := false
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer target.Close()
+	foreignURL := strings.Replace(target.URL, "127.0.0.1", "localhost", 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, foreignURL+"/landing", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	_, err := New(srv.URL+"/search?key=secret-key", "", "").Search(context.Background(), "q", 5)
+	if reached {
+		t.Fatal("跨源跳转不应跟随：落点会从 Referer 拿到地址里的密钥")
+	}
+	if err == nil || strings.Contains(err.Error(), "secret-key") {
+		t.Fatalf("应报错且不带地址，得 %v", err)
+	}
+}
+
 // 同一处的重定向照常走完、密钥照带（如 http → https 的升级、路径的规范化跳转）。
 func TestClient_SameHostRedirectKeepsSecret(t *testing.T) {
 	for _, header := range []string{"", "X-Subscription-Token"} {

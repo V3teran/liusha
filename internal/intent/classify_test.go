@@ -108,6 +108,10 @@ func TestClassify_UnrecognizedTwiceIsError(t *testing.T) {
 		"action 或 qa 都有可能",
 		"",
 		"This request needs immediate action: I will start probing the target now.",
+		// 否定与并列：只认得出一个类别名不够，输出里不能有别的词
+		"not action",
+		"action/qa",
+		"不是 action",
 	}
 	for _, reply := range cases {
 		g := &fakeGen{replies: []string{reply}}

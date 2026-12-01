@@ -68,12 +68,11 @@ export function TaskFilterBar({ filters, onChange, onReset, onRefresh, trailing 
       </Select>
 
       <SearchInput
-        className="w-64"
         value={search.draft}
         onChange={search.setDraft}
         onSubmit={search.submit}
         onRefresh={onRefresh}
-        placeholder="搜索目标、批次名"
+        placeholder="搜索目标、批次名…"
         ariaLabel="搜索目标或批次名"
       />
 

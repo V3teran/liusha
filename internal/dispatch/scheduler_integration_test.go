@@ -10,11 +10,13 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/agentrun"
 	"github.com/V3teran/liusha/internal/assignment"
 	"github.com/V3teran/liusha/internal/conversation"
+	"github.com/V3teran/liusha/internal/convstream"
 	"github.com/V3teran/liusha/internal/cronschedule"
 	"github.com/V3teran/liusha/internal/dbtest"
 	"github.com/V3teran/liusha/internal/task"
@@ -49,6 +51,7 @@ func newTestScheduler(t *testing.T) (*Scheduler, *pgxpool.Pool) {
 			AgentRuns:     agentRuns,
 			Conversations: conversations,
 			Enq:           enq,
+			Publisher:     convstream.NewPublisher(redis.NewClient(&redis.Options{Addr: mr.Addr()})),
 		},
 		Logger: zerolog.Nop(),
 	}
@@ -161,5 +164,95 @@ func TestFireDue_DisabledSchedule_NotFired(t *testing.T) {
 		if tk.Goal == items[0].Brief {
 			t.Fatalf("停用的模板不应展开出 task: %+v", tk)
 		}
+	}
+}
+
+// 先认领、再展开：MarkFired 的乐观锁是多副本防重复触发的唯一判据，排在克隆批次之后等于
+// 没有——两个副本都已建好批次、入了队，只是只有一个改得动 next_run_at。另一个副本先改写
+// 了 next_run_at（这里直接模拟），本副本不得再克隆出任何东西。
+func TestFireOne_ClaimsBeforeExpanding(t *testing.T) {
+	r, pool := newTestScheduler(t)
+	ctx := context.Background()
+	sched, err := r.Schedules.Create(ctx, cronschedule.NewParams{
+		CronExpr: "* * * * *", Items: []cronschedule.Item{{Brief: "夜间复扫 http://dup.test"}}, Title: "dup",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forceDue(t, pool, sched.ID)
+	due, err := r.Schedules.ListDue(ctx, time.Now())
+	if err != nil || len(due) != 1 {
+		t.Fatalf("应有 1 个到点模板: %v %d", err, len(due))
+	}
+	// 另一副本抢先触发：next_run_at 已被改写
+	forceDue(t, pool, sched.ID)
+
+	if err := r.fireOne(ctx, due[0]); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM assignment WHERE schedule_id = $1`, sched.ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("没认领到的触发不应克隆批次，得 %d 个", n)
+	}
+}
+
+// 读出到点模板之后被停用：认领以「仍启用」为前置，停用之后不再触发。
+func TestFireOne_DisabledAfterListingNotFired(t *testing.T) {
+	r, pool := newTestScheduler(t)
+	ctx := context.Background()
+	sched, err := r.Schedules.Create(ctx, cronschedule.NewParams{
+		CronExpr: "* * * * *", Items: []cronschedule.Item{{Brief: "夜间复扫 http://off.test"}}, Title: "off",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forceDue(t, pool, sched.ID)
+	due, err := r.Schedules.ListDue(ctx, time.Now())
+	if err != nil || len(due) != 1 {
+		t.Fatalf("应有 1 个到点模板: %v %d", err, len(due))
+	}
+	if _, err := pool.Exec(ctx, `UPDATE cron_schedule SET enabled = false WHERE id = $1`, sched.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.fireOne(ctx, due[0]); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM assignment WHERE schedule_id = $1`, sched.ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("停用之后不应触发，得 %d 个批次", n)
+	}
+}
+
+// 定时展开的任务与立即下发同一口径落「任务已下发」边界：时间线的任务边界、推理步数的统计
+// 都按它取（缺了它，步数统计退回到整个对话）。
+func TestFireDue_WritesDispatchedBoundary(t *testing.T) {
+	r, pool := newTestScheduler(t)
+	ctx := context.Background()
+	sched, err := r.Schedules.Create(ctx, cronschedule.NewParams{
+		CronExpr: "* * * * *", Items: []cronschedule.Item{{Brief: "夜间复扫 http://edge.test"}}, Title: "edge",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forceDue(t, pool, sched.ID)
+	r.fireDue(ctx)
+
+	var n int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FROM message m
+		JOIN conversation c ON c.id = m.conversation_id
+		JOIN task t ON t.id = c.task_id
+		JOIN assignment a ON a.id = t.assignment_id
+		WHERE a.schedule_id = $1 AND m.metadata->>'status' = $2`, sched.ID, conversation.TaskStatusDispatched).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("定时展开的任务应落 1 个下发边界，得 %d", n)
 	}
 }

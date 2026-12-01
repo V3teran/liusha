@@ -14,7 +14,7 @@ import (
 
 // ─── browser_drive ─────────────────────────────────────────────────────────────
 
-// driveBrowserSchema 与沙箱内 browser-use CLI 的原子子命令一一对应（open/state/click/...）。
+// browserDriveSchema 与沙箱内 browser-use CLI 的原子子命令一一对应（open/state/click/...）。
 // 驱动方式：open 打开页面 → state 取带元素编号的 DOM → click/input 按编号操作 → state 复查。
 //
 // 【设计备忘·登录态导出（缓做）】浏览器登录态导出进 credential store 时，
@@ -23,7 +23,7 @@ import (
 // 位置——必须按 store 的 headers/query/body 三位置完整导出，不能只导 cookie。
 // 实施需给沙箱镜像 browser-use CLI 加导出子命令并重建镜像；先验证 http_request
 // 凭证自动注入（用户预录入路径）能否独立打通登录链路，再决定是否上马。
-var driveBrowserSchema = json.RawMessage(`{
+var browserDriveSchema = json.RawMessage(`{
   "type": "object",
   "properties": {
     "action": {
@@ -48,29 +48,29 @@ var driveBrowserSchema = json.RawMessage(`{
   "required": ["action"]
 }`)
 
-type driveBrowserTool struct {
+type browserDriveTool struct {
 	registry.BaseTool
 	deps Deps
 }
 
-func newDriveBrowserTool(deps Deps, timeout time.Duration) *driveBrowserTool {
-	t := &driveBrowserTool{deps: deps}
+func newBrowserDriveTool(deps Deps, timeout time.Duration) *browserDriveTool {
+	t := &browserDriveTool{deps: deps}
 	t.SetTimeout(timeout)
 	return t
 }
 
-func (t *driveBrowserTool) Name() string { return DriveBrowser }
-func (t *driveBrowserTool) ShortDesc() string {
+func (t *browserDriveTool) Name() string { return BrowserDrive }
+func (t *browserDriveTool) ShortDesc() string {
 	return "用真实浏览器操作目标页面（原子操作）"
 }
-func (t *driveBrowserTool) Desc() string {
+func (t *browserDriveTool) Desc() string {
 	return "用真实 chromium 浏览器操作目标页面（open → state 取带编号 DOM → click/input → state 复查；可 eval JS/get html）。" +
 		"【使用时机——仅以下场景才用浏览器】① 漏洞本体需要 JS 执行才成立（DOM XSS、原型链污染）；" +
 		"② 目标是 SPA/强 JS 渲染，纯请求看不到内容；③ 需要真实点击/交互触发（按钮触发的存储 XSS 等）。" +
 		"纯请求级操作（发请求/改参数/重放/fuzz/普通表单登录）一律用 http_request——更快、可并发、可精确重放。" +
 		"浏览器慢、重、易碎（daemon 依赖），非必要不使用。"
 }
-func (t *driveBrowserTool) Schema() json.RawMessage { return driveBrowserSchema }
+func (t *browserDriveTool) Schema() json.RawMessage { return browserDriveSchema }
 
 // shellJoin 把子命令参数逐个 shell 引号包裹后拼接（防注入/防空格断词）。
 func shellJoin(parts ...string) string {
@@ -104,7 +104,7 @@ type browserCmdArgs struct {
 	TimeoutSeconds int `json:"timeout_seconds"`
 }
 
-func (t *driveBrowserTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
+func (t *browserDriveTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
 	// 1. 解析并验证参数
 	var a browserCmdArgs
 	if err := json.Unmarshal(args, &a); err != nil {
@@ -250,12 +250,4 @@ func browserDegraded(res sandbox.ExecResult) bool {
 	return strings.Contains(res.Stdout, "watchdog") ||
 		strings.Contains(res.Stderr, "watchdog") ||
 		strings.Contains(res.Stdout, "Event handler drive_browser.browser")
-}
-
-// truncateOutput 截断命令输出以适配 Signal.Content 上限。
-func truncateOutput(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	return s[:limit] + "\n...[truncated]"
 }

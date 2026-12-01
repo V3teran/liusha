@@ -49,3 +49,30 @@ func TestMux_DistillRoutesTaskID(t *testing.T) {
 		t.Fatalf("taskID = %q", id)
 	}
 }
+
+// 重试耗尽归档的沉淀仍占着这个任务的 ID：任务续接后再次收敛时，投递若把 ID 冲突当成
+// 「已在队列」，返回成功却没有任何处理器会消费它——这次收敛的经验就此丢失。归档的旧条目
+// 让位给新投递。
+func TestClient_EnqueueDistill_ReplacesArchived(t *testing.T) {
+	c, mr := newTestClient(t)
+	ctx := context.Background()
+	if err := c.EnqueueDistill(ctx, "task-2", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	insp := asynq.NewInspector(asynq.RedisClientOpt{Addr: mr.Addr()})
+	defer func() { _ = insp.Close() }()
+	if err := insp.ArchiveTask(QueueDistill, distillTaskID("task-2")); err != nil {
+		t.Fatalf("归档: %v", err)
+	}
+
+	if err := c.EnqueueDistill(ctx, "task-2", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	info, err := insp.GetTaskInfo(QueueDistill, distillTaskID("task-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.State != asynq.TaskStatePending {
+		t.Fatalf("再次投递后应在排队，得 %v", info.State)
+	}
+}

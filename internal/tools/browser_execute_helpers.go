@@ -23,7 +23,7 @@ func validateBrowserArgs(a *browserCmdArgs) *string {
 }
 
 // buildBrowserCommand 构建浏览器命令
-func (t *driveBrowserTool) buildBrowserCommand(ctx context.Context, a *browserCmdArgs) (string, error) {
+func (t *browserDriveTool) buildBrowserCommand(ctx context.Context, a *browserCmdArgs) (string, error) {
 	// 按子命令拼接参数
 	argParts, errMsg := a.buildArgParts()
 	if errMsg != "" {
@@ -38,7 +38,7 @@ func (t *driveBrowserTool) buildBrowserCommand(ctx context.Context, a *browserCm
 }
 
 // browserEnv 是浏览器命令的环境前缀：身份（选哪个浏览器服务）与动作 ID（选哪个 tab）。
-func (t *driveBrowserTool) browserEnv(ctx context.Context, identity string) string {
+func (t *browserDriveTool) browserEnv(ctx context.Context, identity string) string {
 	env := fmt.Sprintf("IDENTITY=%q ", browserIdentity(identity))
 	if actionID := ActionIDFromContext(ctx); actionID != "" {
 		env = fmt.Sprintf("AGENT_ID=%q %s", actionID, env)
@@ -47,11 +47,12 @@ func (t *driveBrowserTool) browserEnv(ctx context.Context, identity string) stri
 }
 
 // executeBrowserCommand 执行浏览器命令
-func (t *driveBrowserTool) executeBrowserCommand(ctx context.Context, command string, timeoutSeconds int) (sandbox.ExecResult, error) {
+func (t *browserDriveTool) executeBrowserCommand(ctx context.Context, command string, timeoutSeconds int) (sandbox.ExecResult, error) {
 	return t.deps.Sandbox.Exec(ctx, sandbox.ExecRequest{
 		AssignmentID:   t.deps.AssignmentID,
 		TaskID:         t.deps.TaskID,
 		AgentRunID:     t.deps.AgentRunID,
+		RunSeq:         t.deps.RunSeq,
 		Command:        command,
 		TimeoutSeconds: timeoutSeconds,
 		Tag:            "browser_drive",
@@ -62,7 +63,7 @@ func (t *driveBrowserTool) executeBrowserCommand(ctx context.Context, command st
 // 检测到退化且两级修复后仍退化时为 true（调用方据此把本次调用记为失败）。
 // 修复只作用于出问题的身份（同一环境前缀）：L1 请服务自行关闭浏览器并退出，L2 在服务已无
 // 响应时强制结束它及其浏览器；下一条命令冷启动新服务。
-func (t *driveBrowserTool) tryHealBrowserDaemon(ctx context.Context, a *browserCmdArgs, command string, res sandbox.ExecResult) (sandbox.ExecResult, bool) {
+func (t *browserDriveTool) tryHealBrowserDaemon(ctx context.Context, a *browserCmdArgs, command string, res sandbox.ExecResult) (sandbox.ExecResult, bool) {
 	if !browserDegraded(res) {
 		return res, false
 	}
@@ -145,15 +146,7 @@ func formatBrowserOutput(res sandbox.ExecResult, timeoutSeconds int) string {
 // 会让持续超时被计为成功。非零退出码不单独算失败（与 command_run 同口径：退出码
 // 的含义由输出内容说明）。
 func buildBrowserResult(output string, failed bool) registry.ToolResult {
-	res := registry.ToolResult{
-		Output: output,
-		Signal: &registry.Signal{
-			Kind:     registry.SignalCmdOutput,
-			ToolName: "browser_drive",
-			Content:  truncateOutput(output, 2048),
-			Detail:   output,
-		},
-	}
+	res := registry.ToolResult{Output: output}
 	if failed {
 		res.Error = output
 	}

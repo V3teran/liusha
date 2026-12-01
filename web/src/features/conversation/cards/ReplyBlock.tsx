@@ -24,7 +24,7 @@ export function ReplyBlock({ content, agentName, createdAt, copied, onCopy, clas
   return (
     <div
       className={cn(
-        'group w-full rounded-xl rounded-tl-md border border-transparent bg-surface-2 px-4 py-3',
+        'hover-reveal-scope w-full rounded-xl rounded-tl-md border border-transparent bg-surface-2 px-4 py-3',
         'transition-colors duration-200 hover:border-border-subtle',
         className
       )}
@@ -40,7 +40,7 @@ export function ReplyBlock({ content, agentName, createdAt, copied, onCopy, clas
         className="mt-2 text-sm leading-relaxed text-text"
       />
 
-      <div className="mt-3 flex items-center gap-2 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+      <div className="hover-reveal mt-3 flex items-center gap-2">
         {createdAt && (
           <time
             className="px-1 text-xs text-text-tertiary tabular-nums"

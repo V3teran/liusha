@@ -55,7 +55,7 @@ func TestStore_SessionLifecycle(t *testing.T) {
 	s := newStore(t)
 	a := mustAccount(t, s)
 
-	token, exp, err := s.CreateSession(ctx, a.ID)
+	token, exp, err := s.CreateSession(ctx, a)
 	require.NoError(t, err)
 	assert.NotEmpty(t, token)
 	assert.True(t, time.Until(exp) > SessionTTL-time.Minute)
@@ -77,7 +77,7 @@ func TestStore_SessionExpiry(t *testing.T) {
 	s := newStore(t)
 	a := mustAccount(t, s)
 
-	token, _, err := s.CreateSession(ctx, a.ID)
+	token, _, err := s.CreateSession(ctx, a)
 	require.NoError(t, err)
 	ss, err := s.SessionByToken(ctx, token)
 	require.NoError(t, err)
@@ -101,7 +101,7 @@ func TestStore_SlideSession(t *testing.T) {
 	s := newStore(t)
 	a := mustAccount(t, s)
 
-	token, _, err := s.CreateSession(ctx, a.ID)
+	token, _, err := s.CreateSession(ctx, a)
 	require.NoError(t, err)
 	ss, _ := s.SessionByToken(ctx, token)
 
@@ -123,9 +123,9 @@ func TestStore_ReplacePassword(t *testing.T) {
 	s := newStore(t)
 	a := mustAccount(t, s)
 
-	t1, _, err := s.CreateSession(ctx, a.ID)
+	t1, _, err := s.CreateSession(ctx, a)
 	require.NoError(t, err)
-	t2, _, err := s.CreateSession(ctx, a.ID)
+	t2, _, err := s.CreateSession(ctx, a)
 	require.NoError(t, err)
 
 	newHash, err := HashPassword("new-s3cret-password")
@@ -141,4 +141,23 @@ func TestStore_ReplacePassword(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoError(t, CheckPassword(got.PasswordHash, "new-s3cret-password"))
 	assert.Error(t, CheckPassword(got.PasswordHash, "s3cret-password"))
+}
+
+// TestStore_CreateSessionRejectsChangedCredentials 验证：会话只签发给通过校验的那份凭据。登录在事务外
+// 比对密码，改密若在比对之后、签发之前提交，签发必须落空——否则旧密码换来的会话躲过了改密的吊销
+// （改密往往正是因为旧密码泄露，持旧密码的一方反复登录就能撞上这个窗口）。
+func TestStore_CreateSessionRejectsChangedCredentials(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	verified := mustAccount(t, s) // 登录方比对通过时读到的账号（旧哈希）
+
+	newHash, err := HashPassword("new-s3cret-password")
+	require.NoError(t, err)
+	require.NoError(t, s.ReplacePassword(ctx, verified.ID, newHash))
+
+	_, _, err = s.CreateSession(ctx, verified)
+	assert.ErrorIs(t, err, ErrCredentialsChanged)
+	var n int
+	require.NoError(t, s.pool.QueryRow(ctx, `SELECT count(*) FROM account_session`).Scan(&n))
+	assert.Zero(t, n, "凭据已变更时不得留下会话")
 }

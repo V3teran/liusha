@@ -95,3 +95,21 @@ func TestRunIdle_OnlyWhenHeartbeatStops(t *testing.T) {
 		t.Fatal("读取失败应按有活动处理")
 	}
 }
+
+// 停止接口同步写任务终态，runner 之后才察觉、退出这轮 run：只看任务状态，停机链路卡住
+// （run 一直在跑）也会被当成「收得住」。验收要等到任务落终态且没有存活的 run。
+func TestAwaitStopped_RequiresRunToExit(t *testing.T) {
+	ctx := context.Background()
+	logger := zerolog.Nop()
+	run := &fakeRun{live: true, beat: time.Now()}
+	api := fakeAPI(t, run)
+
+	if _, err := awaitStopped(ctx, api, "t1", 30*time.Millisecond, 5*time.Millisecond, &logger); err == nil {
+		t.Fatal("任务已终止但 run 仍在途，不应判为停机完成")
+	}
+	run.live = false
+	status, err := awaitStopped(ctx, api, "t1", time.Second, 5*time.Millisecond, &logger)
+	if err != nil || status != "aborted" {
+		t.Fatalf("run 已退出应返回终态，得 status=%q err=%v", status, err)
+	}
+}

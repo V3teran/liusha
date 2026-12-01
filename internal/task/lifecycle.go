@@ -12,8 +12,8 @@ import (
 // ErrConflict 是终态迁移被拒（另一终态已先落，不覆盖）的哨兵；API 层据此映射 409。
 var ErrConflict = fmt.Errorf("task 状态迁移冲突")
 
-// ErrStaleConvergence 是收敛依据已失效的哨兵：规划者宣告收敛之后目标被改写、或图上
-// 又有了待执行的动作，任务不能按那次收敛结束。
+// ErrStaleConvergence 是收敛依据已失效的哨兵：规划者宣告收敛之后任务被暂停、目标被改写、
+// 或图上又有了待执行的动作，任务不能按那次收敛结束。
 var ErrStaleConvergence = fmt.Errorf("收敛依据已失效：目标已调整或有了新的待执行动作")
 
 // ErrNotActive 是「操作仅对进行中任务有效」的哨兵（暂停/继续打到终态任务）；
@@ -46,12 +46,20 @@ func (s *Store) Complete(ctx context.Context, id string) error {
 	return err
 }
 
-// CompleteConverged 把因规划收敛而结束的 task 置为 completed，前置是收敛依据仍成立
-// （见 explorationgraph.ConvergenceHolds）：判定在锁住任务行之后进行，与目标调整、指派
-// 动作这些先锁任务行的写入串行。依据失效返回 ErrStaleConvergence，任务保持 active、
-// 图不收口；其余守卫与 Complete 相同。
+// CompleteConverged 把因规划收敛而结束的 task 置为 completed，前置是任务没有暂停、收敛依据
+// 仍成立（见 explorationgraph.ConvergenceHolds）：判定在锁住任务行之后进行，与暂停、目标
+// 调整、指派动作这些先写任务行的操作串行。已暂停或依据失效返回 ErrStaleConvergence，任务
+// 保持 active、图不收口——暂停是人要在这时介入（调整目标、指派动作），迟到的收敛不得把
+// 任务收掉；继续时以新 run 从图上续跑。其余守卫与 Complete 相同。
 func (s *Store) CompleteConverged(ctx context.Context, id string, basis explorationgraph.GoalBasis) error {
 	_, err := s.finishApplied(ctx, id, StatusCompleted, func(tx pgx.Tx) error {
+		var paused bool
+		if err := tx.QueryRow(ctx, `SELECT paused FROM task WHERE id = $1`, id).Scan(&paused); err != nil {
+			return fmt.Errorf("读取暂停标记: %w", err)
+		}
+		if paused {
+			return ErrStaleConvergence
+		}
 		holds, err := explorationgraph.ConvergenceHolds(ctx, tx, id, basis)
 		if err != nil {
 			return err

@@ -6,7 +6,7 @@
  * 下载走 raw 通道（文件原样 / 目录 zip），同源 fetch 自动携带会话 Cookie。
  */
 
-import { del, get } from './client'
+import { API_BASE, del, get, raise } from './client'
 
 export interface WorkspaceEntry {
   path: string
@@ -42,6 +42,16 @@ export async function putWorkspaceFile(path: string, data: Uint8Array): Promise<
     body: data as BodyInit,
   })
   if (!res.ok) throw new Error(`PUT ${path}: ${res.status}`)
+}
+
+/**
+ * 新建文件（独占创建：同名文件或目录已存在时后端回 409、原文件不动）。
+ * 失败抛 ApiError，调用方据 status 区分重名与其它失败。
+ */
+export async function createWorkspaceFile(path: string, data: Uint8Array): Promise<void> {
+  const rel = `/workspaces/content?path=${encodeURIComponent(path)}`
+  const res = await fetch(API_BASE + rel, { method: 'POST', body: data as BodyInit })
+  if (!res.ok) await raise(res, 'POST', rel)
 }
 
 /** 创建目录（父目录自动创建）。 */

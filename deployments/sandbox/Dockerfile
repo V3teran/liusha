@@ -21,7 +21,12 @@ RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=vendor -trimpath \
       -ldflags "-s -w -X main.version=${VERSION}" -o /out/liusha ./cmd/liusha
 
 # ── Kali + 工具 ──
-FROM kalilinux/kali-rolling:latest
+# 基础镜像按摘要固定（多架构索引的摘要，amd64 / arm64 各取自己的那份）：Kali 是滚动发行版，
+# latest 标签不断换代，按标签取基础镜像时一换代全部工具层的缓存随之失效——主程序升级本该只重编
+# 最后一层，却要从头装一遍工具（约一小时）。apt 装的工具仍取仓库当时的版本，固定的只是底座。
+# 更新底座是有意的一步：取新摘要（docker buildx imagetools inspect kalilinux/kali-rolling:latest
+# 的 Digest）替换这里，随后的一次构建会重装全部工具。
+FROM kalilinux/kali-rolling@sha256:69a9a33d98a584a537bd0f7144d20c3b6d23f3bafa9ffcf0cadf4c5f186d02ff
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \

@@ -10,7 +10,7 @@
 
 import type { LucideIcon } from 'lucide-react'
 import { Crosshair, Zap, Eye, ShieldCheck, CircleHelp } from 'lucide-react'
-import { PRIORITY_META } from '@/lib/priority'
+import { PRIORITY_META } from './priority'
 import type { GraphNode, LeadClosure, LeadSpec, NodeKind, VerificationStatus } from '@/api/explorationgraph'
 
 export interface KindProfile {

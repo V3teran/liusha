@@ -8,7 +8,7 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-function mockJSON(status: number, json: unknown) {
+function mockJson(status: number, json: unknown) {
   return vi.fn().mockResolvedValue({
     ok: status >= 200 && status < 300,
     status,
@@ -22,7 +22,7 @@ describe('登录认证域 API', () => {
   })
 
   it('login POST /auth/login', async () => {
-    const fn = mockJSON(200, { username: 'admin' })
+    const fn = mockJson(200, { username: 'admin' })
     ;(globalThis as any).fetch = fn
 
     await login('admin', 'secret-pass')
@@ -34,7 +34,7 @@ describe('登录认证域 API', () => {
   })
 
   it('logout POST /auth/logout（幂等）', async () => {
-    const fn = mockJSON(200, { ok: true })
+    const fn = mockJson(200, { ok: true })
     ;(globalThis as any).fetch = fn
 
     await logout()
@@ -46,7 +46,7 @@ describe('登录认证域 API', () => {
   })
 
   it('me GET /auth/me', async () => {
-    const fn = mockJSON(200, { username: 'tester' })
+    const fn = mockJson(200, { username: 'tester' })
     ;(globalThis as any).fetch = fn
 
     await expect(me()).resolves.toEqual({ username: 'tester' })
@@ -54,7 +54,7 @@ describe('登录认证域 API', () => {
   })
 
   it('changePassword POST snake_case 字段', async () => {
-    const fn = mockJSON(200, { ok: true })
+    const fn = mockJson(200, { ok: true })
     ;(globalThis as any).fetch = fn
 
     await changePassword('old-pass-x', 'brand-new-pass')
@@ -66,7 +66,7 @@ describe('登录认证域 API', () => {
   })
 
   it('登录失败透传后端错误体', async () => {
-    ;(globalThis as any).fetch = mockJSON(401, { error: '用户名或密码错误' })
+    ;(globalThis as any).fetch = mockJson(401, { error: '用户名或密码错误' })
 
     await expect(login('admin', 'wrong')).rejects.toThrow('POST 401: 用户名或密码错误')
   })

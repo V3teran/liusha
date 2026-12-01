@@ -236,7 +236,11 @@ func (e *Engine) completeLeadAccounting(
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, nil, plan, err
+			// 交还首轮的结果：调用方要拿它结束时间线上的这一轮
+			if next != nil {
+				absorb(first, next)
+			}
+			return response, first, plan, err
 		}
 		if next != nil {
 			absorb(first, next)

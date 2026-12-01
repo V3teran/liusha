@@ -52,6 +52,10 @@ func main() {
 	if err != nil {
 		logger.Fatal().Err(err).Msg("select profiles")
 	}
+	target, err := parseTarget(os.Getenv(targetEnv))
+	if err != nil {
+		logger.Fatal().Err(err).Msg("靶机地址")
+	}
 
 	// 登录引导：拿会话 Cookie（全新库自动走首启建号），后续所有请求复用。
 	session, err := bootstrapSession(apiBase)
@@ -59,7 +63,7 @@ func main() {
 		logger.Fatal().Err(err).Msg("登录引导失败（api 不可达 / 凭据失效且库已初始化）")
 	}
 
-	if err := runProfiles(ctx, selected, taskAPI{base: apiBase, session: session}, logger); err != nil {
+	if err := runProfiles(ctx, selected, target, taskAPI{base: apiBase, session: session}, logger); err != nil {
 		logger.Error().Err(err).Msg("e2e FAIL")
 		fmt.Printf("✗ e2e FAIL: %v\n", err)
 		os.Exit(1)

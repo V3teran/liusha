@@ -86,7 +86,7 @@ func TestEffectiveBrief(t *testing.T) {
 	if got := effectiveBrief("   ", refs); got != want {
 		t.Fatalf("纯附件折算不符: %q", got)
 	}
-	// 空白文本按纯附件对待（TrimSpace 口径与 validateBrief 一致）
+	// 空白文本按纯附件对待（TrimSpace 口径与接口边界的空消息判定 isEmptyMessage 一致）
 }
 
 // 批次与定时模板的名称在写入时确定：未填写时取首个目标的前 40 个字（与对话发起的批次同一规则）。

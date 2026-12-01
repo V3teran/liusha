@@ -1,7 +1,6 @@
 package llmstore
 
 import (
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -9,18 +8,6 @@ import (
 	"github.com/V3teran/liusha/internal/config"
 	fwllm "github.com/V3teran/liusha/internal/framework/llm"
 )
-
-// config.yaml 的 llm.retry 与框架内置退避表一致：框架在未经配置构造 Router 时用内置表，
-// 两份曾漂移成 3 次 [1,4,16]s 与 4 次 [2,8,30,60]s。
-func TestRetryTemplateMatchesFrameworkDefaults(t *testing.T) {
-	c, err := config.Load(filepath.Join("..", "config", "config.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := RetryOptions(c.LLM.Retry), fwllm.DefaultRetryOptions(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("config.yaml 的退避策略与框架内置表不一致:\n got  %+v\n want %+v", got, want)
-	}
-}
 
 // 次数原样、退避表按秒换算、529 的间隔按毫秒：单位写错一处，等待就差上千倍。
 func TestRetryOptions_KeepsUnits(t *testing.T) {

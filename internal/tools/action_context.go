@@ -6,7 +6,8 @@ import "context"
 type actionCtxKey struct{}
 
 // WithActionID 把当前执行的 Action ID 挂进 ctx——engine 在把 ctx 交给 ReAct
-// runtime 前调用，归属边创建与监控活动追踪据此识别当前 action。
+// runtime 前调用。遥测拦截器据此为当前动作打进展点（执行者看门狗的停摆判据），
+// 浏览器工具据此让每个动作用自己的标签页。
 func WithActionID(ctx context.Context, actionID string) context.Context {
 	return context.WithValue(ctx, actionCtxKey{}, actionID)
 }

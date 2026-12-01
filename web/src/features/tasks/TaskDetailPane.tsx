@@ -298,7 +298,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
         confirmLabel="确认停止"
         message={
           task
-            ? `任务「${goalHead(task.goal)}」将落终态，进行中的 agent 立即退出（可重新下发）。`
+            ? `任务「${goalHead(task.goal)}」将落终态，进行中的智能体立即退出（可重新下发）。`
             : ''
         }
         onConfirm={() => void doControl('terminate')}

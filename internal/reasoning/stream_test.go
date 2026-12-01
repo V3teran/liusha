@@ -3,8 +3,11 @@ package reasoning
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 
@@ -268,4 +271,104 @@ func TestStream_DoneCarriesRoundID(t *testing.T) {
 		t.Fatalf("不在轮里的终稿不应带标识, metadata = %v", second)
 	}
 	s.Close()
+}
+
+// ctxWriter 记录终态落库时拿到的 ctx 状态。
+type ctxWriter struct {
+	fakeWriter
+	ctxErr      error
+	hasDeadline bool
+}
+
+func (w *ctxWriter) AppendMessage(ctx context.Context, id string, role conversation.Role, kind conversation.Kind, content string, meta json.RawMessage) (conversation.Message, error) {
+	w.ctxErr = ctx.Err()
+	_, w.hasDeadline = ctx.Deadline()
+	return w.fakeWriter.AppendMessage(ctx, id, role, kind, content, meta)
+}
+
+// 终稿落库用自己的时限：不沿用流的生命周期——流关闭之后才结束的一轮（循环收尾与在途的
+// 一轮交错）照样落库；库卡住时也不会把这一轮的 agent 一直挂住。
+func TestStream_FinalWriteHasOwnDeadline(t *testing.T) {
+	pub, w := &fakePub{}, &ctxWriter{}
+	s := NewStream(pub, w, "c1", zerolog.Nop())
+	s.Close()
+
+	s.TapFor("executor").Done(context.Background(), Round{Summary: "结论"})
+
+	if w.ctxErr != nil {
+		t.Fatalf("终稿落库的 ctx 不应已结束: %v", w.ctxErr)
+	}
+	if !w.hasDeadline {
+		t.Fatal("终稿落库应带时限")
+	}
+	if len(w.appended) != 1 {
+		t.Fatalf("应落一条终态，得 %d", len(w.appended))
+	}
+}
+
+// gatedPub 的增量广播在 gate 放行前阻塞，记下增量与终态帧的发布先后。
+type gatedPub struct {
+	fakePub
+	entered chan struct{}
+	gate    chan struct{}
+	seqMu   sync.Mutex
+	seq     []string
+}
+
+func (p *gatedPub) PublishDelta(ctx context.Context, id, agent, channel, text string) error {
+	p.entered <- struct{}{}
+	<-p.gate
+	p.seqMu.Lock()
+	p.seq = append(p.seq, "delta")
+	p.seqMu.Unlock()
+	return p.fakePub.PublishDelta(ctx, id, agent, channel, text)
+}
+
+func (p *gatedPub) PublishMessage(ctx context.Context, id string, msg any) error {
+	p.seqMu.Lock()
+	p.seq = append(p.seq, "final")
+	p.seqMu.Unlock()
+	return p.fakePub.PublishMessage(ctx, id, msg)
+}
+
+func (p *gatedPub) published(kind string) bool {
+	p.seqMu.Lock()
+	defer p.seqMu.Unlock()
+	return slices.Contains(p.seq, kind)
+}
+
+// 合批冲刷已取走待发增量、尚未发出时这一轮结束：终态帧必须排在这批增量之后。先发终态，
+// 前端清掉活动气泡之后，迟到的增量又把这一轮重新显示成活动中。
+func TestStream_FinalNeverOvertakesInFlightDeltas(t *testing.T) {
+	pub := &gatedPub{entered: make(chan struct{}), gate: make(chan struct{})}
+	s := &Stream{
+		pub: pub, writer: &fakeWriter{}, conversationID: "c1", logger: zerolog.Nop(),
+		pending: map[string]*laneBuffer{}, ctx: context.Background(),
+	}
+	tap := s.TapFor("executor")
+	tap.Delta("半句")
+
+	flushed := make(chan struct{})
+	go func() { s.flush(); close(flushed) }()
+	<-pub.entered // 冲刷已取走增量，阻塞在广播里
+
+	done := make(chan struct{})
+	go func() { tap.Done(context.Background(), Round{Summary: "结论"}); close(done) }()
+	// 给终态一个抢跑的机会：没有排在增量之后的话，它会在这段时间里发出
+	deadline := time.After(200 * time.Millisecond)
+	for !pub.published("final") {
+		select {
+		case <-deadline:
+		case <-time.After(time.Millisecond):
+			continue
+		}
+		break
+	}
+	close(pub.gate)
+	<-flushed
+	<-done
+
+	if got := strings.Join(pub.seq, ","); got != "delta,final" {
+		t.Fatalf("终态帧应在已取走的增量之后发布，得 %s", got)
+	}
 }

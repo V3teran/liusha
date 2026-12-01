@@ -38,6 +38,10 @@ api:
   read_header_timeout_seconds: 5
   shutdown_timeout_seconds: 5
   cookie_secure: false               # 经 HTTPS 访问时设 true（会话 Cookie 加 Secure）；纯 http 必须 false
+  # 可信反代（IP 或 CIDR）：只采信这些对端追加的 X-Forwarded-For，登录限流与审计按它取客户端地址。
+  # 直连（二进制、单镜像）保持只信回环；多镜像由 compose 设为 nginx 所在网段（LIUSHA_API_TRUSTED_PROXIES）。
+  # 不要写整个私网：同网段的任何机器或容器都能借此伪造来源地址、绕过登录限流。
+  trusted_proxies: ["127.0.0.0/8", "::1/128"]
 
 # ---- 初始管理员 ----
 admin:

@@ -94,7 +94,7 @@ export function RowDeleteButton({
       title={confirming ? '再点一次确认删除' : `删除 ${code}`}
       className={cn(
         'flex flex-shrink-0 items-center justify-center border-l border-border px-3 text-text-tertiary transition-colors hover:bg-status-error/10 hover:text-status-error',
-        confirming ? 'bg-status-error/10 text-status-error' : 'opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100',
+        confirming ? 'bg-status-error/10 text-status-error' : 'hover-reveal',
         disabled && 'cursor-default opacity-40',
       )}
     >

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -28,13 +29,14 @@ func rawOrEmpty(b []byte, empty string) []byte {
 	return b
 }
 
+// maxPage 是页号上限：调用方按 (page-1)*size 算偏移，页号不设上限时乘积会溢出成负数
+// （内存分页以负下标切片 panic，库拒绝负偏移）。任何列表都到不了这一页，钳到它即空页。
+const maxPage = math.MaxInt32
+
 // parsePagination 解析分页参数 page 和 size，返回标准化后的值。
-// page 小于 1 时归一化为 1；size 在 [1, maxSize] 范围内 clamp，缺省为 defaultSize。
+// page 在 [1, maxPage] 范围内 clamp；size 在 [1, maxSize] 范围内 clamp，缺省为 defaultSize。
 func parsePagination(pageStr, sizeStr string, defaultSize, maxSize int) (page, size int) {
-	page = atoiOr(pageStr, 1)
-	if page < 1 {
-		page = 1
-	}
+	page = min(max(atoiOr(pageStr, 1), 1), maxPage)
 	size = atoiOr(sizeStr, defaultSize)
 	if size < 1 {
 		size = defaultSize

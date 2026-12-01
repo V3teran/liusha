@@ -131,3 +131,43 @@ func TestAggregator_SweepCleansOrphan(t *testing.T) {
 		t.Fatalf("孤儿 host 应被 SREM，活跃集仍有 %v", members)
 	}
 }
+
+// reopen 为积压的剩余流量重开窗口：计数取剩余量、首条时间取现在、登记进活跃集——此后新流量
+// 在它上面累加触发，没有新流量时由超时补偿兜住。
+func TestAggregator_ReopenWindowForBacklog(t *testing.T) {
+	window := 10 * time.Second
+	agg, mr := newTestAggregator(t, 3, window)
+	ctx := context.Background()
+	const host = "backlog.com"
+
+	before := time.Now().UnixMilli()
+	if err := agg.reopen(ctx, host, 2); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+
+	if got, _ := mr.Get(agg.countKey(host)); got != "2" {
+		t.Fatalf("计数应为剩余量 2，得 %q", got)
+	}
+	firstRaw, err := mr.Get(agg.firstKey(host))
+	if err != nil {
+		t.Fatalf("首条时间应已写入: %v", err)
+	}
+	if firstMs, _ := strconv.ParseInt(firstRaw, 10, 64); firstMs < before {
+		t.Fatalf("首条时间应取现在（>= %d），得 %d", before, firstMs)
+	}
+	if mr.TTL(agg.countKey(host)) <= 0 || mr.TTL(agg.firstKey(host)) <= 0 {
+		t.Fatal("重开的窗口键应带兜底 TTL")
+	}
+	if ok, _ := mr.SIsMember(agg.hostsKey(), host); !ok {
+		t.Fatal("重开的窗口应登记进活跃集")
+	}
+
+	// 新到一条：在剩余量上累加，达阈值 3 即触发。
+	w, err := agg.observe(ctx, host)
+	if err != nil {
+		t.Fatalf("observe: %v", err)
+	}
+	if w.Count != 3 || !w.Triggered {
+		t.Fatalf("剩余 2 + 新 1 应达阈值触发，得 %+v", w)
+	}
+}

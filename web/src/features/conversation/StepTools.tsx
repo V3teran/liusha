@@ -55,7 +55,8 @@ export function StepTools({ tools, foldKey, expansion, runningSeqs, pairs, ended
   const preview = entries.length > 4 ? `${head} 等` : head
 
   return (
-    <div className="mb-2">
+    // 下边距只在后面还有结论时才需要：在途的轮卡里只有工具组，留着它就是卡底一截空白
+    <div className="mb-2 last:mb-0">
       <button
         type="button"
         onClick={() => expansion.toggleFold(foldKey)}
@@ -67,13 +68,13 @@ export function StepTools({ tools, foldKey, expansion, runningSeqs, pairs, ended
       >
         <ChevronRight className={cn('h-3 w-3 flex-none transition-transform', expanded && 'rotate-90')} />
         {running ? <Loader2 className="h-3 w-3 flex-none animate-spin text-accent" aria-label="执行中" /> : null}
-        <span className="font-semibold">{callCount} 次工具调用</span>
-        {running && <span className="text-text-tertiary">执行中…</span>}
-        {unconcluded && !running && <span className="text-text-tertiary">未产出结论</span>}
+        {/* 次数与状态是组头的要义，不收缩、不折行；空间不够时只让工具名预览截断——
+            中文任意两字之间都能断行，可收缩的中文片段会先被压成逐字竖排 */}
+        <span className="flex-none whitespace-nowrap font-semibold">{callCount} 次工具调用</span>
+        {running && <span className="flex-none whitespace-nowrap text-text-tertiary">执行中…</span>}
+        {unconcluded && !running && <span className="flex-none whitespace-nowrap text-text-tertiary">未产出结论</span>}
         {!expanded && preview && (
-          <span className="max-w-[320px] overflow-hidden truncate font-mono text-text-tertiary">
-            · {preview}
-          </span>
+          <span className="min-w-0 max-w-[320px] truncate font-mono text-text-tertiary">· {preview}</span>
         )}
       </button>
       {expanded && (

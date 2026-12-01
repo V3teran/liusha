@@ -11,7 +11,7 @@ import (
 
 // Publisher 把 TrafficSnapshot 以 XADD 投递到指定 Redis Stream。
 //
-// 调用方：proxy.Server.onResponse 在过滤通过后调 Publish。
+// 调用方：proxy.Server 在一次交换通过过滤、响应体采满或读完时调 Publish。
 //
 // Stream 名 / MaxLen 由 config.ProxyConfig 注入（proxy 组件装配时传入），
 // 不再硬编码——多项目共享 redis 时通过 yaml 改名即可隔离。

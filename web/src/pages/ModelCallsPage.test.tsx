@@ -4,31 +4,23 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { ModelCallsPage } from './ModelCallsPage'
-import { getLLMInvocationDetail, getLLMInvocationsStat, listLLMInvocations } from '@/api/modelCalls'
-import type { LLMInvocationDetail, LLMInvocationSummary } from '@/api/types'
+import { getModelCallDetail, getModelCallStat, listModelCalls } from '@/api/modelCalls'
+import type { ModelCallDetail, ModelCallSummary } from '@/api/types'
 
-// 页面为「全局搜索」形态：不按会话 / 任务圈定，挂载即 listLLMInvocations 拉全量；
-// 统计 chip 走服务端聚合端点 getLLMInvocationsStat（整个筛选结果集，与翻页无关）。
+// 页面为「全局搜索」形态：不按会话 / 任务圈定，挂载即 listModelCalls 拉全量；
+// 统计 chip 走服务端聚合端点 getModelCallStat（整个筛选结果集，与翻页无关）。
 vi.mock('@/api/modelCalls', () => ({
-  listLLMInvocations: vi.fn(),
-  getLLMInvocationsStat: vi.fn(),
-  getLLMInvocationsFacets: vi.fn(async () => ({ roles: ['executor', 'planner'], models: ['deepseek-chat', 'gpt-5'] })),
-  getLLMInvocationDetail: vi.fn(),
+  listModelCalls: vi.fn(),
+  getModelCallStat: vi.fn(),
+  getModelCallFacets: vi.fn(async () => ({ roles: ['executor', 'planner'], models: ['deepseek-chat', 'gpt-5'] })),
+  getModelCallDetail: vi.fn(),
 }))
 
-// runtime 现读（LLM 看门狗同源）：mock 避免测试内真实 fetch。
-vi.mock('@/api/settings', () => ({
-  getRuntimeSettings: vi.fn().mockResolvedValue({
-    step_tool_timeout_seconds: 1800,
-    step_llm_timeout_seconds: 300,
-  }),
-}))
+const mockedSearch = listModelCalls as unknown as ReturnType<typeof vi.fn>
+const mockedStat = getModelCallStat as unknown as ReturnType<typeof vi.fn>
+const mockedGetDetail = getModelCallDetail as unknown as ReturnType<typeof vi.fn>
 
-const mockedSearch = listLLMInvocations as unknown as ReturnType<typeof vi.fn>
-const mockedStat = getLLMInvocationsStat as unknown as ReturnType<typeof vi.fn>
-const mockedGetDetail = getLLMInvocationDetail as unknown as ReturnType<typeof vi.fn>
-
-function makeSummary(overrides: Partial<LLMInvocationSummary> = {}): LLMInvocationSummary {
+function makeSummary(overrides: Partial<ModelCallSummary> = {}): ModelCallSummary {
   return {
     id: 1,
     agent_run_id: null,
@@ -50,7 +42,7 @@ function makeSummary(overrides: Partial<LLMInvocationSummary> = {}): LLMInvocati
   }
 }
 
-function makeDetail(overrides: Partial<LLMInvocationSummary> = {}): LLMInvocationDetail {
+function makeDetail(overrides: Partial<ModelCallSummary> = {}): ModelCallDetail {
   return { ...makeSummary(overrides), messages: [], result: { content: '答案' } }
 }
 
@@ -108,7 +100,20 @@ describe('ModelCallsPage', () => {
     expect(screen.queryByText('planner')).toBeNull()
   })
 
-  it('统计 chip 来自服务端聚合（getLLMInvocationsStat）', async () => {
+  // 看门狗超时的调用以失败落库；没有错误的行是成功拿到了结果。拿此刻的看门狗配置（300 秒）
+  // 去比一条耗时 400 秒、成功返回的历史调用，曾把它标成「超时、未获得响应」并藏掉吞吐。
+  it('耗时超过当前看门狗配置的成功调用：不标超时，照常给吞吐', async () => {
+    setupDefaultMocks()
+    mockedSearch.mockResolvedValue({
+      total: 1, page: 1, size: 50,
+      items: [makeSummary({ latency_ms: 400_000, out_tokens: 8_000 })],
+    })
+    renderPage()
+    expect(await screen.findByText('20.0 t/s')).toBeInTheDocument()
+    expect(screen.queryByText('超时')).toBeNull()
+  })
+
+  it('统计 chip 来自服务端聚合（getModelCallStat）', async () => {
     setupDefaultMocks()
     renderPage()
 
@@ -125,7 +130,7 @@ describe('ModelCallsPage', () => {
     renderPage()
     await screen.findAllByText('gpt-5')
 
-    const box = screen.getByPlaceholderText('搜索任务、对话、批次 ID')
+    const box = screen.getByRole('textbox', { name: '按任务、对话或批次 ID 搜索' })
     await userEvent.type(box, 'conv-1')
     await waitFor(() => expect(mockedSearch).toHaveBeenCalledWith('conv-1', 1, 50, expect.anything()))
   })

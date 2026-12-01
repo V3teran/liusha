@@ -119,7 +119,7 @@ func getToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI, inv SandboxInventoryA
 		ctx := c.Request.Context()
 		t, err := catalog.Get(ctx, name)
 		if err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": err.Error(), "name": name})
+			respondErr(c, http.StatusInternalServerError, err) // 无行 → 404，其余为存储故障
 			return
 		}
 		agents, err := cfg.Agents(ctx)
@@ -151,7 +151,7 @@ func assignToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI) gin.HandlerFunc {
 		ctx := c.Request.Context()
 		t, err := catalog.Get(ctx, name)
 		if err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": err.Error(), "name": name})
+			respondErr(c, http.StatusInternalServerError, err) // 无行 → 404，其余为存储故障
 			return
 		}
 		if _, err := cfg.ToggleAgent(ctx, code, agentToolField(t.Kind), t.Name, involved); err != nil {

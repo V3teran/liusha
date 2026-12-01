@@ -29,7 +29,7 @@ describe('会话域 API', () => {
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,
         json: vi.fn().mockResolvedValue({
-          conversations: [{ ID: 'c1', Title: 'scan1', TaskID: 's1', Source: 'direct', CreatedAt: '2026-06-10T00:00:00Z', UpdatedAt: '2026-06-10T00:00:00Z' }],
+          conversations: [{ id: 'c1', title: 'scan1', task_id: 's1', source: 'direct', created_at: '2026-06-10T00:00:00Z', updated_at: '2026-06-10T00:00:00Z' }],
           has_more: true,
         }),
       })
@@ -84,7 +84,7 @@ describe('会话域 API', () => {
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,
         json: vi.fn().mockResolvedValue({
-          messages: [{ Seq: 1, ID: 'm1', ConversationID: 'c1', Role: 'user', Kind: 'message', Content: 'hi', Metadata: null, CreatedAt: '2026-06-10T00:00:00Z' }],
+          messages: [{ seq: 1, role: 'user', kind: 'message', content: 'hi', metadata: null, created_at: '2026-06-10T00:00:00Z' }],
         }),
       })
       ;(globalThis as any).fetch = mockFetch

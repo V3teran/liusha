@@ -58,6 +58,9 @@ type Deps struct {
 	// 停机中断续跑、僵尸回收重投），循环不能自行按任务反查（曾取最早的 run，续跑的
 	// 产出全部错记到早已结束的首个 run）。
 	AgentRunID string
+	// RunSeq 是这个 run 的序号（agent_run.seq，runner 开跑时从 run 行读到），随沙盒命令发出，沙盒
+	// 据此认出已被后继 run 接手的旧 run（见 sandbox.ExecRequest.RunSeq）。
+	RunSeq int64
 	// Scenario 是任务的场景块（scenario.Render，由 runner 按任务行的场景快照渲染；空 = 无场景）：
 	// 四个 agent 的系统提示词末尾拼同一份。与章程并列的独立输入，不拼进章程。
 	Scenario string
@@ -232,8 +235,10 @@ func (d *Deps) run(
 		runs:   d.Runs,
 		goal:   root.Goal(),
 		stopRun: func(reason string) {
-			lifecycle.Stop()
+			// 先登记停止原因再停 agents：停 agents 要等在途工作退出，这段时间里检测器若先按
+			// 别的结局（动作预算）结束，暂停或停止就被报成了另一种结局。
 			stack.detector.Abort(reason)
+			lifecycle.Stop()
 		},
 		onGoalChanged: func() {
 			stack.plannerAgent.RequestReplan("任务目标已被用户调整：按新目标重新规划（按旧目标排出、尚未开始的动作已撤回）", nil)
@@ -351,6 +356,9 @@ func (d *Deps) assembleStack(
 			Creds:        d.Creds,
 			Sandbox:      sb,         // command_run/browser_drive 依赖；nil 时这两个工具不注册
 			Skills:       skillsView, // skill_read 依赖；声明为空时不注册
+
+			// 沙盒命令带上 run 的序号（沙盒的 run 栅栏据此判定先后）
+			RunSeq: d.RunSeq,
 
 			// command_run 超时钳制与工具结果窗口（系统配置 runtime 组快照）
 			StepToolTimeoutSeconds: d.ToolLimits.StepToolTimeoutSeconds,
@@ -534,7 +542,9 @@ func (d *Deps) buildExecutorAgent(
 		EventBus:    d.EventBus,
 		Logger:      d.Logger.With().Str("component", "executor_agent").Logger(),
 		MaxParallel: d.ActionParallelism, // open 动作并发执行（浏览器已按 action 隔离 tab）
-		Activity:    activity,
+		// 动作预算在派发处封顶；完成检测器按同一预算收尾（MaxActions）
+		ActionBudget: d.MaxActionsPerTask,
+		Activity:     activity,
 		StallTimeout: executor.StallTimeout(d.stepLLMTimeout(),
 			time.Duration(d.ToolLimits.StepToolTimeoutSeconds)*time.Second),
 	})

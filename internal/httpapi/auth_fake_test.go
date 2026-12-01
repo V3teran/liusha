@@ -79,9 +79,13 @@ func (f *fakeAuthStore) AccountByUsername(_ context.Context, username string) (a
 }
 
 // CreateSession 签发自增 token。
-func (f *fakeAuthStore) CreateSession(_ context.Context, accountID int64) (string, time.Time, error) {
+func (f *fakeAuthStore) CreateSession(_ context.Context, acct auth.Account) (string, time.Time, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.account == nil || f.account.ID != acct.ID || f.account.PasswordHash != acct.PasswordHash {
+		return "", time.Time{}, auth.ErrCredentialsChanged
+	}
+	accountID := acct.ID
 	f.seq++
 	token := "fake-token-" + strconv.Itoa(f.seq)
 	f.sessions[token] = auth.Session{

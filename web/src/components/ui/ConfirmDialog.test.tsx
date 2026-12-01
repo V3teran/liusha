@@ -12,7 +12,7 @@ describe('ConfirmDialog', () => {
         open
         onOpenChange={onOpenChange}
         title="停止任务"
-        message="任务将落终态，进行中的 agent 立即退出（可重新下发）。"
+        message="任务将落终态，进行中的智能体立即退出（可重新下发）。"
         confirmLabel="确认停止"
         danger
         onConfirm={onConfirm}
@@ -24,7 +24,7 @@ describe('ConfirmDialog', () => {
   it('打开时呈现标题、正文与确认按钮', () => {
     mount()
     expect(screen.getByText('停止任务')).toBeTruthy()
-    expect(screen.getByText('任务将落终态，进行中的 agent 立即退出（可重新下发）。')).toBeTruthy()
+    expect(screen.getByText('任务将落终态，进行中的智能体立即退出（可重新下发）。')).toBeTruthy()
     expect(screen.getByRole('button', { name: '确认停止' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '取消' })).toBeTruthy()
   })

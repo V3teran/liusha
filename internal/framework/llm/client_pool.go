@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -61,7 +62,50 @@ func (t *credentialTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	default:
 		r.Header.Set("Authorization", "Bearer "+t.key)
 	}
-	return t.next.RoundTrip(r)
+	resp, err := t.next.RoundTrip(r)
+	if err == nil && resp.StatusCode >= http.StatusBadRequest {
+		if c := responseCaptureFrom(req.Context()); c != nil {
+			c.record(resp.Header)
+		}
+	}
+	return resp, err
+}
+
+// responseCapture 记下一次调用里最后一个错误响应的响应头。OpenAI Chat Completions 的 SDK
+// 错误对象不带响应头，限流的恢复时刻（标准的 Retry-After 头）只能在传输层取：适配器在发请求
+// 的 ctx 上挂一个 responseCapture，包装错误时从这里读。
+type responseCapture struct {
+	mu     sync.Mutex
+	header http.Header
+}
+
+type responseCaptureKey struct{}
+
+// withResponseCapture 返回挂着新 responseCapture 的 ctx。
+func withResponseCapture(ctx context.Context) (context.Context, *responseCapture) {
+	c := &responseCapture{}
+	return context.WithValue(ctx, responseCaptureKey{}, c), c
+}
+
+func responseCaptureFrom(ctx context.Context) *responseCapture {
+	c, _ := ctx.Value(responseCaptureKey{}).(*responseCapture)
+	return c
+}
+
+func (c *responseCapture) record(h http.Header) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.header = h.Clone()
+}
+
+// Header 返回最后一个错误响应的响应头（没有时为 nil；对 nil 的 capture 同样安全）。
+func (c *responseCapture) Header() http.Header {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.header
 }
 
 // maxRedirects 与 net/http 默认上限一致。
@@ -167,6 +211,8 @@ func (p *ClientPool) GetOrCreateAnthropicMessages(baseURL, apiKey string, scheme
 	opts := []option.RequestOption{
 		option.WithAPIKey(apiKey), // SDK 前置校验需要；实际凭据头由 credentialTransport 统一改写
 		option.WithHTTPClient(p.newHTTPClient(apiKey, scheme)),
+		// 重试只在重试层做一处：SDK 自带的重试在退避期间占着在途名额，也不看额度窗口
+		option.WithMaxRetries(0),
 	}
 	if baseURL != "" {
 		opts = append(opts, option.WithBaseURL(baseURL))

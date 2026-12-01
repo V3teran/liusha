@@ -40,10 +40,15 @@ type Agent struct {
 	// 执行池：slots 是已派发（含认领中）的动作，workers 等在途执行收尾，
 	// slotFreed 唤醒补位，failures 把执行失败交回主循环判断是否致命。
 	slotsMu   sync.Mutex
-	slots     map[string]struct{}
+	slots     map[string]bool // 动作 ID → 是否已认领（预算只把占了位还没认领的另算一份）
 	workers   sync.WaitGroup
 	slotFreed chan struct{}
 	failures  chan error
+
+	// actionBudget 是动作预算（0 = 不限）。claimGate 让「读图上已执行数 + 数未认领的占位」
+	// 与「认领 + 标记已认领」互斥：否则一个认领恰好落在两次读之间，两边都不算它，派发会超出预算。
+	actionBudget int
+	claimGate    sync.RWMutex
 }
 
 // AgentConfig 配置 Agent
@@ -55,6 +60,9 @@ type AgentConfig struct {
 	EventBus    bus.EventBus
 	Logger      zerolog.Logger
 	MaxParallel int // 并发执行 action 上限（0/1=串行）
+	// ActionBudget 是动作预算：一个任务最多执行多少个动作（被认领过即算，跨 run 按图计数）；
+	// 0 = 不限。派发据它封顶——完成检测器的轮询只负责收尾，拦不住并发认领。
+	ActionBudget int
 
 	// Activity 是动作进展记录（工具拦截器与执行引擎写入，看门狗读取）；nil 时自建。
 	Activity *ActivityTracker
@@ -77,20 +85,21 @@ func NewAgent(cfg AgentConfig) *Agent {
 	}
 
 	return &Agent{
-		graph:       cfg.Graph,
-		executor:    cfg.Executor,
-		eventBus:    cfg.EventBus,
-		logger:      cfg.Logger.With().Str("agent", "executor").Logger(),
-		taskID:      cfg.TaskID,
-		agentRunID:  cfg.AgentRunID,
-		maxParallel: cfg.MaxParallel,
+		graph:        cfg.Graph,
+		executor:     cfg.Executor,
+		eventBus:     cfg.EventBus,
+		logger:       cfg.Logger.With().Str("agent", "executor").Logger(),
+		taskID:       cfg.TaskID,
+		agentRunID:   cfg.AgentRunID,
+		maxParallel:  cfg.MaxParallel,
+		actionBudget: cfg.ActionBudget,
 
 		activity:           cfg.Activity,
 		stallTimeout:       cfg.StallTimeout,
 		stallCheckInterval: cfg.StallCheckInterval,
 		inFlight:           map[string]inFlightAction{},
 
-		slots:     map[string]struct{}{},
+		slots:     map[string]bool{},
 		slotFreed: make(chan struct{}, 1),
 		failures:  make(chan error, cfg.MaxParallel),
 	}
@@ -166,13 +175,23 @@ func (a *Agent) dispatch(ctx context.Context) error {
 	sort.SliceStable(open, func(i, j int) bool {
 		return dispatchOrder(open[i], open[j], claimants)
 	})
+	remaining, err := a.budgetRemaining(ctx)
+	if err != nil {
+		return err
+	}
 	for _, action := range open {
+		if remaining == 0 {
+			return nil // 预算已用尽（含已占位还没认领的），收尾交给完成检测器
+		}
 		taken, full := a.reserveSlot(action.ID)
 		if full {
 			return nil
 		}
 		if !taken {
 			continue // 已在执行
+		}
+		if remaining > 0 {
+			remaining--
 		}
 		a.workers.Add(1)
 		go func(act explorationgraph.Node) {
@@ -215,6 +234,44 @@ func dispatchRank(action explorationgraph.Node, claimants map[string]bool) int {
 	}
 }
 
+// budgetRemaining 是本次派发还能开跑的动作数：预算减去图上已执行过的（被认领过即算，跨 run
+// 同一口径）与已占位还没认领的；-1 表示不限。单任务只有一个派发循环，占位只在这里增加。
+func (a *Agent) budgetRemaining(ctx context.Context) (int, error) {
+	if a.actionBudget <= 0 {
+		return -1, nil
+	}
+	a.claimGate.Lock()
+	defer a.claimGate.Unlock()
+	stats, err := a.graph.Stats(ctx, a.taskID)
+	if err != nil {
+		return 0, fmt.Errorf("统计已执行动作: %w", err)
+	}
+	a.slotsMu.Lock()
+	reserved := 0
+	for _, claimed := range a.slots {
+		if !claimed {
+			reserved++
+		}
+	}
+	a.slotsMu.Unlock()
+	return max(a.actionBudget-stats.ExecutedActions-reserved, 0), nil
+}
+
+// claim 认领动作并把它的占位标为已认领（与 budgetRemaining 的计数互斥，见 claimGate）。
+func (a *Agent) claim(ctx context.Context, actionID string) (bool, error) {
+	a.claimGate.RLock()
+	defer a.claimGate.RUnlock()
+	ok, err := a.graph.ClaimAction(ctx, a.taskID, actionID, a.agentRunID)
+	if ok {
+		a.slotsMu.Lock()
+		if _, reserved := a.slots[actionID]; reserved {
+			a.slots[actionID] = true
+		}
+		a.slotsMu.Unlock()
+	}
+	return ok, err
+}
+
 // reserveSlot 为动作占一个执行位：taken 表示占位成功，full 表示已无空位。
 func (a *Agent) reserveSlot(actionID string) (taken, full bool) {
 	a.slotsMu.Lock()
@@ -225,7 +282,7 @@ func (a *Agent) reserveSlot(actionID string) (taken, full bool) {
 	if len(a.slots) >= a.maxParallel {
 		return false, true
 	}
-	a.slots[actionID] = struct{}{}
+	a.slots[actionID] = false
 	return true, false
 }
 
@@ -264,7 +321,7 @@ func (a *Agent) executeAction(
 		Bool("urgent", action.Urgent).
 		Msg("开始执行 Action")
 
-	ok, err := a.graph.ClaimAction(ctx, a.taskID, action.ID, a.agentRunID)
+	ok, err := a.claim(ctx, action.ID)
 	if err != nil {
 		return fmt.Errorf("认领动作: %w", err)
 	}
@@ -321,6 +378,8 @@ func (a *Agent) executeAction(
 		to, reason = explorationgraph.StateFailed, stall.Error()
 	case execErr != nil:
 		to, reason = explorationgraph.StateFailed, execErr.Error()
+	case outcome == OutcomeFailed:
+		to, reason = explorationgraph.StateFailed, "执行者报告未能完成"
 	case outcome == OutcomeExhausted:
 		// 预算耗尽：有产出但没收敛，规划者与监察者据此区分「做完了」与「没做完」
 		to = explorationgraph.StateExhausted

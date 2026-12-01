@@ -19,25 +19,25 @@ var readCredentialsSchema = json.RawMessage(`{
   }
 }`)
 
-type readCredentialsTool struct {
+type credentialReadTool struct {
 	registry.BaseTool
 	deps Deps
 }
 
-func newReadCredentialsTool(deps Deps, timeout time.Duration) *readCredentialsTool {
-	t := &readCredentialsTool{deps: deps}
+func newCredentialReadTool(deps Deps, timeout time.Duration) *credentialReadTool {
+	t := &credentialReadTool{deps: deps}
 	t.SetTimeout(timeout)
 	return t
 }
 
-func (t *readCredentialsTool) Name() string      { return "credential_read" }
-func (t *readCredentialsTool) ShortDesc() string { return "读取本 host 预录入真实身份" }
-func (t *readCredentialsTool) Desc() string {
+func (t *credentialReadTool) Name() string      { return "credential_read" }
+func (t *credentialReadTool) ShortDesc() string { return "读取本 host 预录入真实身份" }
+func (t *credentialReadTool) Desc() string {
 	return "读取本 host 预录入的真实身份（cookie/token/body 字段），可直接拼请求做重放/越权测试。"
 }
-func (t *readCredentialsTool) Schema() json.RawMessage { return readCredentialsSchema }
+func (t *credentialReadTool) Schema() json.RawMessage { return readCredentialsSchema }
 
-func (t *readCredentialsTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
+func (t *credentialReadTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
 	var a struct {
 		Host string `json:"host"`
 	}
@@ -71,14 +71,7 @@ func (t *readCredentialsTool) Execute(ctx context.Context, args json.RawMessage)
 	if err != nil {
 		return registry.ToolResult{Error: fmt.Sprintf("credential_read: marshal failed: %v", err)}, nil
 	}
-	return registry.ToolResult{
-		Output: string(b),
-		Signal: &registry.Signal{
-			Kind:     registry.SignalCredentialDump,
-			ToolName: "credential_read",
-			Content:  fmt.Sprintf("返回 %d 条身份", len(identities)),
-		},
-	}, nil
+	return registry.ToolResult{Output: string(b)}, nil
 }
 
 // ─── credential_write ────────────────────────────────────────────────────────
@@ -106,27 +99,27 @@ var writeCredentialSchema = json.RawMessage(`{
   "required": ["host", "username", "credentials"]
 }`)
 
-type writeCredentialTool struct {
+type credentialWriteTool struct {
 	registry.BaseTool
 	deps Deps
 }
 
-func newWriteCredentialTool(deps Deps, timeout time.Duration) *writeCredentialTool {
-	t := &writeCredentialTool{deps: deps}
+func newCredentialWriteTool(deps Deps, timeout time.Duration) *credentialWriteTool {
+	t := &credentialWriteTool{deps: deps}
 	t.SetTimeout(timeout)
 	return t
 }
 
-func (t *writeCredentialTool) Name() string      { return "credential_write" }
-func (t *writeCredentialTool) ShortDesc() string { return "录入活凭证" }
-func (t *writeCredentialTool) Desc() string {
+func (t *credentialWriteTool) Name() string      { return "credential_write" }
+func (t *credentialWriteTool) ShortDesc() string { return "录入活凭证" }
+func (t *credentialWriteTool) Desc() string {
 	return "把刚拿到的活凭证录入本 host 凭证池，供同 task 下其他执行者共享复用。" +
 		"username 必须是该账号真实登录用户名（如 admin），禁止自造代号" +
 		"（admin-low、xxx_r2 这类后缀是噪声）；同一账号先 credential_read 查既有用户名并原样复用。"
 }
-func (t *writeCredentialTool) Schema() json.RawMessage { return writeCredentialSchema }
+func (t *credentialWriteTool) Schema() json.RawMessage { return writeCredentialSchema }
 
-func (t *writeCredentialTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
+func (t *credentialWriteTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
 	var a struct {
 		Host        string `json:"host"`
 		Username    string `json:"username"`

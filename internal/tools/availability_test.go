@@ -11,11 +11,11 @@ func TestInstalled(t *testing.T) {
 	if !CLIInstalled(inv, "nmap") || CLIInstalled(inv, "sqlmap") || CLIInstalled(inv, "unreported") {
 		t.Fatal("CLI 工具按沙盒上报判定，未上报视为未安装")
 	}
-	if FunctionInstalled(inv, DriveBrowser) {
+	if FunctionInstalled(inv, BrowserDrive) {
 		t.Fatal("浏览器不可用时 browser_drive 不可用")
 	}
 	inv.Browser.Installed = true
-	if !FunctionInstalled(inv, DriveBrowser) || !FunctionInstalled(inv, "http_request") {
+	if !FunctionInstalled(inv, BrowserDrive) || !FunctionInstalled(inv, "http_request") {
 		t.Fatal("浏览器可用时 browser_drive 可用；其余函数工具恒可用")
 	}
 }

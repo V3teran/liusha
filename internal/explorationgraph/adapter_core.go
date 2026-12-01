@@ -13,6 +13,8 @@ import (
 type Store struct {
 	graphStore core.GraphStore
 	pool       *pgxpool.Pool
+	// memVerifications 是内存后端（pool 为 nil，测试用）的验证审计链
+	memVerifications memVerificationLog
 }
 
 // newStore 用 Framework GraphStore 组装 Store。公共入口是 factory.go 的

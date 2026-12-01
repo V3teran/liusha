@@ -19,15 +19,18 @@ import (
 	"github.com/V3teran/liusha/internal/workspace"
 )
 
-// fakeAttachmentContext 是 会话→任务→批次 解析链的测试替身：会话 c1 关联 taskID（可空 = 纯聊天），
+// fakeAttachmentContext 是 会话→任务→批次 解析链的测试替身：会话 convC1 关联 taskID（可空 = 纯聊天），
 // 其它会话不存在。
 type fakeAttachmentContext struct {
 	taskID       string
 	assignmentID string
 }
 
+// convC1 是替身里唯一存在的会话。
+const convC1 = "c1c1c1c1-1111-2222-3333-444444444444"
+
 func (f *fakeAttachmentContext) GetConversation(_ context.Context, id string) (conversation.Conversation, error) {
-	if id != "c1" {
+	if id != convC1 {
 		return conversation.Conversation{}, fmt.Errorf("get conversation %s: %w", id, pgx.ErrNoRows)
 	}
 	return conversation.Conversation{ID: id, TaskID: f.taskID}, nil
@@ -92,7 +95,7 @@ func TestUploadAttachment_Pending(t *testing.T) {
 func TestUploadAttachment_ToInbox(t *testing.T) {
 	ctx := &fakeAttachmentContext{taskID: "0f0e0d0c-1111-2222-3333-444444444444", assignmentID: "abababab-1111-2222-3333-444444444444"}
 	r, _ := newAttachmentTestServer(t, 1<<20, ctx)
-	w := postAttachment(r, multipartBody("dict.txt", "password", map[string]string{"conversation_id": "c1"}))
+	w := postAttachment(r, multipartBody("dict.txt", "password", map[string]string{"conversation_id": convC1}))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("应 201，得 %d: %s", w.Code, w.Body.String())
 	}
@@ -104,7 +107,7 @@ func TestUploadAttachment_ToInbox(t *testing.T) {
 // TestUploadAttachment_UnknownConversation：上传到不存在的会话 404。
 func TestUploadAttachment_UnknownConversation(t *testing.T) {
 	r, _ := newAttachmentTestServer(t, 1<<20, &fakeAttachmentContext{})
-	w := postAttachment(r, multipartBody("dict.txt", "password", map[string]string{"conversation_id": "c-gone"}))
+	w := postAttachment(r, multipartBody("dict.txt", "password", map[string]string{"conversation_id": "c0c0c0c0-1111-2222-3333-444444444444"}))
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("会话不存在应 404，得 %d: %s", w.Code, w.Body.String())
 	}
@@ -113,7 +116,7 @@ func TestUploadAttachment_UnknownConversation(t *testing.T) {
 // TestUploadAttachment_PureChatToStaging：纯聊天会话（没有任务）暂存，等随消息下发时落位。
 func TestUploadAttachment_PureChatToStaging(t *testing.T) {
 	r, _ := newAttachmentTestServer(t, 1<<20, &fakeAttachmentContext{})
-	w := postAttachment(r, multipartBody("dict.txt", "password", map[string]string{"conversation_id": "c1"}))
+	w := postAttachment(r, multipartBody("dict.txt", "password", map[string]string{"conversation_id": convC1}))
 	if w.Code != http.StatusCreated || strings.Contains(w.Body.String(), "/inbox/") {
 		t.Fatalf("纯聊天会话应 201 且不落 inbox，得 %d: %s", w.Code, w.Body.String())
 	}
@@ -145,5 +148,25 @@ func TestUploadAttachment_Oversize413(t *testing.T) {
 		for _, e := range entries {
 			t.Fatalf("超限半成品应被清理，残留: %s", e)
 		}
+	}
+}
+
+// TestUploadAttachment_TotalBodyCapped：请求体上限管的是整个请求，不只是文件——取会话 ID 时
+// 解析表单若在挂上限之前，任意大的表单字段会被全量接收（内存与临时文件）。
+func TestUploadAttachment_TotalBodyCapped(t *testing.T) {
+	r, _ := newAttachmentTestServer(t, 8, &fakeAttachmentContext{})
+	big := strings.Repeat("x", multipartOverhead*2)
+	w := postAttachment(r, multipartBody("a.txt", "x", map[string]string{"padding": big}))
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("请求体超限应 413，得 %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// TestUploadAttachment_MalformedConversationID：表单里的会话 ID 不是 UUID → 400，不下沉成库错误 500。
+func TestUploadAttachment_MalformedConversationID(t *testing.T) {
+	r, _ := newAttachmentTestServer(t, 1<<20, &fakeAttachmentContext{})
+	w := postAttachment(r, multipartBody("a.txt", "x", map[string]string{"conversation_id": "not-a-uuid"}))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("畸形会话 ID 应 400，得 %d: %s", w.Code, w.Body.String())
 	}
 }

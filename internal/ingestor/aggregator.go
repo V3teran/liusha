@@ -123,6 +123,26 @@ func (a *aggregator) claimAndReset(ctx context.Context, host string) (bool, erro
 	return true, nil
 }
 
+// reopen 为某 host 积压的剩余流量重开窗口：计数取剩余量、首条时间取现在、登记进活跃集。
+//
+// claimAndReset 在领取之前就清了窗口：锁存续期间积压超过一批时，领完一批的剩余行已不在任何
+// 窗口里——新流量不来，阈值与超时补偿都不会再触发它们。重开后新流量在剩余量上累加触发，没有
+// 新流量时超时补偿在一个窗口时长后兜住。计数以库里的剩余量为准，覆盖锁存续期间新流量累加的值
+// （那些行已落库、已数在剩余量里）。
+func (a *aggregator) reopen(ctx context.Context, host string, count int64) error {
+	ttl := 2 * a.window
+	nowMs := time.Now().UnixMilli()
+	if _, err := a.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		p.Set(ctx, a.countKey(host), count, ttl)
+		p.Set(ctx, a.firstKey(host), nowMs, ttl)
+		p.SAdd(ctx, a.hostsKey(), host)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("agg reopen %s: %w", host, err)
+	}
+	return nil
+}
+
 // sweepExpired 遍历活跃 host 集，返回窗口已超 window 时长、应超时触发建 task 的 host 列表。
 //
 // 这是"超时补偿"的时钟源（observe 的超时判定只在有新流量时才被求值，静默 host 需靠它兜底）。

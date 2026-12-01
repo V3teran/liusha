@@ -167,7 +167,7 @@ describe('CredentialsPage（列表形态）', () => {
     await waitFor(() => expect(countText('共 1 条')).toBeTruthy())
     expect(mockedList).toHaveBeenLastCalledWith('guest-tk', 1, 10)
     expect((screen.getByRole('combobox', { name: '每页条数' }) as HTMLSelectElement).value).toBe('10')
-    expect((screen.getByPlaceholderText('搜索主机 / 用户名 / 键 / 值…') as HTMLInputElement).value).toBe('guest-tk')
+    expect((screen.getByRole('textbox', { name: '搜索凭证' }) as HTMLInputElement).value).toBe('guest-tk')
   })
 
   it('页码越界（如删掉末页最后一条）退回最后一页', async () => {
@@ -190,7 +190,7 @@ describe('CredentialsPage（列表形态）', () => {
     renderPage()
     await screen.findByText(`Cookie: ${PLAINTEXT}`)
 
-    const box = screen.getByPlaceholderText('搜索主机 / 用户名 / 键 / 值…')
+    const box = screen.getByRole('textbox', { name: '搜索凭证' })
     await user.type(box, 'guest-tk')
     // 停顿后交给服务端检索：只剩 b.com/guest 身份，计数是匹配总数
     await waitFor(() => expect(countText('共 1 条')).toBeTruthy())
@@ -237,4 +237,80 @@ describe('CredentialsPage（列表形态）', () => {
     )
   })
 
+  // 会话身份是系统保留名，写入接口拒绝（400）：给出编辑入口只会让用户的输入悄悄消失
+  it('会话身份只读：没有编辑与单条删除入口，整条删除仍可用', async () => {
+    renderPage()
+    await screen.findByText('Cookie: sess-t1-cookie')
+    expect(screen.getAllByTitle('点击编辑角色')).toHaveLength(2)
+    expect(screen.getAllByTitle('点击编辑此凭证（原始 HTTP 行）')).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: '添加凭证' })).toHaveLength(2)
+    expect(screen.getByRole('button', { name: '删除用户名 task:t1:session 的凭证' })).toBeInTheDocument()
+  })
+
+  // 写入失败要看得见原因，输入不丢：编辑框在提交时已收起，结果走通知，草稿回到编辑框
+  it('行内编辑保存失败：通知后端原因，编辑框带着草稿回来', async () => {
+    mockedSaveIdentity.mockRejectedValue(new Error('凭证格式不对'))
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(`Cookie: ${PLAINTEXT}`)
+
+    fireEvent.click((await screen.findAllByTitle('点击编辑角色'))[0])
+    const input = await screen.findByDisplayValue('admin')
+    await user.clear(input)
+    await user.type(input, 'root{Enter}')
+
+    expect(await screen.findByText(/凭证格式不对/)).toBeInTheDocument()
+    expect(await screen.findByDisplayValue('root')).toBeInTheDocument()
+  })
+
+  it('录入保存失败：就地显示后端原因，表单保留', async () => {
+    mockedSaveIdentity.mockRejectedValue(new Error('主机格式不对'))
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(`Cookie: ${PLAINTEXT}`)
+
+    await user.click(screen.getByRole('button', { name: /录入/ }))
+    await user.type(await screen.findByPlaceholderText('目标 host:port'), 'c.com')
+    await user.type(screen.getByPlaceholderText('用户名'), 'bob')
+    await user.type(screen.getByPlaceholderText('Cookie: PHPSESSID=…（或 [query] token: xxx）'), 'Cookie: x{Enter}')
+
+    expect(await screen.findByText(/主机格式不对/)).toBeInTheDocument()
+    expect(screen.getByDisplayValue('bob')).toBeInTheDocument()
+  })
+
+  it('整条删除失败：通知后端原因', async () => {
+    mockedDeleteIdentity.mockRejectedValue(new Error('凭证库不可用'))
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: '删除用户名 guest 的凭证' }))
+    await user.click(await screen.findByRole('button', { name: '确认删除' }))
+    expect(await screen.findByText(/凭证库不可用/)).toBeInTheDocument()
+  })
+
+  // 身份有多条凭证时删其中一条同样不可恢复，与删最后一条一样要确认
+  it('删除多条凭证中的一条：先确认，取消即不写', async () => {
+    mockedList.mockImplementation(() =>
+      Promise.resolve({
+        items: [{ host: 'a.com', ...makeIdentity({ credentials: [
+          { type: 'headers', key: 'Cookie', value: 'c1' },
+          { type: 'headers', key: 'Authorization', value: 'Bearer t' },
+        ] }) }],
+        total: 1,
+      }),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: '删除凭证 Cookie' }))
+    await user.click(await screen.findByRole('button', { name: '取消' }))
+    expect(mockedSaveIdentity).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: '删除凭证 Cookie' }))
+    await user.click(await screen.findByRole('button', { name: '确认删除' }))
+    await waitFor(() =>
+      expect(mockedSaveIdentity).toHaveBeenCalledWith(
+        'a.com',
+        expect.objectContaining({ credentials: [expect.objectContaining({ key: 'Authorization' })] }),
+      ),
+    )
+  })
 })

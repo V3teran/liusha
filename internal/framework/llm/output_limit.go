@@ -50,14 +50,19 @@ func (l *OutputLimit) rejected(err error, sent int) (int, bool) {
 }
 
 // OutputLimitRejected 判定上游是否因为输出上限过大而拒绝了这次请求：400 且错误点名了输出上限
-// 字段。各家的说法不一（must be at most、less than or equal to、greater than the maximum……），只认
-// 字段名——它是我们自己送上去的，不会与别的拒绝理由混。
+// 字段。各家对「过大」的说法不一（must be at most、less than or equal to、greater than the
+// maximum……），只认字段名——它是我们自己送上去的。唯一要排除的是「不支持这个字段」（推理模型
+// 不认 max_tokens、要 max_completion_tokens）：它同样点名字段，该做的却是换字段；当成过大会把
+// 上限一路减半到下限，并记住这个下限。
 func OutputLimitRejected(err error) bool {
 	var he *HTTPError
 	if !errors.As(err, &he) || he.Code != http.StatusBadRequest {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
+	if fieldUnsupported(msg) {
+		return false
+	}
 	for _, field := range [...]string{"max_tokens", "max_completion_tokens", "max_output_tokens"} {
 		if strings.Contains(msg, field) {
 			return true

@@ -57,11 +57,11 @@ func TestMergeRoleUsage(t *testing.T) {
 		},
 	)
 	want := []roleUsage{
-		{Role: "executor", Tokens: tokenUsage{In: 100, Out: 20}, LLMInvocations: 4, LLMLatencyMs: 900, ToolInvocations: 5, ToolDurationMs: 700},
-		{Role: "planner", Tokens: tokenUsage{In: 50}, LLMInvocations: 2},
+		{Role: "executor", Tokens: tokenUsage{In: 100, Out: 20}, LLMInvocationCount: 4, LLMLatencyMs: 900, ToolInvocationCount: 5, ToolDurationMs: 700},
+		{Role: "planner", Tokens: tokenUsage{In: 50}, LLMInvocationCount: 2},
 		// 历史压缩与监察者的调用一样多（各 1 次），按角色名排
-		{Role: "compaction", Tokens: tokenUsage{In: 10}, LLMInvocations: 1},
-		{Role: "monitor", ToolInvocations: 1, ToolDurationMs: 5},
+		{Role: "compaction", Tokens: tokenUsage{In: 10}, LLMInvocationCount: 1},
+		{Role: "monitor", ToolInvocationCount: 1, ToolDurationMs: 5},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("按调用方分组合计不符：\n得   %#v\n期望 %#v", got, want)

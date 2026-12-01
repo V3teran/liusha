@@ -242,3 +242,45 @@ func TestStore_Heartbeat(t *testing.T) {
 		t.Fatal("已结束的 run 不应被续约写成刚活过")
 	}
 }
+
+// 回收以「心跳仍过期」为前置：恢复监控扫描到过期心跳之后、回收之前，run 若刚续约
+// （长操作结束、新调用开始），回收必须落空——否则一个活着的 run 会被判停摆、任务被重投，
+// 新旧两轮同时在一个任务上跑。
+func TestStore_ReclaimStale(t *testing.T) {
+	ctx := context.Background()
+	s, taskID := setup(t)
+	id, err := s.Create(ctx, NewParams{TaskID: taskID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRunning(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+
+	// 心跳新鲜（扫描之后刚续约）：不回收
+	ok, err := s.ReclaimStale(ctx, id, StatusError, time.Minute)
+	if err != nil || ok {
+		t.Fatalf("心跳新鲜的 run 不应被回收，得 ok=%v err=%v", ok, err)
+	}
+	if got, _ := s.GetByID(ctx, id); got.Status != StatusRunning {
+		t.Fatalf("应仍为 running，得 %s", got.Status)
+	}
+
+	// 心跳过期：回收
+	if _, err := s.pool.Exec(ctx, `UPDATE agent_run SET heartbeat_at = now() - interval '10 minutes' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	ok, err = s.ReclaimStale(ctx, id, StatusError, time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("心跳过期的 run 应被回收，得 ok=%v err=%v", ok, err)
+	}
+	if got, _ := s.GetByID(ctx, id); got.Status != StatusError {
+		t.Fatalf("应落 error，得 %s", got.Status)
+	}
+
+	// 已落定的 run：不再回收
+	ok, err = s.ReclaimStale(ctx, id, StatusAborted, time.Minute)
+	if err != nil || ok {
+		t.Fatalf("已落定的 run 不应再被回收，得 ok=%v err=%v", ok, err)
+	}
+}

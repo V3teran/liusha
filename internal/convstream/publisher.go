@@ -1,6 +1,6 @@
 // Package convstream 用 Redis Pub/Sub 做 agent 过程事件的实时管道。
 //
-// 数据流（见记忆 project_phaseb_sse_arch）：runner 跑 agent 时把过程事件 publish 到
+// 数据流：runner 跑 agent 时把过程事件 publish 到
 // channel `liusha:conversation:{conversationID}`；api 的 SSE handler subscribe 同 channel 转发给前端。
 //
 // 职责单一——只做实时广播，不持久化：PG 的 conversation message（internal/conversation）才是

@@ -5,13 +5,15 @@ package explorationgraph
 import (
 	"context"
 	"errors"
-	"github.com/V3teran/liusha/internal/dbtest"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/V3teran/liusha/internal/dbtest"
 	"github.com/V3teran/liusha/internal/framework/core"
 )
 
@@ -157,7 +159,7 @@ func TestActionHangsOnDirectionPostgres(t *testing.T) {
 	assert.Equal(t, map[string]string{underID: liveID, fallbackID: rootID}, ownership)
 }
 
-// TestTransitionStateKeepsIdentityPostgres 锁定 PG 端的元数据合并语义：带原因的
+// TestRejectAndWatermarkKeepIdentityPostgres 锁定 PG 端的元数据合并语义：带原因的
 // 否决与分析水位都只合并各自的键（state_reason / rejected_by、analyzed）：整体替换
 // metadata 会抹掉节点的来源、优先级等身份字段，而内存后端是合并语义，单测看不出来。
 func TestRejectAndWatermarkKeepIdentityPostgres(t *testing.T) {
@@ -420,4 +422,105 @@ func pgBasis(t *testing.T, store *Store, taskID string) GoalBasis {
 	basis, err := store.GoalBasis(context.Background(), taskID)
 	require.NoError(t, err)
 	return basis
+}
+
+// 并发的修订（新旧 run 短暂重叠时各自规划）对同一条线索的处置互斥：同时认领只有一个动作
+// 跟进它，一边认领、一边关闭也只有一方成立——落空的一方按失效引用剔除，修订的其余部分照常
+// 落图。待深挖在修订开始时读取，两次修订都读到它待深挖时，提交前须在线索上互斥地重判。
+func TestRevisePlanLeadDispositionIsExclusivePostgres(t *testing.T) {
+	if testing.Short() {
+		t.Skip("跳过集成测试")
+	}
+	ctx := context.Background()
+	pool := setupTestDB(t)
+	defer pool.Close()
+	store := NewStore(pool)
+	open := StateOpen
+
+	setup := func(t *testing.T) (taskID, leadID string) {
+		taskID, leadID = uuid.NewString(), uuid.NewString()
+		dbtest.SeedTask(t, pool, taskID)
+		_, err := store.CreateNode(ctx, Node{ID: uuid.NewString(), TaskID: taskID, Kind: core.KindObjective,
+			State: &open, SourceType: SourceUser, Content: []byte(`{"description":"root"}`)})
+		require.NoError(t, err)
+		_, err = store.CreateNode(ctx, Node{ID: leadID, TaskID: taskID, Kind: core.KindObservation,
+			SourceType: SourceExecutor, Content: []byte(`{"category":"access","statement":"探通一条路"}`),
+			Lead: &LeadSpec{Next: "n", Question: "q", Potential: "p"}})
+		require.NoError(t, err)
+		return taskID, leadID
+	}
+	action := func(taskID string) Node {
+		return Node{ID: uuid.NewString(), TaskID: taskID, Kind: core.KindAction, State: &open,
+			SourceType: SourcePlanner, Content: []byte(`{"instruction":"深挖"}`)}
+	}
+	// concurrently 让几次修订读完快照后一起提交（各自的快照里线索都待深挖）
+	concurrently := func(t *testing.T, taskID string, revs []PlanRevision) []error {
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		errs := make([]error, len(revs))
+		for i := range revs {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				_, errs[i] = store.RevisePlan(ctx, taskID, revs[i])
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		return errs
+	}
+	pursuers := func(t *testing.T, taskID, leadID string) int {
+		edges, err := store.ListEdgesByTask(ctx, taskID)
+		require.NoError(t, err)
+		n := 0
+		for _, e := range edges {
+			if e.Rel == RelPursues && e.DstID == leadID {
+				n++
+			}
+		}
+		return n
+	}
+
+	t.Run("同时认领只有一个动作跟进", func(t *testing.T) {
+		for round := 0; round < 5; round++ {
+			taskID, leadID := setup(t)
+			basis := pgBasis(t, store, taskID)
+			revs := make([]PlanRevision, 6)
+			for i := range revs {
+				revs[i] = PlanRevision{Basis: basis, AddedActions: []ActionDraft{{Node: action(taskID), Pursues: []string{leadID}}}}
+			}
+			for _, err := range concurrently(t, taskID, revs) {
+				require.NoError(t, err, "落空的认领只剔除引用，不拖垮修订")
+			}
+			require.Equal(t, 1, pursuers(t, taskID, leadID), "第 %d 轮", round)
+			actions, err := store.ListNodesByKind(ctx, taskID, core.KindAction)
+			require.NoError(t, err)
+			assert.Len(t, actions, len(revs), "各次修订的动作照常落图")
+		}
+	})
+
+	t.Run("认领与关闭只有一方成立", func(t *testing.T) {
+		for round := 0; round < 5; round++ {
+			taskID, leadID := setup(t)
+			basis := pgBasis(t, store, taskID)
+			revs := []PlanRevision{
+				{Basis: basis, AddedActions: []ActionDraft{{Node: action(taskID), Pursues: []string{leadID}}}},
+				{Basis: basis, ClosedLeads: []LeadClosing{{LeadID: leadID, Kind: ClosureNotWorth, Reason: "不值得"}}},
+				{Basis: basis, AddedActions: []ActionDraft{{Node: action(taskID), Pursues: []string{leadID}}}},
+				{Basis: basis, ClosedLeads: []LeadClosing{{LeadID: leadID, Kind: ClosureOutOfScope, Reason: "超出范围"}}},
+			}
+			for _, err := range concurrently(t, taskID, revs) {
+				require.NoError(t, err)
+			}
+			lead, err := store.GetNode(ctx, leadID)
+			require.NoError(t, err)
+			n := pursuers(t, taskID, leadID)
+			if lead.LeadClosed != nil {
+				assert.Zero(t, n, "第 %d 轮：已关闭的线索不得有动作跟进", round)
+			} else {
+				assert.Equal(t, 1, n, "第 %d 轮：没关闭则恰有一个动作跟进", round)
+			}
+		}
+	})
 }

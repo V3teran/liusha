@@ -43,9 +43,9 @@ func (s *Store) Create(ctx context.Context, p NewParams) (Task, error) {
 	var t Task
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
-			INSERT INTO task (assignment_id, goal, target_host, status, scenario, scenario_name, scenario_body)
-			VALUES ($1, $2, $3, 'active', $4, $5, $6)
-			RETURNING `+colsSelect, append([]any{p.AssignmentID, p.Goal, targetHostOf(p.Goal)}, scenarioArgs(p.Scenario)...)...)
+			INSERT INTO task (id, assignment_id, goal, target_host, status, scenario, scenario_name, scenario_body)
+			VALUES (COALESCE(NULLIF($7, '')::uuid, gen_random_uuid()), $1, $2, $3, 'active', $4, $5, $6)
+			RETURNING `+colsSelect, append(append([]any{p.AssignmentID, p.Goal, targetHostOf(p.Goal)}, scenarioArgs(p.Scenario)...), p.ID)...)
 		if err := scan(row, &t); err != nil {
 			return err
 		}

@@ -10,7 +10,7 @@ import (
 
 // stallWindowTicks 是停滞判定所需的连续无变化 tick 数（15s/tick）。
 // 单个 action 的长 ReAct 执行期间图不变但 LLM/工具在推进，图无变化
-// 本身不构成停滞证据；叠加活动信号（下述 activityIdle）后延长窗口
+// 本身不构成停滞证据；叠加活动信号（下述 runIdle）后延长窗口
 // 只影响真正的死亡编排的检出延迟。
 const stallWindowTicks = 40 // 40 tick × 15s = 10 分钟
 
@@ -40,31 +40,44 @@ func runIdle(ctx context.Context, api taskAPI, taskID string, logger *zerolog.Lo
 	return live && time.Since(run.HeartbeatAt) >= heartbeatIdleWindow
 }
 
-// terminateAndAwait 走公开 API 下发 terminate 并等待任务落终态，返回最终状态。
-// 下发与前端同一控制端点（验收路径 = 用户路径），等待走 task.status——
-// 控制下发 → 停机传播 → 四 agent 退出 → 终态落库的整条链路都在验收内。
+// terminateAndAwait 走公开 API 下发 terminate 并等待停机完成（见 awaitStopped），返回最终状态。
+// 下发与前端同一控制端点（验收路径 = 用户路径）。
 func terminateAndAwait(ctx context.Context, api taskAPI, taskID string, logger *zerolog.Logger) (string, error) {
 	if err := controlTask(api.base, api.session, taskID, "terminate"); err != nil {
 		return "", fmt.Errorf("下发 terminate 失败: %w", err)
 	}
 	logger.Info().Str("task_id", taskID).Msg("已下发 terminate，等待优雅停机")
+	return awaitStopped(ctx, api, taskID, terminateGracePeriod, terminateWaitInterval, logger)
+}
 
-	deadline := time.Now().Add(terminateGracePeriod)
+// awaitStopped 等到任务落终态、且没有存活的 run。停止接口同步写任务行，runner 之后才经任务行
+// 监视察觉、让四 agent 退出并落定 run 行：只看任务状态，停机链路卡住也会被当成收住了。
+// 控制下发 → 停机传播 → 四 agent 退出 → run 收尾的整条链路因此都在验收内。
+func awaitStopped(ctx context.Context, api taskAPI, taskID string, grace, interval time.Duration, logger *zerolog.Logger) (string, error) {
+	deadline := time.Now().Add(grace)
+	status := ""
 	for time.Now().Before(deadline) {
-		status, err := api.Status(ctx, taskID)
-		if err != nil {
+		var err error
+		if status, err = api.Status(ctx, taskID); err != nil {
 			return "", fmt.Errorf("查询任务状态失败: %w", err)
 		}
 		if status != "active" {
-			return status, nil
+			_, live, err := api.LiveRun(ctx, taskID)
+			if err != nil {
+				return "", fmt.Errorf("查询任务当前 run 失败: %w", err)
+			}
+			if !live {
+				return status, nil
+			}
+			logger.Debug().Str("task_id", taskID).Str("status", status).Msg("任务已落终态，等这轮 run 退出")
 		}
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
-		case <-time.After(terminateWaitInterval):
+		case <-time.After(interval):
 		}
 	}
-	return "active", fmt.Errorf("任务在 %v 内未落终态（停机链路卡死）", terminateGracePeriod)
+	return status, fmt.Errorf("任务在 %v 内未停下（状态 %q，或 run 仍在途：停机链路卡死）", grace, status)
 }
 
 // pollTaskWithGraphStats 轮询任务直到满足验收标准，随后经控制 API 优雅终止

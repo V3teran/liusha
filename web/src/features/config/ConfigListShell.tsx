@@ -98,12 +98,13 @@ export function ConfigListShell({
       >
         {search && (
           <SearchInput
-            className="w-64"
             value={search.value}
             onChange={search.onChange}
             onSubmit={search.onSubmit}
             onRefresh={search.onRefresh}
             placeholder={search.placeholder ?? '搜索'}
+            // 读屏名带上资源名（「搜索技能」）：缺省的「搜索」说不出搜的是什么
+            ariaLabel={`搜索${noun}`}
           />
         )}
       </FilterBar>

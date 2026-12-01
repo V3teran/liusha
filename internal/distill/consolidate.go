@@ -209,8 +209,8 @@ func resolveTargets(raw []string, refs map[string]corpus.Entry) (targets []corpu
 	return targets, ""
 }
 
-// apply 落定一条候选的整合结论。改写（修订、合并）不成立——目标是人工内容、其间被改过、
-// 已被本次前面的候选改写、或改写内容不合法——时改为新增：两者的内容并不相同，不能算作印证。
+// apply 落定一条候选的整合结论。改写（修订、合并）不成立时改为新增（见 tryRewrite）：两者
+// 的内容并不相同，不能算作印证。
 func (s *Service) apply(ctx context.Context, tk task.Task, scope corpus.Scope, c candidate, d decision, rewritten map[string]string, out *Outcome) error {
 	if d.action == actionConfirm {
 		id := d.targets[0].ID
@@ -224,24 +224,63 @@ func (s *Service) apply(ctx context.Context, tk task.Task, scope corpus.Scope, c
 		return nil
 	}
 	if d.action == actionRevise || d.action == actionMerge {
-		err := s.rewrite(ctx, tk, d, rewritten)
-		if err == nil {
-			for _, t := range d.targets {
-				rewritten[t.ID] = d.targets[0].ID
-			}
+		applied, err := s.tryRewrite(ctx, tk, scope, c, d, rewritten)
+		if err != nil {
+			return err
+		}
+		if applied {
 			if d.action == actionMerge {
 				out.Merged += len(d.targets) - 1
 			}
 			out.Revised++
 			return nil
 		}
-		if !errors.Is(err, corpus.ErrAuthored) && !errors.Is(err, corpus.ErrStale) &&
-			!errors.Is(err, corpus.ErrInvalid) && !errors.Is(err, corpus.ErrDuplicate) {
-			return err
-		}
-		s.logger.Info().Err(err).Str("action", d.action).Msg("改写不成立，候选改为新增")
 	}
 	return s.add(ctx, tk, scope, c.lesson, out)
+}
+
+// tryRewrite 落一次改写（修订、合并），报告是否落定。改写不成立（适用范围不同、目标是人工
+// 内容、其间被改过、已被本次前面的候选改写、或改写内容不合法）时返回 false，调用方改为新增。
+func (s *Service) tryRewrite(ctx context.Context, tk task.Task, scope corpus.Scope, c candidate, d decision, rewritten map[string]string) (bool, error) {
+	if !rewriteKeepsScope(scope, c.lesson, d.targets) {
+		s.logger.Info().Str("action", d.action).Msg("候选与目标条目的适用范围不同，候选改为新增")
+		return false, nil
+	}
+	err := s.rewrite(ctx, tk, d, rewritten)
+	switch {
+	case err == nil:
+		for _, t := range d.targets {
+			rewritten[t.ID] = d.targets[0].ID
+		}
+		return true, nil
+	case errors.Is(err, corpus.ErrAuthored), errors.Is(err, corpus.ErrStale),
+		errors.Is(err, corpus.ErrInvalid), errors.Is(err, corpus.ErrDuplicate):
+		s.logger.Info().Err(err).Str("action", d.action).Msg("改写不成立，候选改为新增")
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// lessonScenario 是一条候选的适用范围：依赖场景规定的归任务的场景，否则为通用（nil）。
+func lessonScenario(scope corpus.Scope, l Lesson) *string {
+	if l.Scoped {
+		return scope.Scenario
+	}
+	return nil
+}
+
+// rewriteKeepsScope 报告候选能否改写这些目标条目：改写保留目标条目的适用范围，所以只在
+// 两者相同时成立——场景专属的候选改写通用条目，别的场景与无场景的任务就会读到只在原场景
+// 成立的内容；通用的候选改写场景条目，则把它的内容窄化到一个场景。
+func rewriteKeepsScope(scope corpus.Scope, l Lesson, targets []corpus.Entry) bool {
+	want := lessonScenario(scope, l)
+	for _, t := range targets {
+		if (want == nil) != (t.Scenario == nil) || (want != nil && *want != *t.Scenario) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) rewrite(ctx context.Context, tk task.Task, d decision, rewritten map[string]string) error {
@@ -258,10 +297,7 @@ func (s *Service) rewrite(ctx context.Context, tk task.Task, d decision, rewritt
 
 // add 写入一条新知识并记下本任务的印证；正文与已有条目一字不差时只记印证。
 func (s *Service) add(ctx context.Context, tk task.Task, scope corpus.Scope, l Lesson, out *Outcome) error {
-	draft := corpus.Draft{Title: l.Title, Content: l.Content, Source: corpus.SourceAgent}
-	if l.Scoped {
-		draft.Scenario = scope.Scenario
-	}
+	draft := corpus.Draft{Title: l.Title, Content: l.Content, Source: corpus.SourceAgent, Scenario: lessonScenario(scope, l)}
 	e, err := s.corpus.Create(ctx, draft)
 	var dup *corpus.DuplicateError
 	switch {

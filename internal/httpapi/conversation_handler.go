@@ -173,7 +173,8 @@ func deleteConversationHandler(api ConversationDeleter) gin.HandlerFunc {
 // maxConversationTitleRunes 手动重命名标题上限（rune 计）。与 dispatch.BriefTitle 自动摘要的 40 留同量级余量。
 const maxConversationTitleRunes = 80
 
-// ConversationRenamer 重命名会话标题（*conversation.Store 满足）。小接口、可选注册（同 Deleter）。
+// ConversationRenamer 重命名会话标题（*conversation.Store 满足；改过的标题记为人工，自动生成的
+// 标题不再覆盖）。小接口、可选注册（同 Deleter）。
 type ConversationRenamer interface {
 	SetTitle(ctx context.Context, id, title string) error
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { FieldOverride } from '@/api/types'
-import { hunks, lineDiff } from '@/lib/lineDiff'
+import { hunks, lineDiff } from './lineDiff'
 import { staleOf } from '@/lib/override'
 
 // 字段的自定义状态条：渲染在字段控件下方，说明「这一项是否偏离出厂、出厂是否已更新」，

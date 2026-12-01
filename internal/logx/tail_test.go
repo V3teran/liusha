@@ -61,8 +61,8 @@ func TestReadLogsInitial(t *testing.T) {
 	if last.Fields["task_id"] != "t-1" {
 		t.Errorf("业务键应收进 fields: %+v", last.Fields)
 	}
-	if res.Cursors["api"] <= last.Offset {
-		t.Errorf("游标应越过最后一行行首: cursor=%d offset=%d", res.Cursors["api"], last.Offset)
+	if res.Cursors["api"].Offset <= last.Offset {
+		t.Errorf("游标应越过最后一行行首: cursor=%d offset=%d", res.Cursors["api"].Offset, last.Offset)
 	}
 	if len(res.Reset) != 0 || len(res.Truncated) != 0 {
 		t.Errorf("冷读不该有 reset/truncated: %+v", res)
@@ -129,7 +129,7 @@ func TestReadLogsPartialTrailingLine(t *testing.T) {
 	_, _ = f.WriteString(`,"message":"迟到行"}` + "\n")
 	_ = f.Close()
 
-	res2, err := r.ReadLogs(ReadQuery{Processes: []string{"api"}, Limit: 100, Cursors: map[string]int64{"api": pending}})
+	res2, err := r.ReadLogs(ReadQuery{Processes: []string{"api"}, Limit: 100, Cursors: map[string]Cursor{"api": pending}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +163,41 @@ func TestReadLogsRotationReset(t *testing.T) {
 	}
 	if len(res.Entries) != 1 || res.Entries[0].Message != "轮转后" {
 		t.Errorf("reset 后应返回整段新内容: %+v", res.Entries)
+	}
+}
+
+// 轮转成一个比旧游标更长的新文件（lumberjack 改名旧文件、新建同名文件；页面后台暂停轮询很久后
+// 新文件已长过旧游标）：单看「文件比游标短」认不出，旧游标会落进新文件中间、漏掉开头且不提示。
+// 游标带文件身份，身份不符即从新文件开头读并置 reset。
+func TestReadLogsRotationIntoLongerFileResets(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "serve", []string{
+		logLine("2026-01-01T10:00:01Z", "info", "serve", "1@h", "s/a.go:1", "轮转前"),
+	})
+	r := NewReader(dir)
+	first, err := r.ReadLogs(ReadQuery{Processes: []string{"serve"}, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 轮转：旧文件改名为备份，新建同名文件，且新文件写得比旧游标更长
+	if err := os.Rename(filepath.Join(dir, "serve.log"), filepath.Join(dir, "serve-2026-01-01T10-30-00.000.log")); err != nil {
+		t.Fatal(err)
+	}
+	writeLog(t, dir, "serve", []string{
+		logLine("2026-01-01T11:00:00Z", "info", "serve", "1@h", "s/b.go:2", "新文件第一条xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
+		logLine("2026-01-01T11:00:01Z", "info", "serve", "1@h", "s/c.go:3", "新文件第二条xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
+	})
+
+	res, err := r.ReadLogs(ReadQuery{Processes: []string{"serve"}, Limit: 100, Cursors: first.Cursors})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Reset) != 1 || res.Reset[0] != "serve" {
+		t.Errorf("文件身份变了应置 reset: %+v", res.Reset)
+	}
+	if len(res.Entries) != 2 || res.Entries[0].Message != "新文件第一条xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" {
+		t.Errorf("应从新文件开头读，不漏开头: %+v", res.Entries)
 	}
 }
 

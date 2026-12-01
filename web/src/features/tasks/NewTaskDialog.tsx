@@ -12,6 +12,7 @@ import { FIELD_LABEL_CLASS, INPUT_CLASS } from '@/components/ui/control'
 import { ScenarioSelect } from '@/features/scenarios/ScenarioSelect'
 import { DialogClose } from '@/components/ui/DialogClose'
 import { InlineError } from '@/components/ui/InlineError'
+import { toast } from '@/components/ui/toast'
 import { useReturnFocus } from '@/hooks/useReturnFocus'
 
 interface NewTaskDialogProps {
@@ -80,7 +81,6 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
   const [cron, setCron] = useState('0 9 * * 1')
   const [scenario, setScenario] = useState<string | null>(null) // null = 未选，服务端落定缺省场景
   const [error, setError] = useState('')
-  const [success, setSuccess] = useState('') // 成功态：短暂展示后自动关弹层（无全局 toast 基建，就近反馈）
 
   // 每次打开重置表单（上次草稿不跨会话）。
   useEffect(() => {
@@ -92,7 +92,6 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
       setCron('0 9 * * 1')
       setScenario(null)
       setError('')
-      setSuccess('')
     }
   }, [open])
 
@@ -113,12 +112,14 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
       qc.invalidateQueries({ queryKey: TASK_LIST_KEY })
       qc.invalidateQueries({ queryKey: ['conversations'] })
       if (resp.scheduled) qc.invalidateQueries({ queryKey: SCHEDULES_KEY })
-      setSuccess(
+      // 成功即关：弹层停留期间按钮与快捷键已不在提交中，可再次提交原表单、重复创建。
+      // 结果的触发点随弹层消失，按反馈分层走通知。
+      onOpenChange(false)
+      toast.success(
         resp.scheduled
           ? `已创建定时模板，首次触发：${resp.next_run_at ? new Date(resp.next_run_at).toLocaleString() : '—'}`
           : `已创建批次，${resp.task_count} 个任务各自绑定独立对话`,
       )
-      setTimeout(() => onOpenChange(false), 1200)
     },
     onError: (e: Error) => setError(e.message || '创建失败'),
   })
@@ -205,7 +206,6 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
               </div>
             )}
 
-            {success && <div className="text-xs text-status-success">✓ {success}</div>}
             {error && <InlineError>{error}</InlineError>}
           </div>
 

@@ -367,8 +367,11 @@ func TestCompleteLeadAccounting_CancelledRunReturnsTheError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	provider := &scriptedProvider{errs: []error{context.Canceled}}
-	_, _, _, err := followUpEngine().completeLeadAccounting(ctx, provider, "章程与契约", firstRound(), response, plan, planCtx)
+	got, merged, _, err := followUpEngine().completeLeadAccounting(ctx, provider, "章程与契约", firstRound(), response, plan, planCtx)
 	require.ErrorIs(t, err, context.Canceled)
+	// 调用方拿它们结束时间线上的这一轮：交还 nil 曾让被取消的规划在收尾时空指针崩溃
+	require.NotNil(t, merged)
+	require.NotNil(t, got)
 }
 
 // 补全后的输出判定停止探索：按停止探索落定，不再安排任何线索。

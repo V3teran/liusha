@@ -53,6 +53,21 @@ func Classes() []ClassInfo {
 	return append([]ClassInfo(nil), classes...)
 }
 
+// ClassCodes 返回发现类型词表的全部取值（按定义顺序），报错文案与校验用。
+func ClassCodes() []string {
+	codes := make([]string, 0, len(classes))
+	for _, c := range classes {
+		codes = append(codes, c.Code)
+	}
+	return codes
+}
+
+// ValidClass 报告取值是否是发现类型词表里的一项（大小写与空白从宽）；空值不算。
+func ValidClass(s string) bool {
+	_, ok := classByCode[strings.ToLower(strings.TrimSpace(s))]
+	return ok
+}
+
 // NormalizeClass 把评估者给出的类型收进词表：词表内的取值原样（大小写与空白从宽），
 // 词表之外的与空值归入「其他」。
 func NormalizeClass(raw string) string {

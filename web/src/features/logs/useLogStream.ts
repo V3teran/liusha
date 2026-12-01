@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { readLogs } from '@/api/logs'
-import type { LogEntry, LogFilters } from '@/api/types'
+import type { LogCursor, LogEntry, LogFilters } from '@/api/types'
 
 // 日志流取数 hook：冷读尾窗口 + live 时 3s 游标增量轮询，按进程分桶累积、
 // 上限 MAX_ENTRIES（超出丢最旧）。
@@ -21,8 +21,14 @@ const POLL_MS = 3000
 export interface LogStream {
   /** 按进程分桶的已加载日志（桶内 = 文件序 = 时间序） */
   byService: Map<string, LogEntry[]>
+  /** 本轮累积以来追加进来的条数（筛选变化、整段重取时归零）。新增信号看它，不看条数差：
+   *  桶满之后每进一条就丢一条最旧的，条数不变。 */
+  appended: number
   /** 冷读只扫到尾窗口/超限丢旧行的进程（「窗口外更早未加载」提示用） */
   truncated: Set<string>
+  /** 增量续读时日志文件已轮转（或被截断）的进程：已加载的旧日志换成了新文件开头起的内容，
+   *  轮转前文件末尾没来得及读的几行不在这里。保留到刷新或筛选变化，页面据此提示。 */
+  rotated: Set<string>
   error: string | null
   /** 仅冷读进行中（增量轮询静默，避免 3s 一次的 loading 闪跳） */
   loading: boolean
@@ -32,20 +38,24 @@ export interface LogStream {
 
 export function useLogStream(filters: LogFilters, live: boolean): LogStream {
   const [byService, setByService] = useState<Map<string, LogEntry[]>>(() => new Map())
+  const [appended, setAppended] = useState(0)
   const [truncated, setTruncated] = useState<Set<string>>(() => new Set())
+  const [rotated, setRotated] = useState<Set<string>>(() => new Set())
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [tick, setTick] = useState(0)
 
   // 游标与请求代际放 ref：轮询闭包读最新值，且不触发重渲染。
-  const cursorsRef = useRef<Record<string, number> | null>(null)
+  const cursorsRef = useRef<Record<string, LogCursor> | null>(null)
   const reqIdRef = useRef(0)
 
   // 筛选变化：清空累积回到冷读（filters 身份随 URL params 稳定，只在提交时变化）
   useEffect(() => {
     cursorsRef.current = null
     setByService(new Map())
+    setAppended(0)
     setTruncated(new Set())
+    setRotated(new Set())
     setError(null)
     setLoading(true)
   }, [filters])
@@ -57,12 +67,17 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
     const poll = async () => {
       try {
         // 冷读（游标空）用首屏限量；增量轮询给满额余量抗突发
-        const limit = cursorsRef.current ? MAX_ENTRIES : INITIAL_LIMIT
-        const res = await readLogs(filters, cursorsRef.current, limit)
+        const prevCursors = cursorsRef.current
+        const limit = prevCursors ? MAX_ENTRIES : INITIAL_LIMIT
+        const res = await readLogs(filters, prevCursors, limit)
         if (cancelled || myReq !== reqIdRef.current) return
         cursorsRef.current = res.cursors
         setByService((prev) => mergeEntries(prev, res.reset, res.entries))
+        setAppended((n) => n + res.entries.length)
         setTruncated(new Set(res.truncated))
+        // 只有带着游标续读时的 reset 才是「读到一半文件换了」；冷读本来就从头取
+        const rotatedNow = prevCursors ? res.reset.filter((name) => name in prevCursors) : []
+        if (rotatedNow.length > 0) setRotated((prev) => new Set([...prev, ...rotatedNow]))
         setError(null)
       } catch (err) {
         if (!cancelled && myReq === reqIdRef.current) {
@@ -91,17 +106,19 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
   const refresh = () => {
     cursorsRef.current = null
     setByService(new Map())
+    setAppended(0)
     setTruncated(new Set())
+    setRotated(new Set())
     setLoading(true)
     setTick((t) => t + 1)
   }
 
-  return { byService, truncated, error, loading, refresh }
+  return { byService, appended, truncated, rotated, error, loading, refresh }
 }
 
 // mergeEntries 把一批增量并入按进程分桶的累积（纯函数：不改 prev 及其数组——React 可能对同一
 // prev 重放更新函数，原地 push 会把同一批日志追加两次）。reset 中的进程先整段丢弃（日志轮转后
-// 整段重取）；每桶超 MAX_ENTRIES 丢最旧。
+// 从新文件开头重取，偏移从头编，与旧文件的条目混在一起会撞 key）；每桶超 MAX_ENTRIES 丢最旧。
 function mergeEntries(
   prev: ReadonlyMap<string, LogEntry[]>,
   reset: readonly string[],

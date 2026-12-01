@@ -197,7 +197,9 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 		Handler: httpapi.NewServer(httpapi.Deps{
 			Auth:                authStore,
 			AuthAudit:           auditStore,
+			TaskAudit:           auditStore,
 			CookieSecure:        cfg.API.CookieSecure,
+			TrustedProxies:      cfg.API.TrustedProxies,
 			Version:             version,
 			Workspaces:          workspaceStore,
 			WorkspaceLabels:     taskStore,
@@ -205,7 +207,7 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			CredentialAudit:     auditStore,
 			TaskStatus:          dispatch.TaskStatusAdapter{Tasks: taskStore},
 			Findings:            findStore,
-			Invocations:         invocationStore,
+			ModelCalls:          invocationStore,
 			AuditReader:         auditStore,
 			Chat:                dispatchService,
 			FollowUp:            dispatchService,
@@ -225,6 +227,7 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			ProviderProber:      llmprobe.New(llmStore, llmKeyCipher),
 			RetrievalDiagnoser:  retrievalDiagnoser{models: llmStore, cipher: llmKeyCipher},
 			RetrievalModelIndex: retrievalIndex{kb: kb, logger: logger},
+			RetrievalHealth:     retrievalstatus.New(rdb),
 			Settings:            settingStore,
 			Traffic:             proxyTrafficStore,
 			Overview:            overview.NewStore(pool),
@@ -296,31 +299,6 @@ func bootstrap(ctx context.Context, logger zerolog.Logger, pool *pgxpool.Pool,
 	} else {
 		logger.Info().Int("upserted", up).Int("pruned", pr).Msg("工具目录已同步")
 	}
-}
-
-// ensureInitialAdmin 在账号表为空时用 admin.initial_password 建 admin（仅首启生效，
-// 之后永久跳过，改密走前端）。凭据随进程启动即存在——不存在「服务已起、账号未建」的
-// 公网抢占窗口，api 没有任何未认证的建号端点。
-func ensureInitialAdmin(ctx context.Context, accounts *auth.Store, pw string, logger zerolog.Logger) error {
-	n, err := accounts.CountAccounts(ctx)
-	if err != nil {
-		return fmt.Errorf("读取账号数: %w", err)
-	}
-	if n > 0 {
-		return nil
-	}
-	if len(pw) < 8 || len(pw) > 72 {
-		return errors.New("首次启动需要 admin.initial_password（LIUSHA_ADMIN_INITIAL_PASSWORD，8-72 字节）初始化 admin 账号；仅首启生效，之后改密走前端")
-	}
-	hash, err := auth.HashPassword(pw)
-	if err != nil {
-		return fmt.Errorf("初始密码哈希: %w", err)
-	}
-	if _, err := accounts.CreateAccountIfAbsent(ctx, "admin", hash); err != nil {
-		return fmt.Errorf("建立初始管理员: %w", err)
-	}
-	logger.Info().Msg("初始管理员已建立（admin），建议登录后立即修改密码")
-	return nil
 }
 
 // attachmentContext 组合 conversation / task 两个 store 满足 httpapi.AttachmentContext
@@ -412,28 +390,20 @@ func (d retrievalDiagnoser) DiagnoseRetrieval(ctx context.Context, spec httpapi.
 	return diag, nil
 }
 
-// retrievalIndex 实现 httpapi.RetrievalModelIndex：保存检索模型后的向量收口。
-// ResetVectors 在向量模型更换时作废全部旧向量（不同模型的向量不可混在一个空间）；
-// KickVectorBackfill 随即异步补齐（即时生效，不必等 runner 的周期巡检）。补齐与 runner
-// 共用同一份 IndexPending，知识库写锁保证两个进程不重复 embed 同一批条目。补齐失败不
-// 重试——runner 周期巡检兜底（≤10 分钟）。
+// retrievalIndex 实现 httpapi.RetrievalModelIndex：保存检索模型后即时补齐向量（不必等 runner
+// 的周期巡检）。换了向量模型时旧模型的向量即按待补齐处理，补齐按新模型重嵌。与 runner 共用同一份
+// IndexPending（它在知识库写锁下进行，两个进程不重复向量化同一批条目）。补齐失败不重试——runner
+// 周期巡检兜底（≤10 分钟）。
 type retrievalIndex struct {
 	kb     *corpus.Service
 	logger zerolog.Logger
-}
-
-func (i retrievalIndex) ResetVectors(ctx context.Context) (int64, error) {
-	return i.kb.ResetVectors(ctx)
 }
 
 func (i retrievalIndex) KickVectorBackfill() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		err := i.kb.Exclusive(ctx, func(ctx context.Context) error {
-			_, err := i.kb.IndexPending(ctx)
-			return err
-		})
+		_, err := i.kb.IndexPending(ctx)
 		if err != nil && ctx.Err() == nil {
 			i.logger.Warn().Err(err).Msg("检索模型已保存，向量补齐未完成（runner 周期巡检将兜底）")
 			return

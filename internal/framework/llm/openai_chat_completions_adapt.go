@@ -17,6 +17,7 @@ import (
 type requestCompat struct {
 	completionTokens atomic.Bool // 输出上限用 max_completion_tokens（否则 max_tokens）
 	omitTemperature  atomic.Bool // 上游不接受自定义 temperature，省略该字段
+	omitStreamUsage  atomic.Bool // 上游不接受 stream_options，流式请求不再请求用量
 }
 
 func newRequestCompat(limit OutputLimitParam) *requestCompat {
@@ -33,7 +34,8 @@ func (c *requestCompat) outputLimitParam() OutputLimitParam {
 	return OutputLimitMaxTokens
 }
 
-// apply 按当前结论写入输出上限与温度（limit<=0 不写上限；temperature nil 不写温度）。
+// apply 按当前结论写入输出上限、温度与流式用量（limit<=0 不写上限；temperature nil 不写温度；
+// 流式请求要显式请求用量——不请求时上游不给，审计与任务用量会把真实消耗记成零）。
 func (c *requestCompat) apply(req *openai.ChatCompletionRequest, limit int, temperature *float64) {
 	req.MaxTokens, req.MaxCompletionTokens = 0, 0
 	if limit > 0 {
@@ -46,6 +48,10 @@ func (c *requestCompat) apply(req *openai.ChatCompletionRequest, limit int, temp
 	req.Temperature = 0
 	if temperature != nil && !c.omitTemperature.Load() {
 		req.Temperature = float32(*temperature)
+	}
+	req.StreamOptions = nil
+	if req.Stream && !c.omitStreamUsage.Load() {
+		req.StreamOptions = &openai.StreamOptions{IncludeUsage: true}
 	}
 }
 
@@ -72,6 +78,11 @@ func (c *requestCompat) adapt(err error, sent *openai.ChatCompletionRequest) boo
 			c.omitTemperature.Store(true)
 			return true
 		}
+	case "stream_options":
+		if sent.StreamOptions != nil {
+			c.omitStreamUsage.Store(true)
+			return true
+		}
 	}
 	return false
 }
@@ -91,13 +102,12 @@ func rejectedParam(err error) string {
 		return ""
 	}
 	msg := strings.ToLower(err.Error())
-	rejects := strings.Contains(msg, "unsupported") || strings.Contains(msg, "not supported") ||
-		strings.Contains(msg, "does not support") || strings.Contains(msg, "only the default") ||
-		strings.Contains(msg, "unknown parameter") || strings.Contains(msg, "unrecognized")
-	if !rejects {
+	if !fieldUnsupported(msg) {
 		return ""
 	}
 	switch {
+	case strings.Contains(msg, "stream_options") || strings.Contains(msg, "include_usage"):
+		return "stream_options"
 	case strings.Contains(msg, "'max_tokens'") || strings.Contains(msg, "\"max_tokens\"") ||
 		(strings.Contains(msg, "max_tokens") && strings.Contains(msg, "max_completion_tokens") && strings.Contains(msg, "use")):
 		return "max_tokens"
@@ -107,6 +117,14 @@ func rejectedParam(err error) string {
 		return "temperature"
 	}
 	return ""
+}
+
+// fieldUnsupported 报告错误文本（已转小写）说的是「不支持 / 不认识这个字段或取值」。这类拒绝
+// 要换字段或省略字段，与「取值过大」是两回事（见 OutputLimitRejected）。
+func fieldUnsupported(msg string) bool {
+	return strings.Contains(msg, "unsupported") || strings.Contains(msg, "not supported") ||
+		strings.Contains(msg, "does not support") || strings.Contains(msg, "only the default") ||
+		strings.Contains(msg, "unknown parameter") || strings.Contains(msg, "unrecognized")
 }
 
 // statusOf 取 OpenAI 兼容 SDK 错误携带的 HTTP 状态码（非 HTTP 错误为 0）。

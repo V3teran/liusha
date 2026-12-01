@@ -1,4 +1,4 @@
-import { flexRender, getCoreRowModel, useReactTable, type ColumnDef, type TableMeta } from '@tanstack/react-table'
+import { flexRender, getCoreRowModel, useReactTable, type ColumnDef, type TableMeta, type VisibilityState } from '@tanstack/react-table'
 import { cn } from '@/lib/utils'
 import { columnPixelWidths, totalColumnWidth } from '@/lib/tableLayout'
 import { EmptyState } from '@/components/ui/EmptyState'
@@ -37,6 +37,8 @@ interface DataTableProps<T> {
   stickyHeader?: boolean
   /** 表格无障碍名（可点击行时表格以具名 grid 暴露） */
   ariaLabel?: string
+  /** 列可见性（列 id → false 即隐藏）：列宽与最小宽度只按显示着的列计算 */
+  columnVisibility?: VisibilityState
 }
 
 /**
@@ -44,15 +46,16 @@ interface DataTableProps<T> {
  * 定义——窄容器锁像素出真实横向滚动，宽容器按权重等比拉伸，见 tableLayout）+
  * 骨架屏/空态/行点击与键盘可达/选中态描边。任务 / 流量 / 模型调用 / 发现等列表共用。
  */
-export function DataTable<T>({ rows, columns, cellPadding = 'px-4', loading, hasFilter, emptyNoun, emptyHint, rowError, selectedId, getRowId, onRowClick, rowAriaLabel, rowStyle, rowClassName, meta, stickyHeader, ariaLabel }: DataTableProps<T>) {
+export function DataTable<T>({ rows, columns, cellPadding = 'px-4', loading, hasFilter, emptyNoun, emptyHint, rowError, selectedId, getRowId, onRowClick, rowAriaLabel, rowStyle, rowClassName, meta, stickyHeader, ariaLabel, columnVisibility }: DataTableProps<T>) {
   const table = useReactTable({
     data: rows,
     columns,
     getCoreRowModel: getCoreRowModel(),
     getRowId: getRowId ?? ((row: T) => String((row as { id?: unknown }).id ?? '')),
     meta,
+    state: { columnVisibility: columnVisibility ?? {} },
   })
-  const leafColumns = table.getAllLeafColumns()
+  const leafColumns = table.getVisibleLeafColumns()
   const sizes = leafColumns.map((col) => col.columnDef.size ?? 1)
   const colWidths = columnPixelWidths(sizes)
   const minWidth = totalColumnWidth(sizes)
@@ -124,6 +127,8 @@ export function DataTable<T>({ rows, columns, cellPadding = 'px-4', loading, has
                   onKeyDown={
                     clickable
                       ? (e) => {
+                          // 只在行本身拿着焦点时接手：行内控件（操作按钮等）冒泡上来的按键归它们自己
+                          if (e.target !== e.currentTarget) return
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault()
                             onRowClick(v)

@@ -75,6 +75,10 @@ liusha 是一个程序，组件是它的子命令：`api`（控制台与 API）�
   反向代理后）时，在 `.env` 写完整地址 `LIUSHA_PROXY_PUBLIC_ADDR=主机:端口`。
 - **根证书**：proxy 首次启动时在 `<data_dir>/certs` 生成，永久有效，每个浏览器或设备安装并信任一次
   即可。不信任它，浏览器会拦下所有 HTTPS 站点。证书私钥只在 proxy 本机，控制台只提供证书本身。
+- **谁能连代理**：代理不做客户端鉴权，能连上代理端口的任何机器都能经它访问任意地址，经过的流量也会
+  被捕获、交给智能体分析。代理端口只开放给做测试的那几台机器：二进制部署把 `proxy.listen_addr` 设为
+  只有它们能到达的地址；容器部署用宿主防火墙限制 `LIUSHA_PROXY_HOST_PORT` 的来源。不要把它暴露到
+  公网或不可信的网络。
 
 ## 沙盒
 
@@ -247,7 +251,9 @@ docker compose up -d --build
 workspace、logs、certs。`config.yaml` 挂成各 liusha 容器的 `/data/config.yaml`（只读），编辑宿主上的
 文件后 `docker compose restart` 生效；跨版本升级用 `docker compose up -d --build`——沙盒镜像里的程序要
 随主程序一起换成新版，旧沙盒镜像读不了键有增删改名的新配置文件。文件不存在时 `docker compose up` 直接
-报错。数据目录在各容器里
+报错。沙盒镜像的 Kali 底座按摘要固定（`deployments/sandbox/Dockerfile`），升级时的重建只重编程序，
+不重装工具；要跟进新的 Kali，把 `FROM` 的摘要换成 `docker buildx imagetools inspect
+kalilinux/kali-rolling:latest` 给出的 Digest，随后一次构建会重装全部工具。数据目录在各容器里
 就是 `LIUSHA_DATA_DIR` 这个宿主路径（workspace / logs / certs 以同一路径挂载）。宿主端口：控制台 50080、
 代理 58588；沙盒 58591、PostgreSQL 55432、Redis 56379 只绑回环（供宿主上运行的开发进程访问）。改端口、
 镜像等可选项见 `.env.example`。
@@ -265,6 +271,55 @@ make dev-down             # 收工（-v 清数据）
 
 宿主上的组件由 `scripts/dev/env.sh` 按 `.env` 拼出连接串，经宿主端口访问容器；runner 经
 `127.0.0.1:58591` 调用容器里的沙盒，沙盒的浏览器流量回灌到 `host.docker.internal:8590`。
+
+## 从 0.16 升级到 0.17
+
+**可信反代（`config.yaml` 新增 `api.trusted_proxies`）**
+
+登录限流与审计里的来源地址取自 `X-Forwarded-For`，此前 api 采信整个私网转来的这个头：局域网里的
+任何机器（以及与 api 同在容器网络里的沙盒，它执行的是模型写的命令）都能伪造来源地址、绕过登录
+限流。现在只采信名单里的反代。配置文件缺这个键会拒绝启动，升级时在 `api` 段加上：
+
+```yaml
+api:
+  trusted_proxies: ["127.0.0.0/8", "::1/128"]
+```
+
+- 二进制、单镜像：照上面写，客户端直连或经本机反代访问控制台都不用再配别的。在别的机器上放了反向
+  代理的，把那台机器的地址（IP 或 CIDR）加进名单。
+- 多镜像：换用新的 `compose.yaml`。nginx 与 api 之间多了一个专用网段 `console`（缺省
+  `10.255.80.0/29`），compose 把它交给 api 的 `LIUSHA_API_TRUSTED_PROXIES`。网段与宿主或其它网络冲突时
+  在 `.env` 设 `LIUSHA_CONSOLE_SUBNET`。
+
+**接口地址改名**
+
+模型调用记录的接口改为与页面同名的资源（只影响自己调接口的脚本与集成；控制台已跟着改，不用操作）：
+
+| 原来 | 现在 |
+|---|---|
+| `GET /llm/invocations` | `GET /model-calls` |
+| `GET /llm/invocations/stat` | `GET /model-calls/stat` |
+| `GET /llm/invocations/facets` | `GET /model-calls/facets` |
+| `GET /llm/invocations/:id` | `GET /model-calls/:id` |
+
+**沙盒镜像要重建（多镜像部署）**
+
+runner 与沙盒之间的协议变了：命令与释放都带上 run 的序号，沙盒据此认出已被接手的旧 run——被恢复
+监控回收、换了新 run 接手之后，旧 run 迟到的命令与释放不再打断新 run 正在跑的工具。协议没有兼容
+退路：沙盒程序与主程序的协议版本不一致时，任务开跑即以「沙盒程序与主程序协议版本不一致，需重建
+沙盒镜像」结束。
+
+- 多镜像：`docker compose up -d --build` 重建沙盒镜像。
+- 二进制、单镜像：沙盒与主程序是同一个程序，不用处理。
+- 数据库迁移给运行记录加了序号列，随启动自动执行。
+
+**代理**
+
+代理改为自建实现，大请求体与流式响应边读边转发：经代理上传大文件不再占满内存，SSE 推送、流式
+下载经代理能实时到达；入库的请求体也不再为空。根证书不变，客户端不用重新安装。
+
+- 代理只接受标准的代理请求（http 请求用绝对地址、https 走 CONNECT），浏览器与 `curl -x` 设好代理
+  就是这样发的。把代理地址当成目标站直接访问的请求回 400。
 
 ## 从 0.15 升级到 0.16
 

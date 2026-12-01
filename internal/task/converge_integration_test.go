@@ -74,6 +74,20 @@ func TestCompleteConverged_RequiresBasisStillHolds(t *testing.T) {
 		assertActive(t, id)
 	})
 
+	// 收敛与暂停赛跑：规划者判定收敛之后、任务落 completed 之前用户暂停了任务——人要在这时
+	// 介入（调整目标、指派动作），迟到的收敛不得把任务收掉。任务保持进行中且暂停，继续时
+	// 以新 run 从图上续跑。
+	t.Run("已暂停", func(t *testing.T) {
+		id, basis := setup(t)
+		if _, err := s.MarkPaused(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CompleteConverged(ctx, id, basis); !errors.Is(err, ErrStaleConvergence) {
+			t.Fatalf("期望 ErrStaleConvergence，得 %v", err)
+		}
+		assertActive(t, id)
+	})
+
 	t.Run("依据仍成立", func(t *testing.T) {
 		id, basis := setup(t)
 		if err := s.CompleteConverged(ctx, id, basis); err != nil {

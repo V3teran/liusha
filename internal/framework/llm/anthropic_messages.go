@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/packages/ssestream"
 )
 
 // AnthropicMessagesConfig 描述 Anthropic 连接参数。
@@ -283,9 +282,11 @@ func (g *anthropicMessagesGen) StreamChat(ctx context.Context, msgs []Message, t
 	return g.stream(ctx, msgs, tools, maxTokens, nil)
 }
 
-// stream 建一条事件流。上游嫌输出上限过大时在处理协程里降一半重建（建流的错误要到首次读取
-// 才出现）。temperature 只在没设置思考深度时下发：开着思考的请求带上非默认温度，最新的模型
-// 会直接拒绝（400），不设即协议默认。
+// stream 建一条事件流。建流在返回之前完成：建流的失败（限流、鉴权被拒、上限过大……）随返回值
+// 交还，重试层只在这一步重试、登记额度窗口，失败若留到首次读取才从通道里出来，它会把它当成
+// 建流成功。上游嫌输出上限过大时降一半重建（还没有发出任何事件，消费方看不到）。temperature
+// 只在没设置思考深度时下发：开着思考的请求带上非默认温度，最新的模型会直接拒绝（400），不设
+// 即协议默认。
 func (g *anthropicMessagesGen) stream(ctx context.Context, msgs []Message, tools []ToolSchema, maxTokens int, temperature *float64) (<-chan StreamEvent, error) {
 	systemBlocks, anthropicMsgs, err := toAnthropicMessages(msgs)
 	if err != nil {
@@ -297,15 +298,25 @@ func (g *anthropicMessagesGen) stream(ctx context.Context, msgs []Message, tools
 	}
 
 	limit := g.limit.forCall(maxTokens)
-	ch := make(chan StreamEvent, 32)
-	go processAnthropicStream(ctx, ch, g.limit, limit, func(limit int) *ssestream.Stream[anthropic.MessageStreamEventUnion] {
+	for {
 		params := anthropicRequest(systemBlocks, anthropicMsgs, anthropicTools, g.model, int64(limit), g.reasoningEffort)
 		if g.reasoningEffort == "" && temperature != nil {
 			params.Temperature = anthropic.Float(*temperature)
 		}
-		return g.client.Messages.NewStreaming(ctx, params)
-	})
-	return ch, nil
+		s := g.client.Messages.NewStreaming(ctx, params)
+		if err := s.Err(); err != nil {
+			_ = s.Close()
+			werr := wrapAnthropicErr(err)
+			if next, ok := g.limit.rejected(werr, limit); ok {
+				limit = next
+				continue
+			}
+			return nil, werr
+		}
+		ch := make(chan StreamEvent, 32)
+		go processAnthropicStream(ctx, ch, s)
+		return ch, nil
+	}
 }
 
 // wrapAnthropicErr 把 SDK 的 *anthropic.Error 归一成 *HTTPError（供重试分类读状态码）。

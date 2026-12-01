@@ -19,8 +19,9 @@ import { Button } from '@/components/ui/Button'
 /** 一次列出的任务候选上限：任务持续增长，靠关键词缩小范围。 */
 const TASK_OPTION_LIMIT = 20
 
-// 筛选胶囊（节点种类）：激活态 = 淡底 + 同色描边，文字保持中性色——小号彩字在浅色主题保不住对比度
-const CHIP = 'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors'
+// 筛选胶囊（节点种类）：激活态 = 淡底 + 同色描边，文字保持中性色——小号彩字在浅色主题保不住对比度。
+// 胶囊不折行（「11 目标」挤窄时曾被拆成三行竖排），放不下时整组换行。
+const CHIP = 'inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs transition-colors'
 const CHIP_IDLE = 'border-border bg-surface text-text-secondary hover:bg-surface-2 hover:text-text'
 
 /**
@@ -95,7 +96,7 @@ export function Toolbar({
         emptyLabel="选择任务"
         searchPlaceholder="搜索任务目标、批次名"
         ariaLabel="选择任务"
-        className="w-full sm:w-72"
+        className="w-72"
       />
       {scopeJumps}
 
@@ -113,7 +114,8 @@ export function Toolbar({
 
       {showFilters && (
         <>
-          <div className="flex items-center gap-1.5">
+          {/* 筛选栏窄时（两列网格）胶囊组占满整行，组内换行 */}
+          <div className="flex flex-wrap items-center gap-1.5 @max-xl:col-span-2">
             {KIND_ORDER.map((kind) => {
               const profile = KIND_PROFILES[kind]
               const count = stats.byKind[kind] ?? 0

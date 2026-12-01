@@ -77,6 +77,6 @@ type graphNode struct {
 
 // usageResp 是 GET /api/tasks/:id/usage 的部分字段（活性信号）。
 type usageResp struct {
-	LLMInvocations  int `json:"llm_calls"`
-	ToolInvocations int `json:"tool_calls"`
+	LLMInvocationCount  int `json:"llm_calls"`
+	ToolInvocationCount int `json:"tool_calls"`
 }

@@ -52,6 +52,14 @@
   border-radius: 10px;
 }
 
+/* 键盘焦点：画布库对聚焦的节点写了 outline: none，全站的 :focus-visible 焦点环到这里就没了，
+   Tab 到哪个节点看不出来（WCAG 2.4.7）。焦点环画在卡片上（节点外壳无形，卡片才有圆角），
+   与全站焦点环同色同宽。 */
+.react-flow__node:focus-visible > .exp-card {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* 来路高亮（applyFocus 写入的包装类）：选中的节点、来路上其余的节点、与来路无关的节点。
    无关的节点「退到背景」而不是整卡变透明：整卡透明会让里面的文字一起跌破 4.5:1。做法是
    拿掉它的卡片——底色、边框、阴影、图标与色点都不见了，只留下仍可读的次级文字；来路上

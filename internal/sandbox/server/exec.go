@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"time"
@@ -27,7 +28,7 @@ import (
 var execWaitDelay = 10 * time.Second
 
 // handleExec 处理 POST /exec：
-//  1. 解析并校验请求
+//  1. 解析并校验请求，按任务的 run 栅栏放行（比栅栏旧的 run 以 409 拒绝，比栅栏新的推进栅栏）
 //  2. 建任务工作区目录（work / out / state）
 //  3. 本次执行的 $OUTPUT_DIR 是专属暂存目录，也是命令的 cwd（见 execOutput）：结束后产物移入
 //     out/ 并作为附件返回
@@ -49,6 +50,11 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	dirs, err := s.ensureTaskDirs(req.AssignmentID, req.TaskID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	// 进程启动之前过栅栏：比栅栏旧的 run 不启动；此后到达的更早的 run 的释放不会结束这条命令
+	// （见 fence.go）。
+	if !s.admitExec(w, &req, dirs) {
 		return
 	}
 	staged, err := stageOutput(s.cfg.WorkspaceDir, dirs.out)
@@ -115,6 +121,25 @@ func isPathSafe(s string) bool {
 		default:
 			return false
 		}
+	}
+	return true
+}
+
+// admitExec 按任务的 run 栅栏放行这条命令，不放行时写好响应并返回 false。
+func (s *Server) admitExec(w http.ResponseWriter, req *sandbox.ExecRequest, dirs taskDirs) bool {
+	unlock := s.taskLocks.lock(req.TaskID)
+	err := admitRun(dirs.state, req.AgentRunID, req.RunSeq)
+	unlock()
+	var handedOver *errHandedOver
+	switch {
+	case errors.As(err, &handedOver):
+		releaseLog.Info().Str("task_id", req.TaskID).Str("agent_run_id", req.AgentRunID).Int64("run_seq", req.RunSeq).
+			Str("handed_over_to", handedOver.to.AgentRunID).Msg("任务已由更新的 run 接手，拒绝旧 run 的命令")
+		writeError(w, http.StatusConflict, "%v", err)
+		return false
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "%v", err)
+		return false
 	}
 	return true
 }

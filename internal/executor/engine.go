@@ -184,16 +184,25 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 		return OutcomeDone, err
 	}
 
-	// 10. 观察落图；迭代预算耗尽（max_iterations）如实上抛为 exhausted——强制总结
-	// 路径仍有结构化产出，照常落图。
-	if perr := e.processOutput(ctx, action, result); perr != nil {
+	// 10. 观察落图，再按终稿定产出档（见 outcomeOf）。
+	output, perr := e.processOutput(ctx, action, result)
+	if perr != nil {
 		return OutcomeDone, perr
 	}
-	outcome := OutcomeDone
-	if result.Status == runtime.ReActStatusMaxIterations {
-		outcome = OutcomeExhausted
+	return outcomeOf(result, output), nil
+}
+
+// outcomeOf 定一次执行的产出档：执行者自报失败即失败（不论是否耗尽预算）；迭代预算耗尽
+// （强制总结路径仍有结构化产出）为耗尽；其余为完成。
+func outcomeOf(result *runtime.ReActResult, output *Output) Outcome {
+	switch {
+	case strings.EqualFold(strings.TrimSpace(output.Status), "failed"):
+		return OutcomeFailed
+	case result.Status == runtime.ReActStatusMaxIterations:
+		return OutcomeExhausted
+	default:
+		return OutcomeDone
 	}
-	return outcome, nil
 }
 
 // buildSystemPrompt 组装 executor system prompt：

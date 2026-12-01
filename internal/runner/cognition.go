@@ -20,7 +20,7 @@ import (
 func (h *Handler) runCognition(
 	ctx context.Context,
 	taskLogger zerolog.Logger,
-	tk task.Task, agentRunID, host, conversationID string,
+	tk task.Task, agentRunID string, runSeq int64, host, conversationID string,
 	installed sandbox.Inventory,
 ) (cognition.Report, error) {
 	limits := h.runLimits(ctx, taskLogger)
@@ -34,6 +34,9 @@ func (h *Handler) runCognition(
 		CfgStore:     h.CfgStore,
 		Router:       h.Router,
 		Logger:       taskLogger,
+
+		// 沙盒命令带上 run 的序号（见 cognition.Deps.RunSeq）
+		RunSeq: runSeq,
 
 		Skills:        h.Skills,
 		ToolsManifest: h.ToolsManifest,

@@ -15,6 +15,8 @@ import type { TaskSummary } from '@/api/types'
 import { PaginationToolbar } from '@/components/ui/PaginationToolbar'
 import { Button } from '@/components/ui/Button'
 import { ErrorState } from '@/components/ui/ErrorState'
+import * as Dialog from '@radix-ui/react-dialog'
+import { useReturnFocus } from '@/hooks/useReturnFocus'
 
 // 任务模块：assignment（批次）→ task（执行实体）的列表视图。人工下发 1 assignment → N task，
 // 代理捕获 1 assignment → 1 task；每 task 绑一个对话（详情板跳转）。
@@ -33,6 +35,10 @@ export function TasksPage() {
   const [selected, select] = useSelectedParam()
   const selectedId = selected || null
   const isWide = useMediaQuery('(min-width: 768px)', true)
+  // ≥1280 列表与 440px 详情并排（列表区 ≥ 584px，放得下紧凑列）；768–1279 详情是模态抽屉
+  const isDocked = useMediaQuery('(min-width: 1280px)', true)
+  const layout = !isWide ? 'full' : isDocked ? 'docked' : 'drawer'
+  const returnFocus = useReturnFocus(layout === 'drawer' && selectedId !== null)
   const detailQuery = useTaskDetail(selectedId)
   // 列表行已带全量派生列，详情请求返回前先用行数据撑住详情板（零闪跳）。
   const rowTask = useMemo(() => rows.find((r) => r.id === selectedId) ?? null, [rows, selectedId])
@@ -56,6 +62,21 @@ export function TasksPage() {
 
   const listError = listQuery.isError ? (listQuery.error instanceof Error ? listQuery.error.message : '加载失败') : ''
 
+  const detailPane = (
+    <TaskDetailPane
+      task={detail}
+      loading={detailQuery.isPending && !rowTask}
+      error={detailQuery.isError ? (detailQuery.error instanceof Error ? detailQuery.error.message : '加载详情失败') : ''}
+      onRetry={() => void detailQuery.refetch()}
+      onClose={closeDetail}
+      onOperated={() => {
+        void detailQuery.refetch()
+        void listQuery.refetch()
+      }}
+      onOpenSchedule={openSchedules}
+    />
+  )
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="任务">
@@ -69,12 +90,13 @@ export function TasksPage() {
         </Button>
       </PageHeader>
 
-      {/* 左右分栏（master-detail）：任务详情是窄格式内容（KV + 短文本 + 按钮），
-          右侧常驻面板是业界主流（扫列表、右钻详情保持行上下文，不丢选中态）。
-          左列 = 筛选栏（固定）+ 表格滚动区；列宽有设计像素下限 + 容器横向滚动，
-          窄屏时出横向滑轮而非挤压变形。 */}
+      {/* 列表与详情三档（任务表是宽数据表，详情固定 440px）：
+          - < 768：选中时详情独占，关闭回到列表；
+          - 768–1279：详情是右侧模态抽屉，列表保持全宽与全部列；
+          - ≥ 1280：左右并排（扫列表、右钻详情保持行上下文），列表只留主列——来源、批次、
+            用量、时间与控制都在旁边的详情里。
+          原先 768 起就并排：1024 宽度下列表区只剩约 300px，筛选栏与表格都挤坏了。 */}
       <div className="flex min-h-0 flex-1">
-        {/* 窄屏（< 768）放不下 440px 详情 + 列表：选中时详情独占，关闭回到列表。 */}
         {(isWide || !selectedId) && (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <TaskFilterBar
@@ -110,29 +132,35 @@ export function TasksPage() {
                   selectedId={selectedId}
                   onRowClick={selectRow}
                   onOperated={() => void listQuery.refetch()}
+                  compact={isDocked && selectedId !== null}
                 />
               )}
             </div>
           </div>
         )}
 
-        {selectedId && (
-          <aside className="w-full md:w-[440px] md:shrink-0">
-            <TaskDetailPane
-              task={detail}
-              loading={detailQuery.isPending && !rowTask}
-              error={detailQuery.isError ? (detailQuery.error instanceof Error ? detailQuery.error.message : '加载详情失败') : ''}
-              onRetry={() => void detailQuery.refetch()}
-              onClose={closeDetail}
-              onOperated={() => {
-                void detailQuery.refetch()
-                void listQuery.refetch()
-              }}
-              onOpenSchedule={openSchedules}
-            />
+        {selectedId && layout !== 'drawer' && (
+          <aside aria-label="任务详情" className={layout === 'docked' ? 'w-[440px] shrink-0' : 'w-full'}>
+            {detailPane}
           </aside>
         )}
       </div>
+
+      {/* 768–1279：详情是右侧模态抽屉（与发现页同一模式）。背景不可交互：非模态的浮层会盖住
+          筛选栏右端的分页器与表格右侧的操作钮，它们却仍能被 Tab 聚焦（WCAG 2.4.11）。 */}
+      <Dialog.Root open={layout === 'drawer' && selectedId !== null} onOpenChange={(open) => !open && closeDetail()}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="app-overlay" />
+          <Dialog.Content
+            aria-describedby={undefined}
+            onCloseAutoFocus={returnFocus}
+            className="app-drawer fixed inset-y-0 right-0 w-[440px] max-w-full shadow-2xl outline-none"
+          >
+            <Dialog.Title className="sr-only">任务详情</Dialog.Title>
+            {detailPane}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
       <NewTaskDialog open={dialogOpen} onOpenChange={setDialogOpen} />
       <SchedulesDrawer open={schedulesOpen} onOpenChange={setSchedulesOpen} focusId={scheduleFocus} />

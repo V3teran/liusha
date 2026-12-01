@@ -21,12 +21,17 @@ type Deps struct {
 	Auth AuthStore
 	// AuthAudit 是登录事件审计出口（*audit.Store 满足）；nil 时不落审计（单测），生产必配。
 	AuthAudit AuthAudit
+	// TaskAudit 是任务操作审计出口（*audit.Store 满足）；nil 时控制与引导不落审计（单测），生产必配。
+	TaskAudit TaskAudit
 	// WebUI 是控制台前端的静态资源（web.Assets()）；nil 时不提供前端。
 	WebUI fs.FS
 
 	// CookieSecure 控制会话 Cookie 的 Secure 属性（配置 api.cookie_secure）：经 HTTPS
 	// 访问时 true；纯 http 访问须 false（否则浏览器不种）。
 	CookieSecure bool
+	// TrustedProxies 是可信反代（配置 api.trusted_proxies）：只采信它们追加的 X-Forwarded-For。
+	// 空 = 不信任任何反代（ClientIP 即连接地址）。
+	TrustedProxies []string
 	// Version 是程序版本（构建时注入，liusha version 打印的就是它），控制台侧栏经 GET /version 取它显示。
 	// 由 api 组件从入口接过来注入；不依赖任何存储，路由总是注册。
 	Version string
@@ -44,9 +49,9 @@ type Deps struct {
 	Workspaces WorkspaceFileAPI
 	// WorkspaceLabels 给工作区批次 / 任务目录取显示名（nil = 目录按 ID 显示）。
 	WorkspaceLabels WorkspaceLabelsAPI
-	// Invocations 为 nil 时 /llm/invocations 系列路由不注册。
-	// 由 api 组件注入 *llminvocation.Store（自动满足 InvocationsAPI 窄接口）。
-	Invocations InvocationsAPI
+	// ModelCalls 为 nil 时 /model-calls 系列路由不注册。
+	// 由 api 组件注入 *llminvocation.Store（自动满足 ModelCallsAPI 窄接口）。
+	ModelCalls ModelCallsAPI
 	// 会话式平台（任一为 nil 时对应路由不注册）：
 	//   Chat          POST /conversations 发起会话（api 组件注入 *dispatch.Service）
 	//   Conversations GET /conversations[/:id/messages]（*conversation.Store 满足）
@@ -133,7 +138,7 @@ type Deps struct {
 	// JOIN assignment（来源/批次）、conversation（对话链接）、finding/探索图步数派生列。
 	Tasks TasksAPI
 	// TaskDispatch 为 nil 时 POST /tasks 不注册（「新建任务」弹层的批量/定时下发）。
-	// 由 api 组件注入 *dispatch.Service（DispatchBatch / DispatchScheduled）。
+	// 由 api 组件注入 *dispatch.Service（DispatchAssignment / DispatchScheduled）。
 	TaskDispatch TaskDispatchAPI
 	// Schedules 为 nil 时定时模板管理路由（/schedules 系列：查看 / 启停 / 删除）不注册。
 	// 由 api 组件注入 *cronschedule.Store。
@@ -164,16 +169,7 @@ func NewServer(d Deps) http.Handler {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 
-	// 代理信任收敛到私网段：部署模型里反代（nginx）与 api 同宿主/同 compose 网络，
-	// 其追加的 X-Forwarded-For 可信；直连来源伪造的 XFF 一律忽略。gin 默认信任
-	// 0.0.0.0/0——不显式收窄，ClientIP（访问日志与登录限流键）可被任意伪造。
-	if err := r.SetTrustedProxies([]string{
-		"127.0.0.0/8", "::1/128",
-		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-		"fc00::/7",
-	}); err != nil {
-		apiLog.Error().Err(err).Msg("SetTrustedProxies 失败（静态 CIDR 不应失败）")
-	}
+	trustProxies(r, d.TrustedProxies)
 
 	// 请求访问日志：API 可观测性的底座（此前请求级踪迹只有错误响应与 SSE
 	// 诊断，成功请求完全无痕）。/healthz 是探活高频路径，跳过防刷屏。
@@ -192,12 +188,13 @@ func NewServer(d Deps) http.Handler {
 		if !isAPIPath(c.Request.URL.Path) || strings.HasPrefix(c.Request.URL.Path, "/api/logs") {
 			ev = accessLog.Debug()
 		}
-		if c.Writer.Status() >= http.StatusInternalServerError {
+		status := accessStatus(c)
+		if status >= http.StatusInternalServerError {
 			ev = accessLog.Error()
 		}
 		ev.Str("method", c.Request.Method).
 			Str("path", c.Request.URL.Path).
-			Int("status", c.Writer.Status()).
+			Int("status", status).
 			Int64("latency_ms", time.Since(start).Milliseconds()).
 			Str("client", c.ClientIP()).
 			Msg("request")
@@ -249,7 +246,8 @@ func registerRouteGroups(r gin.IRouter, d Deps) {
 	registerOverviewRoutes(r, d)
 	registerCredentialsRoutes(r, d)
 	registerFindingsRoutes(r, d)
-	registerLLMInvocationRoutes(r, d)
+	registerWorkspaceRoutes(r, d)
+	registerModelCallRoutes(r, d)
 	registerAgentConfigRoutes(r, d)
 	registerSkillRoutes(r, d)
 	registerScenarioRoutes(r, d)

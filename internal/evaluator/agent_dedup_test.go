@@ -111,7 +111,7 @@ func TestRecordVerifyFailure_InvalidRecipeFailsFast(t *testing.T) {
 // invalid_recipe 出圈：此前轮询只告警跳过，它永远待验证、阻塞任务收敛。
 func TestPollAndVerify_CorruptHypothesisRefutedNotStuck(t *testing.T) {
 	memGraph := explorationgraph.NewMemoryStore()
-	gate := gateWith(&fakeGraphStore{verID: "v"}, fakeReplayer{}, &fakeClaimSink{}).WithJudge(stubJudge{verdict: VerdictConfirmed})
+	gate := gateWith(&fakeGraphStore{}, fakeReplayer{}, &fakeClaimSink{}).WithJudge(stubJudge{verdict: VerdictConfirmed})
 	a := NewAgent(AgentConfig{TaskID: "t-corrupt", Gate: gate, EventBus: bus.New(context.Background()), Graph: memGraph, Logger: zerolog.Nop()})
 	pending := explorationgraph.VerificationPending
 	if _, err := memGraph.CreateNode(context.Background(), explorationgraph.Node{
@@ -137,7 +137,7 @@ func TestPollAndVerify_CorruptHypothesisRefutedNotStuck(t *testing.T) {
 // 是 executor 写入即终态的观察，出处即信任，不消耗验证预算、永不晋升
 // （result 只承载经判定坐实的主张）。
 func TestPollAndVerify_OnlyPicksPending(t *testing.T) {
-	w := &fakeGraphStore{verID: "ver-boundary"}
+	w := &fakeGraphStore{}
 	promoter := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
 	b := bus.New(context.Background())

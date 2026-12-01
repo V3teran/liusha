@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { Field } from '@/features/config/ConfigDrawer'
 import { NUMBER_INPUT_CLASS } from '@/components/ui/control'
 import { SettingsSection } from './SettingsSection'
@@ -6,12 +5,7 @@ import { useSettingSection } from './useSettingSection'
 import { SettingStatus, sectionProps } from './sectionBindings'
 
 export function RuntimeSection() {
-  const queryClient = useQueryClient()
-  // onSaved 失效模型调用页的 runtime 缓存（useRuntimeSettings 同 key）：
-  // 看门狗秒数改完，审计页的超时判定/展示立即可见，不再等 60s staleTime。
-  const s = useSettingSection('runtime', () => {
-    void queryClient.invalidateQueries({ queryKey: ['settings', 'runtime'] })
-  })
+  const s = useSettingSection('runtime')
   const d = s.draft
   const invalid =
     !d ||

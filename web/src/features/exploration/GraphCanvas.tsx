@@ -23,6 +23,7 @@ import { ExplorationNodeCard } from './nodes/ExplorationNodeCard'
 import { kindProfile } from './kindTheme'
 import { EDGE_LOOKS, EDGE_LOOK_LABELS, EDGE_LOOK_ORDER, NODE_HEIGHT, type ExplorationFlowNode } from './layout'
 import { LeadMark } from './LeadMark'
+import { keyboardNodeId } from './nodeKeyboard'
 import { CHAIN_MARGIN, anyOutside, detailReserve, frameNodes } from './viewport'
 
 const nodeTypes = { exploration: ExplorationNodeCard }
@@ -168,6 +169,13 @@ function GraphCanvasInner({
       edges={edges}
       nodeTypes={nodeTypes}
       onNodeClick={(_, node) => onNodeClick(node.id)}
+      // 键盘打开节点：Tab 聚焦节点后按 Enter / Space，与点击走同一个入口（见 nodeKeyboard）
+      onKeyDown={(e) => {
+        const id = keyboardNodeId(e)
+        if (!id) return
+        e.preventDefault()
+        onNodeClick(id)
+      }}
       minZoom={0.05}
       maxZoom={2}
       nodesDraggable={false}

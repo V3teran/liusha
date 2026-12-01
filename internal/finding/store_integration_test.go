@@ -430,3 +430,25 @@ func TestFinding_HostOptionalAndSummaryVerbatim(t *testing.T) {
 		WHERE conrelid = 'finding'::regclass AND conname IN ('finding_summary_max_500', 'finding_summary_one_line')`).Scan(&lingering))
 	assert.Zero(t, lingering)
 }
+
+// 台账统计按严重度词表的五档计数，各档之和等于同筛选口径的总数——漏掉「信息」档时，列表里有
+// 信息档的记录，页首的分档统计却是零。
+func TestLedger_StatCoversEverySeverity(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.NewPgPool(t)
+	store := finding.NewStore(pool)
+	tk := seedTask(t, pool, dbtest.SeedAssignment(t, pool))
+	for _, sev := range finding.Severities {
+		_, err := store.Save(ctx, finding.Finding{TaskID: tk, ResultNodeID: seedResult(t, pool, tk), Host: "t.local", Summary: sev, Severity: sev})
+		require.NoError(t, err)
+	}
+
+	st, err := store.StatFiltered(ctx, finding.LedgerFilter{TaskID: tk})
+	require.NoError(t, err)
+	sum := 0
+	for _, sev := range finding.Severities {
+		assert.Equal(t, 1, st.BySeverity[sev], "档 %s", sev)
+		sum += st.BySeverity[sev]
+	}
+	assert.Equal(t, st.Total, sum)
+}

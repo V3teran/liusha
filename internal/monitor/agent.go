@@ -14,7 +14,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/allowlist"
-	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
@@ -86,7 +85,7 @@ type Config struct {
 	Replanner  Replanner     // 重规划请求直达规划者
 	Router     *llm.Router   // provider 每次评估经 Router.For 现取（与 planner/executor/evaluator 同口径）
 	Complexity string        // LLM 档位（agent.complexity，simple|medium|complex）
-	Interval   time.Duration // 评估间隔，默认 6 分钟
+	Interval   time.Duration // 评估间隔（runner.monitor_interval_seconds，配置校验保证为正；出厂值只在 config.yaml）
 	Logger     zerolog.Logger
 
 	FunctionTools []string // function_tools 白名单（agent 配置；nil=拒绝，[]=空集，["*"]=全量）
@@ -117,23 +116,20 @@ type Config struct {
 // New 创建 Monitor Agent 实例。
 func New(cfg Config) *Agent {
 	interval := cfg.Interval
-	if interval == 0 {
-		interval = constants.MonitorInterval
-	}
 
 	// 创建 ReAct 运行时
 	reactRuntime := runtime.NewReActRuntime()
 
 	// 创建指标收集器
-	metricsCollector := metrics.NewCollector(cfg.Graph, cfg.TaskID, cfg.Logger)
+	metricsCollector := metrics.NewCollector(cfg.Graph, cfg.TaskID)
 
 	// 注册监察工具（function_tools 白名单过滤；nil=拒绝，[]=空集，["*"]=全量）
 	var registryTools []registry.Tool
 	if allowlist.Allows(cfg.FunctionTools, "task_survey") {
-		registryTools = append(registryTools, NewGetGlobalStateTool(cfg.Graph, cfg.TaskID, metricsCollector))
+		registryTools = append(registryTools, NewTaskSurveyTool(cfg.Graph, cfg.TaskID, metricsCollector))
 	}
 	if allowlist.Allows(cfg.FunctionTools, "decision_publish") {
-		registryTools = append(registryTools, NewPublishDecisionTool(cfg.Graph, cfg.Replanner, cfg.TaskID))
+		registryTools = append(registryTools, NewDecisionPublishTool(cfg.Graph, cfg.Replanner, cfg.TaskID))
 	}
 	for _, tool := range registryTools {
 		if cfg.WrapTool != nil {
@@ -267,11 +263,6 @@ func (a *Agent) evaluationFailure(err error, phase string) error {
 func (a *Agent) evaluate(ctx context.Context, reviewReasons []string) error {
 	a.logger.Info().Msg("starting global evaluation with ReActRuntime")
 
-	// 更新时间序列指标
-	if err := a.metricsCollector.Update(ctx); err != nil {
-		a.logger.Warn().Err(err).Msg("更新指标失败，继续评估")
-	}
-
 	// 构建评估目标
 	objective := a.buildEvaluationObjective(reviewReasons)
 
@@ -382,12 +373,10 @@ type GlobalState struct {
 	// 信号；追了总做不完则说明线索对一个动作太大。
 	OpenLeads []OpenLead `json:"open_leads"`
 
-	// RunningActions 是在途动作的指令与已运行时长（显式算好分钟数，不让决策者做
-	// 时间戳算术）。卡死由执行者看门狗处理，这里只供判断重复与偏离。
+	// RunningActions 是在途动作的指令，只供判断重复与偏离（卡死由执行者看门狗处理）。
 	RunningActions []RunningActionView `json:"running_actions"`
 
-	// Metrics 是时间窗口指标（P5）
-	// 用于判断"每小时 <3 actions"、"超过 1 小时无新 Result"等场景
+	// Metrics 是时间窗口的速率快照（每小时动作数、结果数等），只作背景信号。
 	Metrics metrics.Snapshot `json:"metrics"`
 }
 
@@ -426,9 +415,8 @@ type OpenLead struct {
 
 // RunningActionView 是 running 动作的监察视图。
 type RunningActionView struct {
-	ID             string  `json:"id"`
-	Instruction    string  `json:"instruction"`
-	RunningMinutes float64 `json:"running_minutes"`
+	ID          string `json:"id"`
+	Instruction string `json:"instruction"`
 }
 
 // Decision 是监察决策。

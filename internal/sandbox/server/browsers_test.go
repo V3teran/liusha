@@ -135,7 +135,7 @@ func TestBrowsers_ServiceOwnedByTaskNotByCommand(t *testing.T) {
 	}
 
 	// 一条超时被结束的命令不牵连服务。
-	body, _ := json.Marshal(sandbox.ExecRequest{AssignmentID: "asg", TaskID: "task-a", AgentRunID: "r", Command: "sleep 30", TimeoutSeconds: 1})
+	body, _ := json.Marshal(sandbox.ExecRequest{AssignmentID: "asg", TaskID: "task-a", AgentRunID: "r", RunSeq: 1, Command: "sleep 30", TimeoutSeconds: 1})
 	var res sandbox.ExecResult
 	h.decode(t, http.MethodPost, "/exec", bytes.NewReader(body), &res)
 	if !res.TimedOut || !processAlive(pid) {
@@ -157,8 +157,7 @@ func TestBrowsers_ServiceOwnedByTaskNotByCommand(t *testing.T) {
 	localCall(t, local, http.MethodPost, "/browsers", startBody)
 	pid2, _ := waitEndpoint(t, dir, "task-a", "default")
 	t.Cleanup(func() { killProcess(pid2) })
-	var rel sandbox.ReleaseResult
-	h.decode(t, http.MethodPost, "/tasks/task-a/release", nil, &rel)
+	h.release(t, "task-a")
 	if !waitGone(t, pid2) {
 		t.Fatal("任务释放应结束浏览器服务")
 	}
@@ -196,8 +195,7 @@ func TestBrowsers_SameIdentityIsolatedPerTask(t *testing.T) {
 		t.Fatalf("同名身份应各起一个归属各自任务的服务: %d/%d %s", pid, otherPID, task)
 	}
 
-	var rel sandbox.ReleaseResult
-	h.decode(t, http.MethodPost, "/tasks/task-a/release", nil, &rel)
+	h.release(t, "task-a")
 	if !waitGone(t, pid) {
 		t.Fatal("任务释放应结束本任务的服务")
 	}
@@ -207,7 +205,7 @@ func TestBrowsers_SameIdentityIsolatedPerTask(t *testing.T) {
 	if again, _ := waitEndpoint(t, dir, "task-a-1", "default"); again != otherPID {
 		t.Fatal("task-a-1 的端点应保持不变")
 	}
-	h.decode(t, http.MethodPost, "/tasks/task-a-1/release", nil, &rel)
+	h.release(t, "task-a-1")
 	if !waitGone(t, otherPID) {
 		t.Fatal("task-a-1 释放应结束它的服务")
 	}
@@ -228,8 +226,7 @@ func TestBrowsers_ReleaseLeavesNoEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var rel sandbox.ReleaseResult
-	h.decode(t, http.MethodPost, "/tasks/task-a/release", nil, &rel)
+	h.release(t, "task-a")
 	if entries, err := os.ReadDir(filepath.Join(dir, "task-a")); !os.IsNotExist(err) {
 		var names []string
 		for _, e := range entries {
@@ -245,8 +242,7 @@ func TestBrowsers_RestartRightAfterRelease(t *testing.T) {
 	localCall(t, local, http.MethodPost, "/browsers", startBody)
 	pid, _ := waitEndpoint(t, dir, "task-a", "default")
 	t.Cleanup(func() { killProcess(pid) })
-	var rel sandbox.ReleaseResult
-	h.decode(t, http.MethodPost, "/tasks/task-a/release", nil, &rel)
+	h.release(t, "task-a")
 	if _, err := os.Stat(filepath.Join(dir, "task-a", "default.json")); !os.IsNotExist(err) {
 		t.Fatalf("释放应删除端点: %v", err)
 	}

@@ -38,8 +38,8 @@ type GraphStore interface {
 
 	// ApplyChangeSet 在单个事务内应用变更集：先校验版本前置，再建节点，逐条执行
 	// 条件状态迁移，然后合并元数据批注，最后建边。版本前置不成立返回
-	// ErrVersionMismatch；任一迁移的前置状态不成立、或一次性批注的键已存在，返回
-	// ErrGraphStateConflict；前置或批注的节点不存在返回 ErrGraphNodeNotFound；任一写入
+	// ErrVersionMismatch，排他前置不成立返回 ErrGraphNodeChanged；任一迁移的前置状态
+	// 不成立、或一次性批注的键已存在，返回 ErrGraphStateConflict；前置或批注的节点不存在返回 ErrGraphNodeNotFound；任一写入
 	// 失败返回对应错误——各种情况都整体回滚，图上不留部分生效的变更。
 	ApplyChangeSet(ctx context.Context, changes GraphChangeSet) error
 
@@ -117,6 +117,17 @@ type GraphChangeSet struct {
 	// 决策即失效。
 	Preconditions []GraphNodeVersion
 
+	// StatePreconditions 是状态前置：这些节点当前须处于给定状态且元数据满足 Guard，否则
+	// 整批不生效（ErrGraphStateConflict）。前置节点只读不写，且在变更集提交前不会被并发
+	// 改写。用于「仍由我持有时才写」——例如执行方只在动作仍由本 run 认领时写观察。
+	StatePreconditions []GraphStatePrecondition
+
+	// Touches 是排他前置：这些节点的当前版本须等于给定值（读取时的版本），并由本变更集
+	// 改写一次（版本递增、不改内容）；否则整批不生效（ErrGraphNodeChanged）。版本前置只读
+	// 不写、彼此不排斥；排他前置用于「读了它才做出、彼此互斥的决定」——带同一节点的并发
+	// 变更集只有一个能提交，后到的一方看到版本已变。
+	Touches []GraphNodeVersion
+
 	// Nodes 是要新建的节点
 	Nodes []*GraphNode
 
@@ -128,6 +139,26 @@ type GraphChangeSet struct {
 
 	// Edges 是要新建的边（可引用本变更集的新节点或图中既有节点）
 	Edges []*GraphEdge
+
+	// Unique 是新节点的唯一前置：同任务、同类型的既有节点中不得有元数据键等于给定值的；
+	// 已有时整批不生效，返回 *GraphUniqueConflict（带既有节点 ID）。并发的两个变更集
+	// 带同一前置时串行判定，后提交的一方看得到先提交的节点。
+	Unique []GraphUniqueConstraint
+}
+
+// GraphUniqueConstraint 是一条唯一前置（见 GraphChangeSet.Unique）。
+type GraphUniqueConstraint struct {
+	TaskID string
+	Kind   string
+	Key    string
+	Value  string
+}
+
+// GraphUniqueConflict 表示唯一前置不成立：ExistingID 是已带着该值的节点。
+type GraphUniqueConflict struct{ ExistingID string }
+
+func (e *GraphUniqueConflict) Error() string {
+	return "unique constraint conflicts with node " + e.ExistingID
 }
 
 // GraphNodeVersion 是变更集的一条版本前置。前置节点只读不写；判定按最新提交的
@@ -142,6 +173,14 @@ type GraphNodeVersion struct {
 
 	// Version 是决策读取该节点时的版本
 	Version int64
+}
+
+// GraphStatePrecondition 是一条状态前置（见 GraphChangeSet.StatePreconditions）。
+type GraphStatePrecondition struct {
+	TaskID string
+	NodeID string
+	State  string
+	Guard  map[string]string
 }
 
 // GraphStateTransition 是一条条件状态迁移：节点当前状态为 From 时迁到 To。
@@ -178,6 +217,11 @@ type GraphNodeAnnotation struct {
 	// 不成立（ErrGraphStateConflict）。用于「消费即标记」的水位——并发的两个
 	// 消费者只有一个能提交，另一个整体回滚。
 	Once bool
+
+	// Guard 是附加前置：节点元数据中这些键须等于给定值（按本条批注之前的元数据判定），
+	// 否则前置不成立（ErrGraphStateConflict）。用于「只在仍处于某状态时落定」——
+	// 例如结论只写给仍待验证的假设，重叠的两轮验证只有一轮能落定。
+	Guard map[string]string
 }
 
 // GraphNodeUpdate 是节点的部分更新。
@@ -253,4 +297,7 @@ var (
 
 	// ErrGraphStateConflict 状态迁移的前置状态不成立（节点已被并发流转或不存在）
 	ErrGraphStateConflict = errors.New("graph state conflict")
+
+	// ErrGraphNodeChanged 排他前置不成立：节点在读取之后已被改写（见 GraphChangeSet.Touches）
+	ErrGraphNodeChanged = errors.New("graph node changed since read")
 )
