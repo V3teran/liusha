@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -160,11 +161,17 @@ func TestRelease_FenceSurvivesRestart(t *testing.T) {
 	if code, body := after.post(t, "/exec", execReq("task", runOld, testSeq[runOld], "true")); code != http.StatusConflict {
 		t.Fatalf("重启之后旧 run 的命令仍应被拒绝, got %d: %s", code, body)
 	}
-	if res := after.releaseAs(t, "task", runNew); res.Processes < 1 {
-		t.Fatalf("重启之后当前 run 的释放应结束上一实例留下的进程, got %+v", res)
-	}
-	if !waitGone(t, pid) {
-		t.Fatal("当前 run 释放后进程应结束")
+	// 跨实例收编旧进程只在 unix 上成立：任务的进程归属按注入的环境变量在系统里扫描
+	//（procs_scan.go），沙盒重启照样识别。Windows 上任务是作业对象（进程内存态），
+	// 随沙盒实例退出而结束（KILL_ON_JOB_CLOSE），不存在跨实例的遗留进程——旧实例
+	// 还在时它的进程也不归新实例的释放管。
+	if runtime.GOOS != "windows" {
+		if res := after.releaseAs(t, "task", runNew); res.Processes < 1 {
+			t.Fatalf("重启之后当前 run 的释放应结束上一实例留下的进程, got %+v", res)
+		}
+		if !waitGone(t, pid) {
+			t.Fatal("当前 run 释放后进程应结束")
+		}
 	}
 }
 
