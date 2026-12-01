@@ -29,6 +29,17 @@ var apiLog = logx.New("httpapi")
 // 意外失败传入何种 5xx，一律收敛为 404——客户端据此区分「对象已删除/不存在」与
 // 「服务出错可重试」，驱动原文（no rows in result set）也不再外透。
 func respondErr(c *gin.Context, status int, err error) {
+	// 客户端先断开（页面切走、请求被浏览器取消）：查询随请求的 ctx 一起失败，不是服务端故障，
+	// 响应也已无人接收——不写、不记错误。记成 5xx 会让错误日志与状态码统计被客户端行为污染，
+	// 掩盖真实故障。
+	if status >= http.StatusInternalServerError && clientGone(c, err) {
+		apiLog.Debug().
+			Err(err).
+			Str("method", c.Request.Method).
+			Str("path", c.Request.URL.Path).
+			Msg("请求已随客户端断开取消")
+		return
+	}
 	if status >= http.StatusInternalServerError && isNoRows(err) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "资源不存在"})
 		return
@@ -60,4 +71,24 @@ func respondErr(c *gin.Context, status int, err error) {
 		Int("status", status).
 		Msg("request failed")
 	c.JSON(status, gin.H{"error": err.Error()})
+}
+
+// clientGone 报告错误是否只是请求 ctx 结束（客户端断开、服务停机）的结果：请求 ctx 已经结束，
+// 且错误链里就是它的那个结束原因。
+func clientGone(c *gin.Context, err error) bool {
+	ctxErr := c.Request.Context().Err()
+	return ctxErr != nil && errors.Is(err, ctxErr)
+}
+
+// statusClientClosedRequest 记「客户端先断开」的请求：业界通行的非标准状态码，
+// 访问日志用它区分这种请求与成功、与服务端故障。
+const statusClientClosedRequest = 499
+
+// accessStatus 是访问日志里记的状态码。客户端先断开时 handler 没能写出响应，写出的状态码还是
+// 缺省的 200——按 200 记会把一次没完成的请求算成成功，所以改记 499。写出了响应的按实际状态码记。
+func accessStatus(c *gin.Context) int {
+	if !c.Writer.Written() && c.Request.Context().Err() != nil {
+		return statusClientClosedRequest
+	}
+	return c.Writer.Status()
 }

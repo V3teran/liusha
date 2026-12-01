@@ -21,6 +21,8 @@ type Deps struct {
 	Auth AuthStore
 	// AuthAudit 是登录事件审计出口（*audit.Store 满足）；nil 时不落审计（单测），生产必配。
 	AuthAudit AuthAudit
+	// TaskAudit 是任务操作审计出口（*audit.Store 满足）；nil 时控制与引导不落审计（单测），生产必配。
+	TaskAudit TaskAudit
 	// WebUI 是控制台前端的静态资源（web.Assets()）；nil 时不提供前端。
 	WebUI fs.FS
 
@@ -186,12 +188,13 @@ func NewServer(d Deps) http.Handler {
 		if !isAPIPath(c.Request.URL.Path) || strings.HasPrefix(c.Request.URL.Path, "/api/logs") {
 			ev = accessLog.Debug()
 		}
-		if c.Writer.Status() >= http.StatusInternalServerError {
+		status := accessStatus(c)
+		if status >= http.StatusInternalServerError {
 			ev = accessLog.Error()
 		}
 		ev.Str("method", c.Request.Method).
 			Str("path", c.Request.URL.Path).
-			Int("status", c.Writer.Status()).
+			Int("status", status).
 			Int64("latency_ms", time.Since(start).Milliseconds()).
 			Str("client", c.ClientIP()).
 			Msg("request")
