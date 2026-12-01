@@ -119,3 +119,26 @@ describe('ExplorationNodeCard 的加急标记', () => {
   })
 })
 
+describe('ExplorationNodeCard 的结果类型标签', () => {
+  const resultNode = (over: Partial<GraphNode> = {}): GraphNode =>
+    ({
+      ...fact(),
+      kind: 'result',
+      source_type: 'evaluator',
+      priority: 'high',
+      content: { statement: '通过 /download 路径穿越读取 /flag 获取 flag{demo}' },
+      ...over,
+    }) as GraphNode
+
+  it('结果节点有类型展示名时在卡片底部标出', () => {
+    const { card } = renderCard(resultNode({ class_name: 'Flag', metadata: { claim_class: 'flag' } }))
+    expect(within(card).getByText('Flag')).toBeTruthy()
+    expect(within(card).getByText('P1')).toBeTruthy()
+  })
+
+  it('没有类型的结果节点不占空徽章', () => {
+    const { card } = renderCard(resultNode())
+    expect(within(card).queryByText('Flag')).toBeNull()
+  })
+})
+

@@ -10,9 +10,9 @@ import (
 // flag{...}；拿不准的格式由题目 description 提示后经 LIUSHA_TSB_FLAG_RE 覆盖，或直接把
 // 候选 submit 让平台判定（submit 幂等、错误不扣分）。
 //
-// 花括号内不允许空白与引号：主张陈述是自由文本，会夹带命令与说明，
-// 「grep 'flag{' 于 /home ... }」这类片段在宽松模式下会被当成 flag 提交。
-const defaultFlagPattern = `flag\{[^\s{}'"]{1,512}\}`
+// 花括号内不允许空白、引号与反引号：主张陈述包含漏洞与利用过程描述，会夹带命令、载荷与
+// 行内代码片段，「grep 'flag{' ... }」或「`flag{` ... }」在宽松模式下会被当成 flag 提交。
+const defaultFlagPattern = `flag\{[^\s{}'"` + "`" + `]{1,512}\}`
 
 // placeholderChars 是格式示例里的占位字符：flag{...}、flag{xxx}、flag{***} 不是 flag。
 // 目标说明本身就写着「形如 flag{...}」，agent 复述时会出现在探索图里。

@@ -68,11 +68,14 @@ type graphResp struct {
 	Nodes []graphNode `json:"nodes"`
 }
 
-// graphNode 只取 flag 提取所需字段；result 的 content 是 {statement, impact, suggestion}，
-// 原样透传后由 resultStatement 取陈述。
+// graphNode 只取 flag 提取所需字段；result 的 content 含 statement（impact/suggestion 按场景
+// 选填，CTF 下省略），metadata.claim_class 标示坐实主张的类别（CTF flag 为 "flag"），
+// class_name 为后端按词表解析的展示名。
 type graphNode struct {
-	Kind    string          `json:"kind"` // objective/action/observation/result
-	Content json.RawMessage `json:"content"`
+	Kind      string          `json:"kind"` // objective/action/observation/result
+	Content   json.RawMessage `json:"content"`
+	Metadata  json.RawMessage `json:"metadata,omitempty"`
+	ClassName string          `json:"class_name,omitempty"`
 }
 
 // usageResp 是 GET /api/tasks/:id/usage 的部分字段（活性信号）。

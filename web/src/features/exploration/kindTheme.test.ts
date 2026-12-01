@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { leadHasSpec, leadHint, leadMeta, nodeTitle, nodeChips, rejectionScope, stateOptions } from './kindTheme'
+import { leadHasSpec, leadHint, leadMeta, nodeTitle, nodeChips, rejectionScope, resultClassLabel, stateOptions } from './kindTheme'
 import type { LeadSpec, GraphNode } from '@/api/explorationgraph'
 
 const SPEC: LeadSpec = { next: '用 admin 会话测其余模块', question: 'low 下是否同样可利用', potential: '每多一个模块多一条主张' }
@@ -65,6 +65,28 @@ describe('kindTheme（kind 视觉档案与内容提取）', () => {
     const chips = nodeChips(node({ id: 'n-fact', kind: 'observation', content: { category: 'behavior' } }))
     expect(chips.category).toBe('行为')
     expect(chips.verification).toBeUndefined()
+  })
+
+  it('nodeChips 与 resultClassLabel：结果节点带类型标签（优先 class_name，兜底 metadata.claim_class）', () => {
+    const flagRes = node({
+      id: 'n-res-1',
+      kind: 'result',
+      priority: 'high',
+      class_name: 'Flag',
+      metadata: { claim_class: 'flag' },
+      content: { statement: '通过路径穿越读出 flag{demo}' },
+    })
+    expect(resultClassLabel(flagRes)).toBe('Flag')
+    expect(nodeChips(flagRes).claimClass).toBe('Flag')
+    expect(nodeChips(flagRes).verification).toBeUndefined()
+
+    const fallbackRes = node({
+      id: 'n-res-2',
+      kind: 'result',
+      metadata: { claim_class: 'custom_bug' },
+    })
+    expect(resultClassLabel(fallbackRes)).toBe('custom_bug')
+    expect(resultClassLabel(node({ id: 'n-obs-3', kind: 'observation', class_name: 'Flag' }))).toBeUndefined()
   })
 })
 

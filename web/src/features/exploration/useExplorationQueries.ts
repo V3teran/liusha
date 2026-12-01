@@ -28,12 +28,16 @@ export function useTaskGraph(taskId: string, live: boolean) {
   })
 }
 
-/** 验证审计链（node_id → 最新判定）。best-effort：失败时消费侧按空表处理，不阻塞图。 */
-export function useTaskVerifications(taskId: string) {
+/**
+ * 验证审计链（node_id → 最新判定）。best-effort：失败时消费侧按空表处理，不阻塞图。
+ * 任务在跑（live）时与图同频重取：新坐实的结果节点出现后，点开即看得到它的复现步骤与评估理由。
+ */
+export function useTaskVerifications(taskId: string, live = false) {
   return useQuery({
     queryKey: explorationKeys.verifications(taskId),
     queryFn: () => getTaskVerifications(taskId),
     enabled: taskId !== '',
+    refetchInterval: live ? 10_000 : false,
     retry: false,
   })
 }

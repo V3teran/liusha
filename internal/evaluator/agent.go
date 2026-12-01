@@ -520,12 +520,18 @@ func (a *Agent) claimFromHypothesis(obs explorationgraph.Node) (Claim, error) {
 	// 配方在执行者落图时已归一化（唯一一处）；归一化失败的原始配方原样派发，由复现门
 	// 以确定性配方缺陷终局出圈——不在此丢弃，否则该假设永远待验证、任务无法收敛。
 	// 构造 Content（用于晋升后的节点）：中立层词汇（impact/suggestion），安全域
-	// 交付时由 deliverClaim 翻译成 remediation。优先级取观察节点的（只在节点层一份）。
-	attContent, err := json.Marshal(map[string]string{
-		"statement":  content.Statement,
-		"impact":     content.Impact,
-		"suggestion": content.Suggestion,
-	})
+	// 交付时由 deliverClaim 翻译成 remediation。impact/suggestion 按场景选填，空值不落空键。
+	// 优先级取观察节点的（只在节点层一份）。
+	payload := map[string]string{
+		"statement": content.Statement,
+	}
+	if content.Impact != "" {
+		payload["impact"] = content.Impact
+	}
+	if content.Suggestion != "" {
+		payload["suggestion"] = content.Suggestion
+	}
+	attContent, err := json.Marshal(payload)
 	if err != nil {
 		return Claim{}, fmt.Errorf("构造 content 失败: %w", err)
 	}

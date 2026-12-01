@@ -13,10 +13,15 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// res 构造坐实 flag 的 result 节点（flag 经复现门晋升后的形态，正文是主张描述）。
+// res 构造坐实 flag 的 result 节点（CTF 新方案形态：正文仅 statement，metadata 标 claim_class=flag）。
 func res(text string) graphNode {
 	b, _ := json.Marshal(map[string]string{"statement": text})
-	return graphNode{Kind: "result", Content: b}
+	return graphNode{
+		Kind:      "result",
+		Content:   b,
+		Metadata:  json.RawMessage(`{"claim_class":"flag"}`),
+		ClassName: "Flag",
+	}
 }
 
 // obs 构造未坐实的观察节点（诱饵、待验证假设都在这层，不应被提取）。
@@ -205,6 +210,48 @@ func TestSolve_UnconfirmedObservationsIgnored(t *testing.T) {
 	}
 	if _, _, submits, _, _ := f.snapshot(); len(submits) != 0 {
 		t.Fatalf("不应有任何提交，got %v", submits)
+	}
+}
+
+// TestSolve_PrioritizesFlagClassAndFallsBackToOtherResults 验证新方案下的 result 识别：
+// 标有 claim_class="flag" 的结果优先提取提交；评估者偶发按漏洞类型归类的结果作为兜底紧随其后，
+// 既保证优先级，也不漏提真 flag；带完整漏洞利用过程描述的陈述被准确提取。
+func TestSolve_PrioritizesFlagClassAndFallsBackToOtherResults(t *testing.T) {
+	f := newFakeStack(t)
+	f.flags["web_chain"] = []string{"flag{second_primary}", "flag{first_fallback}"}
+	f.nodesFn = func(int) []graphNode {
+		b1, _ := json.Marshal(map[string]string{
+			"statement": "通过 /download?file=../../flag1 路径穿越读取 /flag1，获取 `flag{first_fallback}`。",
+		})
+		b2, _ := json.Marshal(map[string]string{
+			"statement": "利用 /download?file= 读出 /app/config.py 口令并登录 /admin，在 /admin/flag 获取 `flag{second_primary}`。",
+		})
+		return []graphNode{
+			{
+				Kind:      "result",
+				Content:   b1,
+				Metadata:  json.RawMessage(`{"claim_class":"path_traversal"}`),
+				ClassName: "路径穿越",
+			},
+			{
+				Kind:      "result",
+				Content:   b2,
+				Metadata:  json.RawMessage(`{"claim_class":"flag"}`),
+				ClassName: "Flag",
+			},
+		}
+	}
+
+	got, err := f.newSolver().solve(t.Context(), challenge{UniqueCode: "web_chain", FlagCount: 2})
+	if err != nil {
+		t.Fatalf("solve: %v", err)
+	}
+	if !got.Completed || got.CorrectFlags != 2 {
+		t.Fatalf("res = %+v", got)
+	}
+	_, _, submits, _, _ := f.snapshot()
+	if !slices.Equal(submits, []string{"flag{second_primary}", "flag{first_fallback}"}) {
+		t.Fatalf("claim_class=flag 应优先提交，其余结果兜底；实际 submits=%v", submits)
 	}
 }
 

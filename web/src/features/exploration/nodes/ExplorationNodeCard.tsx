@@ -98,6 +98,11 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
             </span>
           )}
           {chips.category && <span className="flex-shrink-0">{chips.category}</span>}
+          {chips.claimClass && (
+            <span className="truncate" title={chips.claimClass}>
+              {chips.claimClass}
+            </span>
+          )}
           {chips.verification && <span className="flex-shrink-0">{chips.verification}</span>}
         </div>
 

@@ -4,11 +4,17 @@ import { useSearchParams } from 'react-router-dom'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { useLatestTaskId, useTaskGraph, useTaskVerifications } from '@/features/exploration/useExplorationQueries'
 import { useTaskDetail } from '@/features/tasks/useTaskQueries'
-import { applyFocus, buildFlowGraph, owningDirection, type GraphStats } from '@/features/exploration/layout'
+import {
+  applyFocus,
+  buildFlowGraph,
+  indexVerificationsByNode,
+  owningDirection,
+  sourceHypothesisOf,
+  type GraphStats,
+} from '@/features/exploration/layout'
 import { GraphCanvas } from '@/features/exploration/GraphCanvas'
 import { Toolbar } from '@/features/exploration/Toolbar'
 import { NodeDetailPanel } from '@/features/exploration/NodeDetailPanel'
-import type { Verification } from '@/api/explorationgraph'
 import { useConversation } from '@/features/conversation/useConversationQueries'
 import { scopeOf } from '@/features/relations/scope'
 import { useScopeLabel } from '@/features/relations/useScopeLabel'
@@ -52,20 +58,19 @@ export function ExplorationGraphPage() {
     )
   }, [latestQuery.data, scope, shouldResolveLatest, setSearchParams])
 
-  // 任务在跑（active 且未暂停）时图每 10 秒跟进：认领、观察落图、结果坐实都靠它才看得到
+  // 任务在跑（active 且未暂停）时图与验证链每 10 秒同步跟进：新坐实的结果点开即看得到完整复现与评估理由
   const task = useTaskDetail(taskId || null).data
-  const graphQuery = useTaskGraph(taskId, task?.status === 'active' && !task.paused)
-  const verifQuery = useTaskVerifications(taskId)
+  const live = task?.status === 'active' && !task.paused
+  const graphQuery = useTaskGraph(taskId, live)
+  const verifQuery = useTaskVerifications(taskId, live)
   const graph = graphQuery.data
 
-  // node_id → 最新一条判定记录（时间倒序，首条即最新）
-  const verificationsByNode = useMemo(() => {
-    const byNode = new Map<string, Verification>()
-    for (const v of verifQuery.data?.verifications ?? []) {
-      if (!byNode.has(v.node_id)) byNode.set(v.node_id, v)
-    }
-    return byNode
-  }, [verifQuery.data])
+  // 节点 → 验证审计记录：假设节点直取最新记录，结果节点沿「假设 —generates→ 结果」回挂坐实记录，
+  // 同时汇总被折叠为该结果佐证的再次确认次数。
+  const { byNode: verificationsByNode, corroborationCounts } = useMemo(
+    () => indexVerificationsByNode(graph, verifQuery.data?.verifications ?? []),
+    [graph, verifQuery.data],
+  )
 
   const [filterKind, setFilterKind] = useState('all')
   const [filterState, setFilterState] = useState('all')
@@ -98,9 +103,13 @@ export function ExplorationGraphPage() {
   // 进页定位最新任务却一个任务都没有：是「暂无任务」，不是「未选择」
   const noTasks = !scope && shouldResolveLatest && latestQuery.isSuccess && !latestQuery.data
   const selectedNode = selectedNodeId ? graph?.nodes.find((n) => n.id === selectedNodeId) : undefined
-  // 挂在派生目标下的动作：详情里写明它所属的方向
+  // 挂在派生目标下的动作：详情里写明它所属的方向；结果节点：回溯坐实它的来源假设
   const selectedDirection = useMemo(
     () => (graph && selectedNodeId ? owningDirection(graph, selectedNodeId) : undefined),
+    [graph, selectedNodeId],
+  )
+  const selectedSourceHypothesis = useMemo(
+    () => (graph && selectedNodeId ? sourceHypothesisOf(graph, selectedNodeId) : undefined),
     [graph, selectedNodeId],
   )
 
@@ -157,7 +166,10 @@ export function ExplorationGraphPage() {
           <NodeDetailPanel
             node={selectedNode}
             verification={verificationsByNode.get(selectedNode.id)}
+            corroborationCount={corroborationCounts.get(selectedNode.id) ?? 0}
+            sourceHypothesis={selectedSourceHypothesis}
             direction={selectedDirection}
+            onSelectNode={selectNode}
             onClose={() => selectNode('')}
           />
         )}

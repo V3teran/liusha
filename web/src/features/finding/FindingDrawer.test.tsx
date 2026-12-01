@@ -173,6 +173,36 @@ describe('FindingDrawer', () => {
     expect(screen.getByText('机器复放 + 终判')).toBeTruthy()
   })
 
+  it('steps 配方渲染为自动换行的「复现步骤」与坐实判据，并支持一键复制', async () => {
+    const writeText = navigator.clipboard.writeText
+    const finding = makeFinding({
+      class: 'flag',
+      class_name: 'Flag',
+      summary: '通过 /download 路径穿越读取配置文件拿到口令，登录后台取得 flag{demo}',
+      repro: {
+        kind: 'steps',
+        recipe: { steps: '1. 访问 /download?file=../../app/config.py\n2. 登录 /admin 读取 /admin/flag' },
+        assert: { description: '流量 GET /admin/flag 响应中出现 flag{demo}' },
+      },
+      evaluation: {
+        verification_tier: 'judge_only',
+        judge_reasoning: '已在流量中核对 flag{demo} 非诱饵',
+      },
+    })
+    render(<FindingDrawer open finding={finding} onOpenChange={vi.fn()} onSave={vi.fn()} />)
+
+    expect(screen.getByText('复现步骤')).toBeTruthy()
+    expect(screen.queryByText('复现命令')).toBeNull()
+    expect(screen.getByText(/\/download\?file=\.\.\/\.\.\/app\/config\.py/)).toBeTruthy()
+    expect(screen.getByText(/坐实判据：流量 GET \/admin\/flag/)).toBeTruthy()
+    expect(screen.getByText('仅终判')).toBeTruthy()
+
+    const copyBtn = screen.getByRole('button', { name: '复制' })
+    fireEvent.click(copyBtn)
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('/download?file=../../app/config.py'))
+    expect(await screen.findByRole('button', { name: '已复制' })).toBeTruthy()
+  })
+
   it('证据链：repro/evaluation 缺席时整区不渲染', () => {
     const finding = makeFinding({ evaluation: undefined, repro: undefined })
     render(<FindingDrawer open finding={finding} onOpenChange={vi.fn()} onSave={vi.fn()} />)

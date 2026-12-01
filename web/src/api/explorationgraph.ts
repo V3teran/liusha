@@ -43,6 +43,8 @@ export interface GraphNode {
   complexity?: string
   /** 主张的优先级（假设与结果）：渗透测试里即严重度。动作与目标没有 */
   priority?: string
+  /** 结果节点的主张类型展示名（由后端按发现类型词表解析；自定义类别原样返回） */
+  class_name?: string
   /** 规划者给动作标的加急（一轮至多一个）：执行者的空位不够时先派，仅次于用户指派的 */
   urgent?: boolean
   source_type: string

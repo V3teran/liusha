@@ -296,11 +296,12 @@ func (s *solver) submitRound(ctx context.Context, log *zerolog.Logger, uniqueCod
 }
 
 // collectCandidates 从探索图 result 节点的主张陈述提取去重 flag 候选。flag 经复现门坐实成
-// result 才算数：诱饵与编造已被门排除，这里只做提取。只读陈述：复现门坐实的是陈述，
-// 正文里的影响、建议是执行者的附言，可能提到见过的诱饵。
+// result 才算数：诱饵与编造已被门排除，这里只做提取。标有 claim_class="flag" 的结果节点优先
+// 扫描，其余结果节点紧随其后兜底——评估者偶发按漏洞类型归类时仍不漏提真 flag。只读陈述：
+// 复现门坐实的是陈述（含漏洞与利用路径概括 + flag 原文），不读附言字段，避免提到过的诱饵混入。
 func (s *solver) collectCandidates(ctx context.Context, log *zerolog.Logger, taskID string) ([]string, error) {
 	nodes, err := s.liusha.graphNodes(ctx, taskID)
-	var texts []string
+	var flagTexts, otherTexts []string
 	for _, n := range nodes {
 		if n.Kind != "result" {
 			continue
@@ -310,9 +311,28 @@ func (s *solver) collectCandidates(ctx context.Context, log *zerolog.Logger, tas
 			log.Warn().Err(serr).Msg("result 正文无法解析，跳过该节点")
 			continue
 		}
-		texts = append(texts, st)
+		if resultClaimClass(n.Metadata) == "flag" {
+			flagTexts = append(flagTexts, st)
+		} else {
+			otherTexts = append(otherTexts, st)
+		}
 	}
-	return s.extractor.scan(texts...), err
+	flagTexts = append(flagTexts, otherTexts...)
+	return s.extractor.scan(flagTexts...), err
+}
+
+// resultClaimClass 从 result 节点 metadata 读取主张类别（小写归一；缺失或非对象返回空串）。
+func resultClaimClass(metadata json.RawMessage) string {
+	if len(metadata) == 0 {
+		return ""
+	}
+	var m struct {
+		ClaimClass string `json:"claim_class"`
+	}
+	if json.Unmarshal(metadata, &m) != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(m.ClaimClass))
 }
 
 // resultStatement 取 result 正文里的主张陈述（解码后的字符串）。必须按 JSON 解码：直接扫
