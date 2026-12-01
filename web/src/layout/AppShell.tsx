@@ -108,7 +108,8 @@ export function AppShell() {
           aria-label="侧栏"
           className={cn(
             // 收起 / 展开不做宽度过渡：宽度动画逐帧重排整个主区（大表格、探索图画布），代价远大于收益。
-            'flex-shrink-0 overflow-hidden border-r border-border bg-surface shadow-sm print:hidden',
+            // relative 的缘由同 main：裁剪容器得是里面绝对定位后代的包含块。
+            'relative flex-shrink-0 overflow-hidden border-r border-border bg-surface shadow-sm print:hidden',
             rail ? 'w-20' : 'w-64',
           )}
         >
@@ -116,7 +117,10 @@ export function AppShell() {
         </aside>
       )}
 
-      <main id="main-content" tabIndex={-1} className="min-h-0 min-w-0 flex-1 overflow-hidden">
+      {/* relative：内容区的绝对定位后代（sr-only 等）以 main 为包含块。没有定位祖先时它们以视口
+          为包含块，逃出页面滚动层的裁剪，把文档撑出一段可滚高度——内层滚到底后滚动链带着整个
+          外壳上移，底下露出画布。裁剪容器必须同时是其后代的包含块。 */}
+      <main id="main-content" tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
         <Outlet />
       </main>
     </div>

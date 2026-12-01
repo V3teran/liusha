@@ -262,4 +262,13 @@ describe('AppShell 响应式', () => {
     await user.click(await screen.findByRole('menuitem', { name: '修改密码' }))
     expect(await screen.findByRole('dialog', { name: '修改密码' })).toBeTruthy()
   })
+
+  it('main 与侧栏是定位元素：裁剪容器同时是里面绝对定位后代的包含块', () => {
+    // 绝对定位后代以最近的定位祖先为包含块，没有则取视口——sr-only 的文本停在静态位置却挂在
+    // 视口上，不受页面滚动层的裁剪，落在视口下方就把文档撑出一段可滚高度（概览页曾因此在内层
+    // 滚到底后整个外壳被推上去，底下露出画布）。裁剪容器（overflow 不是 visible）必须自己定位。
+    renderShell('/conversations/direct')
+    expect(screen.getByRole('main').className).toMatch(/\brelative\b/)
+    expect(screen.getByRole('complementary', { name: '侧栏' }).className).toMatch(/\brelative\b/)
+  })
 })
