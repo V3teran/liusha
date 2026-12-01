@@ -54,6 +54,31 @@ func TestWriteReadDeleteRoundtrip(t *testing.T) {
 	}
 }
 
+// 空文件是合法的读取结果——「新建文件」建出来的就是空文件，工具也会留下空输出。读到空内容、
+// Size 0，不是错误；把已有文件写空后同样可读。
+func TestReadEmptyFile(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.Write("task-1/out/empty.txt", nil); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	fc, err := s.Read("task-1/out/empty.txt")
+	if err != nil {
+		t.Fatalf("读取空文件不应报错: %v", err)
+	}
+	if fc.Binary || fc.Content != "" || fc.Size != 0 || fc.Truncated {
+		t.Fatalf("空文件内容不符: %+v", fc)
+	}
+	if err := s.Write("task-1/out/empty.txt", []byte("x")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := s.Write("task-1/out/empty.txt", nil); err != nil {
+		t.Fatalf("write empty: %v", err)
+	}
+	if fc, err = s.Read("task-1/out/empty.txt"); err != nil || fc.Content != "" || fc.Size != 0 {
+		t.Fatalf("写空后应读到空内容: err=%v fc=%+v", err, fc)
+	}
+}
+
 func TestTreeNewestTaskFirst(t *testing.T) {
 	s := newTestStore(t)
 	_ = s.Write("task-old/work/a.txt", []byte("a"))

@@ -203,12 +203,12 @@ func (s *Store) Read(rel string) (FileContent, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	data := make([]byte, MaxReadBytes)
-	n, err := f.Read(data)
-	if err != nil && n == 0 {
-		return FileContent{}, err
+	// 读到结尾或上限为止：空文件读到的是空内容（单次 f.Read 对空文件返回 io.EOF，不是错误），
+	// io.Reader 也允许单次调用返回少于请求的字节数。
+	data, err := io.ReadAll(io.LimitReader(f, MaxReadBytes))
+	if err != nil {
+		return FileContent{}, fmt.Errorf("read %s: %w", rel, err)
 	}
-	data = data[:n]
 	content := string(data)
 	binary := !utf8.Valid(data)
 	if binary {
@@ -219,7 +219,7 @@ func (s *Store) Read(rel string) (FileContent, error) {
 		Binary:    binary,
 		Content:   content,
 		Size:      info.Size(),
-		Truncated: info.Size() > int64(n),
+		Truncated: info.Size() > int64(len(data)),
 		ModTime:   info.ModTime(),
 	}, nil
 }
