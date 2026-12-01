@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -101,13 +102,21 @@ func ValidateGoal(goal string) error {
 }
 
 var (
+	// hostChars 是 URL 主机部分的合法字符：reg-name（字母、数字、-._~、百分号编码、
+	// sub-delims）加 IPv6 字面量与端口用的方括号、冒号。按肯定集合匹配而不是「非斜杠非空白」：
+	// 后者会把紧跟地址的说明文字（中文逗号、句号都不是斜杠或空白）并进主机。
+	hostChars = `[A-Za-z0-9._~%!$&'()*+,;=\[\]:]`
 	// schemeHostRe 匹配目标里带 scheme 的 URL 主机（含端口）——首选派生源。
-	schemeHostRe = regexp.MustCompile(`https?://([^/\s]+)`)
+	schemeHostRe = regexp.MustCompile(`https?://(` + hostChars + `+)`)
 	// bareIPv4Re 匹配裸 IPv4（端口可选）：自由文本里的 IPv4 几乎只指目标主机。
 	bareIPv4Re = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(:\d{1,5})?`)
 	// bareHostRe 匹配裸主机名（必须含点且带端口）：不带端口或不含点的主机名与散文
 	// （「时长 1:30」「v2:8080」这类）歧义过高，不入派生。
 	bareHostRe = regexp.MustCompile(`\b([A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9-]+:\d{1,5})`)
+	// hostTrailingCut 是主机不得以其结尾的字符：sub-delims 在语法上属于 reg-name，但现实中的
+	// 主机名不以它们收尾；地址后紧跟英文逗号、分号或右括号（「http://a.test:8080, http://b.test」
+	// 「(http://a.test:8080)」）时，贪婪匹配会把它们黏在主机末尾。
+	hostTrailingCut = "!$&'()*+,;="
 )
 
 // targetHostOf 取目标里第一个目标地址的主机（含端口）：URL 优先，其次裸地址
@@ -116,7 +125,7 @@ var (
 // 交付时主机线索落空的最终兜底。
 func targetHostOf(goal string) string {
 	if m := schemeHostRe.FindStringSubmatch(goal); m != nil {
-		return m[1]
+		return strings.TrimRight(m[1], hostTrailingCut)
 	}
 	if m := bareIPv4Re.FindStringSubmatch(goal); m != nil {
 		return m[1] + m[2]
