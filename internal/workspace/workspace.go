@@ -368,9 +368,9 @@ func (s *Store) Create(rel string, data []byte) error {
 		return ErrExists
 	}
 	if err != nil {
-		// 打开失败但名字已存在（如 Windows 上对已存在目录的 O_EXCL 打开报
-		//「is a directory」而不是 ErrExist）：占名的语义与文件占用相同，都是
-		//「换一个名字」——错误文本里带平台细节没有可操作性。
+		// 打开失败但名字已存在：占名的语义与文件占用相同，都是「换一个名字」。Windows 上对
+		// 已存在目录做 O_EXCL 打开报的是 is a directory 而不是 ErrExist——错误文本里的平台
+		// 细节对调用方没有可操作性，按目标是否存在统一定性。
 		if _, serr := s.r.Stat(clean); serr == nil {
 			return ErrExists
 		}

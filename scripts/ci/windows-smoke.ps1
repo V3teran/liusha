@@ -27,8 +27,13 @@ function Stage($name, [scriptblock] $body) {
   Write-Host '::endgroup::'
 }
 function Exec-Sandbox($command, $timeout = 30, $task = 'smoke-task') {
-  $body = @{ assignment_id = 'smoke'; task_id = $task; agent_run_id = 'run-1'; command = $command; timeout_seconds = $timeout } | ConvertTo-Json
+  $body = @{ assignment_id = 'smoke'; task_id = $task; agent_run_id = 'run-1'; run_seq = 1; command = $command; timeout_seconds = $timeout } | ConvertTo-Json
   Invoke-RestMethod -Method Post -Uri "$base/exec" -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec ($timeout + 90)
+}
+# 释放以 run 的名义发出：assignment_id / agent_run_id / run_seq 必填（沙盒按序号立 run 栅栏，缺即 400）。
+function Release-Sandbox($task = 'smoke-task') {
+  $body = @{ assignment_id = 'smoke'; agent_run_id = 'run-1'; run_seq = 1 } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "$base/tasks/$task/release" -Headers $headers -ContentType 'application/json' -Body $body
 }
 function Wait-Http($url, $seconds = 60) {
   for ($i = 0; $i -lt $seconds * 2; $i++) {
@@ -83,7 +88,7 @@ Stage 'jobs' {
   $r = Exec-Sandbox 'sleep 300 >/dev/null 2>&1 & p=$!; sleep 0.5; cat /proc/$p/winpid'
   $left = [int]$r.stdout.Trim()
   if (-not (Get-Process -Id $left -ErrorAction SilentlyContinue)) { throw '后台进程应保留到任务释放' }
-  $rel = Invoke-RestMethod -Method Post -Uri "$base/tasks/smoke-task/release" -Headers $headers
+  $rel = Release-Sandbox
   Start-Sleep -Seconds 1
   if (Get-Process -Id $left -ErrorAction SilentlyContinue) { throw "任务释放后仍有残留进程（$($rel | ConvertTo-Json -Compress)）" }
 }
@@ -105,12 +110,12 @@ Stage 'browser' {
       Write-Host '--- 本机浏览器'
       Get-ChildItem 'C:\Program Files\Google\Chrome\Application\chrome.exe', 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe' -ErrorAction SilentlyContinue |
         ForEach-Object { "$($_.FullName) $($_.VersionInfo.ProductVersion)" } | Out-Host
-      Invoke-RestMethod -Method Post -Uri "$base/tasks/smoke-task/release" -Headers $headers | Out-Null
+      Release-Sandbox | Out-Null
       throw "浏览器未能打开本地页面: $($r | ConvertTo-Json -Compress)"
     }
     # 浏览器不加载任何扩展：扩展会改写目标的请求与状态。
     if ($logs -match 'extension') { throw "浏览器服务加载了扩展: $(($logs -match 'extension') -join ' | ')" }
-    $rel = Invoke-RestMethod -Method Post -Uri "$base/tasks/smoke-task/release" -Headers $headers
+    $rel = Release-Sandbox
     if ($rel.browsers -lt 1) { throw "释放应关闭浏览器会话: $($rel | ConvertTo-Json -Compress)" }
   } finally {
     Stop-Process -Id $web.Id -Force -ErrorAction SilentlyContinue
