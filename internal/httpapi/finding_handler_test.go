@@ -202,6 +202,27 @@ func TestFindings_TaskFacets(t *testing.T) {
 	}
 }
 
+// severity / class / status 是封闭词表：词表之外的取值在入口 400（列表、统计、分面同一口径），
+// 不下沉成一张空表；词表内的取值大小写从宽，交给查询的是小写。
+func TestFindings_VocabularyFilters(t *testing.T) {
+	fk := &fakeFindings{}
+	srv := newTestServer(t, Deps{Findings: fk})
+	defer srv.Close()
+
+	for _, q := range []string{"severity=criticalx", "class=no_such_class", "status=done"} {
+		for _, path := range []string{"/api/findings", "/api/findings/stat", "/api/findings/classes", "/api/findings/tasks"} {
+			resp := doReq(t, "GET", srv.URL+path+"?"+q, "")
+			if resp.StatusCode != 400 {
+				t.Fatalf("%s?%s 应 400，得 %d", path, q, resp.StatusCode)
+			}
+		}
+	}
+	doReq(t, "GET", srv.URL+"/api/findings?severity=%20High%20&class=SQL_Injection&status=OPEN", "")
+	if fk.gotListFilter.Severity != "high" || fk.gotListFilter.Class != "sql_injection" || fk.gotListFilter.Status != "open" {
+		t.Fatalf("词表内取值应归一成小写透传: %+v", fk.gotListFilter)
+	}
+}
+
 // 类型分面与类型筛选：class 参数透传给列表；分面与列表同一筛选参数，带展示名，空结果是数组。
 func TestFindings_ClassFilterAndFacets(t *testing.T) {
 	fk := &fakeFindings{}

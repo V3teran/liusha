@@ -401,11 +401,12 @@ func (s *Store) UpdateTriage(ctx context.Context, id, status, severity, note str
 	if id == "" {
 		return Finding{}, fmt.Errorf("%w：id 必填", ErrInvalidTriage)
 	}
-	if !validStatus(status) {
-		return Finding{}, fmt.Errorf("%w：状态 %q 须为 open/confirmed/fixed/false_positive/accepted", ErrInvalidTriage, status)
+	status = strings.ToLower(strings.TrimSpace(status))
+	if !ValidStatus(status) {
+		return Finding{}, fmt.Errorf("%w：状态 %q 须为 %s", ErrInvalidTriage, status, strings.Join(Statuses, "/"))
 	}
 	severity = strings.ToLower(strings.TrimSpace(severity))
-	if severity != "" && !slices.Contains(Severities, severity) {
+	if severity != "" && !ValidSeverity(severity) {
 		return Finding{}, fmt.Errorf("%w：严重度 %q 须为 %s", ErrInvalidTriage, severity, strings.Join(Severities, "/"))
 	}
 	// severity 用 NULLIF 空跳过：传空保留原值，非空覆盖。COALESCE 让 SQL 单句表达「空则不改」。
@@ -427,13 +428,13 @@ func (s *Store) UpdateTriage(ctx context.Context, id, status, severity, note str
 // ErrInvalidTriage 表示处置请求不合法（状态或严重度取值不对），是调用方可修复的输入错误。
 var ErrInvalidTriage = errors.New("处置不合法")
 
-// validStatus 校验 triage 五态（与 DB CHECK 约束 finding_status_check 一致）。
-func validStatus(s string) bool {
-	switch s {
-	case "open", "confirmed", "fixed", "false_positive", "accepted":
-		return true
-	}
-	return false
+// Statuses 是人工处置的五个状态（与库里的 CHECK 约束 finding_status_check 一致）：处置与
+// 台账筛选都只认这几档。
+var Statuses = []string{"open", "confirmed", "fixed", "false_positive", "accepted"}
+
+// ValidStatus 报告取值是否是处置状态词表里的一档（大小写与空白从宽）；空值不算。
+func ValidStatus(s string) bool {
+	return slices.Contains(Statuses, strings.ToLower(strings.TrimSpace(s)))
 }
 
 // ledgerCols 是台账 JOIN 查询的列序（= colsSelect 但每列显式加 f. 前缀）。

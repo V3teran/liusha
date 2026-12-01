@@ -30,6 +30,28 @@ func TestNormalizeClass(t *testing.T) {
 	}
 }
 
+// 判定只认词表里的取值（大小写与空白从宽）；空值与词表之外为否——台账筛选据此报 400，而不是筛出空表。
+// ClassCodes 与 Classes 同序，取值一一对应。
+func TestValidClass(t *testing.T) {
+	for in, want := range map[string]bool{
+		"sql_injection": true, " SQL_Injection ": true, "other": true,
+		"": false, "hidden_directory_exposure": false, "xss": false,
+	} {
+		if got := ValidClass(in); got != want {
+			t.Errorf("ValidClass(%q) = %v，期望 %v", in, got, want)
+		}
+	}
+	infos, codes := Classes(), ClassCodes()
+	if len(infos) != len(codes) {
+		t.Fatalf("ClassCodes 与 Classes 长度不一: %d vs %d", len(codes), len(infos))
+	}
+	for i, info := range infos {
+		if codes[i] != info.Code {
+			t.Fatalf("ClassCodes[%d]=%q 与 Classes[%d].Code=%q 不对应", i, codes[i], i, info.Code)
+		}
+	}
+}
+
 // 词表项各有展示名，取值唯一；不在词表里的按「其他」。CWE 写成 CWE-<编号>。
 func TestClassVocabulary(t *testing.T) {
 	seen := map[string]bool{}

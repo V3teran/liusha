@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -48,13 +49,35 @@ func ledgerFilterParams(c *gin.Context) (finding.LedgerFilter, bool) {
 	if !ok {
 		return finding.LedgerFilter{}, false
 	}
+	// severity / class / status 是封闭词表：词表之外的取值若直接下沉成 SQL 条件，会悄悄筛出一张
+	// 空表（写错一个字母就被当成「没有这类发现」），所以与 source 一样在入口报 400。词表内的
+	// 取值大小写从宽，统一成小写再交给查询。
+	severity, class, status := c.Query("severity"), c.Query("class"), c.Query("status")
+	for _, v := range []struct {
+		name, hint string
+		value      *string
+		valid      func(string) bool
+	}{
+		{"severity", "可选 " + strings.Join(finding.Severities, " / "), &severity, finding.ValidSeverity},
+		{"class", "须为发现类型词表之一，取值见 /findings/classes", &class, finding.ValidClass},
+		{"status", "可选 " + strings.Join(finding.Statuses, " / "), &status, finding.ValidStatus},
+	} {
+		if *v.value == "" {
+			continue
+		}
+		if !v.valid(*v.value) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": v.name + " 取值无效（" + v.hint + "）", v.name: *v.value})
+			return finding.LedgerFilter{}, false
+		}
+		*v.value = strings.ToLower(strings.TrimSpace(*v.value))
+	}
 	return finding.LedgerFilter{
 		TaskID:         taskID,
 		ConversationID: conversationID,
 		Host:           c.Query("host"),
-		Severity:       c.Query("severity"),
-		Class:          c.Query("class"),
-		Status:         c.Query("status"),
+		Severity:       severity,
+		Class:          class,
+		Status:         status,
 		Source:         source,
 		Search:         c.Query("search"),
 	}, true
