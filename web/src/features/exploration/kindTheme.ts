@@ -198,11 +198,23 @@ export function nodeTitle(node: GraphNode): string {
   return v != null && v !== '' ? String(v) : ''
 }
 
+/** 结果节点的主张类型展示名：优先取后端按词表解析的 class_name，缺席时兜底读 metadata.claim_class。 */
+export function resultClassLabel(node: GraphNode): string | undefined {
+  if (node.kind !== 'result') return undefined
+  if (typeof node.class_name === 'string' && node.class_name.trim()) {
+    return node.class_name.trim()
+  }
+  const raw = metadataOf(node).claim_class
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+}
+
 export interface NodeChips {
   /** 状态（objective/action） */
   state?: StateMeta
   /** 观察分类 */
   category?: string
+  /** 结果类型（仅 result，后端按发现词表给出的展示名，如 Flag / SQL 注入） */
+  claimClass?: string
   /** 验证状态文字标签（仅假设观察） */
   verification?: string
   /** 高优先级（假设与结果的优先级即严重度；仅 P0/P1 上卡，避免噪音） */
@@ -223,11 +235,13 @@ export function nodeChips(node: GraphNode): NodeChips {
   if (node.kind === 'observation') {
     const cat = typeof c.category === 'string' ? c.category : ''
     chips.category = OBSERVATION_CATEGORY_META[cat] ?? (cat || undefined)
-  }
-
-  if (node.kind === 'observation' || node.kind === 'result') {
     chips.verification = verificationMeta(node.verification_status) ?? undefined
   }
+
+  if (node.kind === 'result') {
+    chips.claimClass = resultClassLabel(node)
+  }
+
   const lead = leadMeta(node)
   if (lead) chips.lead = { label: lead.closed ? '已关闭' : '线索', closed: lead.closed, detail: lead.detail, spec: lead.spec }
 

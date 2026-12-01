@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { Edge } from '@xyflow/react'
-import { applyFocus, buildFlowGraph, EDGE_LOOKS, EDGE_LOOK_LABELS, EDGE_LOOK_ORDER, owningDirection } from './layout'
-import type { ExplorationGraph, GraphEdge, GraphNode } from '@/api/explorationgraph'
+import {
+  applyFocus,
+  buildFlowGraph,
+  EDGE_LOOKS,
+  EDGE_LOOK_LABELS,
+  EDGE_LOOK_ORDER,
+  indexVerificationsByNode,
+  owningDirection,
+  sourceHypothesisOf,
+} from './layout'
+import type { ExplorationGraph, GraphEdge, GraphNode, Verification } from '@/api/explorationgraph'
 
 function node(o: Partial<GraphNode> = {}): GraphNode {
   return {
@@ -214,6 +223,44 @@ describe('owningDirection', () => {
     expect(owningDirection(CHAIN, 'a1')).toBeUndefined()
     expect(owningDirection(CHAIN, 'l1')).toBeUndefined()
     expect(owningDirection(CHAIN, 'nope')).toBeUndefined()
+  })
+})
+
+describe('sourceHypothesisOf 与 indexVerificationsByNode', () => {
+  const mkVer = (o: Partial<Verification> = {}): Verification => ({
+    id: 'v-1',
+    task_id: 't-1',
+    node_id: 'n-obs',
+    repro: { kind: 'steps', recipe: { steps: '1. 访问 /flag' }, assert: { description: '出现 flag' } },
+    outcome: 'confirmed',
+    evidence: { verification_tier: 'judge_only', reasoning: '流量中已确认' },
+    duration_ms: 800,
+    created_at: '2026-06-10T00:01:00Z',
+    ...o,
+  })
+
+  it('sourceHypothesisOf 沿 generates 入边找到坐实结果的来源假设；非结果节点返回 undefined', () => {
+    expect(sourceHypothesisOf(GRAPH, 'n-res')?.id).toBe('n-obs')
+    expect(sourceHypothesisOf(GRAPH, 'n-obs')).toBeUndefined()
+    expect(sourceHypothesisOf(GRAPH, 'n-act-a')).toBeUndefined()
+  })
+
+  it('indexVerificationsByNode 把来源假设的 confirmed 验证记录回挂到结果节点，并统计折叠佐证次数', () => {
+    const verifs: Verification[] = [
+      mkVer({
+        id: 'v-dup',
+        node_id: 'obs-dup',
+        outcome: 'confirmed',
+        evidence: { duplicate_of: 'n-res', reasoning: '再次确认' },
+        created_at: '2026-06-10T00:02:00Z',
+      }),
+      mkVer({ id: 'v-confirm', node_id: 'n-obs', outcome: 'confirmed' }),
+      mkVer({ id: 'v-refute', node_id: 'n-obs', outcome: 'refuted', created_at: '2026-06-10T00:00:30Z' }),
+    ]
+    const { byNode, corroborationCounts } = indexVerificationsByNode(GRAPH, verifs)
+    expect(byNode.get('n-obs')?.id).toBe('v-confirm')
+    expect(byNode.get('n-res')?.id).toBe('v-confirm')
+    expect(corroborationCounts.get('n-res')).toBe(1)
   })
 })
 

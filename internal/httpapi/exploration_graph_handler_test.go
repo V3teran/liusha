@@ -90,6 +90,49 @@ func TestGetTaskGraph(t *testing.T) {
 	}
 }
 
+// 结果节点带 claim_class 时，接口补上词表展示名（前端不另存映射）；词表外的自定义类别
+// 原样保留；无类别与非结果节点不带 class_name。
+func TestGetTaskGraph_ResultClassName(t *testing.T) {
+	graph := &fakeExplorationGraph{
+		nodes: []explorationgraph.Node{
+			{ID: "r-flag", Kind: core.KindResult, Metadata: json.RawMessage(`{"claim_class":"flag"}`)},
+			{ID: "r-sqli", Kind: core.KindResult, Metadata: json.RawMessage(`{"claim_class":" SQL_Injection "}`)},
+			{ID: "r-custom", Kind: core.KindResult, Metadata: json.RawMessage(`{"claim_class":"race_condition"}`)},
+			{ID: "r-empty", Kind: core.KindResult},
+			{ID: "o-obs", Kind: core.KindObservation, Metadata: json.RawMessage(`{"claim_class":"flag"}`)},
+		},
+	}
+	w := getAuthed(t, newGraphServer(graph), "/api/tasks/"+graphTaskID+"/exploration/graph")
+	if w.Code != http.StatusOK {
+		t.Fatalf("状态码 %d：%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Nodes []map[string]any `json:"nodes"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]any{}
+	for _, n := range resp.Nodes {
+		got[n["id"].(string)] = n["class_name"]
+	}
+	if got["r-flag"] != "Flag" {
+		t.Errorf("r-flag class_name = %v, want Flag", got["r-flag"])
+	}
+	if got["r-sqli"] != "SQL 注入" {
+		t.Errorf("r-sqli class_name = %v, want SQL 注入", got["r-sqli"])
+	}
+	if got["r-custom"] != "race_condition" {
+		t.Errorf("词表外自定义类别应原样保留，got %v", got["r-custom"])
+	}
+	if got["r-empty"] != nil {
+		t.Errorf("无类别的结果节点不应带 class_name，got %v", got["r-empty"])
+	}
+	if got["o-obs"] != nil {
+		t.Errorf("非结果节点不应带 class_name，got %v", got["o-obs"])
+	}
+}
+
 // 空图（任务刚建、尚未规划）序列化为空数组而不是 null。
 func TestGetTaskGraph_EmptyIsArrays(t *testing.T) {
 	w := getAuthed(t, newGraphServer(&fakeExplorationGraph{}), "/api/tasks/"+graphTaskID+"/exploration/graph")

@@ -2,12 +2,15 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/V3teran/liusha/internal/explorationgraph"
+	"github.com/V3teran/liusha/internal/finding"
 	"github.com/V3teran/liusha/internal/task"
 )
 
@@ -26,10 +29,39 @@ type TaskReader interface {
 	GetByID(ctx context.Context, id string) (task.Task, error)
 }
 
+// GraphNodeResponse 是探索图接口返回的单节点视图：保留探索图节点全部字段，
+// 并在结果节点带主张类别时附上词表展示名（词表唯一出处在 finding，前端不另存映射）。
+type GraphNodeResponse struct {
+	explorationgraph.Node
+	ClassName string `json:"class_name,omitempty"`
+}
+
 // GraphResponse 是完整探索图响应。
 type GraphResponse struct {
-	Nodes []explorationgraph.Node `json:"nodes"`
+	Nodes []GraphNodeResponse     `json:"nodes"`
 	Edges []explorationgraph.Edge `json:"edges"`
+}
+
+// nodeClassName 为结果节点解析主张类别的展示名：词表内取展示名（如 flag → Flag、
+// sql_injection → SQL 注入），词表外（自定义场景自拟的新类别）原样保留，无类别或非结果节点为空。
+func nodeClassName(n explorationgraph.Node) string {
+	if !n.IsResult() || len(n.Metadata) == 0 {
+		return ""
+	}
+	var meta struct {
+		ClaimClass string `json:"claim_class"`
+	}
+	if json.Unmarshal(n.Metadata, &meta) != nil {
+		return ""
+	}
+	raw := strings.TrimSpace(meta.ClaimClass)
+	if raw == "" {
+		return ""
+	}
+	if finding.ValidClass(raw) {
+		return finding.Class(strings.ToLower(raw)).Name
+	}
+	return raw
 }
 
 // defaultVerificationLimit 是验证审计链缺省读取的条数。
@@ -61,13 +93,17 @@ func getTaskGraphHandler(tasks TaskReader, graph ExplorationGraphAPI) gin.Handle
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		if nodes == nil {
-			nodes = []explorationgraph.Node{}
+		outNodes := make([]GraphNodeResponse, len(nodes))
+		for i, n := range nodes {
+			outNodes[i] = GraphNodeResponse{
+				Node:      n,
+				ClassName: nodeClassName(n),
+			}
 		}
 		if edges == nil {
 			edges = []explorationgraph.Edge{}
 		}
-		c.JSON(http.StatusOK, GraphResponse{Nodes: nodes, Edges: edges})
+		c.JSON(http.StatusOK, GraphResponse{Nodes: outNodes, Edges: edges})
 	}
 }
 

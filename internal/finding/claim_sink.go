@@ -94,15 +94,18 @@ func (s *ClaimSink) Record(ctx context.Context, c evaluator.ConfirmedClaim) erro
 	if r, ok := evidence["reasoning"].(string); ok {
 		judgeReasoning = r
 	}
-	evaluation, err := json.Marshal(map[string]interface{}{
+	evalMap := map[string]interface{}{
 		"node_id":           c.ResultNodeID,
 		"verification_id":   c.VerificationID,
 		"verification_tier": tier,
 		"judge_reasoning":   judgeReasoning,
-		"impact":            c.Impact,
 		"duration_ms":       c.DurationMs,
 		"evidence":          evidence,
-	})
+	}
+	if c.Impact != "" {
+		evalMap["impact"] = c.Impact
+	}
+	evaluation, err := json.Marshal(evalMap)
 	if err != nil {
 		return fmt.Errorf("marshal evaluation: %w", err)
 	}

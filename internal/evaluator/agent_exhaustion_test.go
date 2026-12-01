@@ -44,6 +44,36 @@ func TestClaimFromHypothesis_TolerantOfMalformedRepro(t *testing.T) {
 	}
 }
 
+// TestClaimFromHypothesis_OmitsEmptyOptionalFields 验证 impact / suggestion 按场景选填：
+// 省略时结果节点的 content 不落空串键，有值时原样保留。
+func TestClaimFromHypothesis_OmitsEmptyOptionalFields(t *testing.T) {
+	a := NewAgent(AgentConfig{Logger: zerolog.New(io.Discard)})
+	repro := json.RawMessage(`{"kind":"steps","recipe":{"steps":"1. 读取 /flag"},"assert":{"description":"出现 flag"}}`)
+
+	att, err := a.claimFromHypothesis(explorationgraph.Node{
+		ID:      "obs-ctf",
+		TaskID:  "t1",
+		Kind:    core.KindObservation,
+		Content: appendJSONField(t, `{"statement":"通过路径穿越读取 /flag，获取 flag{demo}"}`, "repro", repro),
+	})
+	if err != nil {
+		t.Fatalf("claimFromHypothesis: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(att.Content, &payload); err != nil {
+		t.Fatalf("解析 content: %v", err)
+	}
+	if payload["statement"] != "通过路径穿越读取 /flag，获取 flag{demo}" {
+		t.Fatalf("statement = %v", payload["statement"])
+	}
+	if _, has := payload["impact"]; has {
+		t.Fatalf("空 impact 不应写入空键: %s", att.Content)
+	}
+	if _, has := payload["suggestion"]; has {
+		t.Fatalf("空 suggestion 不应写入空键: %s", att.Content)
+	}
+}
+
 // TestRecordVerifyFailure_SplitsJudgeFromRecipe 锁定耗尽出圈的语义
 // 分流：评估者侧失败（ErrJudgeUnavailable——LLM 调用/输出解析反复
 // 失败）标 judge_unavailable，复现通道认定的配方缺陷（ErrInvalidRecipe）才标

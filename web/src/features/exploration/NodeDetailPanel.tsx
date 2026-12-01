@@ -1,11 +1,15 @@
 /**
- * 节点详情浮层：主文本突出 + 元信息徽章 + 领域载荷 k/v + 验证审计链
- * （坐实/证伪的机器证据——审计链的可读出口）。
+ * 节点详情浮层：主文本突出 + 元信息徽章 + 结构化复现与验证证据 + 领域载荷 k/v。
+ * 结果节点沿「假设 —generates→ 结果」回挂坐实它的验证记录，直接呈现完整复现过程
+ * （steps 自动换行步骤 / http 可复制 curl 命令）、机器证据与评估理由。
  */
 
 import { useState } from 'react'
-import { Ban, X } from 'lucide-react'
+import { ArrowUpRight, Ban, X } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
+import { CopyButton } from '@/components/CopyButton'
+import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
+import { buildVerificationEvidenceView, hasEvidenceContent, tierLabel } from '@/lib/evidence'
 import { cn } from '@/lib/utils'
 import type { GraphNode, Verification } from '@/api/explorationgraph'
 import { priorityMeta } from './priority'
@@ -15,6 +19,7 @@ import {
   leadMeta,
   nodeTitle,
   rejectionScope,
+  resultClassLabel,
   stateMeta,
   verificationMeta,
   COMPLEXITY_META,
@@ -88,16 +93,30 @@ function rejectionText(node: GraphNode): string {
   return `否决（${SOURCE_LABELS[rejectedBy(node)] ?? '未知'}${scope}）：${node.state_reason}`
 }
 
+function contentRepro(node: GraphNode | undefined): unknown {
+  if (!node?.content || typeof node.content !== 'object') return undefined
+  return (node.content as Record<string, unknown>).repro
+}
+
 export function NodeDetailPanel({
   node,
   verification,
+  corroborationCount = 0,
+  sourceHypothesis,
   direction,
+  onSelectNode,
   onClose,
 }: {
   node: GraphNode
   verification?: Verification
+  /** 被折叠为本结果佐证的再次确认次数（仅 result 节点有） */
+  corroborationCount?: number
+  /** 坐实本结果的来源假设节点（仅 result 节点有） */
+  sourceHypothesis?: GraphNode
   /** 动作所属的方向（挂在派生目标下的动作才有）：来路上紧挨着它的那一步 */
   direction?: GraphNode
+  /** 选中同图的其他节点（如从结果跳往来源假设） */
+  onSelectNode?: (id: string) => void
   onClose: () => void
 }) {
   const profile = kindProfile(node.kind)
@@ -105,19 +124,29 @@ export function NodeDetailPanel({
   const title = nodeTitle(node)
   const state = stateMeta(node.state)
   const verificationLabel = verificationMeta(node.verification_status)
+  const claimClass = resultClassLabel(node)
   const lead = leadMeta(node)
   const content = (node.content ?? {}) as Record<string, unknown>
-  // 主文本已置顶展示，k/v 里跳过同值字段避免重复
+
+  const fallbackRepro = node.kind === 'result' ? contentRepro(sourceHypothesis) : contentRepro(node)
+  const ev = buildVerificationEvidenceView(verification, fallbackRepro)
+  const hasStructuredEv = hasEvidenceContent(ev)
+  const showVerification = Boolean(verification || (node.kind === 'result' && hasStructuredEv))
+  const hideRawRepro = showVerification && ev.reproText !== null
+
+  // 主文本已置顶展示，k/v 里跳过同值字段避免重复；已以结构化步骤/命令展示的 repro 不再平铺原始 JSON
   const contentEntries = Object.entries(content).filter(
-    ([, v]) => v != null && v !== '' && String(v) !== title,
+    ([k, v]) => v != null && v !== '' && String(v) !== title && !(hideRawRepro && k === 'repro'),
   )
+  const hasRichSections = Boolean(showVerification || lead || direction || sourceHypothesis)
   const outcomeLabel = verification?.outcome === 'confirmed' ? '已坐实' : '已证伪'
   // 待执行或执行中的动作可由用户否决（任务已结束时后端 409，弹层内如实提示）。
   const rejectable = node.kind === 'action' && (node.state === 'open' || node.state === 'running')
   const [rejecting, setRejecting] = useState(false)
+  const { copiedKey, copy } = useCopyToClipboard()
 
   return (
-    <div className="absolute right-4 top-4 z-10 flex max-h-[calc(100%-2rem)] w-96 flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl">
+    <div className="absolute right-4 top-4 z-10 flex max-h-[calc(100%-2rem)] w-96 max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl">
       <div className="flex items-center gap-2 border-b border-border px-4 py-3">
         <Icon className="h-4 w-4 flex-shrink-0" style={{ color: profile.accent }} />
         <span className="text-sm font-semibold text-text">{profile.label}</span>
@@ -141,6 +170,7 @@ export function NodeDetailPanel({
         {title && <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-text">{title}</p>}
 
         <div className="flex flex-wrap gap-1.5">
+          {claimClass && <MetaChip label="类型" value={claimClass} />}
           {node.urgent && <MetaChip label="派发" value="加急" />}
           {priorityMeta(node.priority) && (
             <MetaChip
@@ -153,6 +183,8 @@ export function NodeDetailPanel({
             <MetaChip label="复杂度" value={COMPLEXITY_META[node.complexity]} />
           )}
           {verificationLabel && <MetaChip label="验证" value={verificationLabel} />}
+          {ev.tier && <MetaChip label="档位" value={tierLabel(ev.tier)} />}
+          {corroborationCount > 0 && <MetaChip label="佐证" value={`另有 ${corroborationCount} 次确认`} />}
           {lead && <MetaChip label="线索" value={lead.closed ? '已关闭' : '待跟进'} />}
           <MetaChip label="来源" value={SOURCE_LABELS[node.source_type] ?? node.source_type} />
           <MetaChip label="创建" value={new Date(node.created_at).toLocaleString()} />
@@ -179,6 +211,27 @@ export function NodeDetailPanel({
           </section>
         )}
 
+        {sourceHypothesis && (
+          <section className="rounded-lg border border-border bg-background/50 px-3 py-2 text-xs text-text-secondary">
+            {(() => {
+              const hypTitle = nodeTitle(sourceHypothesis)
+              const label = hypTitle && hypTitle !== title ? `来源假设：${hypTitle}` : '查看来源假设（含执行推理依据）'
+              return onSelectNode ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectNode(sourceHypothesis.id)}
+                  className="flex w-full items-center gap-1.5 text-left transition-colors hover:text-text"
+                >
+                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                  <ArrowUpRight aria-hidden className="h-3.5 w-3.5 flex-shrink-0 text-text-tertiary" />
+                </button>
+              ) : (
+                <div className="truncate">{label}</div>
+              )
+            })()}
+          </section>
+        )}
+
         {lead && leadHasSpec(lead.spec) && (
           <section
             aria-label="线索"
@@ -196,62 +249,160 @@ export function NodeDetailPanel({
           </section>
         )}
 
-        <section>
-          <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">内容</h4>
-          {contentEntries.length === 0 ? (
-            <p className="text-xs text-text-tertiary">（无其他字段）</p>
-          ) : (
-            <dl className="space-y-2">
-              {contentEntries.map(([k, v]) => (
-                <div key={k}>
-                  <dt className="text-xs text-text-tertiary">{CONTENT_FIELD_LABELS[k] ?? k}</dt>
-                  <dd className="text-xs text-text">
-                    {typeof v === 'object' ? (
-                      // 可滚动区域须能用键盘聚焦滚动（WCAG 2.1.1）
-                      <pre
-                        tabIndex={0}
-                        aria-label={CONTENT_FIELD_LABELS[k] ?? k}
-                        className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-background p-2 font-mono text-2xs leading-relaxed"
-                      >
-                        {JSON.stringify(v, null, 2)}
-                      </pre>
-                    ) : (
-                      <span className="whitespace-pre-wrap break-words">{displayValue(k, v)}</span>
-                    )}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          )}
-        </section>
-
-        {verification && (
-          <section>
-            <h4 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">
-              验证审计链
-              <span
-                className={cn(
-                  'rounded px-1.5 py-0.5 text-2xs font-semibold',
-                  verification.outcome === 'confirmed'
-                    ? 'bg-status-success/15 text-status-success'
-                    : 'bg-status-error/15 text-status-error',
-                )}
-              >
-                {outcomeLabel}
-              </span>
+        {showVerification && (
+          <section className="space-y-3">
+            <h4 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">
+              复现与验证
+              {verification && (
+                <span
+                  className={cn(
+                    'rounded px-1.5 py-0.5 text-2xs font-semibold',
+                    verification.outcome === 'confirmed'
+                      ? 'bg-status-success/15 text-status-success'
+                      : 'bg-status-error/15 text-status-error',
+                  )}
+                >
+                  {outcomeLabel}
+                </span>
+              )}
             </h4>
-            <div className="space-y-1 text-xs text-text-secondary">
-              <div>
-                验证时刻：<span className="font-mono">{new Date(verification.created_at).toLocaleString()}</span>
+
+            {ev.reproText && (
+              <div className="rounded-lg border border-border bg-surface-2 p-3">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-text">
+                    {ev.reproKind === 'steps' ? '复现步骤' : '复现命令'}
+                  </span>
+                  <CopyButton
+                    copied={copiedKey === 'repro'}
+                    onClick={() => copy('repro', ev.reproText!)}
+                    size="sm"
+                  />
+                </div>
+                {ev.reproKind === 'steps' ? (
+                  <div className="whitespace-pre-wrap break-words rounded-lg bg-background p-2.5 text-xs leading-relaxed text-text">
+                    {ev.reproText}
+                  </div>
+                ) : (
+                  <pre
+                    tabIndex={0}
+                    aria-label="复现命令"
+                    className="max-h-40 overflow-auto rounded-lg bg-background p-2.5 font-mono text-2xs leading-relaxed text-text"
+                  >
+                    {ev.reproText}
+                  </pre>
+                )}
+                {ev.assertDescription && (
+                  <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-text-tertiary">
+                    坐实判据：{ev.assertDescription}
+                  </p>
+                )}
+                {ev.baseline && (
+                  <p className="mt-2 break-all text-xs text-text-tertiary">
+                    对照基线：<span className="font-mono">{ev.baseline.url}</span>
+                    {ev.baseline.status != null && `（HTTP ${ev.baseline.status}）`}
+                  </p>
+                )}
               </div>
-              {verification.duration_ms > 0 && <div>复现耗时：{verification.duration_ms} ms</div>}
-            </div>
-            {verification.evidence != null && (
-              <pre tabIndex={0} className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-background p-2 font-mono text-2xs leading-relaxed text-text">
-                {typeof verification.evidence === 'string'
-                  ? verification.evidence
-                  : JSON.stringify(verification.evidence, null, 2)}
-              </pre>
+            )}
+
+            {ev.judgeReasoning && (
+              <div className="rounded-lg border border-border bg-surface-2 p-3">
+                <span className="mb-1 block text-xs font-medium text-text">评估理由</span>
+                <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-text-secondary">
+                  {ev.judgeReasoning}
+                </p>
+              </div>
+            )}
+
+            {(ev.request || ev.assertReasons.length > 0) && (
+              <div className="rounded-lg border border-border bg-surface-2 p-3">
+                <span className="mb-1.5 block text-xs font-medium text-text">机器证据</span>
+                {ev.request && (
+                  <div className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 font-mono text-2xs">
+                    <span className="rounded bg-background px-1.5 py-0.5 text-text">
+                      {ev.request.method} {ev.request.status ?? '—'}
+                    </span>
+                    <span className="break-all text-text-secondary">{ev.request.url}</span>
+                  </div>
+                )}
+                {ev.request?.bodySnippet && (
+                  <pre
+                    tabIndex={0}
+                    aria-label="响应片段"
+                    className="mb-2 max-h-32 overflow-auto rounded-lg bg-background p-2 font-mono text-2xs leading-relaxed text-text-secondary"
+                  >
+                    {ev.request.bodySnippet}
+                  </pre>
+                )}
+                {ev.assertReasons.length > 0 && (
+                  <ul className="space-y-1">
+                    {ev.assertReasons.map((r, i) => (
+                      <li key={i} className="flex items-start gap-1.5 text-2xs leading-relaxed text-text-secondary">
+                        <span className="text-sev-info">▸</span>
+                        <span className="break-all font-mono">{r}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {verification && (
+              <div className="space-y-1 text-xs text-text-secondary">
+                <div>
+                  验证时刻：<span className="font-mono">{new Date(verification.created_at).toLocaleString()}</span>
+                </div>
+                {verification.duration_ms > 0 && <div>复现耗时：{verification.duration_ms} ms</div>}
+              </div>
+            )}
+
+            {verification?.evidence != null && (
+              <details className="rounded-lg border border-border bg-background/40 px-3 py-2">
+                <summary className="cursor-pointer select-none text-xs text-text-tertiary hover:text-text">
+                  原始验证记录
+                </summary>
+                <pre
+                  tabIndex={0}
+                  aria-label="原始验证记录"
+                  className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-background p-2 font-mono text-2xs leading-relaxed text-text"
+                >
+                  {typeof verification.evidence === 'string'
+                    ? verification.evidence
+                    : JSON.stringify(verification.evidence, null, 2)}
+                </pre>
+              </details>
+            )}
+          </section>
+        )}
+
+        {(contentEntries.length > 0 || !hasRichSections) && (
+          <section>
+            <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">内容</h4>
+            {contentEntries.length === 0 ? (
+              <p className="text-xs text-text-tertiary">（无其他字段）</p>
+            ) : (
+              <dl className="space-y-2">
+                {contentEntries.map(([k, v]) => (
+                  <div key={k}>
+                    <dt className="text-xs text-text-tertiary">{CONTENT_FIELD_LABELS[k] ?? k}</dt>
+                    <dd className="text-xs text-text">
+                      {typeof v === 'object' ? (
+                        // 可滚动区域须能用键盘聚焦滚动（WCAG 2.1.1）
+                        <pre
+                          tabIndex={0}
+                          aria-label={CONTENT_FIELD_LABELS[k] ?? k}
+                          className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-background p-2 font-mono text-2xs leading-relaxed"
+                        >
+                          {JSON.stringify(v, null, 2)}
+                        </pre>
+                      ) : (
+                        <span className="whitespace-pre-wrap break-words">{displayValue(k, v)}</span>
+                      )}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
             )}
           </section>
         )}

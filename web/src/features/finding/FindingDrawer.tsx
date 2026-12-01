@@ -11,7 +11,7 @@ import { Badge } from '@/components/ui/Badge'
 import { CopyButton } from '@/components/CopyButton'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { cn } from '@/lib/utils'
-import { buildEvidenceView } from './findingEvidence'
+import { buildFindingEvidenceView, hasEvidenceContent, tierLabel } from '@/lib/evidence'
 import { findingLocation } from './findingLocation'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
@@ -51,7 +51,7 @@ export function FindingDrawer({ open, finding, onOpenChange, onSave }: FindingDr
 
   if (!finding) return null
 
-  const ev = buildEvidenceView(finding.evaluation, finding.repro)
+  const ev = buildFindingEvidenceView(finding.evaluation, finding.repro)
   const sevColor = severityColorOf(finding.severity)
   const location = findingLocation(finding)
   const changed = status !== finding.status || severity !== finding.severity || note !== (finding.triage_note || '')
@@ -190,9 +190,9 @@ export function FindingDrawer({ open, finding, onOpenChange, onSave }: FindingDr
                 </section>
               )}
 
-              {/* 证据链三段式：复现步骤 / 机器证据 / 评估理由——对齐漏洞报告
-                  标准结构（复现可执行、证据可核验、结论可追溯）。 */}
-              {(ev.reproCommand || ev.assertReasons.length > 0 || ev.request || ev.judgeReasoning) && (
+              {/* 证据链三段式：复现过程 / 机器证据 / 评估理由——对齐报告标准结构
+                  （过程可还原、证据可核验、结论可追溯）。 */}
+              {hasEvidenceContent(ev) && (
                 <section>
                   <div className="mb-3 flex items-center justify-between">
                     <h3 className="text-sm font-semibold text-text">证据链</h3>
@@ -202,25 +202,38 @@ export function FindingDrawer({ open, finding, onOpenChange, onSave }: FindingDr
                         dot={false}
                         color={ev.tier === 'full_gate' ? 'var(--status-success)' : 'var(--status-warning)'}
                       >
-                        {ev.tier === 'full_gate' ? '机器复放 + 终判' : ev.tier === 'judge_only' ? '仅终判' : ev.tier}
+                        {tierLabel(ev.tier)}
                       </Badge>
                     )}
                   </div>
                   <div className="space-y-3">
-                    {/* 复现步骤：curl 等价命令，可复制直接重放 */}
-                    {ev.reproCommand && (
+                    {/* 复现过程：http 配方渲染可复制 curl 命令；steps 配方以自动换行段落渲染完整步骤 */}
+                    {ev.reproText && (
                       <div className="rounded-lg border border-border bg-surface-2 p-4">
                         <div className="mb-2 flex items-center justify-between">
-                          <span className="text-sm font-medium text-text">复现命令</span>
+                          <span className="text-sm font-medium text-text">
+                            {ev.reproKind === 'steps' ? '复现步骤' : '复现命令'}
+                          </span>
                           <CopyButton
                             copied={copiedKey === 'repro'}
-                            onClick={() => copy('repro', ev.reproCommand!)}
+                            onClick={() => copy('repro', ev.reproText!)}
                             size="sm"
                           />
                         </div>
-                        <pre tabIndex={0} className="overflow-x-auto rounded-lg bg-background p-3 text-xs leading-relaxed text-text">
-                          {ev.reproCommand}
-                        </pre>
+                        {ev.reproKind === 'steps' ? (
+                          <div className="whitespace-pre-wrap break-words rounded-lg bg-background p-3 text-sm leading-relaxed text-text">
+                            {ev.reproText}
+                          </div>
+                        ) : (
+                          <pre tabIndex={0} className="overflow-x-auto rounded-lg bg-background p-3 text-xs leading-relaxed text-text">
+                            {ev.reproText}
+                          </pre>
+                        )}
+                        {ev.assertDescription && (
+                          <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-text-tertiary">
+                            坐实判据：{ev.assertDescription}
+                          </p>
+                        )}
                         {ev.baseline && (
                           <p className="mt-2 text-xs text-text-tertiary">
                             对照基线：<span className="font-mono">{ev.baseline.url}</span>

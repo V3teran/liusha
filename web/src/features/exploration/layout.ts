@@ -117,6 +117,60 @@ export function owningDirection(graph: ExplorationGraph, actionId: string): Grap
 }
 
 /**
+ * 结果节点的来源假设：沿「假设 —generates→ 结果」入边取坐实它的那条假设节点；
+ * 非结果节点或图上无此边时返回 undefined。
+ */
+export function sourceHypothesisOf(graph: ExplorationGraph, resultId: string): GraphNode | undefined {
+  const target = graph.nodes.find((n) => n.id === resultId)
+  if (target?.kind !== 'result') return undefined
+  const edge = graph.edges.find((e) => e.rel === 'generates' && e.dst_id === resultId)
+  if (!edge) return undefined
+  const src = graph.nodes.find((n) => n.id === edge.src_id)
+  return src?.kind === 'observation' ? src : undefined
+}
+
+/**
+ * 为图节点建立验证审计索引（verifications 按时间倒序传入）：
+ *  - 假设观察节点直接按 v.node_id 索引其最新一条验证记录；
+ *  - 结果节点本身不直接出现在 v.node_id 中，沿「假设 —generates→ 结果」入边回挂坐实它的那条
+ *    confirmed 验证记录（与后端 ConfirmingVerification 同一口径）；
+ *  - 同时统计被折叠到各结果名下的再次确认（duplicate_of）次数，供详情面板展示佐证计数。
+ */
+export function indexVerificationsByNode(
+  graph: ExplorationGraph | undefined,
+  verifications: readonly Verification[],
+): { byNode: Map<string, Verification>; corroborationCounts: Map<string, number> } {
+  const byNode = new Map<string, Verification>()
+  const confirmedByObs = new Map<string, Verification>()
+  const corroborationCounts = new Map<string, number>()
+
+  for (const v of verifications) {
+    if (!byNode.has(v.node_id)) byNode.set(v.node_id, v)
+    if (v.outcome === 'confirmed') {
+      if (!confirmedByObs.has(v.node_id)) confirmedByObs.set(v.node_id, v)
+      const ev = v.evidence && typeof v.evidence === 'object' ? (v.evidence as Record<string, unknown>) : null
+      const dupOf = typeof ev?.duplicate_of === 'string' ? ev.duplicate_of : ''
+      if (dupOf) {
+        corroborationCounts.set(dupOf, (corroborationCounts.get(dupOf) ?? 0) + 1)
+      }
+    }
+  }
+
+  if (graph) {
+    const resultIds = new Set(graph.nodes.filter((n) => n.kind === 'result').map((n) => n.id))
+    for (const e of graph.edges) {
+      if (e.rel !== 'generates' || !resultIds.has(e.dst_id)) continue
+      const match = confirmedByObs.get(e.src_id) ?? byNode.get(e.src_id)
+      if (match && !byNode.has(e.dst_id)) {
+        byNode.set(e.dst_id, match)
+      }
+    }
+  }
+
+  return { byNode, corroborationCounts }
+}
+
+/**
  * 把任务的探索图变成画布上的节点与边。
  *
  * 交给画布的边一律从时间上在先的一端指向在后的（见 UPSTREAM），布局也按这个方向排。

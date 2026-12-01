@@ -169,3 +169,111 @@ describe('NodeDetailPanel 否决动作', () => {
     expect(screen.queryByRole('button', { name: '否决动作' })).toBeNull()
   })
 })
+
+describe('NodeDetailPanel 结果节点的复现与验证视图', () => {
+  const ctfResult: GraphNode = {
+    id: 'r-flag',
+    task_id: 't1',
+    kind: 'result',
+    priority: 'high',
+    class_name: 'Flag',
+    source_type: 'evaluator',
+    content: { statement: '通过 /download 路径穿越拿到口令，登录后台在 /admin/flag 获取 flag{demo}' },
+    metadata: { claim_class: 'flag' },
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  }
+  const sourceHyp: GraphNode = {
+    ...ctfResult,
+    id: 'h-flag',
+    kind: 'observation',
+    class_name: undefined,
+    source_type: 'executor',
+    verification_status: 'confirmed',
+  }
+
+  it('steps 配方结果展示类型、档位、复现步骤、坐实判据、评估理由与来源假设跳转，且省略多余的空内容占位', () => {
+    const onSelectNode = vi.fn()
+    render(
+      <NodeDetailPanel
+        node={ctfResult}
+        sourceHypothesis={sourceHyp}
+        corroborationCount={2}
+        onSelectNode={onSelectNode}
+        verification={{
+          id: 'v-1',
+          task_id: 't1',
+          node_id: 'h-flag',
+          repro: {
+            kind: 'steps',
+            recipe: { steps: '1. 访问 /download?file=../../app/config.py 拿到口令\n2. 登录 /admin 访问 /admin/flag' },
+            assert: { description: '流量 GET /admin/flag 中出现 flag{demo} 且非诱饵' },
+          },
+          outcome: 'confirmed',
+          evidence: {
+            verification_tier: 'judge_only',
+            reasoning: '核对流量 GET /admin/flag 响应确含 flag{demo}，非诱饵',
+          },
+          duration_ms: 950,
+          created_at: '2026-12-01T00:00:05Z',
+        }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Flag')).toBeTruthy()
+    expect(screen.getByText('仅终判')).toBeTruthy()
+    expect(screen.getByText('另有 2 次确认')).toBeTruthy()
+    expect(screen.getByText('复现步骤')).toBeTruthy()
+    expect(screen.queryByText('复现命令')).toBeNull()
+    expect(screen.getByText(/\/download\?file=\.\.\/\.\.\/app\/config\.py/)).toBeTruthy()
+    expect(screen.getByText(/坐实判据：流量 GET \/admin\/flag/)).toBeTruthy()
+    expect(screen.getByText('核对流量 GET /admin/flag 响应确含 flag{demo}，非诱饵')).toBeTruthy()
+    expect(screen.getByText('原始验证记录')).toBeTruthy()
+    // 没有 impact / suggestion 等其他内容字段时，不渲染空的「（无其他字段）」占位
+    expect(screen.queryByText('（无其他字段）')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /来源假设/ }))
+    expect(onSelectNode).toHaveBeenCalledWith('h-flag')
+  })
+
+  it('http 配方结果展示可复制复现命令与机器证据', () => {
+    render(
+      <NodeDetailPanel
+        node={{ ...ctfResult, class_name: 'SQL 注入' }}
+        verification={{
+          id: 'v-2',
+          task_id: 't1',
+          node_id: 'h-sqli',
+          repro: {
+            kind: 'http',
+            recipe: {
+              request: { method: 'GET', url: 'http://t/search?id=1', headers: {}, body: '' },
+              baseline: { method: 'GET', url: 'http://t/search?id=0', headers: {}, body: '' },
+            },
+          },
+          outcome: 'confirmed',
+          evidence: {
+            verification_tier: 'full_gate',
+            reasoning: '响应返回全量用户记录，基线无此特征',
+            url: 'http://t/search?id=1',
+            method: 'GET',
+            status_code: 200,
+            baseline_status_code: 200,
+            assert_reasons: ['body 含 "admin" ✓'],
+          },
+          duration_ms: 42,
+          created_at: '2026-12-01T00:00:05Z',
+        }}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('SQL 注入')).toBeTruthy()
+    expect(screen.getByText('机器复放 + 终判')).toBeTruthy()
+    expect(screen.getByText('复现命令')).toBeTruthy()
+    expect(screen.getByLabelText('复现命令').textContent).toContain("curl -X GET 'http://t/search?id=1'")
+    expect(screen.getByText('机器证据')).toBeTruthy()
+    expect(screen.getByText(/body 含 "admin"/)).toBeTruthy()
+  })
+})
