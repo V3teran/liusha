@@ -290,6 +290,11 @@ api:
 - 多镜像：换用新的 `compose.yaml`。nginx 与 api 之间多了一个专用网段 `console`（缺省
   `10.255.80.0/29`），compose 把它交给 api 的 `LIUSHA_API_TRUSTED_PROXIES`。网段与宿主或其它网络冲突时
   在 `.env` 设 `LIUSHA_CONSOLE_SUBNET`。
+- 名单只决定「来源地址信谁说的」，不拦请求：不在名单里的客户端照常访问，只是它自带的
+  `X-Forwarded-For` 被忽略、来源按连接地址记。
+- nginx 前面还有一层（负载均衡、CDN）：在 `deployments/nginx/nginx.conf` 用 realip 模块从那一层信任的
+  头里还原真实对端（`set_real_ip_from` / `real_ip_header` / `real_ip_recursive`，写法见该文件注释）。
+  不还原的后果是所有请求的来源都记成那一层的地址，登录限流会把所有人一起锁住。
 
 **接口地址改名**
 
