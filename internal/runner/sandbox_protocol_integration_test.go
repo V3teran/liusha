@@ -66,6 +66,13 @@ func TestHandle_SandboxProtocolMismatchFailsTask(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "重建沙盒镜像") {
 			t.Fatalf("协议版本 %d：应以「需重建沙盒镜像」结束，实际 %v", version, err)
 		}
+		// 零值是「盘点响应里没有这个字段」的旧沙盒——文案写「未报告」，不写成「沙盒 0」。
+		if version == 0 && !strings.Contains(err.Error(), "未报告") {
+			t.Fatalf("协议版本 0 应写「未报告」，实际 %v", err)
+		}
+		if version != 0 && strings.Contains(err.Error(), "未报告") {
+			t.Fatalf("协议版本 %d 是真实版本号，不应写「未报告」：%v", version, err)
+		}
 		if looped {
 			t.Fatalf("协议版本 %d：认知循环不应开跑", version)
 		}

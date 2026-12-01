@@ -84,10 +84,16 @@ func (h *Handler) executeTask(
 	// 沙盒程序与主程序的协议版本必须一致（多镜像部署里沙盒镜像要单独重建，常常落后于主程序）：
 	// 协议不一致时命令与释放的语义对不上——旧沙盒不认 run 栅栏，被接手的 run 迟到的释放会结束
 	// 后继的进程。不悄悄降级：版本错位不会自愈，任务以错误结束并写明怎么处理。
+	// 旧沙盒的盘点响应里没有 protocol_version 字段（解码得零值）：写「未报告」而不是「沙盒 0」，
+	// 后者会被误读成真有一个 0 版协议。
 	if installed.ProtocolVersion != sandbox.ProtocolVersion {
+		sandboxVer := fmt.Sprintf("%d", installed.ProtocolVersion)
+		if installed.ProtocolVersion == 0 {
+			sandboxVer = "未报告（旧版沙盒）"
+		}
 		return h.failTask(ctx, taskLogger, p.AgentRunID, taskID, p.ConversationID,
-			fmt.Errorf("沙盒程序与主程序协议版本不一致（沙盒 %d，主程序 %d），需重建沙盒镜像",
-				installed.ProtocolVersion, sandbox.ProtocolVersion))
+			fmt.Errorf("沙盒程序与主程序协议版本不一致（沙盒 %s，主程序 %d），需重建沙盒镜像",
+				sandboxVer, sandbox.ProtocolVersion))
 	}
 	// 执行四Agent认知循环（测试以 runLoop 替身指定循环的结局）
 	loop := h.runLoop
