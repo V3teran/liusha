@@ -3,7 +3,7 @@
 ## [0.17.0](https://github.com/V3teran/liusha/compare/v0.16.3...v0.17.0) (2026-12-02)
 
 
-### ⚠ BREAKING CHANGES
+### ⚠ 破坏性变更
 
 * **exploration:** 规划者的输出契约随程序更新（新增 new_directions、directions、 single_line_reason），结果分析契约删除。自定义过规划者章程的，若章程里提到「结果 分析」，对照出厂章程的「方向」「立方向」两段改写。
 * **finding:** 执行者输出契约里 impact / suggestion 由必填改为按场景选填，自定义章程或场景若依赖这两个字段必有值，升级后按新契约改写
