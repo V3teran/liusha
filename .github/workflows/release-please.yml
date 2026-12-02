@@ -23,12 +23,15 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-      # release-please 的模板把破坏性变更一节的标题写死为英文：Release PR 创建或更新后改为中文
+      # release-please 的模板把破坏性变更一节的标题写死为英文，配置文件改不了，两个时机各改一次：
+      #   1. Release PR 创建后：改 PR 正文与 Release PR 分支上的 CHANGELOG.md；
+      #   2. Release PR 合并、GitHub Release 创建后：改 Release 页面正文——它由 release-please
+      #      自己的模板生成，不取自 Release PR 正文（v0.17.0 实测漏了这一处）。
       - uses: actions/checkout@v4
-        if: steps.release.outputs.prs_created == 'true'
+        if: steps.release.outputs.prs_created == 'true' || steps.release.outputs.releases_created == 'true'
         with:
           token: ${{ secrets.GHCR_PAT }}
-      - name: 发布说明标题改为中文
+      - name: Release PR 发布说明标题改为中文
         if: steps.release.outputs.prs_created == 'true'
         env:
           GH_TOKEN: ${{ secrets.GHCR_PAT }}
@@ -40,3 +43,9 @@ jobs:
           git config user.name "$login"
           git config user.email "$id+$login@users.noreply.github.com"
           scripts/release/localize-notes.sh "$PRS"
+      - name: GitHub Release 页面标题改为中文
+        if: steps.release.outputs.releases_created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GHCR_PAT }}
+          RELEASES: ${{ steps.release.outputs.releases }}
+        run: scripts/release/localize-notes.sh --release "$RELEASES"
