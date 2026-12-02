@@ -268,11 +268,15 @@ func (t *GraphReadTool) readActions(ctx context.Context, taskID string, in graph
 	if err != nil {
 		return registry.ToolResult{Error: fmt.Sprintf("load actions: %v", err)}
 	}
+	objectives, err := t.graph.ListNodesByKind(ctx, taskID, core.KindObjective)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("load objectives: %v", err)}
+	}
 	edges, err := t.graph.ListEdgesByTask(ctx, taskID)
 	if err != nil {
 		return registry.ToolResult{Error: fmt.Sprintf("load edges: %v", err)}
 	}
-	owners := actionOwnerMap(edges)
+	owners := actionOwnerMap(objectives, edges)
 	includeCompleted := defaultIncludeCompleted
 	if in.IncludeCompleted != nil {
 		includeCompleted = *in.IncludeCompleted
@@ -547,10 +551,17 @@ func (t *GraphReadTool) directionObservationSet(ctx context.Context, taskID, dir
 	return obsSet, nil
 }
 
-func actionOwnerMap(edges []explorationgraph.Edge) map[string]string {
+// actionOwnerMap 建立「动作 ID → 所属方向 ID」映射（只记挂在派生目标下的，排除根目标）。
+func actionOwnerMap(objectives []explorationgraph.Node, edges []explorationgraph.Edge) map[string]string {
+	dirs := map[string]bool{}
+	for _, obj := range objectives {
+		if obj.IsDerivedObjective() {
+			dirs[obj.ID] = true
+		}
+	}
 	owners := map[string]string{}
 	for _, e := range edges {
-		if e.Rel == explorationgraph.RelGenerates {
+		if e.Rel == explorationgraph.RelGenerates && dirs[e.SrcID] {
 			owners[e.DstID] = e.SrcID
 		}
 	}

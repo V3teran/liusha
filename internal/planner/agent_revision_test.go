@@ -259,7 +259,8 @@ func TestPlanRound_SkipsWhenActionBudgetReached(t *testing.T) {
 	a.actionBudget = 1
 	a.planner = &countingBudgetPlanner{onPlan: func() { calls++ }}
 	require.NoError(t, a.planRound(ctx))
-	assert.Zero(t, calls, "动作预算已达上限，不应再调用规划器")
+	require.NoError(t, a.forcePlanActions(ctx, []string{"路线收窄"}))
+	assert.Zero(t, calls, "动作预算已达上限，常规规划与强制重规划都不应再调用规划器")
 }
 
 type countingBudgetPlanner struct{ onPlan func() }

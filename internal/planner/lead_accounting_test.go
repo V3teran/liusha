@@ -82,19 +82,40 @@ func TestAccountLeads_LeaveOnlyCounts(t *testing.T) {
 	assert.Empty(t, plan.closings)
 }
 
-// 图上既无在办动作与待验证假设，本轮又未排新动作时，把线索标成 leave 会令任务静止并收敛
-// 丢掉这些线索——交代核对直接拦下并触发追问。
-func TestAccountLeads_IdleLeaveIsRejected(t *testing.T) {
-	plan := accountLeads(leadAccountingContext(), &PlanningResponse{
+// 整轮核对（accountRound）的空转留待守卫：
+//   - 图上无在办工作、本轮既没排动作也没关闭任何事项，却把线索或方向标成 leave → 拦下追问（防静止收敛吞掉留待项）；
+//   - 本轮关闭了另一条线索（图面有真实变化，不会收敛），其余留待 → 放行。
+func TestAccountRound_IdleLeaveGuard(t *testing.T) {
+	// 1. 纯留待线索且无在办工作 → 拦下
+	_, _, problems := accountRound("task-1", leadAccountingContext(), &PlanningResponse{
 		Leads: []LeadDecisionProposal{
 			{ID: "L1", Decision: "leave"},
 			{ID: "L2", Decision: "leave"},
 			{ID: "L4", Decision: "leave"},
 		},
 	})
-	require.Len(t, plan.problems, 1)
-	assert.Equal(t, "leads", plan.problems[0].handle)
-	assert.Contains(t, plan.problems[0].message, "不能把线索留待下一轮")
+	require.Len(t, problems, 1)
+	assert.Equal(t, "leads/directions", problems[0].handle)
+
+	// 2. 纯留待方向且无在办工作 → 同样拦下
+	_, _, problems = accountRound("task-1", directionAccountingContext(), &PlanningResponse{
+		Directions: []DirectionDecisionProposal{
+			{ID: "D1", Decision: "leave"},
+			{ID: "D2", Decision: "leave"},
+		},
+	})
+	require.Len(t, problems, 1)
+	assert.Equal(t, "leads/directions", problems[0].handle)
+
+	// 3. 关闭 L4 同时留待 L1/L2（图面有真实变化，不会收敛）→ 合法放行
+	_, _, problems = accountRound("task-1", leadAccountingContext(), &PlanningResponse{
+		Leads: []LeadDecisionProposal{
+			{ID: "L1", Decision: "leave"},
+			{ID: "L2", Decision: "leave"},
+			{ID: "L4", Decision: "close", Kind: "not_worth", Reason: "价值不够"},
+		},
+	})
+	assert.Empty(t, problems, "本轮有关闭写入使图面变化，不应误拦留待")
 }
 
 // 输出里一条都没提到的线索按输入里的行报出来（同一行的短号一起列）；提到了但交代不成立的
@@ -296,12 +317,12 @@ func TestCompleteAccounting_TakesTheCompletedAnswer(t *testing.T) {
 	require.Len(t, plan.problems, 3)
 
 	provider := &scriptedProvider{responses: []llm.Response{{Content: nudgedPlanJSON, Usage: llm.Usage{InTokens: 1500, OutTokens: 300}}}}
-	response, merged, plan, _, err := followUpEngine().completeAccounting(
-		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, planCtx)
+	response, merged, plan, _, problems, err := followUpEngine().completeAccounting(
+		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.NoError(t, err)
 
 	assert.Equal(t, "补全线索的交代", response.Reasoning, "交下去的是补全后的输出")
-	assert.Empty(t, plan.problems, "补全后每条线索都有交代")
+	assert.Empty(t, problems, "补全后每条线索都有交代")
 	assert.Equal(t, []string{"lead-1", "lead-3"}, plan.claims[0])
 	assert.Equal(t, []explorationgraph.LeadClosing{{LeadID: "lead-2", Kind: explorationgraph.ClosureNotWorth, Reason: "价值够不上"}}, plan.closings)
 	assert.Equal(t, 1, plan.left)
@@ -318,8 +339,8 @@ func TestCompleteAccounting_FollowUpContinuesTheConversation(t *testing.T) {
 	response, plan := firstPlan(t, planCtx)
 
 	provider := &scriptedProvider{responses: []llm.Response{{Content: nudgedPlanJSON}}}
-	_, _, _, _, err := followUpEngine().completeAccounting(
-		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, planCtx)
+	_, _, _, _, _, err := followUpEngine().completeAccounting(
+		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 1, "只追问一次")
 
@@ -346,8 +367,8 @@ func TestCompleteAccounting_KeepsTheFirstAnswerWhenFollowUpFails(t *testing.T) {
 			planCtx := leadAccountingContext()
 			firstResponse, firstPlan := firstPlan(t, planCtx)
 
-			response, merged, plan, _, err := followUpEngine().completeAccounting(
-				context.Background(), provider, "章程与契约", "task-1", firstRound(), firstResponse, firstPlan, directionPlan{}, planCtx)
+			response, merged, plan, _, _, err := followUpEngine().completeAccounting(
+				context.Background(), provider, "章程与契约", "task-1", firstRound(), firstResponse, firstPlan, directionPlan{}, firstPlan.problems, planCtx)
 			require.NoError(t, err)
 
 			assert.Equal(t, *firstResponse, *response, "按上一版输出落图")
@@ -372,11 +393,12 @@ func TestCompleteAccounting_ProseAnswerIsRestatedBeforeParsing(t *testing.T) {
 		{Content: "我来补全一下：L1 追、L2 不追。"},
 		{Content: nudgedPlanJSON},
 	}}
-	_, merged, plan, _, err := followUpEngine().completeAccounting(
-		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, planCtx)
+	_, merged, plan, _, problems, err := followUpEngine().completeAccounting(
+		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2, "追问一次，加上运行时要求重述的一次")
 	assert.Equal(t, nudgedPlanJSON, merged.FinalAnswer)
+	assert.Empty(t, problems)
 	assert.Empty(t, plan.problems)
 }
 
@@ -388,7 +410,7 @@ func TestCompleteAccounting_CancelledRunReturnsTheError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	provider := &scriptedProvider{errs: []error{context.Canceled}}
-	got, merged, _, _, err := followUpEngine().completeAccounting(ctx, provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, planCtx)
+	got, merged, _, _, _, err := followUpEngine().completeAccounting(ctx, provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.ErrorIs(t, err, context.Canceled)
 	// 调用方拿它们结束时间线上的这一轮：交还 nil 曾让被取消的规划在收尾时空指针崩溃
 	require.NotNil(t, merged)
@@ -401,11 +423,12 @@ func TestCompleteAccounting_RespectsStopInFollowUp(t *testing.T) {
 	response, plan := firstPlan(t, planCtx)
 
 	provider := &scriptedProvider{responses: []llm.Response{{Content: `{"should_continue":false,"reasoning":"目标已达成"}`}}}
-	response, _, plan, _, err := followUpEngine().completeAccounting(
-		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, planCtx)
+	response, _, plan, _, problems, err := followUpEngine().completeAccounting(
+		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.NoError(t, err)
 	assert.False(t, response.ShouldContinue)
 	assert.Empty(t, plan.claims)
+	assert.Empty(t, problems)
 	assert.Empty(t, plan.problems)
 }
 

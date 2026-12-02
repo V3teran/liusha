@@ -72,6 +72,26 @@ func admit(seen map[string]bool, text string) (string, bool) {
 	return text, true
 }
 
+// accountRound 统一核对一轮规划的两本账（线索 + 方向）与空转留待守卫：
+// 图上既无在办动作与待验证假设，本轮又没有任何会改变图面的写入（没排动作、没立方向、没关闭
+// 线索或方向），却把线索或方向标为 leave，会令图静止并触发收敛、把留待项直接丢掉。
+func accountRound(taskID string, planCtx *PlanningContext, resp *PlanningResponse) (leadPlan, directionPlan, []planningProblem) {
+	leads := accountLeads(planCtx, resp)
+	directions := accountDirections(taskID, planCtx, resp)
+	problems := slices.Concat(leads.problems, directions.problems)
+
+	noGraphChange := len(resp.Actions) == 0 && len(leads.closings) == 0 &&
+		len(directions.objectives) == 0 && len(directions.closings) == 0
+	noInFlight := len(planCtx.PendingActions) == 0 && len(planCtx.PendingHypotheses) == 0
+	if noGraphChange && noInFlight && (leads.left > 0 || directions.left > 0) {
+		problems = append(problems, planningProblem{
+			handle:  "leads/directions",
+			message: "图上没有在办动作与待验证假设，本轮也没有排新动作或关闭任何事项，不能把线索或方向留待下一轮：请排动作推进、按类别关闭，或停止探索",
+		})
+	}
+	return leads, directions, problems
+}
+
 // completeAccounting 就没有成立的交代，接着刚才的对话追问模型一次：它看得到自己上一版的
 // 输出与全部图面，补全的代价只是再生成一次。只追问一次——追问失败、补全后仍不成立，都按
 // 最后一份能解析的输出落图：成立的部分照常生效，没交代的线索本轮留待、方向照常开着，
@@ -84,9 +104,10 @@ func (e *Engine) completeAccounting(
 	response *PlanningResponse,
 	leads leadPlan,
 	directions directionPlan,
+	problems []planningProblem,
 	planCtx *PlanningContext,
-) (*PlanningResponse, *runtime.ReActResult, leadPlan, directionPlan, error) {
-	e.logger.Warn().Strs("problems", slices.Concat(leads.describe(), directions.describe())).
+) (*PlanningResponse, *runtime.ReActResult, leadPlan, directionPlan, []planningProblem, error) {
+	e.logger.Warn().Strs("problems", describeProblems(problems)).
 		Msg("规划输出没有把线索与方向逐条交代完，追问一次")
 
 	var onThoughtDelta, onThinkingDelta func(string)
@@ -97,7 +118,7 @@ func (e *Engine) completeAccounting(
 	// 所以系统提示直接放进历史、排在最前（见 followUpHistory）。
 	followUp := runtime.NewReActRuntime()
 	next, err := followUp.Run(ctx, &runtime.ReActConfig{
-		Objective:             accountingFollowUp(slices.Concat(leads.problems, directions.problems)),
+		Objective:             accountingFollowUp(problems),
 		LLMProvider:           provider,
 		MaxIterations:         e.maxIt,
 		InitialHistory:        followUpHistory(first.MessageHistory, systemPrompt),
@@ -115,22 +136,23 @@ func (e *Engine) completeAccounting(
 		}
 		if ctx.Err() != nil {
 			// 交还首轮的结果：调用方要拿它结束时间线上的这一轮
-			return response, first, leads, directions, err
+			return response, first, leads, directions, problems, err
 		}
 		e.logger.Warn().Err(err).Msg("追问交代失败，按上一版规划落图")
-		return response, first, leads, directions, nil
+		return response, first, leads, directions, problems, nil
 	}
 	absorb(first, next)
 	nudged, perr := e.parsePlanningResponse(next.FinalAnswer)
 	if perr != nil {
 		e.logger.Warn().Err(perr).Msg("追问后的规划输出不可解析，按上一版规划落图")
-		return response, first, leads, directions, nil
+		return response, first, leads, directions, problems, nil
 	}
 	first.FinalAnswer, first.FinalThinking = next.FinalAnswer, next.FinalThinking
 	if !nudged.ShouldContinue {
-		return nudged, first, leadPlan{}, directionPlan{}, nil
+		return nudged, first, leadPlan{}, directionPlan{}, nil, nil
 	}
-	return nudged, first, accountLeads(planCtx, nudged), accountDirections(taskID, planCtx, nudged), nil
+	nextLeads, nextDirections, nextProblems := accountRound(taskID, planCtx, nudged)
+	return nudged, first, nextLeads, nextDirections, nextProblems, nil
 }
 
 // accountingFollowUp 是追问的输入：交代上的问题逐条列出，并指回输出契约——格式只在契约里。

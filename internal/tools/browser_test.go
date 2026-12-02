@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/sandbox"
 )
 
@@ -135,7 +136,7 @@ func TestBrowserDrive_AgentIDTabIsolation(t *testing.T) {
 		{Stdout: "url: http://t/\n[exit_code: 0]"},
 	}}
 	tool := newBrowserDriveTool(Deps{Sandbox: fake}, 5*time.Second)
-	ctx := WithActionID(context.Background(), "act-123")
+	ctx := registry.WithActionID(context.Background(), "act-123")
 	res, err := tool.Execute(ctx, json.RawMessage(`{"action":"open","url":"http://t/"}`))
 	if err != nil || res.Error != "" {
 		t.Fatalf("执行失败: %v %s", err, res.Error)

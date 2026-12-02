@@ -33,7 +33,7 @@ complexity: medium
 获取全局态势快照（无入参），返回：
 
 - `objective`：根目标（任务目标原文）
-- `actions`：全部动作，含状态与来源（来源为 user 的是用户指派）
+- `actions_total` / `actions_omitted` / `actions`：动作紧凑视图（保留全部非终态动作与最近 80 条终态动作，更早的终态数记在 `actions_omitted`），每条含状态、来源（来源为 user 的是用户指派）、所属方向（`direction_id`）、指令摘要与状态原因
 - `results`：已坐实的结果
 - `hypotheses`：全部假设（按提交先后），含验证状态（`pending` 待验证 / `confirmed` 已坐实 / `refuted` 已证伪）与证伪的反驳原因
 - `open_leads`：待深挖的线索（执行者已探通、没有动作在跟进的路径），每条带它的处境：挂了多久（`age_minutes`）、几次跟进而没做完（`truncated`，其中连续的次数 `truncation_streak`）、几次推进了但没到结论（`progressed`）、几次被否决与最近一次的理由（`vetoes`、`last_veto_reason`）。线索持续堆积而动作不去深挖它们，是规划偏向广度、把到手的深度线索搁置的信号
