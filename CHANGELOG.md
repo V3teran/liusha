@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.17.0](https://github.com/V3teran/liusha/compare/v0.16.3...v0.17.0) (2026-12-02)
+
+
+### ⚠ 破坏性变更
+
+* **exploration:** 规划者的输出契约随程序更新（新增 new_directions、directions、 single_line_reason），结果分析契约删除。自定义过规划者章程的，若章程里提到「结果 分析」，对照出厂章程的「方向」「立方向」两段改写。
+* **finding:** 执行者输出契约里 impact / suggestion 由必填改为按场景选填，自定义章程或场景若依赖这两个字段必有值，升级后按新契约改写
+* **sandbox:** runner 与沙盒的协议不兼容旧版，多镜像部署升级后必须重建沙盒镜像（`docker compose up -d --build`），否则任务开跑即以「需重建沙盒镜像」结束；二进制与单镜像部署不用处理
+* **httpapi:** 模型调用记录的 4 个接口从 `/llm/invocations` 改到 `/model-calls`，自己调这些接口的脚本与集成按新地址改写（对照表见升级说明「从 0.16 升级到 0.17」）；控制台已跟着改，不用操作
+* **httpapi:** `config.yaml` 新增必填键 `api.trusted_proxies`，缺键拒绝启动；升级时在 `api` 段加 `trusted_proxies: ["127.0.0.0/8", "::1/128"]`，多镜像部署换用新的 `compose.yaml`（详见部署文档「从 0.16 升级到 0.17」）
+
+### 新功能
+
+* **exploration:** 方向由规划者立、每轮逐条交代，结果分析退役 ([4c62c57](https://github.com/V3teran/liusha/commit/4c62c57c481ae9ecc21077e444cde78f775815d8))
+* **finding:** 坐实结果自带漏洞与利用过程，探索图与台账直接看全 ([f6eff25](https://github.com/V3teran/liusha/commit/f6eff25b7ef82b70690a3c79e2e7a078d5a8f0f7))
+
+
+### 问题修复
+
+* **conversation:** 改过名的对话升级成任务后不再被自动标题覆盖 ([204fa2d](https://github.com/V3teran/liusha/commit/204fa2dadd6c6d4ac766224b396bf16189a1fcbe))
+* **core:** 修正路线宽度、传递依赖断链与空转留待守卫 ([d2ff37b](https://github.com/V3teran/liusha/commit/d2ff37b8b12ea3fcdb8ec4d96d9e911c79a2958a))
+* **core:** 修正路线宽度、传递依赖断链与空转留待守卫 ([28aa2b6](https://github.com/V3teran/liusha/commit/28aa2b64f68a549aae2a050436c3004c7f0db407))
+* **httpapi:** 不再能伪造来源地址绕过登录限流 ([73a426a](https://github.com/V3teran/liusha/commit/73a426a9522b04514f69fa64fde24a3b3bb137b0))
+* **httpapi:** 停止与暂停任务落操作审计，词表动作有了写入点 ([a91bf78](https://github.com/V3teran/liusha/commit/a91bf78f4b803be203e2b3219d5b5a122f84b69e))
+* **httpapi:** 发现列表筛出空表不再静默，非法档位与类型报 400 ([0587921](https://github.com/V3teran/liusha/commit/0587921876de5d8620d8746db96c49a520f948fd))
+* **httpapi:** 客户端断开不再被记成 500，访问日志按 499 区分 ([7cfb493](https://github.com/V3teran/liusha/commit/7cfb493c83cd4c844b49a0e2ac96430b3482dd91))
+* **planner:** 方向的描述只写方向本身，不带编号 ([6ebd452](https://github.com/V3teran/liusha/commit/6ebd452b1ee32918fe7b3b8a533232fa8fb48f00))
+* **proxy:** 经代理上传大文件不再占满内存，流式响应可实时到达 ([2717277](https://github.com/V3teran/liusha/commit/2717277d4c18f7d90a4111a2b4cac5beb529a655))
+* **runner:** 协议错位的报错不再把旧沙盒说成 0 版 ([9741582](https://github.com/V3teran/liusha/commit/974158267c8826f4866dc1506edf98907116cceb))
+* **sandbox:** 被接手的旧 run 不再打断新 run 正在跑的工具 ([57770ad](https://github.com/V3teran/liusha/commit/57770adea25cb437ce5f9f610505116c351225ee))
+* **task:** 地址后面紧跟的说明文字不再被并进任务的目标主机 ([cb88313](https://github.com/V3teran/liusha/commit/cb88313ee157e98afbb1474e1509df08515633b7))
+* **ui:** 中等宽度下列表不再挤坏，次要按钮可用键盘与触屏操作 ([827f0d3](https://github.com/V3teran/liusha/commit/827f0d301b7a88822fa681fd8d7f2d2a3df50c3b))
+* **ui:** 概览页滚到底后外壳不再被推上去，底下不再露出空白 ([bcbc610](https://github.com/V3teran/liusha/commit/bcbc610d0f246c7dae9fe1c33f95356b0fb1c93a))
+* **workspace:** Windows 上与目录重名的新建也按「已存在」报 ([6aa4971](https://github.com/V3teran/liusha/commit/6aa49710127596fb4a49919aa590aff9ff4feb20))
+* **workspace:** 空文件可读了，新建文件后能直接打开编辑 ([0dee16e](https://github.com/V3teran/liusha/commit/0dee16ea498d463dcdff5abf0ce114a2b028c93c))
+* 修复一批并发竞态、数据丢失与越权读取问题 ([ec4e7a4](https://github.com/V3teran/liusha/commit/ec4e7a418d766306515ed707f07578df5af1afcc))
+
+
+### 重构
+
+* **httpapi:** 模型调用记录接口改为 /model-calls ([0d85fd8](https://github.com/V3teran/liusha/commit/0d85fd80bb3dafe8700f4c4aefc19ab76239bdec))
+
 ## [0.16.3](https://github.com/V3teran/liusha/compare/v0.16.2...v0.16.3) (2026-11-28)
 
 
