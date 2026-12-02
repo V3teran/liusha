@@ -52,7 +52,7 @@ func (t *TaskSurveyTool) ShortDesc() string {
 
 // Desc 实现工具接口。
 func (t *TaskSurveyTool) Desc() string {
-	return "获取任务的全局态势：根目标、全部动作、已坐实的结果、全部假设（含验证状态与反驳原因）、在途动作与速率指标"
+	return "获取任务的全局态势：根目标、全部动作、已坐实的结果、全部假设（含验证状态与反驳原因）、在途动作、进行中与已关闭的方向、路线的宽度（在办动作分属几条路线、只有一条路线走了多久）与速率指标"
 }
 
 // Schema 实现工具接口。
@@ -90,6 +90,17 @@ func (t *TaskSurveyTool) Execute(ctx context.Context, _ json.RawMessage) (regist
 		return registry.ToolResult{Error: fmt.Sprintf("list open leads: %v", err)}, nil
 	}
 
+	// 方向与路线的宽度同样由图推导（见 explorationgraph 的 direction.go）：在办的动作压在
+	// 一条路线上走了多久，是可以直接算出来的事实，不必让决策者从动作的指令里读。
+	directions, err := t.graph.Directions(ctx, t.taskID)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("list directions: %v", err)}, nil
+	}
+	breadth, err := t.graph.Breadth(ctx, t.taskID, time.Now())
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("read breadth: %v", err)}, nil
+	}
+
 	// 根目标（任务本身）
 	root, ok, err := t.graph.RootObjectiveOf(ctx, t.taskID)
 	if err != nil {
@@ -117,6 +128,8 @@ func (t *TaskSurveyTool) Execute(ctx context.Context, _ json.RawMessage) (regist
 		Results:        findings,
 		Hypotheses:     hypothesisViews(observations),
 		OpenLeads:      openLeadViews(openLeads, time.Now()),
+		Directions:     directionViews(directions, time.Now()),
+		Breadth:        BreadthView{Lines: breadth.Lines, RecentLines: breadth.RecentLines, SingleLineMinutes: minutes(breadth.SingleLineFor)},
 		RunningActions: t.runningActionViews(allActions),
 		Metrics:        rates,
 	}
@@ -181,6 +194,46 @@ func openLeadViews(leads []explorationgraph.Lead, now time.Time) []OpenLead {
 	return views
 }
 
+// directionViews 把方向（由 Store.Directions 推导）映射成监察视图，保持入参的创建先后序：
+// 进行中的带着处境，已关闭的带着类别与理由。入参已是推导好的处境，这里不再判定。
+func directionViews(directions []explorationgraph.Direction, now time.Time) []DirectionView {
+	views := []DirectionView{}
+	for i := range directions {
+		d := &directions[i]
+		v := DirectionView{
+			ID: d.ID, Description: objectiveDescription(d.Node), Open: d.Open(),
+			Actions: d.Actions, InFlight: d.InFlight, OpenLeads: d.OpenLeads, Results: d.Results,
+		}
+		if mins := minutes(now.Sub(d.CreatedAt)); d.Open() && mins >= 0 {
+			v.AgeMinutes = mins
+		}
+		if d.LastProgress != nil {
+			v.LastProgressAgoMinutes = minutes(now.Sub(*d.LastProgress))
+		}
+		if d.Closure != nil {
+			v.ClosureKind, v.ClosureReason = string(d.Closure.Kind), d.Closure.Reason
+		}
+		views = append(views, v)
+	}
+	return views
+}
+
+// minutes 把一段时长说成保留一位小数的分钟数（负值按 0）。
+func minutes(d time.Duration) float64 {
+	if d < 0 {
+		d = 0
+	}
+	return math.Round(d.Minutes()*10) / 10
+}
+
+// objectiveDescription 返回方向的描述（缺失时回落为 ID）。
+func objectiveDescription(node explorationgraph.Node) string {
+	if goal := node.Goal(); goal != "" {
+		return goal
+	}
+	return node.ID
+}
+
 // runningActionViews 从动作列表抽取 running 态的监察视图（指令供判断重复与偏离）。
 // 不带已运行时长：卡死由执行者看门狗处理，监察者不按时长判断；时长曾是监察者结束动作的
 // 决策变量，那项职责移交看门狗后，这份数据只会诱导它按时长否决长时间深挖的动作。
@@ -229,6 +282,7 @@ const (
 	ProblemGoalSatisfied      = "goal_satisfied"      // 目标要求的成果已坐实，探索仍在继续
 	ProblemDiminishingReturns = "diminishing_returns" // 动作大量累积而结果寥寥
 	ProblemLeadsNeglected     = "leads_neglected"     // 线索挂着没人跟进，动作都去了新的对象面
+	ProblemNarrowed           = "narrowed"            // 路线收窄：在办与最近结束的动作都压在一条路线上，持续较久
 )
 
 // problemLabels 是问题类别交给规划者时的说法（写在否决原因与重规划理由的开头）。
@@ -240,12 +294,13 @@ var problemLabels = map[string]string{
 	ProblemGoalSatisfied:      "目标已满足",
 	ProblemDiminishingReturns: "收益递减",
 	ProblemLeadsNeglected:     "线索被搁置",
+	ProblemNarrowed:           "路线收窄",
 }
 
 // decisionProblems 是每种决策可针对的问题类别。
 var decisionProblems = map[string][]string{
 	DecisionRejectAction:  {ProblemDuplicate, ProblemDirectionRefuted, ProblemOffGoal},
-	DecisionRequestReplan: {ProblemStalled, ProblemGoalSatisfied, ProblemDiminishingReturns, ProblemOffGoal, ProblemLeadsNeglected},
+	DecisionRequestReplan: {ProblemStalled, ProblemGoalSatisfied, ProblemDiminishingReturns, ProblemOffGoal, ProblemLeadsNeglected, ProblemNarrowed},
 }
 
 // DecisionPublishTool 是 monitor 的决策出口：否决落探索图状态，重规划请求直接交给
@@ -295,8 +350,8 @@ func (t *DecisionPublishTool) Schema() json.RawMessage {
 			},
 			"problem": {
 				"type": "string",
-				"description": "决策针对的功能障碍。reject_action 可取 duplicate（与已完成或已失败的动作做同一件事；只否决这一步，它跟进的线索带着否决理由重新待深挖）、direction_refuted（所在方向的主张已被判定不成立，或已被新结果覆盖）、off_goal（对象不在任务目标范围内）——后两类评判的是这条线本身，被否决的动作所跟进的线索随之关闭；request_replan 可取 stalled（动作不少却长时间没有新结果）、goal_satisfied（目标要求的成果已坐实，探索仍在继续）、diminishing_returns（动作大量累积而结果寥寥）、off_goal（用户指派的动作偏离目标，只能在重规划里指出）、leads_neglected（线索挂着没人跟进，动作都去了新的对象面）",
-				"enum": ["duplicate", "direction_refuted", "off_goal", "stalled", "goal_satisfied", "diminishing_returns", "leads_neglected"]
+				"description": "决策针对的功能障碍。reject_action 可取 duplicate（与已完成或已失败的动作做同一件事；只否决这一步，它跟进的线索带着否决理由重新待深挖）、direction_refuted（所在方向的主张已被判定不成立，或已被新结果覆盖）、off_goal（对象不在任务目标范围内）——后两类评判的是这条线本身，被否决的动作所跟进的线索随之关闭；request_replan 可取 stalled（动作不少却长时间没有新结果）、goal_satisfied（目标要求的成果已坐实，探索仍在继续）、diminishing_returns（动作大量累积而结果寥寥）、off_goal（用户指派的动作偏离目标，只能在重规划里指出）、leads_neglected（线索挂着没人跟进，动作都去了新的对象面）、narrowed（路线收窄：在办与最近结束的动作都压在一条路线上，持续较久，别的路线没人走）",
+				"enum": ["duplicate", "direction_refuted", "off_goal", "stalled", "goal_satisfied", "diminishing_returns", "leads_neglected", "narrowed"]
 			},
 			"evidence_ids": {
 				"type": "array",

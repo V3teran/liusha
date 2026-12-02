@@ -11,37 +11,6 @@ import (
 	"github.com/V3teran/liusha/internal/framework/llm"
 )
 
-// analyzeNewResults 分析新出现的 Results
-func (a *Agent) analyzeNewResults(ctx context.Context) error {
-	results, err := a.graph.ListNodesByKind(ctx, a.taskID, core.KindResult)
-	if err != nil {
-		return fmt.Errorf("list results: %w", err)
-	}
-
-	// 分析水位落在图上（Node.IsAnalyzed，随规划修订同事务写入）：已分析的结果
-	// 不再送 LLM——跨 run 同样成立，暂停后继续不会把全部结果重新分析一遍。
-	fresh := make([]explorationgraph.Node, 0, len(results))
-	for _, r := range results {
-		if !r.IsAnalyzed() {
-			fresh = append(fresh, r)
-		}
-	}
-	if len(fresh) == 0 {
-		return nil
-	}
-
-	a.logger.Info().
-		Int("fresh_count", len(fresh)).
-		Int("total_count", len(results)).
-		Msg("检测到新 Results，先进行分析")
-
-	if err := a.analyzeAndProcessResults(ctx, fresh); err != nil {
-		// 修订未落图，水位随之未推进：下一轮重新分析
-		return fmt.Errorf("analyze results: %w", err)
-	}
-	return nil
-}
-
 // hasOpenActions 判断图上是否还有待执行的动作：有则本轮不规划，等执行者消化。
 // 动作之间没有执行依赖，open 即可执行。
 func (a *Agent) hasOpenActions(ctx context.Context) (bool, error) {
@@ -171,9 +140,9 @@ func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.Goal
 
 // pendingWork 返回阻止任务收敛的未完结工作（空串 = 可以收敛）：
 //   - 非终态动作：在途执行会产出新观察；
-//   - 待验证假设：带着积压收敛会留下永久悬空的假设；
-//   - 未分析结果：坐实的发现还没进结果分析，它可能催生新方向。
+//   - 待验证假设：带着积压收敛会留下永久悬空的假设。
 //
+// 坐实的结果不是未完结工作：规划者每轮都看得到全部结果，立不立新方向在那一轮决定。
 // 各项判定失败都保守视为未完结（宁可多等一轮，不误终止任务）。
 func (a *Agent) pendingWork(ctx context.Context) string {
 	switch {
@@ -181,26 +150,8 @@ func (a *Agent) pendingWork(ctx context.Context) string {
 		return "在途/待执行动作"
 	case a.hasPendingHypotheses(ctx):
 		return "待验证假设"
-	case a.hasUnanalyzedResults(ctx):
-		return "待分析结果"
 	}
 	return ""
-}
-
-// hasUnanalyzedResults 判断图上是否还有未经结果分析的 result（见
-// explorationgraph.Node.IsAnalyzed）。判定失败保守返回 true。
-func (a *Agent) hasUnanalyzedResults(ctx context.Context) bool {
-	results, err := a.graph.ListNodesByKind(ctx, a.taskID, core.KindResult)
-	if err != nil {
-		a.logger.Warn().Err(err).Msg("读取 Result 失败，保守视为有待分析结果")
-		return true
-	}
-	for _, r := range results {
-		if !r.IsAnalyzed() {
-			return true
-		}
-	}
-	return false
 }
 
 // hasPendingHypotheses 判断图上是否还有待验证的假设（verification_status=pending）。

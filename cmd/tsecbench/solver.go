@@ -141,7 +141,7 @@ func (s *solver) terminate(log *zerolog.Logger, taskID string) {
 	}
 }
 
-// watchConvergence 观察通关任务直至自然收敛。规划者要做一轮结果分析并停止探索（分钟级），
+// watchConvergence 观察通关任务直至自然收敛。规划者要做最后一轮规划并停止探索（分钟级），
 // 期间在途动作可能因靶场容器已关闭而失败——它们正被收回，属预期。窗口耗尽仍未收敛则兜底
 // 终止；全局停止立即终止。
 func (s *solver) watchConvergence(ctx context.Context, log *zerolog.Logger, taskID string) {

@@ -197,9 +197,10 @@ export function NodeDetailPanel({
           </Button>
         )}
 
-        {node.kind === 'action' && node.state_reason && (
+        {(node.kind === 'action' || node.kind === 'objective') && node.state_reason && (
           <section className="rounded-lg border border-border bg-background/50 px-3 py-2 text-xs text-text-secondary">
-            <div className="text-status-warning">
+            {/* 动作的原因多是失败与中止；方向的关闭是规划者的判断，不按告警色显示 */}
+            <div className={node.kind === 'action' ? 'text-status-warning' : undefined}>
               {node.state === 'rejected' ? rejectionText(node) : `原因：${node.state_reason}`}
             </div>
           </section>

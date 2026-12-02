@@ -30,7 +30,7 @@ var profiles = map[string]profile{
 	// 压测 LLM 自主 recon 能力 + 多攻击面 spawn 决策。
 	//
 	// - MinObjectives=1: 单根 objective（根目标随任务创建、每任务唯一；
-	//   派生目标由结果分析提出——0 result 时 1 即诚实上限）
+	//   派生目标（方向）由常规规划按要走的路线提出，数量随规划而定，这里只保底根目标那一个）
 	// - MinActions=10: 综合扫描需要更多探索动作（recon + 多种利用方式）
 	// - MinResults=3: 2026-10-02 按实测重标（LLM 判定晋升链全通后单轮实产 4 result；
 	//   5 是晋升链断裂时代的拍脑袋值——refute 率高是质量闸门正常工作，不该用高阈值逼迫放水）

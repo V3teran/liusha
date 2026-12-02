@@ -302,8 +302,8 @@ func TestBuildPlanningPrompt_StaysWithinBudgetOnAGrownGraph(t *testing.T) {
 	}
 	ctx := &PlanningContext{Objective: "测试网站 http://target.example/login.php，挖出尽可能多的漏洞。" + repeat(300)}
 	for i := 0; i < 10; i++ {
-		ctx.Directions = append(ctx.Directions, node(core.KindObjective, explorationgraph.StateOpen,
-			fmt.Sprintf(`{"description":"方向 %d：%s"}`, i, repeat(140))))
+		ctx.Directions = append(ctx.Directions, explorationgraph.Direction{Node: node(core.KindObjective, explorationgraph.StateOpen,
+			fmt.Sprintf(`{"description":"方向 %d：%s"}`, i, repeat(140)))})
 	}
 	for i := 0; i < 41; i++ {
 		ctx.CompletedActions = append(ctx.CompletedActions, node(core.KindAction, explorationgraph.StateCompleted,

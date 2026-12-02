@@ -33,10 +33,6 @@ func (f *fakePlanner) Plan(_ context.Context, _ *explorationgraph.Store, _ strin
 	return PlanOutcome{Actions: f.result}, nil
 }
 
-func (f *fakePlanner) AnalyzeResults(_ context.Context, _ *explorationgraph.Store, _ string, _ []explorationgraph.Node) (*ResultAnalysis, error) {
-	return &ResultAnalysis{}, nil
-}
-
 // fakeEventBus 简单的内存事件总线
 type fakeEventBus struct{}
 

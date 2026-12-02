@@ -200,9 +200,9 @@ func TestAccountLeads_LeadsAppearedDuringPlanningAreNotRequired(t *testing.T) {
 }
 
 // 追问的输入只列交代上的问题：规划期间新出现的线索不要求交代，也就不出现在追问里。
-func TestLeadFollowUp_ListsOnlyTheProblems(t *testing.T) {
-	got := leadFollowUp([]leadProblem{{"L1、L3", "还没有交代"}, {"L2", "被重复交代"}})
-	want := "上一版规划没有把「待深挖的线索」逐条交代完。" +
+func TestAccountingFollowUp_ListsOnlyTheProblems(t *testing.T) {
+	got := accountingFollowUp([]planningProblem{{"L1、L3", "还没有交代"}, {"L2", "被重复交代"}})
+	want := "上一版规划还有没交代完的地方：待深挖的线索与进行中的方向要逐条交代，在办与新排的动作都在同一条路线上时要写明原因。" +
 		"按「输出契约」重新输出完整的规划 JSON（不是只补差额）：\n" +
 		"- L1、L3：还没有交代\n- L2：被重复交代\n"
 	assert.Equal(t, want, got)
@@ -269,14 +269,14 @@ func firstPlan(t *testing.T, planCtx *PlanningContext) (*PlanningResponse, leadP
 
 // 没交代完就接着刚才的对话追问一次：模型看得到自己的上一版输出，补全后的输出取代它；追问
 // 这次生成的用量与耗时并进这一轮。
-func TestCompleteLeadAccounting_TakesTheCompletedAnswer(t *testing.T) {
+func TestCompleteAccounting_TakesTheCompletedAnswer(t *testing.T) {
 	planCtx := leadAccountingContext()
 	response, plan := firstPlan(t, planCtx)
 	require.Len(t, plan.problems, 3)
 
 	provider := &scriptedProvider{responses: []llm.Response{{Content: nudgedPlanJSON, Usage: llm.Usage{InTokens: 1500, OutTokens: 300}}}}
-	response, merged, plan, err := followUpEngine().completeLeadAccounting(
-		context.Background(), provider, "章程与契约", firstRound(), response, plan, planCtx)
+	response, merged, plan, _, err := followUpEngine().completeAccounting(
+		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, planCtx)
 	require.NoError(t, err)
 
 	assert.Equal(t, "补全线索的交代", response.Reasoning, "交下去的是补全后的输出")
@@ -292,13 +292,13 @@ func TestCompleteLeadAccounting_TakesTheCompletedAnswer(t *testing.T) {
 
 // 追问的输入：系统提示只保留一份，历史里的那一份去掉；追问接在模型的第一版输出之后，
 // 只陈述哪里没交代成并指回输出契约。
-func TestCompleteLeadAccounting_FollowUpContinuesTheConversation(t *testing.T) {
+func TestCompleteAccounting_FollowUpContinuesTheConversation(t *testing.T) {
 	planCtx := leadAccountingContext()
 	response, plan := firstPlan(t, planCtx)
 
 	provider := &scriptedProvider{responses: []llm.Response{{Content: nudgedPlanJSON}}}
-	_, _, _, err := followUpEngine().completeLeadAccounting(
-		context.Background(), provider, "章程与契约", firstRound(), response, plan, planCtx)
+	_, _, _, _, err := followUpEngine().completeAccounting(
+		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, planCtx)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 1, "只追问一次")
 
@@ -309,14 +309,14 @@ func TestCompleteLeadAccounting_FollowUpContinuesTheConversation(t *testing.T) {
 		[]llm.MessageRole{messages[1].Role, messages[2].Role, messages[3].Role})
 	assert.Equal(t, firstPlanJSON, messages[2].Content, "模型看得到自己的上一版输出")
 	followUp := messages[3].Content
-	assert.True(t, strings.HasPrefix(followUp, "上一版规划没有把「待深挖的线索」逐条交代完。按「输出契约」重新输出完整的规划 JSON"), followUp)
+	assert.True(t, strings.HasPrefix(followUp, "上一版规划还有没交代完的地方："), followUp)
 	assert.Contains(t, followUp, "\n- L1、L3：还没有交代\n- L2：还没有交代\n- L4：还没有交代\n")
 	assert.Empty(t, provider.requests[0].Tools, "追问不带工具")
 }
 
 // 追问失败（模型出错、输出不可解析）不作废这一轮规划：按上一版能解析的输出落图，成立的部分
 // 照常生效，没交代的线索留待；追问已经花掉的用量照常计入这一轮。
-func TestCompleteLeadAccounting_KeepsTheFirstAnswerWhenFollowUpFails(t *testing.T) {
+func TestCompleteAccounting_KeepsTheFirstAnswerWhenFollowUpFails(t *testing.T) {
 	for name, provider := range map[string]*scriptedProvider{
 		"模型出错":   {errs: []error{errors.New("upstream reset")}},
 		"输出不可解析": {responses: []llm.Response{{Content: `{"should_continue":true,"actions":[`, Usage: llm.Usage{InTokens: 900}}}},
@@ -325,8 +325,8 @@ func TestCompleteLeadAccounting_KeepsTheFirstAnswerWhenFollowUpFails(t *testing.
 			planCtx := leadAccountingContext()
 			firstResponse, firstPlan := firstPlan(t, planCtx)
 
-			response, merged, plan, err := followUpEngine().completeLeadAccounting(
-				context.Background(), provider, "章程与契约", firstRound(), firstResponse, firstPlan, planCtx)
+			response, merged, plan, _, err := followUpEngine().completeAccounting(
+				context.Background(), provider, "章程与契约", "task-1", firstRound(), firstResponse, firstPlan, directionPlan{}, planCtx)
 			require.NoError(t, err)
 
 			assert.Equal(t, *firstResponse, *response, "按上一版输出落图")
@@ -343,7 +343,7 @@ func TestCompleteLeadAccounting_KeepsTheFirstAnswerWhenFollowUpFails(t *testing.
 
 // 追问后模型先回了一段散文：运行时会要求它按输出契约重述一次，重述的那一版生效——追问
 // 仍只发起一次，多出的那次生成是运行时的格式兜底。
-func TestCompleteLeadAccounting_ProseAnswerIsRestatedBeforeParsing(t *testing.T) {
+func TestCompleteAccounting_ProseAnswerIsRestatedBeforeParsing(t *testing.T) {
 	planCtx := leadAccountingContext()
 	response, plan := firstPlan(t, planCtx)
 
@@ -351,8 +351,8 @@ func TestCompleteLeadAccounting_ProseAnswerIsRestatedBeforeParsing(t *testing.T)
 		{Content: "我来补全一下：L1 追、L2 不追。"},
 		{Content: nudgedPlanJSON},
 	}}
-	_, merged, plan, err := followUpEngine().completeLeadAccounting(
-		context.Background(), provider, "章程与契约", firstRound(), response, plan, planCtx)
+	_, merged, plan, _, err := followUpEngine().completeAccounting(
+		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, planCtx)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2, "追问一次，加上运行时要求重述的一次")
 	assert.Equal(t, nudgedPlanJSON, merged.FinalAnswer)
@@ -360,14 +360,14 @@ func TestCompleteLeadAccounting_ProseAnswerIsRestatedBeforeParsing(t *testing.T)
 }
 
 // 追问中途这一轮被取消：原样交还错误，不拿半截输出落图。
-func TestCompleteLeadAccounting_CancelledRunReturnsTheError(t *testing.T) {
+func TestCompleteAccounting_CancelledRunReturnsTheError(t *testing.T) {
 	planCtx := leadAccountingContext()
 	response, plan := firstPlan(t, planCtx)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	provider := &scriptedProvider{errs: []error{context.Canceled}}
-	got, merged, _, err := followUpEngine().completeLeadAccounting(ctx, provider, "章程与契约", firstRound(), response, plan, planCtx)
+	got, merged, _, _, err := followUpEngine().completeAccounting(ctx, provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, planCtx)
 	require.ErrorIs(t, err, context.Canceled)
 	// 调用方拿它们结束时间线上的这一轮：交还 nil 曾让被取消的规划在收尾时空指针崩溃
 	require.NotNil(t, merged)
@@ -375,13 +375,13 @@ func TestCompleteLeadAccounting_CancelledRunReturnsTheError(t *testing.T) {
 }
 
 // 补全后的输出判定停止探索：按停止探索落定，不再安排任何线索。
-func TestCompleteLeadAccounting_RespectsStopInFollowUp(t *testing.T) {
+func TestCompleteAccounting_RespectsStopInFollowUp(t *testing.T) {
 	planCtx := leadAccountingContext()
 	response, plan := firstPlan(t, planCtx)
 
 	provider := &scriptedProvider{responses: []llm.Response{{Content: `{"should_continue":false,"reasoning":"目标已达成"}`}}}
-	response, _, plan, err := followUpEngine().completeLeadAccounting(
-		context.Background(), provider, "章程与契约", firstRound(), response, plan, planCtx)
+	response, _, plan, _, err := followUpEngine().completeAccounting(
+		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, planCtx)
 	require.NoError(t, err)
 	assert.False(t, response.ShouldContinue)
 	assert.Empty(t, plan.claims)

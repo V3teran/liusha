@@ -33,27 +33,60 @@ func buildTeamRosterSection(roster []AgentBrief) string {
 	return sb.String()
 }
 
-// buildObjectiveSection 构建任务目标部分：根目标即任务目标本体；进行中的派生目标（方向）
-// 逐条列出，带短号——动作声明所属方向时引用它。任务进行期间方向始终进行中、只增不改；
-// 随任务落定的方向（任务重开后）是历史：不再列出，也不能再往下面挂新动作。
-func buildObjectiveSection(objective string, directions []explorationgraph.Node) string {
+// buildObjectiveSection 构建任务目标部分：根目标即任务目标本体；进行中的方向逐条列出，带短号
+// 与由图推导的处境——每轮逐条交代，动作声明所属方向时引用短号，新方向的编号接着往下编。
+func buildObjectiveSection(ctx *PlanningContext) string {
 	var sb strings.Builder
 	sb.WriteString("## 任务目标\n")
-	if objective != "" {
-		sb.WriteString(objective)
+	if ctx.Objective != "" {
+		sb.WriteString(ctx.Objective)
 	} else {
 		sb.WriteString("（未指定明确目标）")
 	}
 	sb.WriteString("\n\n")
 
-	if len(directions) > 0 {
-		sb.WriteString("### 进行中的方向\n")
-		for i, d := range directions {
-			fmt.Fprintf(&sb, "- [%s] %s\n", ordinal(directionPrefix, i), objectiveDescription(d))
-		}
+	sb.WriteString("### 进行中的方向\n")
+	fmt.Fprintf(&sb, "（%s）\n", directionNumberingNote(len(ctx.Directions)))
+	now := ctx.now()
+	for i, d := range ctx.Directions {
+		fmt.Fprintf(&sb, "- [%s] %s", ordinal(directionPrefix, i), objectiveDescription(d.Node))
+		writeParenthesized(&sb, directionStatus(d, now))
 		sb.WriteString("\n")
 	}
+	sb.WriteString("\n")
 	return sb.String()
+}
+
+// directionNumberingNote 告诉模型新方向的编号从哪里起：接着进行中的方向往下编。
+func directionNumberingNote(live int) string {
+	if live == 0 {
+		return "目前没有进行中的方向；要提出新方向时从 D1 起编号"
+	}
+	return fmt.Sprintf("本轮每个方向都要交代；要提出新方向时，编号从 %s 起接着编", ordinal(directionPrefix, live))
+}
+
+// directionStatus 陈述一个方向由图上推导的处境，各项之间用「；」分开。
+func directionStatus(d explorationgraph.Direction, now time.Time) string {
+	parts := make([]string, 0, 6)
+	parts = append(parts, agePhrase(d.CreatedAt, now, "提出"))
+	if d.Actions == 0 {
+		parts = append(parts, "名下还没有动作")
+	} else {
+		parts = append(parts, fmt.Sprintf("名下动作 %d（在办 %d）", d.Actions, d.InFlight))
+	}
+	if d.OpenLeads > 0 {
+		parts = append(parts, fmt.Sprintf("待深挖线索 %d", d.OpenLeads))
+	}
+	if d.PendingHypotheses > 0 {
+		parts = append(parts, fmt.Sprintf("待验证假设 %d", d.PendingHypotheses))
+	}
+	if d.Results > 0 {
+		parts = append(parts, fmt.Sprintf("已坐实结果 %d", d.Results))
+	}
+	if d.LastProgress != nil {
+		parts = append(parts, "最近进展 "+ago(*d.LastProgress, now))
+	}
+	return strings.Join(parts, "；")
 }
 
 // buildReplanSection 构建重规划理由部分：本轮是被请求的重规划（监察者纠偏、任务目标
@@ -72,13 +105,21 @@ func buildReplanSection(reasons []string) string {
 }
 
 // buildStatisticsSection 构建统计信息部分。跟进线索的动作是深挖（利用），不追线索的动作
-// 是铺开对象面（探索）：两者各有多少、各有多少在办，如实摆出来。
+// 是铺开对象面（探索）：两者各有多少、各有多少在办，如实摆出来；在办的动作分属几条路线
+// 也一并摆出来——路线不到两条就是本轮要交代的事。
 func buildStatisticsSection(ctx *PlanningContext) string {
 	var sb strings.Builder
 	sb.WriteString("## 当前探索统计\n")
 	fmt.Fprintf(&sb, "- 已完成动作: %d\n", len(ctx.CompletedActions))
 	fmt.Fprintf(&sb, "- 进行中动作: %d\n", len(ctx.PendingActions))
 	fmt.Fprintf(&sb, "- 已坐实结果: %d\n", len(ctx.Results))
+	if len(ctx.PendingActions) > 0 {
+		lines := make(map[string]bool)
+		for _, action := range ctx.PendingActions {
+			lines[ctx.lineOf(action.ID, "")] = true
+		}
+		fmt.Fprintf(&sb, "- 在办动作分属的路线: %d 条\n", len(lines))
+	}
 	following, exploring := 0, 0
 	followingInFlight, exploringInFlight := 0, 0
 	count := func(action explorationgraph.Node) {
@@ -121,6 +162,8 @@ const (
 	actionFoldLimit = 30
 	// closedLeadFoldLimit 是已关闭的线索逐条渲染的上限。
 	closedLeadFoldLimit = 30
+	// closedDirectionFoldLimit 是已关闭的方向逐条渲染的上限。
+	closedDirectionFoldLimit = 30
 	// inventoryRenderLimit 是对象清单类事实（entity / note）合计逐条渲染的上限，只留
 	// 最新的这些；其余三类不占这个名额，全量渲染（见 buildFactsSection）。
 	inventoryRenderLimit = 60
@@ -405,7 +448,7 @@ func (c *PlanningContext) now() time.Time {
 // leadStatus 陈述一条待深挖线索由图上推导的处境，各项之间用「；」分开；没有的不写。
 func (ctx *PlanningContext) leadStatus(lead OpenLead, now time.Time) string {
 	parts := make([]string, 0, 6)
-	parts = append(parts, agePhrase(lead.CreatedAt, now))
+	parts = append(parts, agePhrase(lead.CreatedAt, now, "挂"))
 	if lead.Truncated > 0 {
 		parts = append(parts, fmt.Sprintf("没做完 %d 次", lead.Truncated))
 	}
@@ -425,17 +468,66 @@ func (ctx *PlanningContext) leadStatus(lead OpenLead, now time.Time) string {
 	return strings.Join(parts, "；")
 }
 
-// agePhrase 说出一道线索自出现以来挂了多久。
-func agePhrase(from, now time.Time) string {
-	minutes := now.Sub(from).Minutes()
+// agePhrase 说出一道线索或一个方向自出现以来过了多久（「已挂不到 1 分钟」「已提出 1 小时 20 分钟」）。
+func agePhrase(from, now time.Time, verb string) string {
+	if now.Sub(from) < time.Minute {
+		return "已" + verb + "不到 1 分钟"
+	}
+	return "已" + verb + " " + span(now.Sub(from))
+}
+
+// ago 说出一个时刻距今多久（「3 分钟前」）。
+func ago(at, now time.Time) string {
+	return span(now.Sub(at)) + "前"
+}
+
+// span 把一段时长说成「不到 1 分钟」「12 分钟」「1 小时 20 分钟」；负值按不到 1 分钟。
+func span(d time.Duration) string {
+	minutes := int(d.Minutes())
 	switch {
 	case minutes < 1:
-		return "已挂不到 1 分钟"
+		return "不到 1 分钟"
 	case minutes < 60:
-		return fmt.Sprintf("已挂 %d 分钟", int(minutes))
+		return fmt.Sprintf("%d 分钟", minutes)
 	default:
-		return fmt.Sprintf("已挂 %d 小时 %d 分钟", int(minutes)/60, int(minutes)%60)
+		return fmt.Sprintf("%d 小时 %d 分钟", minutes/60, minutes%60)
 	}
+}
+
+// buildClosedDirectionsSection 构建已关闭的方向，带着类别与原因：规划者据此不再重提同一条
+// 路线——路真的还值得走，可以另立一个说得清为什么的方向。它们只增不减，尾部逐条渲染、
+// 更早的折叠成计数行（与已关闭的线索同一口径）。
+func buildClosedDirectionsSection(directions []explorationgraph.Direction) string {
+	if len(directions) == 0 {
+		return ""
+	}
+	shown, folded := foldTail(directions, closedDirectionFoldLimit)
+	var sb strings.Builder
+	sb.WriteString("## 已关闭的方向\n")
+	sb.WriteString(foldLine("已关闭的方向", folded))
+	for _, d := range shown {
+		line, reason := "", ""
+		if d.State != nil {
+			line = string(*d.State)
+		}
+		if d.Closure != nil {
+			line, reason = directionClosureLabel(d.Closure.Kind), d.Closure.Reason
+		}
+		if reason != "" {
+			line += "：" + textx.TruncateRunes(reason, reasonClampRunes, "…（截断）")
+		}
+		fmt.Fprintf(&sb, "- %s（%s）\n", textx.TruncateRunes(objectiveDescription(d.Node), factClampRunes, "…（截断）"), line)
+	}
+	sb.WriteString("\n")
+	return sb.String()
+}
+
+// objectiveDescription 返回目标描述（缺失时回落为 ID）。
+func objectiveDescription(obj explorationgraph.Node) string {
+	if goal := obj.Goal(); goal != "" {
+		return goal
+	}
+	return obj.ID
 }
 
 // buildClosedLeadsSection 构建已关闭的线索，带着关闭原因：规划者据此不再推进它们——路真的

@@ -373,6 +373,14 @@ type GlobalState struct {
 	// 信号；追了总做不完则说明线索对一个动作太大。
 	OpenLeads []OpenLead `json:"open_leads"`
 
+	// Directions 是全部方向（创建先后）：进行中的带着处境，已关闭的带着类别与理由。方向是
+	// 广度这一侧的账——规划者每轮逐条交代；立了方向却不在它下面排动作，是只挂名不投入。
+	Directions []DirectionView `json:"directions"`
+
+	// Breadth 是路线的宽度，由图算出：在办的动作分属几条路线、最近结束的动作分属几条路线、
+	// 只有一条路线走了多久。在办与最近的动作都压在一条路线上且持续较久，是路线收窄。
+	Breadth BreadthView `json:"breadth"`
+
 	// RunningActions 是在途动作的指令，只供判断重复与偏离（卡死由执行者看门狗处理）。
 	RunningActions []RunningActionView `json:"running_actions"`
 
@@ -417,6 +425,34 @@ type OpenLead struct {
 type RunningActionView struct {
 	ID          string `json:"id"`
 	Instruction string `json:"instruction"`
+}
+
+// DirectionView 是一个方向的监察视图。
+type DirectionView struct {
+	ID          string `json:"id"`
+	Description string `json:"description"`
+	// Open 为假表示方向已关闭，ClosureKind / ClosureReason 是类别与理由。
+	Open          bool   `json:"open"`
+	ClosureKind   string `json:"closure_kind,omitempty"`
+	ClosureReason string `json:"closure_reason,omitempty"`
+
+	// 以下是进行中的方向的处境（由图推导）。
+	AgeMinutes float64 `json:"age_minutes,omitempty"`
+	// Actions 是名下动作数，InFlight 是其中在办的；OpenLeads 是名下待深挖的线索数，Results
+	// 是名下坐实的结果数。
+	Actions   int `json:"actions"`
+	InFlight  int `json:"in_flight"`
+	OpenLeads int `json:"open_leads"`
+	Results   int `json:"results"`
+	// LastProgressAgoMinutes 是名下最近一个动作结束距今多久（还没有动作结束时为零值）。
+	LastProgressAgoMinutes float64 `json:"last_progress_ago_minutes,omitempty"`
+}
+
+// BreadthView 是路线的宽度（见 explorationgraph.Breadth）。
+type BreadthView struct {
+	Lines             int     `json:"lines"`               // 在办动作分属几条路线
+	RecentLines       int     `json:"recent_lines"`        // 最近 10 个已结束的动作分属几条路线
+	SingleLineMinutes float64 `json:"single_line_minutes"` // 已结束的动作都落在最新一条路线上，这样的局面持续了多久
 }
 
 // Decision 是监察决策。

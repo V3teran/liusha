@@ -92,10 +92,6 @@ func (p *recordingPlanner) Plan(_ context.Context, _ *explorationgraph.Store, _ 
 	return PlanOutcome{}, nil
 }
 
-func (p *recordingPlanner) AnalyzeResults(context.Context, *explorationgraph.Store, string, []explorationgraph.Node) (*ResultAnalysis, error) {
-	return &ResultAnalysis{}, nil
-}
-
 // 目标被调整：在途的那一轮规划当场作废，不等它跑完——它的结论以旧目标为依据，落图时注定
 // 被拒，等它跑完只是白等（模型慢时一轮要几分钟）。监察者的请求带着它所见的图面，不打断
 // 在途的这一轮。被取代的那一轮不算失败，重规划请求仍待处理。

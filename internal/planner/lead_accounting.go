@@ -1,56 +1,11 @@
 package planner
 
 import (
-	"context"
-	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/V3teran/liusha/internal/explorationgraph"
-	"github.com/V3teran/liusha/internal/framework/llm"
-	"github.com/V3teran/liusha/internal/framework/runtime"
-	plannercontract "github.com/V3teran/liusha/internal/planner/contract"
 )
-
-// 短号：规划输入给进行中的方向、待深挖的线索编的短号（D1、L1）。模型按短号引用，不必
-// 照抄 UUID；短号就是它在输入清单里的序号，规划输出按同一份清单解析。
-const (
-	directionPrefix = "D"
-	leadPrefix      = "L"
-)
-
-func ordinal(prefix string, index int) string { return fmt.Sprintf("%s%d", prefix, index+1) }
-
-// ordinalIndex 把短号解析成清单下标。前缀不分大小写：模型写 l2 与 L2 指同一条线索。
-func ordinalIndex(prefix, handle string) (int, bool) {
-	handle = strings.TrimSpace(handle)
-	if len(handle) <= len(prefix) || !strings.EqualFold(handle[:len(prefix)], prefix) {
-		return 0, false
-	}
-	n, err := strconv.Atoi(handle[len(prefix):])
-	if err != nil || n < 1 {
-		return 0, false
-	}
-	return n - 1, true
-}
-
-// canonical 是模型写的短号的规范写法（前缀大写）；不是这个前缀的短号时去空白后原样交回。
-func canonical(prefix, handle string) string {
-	if _, ok := ordinalIndex(prefix, handle); ok {
-		return strings.ToUpper(strings.TrimSpace(handle))
-	}
-	return strings.TrimSpace(handle)
-}
-
-// directionID 把进行中的方向的短号解析成派生目标 ID。
-func (c *PlanningContext) directionID(handle string) (string, bool) {
-	i, ok := ordinalIndex(directionPrefix, handle)
-	if !ok || i >= len(c.Directions) {
-		return "", false
-	}
-	return c.Directions[i].ID, true
-}
 
 // leadIDs 把线索的短号解析成它指的线索：同一陈述的线索在输入里并成一行列出，引用其中
 // 任意一个短号都指这一行上的全部线索——它们说的是同一条路。
@@ -69,29 +24,16 @@ func (c *PlanningContext) leadIDs(handle string) ([]string, bool) {
 	return ids, true
 }
 
-// leadProblem 是一条待深挖的线索在本轮规划里没有得到有效交代的说明：给模型补全，或落图时
-// 记日志。
-type leadProblem struct {
-	handle  string // 模型用的线索短号（引用了不存在的短号时是它写的那个）
-	message string
-}
-
 // leadPlan 是规划输出里对线索的交代，解析到图上引用之后的结果。
 type leadPlan struct {
 	claims   map[int][]string // 动作在响应里的下标 → 它认领的线索 ID
 	closings []explorationgraph.LeadClosing
 	left     int // 明确留待下轮的线索条数
-	problems []leadProblem
+	problems []planningProblem
 }
 
 // describe 把交代上的问题列成给模型或日志看的一句话一条。
-func (p leadPlan) describe() []string {
-	out := make([]string, 0, len(p.problems))
-	for _, problem := range p.problems {
-		out = append(out, problem.handle+"："+problem.message)
-	}
-	return out
-}
+func (p leadPlan) describe() []string { return describeProblems(p.problems) }
 
 // accountLeads 核对规划输出对每条待深挖线索的交代：每条恰一次——被本轮某个动作的 pursues
 // 引用，或在 leads 里有一条成立的处置（close / leave）。规划开始之后才出现的线索例外：模型
@@ -128,12 +70,12 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 			handle = canonical(leadPrefix, handle)
 			ids, ok := planCtx.leadIDs(handle)
 			if !ok {
-				plan.problems = append(plan.problems, leadProblem{handle, unknownLead})
+				plan.problems = append(plan.problems, planningProblem{handle, unknownLead})
 				continue
 			}
 			touch(ids)
 			if !admit(ids) {
-				plan.problems = append(plan.problems, leadProblem{handle, duplicated})
+				plan.problems = append(plan.problems, planningProblem{handle, duplicated})
 				continue
 			}
 			plan.claims[i] = append(plan.claims[i], ids...)
@@ -144,7 +86,7 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 		handle := canonical(leadPrefix, d.ID)
 		ids, ok := planCtx.leadIDs(handle)
 		if !ok {
-			plan.problems = append(plan.problems, leadProblem{handle, unknownLead})
+			plan.problems = append(plan.problems, planningProblem{handle, unknownLead})
 			continue
 		}
 		touch(ids)
@@ -153,15 +95,15 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 		case "close":
 			kind := explorationgraph.LeadClosureKind(strings.ToLower(strings.TrimSpace(d.Kind)))
 			if !kind.Declared() {
-				plan.problems = append(plan.problems, leadProblem{handle, "close 的 kind 不在契约列出的类别里"})
+				plan.problems = append(plan.problems, planningProblem{handle, "close 的 kind 不在契约列出的类别里"})
 				continue
 			}
 			if strings.TrimSpace(d.Reason) == "" {
-				plan.problems = append(plan.problems, leadProblem{handle, "close 缺少 reason"})
+				plan.problems = append(plan.problems, planningProblem{handle, "close 缺少 reason"})
 				continue
 			}
 			if !admit(ids) {
-				plan.problems = append(plan.problems, leadProblem{handle, duplicated})
+				plan.problems = append(plan.problems, planningProblem{handle, duplicated})
 				continue
 			}
 			for _, id := range ids {
@@ -169,14 +111,14 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 			}
 		case "leave":
 			if !admit(ids) {
-				plan.problems = append(plan.problems, leadProblem{handle, duplicated})
+				plan.problems = append(plan.problems, planningProblem{handle, duplicated})
 				continue
 			}
 			plan.left += len(ids)
 		case "":
-			plan.problems = append(plan.problems, leadProblem{handle, "还没有交代"})
+			plan.problems = append(plan.problems, planningProblem{handle, "还没有交代"})
 		default:
-			plan.problems = append(plan.problems, leadProblem{handle, "decision 只能是 close 或 leave"})
+			plan.problems = append(plan.problems, planningProblem{handle, "decision 只能是 close 或 leave"})
 		}
 	}
 
@@ -194,110 +136,9 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 				reported[sibling.ID] = true
 			}
 		}
-		plan.problems = append(plan.problems, leadProblem{strings.Join(handles, "、"), "还没有交代"})
+		plan.problems = append(plan.problems, planningProblem{strings.Join(handles, "、"), "还没有交代"})
 	}
 	return plan
-}
-
-// completeLeadAccounting 就没有成立的线索交代，接着刚才的对话追问模型一次：它看得到自己
-// 上一版的输出与全部图面，补全的代价只是再生成一次。只追问一次——追问失败、补全后仍
-// 不成立，都按最后一份能解析的输出落图：成立的部分照常生效，缺的线索本轮留待，这一轮
-// 规划不因此作废。本轮被取消时原样交还错误。
-func (e *Engine) completeLeadAccounting(
-	ctx context.Context,
-	provider llm.Provider,
-	systemPrompt string,
-	first *runtime.ReActResult,
-	response *PlanningResponse,
-	plan leadPlan,
-	planCtx *PlanningContext,
-) (*PlanningResponse, *runtime.ReActResult, leadPlan, error) {
-	e.logger.Warn().Strs("problems", plan.describe()).Msg("规划输入里的待深挖线索没有逐条交代，追问一次")
-
-	var onThoughtDelta, onThinkingDelta func(string)
-	if e.thoughts != nil {
-		onThoughtDelta, onThinkingDelta = e.thoughts.Delta, e.thoughts.ThinkingDelta
-	}
-	// 追问不带工具：它要的都在刚才的对话里。ReActConfig.SystemPrompt 会排到初始历史之后，
-	// 所以系统提示直接放进历史、排在最前（见 followUpHistory）。
-	followUp := runtime.NewReActRuntime()
-	next, err := followUp.Run(ctx, &runtime.ReActConfig{
-		Objective:             leadFollowUp(plan.problems),
-		LLMProvider:           provider,
-		MaxIterations:         e.maxIt,
-		InitialHistory:        followUpHistory(first.MessageHistory, systemPrompt),
-		OnThoughtDelta:        onThoughtDelta,
-		OnThinkingDelta:       onThinkingDelta,
-		MessageModifierChain:  runtime.NewCompactionChain(e.contextBudget(ctx), "planner", e.distiller, e.compactionTimeouts),
-		ToolOutputWindowBytes: e.toolOutputWindowBytes,
-		OutputFormatPrompt:    "你是规划者（Planner），需要输出下一批要执行的Action。",
-		OutputFormatSchema:    plannercontract.Text,
-		OutputCheck:           planningOutputCheck,
-	})
-	if err != nil {
-		if ctx.Err() != nil {
-			// 交还首轮的结果：调用方要拿它结束时间线上的这一轮
-			if next != nil {
-				absorb(first, next)
-			}
-			return response, first, plan, err
-		}
-		if next != nil {
-			absorb(first, next)
-		}
-		e.logger.Warn().Err(err).Msg("追问线索交代失败，按上一版规划落图")
-		return response, first, plan, nil
-	}
-	absorb(first, next)
-	nudged, perr := e.parsePlanningResponse(next.FinalAnswer)
-	if perr != nil {
-		e.logger.Warn().Err(perr).Msg("追问后的规划输出不可解析，按上一版规划落图")
-		return response, first, plan, nil
-	}
-	first.FinalAnswer, first.FinalThinking = next.FinalAnswer, next.FinalThinking
-	if !nudged.ShouldContinue {
-		return nudged, first, leadPlan{}, nil
-	}
-	return nudged, first, accountLeads(planCtx, nudged), nil
-}
-
-// leadFollowUp 是追问的输入：交代上的问题逐条列出，并指回输出契约——格式只在契约里。
-func leadFollowUp(problems []leadProblem) string {
-	var b strings.Builder
-	b.WriteString("上一版规划没有把「待深挖的线索」逐条交代完。")
-	b.WriteString("按「输出契约」重新输出完整的规划 JSON（不是只补差额）：\n")
-	for _, problem := range problems {
-		fmt.Fprintf(&b, "- %s：%s\n", problem.handle, problem.message)
-	}
-	return b.String()
-}
-
-// followUpHistory 是追问的初始消息历史：系统提示仍在最前（沿用第一轮实际发出去的那一份，
-// 压缩过的也是它），随后是第一轮的全部往来。
-func followUpHistory(history []llm.Message, systemPrompt string) []llm.Message {
-	out := make([]llm.Message, 0, len(history)+1)
-	for _, m := range history {
-		if m.Role == llm.RoleSystem {
-			out = append(out, m)
-		}
-	}
-	if len(out) == 0 {
-		out = append(out, llm.Message{Role: llm.RoleSystem, Content: systemPrompt})
-	}
-	for _, m := range history {
-		if m.Role != llm.RoleSystem {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
-// absorb 把追问这次运行的用量与耗时并进首轮：时间线上这一轮的用量与「等了多久」是两次
-// 生成之和。
-func absorb(round, extra *runtime.ReActResult) {
-	round.Usage = round.Usage.Add(extra.Usage)
-	round.ElapsedMs += extra.ElapsedMs
-	round.Iterations += extra.Iterations
 }
 
 // closureLabel 是线索关闭类别在规划输入与时间线里的说法。

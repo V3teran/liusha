@@ -52,10 +52,9 @@ func TestChartersAreDomainNeutral(t *testing.T) {
 // 输出契约是程序解析依赖的格式，不可自定义，因此必须领域中立。
 func TestContractsAreDomainNeutral(t *testing.T) {
 	for name, text := range map[string]string{
-		"planner":          plannercontract.Text,
-		"planner/analysis": plannercontract.AnalysisText,
-		"executor":         executorcontract.Text,
-		"evaluator":        evaluatorcontract.Text,
+		"planner":   plannercontract.Text,
+		"executor":  executorcontract.Text,
+		"evaluator": evaluatorcontract.Text,
 	} {
 		for i, line := range strings.Split(text, "\n") {
 			if term := findDomainTerm(line); term != "" {

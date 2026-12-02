@@ -2,7 +2,6 @@ package explorationgraph
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -82,7 +81,7 @@ func edgesOf(t *testing.T, store *Store, rel Relation) map[[2]string]bool {
 	return set
 }
 
-// 结果分析只追加方向：新方向带着催生它的结果的滋生边落图，既有的目标原样不动；
+// 常规规划提出新方向：新方向带着催生它的结果的滋生边落图，既有的目标原样不动；
 // 不存在的结果引用只剔除并如实报告。
 func TestRevisePlan_NewDirectionHangsOnItsResults(t *testing.T) {
 	store := revisionFixture(t)
@@ -231,20 +230,6 @@ func TestRevisePlan_ActionsNeedARootObjective(t *testing.T) {
 	assert.Error(t, getErr)
 }
 
-func TestRevisePlan_AnalyzedWatermarkCommitsWithTheRevision(t *testing.T) {
-	store := revisionFixture(t)
-	ctx := context.Background()
-
-	_, err := store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store), Analyzed: []string{"r1"}})
-	require.NoError(t, err, "空结论的分析也要落水位")
-	r1, err := store.GetNode(ctx, "r1")
-	require.NoError(t, err)
-	assert.True(t, r1.IsAnalyzed())
-
-	_, err = store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store), Analyzed: []string{"ghost-result"}})
-	assert.Error(t, err, "水位只能落在本任务的结果上")
-}
-
 // 否决只合并 state_reason / rejected_by，节点身份字段（来源/加急）不丢。
 func TestRejectAction_KeepsNodeIdentity(t *testing.T) {
 	store := revisionFixture(t)
@@ -274,24 +259,6 @@ func TestRootObjective_IsEarliestNonDerived(t *testing.T) {
 	assert.False(t, ok)
 }
 
-// 两次分析并发消费同一结果（新旧 run 短暂重叠）：水位是一次性批注，后提交的
-// 修订整体回滚，它提出的新目标不会重复落图。
-func TestRevisePlan_ConcurrentConsumersCommitOnce(t *testing.T) {
-	store := revisionFixture(t)
-	ctx := context.Background()
-
-	_, err := store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store),
-		Analyzed: []string{"r1"}, AddedObjectives: []ObjectiveDraft{draft("first")},
-	})
-	require.NoError(t, err)
-	_, err = store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store),
-		Analyzed: []string{"r1"}, AddedObjectives: []ObjectiveDraft{draft("second")},
-	})
-	require.True(t, errors.Is(err, core.ErrGraphStateConflict), "got %v", err)
-	_, getErr := store.GetNode(ctx, "second")
-	assert.Error(t, getErr, "后到的修订整体回滚")
-}
-
 // rewriteGoal 改写 fixture 根目标的描述（生产路径经 task.Store.SetGoal 与任务行同事务写入）。
 func rewriteGoal(t *testing.T, store *Store, goal string) {
 	t.Helper()
@@ -315,15 +282,11 @@ func TestRevisePlan_DiscardedWhenGoalChangedSinceBasis(t *testing.T) {
 	rewriteGoal(t, store, "新目标")
 	_, err := store.RevisePlan(ctx, revTask, PlanRevision{
 		Basis:        basis,
-		Analyzed:     []string{"r1"},
 		AddedActions: []ActionDraft{actionDraft("a1", nil)},
 	})
 	require.ErrorIs(t, err, ErrGoalChanged)
 	_, getErr := store.GetNode(ctx, "a1")
 	assert.Error(t, getErr, "按旧目标做出的动作不落图")
-	r1, err := store.GetNode(ctx, "r1")
-	require.NoError(t, err)
-	assert.False(t, r1.IsAnalyzed(), "分析水位随修订一同作废，按新目标重新分析")
 
 	_, err = store.RevisePlan(ctx, revTask, PlanRevision{
 		Basis: basisOf(t, store), AddedActions: []ActionDraft{actionDraft("a1", nil)},

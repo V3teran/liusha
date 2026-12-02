@@ -96,8 +96,7 @@ func (e *Engine) WithCharter(charter string) *Engine {
 	return e
 }
 
-// WithScenario 注入任务场景块（scenario.Render；空 = 无场景），拼在常规规划与结果分析两份
-// 系统提示词末尾。
+// WithScenario 注入任务场景块（scenario.Render；空 = 无场景），拼在规划系统提示词末尾。
 func (e *Engine) WithScenario(block string) *Engine {
 	e.scenario = block
 	return e
@@ -234,17 +233,20 @@ type ClosedLead struct {
 
 // PlanningContext 规划上下文
 type PlanningContext struct {
-	Objective         string                  // 根目标描述（任务目标）
-	Directions        []explorationgraph.Node // 进行中的派生目标（方向），创建序；第 i 个的短号是 D{i+1}，动作声明所属方向时引用
-	CompletedActions  []explorationgraph.Node // 已完成的 Action
-	PendingActions    []explorationgraph.Node // 在办（待执行或执行中）的 Action，创建序
-	Results           []explorationgraph.Node // 已确认的结果（经判定坐实的主张）
-	FailedActions     []explorationgraph.Node // 失败的 Action
-	AbortedActions    []explorationgraph.Node // 已中止的 Action（任务收口或目标调整时未执行完；无对错判断，相关的可重提）
-	RejectedActions   []explorationgraph.Node // 已否决的 Action（监察者或用户判定不该做；含原因与否决方，禁止等效重提）
-	RefutedHypotheses []RefutedHypothesis     // 已被复现门证伪的假设（含反驳原因，防止复读）
-	PendingHypotheses []string                // 待验证的假设陈述（复现门验证中，不必为它们安排动作）
-	OpenLeads         []OpenLead              // 待深挖的线索，创建序；第 i 个的短号是 L{i+1}
+	Objective string // 根目标描述（任务目标）
+	// RootID 是根目标的 ID：没声明所属方向的动作挂在它下面，它自己算一条路线。
+	RootID            string
+	Directions        []explorationgraph.Direction // 进行中的方向，创建序；第 i 个的短号是 D{i+1}，每轮逐条交代
+	ClosedDirections  []explorationgraph.Direction // 已关闭的方向（带着类别与理由），创建序
+	CompletedActions  []explorationgraph.Node      // 已完成的 Action
+	PendingActions    []explorationgraph.Node      // 在办（待执行或执行中）的 Action，创建序
+	Results           []explorationgraph.Node      // 已确认的结果（经判定坐实的主张）
+	FailedActions     []explorationgraph.Node      // 失败的 Action
+	AbortedActions    []explorationgraph.Node      // 已中止的 Action（任务收口或目标调整时未执行完；无对错判断，相关的可重提）
+	RejectedActions   []explorationgraph.Node      // 已否决的 Action（监察者或用户判定不该做；含原因与否决方，禁止等效重提）
+	RefutedHypotheses []RefutedHypothesis          // 已被复现门证伪的假设（含反驳原因，防止复读）
+	PendingHypotheses []string                     // 待验证的假设陈述（复现门验证中，不必为它们安排动作）
+	OpenLeads         []OpenLead                   // 待深挖的线索，创建序；第 i 个的短号是 L{i+1}
 	// lateLeads 是规划开始之后才补进 OpenLeads 的线索（见 refreshRound）：模型这一轮的输入里没有
 	// 它们，交代不要求它们——没提到就是留待下一轮。
 	lateLeads        map[string]bool
@@ -252,10 +254,12 @@ type PlanningContext struct {
 	Facts            []Fact       // 已确认的世界状态（规划基底，直接消费）
 	ReplanReasons    []string     // 强制重规划的理由（常规规划为空）
 	KnowledgeQueries []string     // 本次运行已发出的知识库查询
-	Now              time.Time    // 读取图面的时刻（线索挂了多久从它算）；零值取当前时间
+	Now              time.Time    // 读取图面的时刻（线索与方向挂了多久从它算）；零值取当前时间
 
-	// claiming 是认领了线索的动作（pursues 边），由图上的边推导：深挖与铺开各用了多少动作据此统计。
+	// claiming 是认领了线索的动作（pursues 边），owner 是动作所属的目标（根目标或方向）——
+	// 深挖与铺开各用了多少动作、在办的动作分属几条路线，都由图上的边推导。
 	claiming map[string]bool
+	owner    map[string]string
 }
 
 // ActionProposal LLM 返回的 Action 提案
@@ -266,7 +270,7 @@ type ActionProposal struct {
 	Reasoning   string   `json:"reasoning"`    // 规划理由
 	TriggeredBy []string `json:"triggered_by"` // 滋生本动作的 Result ID（发现→动作因果溯源；可选，仅在真实成立时声明）
 	Pursues     []string `json:"pursues"`      // 本动作跟进的线索编号（L…）；不跟进线索就不填
-	Direction   string   `json:"direction"`    // 本动作所属的方向编号（D…）；直接为任务目标排出的不填
+	Direction   string   `json:"direction"`    // 本动作所属的方向编号（D…，进行中的或本次新提出的）；直接为任务目标排出的不填
 }
 
 // LeadDecisionProposal LLM 对一条待深挖线索本轮的处置（没被本轮动作认领的那些）。
@@ -277,23 +281,48 @@ type LeadDecisionProposal struct {
 	Reason   string `json:"reason"`   // close：关闭的理由
 }
 
+// DirectionProposal 是 LLM 提出的新方向：一条此前没走过的路线。
+type DirectionProposal struct {
+	Description string   `json:"description"`  // 方向：要回答什么问题、打开哪个探索面
+	Reasoning   string   `json:"reasoning"`    // 为什么现在需要这条路线
+	TriggeredBy []string `json:"triggered_by"` // 催生它的 Result ID（可选）
+}
+
+// DirectionDecisionProposal 是 LLM 对一个进行中的方向本轮的处置（没被本轮动作推进的那些）。
+type DirectionDecisionProposal struct {
+	ID       string `json:"id"`       // 方向编号
+	Decision string `json:"decision"` // close / leave
+	Kind     string `json:"kind"`     // close：关闭类别
+	Reason   string `json:"reason"`   // close：关闭的理由
+}
+
 // PlanningResponse LLM 响应
 type PlanningResponse struct {
-	ShouldContinue bool                   `json:"should_continue"` // 是否应该继续执行
-	Reasoning      string                 `json:"reasoning"`       // 推理过程
-	Actions        []ActionProposal       `json:"actions"`         // 新提议的 Action；认领线索的经 pursues 说明
-	Leads          []LeadDecisionProposal `json:"leads"`           // 其余待深挖线索本轮的处置（close / leave）
+	ShouldContinue   bool                        `json:"should_continue"`    // 是否应该继续执行
+	Reasoning        string                      `json:"reasoning"`          // 推理过程
+	NewDirections    []DirectionProposal         `json:"new_directions"`     // 本次新提出的方向；编号接着进行中的方向往下编
+	Actions          []ActionProposal            `json:"actions"`            // 新提议的 Action；认领线索的经 pursues 说明
+	Leads            []LeadDecisionProposal      `json:"leads"`              // 其余待深挖线索本轮的处置（close / leave）
+	Directions       []DirectionDecisionProposal `json:"directions"`         // 其余进行中的方向本轮的处置（close / leave）
+	SingleLineReason string                      `json:"single_line_reason"` // 在办与新排的动作都在同一条路线上时：为什么不留另一条路
 }
 
 // PlanOutcome 是一次常规规划的结论。
 type PlanOutcome struct {
 	// Stop 为真表示规划者判定停止探索（契约的 should_continue=false）：这是对任务的结论，
 	// 不是「本轮没有新动作」——由 Agent 收回规划者尚未做完的动作，等其余工作落定后收敛。
+	// Stop 时其余各项都为空。
 	Stop bool
-	// Actions 是新提议的动作，带着各自认领的线索（Stop 时其余各项都为空）；Closings 是
-	// 规划层关闭的线索。
+	// Objectives 是新立的方向，ClosedDirections 是规划层关闭的方向。
+	Objectives       []explorationgraph.ObjectiveDraft
+	ClosedDirections []explorationgraph.DirectionClosing
+	// Actions 是新提议的动作，带着各自认领的线索与所属的方向；Closings 是规划层关闭的线索。
 	Actions  []explorationgraph.ActionDraft
 	Closings []explorationgraph.LeadClosing
+	// SingleLine 为真表示本轮在办与新排的动作都在同一条路线上；SingleLineReason 是规划者
+	// 给的说明（追问之后仍没有时为空）。
+	SingleLine       bool
+	SingleLineReason string
 }
 
 // planTools 按 function_tools 白名单列出本次规划要注册的工具。共享拦截链只包装
@@ -445,13 +474,13 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	//    解析失败时正文回退原文——终态帧始终落库，清空气泡语义不受解析成败影响。
 	response, perr := e.parsePlanningResponse(result.FinalAnswer)
 	if perr != nil {
-		e.finishRound(ctx, result, nil)
+		e.finishRound(ctx, result, "")
 		return PlanOutcome{}, fmt.Errorf("解析规划输出失败: %w", perr)
 	}
 
-	// 5. 停止探索：结论原样交给 Agent 落定（契约要求此时 actions 为空，给了也不执行）
+	// 5. 停止探索：结论原样交给 Agent 落定（契约要求此时其余各项为空，给了也不落）
 	if !response.ShouldContinue {
-		e.finishRound(ctx, result, response)
+		e.finishRound(ctx, result, planningNarrative(*response, directionPlan{}))
 		e.logger.Info().
 			Str("reasoning", response.Reasoning).
 			Int("ignored_actions", len(response.Actions)).
@@ -459,51 +488,62 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 		return PlanOutcome{Stop: true}, nil
 	}
 
-	// 6. 待深挖的线索逐条交代。规划进行期间图面可能已经变了，先把新出现的线索补进清单（它们
+	// 6. 两本账逐条交代。规划进行期间图面可能已经变了，先把新出现的线索补进清单（它们
 	//    不要求交代），再核对交代；开轮时就在清单里、却没交代或不成立的，就着这份对话追问一次
 	added := e.refreshRound(ctx, graph, taskID, planCtx)
 	if len(added) > 0 {
 		e.logger.Info().Int("count", len(added)).Msg("规划期间出现了新的待深挖线索，留待下一轮交代")
 	}
-	plan := accountLeads(planCtx, response)
-	if len(plan.problems) > 0 {
-		response, result, plan, err = e.completeLeadAccounting(ctx, provider, systemPrompt, result, response, plan, planCtx)
+	leads := accountLeads(planCtx, response)
+	directions := accountDirections(taskID, planCtx, response)
+	problems := append(leads.describe(), directions.describe()...)
+	if len(problems) > 0 {
+		var err error
+		response, result, leads, directions, err = e.completeAccounting(ctx, provider, systemPrompt, taskID, result, response, leads, directions, planCtx)
 		if err != nil {
-			e.finishRound(ctx, result, response)
+			e.finishRound(ctx, result, planningNarrative(*response, directions))
 			return PlanOutcome{}, err
 		}
 		if !response.ShouldContinue {
-			// 补全后的输出判定停止探索：与首轮就判停同样落定（契约要求此时 actions 为空，给了也不执行）
-			e.finishRound(ctx, result, response)
+			// 补全后的输出判定停止探索：与首轮就判停同样落定（契约要求此时其余各项为空，给了也不落）
+			e.finishRound(ctx, result, planningNarrative(*response, directionPlan{}))
 			e.logger.Info().Str("reasoning", response.Reasoning).Msg("LLM 在追问后判定停止探索")
 			return PlanOutcome{Stop: true}, nil
 		}
-		if len(plan.problems) > 0 {
-			e.logger.Warn().Strs("problems", plan.describe()).Msg("追问之后仍有线索没有得到有效交代，这些线索本轮留待")
+		if remaining := append(leads.describe(), directions.describe()...); len(remaining) > 0 {
+			e.logger.Warn().Strs("problems", remaining).Msg("追问之后仍有没有成立的交代，这些线索本轮留待、方向照常开着")
 		}
 	}
-	e.finishRound(ctx, result, response)
+	e.finishRound(ctx, result, planningNarrative(*response, directions))
 
-	drafts := e.convertProposals(ctx, graph, taskID, planCtx, response.Actions)
+	drafts := e.convertProposals(ctx, graph, taskID, response.Actions, directions.owners)
 	claims := 0
 	for i := range drafts {
-		drafts[i].Pursues = plan.claims[i]
-		claims += len(plan.claims[i])
+		drafts[i].Pursues = leads.claims[i]
+		claims += len(leads.claims[i])
+	}
+	if directions.singleLine {
+		e.logger.Info().Str("reason", directions.reason).Msg("本轮在办与新排的动作都在同一条路线上")
 	}
 	e.logger.Info().Int("action_count", len(drafts)).Int("claims", claims).
-		Int("closings", len(plan.closings)).Int("leads_left", plan.left).Msg("智能规划完成")
-	return PlanOutcome{Actions: drafts, Closings: plan.closings}, nil
+		Int("closings", len(leads.closings)).Int("leads_left", leads.left).
+		Int("new_directions", len(directions.objectives)).Int("directions_closed", len(directions.closings)).
+		Int("directions_left", directions.left).
+		Msg("智能规划完成")
+	return PlanOutcome{
+		Objectives: directions.objectives, ClosedDirections: directions.closings,
+		Actions: drafts, Closings: leads.closings,
+		SingleLine: directions.singleLine, SingleLineReason: directions.reason,
+	}, nil
 }
 
-// finishRound 结束时间线上的这一轮：终稿能解析时正文用规划叙述，否则回退原文。
-func (e *Engine) finishRound(ctx context.Context, result *runtime.ReActResult, response *PlanningResponse) {
+// finishRound 结束时间线上的这一轮：summary 是终稿能解析时的规划叙述，为空时正文回退原文。
+func (e *Engine) finishRound(ctx context.Context, result *runtime.ReActResult, summary string) {
 	if e.thoughts == nil {
 		return
 	}
 	round := reasoning.RoundOf(result)
-	if response != nil {
-		round.Summary = planningNarrative(*response)
-	}
+	round.Summary = summary
 	e.thoughts.Done(ctx, round)
 }
 
@@ -525,20 +565,25 @@ func (e *Engine) gatherContext(ctx context.Context, graph *explorationgraph.Stor
 	return planCtx, nil
 }
 
-// gatherObjectives 读入全部目标：根目标即任务目标；进行中的派生目标是方向，带短号列出——
-// 已收敛的无需再投入。
+// gatherObjectives 读入根目标与全部方向：进行中的带处境逐条列出、每轮逐条交代，已关闭的带
+// 类别与理由（见 explorationgraph 的 direction.go）——已收口的无需再投入。
 func (planCtx *PlanningContext) gatherObjectives(ctx context.Context, graph *explorationgraph.Store, taskID string) error {
-	objectives, err := graph.ListNodesByKind(ctx, taskID, core.KindObjective)
+	root, ok, err := graph.RootObjectiveOf(ctx, taskID)
 	if err != nil {
 		return fmt.Errorf("获取 Objective 失败: %w", err)
 	}
-	// 创建序最早的是任务入口创建的根目标
-	if len(objectives) > 0 {
-		planCtx.Objective = objectives[0].Goal()
+	if ok {
+		planCtx.Objective, planCtx.RootID = root.Goal(), root.ID
 	}
-	for _, obj := range objectives {
-		if obj.IsDerivedObjective() && obj.State != nil && *obj.State == explorationgraph.StateOpen {
-			planCtx.Directions = append(planCtx.Directions, obj)
+	directions, err := graph.Directions(ctx, taskID)
+	if err != nil {
+		return fmt.Errorf("获取方向失败: %w", err)
+	}
+	for _, d := range directions {
+		if d.Open() {
+			planCtx.Directions = append(planCtx.Directions, d)
+		} else {
+			planCtx.ClosedDirections = append(planCtx.ClosedDirections, d)
 		}
 	}
 	return nil
@@ -569,7 +614,7 @@ func (planCtx *PlanningContext) gatherActions(ctx context.Context, graph *explor
 			planCtx.RejectedActions = append(planCtx.RejectedActions, action)
 		}
 	}
-	return planCtx.indexFollowing(ctx, graph, taskID, allActions)
+	return planCtx.indexEdges(ctx, graph, taskID, allActions)
 }
 
 // gatherEvidence 读入已坐实的结果，以及全部观察——事实（世界状态）与待验证、已证伪的假设
@@ -695,9 +740,11 @@ func (e *Engine) refreshRound(ctx context.Context, graph *explorationgraph.Store
 	return added
 }
 
-// indexFollowing 由图上的边记下哪些动作认领了线索（pursues 边）。
-func (planCtx *PlanningContext) indexFollowing(ctx context.Context, graph *explorationgraph.Store, taskID string, actions []explorationgraph.Node) error {
+// indexEdges 由图上的边记下哪些动作认领了线索（pursues 边）、每个动作属于哪个目标（目标 →
+// 动作的 generates 边；没有的是根目标下的）。
+func (planCtx *PlanningContext) indexEdges(ctx context.Context, graph *explorationgraph.Store, taskID string, actions []explorationgraph.Node) error {
 	planCtx.claiming = make(map[string]bool)
+	planCtx.owner = make(map[string]string)
 	if len(actions) == 0 {
 		return nil
 	}
@@ -705,25 +752,44 @@ func (planCtx *PlanningContext) indexFollowing(ctx context.Context, graph *explo
 	if err != nil {
 		return fmt.Errorf("获取边失败: %w", err)
 	}
+	derived := make(map[string]bool)
+	for _, d := range planCtx.Directions {
+		derived[d.ID] = true
+	}
 	for _, edge := range edges {
-		if edge.Rel == explorationgraph.RelPursues {
+		switch {
+		case edge.Rel == explorationgraph.RelPursues:
 			planCtx.claiming[edge.SrcID] = true
+		case edge.Rel == explorationgraph.RelGenerates && derived[edge.SrcID]:
+			planCtx.owner[edge.DstID] = edge.SrcID
 		}
 	}
 	return nil
 }
 
+// lineOf 是一个动作所在的路线：它所属的方向，没声明方向的是根目标。在走的路线有几条，按
+// 此刻在办与新排的动作所属的目标数——立了方向却不在它下面排动作，换不来一条路线。
+func (planCtx *PlanningContext) lineOf(actionID, declared string) string {
+	if declared != "" {
+		return declared
+	}
+	if id, ok := planCtx.owner[actionID]; ok {
+		return id
+	}
+	return planCtx.RootID
+}
+
 // buildPlanningPrompt 构建规划 prompt
 // buildPlanningPrompt 拼装本轮规划的输入。每一段标明可不可以折叠：历史与背景（做过的
-// 动作、事实、已关闭的线索、已坐实的结果……）在摘要超出预算时留最新的、折叠更早的；这一轮
-// 要处理的事——待深挖的线索、在办与待验证的工作——以及目标、统计，不参与折叠（见
-// fitPrompt）。
+// 动作、事实、已关闭的线索与方向、已坐实的结果……）在摘要超出预算时留最新的、折叠更早的；
+// 这一轮要处理的事——待深挖的线索、进行中的方向、在办与待验证的工作——以及目标、统计，
+// 不参与折叠（见 fitPrompt）。
 func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 	sections := []promptSection{
 		// 1. 多智能体分工名册（各角色调度摘要，agent.description 前端可编辑）
 		{text: buildTeamRosterSection(e.roster)},
-		// 2. 任务目标与进行中的方向
-		{text: buildObjectiveSection(ctx.Objective, ctx.Directions)},
+		// 2. 任务目标与进行中的方向（每轮逐条交代）
+		{text: buildObjectiveSection(ctx)},
 		// 2.1 重规划理由（常规规划不渲染）
 		{text: buildReplanSection(ctx.ReplanReasons)},
 		// 3. 统计信息
@@ -743,6 +809,8 @@ func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 		//    已关闭的紧随其后，带着原因，规划者据此不再推进它们
 		{text: buildOpenLeadsSection(ctx)},
 		{name: "已关闭的线索", text: buildClosedLeadsSection(ctx.ClosedLeads)},
+		// 8.1 已关闭的方向：带着类别与原因，规划者据此不再重提同一条路线
+		{name: "已关闭的方向", text: buildClosedDirectionsSection(ctx.ClosedDirections)},
 		// 9. 已确认的事实（规划基底；桶内近者在前）
 		{name: "事实", newestFirst: true, text: buildFactsSection(ctx.Facts)},
 		// 10. 待验证与已被证伪的假设
@@ -877,10 +945,10 @@ func filterKnownIDs(ids []string, known map[string]bool) []string {
 	return valid
 }
 
-// convertProposals 把 LLM 提案转成动作草稿：加急与复杂度进节点层，所属方向与因果引用随
-// 草稿交给落图（分别落成 generates 边与 triggers 边），内容只留动作本身——类型、指令与
-// 规划理由。
-func (e *Engine) convertProposals(ctx context.Context, graph *explorationgraph.Store, taskID string, planCtx *PlanningContext, proposals []ActionProposal) []explorationgraph.ActionDraft {
+// convertProposals 把 LLM 提案转成动作草稿：加急与复杂度进节点层，所属方向（owners 与提案
+// 一一对应，解析见 accountDirections）、因果引用随草稿交给落图（分别落成 generates 边与
+// triggers 边），内容只留动作本身——类型、指令与规划理由。
+func (e *Engine) convertProposals(ctx context.Context, graph *explorationgraph.Store, taskID string, proposals []ActionProposal, owners []string) []explorationgraph.ActionDraft {
 	// 滋生本动作的 result 存在集（triggered_by 同样要做幻影过滤——因果边指向
 	// 不存在的节点是假溯源，比缺边更糟）。查失败退回纯格式校验。
 	resultIDs := map[string]bool(nil)
@@ -895,7 +963,7 @@ func (e *Engine) convertProposals(ctx context.Context, graph *explorationgraph.S
 	}
 
 	var drafts []explorationgraph.ActionDraft
-	for _, proposal := range proposals {
+	for i, proposal := range proposals {
 		// 生成节点 ID
 		actionID := uuid.New().String()
 
@@ -926,12 +994,11 @@ func (e *Engine) convertProposals(ctx context.Context, graph *explorationgraph.S
 			CreatedAt:  time.Now(),
 		}
 
-		// 所属方向只认「进行中的方向」里的编号。引用失效不拦这一步：动作照常排出，改挂在
-		// 任务目标下，只是图上的来路记不到它所属的方向。
-		objectiveID, known := planCtx.directionID(proposal.Direction)
-		if !known && strings.TrimSpace(proposal.Direction) != "" {
-			e.logger.Warn().Str("action_id", actionID).Str("direction", strings.TrimSpace(proposal.Direction)).
-				Msg("过滤掉无效的 direction（不是「进行中的方向」里的编号），动作改挂在任务目标下")
+		// 所属方向：引用不成立（不是进行中的方向、也不在本次新提出的里）的按任务目标排出，
+		// 交代时已经就此追问过。
+		objectiveID := ""
+		if i < len(owners) {
+			objectiveID = owners[i]
 		}
 
 		drafts = append(drafts, explorationgraph.ActionDraft{Node: node, ObjectiveID: objectiveID, TriggeredBy: validTriggeredBy})
@@ -944,25 +1011,30 @@ func (e *Engine) convertProposals(ctx context.Context, graph *explorationgraph.S
 	return drafts
 }
 
-// planningNarrative 把规划协议转成时间线人读叙述：结论 + 动作清单 + 线索的处置 + 理由。
-// 协议原文随 Round.Raw 折叠可查——叙述只在此处发生一次，前端不做协议解释。
-func planningNarrative(r PlanningResponse) string {
-	var closures []string
-	for _, d := range r.Leads {
-		if d.Decision != "close" {
-			continue
-		}
-		line := "关闭的线索"
-		if label := closureLabel(explorationgraph.LeadClosureKind(d.Kind)); label != "" {
-			line += "（" + label + "）"
-		}
-		closures = append(closures, line+"："+d.Reason)
-	}
-
+// planningNarrative 把规划协议转成时间线人读叙述：结论 + 新立与关闭的方向 + 动作清单 +
+// 线索的处置 + 单线路线的说明 + 理由。新立的方向取交代核对后成立的那几条（被当作重复拦下
+// 的不写）。协议原文随 Round.Raw 折叠可查——叙述只在此处发生一次，前端不做协议解释。
+func planningNarrative(r PlanningResponse, directions directionPlan) string {
 	var lines []string
-	if r.ShouldContinue {
-		// 留待的线索图上没有变化，不写；只留待与没有处置是同一种局面。
-		if len(r.Actions) > 0 || len(closures) == 0 {
+	if !r.ShouldContinue {
+		lines = append(lines, "任务收敛，不再派发动作。")
+	} else {
+		var founded, closedDirections, closedLeads []string
+		for _, d := range directions.objectives {
+			founded = append(founded, d.Node.Goal())
+		}
+		for _, d := range r.Directions {
+			if d.Decision == "close" {
+				closedDirections = append(closedDirections, "关闭的方向（"+directionClosureLabel(explorationgraph.DirectionClosureKind(d.Kind))+"）："+d.Reason)
+			}
+		}
+		for _, d := range r.Leads {
+			if d.Decision == "close" {
+				closedLeads = append(closedLeads, "关闭的线索（"+closureLabel(explorationgraph.LeadClosureKind(d.Kind))+"）："+d.Reason)
+			}
+		}
+		// 留待的线索与方向图上没有变化，不写；只留待与没有处置是同一种局面。
+		if len(r.Actions) > 0 || (len(founded) == 0 && len(closedDirections) == 0 && len(closedLeads) == 0) {
 			line := fmt.Sprintf("继续执行，本轮派发 %d 个动作：", len(r.Actions))
 			for i, a := range r.Actions {
 				line += fmt.Sprintf("\n%d. %s", i+1, a.Instruction)
@@ -972,9 +1044,18 @@ func planningNarrative(r PlanningResponse) string {
 			}
 			lines = append(lines, line)
 		}
-		lines = append(lines, closures...)
-	} else {
-		lines = append(lines, "任务收敛，不再派发动作。")
+		if len(founded) > 0 {
+			lines = append(lines, "新立的方向："+strings.Join(founded, "；"))
+		}
+		lines = append(lines, closedDirections...)
+		lines = append(lines, closedLeads...)
+		if directions.singleLine {
+			if reason := strings.TrimSpace(r.SingleLineReason); reason != "" {
+				lines = append(lines, "本轮只有一条路线在走："+reason)
+			} else {
+				lines = append(lines, "本轮只有一条路线在走，规划者没有说明为什么不留另一条路。")
+			}
+		}
 	}
 	text := strings.Join(lines, "\n")
 	if r.Reasoning != "" {

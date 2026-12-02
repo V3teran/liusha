@@ -2,7 +2,7 @@
 //
 // 节点（与 DB 约束 ck_exploration_node_kind 一致）：
 //   - objective: 根目标（来源 user，代表任务本身，随任务终态收敛）与派生目标（来源 planner，
-//     结果分析提出的方向）
+//     规划者提出的方向，见 direction.go）
 //   - action: 执行动作（有 state/complexity），挂在它所属的目标下：根目标，或规划者声明
 //     它所属的进行中的派生目标（RevisePlan）
 //   - observation: executor 产出的观察（假设带 repro、有验证状态，待复现门验证 / 事实写入即终态）
@@ -211,29 +211,6 @@ func RootObjective(objectives []Node) (Node, bool) {
 		}
 	}
 	return Node{}, false
-}
-
-// metaAnalyzed 是 result 上的分析水位键：规划层已把该结果纳入一次结果分析。
-// 与那次分析产出的规划修订同事务写入（RevisePlan），因此「已分析」与「分析
-// 结论已落图」恒同真同假——跨 run（暂停后继续、崩溃重投）也不会重复分析。
-const metaAnalyzed = "analyzed"
-
-// meta 解析节点的 metadata（缺失或解析失败时为 nil）。
-func (n *Node) meta() map[string]interface{} {
-	if len(n.Metadata) == 0 {
-		return nil
-	}
-	var m map[string]interface{}
-	if json.Unmarshal(n.Metadata, &m) != nil {
-		return nil
-	}
-	return m
-}
-
-// IsAnalyzed 判断 result 是否已被规划层分析过（见 metaAnalyzed）。
-func (n *Node) IsAnalyzed() bool {
-	analyzed, _ := n.meta()[metaAnalyzed].(bool)
-	return analyzed
 }
 
 // LeadSpec 是一条线索的写法，三样缺一不成线索：沿着产出它的那条事实再走一步，具体做什么
