@@ -61,11 +61,9 @@ type ConfirmedClaim struct {
 	Statement      string          // 主张陈述
 	Class          string          // 主张类别（评估者按判定契约给出，类别词表由场景定；空 = 未给出）
 	Priority       string          // 优先级（交付侧按自己的评级体系转译并兜底）
-	Impact         string          // 影响与波及面（中性因果陈述；台账同名直传）
-	Suggestion     string          // 处理建议（译作 remediation）
-	HostHint       string          // 载荷自带的位置提示（可空，交付侧可重抽）
-	Target         json.RawMessage // 载荷自带的目标引用（可空）
-	Evidence       json.RawMessage // 复现证据（对照/验证请求双对照 + 断言明细）
+	Impact         string          // 影响与波及面（中性因果陈述）
+	Suggestion     string          // 处理建议
+	Evidence       json.RawMessage // 复现证据（按配方形状采集 + 断言明细）
 	Repro          json.RawMessage // 复现配方
 	Tier           string          // 验证档位 full_gate/judge_only
 	DurationMs     int64
@@ -477,11 +475,9 @@ func confirmedClaim(node explorationgraph.Node, verID string, evidence, repro js
 		_ = json.Unmarshal(node.Metadata, &meta) // metadata 损坏只缺类别，不拦交付
 	}
 	var content struct {
-		Statement  string          `json:"statement"`
-		Impact     string          `json:"impact"`
-		Suggestion string          `json:"suggestion"`
-		Host       string          `json:"host"`
-		Target     json.RawMessage `json:"target"`
+		Statement  string `json:"statement"`
+		Impact     string `json:"impact"`
+		Suggestion string `json:"suggestion"`
 	}
 	if err := json.Unmarshal(node.Content, &content); err != nil {
 		return ConfirmedClaim{}, fmt.Errorf("交付载荷解析失败 (node %s): %w", node.ID, err)
@@ -495,8 +491,6 @@ func confirmedClaim(node explorationgraph.Node, verID string, evidence, repro js
 		Priority:       string(node.Priority),
 		Impact:         content.Impact,
 		Suggestion:     content.Suggestion,
-		HostHint:       content.Host,
-		Target:         content.Target,
 		Evidence:       evidence,
 		Repro:          repro,
 		Tier:           tier,

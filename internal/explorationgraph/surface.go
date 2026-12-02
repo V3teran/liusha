@@ -17,6 +17,7 @@ type Surface struct {
 	Settled      int // 已结束的动作
 	Results      int
 	Observations int
+	Leads        int // 线索总数（只增不减：规划期间出现新线索时据此拦住过早停探）
 	Refuted      int // 已证伪的假设
 }
 
@@ -40,6 +41,9 @@ func (s *Store) Surface(ctx context.Context, taskID string, basis GoalBasis) (Su
 			v.Results++
 		case n.IsObservation():
 			v.Observations++
+			if n.IsLead() {
+				v.Leads++
+			}
 			if n.HasVerificationStatus(VerificationRefuted) {
 				v.Refuted++
 			}

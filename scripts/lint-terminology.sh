@@ -308,6 +308,14 @@ FORBIDDEN=(
   'AnalysisText'
   'ResultAnalysis'
   'metaAnalyzed'
+  # 运行时中间件清理与 ConfirmedClaim 死字段删除：
+  #   GoalAlignmentMiddleware（二元组重合率误杀深挖与推理模型）、ProgressTrackingMiddleware（OutputCount
+  #   每轮递增导致不可达死代码）已删；ConfirmedClaim.HostHint 无写入方已删。
+  'GoalAlignmentMiddleware'
+  'ProgressTrackingMiddleware'
+  'StopReasonGoalDrift'
+  'StopReasonNoProgress'
+  'HostHint'
 )
 
 # 术语豁免：某条术语在含「豁免串」的行里不算残留。写法是「术语||豁免串」——分隔符用两个竖线，

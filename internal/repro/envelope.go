@@ -21,9 +21,9 @@ type Envelope struct {
 	Assert json.RawMessage `json:"assert"`
 }
 
-// Kind 是一种配方形状：定义 recipe 与 assert 的形状，以及怎样把 LLM 写的配方矫正成
-// 这个形状。fields 是配方的全部顶层字段——除信封三字段外，也包括 LLM 笔误写在顶层的
-// 本形状字段，由形状自己认领。
+// Kind 是一种配方形状：定义 recipe 与 assert 的形状、把 LLM 写的配方矫正成这个形状，
+// 并自描述面向执行者与评估者的契约段落。fields 是配方的全部顶层字段——除信封三字段外，
+// 也包括 LLM 笔误写在顶层的本形状字段，由形状自己认领。
 type Kind interface {
 	// Name 是信封里的 kind 取值。
 	Name() string
@@ -33,6 +33,10 @@ type Kind interface {
 	Normalize(fields map[string]json.RawMessage) (recipe, assert json.RawMessage, err error)
 	// Example 是本形状配方的正确写法（漏写 kind 时随报错教给 LLM）。
 	Example() string
+	// RecipeContract 是给执行者的配方写法契约段（Markdown，不带尾换行）。
+	RecipeContract() string
+	// EvidenceContract 是给评估者的证据判读契约条目（Markdown，不带尾换行）。
+	EvidenceContract() string
 }
 
 // Registry 是可用的配方形状集合：steps 内置，其余在装配时注册。嗅探按注册顺序，
@@ -44,6 +48,34 @@ type Registry struct {
 // NewRegistry 创建配方形状注册表（steps 总是可用）。
 func NewRegistry(kinds ...Kind) *Registry {
 	return &Registry{kinds: append(append([]Kind{}, kinds...), Steps{})}
+}
+
+// RecipeContracts 按注册顺序拼出全部可用配方形状的执行者契约段。nil 视为只含内置 steps。
+func (r *Registry) RecipeContracts() string {
+	if r == nil {
+		r = NewRegistry()
+	}
+	parts := make([]string, 0, len(r.kinds))
+	for _, k := range r.kinds {
+		if text := strings.TrimSpace(k.RecipeContract()); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// EvidenceContracts 按注册顺序拼出全部可用配方形状的评估者证据判读条目。nil 视为只含内置 steps。
+func (r *Registry) EvidenceContracts() string {
+	if r == nil {
+		r = NewRegistry()
+	}
+	parts := make([]string, 0, len(r.kinds))
+	for _, k := range r.kinds {
+		if text := strings.TrimSpace(k.EvidenceContract()); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 // Normalize 把 LLM 提交的配方归一化成信封并按形状校验。容忍常见笔误：配方写成步骤

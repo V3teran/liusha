@@ -2,45 +2,47 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
-// LoopDetectionMiddleware 检测重复模式：工具调用循环、思维循环。
+// LoopDetectionMiddleware 检测真正的原地打转：工具调用循环与思维循环。
 //
-// 检测策略：
-// 1. 工具循环：最近 N 次调用都是同一个工具
-// 2. 思维循环：最近 N 次思考内容高度相似
+// 工具循环按「工具名 + 规范化参数」的指纹判定，不按工具名本身判定：在主力工具只有一两个
+// 的执行链路里，连续调用同一工具处理不同对象是深挖的正常形态；只有滑动窗口内反复以完全
+// 相同的参数调用同一工具（包括 A → B → A → B 的交替空转），才是死循环。
 //
-// 阈值偏宽松（可配置）：深挖时连续调用同一工具是正常形态，阈值太紧会误杀正常的重复操作。
+// 思维循环按词元集合的 Jaccard 相似度判定：英文按词、中文按相邻两字，避免中文无空格时
+// 相似度退化为零。
 type LoopDetectionMiddleware struct {
-	// MaxConsecutiveSameTools 是触发循环检测的连续相同工具次数阈值
-	MaxConsecutiveSameTools int
+	// MaxRepeatedCalls 是滑动窗口内同一「工具名 + 参数」允许出现的最大次数（达到即终止）。
+	MaxRepeatedCalls int
 
-	// MaxConsecutiveSimilarThoughts 是触发思维循环检测的相似思考次数阈值
+	// MaxConsecutiveSimilarThoughts 是触发思维循环检测的相似思考次数阈值。
 	MaxConsecutiveSimilarThoughts int
 
-	// SimilarityThreshold 是判定两个思考相似的阈值（0-1）
-	// 使用简单的文本相似度（共同词比例），0.8 表示 80% 相似
+	// SimilarityThreshold 是判定两个思考相似的阈值（0-1）。
 	SimilarityThreshold float64
 }
 
 // NewLoopDetectionMiddleware 创建循环检测中间件。
 //
 // 参数：
-//   - maxSameTools: 连续相同工具次数阈值（推荐 8-12）
-//   - maxSimilarThoughts: 连续相似思考次数阈值（推荐 6-10）
-func NewLoopDetectionMiddleware(maxSameTools, maxSimilarThoughts int) *LoopDetectionMiddleware {
-	if maxSameTools <= 0 {
-		maxSameTools = 10 // 默认值
+//   - maxRepeatedCalls: 滑动窗口内同一「工具+参数」触发循环检测的重复次数（推荐 4-6）
+//   - maxSimilarThoughts: 最近相似思考次数阈值（推荐 5-8）
+func NewLoopDetectionMiddleware(maxRepeatedCalls, maxSimilarThoughts int) *LoopDetectionMiddleware {
+	if maxRepeatedCalls <= 0 {
+		maxRepeatedCalls = 4
 	}
 	if maxSimilarThoughts <= 0 {
 		maxSimilarThoughts = 8
 	}
 	return &LoopDetectionMiddleware{
-		MaxConsecutiveSameTools:       maxSameTools,
+		MaxRepeatedCalls:              maxRepeatedCalls,
 		MaxConsecutiveSimilarThoughts: maxSimilarThoughts,
-		SimilarityThreshold:           0.8,
+		SimilarityThreshold:           0.85,
 	}
 }
 
@@ -51,61 +53,52 @@ func (m *LoopDetectionMiddleware) Name() string {
 
 // BeforeIteration 是 Middleware 接口的空实现（检测都在 AfterIteration）。
 func (m *LoopDetectionMiddleware) BeforeIteration(_ context.Context, _ *IterationState) (*StopSignal, error) {
-	// BeforeIteration 不做检测，因为还没有新的工具调用
 	return nil, nil
 }
 
 // AfterIteration 在每轮结束后检测工具调用/思维内容的重复循环，命中则要求终止。
 func (m *LoopDetectionMiddleware) AfterIteration(_ context.Context, state *IterationState) (*StopSignal, error) {
-	// 检测 1: 工具调用循环
 	if signal := m.detectToolLoop(state); signal != nil {
 		return signal, nil
 	}
-
-	// 检测 2: 思维内容循环
 	if signal := m.detectThoughtLoop(state); signal != nil {
 		return signal, nil
 	}
-
 	return nil, nil
 }
 
-// detectToolLoop 检测工具调用循环。
+// detectToolLoop 检测滑动窗口内同一「工具名 + 参数」的重复调用。
+// 窗口长度取 max(12, 3*MaxRepeatedCalls)，既捕获连续原样重试（A→A→A→A），也捕获
+// 交替空转（A→B→A→B→A→B→A）；同一工具传不同参数不计数。
 func (m *LoopDetectionMiddleware) detectToolLoop(state *IterationState) *StopSignal {
-	recentTools := state.RecentToolNames
-	if len(recentTools) < m.MaxConsecutiveSameTools {
-		return nil // 样本不足
+	calls := state.RecentToolCalls
+	if len(calls) < m.MaxRepeatedCalls {
+		return nil
+	}
+	window := max(12, 3*m.MaxRepeatedCalls)
+	if len(calls) > window {
+		calls = calls[len(calls)-window:]
 	}
 
-	// 取最近 N 个工具
-	lastN := recentTools[len(recentTools)-m.MaxConsecutiveSameTools:]
-
-	// 检查是否全部相同
-	firstTool := lastN[0]
-	if firstTool == "" {
-		return nil // 没有工具调用（可能是最终答案）
-	}
-
-	allSame := true
-	for _, tool := range lastN[1:] {
-		if tool != firstTool {
-			allSame = false
-			break
+	counts := make(map[ToolCallSignature]int, len(calls))
+	for _, sig := range calls {
+		if sig.Name == "" {
+			continue
+		}
+		counts[sig]++
+		if counts[sig] >= m.MaxRepeatedCalls {
+			return &StopSignal{
+				ShouldStop: true,
+				Reason:     StopReasonToolLoop,
+				Message: fmt.Sprintf(
+					"检测到工具调用循环：最近 %d 次调用中以相同参数重复调用 %s 达 %d 次，疑似陷入死循环",
+					len(calls),
+					sig.Name,
+					counts[sig],
+				),
+			}
 		}
 	}
-
-	if allSame {
-		return &StopSignal{
-			ShouldStop: true,
-			Reason:     StopReasonToolLoop,
-			Message: fmt.Sprintf(
-				"检测到工具调用循环：连续 %d 次调用 %s，疑似陷入死循环",
-				m.MaxConsecutiveSameTools,
-				firstTool,
-			),
-		}
-	}
-
 	return nil
 }
 
@@ -113,13 +106,10 @@ func (m *LoopDetectionMiddleware) detectToolLoop(state *IterationState) *StopSig
 func (m *LoopDetectionMiddleware) detectThoughtLoop(state *IterationState) *StopSignal {
 	recentThoughts := state.RecentThoughts
 	if len(recentThoughts) < m.MaxConsecutiveSimilarThoughts {
-		return nil // 样本不足
+		return nil
 	}
-
-	// 取最近 N 个思考
 	lastN := recentThoughts[len(recentThoughts)-m.MaxConsecutiveSimilarThoughts:]
 
-	// 计算相似度：任意两个思考的相似度都超过阈值
 	similarCount := 0
 	for i := 0; i < len(lastN)-1; i++ {
 		for j := i + 1; j < len(lastN); j++ {
@@ -129,9 +119,8 @@ func (m *LoopDetectionMiddleware) detectThoughtLoop(state *IterationState) *Stop
 		}
 	}
 
-	// 如果超过一半的配对都相似，判定为循环
 	totalPairs := (len(lastN) * (len(lastN) - 1)) / 2
-	if float64(similarCount)/float64(totalPairs) > 0.5 {
+	if totalPairs > 0 && float64(similarCount)/float64(totalPairs) > 0.5 {
 		return &StopSignal{
 			ShouldStop: true,
 			Reason:     StopReasonThoughtLoop,
@@ -141,43 +130,77 @@ func (m *LoopDetectionMiddleware) detectThoughtLoop(state *IterationState) *Stop
 			),
 		}
 	}
-
 	return nil
 }
 
-// textSimilarity 计算两个文本的相似度（0-1）。
-// 使用简单的 Jaccard 相似度：共同词数 / 总词数。
+// textSimilarity 计算两段文本的 Jaccard 相似度（0-1）：英文/数字按词、汉字按相邻两字切分。
 func (m *LoopDetectionMiddleware) textSimilarity(a, b string) float64 {
-	if a == "" || b == "" {
+	setA := similarityTokens(a)
+	setB := similarityTokens(b)
+	if len(setA) == 0 || len(setB) == 0 {
 		return 0
 	}
-
-	// 分词（简单按空格分）
-	wordsA := strings.Fields(strings.ToLower(a))
-	wordsB := strings.Fields(strings.ToLower(b))
-
-	// 构建集合
-	setA := make(map[string]bool)
-	for _, w := range wordsA {
-		setA[w] = true
-	}
-	setB := make(map[string]bool)
-	for _, w := range wordsB {
-		setB[w] = true
-	}
-
-	// 计算交集和并集
 	intersection := 0
-	for w := range setA {
-		if setB[w] {
+	for tok := range setA {
+		if setB[tok] {
 			intersection++
 		}
 	}
-
 	union := len(setA) + len(setB) - intersection
 	if union == 0 {
 		return 0
 	}
-
 	return float64(intersection) / float64(union)
+}
+
+// similarityTokens 提取用于相似度比对的词元集合：连续字母/数字作为词（小写），连续汉字按
+// 相邻两字切二元组（单字作为单字词元）。
+func similarityTokens(text string) map[string]bool {
+	tokens := make(map[string]bool)
+	runes := []rune(strings.ToLower(text))
+	for i := 0; i < len(runes); {
+		switch {
+		case unicode.Is(unicode.Han, runes[i]):
+			j := i
+			for j < len(runes) && unicode.Is(unicode.Han, runes[j]) {
+				j++
+			}
+			if j-i == 1 {
+				tokens[string(runes[i:j])] = true
+			} else {
+				for k := i; k+2 <= j; k++ {
+					tokens[string(runes[k:k+2])] = true
+				}
+			}
+			i = j
+		case unicode.IsLetter(runes[i]) || unicode.IsDigit(runes[i]):
+			j := i
+			for j < len(runes) && (unicode.IsLetter(runes[j]) || unicode.IsDigit(runes[j]) || runes[j] == '_') {
+				j++
+			}
+			tokens[string(runes[i:j])] = true
+			i = j
+		default:
+			i++
+		}
+	}
+	return tokens
+}
+
+// canonicalArgs 把工具调用参数 JSON 规范化为确定字符串：解析后重新序列化，对象键按字典序
+// 排列并去掉空白差异；非合法 JSON 时去首尾空白原样返回。
+func canonicalArgs(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return "{}"
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return trimmed
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return trimmed
+	}
+	return string(b)
 }

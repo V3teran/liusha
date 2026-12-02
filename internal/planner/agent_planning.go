@@ -55,6 +55,11 @@ func (a *Agent) untilGoalStable(ctx context.Context, phase string, round func(co
 
 // planRound 是一轮常规规划：立方向、排动作、交代线索与方向，一次修订落图。
 func (a *Agent) planRound(ctx context.Context) error {
+	// 0. 动作预算已用尽时不再规划新动作：执行者已停止认领，等在途动作与待验证假设落定后由完成检测器收尾
+	if a.actionBudgetReached(ctx) {
+		return nil
+	}
+
 	// 1. 还有待执行动作则本轮不规划
 	hasOpen, err := a.hasOpenActions(ctx)
 	if err != nil {
@@ -82,6 +87,26 @@ func (a *Agent) planRound(ctx context.Context) error {
 	return a.applyOutcome(ctx, basis, view, outcome, "planning")
 }
 
+// actionBudgetReached 报告任务的动作预算是否已用尽（0 = 不限）。读失败保守返回 false。
+func (a *Agent) actionBudgetReached(ctx context.Context) bool {
+	if a.actionBudget <= 0 {
+		return false
+	}
+	st, err := a.graph.Stats(ctx, a.taskID)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.logger.Warn().Err(err).Msg("统计已执行动作失败，继续常规规划")
+		}
+		return false
+	}
+	if st.ExecutedActions >= a.actionBudget {
+		a.logger.Debug().Int("executed", st.ExecutedActions).Int("budget", a.actionBudget).
+			Msg("动作预算已达上限，跳过新规划，等待在途工作落定")
+		return true
+	}
+	return false
+}
+
 // planningBasis 读取规划依据与图面。
 func (a *Agent) planningBasis(ctx context.Context) (explorationgraph.GoalBasis, explorationgraph.Surface, error) {
 	basis, err := a.graph.GoalBasis(ctx, a.taskID)
@@ -96,26 +121,31 @@ func (a *Agent) planningBasis(ctx context.Context) (explorationgraph.GoalBasis, 
 }
 
 // applyOutcome 落定一次规划结论（常规规划与强制重规划共用）：
-//   - 停止探索：收回规划者排出、还没做完的动作（以 basis 为前置），记下结论，走收敛判定——
-//     余下的只有用户指派的动作、待验证假设，落定后即收敛；
+//   - 停止探索：规划期间若图上长出了规划者没见过的新结果、新方向或新线索，这版停止决定已过时，
+//     不收回动作也不判收敛，下一轮按新图面重判；否则收回规划者排出、还没做完的动作（以 basis 为
+//     前置），记下结论，走收敛判定——余下的只有用户指派的动作、待验证假设，落定后即收敛；
 //   - 图面有了变化（立了方向、排了新动作、安排了线索的跟进，或关闭了线索与方向）：落图，
 //     此前的结论随之作废，下一轮按新图面重新规划；
-//   - 没有变化：记下「等待」结论，走收敛判定。
+//   - 没有变化（「等待」）：规划期间图面任何进展（动作结束、新观察、新线索、新证伪、新结果、
+//     新方向）都使本轮空决策过时，不据此判收敛，下一轮按新图面重新规划；图面未变才走收敛判定。
 //
-// 规划期间图上长出了规划者没见过的东西（新坐实的结果、新方向）时，这一轮的「不再新增
-// 动作」「停止探索」都是按旧图面得出的：结论照常记下，但不据此判收敛——结论对新的图面
-// 不成立，下一轮按新图面重新规划。目标在规划期间被改写时返回 ErrGoalChanged，什么都不落。
+// 目标在规划期间被改写时返回 ErrGoalChanged，什么都不落。
 func (a *Agent) applyOutcome(ctx context.Context, basis explorationgraph.GoalBasis, view explorationgraph.Surface, outcome PlanOutcome, trigger string) error {
 	if outcome.Stop {
+		unseen, err := a.unseenProgress(ctx, view, true)
+		if err != nil {
+			return err
+		}
+		if unseen {
+			a.conclusion = &conclusion{stop: true, view: view}
+			return nil
+		}
 		withdrawn, err := a.graph.StopExploration(ctx, a.taskID, basis, stopReason)
 		if err != nil {
 			return fmt.Errorf("停止探索: %w", err)
 		}
 		a.logger.Info().Str("trigger", trigger).Strs("withdrawn", withdrawn).Msg("规划者停止探索，已收回未做完的规划动作")
 		a.conclusion = &conclusion{stop: true, view: view}
-		if a.unseenProgress(ctx, view) {
-			return nil
-		}
 		return a.handleNoActions(ctx, basis, trigger)
 	}
 	changed, err := a.applyPlan(ctx, basis, outcome)
@@ -127,28 +157,55 @@ func (a *Agent) applyOutcome(ctx context.Context, basis explorationgraph.GoalBas
 		return nil
 	}
 	a.conclusion = &conclusion{view: view}
-	if a.unseenProgress(ctx, view) {
+	unseen, err := a.unseenProgress(ctx, view, false)
+	if err != nil {
+		return err
+	}
+	if unseen {
 		return nil
 	}
 	return a.handleNoActions(ctx, basis, trigger)
 }
 
-// unseenProgress 报告规划期间图上是否长出了规划者没见过的东西（新坐实的结果、新方向）。
+// unseenProgress 报告规划期间图上是否长出了规划者没见过的进展：
+//   - 目标已被改写（now.Goal != view.Goal）：返回 ErrGoalChanged，调用方立即按新目标重规划；
+//   - 停止探索（stop=true）：出现新坐实的结果、新方向或新线索（都是规划者理应重估是否继续的新证据）；
+//   - 等待（stop=false）：图面任何变化（动作结束、新观察、新证伪、新结果、新方向）都让旧图面上的
+//     空决策过时，不能据此判收敛，须留给下一轮按新图面重规划。
+//
 // 读不到当前图面时保守视为没有（判定失败不拦收敛判定，与 pendingWork 的取向一致）。
-func (a *Agent) unseenProgress(ctx context.Context, view explorationgraph.Surface) bool {
+func (a *Agent) unseenProgress(ctx context.Context, view explorationgraph.Surface, stop bool) (bool, error) {
 	_, now, err := a.planningBasis(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			a.logger.Warn().Err(err).Msg("读取图面失败，按规划时的图面判定收敛")
 		}
-		return false
+		return false, nil
 	}
-	if view.Results == now.Results && view.Objectives == now.Objectives {
-		return false
+	if now.Goal != view.Goal {
+		return false, explorationgraph.ErrGoalChanged
 	}
-	a.logger.Info().Int("results", now.Results-view.Results).Int("objectives", now.Objectives-view.Objectives).
-		Msg("规划期间图上有了新结果或新方向，这一轮的结论不据此判收敛，下一轮按新图面重新规划")
-	return true
+	if stop {
+		if view.Results == now.Results && view.Objectives == now.Objectives && view.Leads == now.Leads {
+			return false, nil
+		}
+		a.logger.Info().
+			Int("results", now.Results-view.Results).
+			Int("objectives", now.Objectives-view.Objectives).
+			Int("leads", now.Leads-view.Leads).
+			Msg("规划期间图上有了新结果、新方向或新线索，停止探索的结论不据此落定，下一轮按新图面重判")
+		return true, nil
+	}
+	if view == now {
+		return false, nil
+	}
+	a.logger.Info().
+		Int("observations", now.Observations-view.Observations).
+		Int("settled", now.Settled-view.Settled).
+		Int("results", now.Results-view.Results).
+		Int("leads", now.Leads-view.Leads).
+		Msg("规划期间图面已有进展，等待结论不据此判收敛，下一轮按新图面重新规划")
+	return true, nil
 }
 
 // stopReason 是规划者停止探索时收回动作所记的原因。

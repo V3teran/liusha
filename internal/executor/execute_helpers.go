@@ -118,11 +118,10 @@ func (e *Engine) buildReActConfigWithMonitoring(
 		return nil, fmt.Errorf("获取 LLM provider 失败: %w", err)
 	}
 
-	// 构建中间件链：防止工具循环、目标偏离、无进展
+	// 构建中间件链：按「工具+参数」指纹拦截原地打转（不按工具名拦截——深挖时连续调同一主力
+	// 工具处理不同对象是正常形态；目标偏离由监察者语义判定，不用关键词重合率误杀）。
 	middlewareChain := runtime.NewMiddlewareChain(
-		runtime.NewLoopDetectionMiddleware(10, 8),                        // 连续 10 次相同工具 / 8 次相似思考
-		runtime.NewProgressTrackingMiddleware(15),                        // 15 轮无新输出终止（连续失败止损由 runtime 内置，阈值随装配下发）
-		runtime.NewGoalAlignmentMiddleware(actionContent.Instruction, 6), // 6 次偏离动作指令
+		runtime.NewLoopDetectionMiddleware(4, 8), // 滑动窗口内同一「工具+参数」重复 4 次 / 8 次相似思考
 	)
 
 	// 构建配置，包含收回检查（由 watchOwnership 后台侦测置位）
@@ -146,8 +145,8 @@ func (e *Engine) buildReActConfigWithMonitoring(
 		MiddlewareChain:            middlewareChain,
 		// Executor 的结构化输出格式
 		OutputFormatPrompt: "你刚才完成了动作的执行，现在需要按输出契约输出终稿。",
-		OutputFormatSchema: executorcontract.Text, // 收尾时重申输出契约（唯一一份）
-		OutputCheck:        outputCheck,           // 终稿按执行输出解析器验收：说明文字 + JSON 照常交付
+		OutputFormatSchema: executorcontract.Render(e.repro), // 收尾时重申输出契约（含已注册配方形状）
+		OutputCheck:        outputCheck,                      // 终稿按执行输出解析器验收：说明文字 + JSON 照常交付
 		// 收回止血：在途步骤由 action 级 context 取消即刻中断；以下两道闸门让
 		// 已排队的后续步骤（下一轮迭代 / 同一轮剩余工具）不再启动。
 		EarlyStopCondition: func(string) bool { return own.Lost() },

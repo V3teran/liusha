@@ -133,7 +133,7 @@ func TestClaimSink_NormalizesClass(t *testing.T) {
 	for raw, want := range map[string]string{"sql_injection": "sql_injection", "made_up": ClassOther, "": ClassOther} {
 		store := &fakeFindingStore{}
 		err := NewClaimSink(store, "run-1").Record(context.Background(), evaluator.ConfirmedClaim{
-			TaskID: "t-1", ResultNodeID: "n-1", Statement: "s", HostHint: "example.com", Class: raw,
+			TaskID: "t-1", ResultNodeID: "n-1", Statement: "s", Class: raw,
 			Evidence: json.RawMessage(`{}`),
 		})
 		if err != nil {

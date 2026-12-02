@@ -32,6 +32,29 @@ func (Steps) Example() string {
 	return `{"kind": "steps", "recipe": {"steps": "1. 执行 ... 2. 观察 ..."}, "assert": {"description": "看到 X 即坐实"}}`
 }
 
+// RecipeContract 实现 Kind：返回给执行者的 steps 配方写法。
+func (Steps) RecipeContract() string {
+	return `### kind = "steps"：自然语言步骤
+
+没有机器复现通道：评估者按步骤自主执行取证或核对出处，对照判据判定。凡多步链条、非单步通道或需要交代前置条件的过程都用此形状。
+
+` + "```json" + `
+{
+  "kind": "steps",
+  "recipe": {"steps": "1. 执行操作 A\n2. 观察输出 B\n3. 确认 C 出现"},
+  "assert": {"description": "执行步骤后观察到 C，且不做操作 A 时不会出现"}
+}
+` + "```" + `
+
+- ` + "`steps`" + `：按顺序写清从头到尾的完整操作过程（入口、前置条件、关键中间结果与最终证据出处），照着就能还原来龙去脉或复现
+- ` + "`assert.description`" + `：坐实判据——观察到什么才算主张成立，以及正常情况下为什么不会出现`
+}
+
+// EvidenceContract 实现 Kind：返回给评估者的 steps 证据判读说明。
+func (Steps) EvidenceContract() string {
+	return "- **kind = \"steps\"**：没有机器复现通道，证据就是配方本身的回显——按 `recipe.steps` 用 `command_run` 自主执行取证，基于亲见的输出对照 `assert.description` 判定；指纹 `target` 写步骤操作的对象"
+}
+
 // Normalize 实现 Kind：steps 非空 + assert.description 判据非空。
 func (Steps) Normalize(fields map[string]json.RawMessage) (recipe, assert json.RawMessage, err error) {
 	recipe = fields["recipe"]

@@ -50,9 +50,11 @@ func seedAction(t *testing.T, store *explorationgraph.Store, id string, claimed 
 	}
 }
 
-// 动作预算按「执行过的动作」计数（被认领过即算），未执行的 open 动作不占预算。
+// 动作预算按「执行过的动作」计数（被认领过即算），未执行的 open 动作不占预算；达到预算后
+// 不抢跑掐死在途动作与待验证假设，等它们全部落定后再以动作预算收尾。
 func TestCompletionDetector_ActionBudgetCountsExecutedActions(t *testing.T) {
 	d, store := newDetector(t, 2)
+	ctx := context.Background()
 	seedAction(t, store, "a1", true)
 	seedAction(t, store, "a2", false)
 
@@ -60,9 +62,32 @@ func TestCompletionDetector_ActionBudgetCountsExecutedActions(t *testing.T) {
 	assert.False(t, done, "执行过 1 个动作，未到预算 2")
 
 	seedAction(t, store, "a3", true)
+	_, done = d.checkCompletion()
+	assert.False(t, done, "预算已达 2，但 a1/a3 仍在 running，不半途腰斩")
+
+	// a1 完结并上报一条待验证假设，a3 也完结：在途动作归零，但假设仍在验证中
+	ok, err := store.FinishAction(ctx, detTask, "a1", "run-1", explorationgraph.StateCompleted, "")
+	require.NoError(t, err)
+	require.True(t, ok)
+	pending := explorationgraph.VerificationPending
+	_, err = store.CreateNode(ctx, explorationgraph.Node{ID: "h1", TaskID: detTask, Kind: core.KindObservation,
+		VerificationStatus: &pending, Content: []byte(`{"category":"hypothesis","statement":"待验主张"}`)})
+	require.NoError(t, err)
+	ok, err = store.FinishAction(ctx, detTask, "a3", "run-1", explorationgraph.StateCompleted, "")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	_, done = d.checkCompletion()
+	assert.False(t, done, "待验证假设尚未落定，不能带着悬空假设按预算完成")
+
+	// 假设验证落定后，即便还有未认领的 open 动作（a2），也立刻按动作预算收尾
+	require.NoError(t, store.UpdateNodeMetadata(ctx, "h1", explorationgraph.MustJSON(map[string]string{
+		"verification_status": string(explorationgraph.VerificationConfirmed),
+	})))
 	res, done := d.checkCompletion()
-	require.True(t, done, "执行过 2 个动作，达到预算")
+	require.True(t, done, "预算用尽且在途动作与待验证假设全部落定，立即收尾")
 	assert.Equal(t, StopReasonActionBudget, res.StopReason)
+	assert.Equal(t, 2, res.Actions)
 }
 
 // 报告统计从图上读：执行过的动作、坐实结果、提出的假设。

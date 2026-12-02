@@ -61,8 +61,9 @@ func (r *reactRuntime) runIteration(
 	result.Usage = result.Usage.Add(response.Usage)
 	r.lastOutput = outputState{hitLimit: llm.HitOutputLimit(response.FinishReason), outTokens: response.Usage.OutTokens}
 
-	// 提取思考内容
+	// 提取思考内容（正文与扩展思考分别保留，供循环检测兼顾推理模型）
 	trace.Thought = response.Content
+	trace.Thinking = thinkingText(response.Thinking)
 
 	// 回调：思考
 	if config.OnThought != nil && response.Content != "" {
@@ -201,53 +202,57 @@ func (r *reactRuntime) buildIterationState(
 	result *ReActResult,
 	trace *IterationTrace,
 ) *IterationState {
-	// OutputCount 取累计观察数（含当前迭代）：工具还在产出输出 = 有进展，
-	// 进度中间件的「无新输出」检测据此复位——此前该字段无人填充，检测
-	// 永远看不见进展，退化成隐形的迭代硬顶（长而有效的 ReAct 被误判腰斩）。
-	outputCount := len(trace.Observations)
-	for _, t := range result.Trace {
-		outputCount += len(t.Observations)
-	}
 	state := &IterationState{
 		Iteration:               iteration,
 		Thought:                 trace.Thought,
 		ToolCalls:               trace.Actions,
 		ConsecutiveToolFailures: r.consecutiveToolFailures,
 		IterationSucceeded:      trace.Status == IterationStatusCompleted,
-		OutputCount:             outputCount,
 		Metadata:                make(map[string]interface{}),
 	}
 
-	// 提取最近的工具名称（最近 20 次）
-	recentToolNames := make([]string, 0, 20)
-	for i := len(result.Trace) - 1; i >= 0 && len(recentToolNames) < 20; i-- {
-		for _, action := range result.Trace[i].Actions {
-			if action.ToolCall.Name != "" {
-				recentToolNames = append(recentToolNames, action.ToolCall.Name)
-				if len(recentToolNames) >= 20 {
-					break
-				}
+	// 按时间先后（旧 → 新）提取最近工具调用指纹（最多 32 次），供循环检测按「工具+参数」判定。
+	const maxRecentCalls = 32
+	recentCalls := make([]ToolCallSignature, 0, maxRecentCalls)
+	appendActions := func(actions []*Action) {
+		for _, action := range actions {
+			if action.ToolCall.Name == "" {
+				continue
 			}
+			recentCalls = append(recentCalls, ToolCallSignature{
+				Name:    action.ToolCall.Name,
+				ArgsKey: canonicalArgs(action.ToolCall.Arguments),
+			})
 		}
 	}
-	// 加上当前迭代的工具
-	for _, action := range trace.Actions {
-		if action.ToolCall.Name != "" {
-			recentToolNames = append(recentToolNames, action.ToolCall.Name)
-		}
+	for _, past := range result.Trace {
+		appendActions(past.Actions)
 	}
-	state.RecentToolNames = recentToolNames
+	appendActions(trace.Actions)
+	if len(recentCalls) > maxRecentCalls {
+		recentCalls = recentCalls[len(recentCalls)-maxRecentCalls:]
+	}
+	state.RecentToolCalls = recentCalls
 
-	// 提取最近的思考内容（最近 10 次）
-	recentThoughts := make([]string, 0, 10)
-	for i := len(result.Trace) - 1; i >= 0 && len(recentThoughts) < 10; i-- {
-		if result.Trace[i].Thought != "" {
-			recentThoughts = append(recentThoughts, result.Trace[i].Thought)
+	// 按时间先后（旧 → 新）提取最近思考文本（最多 12 次）；推理模型调工具时正文常为空，回退到扩展思考。
+	const maxRecentThoughts = 12
+	recentThoughts := make([]string, 0, maxRecentThoughts)
+	thoughtOf := func(t *IterationTrace) string {
+		if strings.TrimSpace(t.Thought) != "" {
+			return t.Thought
+		}
+		return t.Thinking
+	}
+	for _, past := range result.Trace {
+		if text := thoughtOf(past); text != "" {
+			recentThoughts = append(recentThoughts, text)
 		}
 	}
-	// 加上当前思考
-	if trace.Thought != "" {
-		recentThoughts = append(recentThoughts, trace.Thought)
+	if text := thoughtOf(trace); text != "" {
+		recentThoughts = append(recentThoughts, text)
+	}
+	if len(recentThoughts) > maxRecentThoughts {
+		recentThoughts = recentThoughts[len(recentThoughts)-maxRecentThoughts:]
 	}
 	state.RecentThoughts = recentThoughts
 

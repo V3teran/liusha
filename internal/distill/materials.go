@@ -99,13 +99,17 @@ func (s *Service) actionMaterials(ctx context.Context, taskID string, obs []expl
 	if err != nil {
 		return nil, nil, fmt.Errorf("读取边: %w", err)
 	}
-	isObs := make(map[string]bool, len(obs))
-	for _, o := range obs {
-		isObs[o.ID] = true
+	// 只统计有实质信息量的观察（假设或杂记之外的事实）：动作零观察完结时执行者会补一条
+	// CategoryNote 执行总结以维持图完整性，它不是动作的有效产出——与线索结算同一口径。
+	informativeObs := make(map[string]bool, len(obs))
+	for i := range obs {
+		if obs[i].IsInformative() {
+			informativeObs[obs[i].ID] = true
+		}
 	}
 	produced := map[string]int{}
 	for _, e := range edges {
-		if e.Rel == explorationgraph.RelGenerates && isObs[e.DstID] {
+		if e.Rel == explorationgraph.RelGenerates && informativeObs[e.DstID] {
 			produced[e.SrcID]++
 		}
 	}

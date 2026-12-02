@@ -202,8 +202,11 @@ type IterationTrace struct {
 	// 迭代序号
 	Iteration int
 
-	// 思考内容
+	// 思考内容（模型正文）
 	Thought string
+
+	// 扩展思考内容（模型内部 CoT；正文为空时供循环检测读取）
+	Thinking string
 
 	// 执行的动作
 	Actions []*Action

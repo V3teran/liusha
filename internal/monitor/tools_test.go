@@ -62,11 +62,13 @@ func TestTaskSurveyTool_SumsExplorationState(t *testing.T) {
 	require.Empty(t, out.Error)
 
 	var state struct {
-		Objective ObjectiveView           `json:"objective"`
-		Actions   []explorationgraph.Node `json:"actions"`
+		Objective    ObjectiveView `json:"objective"`
+		ActionsTotal int           `json:"actions_total"`
+		Actions      []ActionView  `json:"actions"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out.Output), &state))
-	assert.Len(t, state.Actions, 3, "三个 action 全量返回")
+	assert.Equal(t, 3, state.ActionsTotal)
+	assert.Len(t, state.Actions, 3, "三个 action 全部以紧凑视图返回")
 	assert.NotEmpty(t, state.Objective.ID, "根目标应存在")
 }
 

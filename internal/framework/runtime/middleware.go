@@ -1,14 +1,20 @@
 // Package runtime 的中间件系统提供可插拔的 ReAct 循环监控能力。
 //
-// 中间件在每次迭代前后执行，可以检测循环、目标偏离、资源耗尽等异常，
-// 并在必要时终止执行。中间件按注册顺序串行执行，任一中间件返回停止信号
-// 则立即终止循环。
+// 中间件在每次迭代前后执行，检测原地打转等异常并在必要时终止执行。中间件按注册顺序
+// 串行执行，任一中间件返回停止信号则立即终止循环。
 package runtime
 
 import (
 	"context"
 	"fmt"
 )
+
+// ToolCallSignature 是一次工具调用的指纹：工具名与规范化后的参数。循环检测按它识别
+// 「重复调用同一工具同一参数」，不因连续使用同一主力工具处理不同对象而误判。
+type ToolCallSignature struct {
+	Name    string
+	ArgsKey string
+}
 
 // IterationState 是单次迭代的状态快照，供中间件检查。
 type IterationState struct {
@@ -24,10 +30,10 @@ type IterationState struct {
 	// 工具执行结果（上一次迭代的观察）
 	LastObservation string
 
-	// 最近 N 次工具名称（用于循环检测）
-	RecentToolNames []string
+	// RecentToolCalls 是按时间先后排列的最近工具调用指纹（旧 → 新，供循环检测）。
+	RecentToolCalls []ToolCallSignature
 
-	// 最近 N 次思考内容（用于思维循环检测）
+	// RecentThoughts 是按时间先后排列的最近思考文本（旧 → 新；模型正文为空时取扩展思考）。
 	RecentThoughts []string
 
 	// 连续工具失败次数
@@ -35,13 +41,6 @@ type IterationState struct {
 
 	// 本次迭代是否成功
 	IterationSucceeded bool
-
-	// 累计生成的有效输出数量（如 observations, results）
-	// 由业务层设置，中间件用于检测进展
-	OutputCount int
-
-	// 任务目标（初始 objective）
-	Objective string
 
 	// 自定义元数据（业务层可扩展）
 	Metadata map[string]interface{}
@@ -51,17 +50,11 @@ type IterationState struct {
 type StopReason string
 
 const (
-	// StopReasonToolLoop 工具调用循环
+	// StopReasonToolLoop 工具调用循环（同一工具同一参数反复调用）
 	StopReasonToolLoop StopReason = "tool_loop"
 
 	// StopReasonThoughtLoop 思维内容循环
 	StopReasonThoughtLoop StopReason = "thought_loop"
-
-	// StopReasonNoProgress 长时间无进展
-	StopReasonNoProgress StopReason = "no_progress"
-
-	// StopReasonGoalDrift 偏离任务目标
-	StopReasonGoalDrift StopReason = "goal_drift"
 
 	// StopReasonResourceExhausted 资源耗尽
 	StopReasonResourceExhausted StopReason = "resource_exhausted"
@@ -84,11 +77,7 @@ type StopSignal struct {
 
 // Middleware 是 ReAct 循环的中间件接口。
 //
-// 中间件在每次迭代的关键点被调用，可以：
-// 1. 检查异常模式（循环、偏离、资源耗尽）
-// 2. 修改执行状态（如重置计数器）
-// 3. 决定是否终止循环
-//
+// 中间件在每次迭代的关键点被调用，检查异常模式并在必要时要求终止循环。
 // 中间件应该是无状态的，所有状态通过 IterationState 传递。
 type Middleware interface {
 	// Name 返回中间件名称（用于日志）

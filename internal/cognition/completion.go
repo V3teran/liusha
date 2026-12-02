@@ -134,7 +134,9 @@ func (d *CompletionDetector) checkCompletion() (Result, bool) {
 		return res, true
 	}
 
-	// 3. 动作预算
+	// 3. 动作预算：执行者在派发处封顶（不再认领新动作），检测器等已认领的执行中动作与
+	//    待验证假设全部落定后再按预算收尾——否则最后一批刚开跑的动作会被半途腰斩，已上报
+	//    的假设也会在任务 completed 后永久悬空。
 	if d.maxActions > 0 {
 		st, err := d.stats()
 		if err != nil {
@@ -142,7 +144,16 @@ func (d *CompletionDetector) checkCompletion() (Result, bool) {
 			return Result{}, false
 		}
 		if st.ExecutedActions >= d.maxActions {
-			d.logger.Info().Int("actions", st.ExecutedActions).Int("max_actions", d.maxActions).Msg("动作预算用尽")
+			if st.RunningActions > 0 || st.PendingHypotheses > 0 {
+				d.logger.Debug().
+					Int("actions", st.ExecutedActions).
+					Int("max_actions", d.maxActions).
+					Int("running", st.RunningActions).
+					Int("pending_hypotheses", st.PendingHypotheses).
+					Msg("动作预算已达上限，等待在途动作与待验证假设落定")
+				return Result{}, false
+			}
+			d.logger.Info().Int("actions", st.ExecutedActions).Int("max_actions", d.maxActions).Msg("动作预算用尽且在途工作已落定")
 			return d.makeResult(StopReasonActionBudget), true
 		}
 	}

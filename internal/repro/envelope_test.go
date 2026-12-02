@@ -82,7 +82,9 @@ func (fakeKind) Name() string { return "fake" }
 func (fakeKind) Recognizes(f map[string]json.RawMessage) bool {
 	return len(f["marker"]) > 0
 }
-func (fakeKind) Example() string { return `{"kind":"fake"}` }
+func (fakeKind) Example() string          { return `{"kind":"fake"}` }
+func (fakeKind) RecipeContract() string   { return `### kind = "fake"：测试配方` }
+func (fakeKind) EvidenceContract() string { return `- **kind = "fake"**：测试证据` }
 func (fakeKind) Normalize(f map[string]json.RawMessage) (json.RawMessage, json.RawMessage, error) {
 	return f["recipe"], f["assert"], nil
 }
@@ -100,6 +102,17 @@ func TestRegistry_DispatchAndSniff(t *testing.T) {
 	if _, _, err := r.Normalize(mustJSON(t, `{"kind":"http","recipe":{},"assert":{}}`)); err == nil ||
 		!strings.Contains(err.Error(), "fake, steps") {
 		t.Fatalf("未注册的形状应被拒并列出已支持形状: err=%v", err)
+	}
+
+	// 注册表按注册顺序拼出各形状的自描述契约，不注册某形状时该形状契约不出现。
+	if rc := r.RecipeContracts(); !strings.Contains(rc, `kind = "fake"`) || !strings.Contains(rc, `kind = "steps"`) {
+		t.Fatalf("RecipeContracts 应含 fake 与 steps:\n%s", rc)
+	}
+	if ec := r.EvidenceContracts(); !strings.Contains(ec, `kind = "fake"`) || !strings.Contains(ec, `kind = "steps"`) {
+		t.Fatalf("EvidenceContracts 应含 fake 与 steps:\n%s", ec)
+	}
+	if rc := NewRegistry().RecipeContracts(); strings.Contains(rc, `kind = "fake"`) || !strings.Contains(rc, `kind = "steps"`) {
+		t.Fatalf("默认注册表应只含 steps:\n%s", rc)
 	}
 }
 

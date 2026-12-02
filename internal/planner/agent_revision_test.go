@@ -198,8 +198,8 @@ func TestHandleNoActions_PendingWorkBlocksConvergence(t *testing.T) {
 	}
 }
 
-// 规划期间图上长出了规划者没见过的东西（新坐实的结果、新方向）：这一轮「不再新增动作」
-// 的结论不据此判收敛，下一轮按新图面重新规划；图面没有变化时照常收敛。
+// 规划期间图上长出了规划者没见过的进展（新观察、新线索、新坐实的结果）：这一轮「等待」
+// 或「停止探索」不据此判收敛，下一轮按新图面重判；图面没有变化时照常收敛。
 func TestApplyOutcome_ProgressUnseenByThePlannerHoldsConvergence(t *testing.T) {
 	a, store := revisionAgent(t)
 	ctx := context.Background()
@@ -208,15 +208,65 @@ func TestApplyOutcome_ProgressUnseenByThePlannerHoldsConvergence(t *testing.T) {
 	converged := 0
 	a.onConverged = func(string, explorationgraph.GoalBasis) { converged++ }
 
-	_, err = store.CreateNode(ctx, revisionNode("r2", core.KindResult, explorationgraph.SourceEvaluator, nil, 6*time.Second))
+	// 1. 规划期间出现普通新观察：等待结论不判收敛，下一轮按新图面重规划
+	_, err = store.CreateNode(ctx, explorationgraph.Node{
+		ID: "f-unseen", TaskID: revisionTask, Kind: core.KindObservation, SourceType: explorationgraph.SourceExecutor,
+		Content: []byte(`{"category":"behavior","statement":"规划期间落图的新事实"}`),
+	})
 	require.NoError(t, err)
 	require.NoError(t, a.applyOutcome(ctx, basis, view, PlanOutcome{}, "planning"))
-	assert.Zero(t, converged, "结果是在规划期间坐实的，规划者没见过它")
+	assert.Zero(t, converged, "规划期间有新观察落图，等待结论不能据此收敛")
 	require.NotNil(t, a.conclusion)
 	assert.False(t, a.conclusion.holds(mustSurface(t, a)), "等待的结论对新图面不成立：下一轮重新规划")
 
+	// 2. 规划期间出现新线索：即便规划者输出了 Stop，也不收回动作、不收敛
+	viewBeforeStop := mustSurface(t, a)
+	_, err = store.CreateNode(ctx, explorationgraph.Node{
+		ID: "l-unseen", TaskID: revisionTask, Kind: core.KindObservation, SourceType: explorationgraph.SourceExecutor,
+		Content: []byte(`{"category":"access","statement":"规划期间落图的新线索"}`),
+		Lead:    &explorationgraph.LeadSpec{Next: "探测", Question: "是否可达", Potential: "高价值入口"},
+	})
+	require.NoError(t, err)
+	_, err = store.CreateNode(ctx, revisionNode("a-live", core.KindAction, explorationgraph.SourcePlanner, openState(), 7*time.Second))
+	require.NoError(t, err)
+	ok, err := store.ClaimAction(ctx, revisionTask, "a-live", "run-1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, a.applyOutcome(ctx, basis, viewBeforeStop, PlanOutcome{Stop: true}, "planning"))
+	assert.Zero(t, converged, "规划期间出现新线索，停止探索不落定")
+	assert.Equal(t, explorationgraph.StateRunning, stateIn(t, store, "a-live"), "停止探索未落定，不收回在途动作")
+	assert.False(t, a.conclusion.holds(mustSurface(t, a)), "新线索使停探结论失效：下一轮按新图面重判")
+
+	// 在途动作完结后按最新图面再判一次，图面未变且无未完结工作即收敛
+	ok, err = store.FinishAction(ctx, revisionTask, "a-live", "run-1", explorationgraph.StateCompleted, "")
+	require.NoError(t, err)
+	require.True(t, ok)
 	require.NoError(t, a.applyOutcome(ctx, basis, mustSurface(t, a), PlanOutcome{}, "planning"))
 	assert.Equal(t, 1, converged, "按新图面再判一次，没有未完结工作即收敛")
+}
+
+// 动作预算已用尽时，规划者跳过新一轮规划，等在途工作落定后由完成检测器收尾。
+func TestPlanRound_SkipsWhenActionBudgetReached(t *testing.T) {
+	a, store := revisionAgent(t)
+	ctx := context.Background()
+	_, err := store.CreateNode(ctx, revisionNode("a1", core.KindAction, explorationgraph.SourcePlanner, openState(), 5*time.Second))
+	require.NoError(t, err)
+	ok, err := store.ClaimAction(ctx, revisionTask, "a1", "run-1")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	calls := 0
+	a.actionBudget = 1
+	a.planner = &countingBudgetPlanner{onPlan: func() { calls++ }}
+	require.NoError(t, a.planRound(ctx))
+	assert.Zero(t, calls, "动作预算已达上限，不应再调用规划器")
+}
+
+type countingBudgetPlanner struct{ onPlan func() }
+
+func (p *countingBudgetPlanner) Plan(context.Context, *explorationgraph.Store, string, PlanRequest) (PlanOutcome, error) {
+	p.onPlan()
+	return PlanOutcome{}, nil
 }
 
 func mustSurface(t *testing.T, a *Agent) explorationgraph.Surface {

@@ -430,11 +430,9 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	// 图工具经 ctx 取 task_id（类型化 key；工具侧用 taskIDFromContext 读取）
 	ctx = WithTaskID(ctx, taskID)
 
-	// 构建中间件链：防止重复规划、无进展、目标偏离
+	// 构建中间件链：按「工具+参数」指纹拦截原地打转（连续工具失败止损由 runtime 内置）。
 	middlewareChain := runtime.NewMiddlewareChain(
-		runtime.NewLoopDetectionMiddleware(8, 6),                 // 连续 8 次相同工具 / 6 次相似思考
-		runtime.NewProgressTrackingMiddleware(12),                // 12 轮无新输出终止（连续失败止损由 runtime 内置，阈值随下下发）
-		runtime.NewGoalAlignmentMiddleware(planCtx.Objective, 5), // 5 次偏离目标
+		runtime.NewLoopDetectionMiddleware(4, 6), // 滑动窗口内同一「工具+参数」重复 4 次 / 6 次相似思考
 	)
 
 	// 3. 跑 ReAct：SystemPrompt 定角色与输出契约，Objective 带状态摘要。

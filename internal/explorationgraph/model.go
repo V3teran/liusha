@@ -301,6 +301,20 @@ func (n *Node) IsFact() bool {
 	return n.Kind == core.KindObservation && n.VerificationStatus == nil
 }
 
+// IsInformative 判断节点是否是有实质信息量的观察：假设观察，或杂记（note）之外的事实观察。
+// 动作零观察完结时系统补的执行总结落在 CategoryNote；线索结算与经验沉淀共用本口径，不把
+// 兜底总结当作动作的有效产出。
+func (n *Node) IsInformative() bool {
+	if !n.IsObservation() {
+		return false
+	}
+	if n.IsHypothesis() {
+		return true
+	}
+	cat := n.Category()
+	return cat != CategoryNote && cat != ""
+}
+
 // HasVerificationStatus 判断节点是否是处于 status 的假设观察。
 func (n *Node) HasVerificationStatus(status VerificationStatus) bool {
 	return n.IsHypothesis() && *n.VerificationStatus == status

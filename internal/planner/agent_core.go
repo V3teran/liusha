@@ -64,6 +64,10 @@ type Agent struct {
 	planHardFailures int
 	planRetryAt      time.Time
 
+	// actionBudget 是动作预算（0 = 不限）：已执行动作达上限后不再启动新一轮规划，等在途动作与
+	// 待验证假设落定，由完成检测器按预算收尾——避免预算已满还白烧规划调用。
+	actionBudget int
+
 	// planBackoffBase 是冷却时长的起点（缺省 5 秒，见 planBackoff）；测试把它调小。
 	planBackoffBase time.Duration
 }
@@ -78,6 +82,7 @@ type AgentConfig struct {
 	Logger        zerolog.Logger
 	PollInterval  time.Duration                                         // 默认 10s
 	FunctionTools []string                                              // function_tools 白名单（agent 配置；nil=拒绝，[]=空集，["*"]=全量）
+	ActionBudget  int                                                   // 动作预算（0 = 不限；用尽后停止新规划，等待在途工作落定）
 	OnConverged   func(reason string, basis explorationgraph.GoalBasis) // 收敛通知（必填：任务结束靠它）
 	// Activity 把规划失败后的冷却期登记到所属 run 的存活心跳（nil = 不登记）：冷却是有期限的
 	// 等待，不是停摆，见 holdCooldown。
@@ -98,6 +103,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		eventBus:      cfg.EventBus,
 		logger:        cfg.Logger.With().Str("agent", "planner").Logger(),
 		functionTools: cfg.FunctionTools,
+		actionBudget:  cfg.ActionBudget,
 		activity:      cfg.Activity,
 		pollInterval:  cfg.PollInterval,
 		onConverged:   cfg.OnConverged,
