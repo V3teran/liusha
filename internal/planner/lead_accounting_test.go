@@ -145,6 +145,7 @@ func TestAccountLeads_ReportsInvalidDispositions(t *testing.T) {
 	})
 	assert.Equal(t, []string{
 		"L9：不是「待深挖的线索」里的编号",
+		"L2、L9：一个动作的 pursues 只写一个编号：要同时推进这两条线索，排两个动作各自认领",
 		"L2：被重复交代：一条线索本轮只由一个动作跟进、只交代一次——多出的认领去掉 pursues",
 		"L4：decision 只能是 close 或 leave",
 		"L0：不是「待深挖的线索」里的编号",

@@ -80,6 +80,16 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 			}
 			plan.claims[i] = append(plan.claims[i], ids...)
 		}
+		// 一个动作只认领一条线索：写两个编号（不同行）必然造成其中一条被重复交代，追问报错
+		// 文案只针对单条看不出这一点。要同时推进两条线索就排两个动作，各自认领各自的那条。
+		if len(action.Pursues) > 1 {
+			handles := make([]string, 0, len(action.Pursues))
+			for _, handle := range action.Pursues {
+				handles = append(handles, canonical(leadPrefix, handle))
+			}
+			plan.problems = append(plan.problems, planningProblem{strings.Join(handles, "、"),
+				"一个动作的 pursues 只写一个编号：要同时推进这两条线索，排两个动作各自认领"})
+		}
 	}
 
 	for _, d := range resp.Leads {
