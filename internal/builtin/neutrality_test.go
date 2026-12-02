@@ -151,46 +151,108 @@ func TestPlannerCharterCoversRefuteReasons(t *testing.T) {
 	}
 }
 
-// 核心包不得 import 业务领域或 Web 专有包：领域扩展只由上层装配处（如 internal/runner）
-// 通过接口与回调注入。词表扫描拦不住结构耦合，由本测试在源码依赖层守住。
+// 核心包不得直接或传递依赖业务领域、Web 专有或具体工具实现包：领域扩展只由上层装配处
+// （如 internal/runner）通过接口与回调注入。词表扫描拦不住结构耦合，由本测试在源码
+// 传递依赖图上守住。
 func TestCorePackagesDoNotImportDomainPackages(t *testing.T) {
+	const modulePrefix = "github.com/V3teran/liusha/internal/"
 	corePackages := []string{
 		"planner", "executor", "evaluator", "monitor", "cognition",
 		"explorationgraph", "framework", "repro", "distill", "scenario",
 	}
-	forbiddenImports := []string{
-		"github.com/V3teran/liusha/internal/finding",
-		"github.com/V3teran/liusha/internal/httprepro",
-		"github.com/V3teran/liusha/internal/credential",
-		"github.com/V3teran/liusha/internal/traffic",
-		"github.com/V3teran/liusha/internal/proxy",
+	forbiddenExact := map[string]bool{
+		"tools": true, // 具体工具实现包（含 Web/凭证/流量工具）；tools/manifest 仅为配置清单，不在此列
 	}
-	for _, pkg := range corePackages {
-		root := filepath.Join("..", pkg)
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return err
+	forbiddenPrefixes := []string{
+		"finding", "httprepro", "credential", "traffic", "proxy", "sandbox",
+	}
+	isForbidden := func(relPkg string) bool {
+		if forbiddenExact[relPkg] {
+			return true
+		}
+		for _, prefix := range forbiddenPrefixes {
+			if relPkg == prefix || strings.HasPrefix(relPkg, prefix+"/") {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 缓存每个内部子包的直接内部依赖，递归展开核对传递依赖。
+	directCache := map[string][]string{}
+	directImports := func(relPkg string) ([]string, error) {
+		if deps, ok := directCache[relPkg]; ok {
+			return deps, nil
+		}
+		dir := filepath.Join("..", filepath.FromSlash(relPkg))
+		entries, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{}
+		var deps []string
+		for _, path := range entries {
+			if strings.HasSuffix(path, "_test.go") {
+				continue
 			}
 			fset := token.NewFileSet()
 			file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			for _, imp := range file.Imports {
 				val, err := strconv.Unquote(imp.Path.Value)
-				if err != nil {
+				if err != nil || !strings.HasPrefix(val, modulePrefix) {
 					continue
 				}
-				for _, bad := range forbiddenImports {
-					if val == bad || strings.HasPrefix(val, bad+"/") {
-						t.Errorf("核心包源码 %s 禁止引用领域包 %s（应经装配处注入接口）", path, val)
+				target := strings.TrimPrefix(val, modulePrefix)
+				if !seen[target] {
+					seen[target] = true
+					deps = append(deps, target)
+				}
+			}
+		}
+		directCache[relPkg] = deps
+		return deps, nil
+	}
+
+	// 列出每个核心目录树下的全部 Go 包，检查其直接与传递依赖链。
+	for _, rootPkg := range corePackages {
+		rootDir := filepath.Join("..", rootPkg)
+		err := filepath.WalkDir(rootDir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || !d.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel("..", path)
+			if err != nil {
+				return err
+			}
+			startPkg := filepath.ToSlash(rel)
+			visited := map[string]bool{startPkg: true}
+			queue := [][]string{{startPkg}}
+			for len(queue) > 0 {
+				chain := queue[0]
+				queue = queue[1:]
+				deps, err := directImports(chain[len(chain)-1])
+				if err != nil {
+					return err
+				}
+				for _, dep := range deps {
+					nextChain := append(append([]string(nil), chain...), dep)
+					if isForbidden(dep) {
+						t.Errorf("核心包依赖链触及领域/工具实现包：%s", strings.Join(nextChain, " → "))
+						continue
+					}
+					if !visited[dep] {
+						visited[dep] = true
+						queue = append(queue, nextChain)
 					}
 				}
 			}
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("扫描 %s: %v", root, err)
+			t.Fatalf("扫描 %s: %v", rootDir, err)
 		}
 	}
 }

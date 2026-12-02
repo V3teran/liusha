@@ -492,12 +492,10 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	if len(added) > 0 {
 		e.logger.Info().Int("count", len(added)).Msg("规划期间出现了新的待深挖线索，留待下一轮交代")
 	}
-	leads := accountLeads(planCtx, response)
-	directions := accountDirections(taskID, planCtx, response)
-	problems := append(leads.describe(), directions.describe()...)
+	leads, directions, problems := accountRound(taskID, planCtx, response)
 	if len(problems) > 0 {
 		var err error
-		response, result, leads, directions, err = e.completeAccounting(ctx, provider, systemPrompt, taskID, result, response, leads, directions, planCtx)
+		response, result, leads, directions, problems, err = e.completeAccounting(ctx, provider, systemPrompt, taskID, result, response, leads, directions, problems, planCtx)
 		if err != nil {
 			e.finishRound(ctx, result, planningNarrative(*response, directions))
 			return PlanOutcome{}, err
@@ -508,8 +506,8 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 			e.logger.Info().Str("reasoning", response.Reasoning).Msg("LLM 在追问后判定停止探索")
 			return PlanOutcome{Stop: true}, nil
 		}
-		if remaining := append(leads.describe(), directions.describe()...); len(remaining) > 0 {
-			e.logger.Warn().Strs("problems", remaining).Msg("追问之后仍有没有成立的交代，这些线索本轮留待、方向照常开着")
+		if len(problems) > 0 {
+			e.logger.Warn().Strs("problems", describeProblems(problems)).Msg("追问之后仍有没有成立的交代，这些线索本轮留待、方向照常开着")
 		}
 	}
 	e.finishRound(ctx, result, planningNarrative(*response, directions))

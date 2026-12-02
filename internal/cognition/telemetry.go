@@ -12,7 +12,6 @@ import (
 	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/toolinvocation"
-	"github.com/V3teran/liusha/internal/tools"
 )
 
 // toolRecordInterceptor returns a registry.Interceptor that records every tool
@@ -69,7 +68,7 @@ func (d *Deps) toolRecordInterceptor(agentRunID, taskID string, activity *execut
 				Msg("d.ToolCalls is nil, cannot record invocation")
 		}
 		// 进展打点：执行者看门狗的停摆判据（图上无输出 ≠ 卡死）
-		activity.Touch(tools.ActionIDFromContext(ctx))
+		activity.Touch(registry.ActionIDFromContext(ctx))
 		return res, err
 	}
 }

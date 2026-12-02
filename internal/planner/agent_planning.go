@@ -18,8 +18,11 @@ func (a *Agent) planActions(ctx context.Context) error {
 }
 
 // forcePlanActions 强制重规划：不看是否还有待执行动作、也不复用既有结论，带着理由立即
-// 规划一轮。
+// 规划一轮；动作预算已用尽时同样跳过，避免收尾期白烧规划调用。
 func (a *Agent) forcePlanActions(ctx context.Context, reasons []string) error {
+	if a.actionBudgetReached(ctx) {
+		return nil
+	}
 	return a.untilGoalStable(ctx, "强制重规划", func(ctx context.Context) error {
 		basis, view, err := a.planningBasis(ctx)
 		if err != nil {

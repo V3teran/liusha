@@ -135,6 +135,13 @@ func TestBreadth_CountsLinesByExecutedActions(t *testing.T) {
 	assert.Equal(t, 1, b.Lines, "只有 d1 下有在办动作")
 	assert.Equal(t, 2, b.RecentLines, "最近了结的动作分属 d1 与根目标")
 	assert.Equal(t, 25*time.Minute, b.SingleLineFor.Truncate(time.Minute), "自别的路线（a3）收尾起只剩 d1")
+
+	// 最近 10 个已了结动作分属 3 条路线时，RecentLines 必须如实算出 3（不能在遇到第一条不同路线时提前 break 封顶为 2）。
+	seedWithEdges(t, store, endedAction("a6", StateCompleted, t0.Add(15*time.Minute)), generates("d2", "a6"))
+	b, err = store.Breadth(context.Background(), revTask, t0.Add(50*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, 3, b.RecentLines, "最近了结的动作分属 d1、d2 与根目标三条路线")
+	assert.Equal(t, 25*time.Minute, b.SingleLineFor.Truncate(time.Minute), "单线时长仍自最近一次别的路线（a3）收尾算起")
 }
 
 // 从来只有一条路线时，单线的时长从它名下最早的那个动作排出算起；没有已了结的动作就没有时长。

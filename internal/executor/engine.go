@@ -19,7 +19,6 @@ import (
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/scenario"
 	"github.com/V3teran/liusha/internal/skill"
-	"github.com/V3teran/liusha/internal/tools"
 	"github.com/V3teran/liusha/internal/tools/manifest"
 )
 
@@ -142,8 +141,8 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 		Role:       "executor",
 	})
 
-	// 3. 设置 action 上下文（供工具使用）
-	ctx = tools.WithActionID(ctx, action.ID)
+	// 3. 设置 action 上下文（供工具与遥测拦截器使用）
+	ctx = registry.WithActionID(ctx, action.ID)
 	// 一轮 = 一个动作：本轮的工具过程事件与终稿带同一个轮次标识（执行者并行跑多个动作）
 	ctx = reasoning.BeginRound(ctx)
 

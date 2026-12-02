@@ -108,8 +108,9 @@ func (s *Store) Directions(ctx context.Context, taskID string) ([]Direction, err
 		return nil, fmt.Errorf("读取边: %w", err)
 	}
 	index := newDirectionIndex(directions, actions, observations, edges)
+	leads := deriveLeads(observations, actions, edges)
 	for i := range directions {
-		directions[i].situate(i, actions, observations, edges, index)
+		directions[i].situate(i, actions, observations, leads, index)
 	}
 	return directions, nil
 }
@@ -182,7 +183,7 @@ func (x directionIndex) of(actionID string) (int, bool) {
 
 // situate 按图填上排在第 position 个的方向的处境：名下动作与在办数、最近一次进展、名下待深挖
 // 的线索与待验证的假设、坐实的结果。
-func (d *Direction) situate(position int, actions, observations []Node, edges []Edge, index directionIndex) {
+func (d *Direction) situate(position int, actions, observations []Node, leads []Lead, index directionIndex) {
 	for i := range actions {
 		a := &actions[i]
 		j, ok := index.of(a.ID)
@@ -215,7 +216,7 @@ func (d *Direction) situate(position int, actions, observations []Node, edges []
 			d.Results++
 		}
 	}
-	for _, lead := range deriveLeads(observations, actions, edges) {
+	for _, lead := range leads {
 		if j, ok := index.of(lead.ProducerID); ok && j == position && lead.Pending() {
 			d.OpenLeads++
 		}
@@ -299,21 +300,23 @@ func (s *Store) Breadth(ctx context.Context, taskID string, now time.Time) (Brea
 	}
 	slices.SortStableFunc(ended, func(x, y Node) int { return y.UpdatedAt.Compare(x.UpdatedAt) })
 
+	// 1. 最近 recentActions 个已了结动作分属几条路线（必须完整遍历窗口，不能遇第一条不同路线就停）
+	recent := make(map[string]bool)
+	for i := 0; i < len(ended) && i < recentActions; i++ {
+		recent[line(ended[i].ID)] = true
+	}
+	b.RecentLines = len(recent)
+
+	// 2. 单线持续时长：自最近一次别的路线收尾算起；从来只有一条路线时从最早动作排出算起
 	latest := line(ended[0].ID)
 	since := ended[0].CreatedAt
-	recent := make(map[string]bool)
-	for i, a := range ended {
-		if i < recentActions {
-			recent[line(a.ID)] = true
-		}
+	for _, a := range ended {
 		if line(a.ID) != latest {
-			// 最近一次别的路线收尾：单线的局面从它之后算起
 			since = a.UpdatedAt
 			break
 		}
 		since = a.CreatedAt
 	}
-	b.RecentLines = len(recent)
 	if d := now.Sub(since); d > 0 {
 		b.SingleLineFor = d
 	}

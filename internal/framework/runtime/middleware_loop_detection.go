@@ -102,6 +102,10 @@ func (m *LoopDetectionMiddleware) detectToolLoop(state *IterationState) *StopSig
 	return nil
 }
 
+// minThoughtRunes 是参与思维循环比对的最小字符数：过滤「继续测试」「下一步」等简短过渡句，
+// 防止精简风格的模型配合不同参数的工具调用时被误判成思维循环。
+const minThoughtRunes = 20
+
 // detectThoughtLoop 检测思维内容循环。
 func (m *LoopDetectionMiddleware) detectThoughtLoop(state *IterationState) *StopSignal {
 	recentThoughts := state.RecentThoughts
@@ -109,6 +113,11 @@ func (m *LoopDetectionMiddleware) detectThoughtLoop(state *IterationState) *Stop
 		return nil
 	}
 	lastN := recentThoughts[len(recentThoughts)-m.MaxConsecutiveSimilarThoughts:]
+	for _, t := range lastN {
+		if len([]rune(strings.TrimSpace(t))) < minThoughtRunes {
+			return nil
+		}
+	}
 
 	similarCount := 0
 	for i := 0; i < len(lastN)-1; i++ {

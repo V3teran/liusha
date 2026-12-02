@@ -97,6 +97,19 @@ func TestLoopDetectionMiddleware_ChineseThoughtSimilarity(t *testing.T) {
 	if signal != nil && signal.ShouldStop {
 		t.Fatalf("正常推进的中文思考不应误报思维循环: %+v", signal)
 	}
+
+	// 简短过渡语（不足 minThoughtRunes）配合不同工具调用不误报思维循环。
+	shortFillers := &IterationState{
+		Iteration:      4,
+		RecentThoughts: []string{"继续测试", "继续测试", "继续测试", "继续测试"},
+	}
+	signal, err = m.AfterIteration(context.Background(), shortFillers)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if signal != nil && signal.ShouldStop {
+		t.Fatalf("简短过渡语不应误报思维循环: %+v", signal)
+	}
 }
 
 // buildIterationState 按时间正序（旧 → 新）收集调用指纹与思考，并在正文为空时取扩展思考。

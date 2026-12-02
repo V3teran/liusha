@@ -59,12 +59,19 @@ func TestGraphReadTool_OnDemandDeepInspection(t *testing.T) {
 
 	tool := NewGraphReadTool(store)
 
-	// 1. 按类分页查看已完成动作（含指令原文与所属方向）
-	res, err := tool.Execute(ctx, json.RawMessage(`{"kind":"action","direction_id":"d1","offset":0,"limit":10}`))
+	// 1. 按类分页查看已完成动作（含指令原文与所属方向；挂在根目标下的动作不误标为方向）
+	res, err := tool.Execute(ctx, json.RawMessage(`{"kind":"action","offset":0,"limit":10}`))
 	require.NoError(t, err)
 	require.Empty(t, res.Error)
 	assert.Contains(t, res.Output, "步骤一：读配置")
 	assert.Contains(t, res.Output, "[方向:d1]")
+	assert.Contains(t, res.Output, "步骤二：查接口")
+	assert.NotContains(t, res.Output, "[方向:root]", "根目标不是派生方向，不能标为所属方向")
+
+	res, err = tool.Execute(ctx, json.RawMessage(`{"kind":"action","direction_id":"d1","offset":0,"limit":10}`))
+	require.NoError(t, err)
+	require.Empty(t, res.Error)
+	assert.Contains(t, res.Output, "步骤一：读配置")
 	assert.NotContains(t, res.Output, "步骤二：查接口", "按方向筛选只返回该方向下的动作")
 
 	// 2. 查看线索明细（含三样）与假设明细（含反驳原因与评估说明）
