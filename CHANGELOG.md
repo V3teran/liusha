@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.17.1](https://github.com/V3teran/liusha/compare/v0.17.0...v0.17.1) (2026-12-02)
+
+
+### 问题修复
+
+* **release:** GitHub Release 页面的破坏性变更标题也改为中文 ([c4df59a](https://github.com/V3teran/liusha/commit/c4df59a5ed3051ac282d101d9fa644019c02d91c))
+* **release:** GitHub Release 页面的破坏性变更标题也改为中文 ([5df66dd](https://github.com/V3teran/liusha/commit/5df66dd302256081554dcac1e64a90a0a9ad5226))
+
 ## [0.17.0](https://github.com/V3teran/liusha/compare/v0.16.3...v0.17.0) (2026-12-02)
 
 
