@@ -9,14 +9,29 @@ import (
 	"github.com/V3teran/liusha/internal/cognition"
 	"github.com/V3teran/liusha/internal/config"
 	"github.com/V3teran/liusha/internal/corpus"
+	"github.com/V3teran/liusha/internal/evaluator"
+	"github.com/V3teran/liusha/internal/finding"
+	"github.com/V3teran/liusha/internal/httprepro"
+	"github.com/V3teran/liusha/internal/registry"
+	"github.com/V3teran/liusha/internal/repro"
 	"github.com/V3teran/liusha/internal/sandbox"
 	"github.com/V3teran/liusha/internal/scenario"
+	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/task"
+	"github.com/V3teran/liusha/internal/tools"
 )
 
-// runCognition 把 handler 依赖组装成 cognition.Deps 并驱动认知循环。
-// 循环本体（四 Agent 装配/任务行监视/完成检测）在 internal/cognition——
-// 装配链是历史 bug 高发区，独立成包后可脱离 asynq/handler 单测。
+// SandboxListener 是沙盒对外可达性契约（config sandbox 组启动期快照）：监听段与回连地址。
+// 注入 command_run 工具描述——LLM 必须知道「绑哪个端口段、载荷里回连地址写什么」，回连与托管
+// 才可达。PortCount 0 = 未发布。
+type SandboxListener struct {
+	PortStart    int
+	PortCount    int
+	CallbackHost string
+}
+
+// runCognition 装配本次部署的领域扩展（工具集、http 复现通道、漏洞台账交付管道）并驱动领域中立
+// 的认知循环。核心循环（internal/cognition）不依赖任何渗透测试/Web 领域包，扩展统一在此注入。
 func (h *Handler) runCognition(
 	ctx context.Context,
 	taskLogger zerolog.Logger,
@@ -25,35 +40,76 @@ func (h *Handler) runCognition(
 ) (cognition.Report, error) {
 	limits := h.runLimits(ctx, taskLogger)
 	comp, rt := limits.Compaction, limits.Runtime
+
+	buildTools := func(skillsView skill.Reader, names []string) []registry.Tool {
+		return tools.BuildTools(tools.Deps{
+			TaskID:                 tk.ID,
+			AssignmentID:           tk.AssignmentID,
+			AgentRunID:             agentRunID,
+			Host:                   host,
+			Logger:                 taskLogger,
+			Tasks:                  h.Tasks,
+			Corpus:                 h.Corpus,
+			CorpusScope:            corpusScope(tk),
+			WebSearch:              h.WebSearch,
+			ProxyStore:             h.ProxyStore,
+			AgentStore:             h.AgentStore,
+			Creds:                  h.Creds,
+			Sandbox:                h.Sandbox,
+			Skills:                 skillsView,
+			RunSeq:                 runSeq,
+			StepToolTimeoutSeconds: rt.StepToolTimeoutSeconds,
+			OutputWindowBytes:      rt.ToolOutputWindowBytes,
+			ListenerPortStart:      h.SandboxListener.PortStart,
+			ListenerPortCount:      h.SandboxListener.PortCount,
+			CallbackHost:           h.SandboxListener.CallbackHost,
+		}, names)
+	}
+
+	claimSink := finding.NewClaimSink(h.Findings, agentRunID).
+		WithTaskHostFallback(func(ctx context.Context, taskID string) (string, error) {
+			t, err := h.Tasks.GetByID(ctx, taskID)
+			if err != nil {
+				return "", err
+			}
+			return t.TargetHost, nil
+		})
+	if conversationID != "" {
+		claimSink = claimSink.WithObserver(func(octx context.Context, f finding.Finding) {
+			cognition.EmitTimelineEvent(octx, h.Conversations, h.EventPublisher, taskLogger, conversationID, map[string]any{
+				"kind":       "finding",
+				"agent_name": "evaluator",
+				"summary":    f.Summary,
+				"severity":   f.Severity,
+				"host":       f.Host,
+				"target":     f.Target,
+			})
+		})
+	}
+
 	return cognition.Run(ctx, &cognition.Deps{
-		AssignmentID: tk.AssignmentID,
-		AgentRunID:   agentRunID,
-		Scenario:     scenarioBlock(tk),
-		Graph:        h.Graph,
-		EventBus:     h.EventBus,
-		CfgStore:     h.CfgStore,
-		Router:       h.Router,
-		Logger:       taskLogger,
+		AgentRunID: agentRunID,
+		Scenario:   scenarioBlock(tk),
+		Graph:      h.Graph,
+		EventBus:   h.EventBus,
+		CfgStore:   h.CfgStore,
+		Router:     h.Router,
+		Logger:     taskLogger,
 
-		// 沙盒命令带上 run 的序号（见 cognition.Deps.RunSeq）
-		RunSeq: runSeq,
-
-		Skills:        h.Skills,
-		ToolsManifest: h.ToolsManifest,
-		Installed:     installed,
-		Creds:         h.Creds,
+		Skills:            h.Skills,
+		ToolsManifest:     h.ToolsManifest,
+		BuildTools:        buildTools,
+		FunctionInstalled: func(name string) bool { return tools.FunctionInstalled(installed, name) },
+		CLIInstalled:      func(name string) bool { return tools.CLIInstalled(installed, name) },
+		Repro:             repro.NewRegistry(httprepro.Kind{}),
+		Replayers: map[string]evaluator.Replayer{
+			httprepro.Name: httprepro.NewReplayer().WithCredentials(h.Creds, host),
+		},
+		ClaimSink: claimSink,
 
 		ToolCalls: h.ToolCalls,
 		Tasks:     h.Tasks,
 		Runs:      h.AgentRuns,
-
-		Findings:    h.Findings,
-		Corpus:      h.Corpus,
-		CorpusScope: corpusScope(tk),
-
-		WebSearch:  h.WebSearch,
-		ProxyStore: h.ProxyStore,
-		AgentStore: h.AgentStore,
 
 		MaxActionsPerTask:       h.RunnerCfg.MaxActionsPerTask,
 		ActionParallelism:       h.RunnerCfg.ActionParallelism,
@@ -71,12 +127,11 @@ func (h *Handler) runCognition(
 			StepToolTimeoutSeconds: rt.StepToolTimeoutSeconds,
 			ToolOutputWindowBytes:  rt.ToolOutputWindowBytes,
 		},
-		RunActivity:     h.Heartbeats,
-		SandboxListener: h.SandboxListener,
+		RunActivity: h.Heartbeats,
 
 		Conversations:  h.Conversations,
 		EventPublisher: h.EventPublisher,
-	}, tk.ID, host, conversationID, h.Sandbox)
+	}, tk.ID, conversationID)
 }
 
 // scenarioBlock 按任务行的场景快照渲染场景块（不查场景表：场景之后被改、删都不影响已建任务，

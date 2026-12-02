@@ -25,7 +25,6 @@ import (
 	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/bus"
 	"github.com/V3teran/liusha/internal/cachestore"
-	"github.com/V3teran/liusha/internal/cognition"
 	"github.com/V3teran/liusha/internal/config"
 	"github.com/V3teran/liusha/internal/configstore"
 	"github.com/V3teran/liusha/internal/conversation"
@@ -323,9 +322,9 @@ func newCorpus(store *corpus.Store, models *llmstore.Store, cipher *cryptx.Ciphe
 	return corpus.NewService(store, models.RetrievalModels(cipher), retrievalstatus.NewSink(rdb, logger), logger)
 }
 
-// resolveSandboxContract 解析沙盒对外可达性契约（监听段 + 回连地址），注入认知循环的工具契约。
+// resolveSandboxContract 解析沙盒对外可达性契约（监听段 + 回连地址），注入工具契约。
 // 段格式非法不致命：告警后按未提供处理（沙盒仍可用，仅无外部回连）。
-func resolveSandboxContract(cfg config.AppConfig, logger zerolog.Logger) cognition.SandboxListener {
+func resolveSandboxContract(cfg config.AppConfig, logger zerolog.Logger) runner.SandboxListener {
 	start, count, err := sandbox.ParseListenerPorts(cfg.Sandbox.ListenerPorts)
 	if err != nil {
 		logger.Warn().Err(err).Str("listener_ports", cfg.Sandbox.ListenerPorts).
@@ -349,7 +348,7 @@ func resolveSandboxContract(cfg config.AppConfig, logger zerolog.Logger) cogniti
 		Int("port_count", count).
 		Str("callback_host", host).
 		Msg("沙盒对外可达性契约已解析")
-	return cognition.SandboxListener{PortStart: start, PortCount: count, CallbackHost: host}
+	return runner.SandboxListener{PortStart: start, PortCount: count, CallbackHost: host}
 }
 
 // detectCallbackHost 取默认路由的源 IP 作为回连地址默认值。UDP Dial 不发包，仅让内核选路。

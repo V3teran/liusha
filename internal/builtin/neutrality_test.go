@@ -24,8 +24,9 @@ import (
 // domainTerms 是领域（当前部署：渗透测试）专有的词。只收不会出现在中立表述里的词。
 var domainTerms = []string{
 	"漏洞", "渗透", "攻击", "越权", "提权", "反弹", "靶机", "利用链", "打法",
+	"可利用", "流量", "webshell", "爆破", "后门", "木马",
 	"payload", "exploit", "xss", "sqli", "sql 注入", "sql注入", "sql syntax", "union select",
-	"ssrf", "cve-", "sqlmap", "nmap", "waf",
+	"ssrf", "cve-", "sqlmap", "nmap", "waf", "dvwa", "security=low", "admin/password",
 }
 
 func findDomainTerm(text string) string {
@@ -65,11 +66,11 @@ func TestContractsAreDomainNeutral(t *testing.T) {
 }
 
 // coreSources 是核心层里会产出 LLM 可见文本的源码（相对 internal/）。产品表层（闲聊、问答、
-// 意图分类、标题生成、漏洞台账）与 Web 专用工具（http_request、browser_drive、凭证、流量）
-// 保持渗透测试定位，不在此列。
+// 意图分类、标题生成、漏洞台账）与领域扩展（httprepro、http_request、browser_drive、凭证、
+// 流量）保持渗透测试定位，不在此列。
 var coreSources = []string{
 	"planner", "executor", "evaluator", "monitor", "cognition", "framework",
-	"explorationgraph", "reasoning", "repro", "httprepro", "distill", "skill",
+	"explorationgraph", "reasoning", "repro", "distill", "skill",
 	"websearch", "tools/websearch.go", "tools/corpus.go", "tools/skill.go", "tools/command.go", "scenario",
 }
 
@@ -146,6 +147,50 @@ func TestPlannerCharterCoversRefuteReasons(t *testing.T) {
 	} {
 		if !strings.Contains(charter, "`"+reason+"`") {
 			t.Errorf("规划者章程缺少反驳原因 %s 的处置", reason)
+		}
+	}
+}
+
+// 核心包不得 import 业务领域或 Web 专有包：领域扩展只由上层装配处（如 internal/runner）
+// 通过接口与回调注入。词表扫描拦不住结构耦合，由本测试在源码依赖层守住。
+func TestCorePackagesDoNotImportDomainPackages(t *testing.T) {
+	corePackages := []string{
+		"planner", "executor", "evaluator", "monitor", "cognition",
+		"explorationgraph", "framework", "repro", "distill", "scenario",
+	}
+	forbiddenImports := []string{
+		"github.com/V3teran/liusha/internal/finding",
+		"github.com/V3teran/liusha/internal/httprepro",
+		"github.com/V3teran/liusha/internal/credential",
+		"github.com/V3teran/liusha/internal/traffic",
+		"github.com/V3teran/liusha/internal/proxy",
+	}
+	for _, pkg := range corePackages {
+		root := filepath.Join("..", pkg)
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if err != nil {
+				return err
+			}
+			for _, imp := range file.Imports {
+				val, err := strconv.Unquote(imp.Path.Value)
+				if err != nil {
+					continue
+				}
+				for _, bad := range forbiddenImports {
+					if val == bad || strings.HasPrefix(val, bad+"/") {
+						t.Errorf("核心包源码 %s 禁止引用领域包 %s（应经装配处注入接口）", path, val)
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("扫描 %s: %v", root, err)
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/registry"
+	"github.com/V3teran/liusha/internal/textx"
 )
 
 // plannerCtxKey 是 planner 包内 context 值的类型化键（SA1029：禁止裸 string 键）。
@@ -28,7 +29,40 @@ func taskIDFromContext(ctx context.Context) string {
 	return v
 }
 
-// GraphReadTool 观察探索图状态
+const (
+	graphReadDefaultLimit = 40
+	graphReadMaxLimit     = 100
+)
+
+type graphReadInput struct {
+	NodeID           string `json:"node_id"`
+	Kind             string `json:"kind"`
+	DirectionID      string `json:"direction_id"`
+	IncludeCompleted *bool  `json:"include_completed"`
+	Offset           int    `json:"offset"`
+	Limit            int    `json:"limit"`
+}
+
+func (in graphReadInput) pageLimit() int {
+	switch {
+	case in.Limit <= 0:
+		return graphReadDefaultLimit
+	case in.Limit > graphReadMaxLimit:
+		return graphReadMaxLimit
+	default:
+		return in.Limit
+	}
+}
+
+func (in graphReadInput) pageOffset() int {
+	if in.Offset < 0 {
+		return 0
+	}
+	return in.Offset
+}
+
+// GraphReadTool 按需深挖探索图：查单个节点的完整内容与相邻关系，或按类/方向分页翻看状态
+// 摘要里被折叠的动作、事实、线索、假设与结果。
 type GraphReadTool struct {
 	registry.BaseTool
 	graph *explorationgraph.Store
@@ -46,12 +80,12 @@ func (t *GraphReadTool) Name() string { return "graph_read" }
 
 // ShortDesc 实现工具接口。
 func (t *GraphReadTool) ShortDesc() string {
-	return "观察探索图状态"
+	return "按需深挖探索图节点与折叠的历史条目"
 }
 
 // Desc 实现工具接口。
 func (t *GraphReadTool) Desc() string {
-	return "观察当前探索图状态（目标、Action、观察、发现）"
+	return "按需查看探索图：传 node_id 查单个节点的完整详情与相邻关系；传 kind/direction_id/offset/limit 分页翻看摘要里被折叠的动作、事实、线索、假设、方向与结果；不传参返回全图概览"
 }
 
 // Schema 实现工具接口。
@@ -59,110 +93,499 @@ func (t *GraphReadTool) Schema() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {
+			"node_id": {
+				"type": "string",
+				"description": "查看单个节点的完整详情与相邻边（填此项时忽略其余筛选参数）"
+			},
+			"kind": {
+				"type": "string",
+				"enum": ["objective", "action", "fact", "hypothesis", "lead", "result"],
+				"description": "按类分页列出明细；不填时返回全图概览"
+			},
+			"direction_id": {
+				"type": "string",
+				"description": "按方向（派生目标 ID）筛选该方向名下的动作与观察"
+			},
 			"include_completed": {
 				"type": "boolean",
-				"description": "是否包含已完成的 Action（默认 false）"
+				"description": "列出动作时是否包含已完成动作（kind=action 时默认 true，概览时默认 false）"
+			},
+			"offset": {
+				"type": "integer",
+				"description": "分页起始下标（从 0 起）"
+			},
+			"limit": {
+				"type": "integer",
+				"description": "单次最多返回条数（默认 40，上限 100）"
 			}
 		}
 	}`)
 }
 
-// Execute 实现工具接口：汇总探索图当前状态。
+// Execute 实现工具接口：按入参路由到单节点详情、按类分页明细或全图概览。
 func (t *GraphReadTool) Execute(ctx context.Context, argsJSON json.RawMessage) (registry.ToolResult, error) {
 	taskID := taskIDFromContext(ctx)
 	if taskID == "" {
 		return registry.ToolResult{Error: "task_id not in context"}, nil
 	}
 
-	var input struct {
-		IncludeCompleted bool `json:"include_completed"`
-	}
-	if err := json.Unmarshal(argsJSON, &input); err != nil {
-		return registry.ToolResult{Error: fmt.Sprintf("parse args: %v", err)}, nil
+	var input graphReadInput
+	if len(argsJSON) > 0 {
+		if err := json.Unmarshal(argsJSON, &input); err != nil {
+			return registry.ToolResult{Error: fmt.Sprintf("parse args: %v", err)}, nil
+		}
 	}
 
-	// 查询目标
-	objectives, err := t.graph.ListNodesByKind(ctx, taskID, core.KindObjective)
+	if id := strings.TrimSpace(input.NodeID); id != "" {
+		return t.readNodeDetail(ctx, taskID, id), nil
+	}
+	if kind := strings.ToLower(strings.TrimSpace(input.Kind)); kind != "" {
+		return t.readByKind(ctx, taskID, kind, input), nil
+	}
+	return t.readOverview(ctx, taskID, input), nil
+}
+
+// readNodeDetail 读取单个节点的完整详情与其相邻边（所属方向、认领的线索、产出的观察/结果）。
+func (t *GraphReadTool) readNodeDetail(ctx context.Context, taskID, nodeID string) registry.ToolResult {
+	node, err := t.graph.GetNode(ctx, nodeID)
 	if err != nil {
-		return registry.ToolResult{Error: fmt.Sprintf("load objectives: %v", err)}, nil
+		return registry.ToolResult{Error: fmt.Sprintf("读取节点 %s 失败: %v", nodeID, err)}
 	}
-
-	// 查询 Action
-	actions, err := t.graph.ListNodesByKind(ctx, taskID, core.KindAction)
+	if node == nil || node.TaskID != taskID {
+		return registry.ToolResult{Error: fmt.Sprintf("节点 %s 不属于当前任务", nodeID)}
+	}
+	edges, err := t.graph.ListEdgesByTask(ctx, taskID)
 	if err != nil {
-		return registry.ToolResult{Error: fmt.Sprintf("load actions: %v", err)}, nil
+		return registry.ToolResult{Error: fmt.Sprintf("读取边失败: %v", err)}
+	}
+	allNodes, err := t.graph.ListNodesByTask(ctx, taskID, "")
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("读取节点集失败: %v", err)}
+	}
+	byID := make(map[string]explorationgraph.Node, len(allNodes))
+	for _, n := range allNodes {
+		byID[n.ID] = n
 	}
 
-	// 过滤已完成的 Action
-	if !input.IncludeCompleted {
-		var filtered []explorationgraph.Node
-		for _, action := range actions {
-			if action.State != nil && *action.State != explorationgraph.StateCompleted {
-				filtered = append(filtered, action)
+	var b strings.Builder
+	fmt.Fprintf(&b, "## 节点详情 [%s]\n", node.ID)
+	fmt.Fprintf(&b, "- 类型: %s\n", node.Kind)
+	if node.State != nil {
+		fmt.Fprintf(&b, "- 状态: %s\n", *node.State)
+	}
+	if node.StateReason != nil && *node.StateReason != "" {
+		fmt.Fprintf(&b, "- 状态原因: %s\n", *node.StateReason)
+	}
+	if node.VerificationStatus != nil {
+		fmt.Fprintf(&b, "- 验证状态: %s\n", *node.VerificationStatus)
+		if r := node.RefuteReason(); r != "" {
+			fmt.Fprintf(&b, "- 反驳原因: %s\n", r)
+		}
+		if d := node.RefuteDetail(); d != "" {
+			fmt.Fprintf(&b, "- 评估说明: %s\n", d)
+		}
+	}
+	if node.Lead != nil {
+		fmt.Fprintf(&b, "- 线索: 下一步=%s；弄清=%s；换来=%s\n", node.Lead.Next, node.Lead.Question, node.Lead.Potential)
+	}
+	if node.LeadClosed != nil {
+		fmt.Fprintf(&b, "- 线索关闭: %s（%s）\n", closureLabel(node.LeadClosed.Kind), node.LeadClosed.Reason)
+	}
+	fmt.Fprintf(&b, "- 内容: %s\n", string(node.Content))
+
+	var incoming, outgoing []string
+	for _, e := range edges {
+		if e.DstID == nodeID {
+			if src, ok := byID[e.SrcID]; ok {
+				incoming = append(incoming, fmt.Sprintf("[%s] (%s) %s —[%s]→ 本节点", src.ID, src.Kind, compactNodeText(src), e.Rel))
 			}
 		}
-		actions = filtered
+		if e.SrcID == nodeID {
+			if dst, ok := byID[e.DstID]; ok {
+				outgoing = append(outgoing, fmt.Sprintf("本节点 —[%s]→ [%s] (%s) %s", e.Rel, dst.ID, dst.Kind, compactNodeText(dst)))
+			}
+		}
 	}
+	if len(incoming) > 0 {
+		b.WriteString("\n### 上游来路\n")
+		for _, line := range incoming {
+			b.WriteString("- " + line + "\n")
+		}
+	}
+	if len(outgoing) > 0 {
+		b.WriteString("\n### 下游产出与关联\n")
+		for _, line := range outgoing {
+			b.WriteString("- " + line + "\n")
+		}
+	}
+	return registry.ToolResult{Output: b.String()}
+}
 
-	// 查询发现（经判定坐实的主张）
-	findings, err := t.graph.ListNodesByKind(ctx, taskID, core.KindResult)
+// readByKind 按单一类别分页列出明细，兑现摘要折叠时「用 graph_read 深挖」的指引。
+func (t *GraphReadTool) readByKind(ctx context.Context, taskID, kind string, in graphReadInput) registry.ToolResult {
+	switch kind {
+	case "objective":
+		return t.readObjectives(ctx, taskID, in)
+	case "action":
+		return t.readActions(ctx, taskID, in, true)
+	case "fact":
+		return t.readFacts(ctx, taskID, in)
+	case "hypothesis":
+		return t.readHypotheses(ctx, taskID, in)
+	case "lead":
+		return t.readLeads(ctx, taskID, in)
+	case "result":
+		return t.readResults(ctx, taskID, in)
+	default:
+		return registry.ToolResult{Error: fmt.Sprintf("未知 kind %q（可选: objective/action/fact/hypothesis/lead/result）", kind)}
+	}
+}
+
+func (t *GraphReadTool) readObjectives(ctx context.Context, taskID string, in graphReadInput) registry.ToolResult {
+	objectives, err := t.graph.ListNodesByKind(ctx, taskID, core.KindObjective)
 	if err != nil {
-		return registry.ToolResult{Error: fmt.Sprintf("load findings: %v", err)}, nil
+		return registry.ToolResult{Error: fmt.Sprintf("load objectives: %v", err)}
 	}
+	shown, start, total := paginate(objectives, in.pageOffset(), in.pageLimit())
+	var b strings.Builder
+	fmt.Fprintf(&b, "## 目标与方向（共 %d，显示 %d–%d）\n\n", total, start, start+len(shown))
+	for _, obj := range shown {
+		role := "方向"
+		if !obj.IsDerivedObjective() {
+			role = "根目标"
+		}
+		line := fmt.Sprintf("- [%s] [%s·%s] %s", obj.ID, role, nodeStateText(obj.State), objectiveDescription(obj))
+		if obj.StateReason != nil && *obj.StateReason != "" {
+			line += "（原因：" + *obj.StateReason + "）"
+		}
+		b.WriteString(line + "\n")
+	}
+	return registry.ToolResult{Output: b.String()}
+}
 
-	// 查询已确认的世界状态（事实观察）
+func (t *GraphReadTool) readActions(ctx context.Context, taskID string, in graphReadInput, defaultIncludeCompleted bool) registry.ToolResult {
+	actions, err := t.graph.ListNodesByKind(ctx, taskID, core.KindAction)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("load actions: %v", err)}
+	}
+	edges, err := t.graph.ListEdgesByTask(ctx, taskID)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("load edges: %v", err)}
+	}
+	owners := actionOwnerMap(edges)
+	includeCompleted := defaultIncludeCompleted
+	if in.IncludeCompleted != nil {
+		includeCompleted = *in.IncludeCompleted
+	}
+	dirFilter := strings.TrimSpace(in.DirectionID)
+	filtered := make([]explorationgraph.Node, 0, len(actions))
+	for _, a := range actions {
+		if !includeCompleted && a.State != nil && *a.State == explorationgraph.StateCompleted {
+			continue
+		}
+		if dirFilter != "" && owners[a.ID] != dirFilter {
+			continue
+		}
+		filtered = append(filtered, a)
+	}
+	shown, start, total := paginate(filtered, in.pageOffset(), in.pageLimit())
+	var b strings.Builder
+	fmt.Fprintf(&b, "## 动作明细（共 %d，显示 %d–%d）\n\n", total, start, start+len(shown))
+	for _, a := range shown {
+		dirTag := ""
+		if d := owners[a.ID]; d != "" {
+			dirTag = fmt.Sprintf(" [方向:%s]", d)
+		}
+		line := fmt.Sprintf("- [%s] [%s]%s %s", a.ID, nodeStateText(a.State), dirTag, actionInstruction(a))
+		if a.StateReason != nil && *a.StateReason != "" {
+			line += "（原因：" + textx.TruncateRunes(*a.StateReason, reasonClampRunes, "…") + "）"
+		}
+		b.WriteString(line + "\n")
+	}
+	return registry.ToolResult{Output: b.String()}
+}
+
+func (t *GraphReadTool) readFacts(ctx context.Context, taskID string, in graphReadInput) registry.ToolResult {
 	observations, err := t.graph.ListNodesByKind(ctx, taskID, core.KindObservation)
 	if err != nil {
-		return registry.ToolResult{Error: fmt.Sprintf("load observations: %v", err)}, nil
+		return registry.ToolResult{Error: fmt.Sprintf("load observations: %v", err)}
+	}
+	allowedObs, err := t.directionObservationSet(ctx, taskID, in.DirectionID)
+	if err != nil {
+		return registry.ToolResult{Error: err.Error()}
 	}
 	var facts []explorationgraph.Node
 	for _, obs := range observations {
-		if obs.IsFact() {
-			facts = append(facts, obs)
+		if !obs.IsFact() {
+			continue
 		}
+		if allowedObs != nil && !allowedObs[obs.ID] {
+			continue
+		}
+		facts = append(facts, obs)
+	}
+	shown, start, total := paginate(facts, in.pageOffset(), in.pageLimit())
+	var b strings.Builder
+	fmt.Fprintf(&b, "## 已确认事实（共 %d，显示 %d–%d）\n\n", total, start, start+len(shown))
+	for _, f := range shown {
+		leadMark := ""
+		if f.IsLead() {
+			leadMark = " [线索]"
+		}
+		fmt.Fprintf(&b, "- [%s] [%s]%s %s\n", f.ID, f.Category(), leadMark, f.Statement())
+	}
+	return registry.ToolResult{Output: b.String()}
+}
+
+func (t *GraphReadTool) readHypotheses(ctx context.Context, taskID string, in graphReadInput) registry.ToolResult {
+	observations, err := t.graph.ListNodesByKind(ctx, taskID, core.KindObservation)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("load observations: %v", err)}
+	}
+	allowedObs, err := t.directionObservationSet(ctx, taskID, in.DirectionID)
+	if err != nil {
+		return registry.ToolResult{Error: err.Error()}
+	}
+	var hyps []explorationgraph.Node
+	for _, obs := range observations {
+		if !obs.IsHypothesis() {
+			continue
+		}
+		if allowedObs != nil && !allowedObs[obs.ID] {
+			continue
+		}
+		hyps = append(hyps, obs)
+	}
+	shown, start, total := paginate(hyps, in.pageOffset(), in.pageLimit())
+	var b strings.Builder
+	fmt.Fprintf(&b, "## 假设明细（共 %d，显示 %d–%d）\n\n", total, start, start+len(shown))
+	for _, h := range shown {
+		var c struct {
+			Statement string `json:"statement"`
+		}
+		_ = json.Unmarshal(h.Content, &c)
+		line := fmt.Sprintf("- [%s] [%s] %s", h.ID, *h.VerificationStatus, c.Statement)
+		if r := h.RefuteReason(); r != "" {
+			line += "（" + r
+			if d := h.RefuteDetail(); d != "" {
+				line += "：" + textx.TruncateRunes(d, reasonClampRunes, "…")
+			}
+			line += "）"
+		}
+		b.WriteString(line + "\n")
+	}
+	return registry.ToolResult{Output: b.String()}
+}
+
+func (t *GraphReadTool) readLeads(ctx context.Context, taskID string, in graphReadInput) registry.ToolResult {
+	leads, err := t.graph.Leads(ctx, taskID)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("load leads: %v", err)}
+	}
+	shown, start, total := paginate(leads, in.pageOffset(), in.pageLimit())
+	var b strings.Builder
+	fmt.Fprintf(&b, "## 线索明细（共 %d，显示 %d–%d）\n\n", total, start, start+len(shown))
+	for _, l := range shown {
+		status := "待深挖"
+		switch {
+		case l.Closed():
+			status = "已关闭·" + closureLabel(l.Closure.Kind)
+			if l.Closure.Reason != "" {
+				status += "：" + l.Closure.Reason
+			}
+		case l.InFlight:
+			status = "跟进中"
+		}
+		fmt.Fprintf(&b, "- [%s] [%s] %s", l.ID, status, l.Statement())
+		if l.Lead != nil && l.Lead.Next != "" {
+			fmt.Fprintf(&b, " → 下一步：%s；弄清：%s；换来：%s", l.Lead.Next, l.Lead.Question, l.Lead.Potential)
+		}
+		b.WriteByte('\n')
+	}
+	return registry.ToolResult{Output: b.String()}
+}
+
+func (t *GraphReadTool) readResults(ctx context.Context, taskID string, in graphReadInput) registry.ToolResult {
+	results, err := t.graph.ListNodesByKind(ctx, taskID, core.KindResult)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("load results: %v", err)}
+	}
+	shown, start, total := paginate(results, in.pageOffset(), in.pageLimit())
+	var b strings.Builder
+	fmt.Fprintf(&b, "## 已坐实结果（共 %d，显示 %d–%d）\n\n", total, start, start+len(shown))
+	b.WriteString(renderFindings(shown))
+	return registry.ToolResult{Output: b.String()}
+}
+
+// readOverview 是无参数调用时的全图紧凑概览：目标与方向、动作状态统计与在办明细、待深挖线索、
+// 待验证假设、已坐实结果与最近事实。
+func (t *GraphReadTool) readOverview(ctx context.Context, taskID string, in graphReadInput) registry.ToolResult {
+	objectives, err := t.graph.ListNodesByKind(ctx, taskID, core.KindObjective)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("load objectives: %v", err)}
+	}
+	actions, err := t.graph.ListNodesByKind(ctx, taskID, core.KindAction)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("load actions: %v", err)}
+	}
+	results, err := t.graph.ListNodesByKind(ctx, taskID, core.KindResult)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("load results: %v", err)}
+	}
+	observations, err := t.graph.ListNodesByKind(ctx, taskID, core.KindObservation)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("load observations: %v", err)}
+	}
+	openLeads, err := t.graph.OpenLeads(ctx, taskID)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("load leads: %v", err)}
 	}
 
-	// 格式化输出
-	var output string
-	output += "## 探索图状态\n\n"
+	includeCompleted := in.IncludeCompleted != nil && *in.IncludeCompleted
+	var b strings.Builder
+	b.WriteString("## 探索图状态\n\n")
 
-	// 目标
-	output += fmt.Sprintf("### 目标 (%d)\n", len(objectives))
+	fmt.Fprintf(&b, "### 目标与方向 (%d)\n", len(objectives))
 	for _, obj := range objectives {
-		state := "无状态"
-		if obj.State != nil {
-			state = string(*obj.State)
+		line := fmt.Sprintf("- [%s] [%s] %s", obj.ID, nodeStateText(obj.State), objectiveDescription(obj))
+		if obj.StateReason != nil && *obj.StateReason != "" {
+			line += "（原因：" + *obj.StateReason + "）"
 		}
-		output += fmt.Sprintf("- [%s] %s\n", state, string(obj.Content))
+		b.WriteString(line + "\n")
 	}
-	output += "\n"
+	b.WriteByte('\n')
 
-	// Action
-	output += fmt.Sprintf("### Action (%d)\n", len(actions))
 	stateCounts := make(map[explorationgraph.State]int)
-	for _, action := range actions {
-		if action.State != nil {
-			stateCounts[*action.State]++
+	var listedActions []explorationgraph.Node
+	for _, a := range actions {
+		if a.State != nil {
+			stateCounts[*a.State]++
+		}
+		if includeCompleted || (a.State != nil && *a.State != explorationgraph.StateCompleted) {
+			listedActions = append(listedActions, a)
 		}
 	}
-	for state, count := range stateCounts {
-		output += fmt.Sprintf("- %s: %d\n", state, count)
+	fmt.Fprintf(&b, "### 动作 (%d)\n", len(actions))
+	for _, st := range []explorationgraph.State{
+		explorationgraph.StateOpen, explorationgraph.StateRunning, explorationgraph.StateCompleted,
+		explorationgraph.StateExhausted, explorationgraph.StateFailed, explorationgraph.StateRejected, explorationgraph.StateAborted,
+	} {
+		if n := stateCounts[st]; n > 0 {
+			fmt.Fprintf(&b, "- %s: %d\n", st, n)
+		}
 	}
-	output += "\n"
+	shownActions, _, _ := paginate(listedActions, 0, in.pageLimit())
+	for _, a := range shownActions {
+		fmt.Fprintf(&b, "  - [%s] [%s] %s\n", a.ID, nodeStateText(a.State), actionInstruction(a))
+	}
+	if len(listedActions) > len(shownActions) {
+		fmt.Fprintf(&b, "  - （另有 %d 条动作，传 kind=\"action\" 与 offset/limit 分页查看）\n", len(listedActions)-len(shownActions))
+	}
+	b.WriteByte('\n')
 
-	// 已确认的世界状态（规划基底）：只渲染 statement（renderStatements——
-	// 观察载荷里的 repro 是验证材料，对规划是噪音）
+	if len(openLeads) > 0 {
+		fmt.Fprintf(&b, "### 待深挖线索 (%d)\n", len(openLeads))
+		for _, l := range openLeads {
+			fmt.Fprintf(&b, "- [%s] %s\n", l.ID, l.Statement())
+		}
+		b.WriteByte('\n')
+	}
+
+	var facts, pendingHyps, refutedHyps []explorationgraph.Node
+	for _, obs := range observations {
+		switch {
+		case obs.IsFact():
+			facts = append(facts, obs)
+		case obs.HasVerificationStatus(explorationgraph.VerificationPending):
+			pendingHyps = append(pendingHyps, obs)
+		case obs.HasVerificationStatus(explorationgraph.VerificationRefuted):
+			refutedHyps = append(refutedHyps, obs)
+		}
+	}
+	if len(pendingHyps) > 0 || len(refutedHyps) > 0 {
+		fmt.Fprintf(&b, "### 假设（待验证 %d，已证伪 %d；传 kind=\"hypothesis\" 查明细）\n\n", len(pendingHyps), len(refutedHyps))
+	}
+
 	if len(facts) > 0 {
-		output += fmt.Sprintf("### 已确认事实 (%d)\n", len(facts))
-		output += renderStatements(facts)
-		output += "\n"
+		limit := in.pageLimit()
+		shownFacts := facts
+		if len(shownFacts) > limit {
+			shownFacts = shownFacts[len(shownFacts)-limit:]
+		}
+		fmt.Fprintf(&b, "### 已确认事实（共 %d，以下列最新 %d 条；传 kind=\"fact\" 分页查看更早条目）\n", len(facts), len(shownFacts))
+		b.WriteString(renderStatements(shownFacts))
+		b.WriteByte('\n')
 	}
 
-	// 发现：statement（priority 随行），其余载荷属交付
-	output += fmt.Sprintf("### 发现 (%d)\n", len(findings))
-	output += renderFindings(findings)
+	fmt.Fprintf(&b, "### 已坐实结果 (%d)\n", len(results))
+	b.WriteString(renderFindings(results))
 
-	return registry.ToolResult{Output: output}, nil
+	return registry.ToolResult{Output: b.String()}
+}
+
+func (t *GraphReadTool) directionObservationSet(ctx context.Context, taskID, directionID string) (map[string]bool, error) {
+	directionID = strings.TrimSpace(directionID)
+	if directionID == "" {
+		return nil, nil
+	}
+	edges, err := t.graph.ListEdgesByTask(ctx, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("load edges: %w", err)
+	}
+	actionsUnder := map[string]bool{}
+	for _, e := range edges {
+		if e.Rel == explorationgraph.RelGenerates && e.SrcID == directionID {
+			actionsUnder[e.DstID] = true
+		}
+	}
+	obsSet := map[string]bool{}
+	for _, e := range edges {
+		if e.Rel == explorationgraph.RelGenerates && actionsUnder[e.SrcID] {
+			obsSet[e.DstID] = true
+		}
+	}
+	return obsSet, nil
+}
+
+func actionOwnerMap(edges []explorationgraph.Edge) map[string]string {
+	owners := map[string]string{}
+	for _, e := range edges {
+		if e.Rel == explorationgraph.RelGenerates {
+			owners[e.DstID] = e.SrcID
+		}
+	}
+	return owners
+}
+
+func paginate[T any](items []T, offset, limit int) (shown []T, start, total int) {
+	total = len(items)
+	if offset >= total {
+		return nil, total, total
+	}
+	end := min(offset+limit, total)
+	return items[offset:end], offset, total
+}
+
+func nodeStateText(st *explorationgraph.State) string {
+	if st == nil {
+		return "无状态"
+	}
+	return string(*st)
+}
+
+func compactNodeText(n explorationgraph.Node) string {
+	switch {
+	case n.Kind == core.KindObjective:
+		return textx.TruncateRunes(objectiveDescription(n), 120, "…")
+	case n.IsAction():
+		return textx.TruncateRunes(actionInstruction(n), 120, "…")
+	default:
+		var c struct {
+			Statement string `json:"statement"`
+		}
+		_ = json.Unmarshal(n.Content, &c)
+		return textx.TruncateRunes(c.Statement, 120, "…")
+	}
 }
 
 // renderStatements 渲染节点列表的 statement 行——planner 需要的是世界状态
@@ -182,7 +605,7 @@ func renderStatements(nodes []explorationgraph.Node) string {
 	return b.String()
 }
 
-// renderFindings 渲染 result 节点行：statement（priority 随行）——优先级是
+// renderFindings 渲染 result 节点行：ID + statement（priority 随行）——优先级是
 // planner 排后续动作的输入，其余载荷（impact/suggestion/repro）属交付。
 func renderFindings(nodes []explorationgraph.Node) string {
 	var b strings.Builder
@@ -193,7 +616,7 @@ func renderFindings(nodes []explorationgraph.Node) string {
 		if json.Unmarshal(n.Content, &c) != nil || c.Statement == "" {
 			continue
 		}
-		fmt.Fprintf(&b, "- [%s] %s\n", n.Priority, c.Statement)
+		fmt.Fprintf(&b, "- [%s] [%s] %s\n", n.ID, n.Priority, c.Statement)
 	}
 	return b.String()
 }
@@ -251,10 +674,10 @@ func (t *ProgressEvaluateTool) Execute(ctx context.Context, _ json.RawMessage) (
 		}
 	}
 
-	// 查询发现
-	findings, err := t.graph.ListNodesByKind(ctx, taskID, core.KindResult)
+	// 查询已坐实结果
+	results, err := t.graph.ListNodesByKind(ctx, taskID, core.KindResult)
 	if err != nil {
-		return registry.ToolResult{Error: fmt.Sprintf("load findings: %v", err)}, nil
+		return registry.ToolResult{Error: fmt.Sprintf("load results: %v", err)}, nil
 	}
 
 	// 评估进展
@@ -279,7 +702,7 @@ func (t *ProgressEvaluateTool) Execute(ctx context.Context, _ json.RawMessage) (
 	fmt.Fprintf(&b, "- 已否决: %d\n", stateCounts[explorationgraph.StateRejected])
 	fmt.Fprintf(&b, "- 已中止: %d\n", stateCounts[explorationgraph.StateAborted])
 	fmt.Fprintf(&b, "- 完成率: %.1f%%\n", completionRate)
-	fmt.Fprintf(&b, "- 已坐实结果: %d\n", len(findings))
+	fmt.Fprintf(&b, "- 已坐实结果: %d\n", len(results))
 
 	return registry.ToolResult{Output: b.String()}, nil
 }

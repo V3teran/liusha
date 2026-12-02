@@ -285,12 +285,9 @@ func (a *Agent) evaluate(ctx context.Context, reviewReasons []string) error {
 		Temperature:           0.3,     // 较低温度，确保稳定性
 		MessageModifierChain:  runtime.NewCompactionChain(a.contextBudget(ctx), "monitor", a.distiller, a.compactionTimeouts),
 		ToolOutputWindowBytes: a.toolOutputWindowBytes,
-		// 监察链路也会多轮调工具（task_survey 深挖/重试）：循环检测与
-		// 无进展止损与其余三个 agent 同口径；GoalAlignment 不适用（评估目标
-		// 每轮现构建，无固定目标可对齐——与 evaluator judge 同理）。
+		// 监察链路按「工具+参数」指纹拦截原地打转（连续工具失败止损由 runtime 内置）。
 		MiddlewareChain: runtime.NewMiddlewareChain(
-			runtime.NewLoopDetectionMiddleware(6, 5), // 连续 6 次相同工具 / 5 次相似思考
-			runtime.NewProgressTrackingMiddleware(8), // 8 轮无新输出终止
+			runtime.NewLoopDetectionMiddleware(4, 5), // 滑动窗口内同一「工具+参数」重复 4 次 / 5 次相似思考
 		),
 
 		OnIteration: func(iteration int, status runtime.IterationStatus) {
@@ -356,13 +353,15 @@ func (a *Agent) buildSystemPrompt() string {
 // 辅助类型（保留用于工具内部）
 // ============================================
 
-// GlobalState 是任务的全局状态快照。
+// GlobalState 是任务的全局状态快照（紧凑视图：避免原始节点倾倒撑爆工具输出窗口，挤掉
+// 排在后面的方向、线索与路线宽度）。
 type GlobalState struct {
-	Objective ObjectiveView           `json:"objective"`
-	Actions   []explorationgraph.Node `json:"actions"`
-	// Results 是坐实发现（图上 kind=result 节点）。与 finding 表（安全域
-	// 交付物）是两个概念：result 是图状态面，finding 是交付面。
-	Results []explorationgraph.Node `json:"results"`
+	Objective      ObjectiveView `json:"objective"`
+	ActionsTotal   int           `json:"actions_total"`
+	ActionsOmitted int           `json:"actions_omitted,omitempty"`
+	Actions        []ActionView  `json:"actions"`
+	// Results 是坐实结果（图上 kind=result 节点），只留判断所需的紧凑字段。
+	Results []ResultView `json:"results"`
 
 	// Hypotheses 是全部假设（按提交先后）：验证状态与反驳原因供判断方向是否已被证伪、
 	// 验证是否接连落空、是否还有待验证的假设。
@@ -386,6 +385,26 @@ type GlobalState struct {
 
 	// Metrics 是时间窗口的速率快照（每小时动作数、结果数等），只作背景信号。
 	Metrics metrics.Snapshot `json:"metrics"`
+}
+
+// ActionView 是动作的紧凑监察视图。
+type ActionView struct {
+	ID          string                      `json:"id"`
+	State       explorationgraph.State      `json:"state"`
+	SourceType  explorationgraph.SourceType `json:"source_type,omitempty"`
+	DirectionID string                      `json:"direction_id,omitempty"`
+	Urgent      bool                        `json:"urgent,omitempty"`
+	Instruction string                      `json:"instruction"`
+	StateReason string                      `json:"state_reason,omitempty"`
+	CreatedAt   time.Time                   `json:"created_at"`
+}
+
+// ResultView 是坐实结果的紧凑监察视图。
+type ResultView struct {
+	ID        string                    `json:"id"`
+	Priority  explorationgraph.Priority `json:"priority,omitempty"`
+	Statement string                    `json:"statement"`
+	CreatedAt time.Time                 `json:"created_at"`
 }
 
 // ObjectiveView 是根目标（任务本身）的监察视图。

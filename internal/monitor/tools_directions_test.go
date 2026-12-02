@@ -62,6 +62,7 @@ func TestTaskSurveyTool_ListsDirectionsAndBreadth(t *testing.T) {
 	require.Empty(t, out.Error)
 
 	var state struct {
+		Actions    []ActionView    `json:"actions"`
 		Directions []DirectionView `json:"directions"`
 		Breadth    BreadthView     `json:"breadth"`
 	}
@@ -72,6 +73,54 @@ func TestTaskSurveyTool_ListsDirectionsAndBreadth(t *testing.T) {
 	assert.Equal(t, DirectionView{ID: "d-done", Description: "打文件包含", Open: false,
 		ClosureKind: "exhausted", ClosureReason: "能做的都做了"}, state.Directions[1])
 	assert.Equal(t, BreadthView{Lines: 2, RecentLines: 1, SingleLineMinutes: 10}, state.Breadth)
+
+	byAction := map[string]ActionView{}
+	for _, a := range state.Actions {
+		byAction[a.ID] = a
+	}
+	assert.Equal(t, "d1", byAction["a-running"].DirectionID, "动作视图带所属方向 ID")
+	assert.Empty(t, byAction["a-root"].DirectionID, "挂在根目标下的动作方向 ID 为空")
+}
+
+// 长任务下 task_survey 保持紧凑有界：保留全部非终态动作与最新 80 条终态动作，避免原始节点
+// 倾倒撑爆输出窗口、切掉方向与线索。
+func TestTaskSurveyTool_BoundsLargeActionHistory(t *testing.T) {
+	store := explorationgraph.NewMemoryStore()
+	ctx := context.Background()
+	open, done, running := explorationgraph.StateOpen, explorationgraph.StateCompleted, explorationgraph.StateRunning
+	_, err := store.CreateNode(ctx, explorationgraph.Node{ID: "root", TaskID: "t1", Kind: core.KindObjective, State: &open,
+		SourceType: explorationgraph.SourceUser, Content: []byte(`{"description":"长任务"}`)})
+	require.NoError(t, err)
+	base := time.Now().Add(-2 * time.Hour)
+	for i := 0; i < surveyMaxTerminalActions+25; i++ {
+		_, err = store.CreateNode(ctx, explorationgraph.Node{
+			ID: "done-" + time.Duration(i).String(), TaskID: "t1", Kind: core.KindAction, State: &done,
+			SourceType: explorationgraph.SourcePlanner,
+			Content:    explorationgraph.MustJSON(map[string]string{"instruction": "已完成的动作 " + time.Duration(i).String()}),
+			CreatedAt:  base.Add(time.Duration(i) * time.Second),
+		})
+		require.NoError(t, err)
+	}
+	_, err = store.CreateNode(ctx, explorationgraph.Node{
+		ID: "live-1", TaskID: "t1", Kind: core.KindAction, State: &running,
+		SourceType: explorationgraph.SourcePlanner,
+		Content:    explorationgraph.MustJSON(map[string]string{"instruction": "正在执行的动作"}),
+		CreatedAt:  base.Add(-time.Minute), // 故意设得比终态还早，检验非终态绝不被折叠
+	})
+	require.NoError(t, err)
+
+	tool := NewTaskSurveyTool(store, "t1", metrics.NewCollector(store, "t1"))
+	out, err := tool.Execute(ctx, json.RawMessage(`{}`))
+	require.NoError(t, err)
+	require.Empty(t, out.Error)
+
+	var state GlobalState
+	require.NoError(t, json.Unmarshal([]byte(out.Output), &state))
+	assert.Equal(t, surveyMaxTerminalActions+26, state.ActionsTotal)
+	assert.Equal(t, 25, state.ActionsOmitted)
+	assert.Len(t, state.Actions, surveyMaxTerminalActions+1)
+	assert.Equal(t, "live-1", state.Actions[0].ID, "在办动作不受历史折叠影响")
+	assert.Less(t, len(out.Output), 48*1024, "上百动作的态势稳稳装进 64 KiB 窗口")
 }
 
 // 路线收窄是可以请求重规划的功能障碍：理由带着类别与证据直达规划者。

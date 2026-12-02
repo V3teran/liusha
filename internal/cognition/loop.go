@@ -1,7 +1,10 @@
 // loop.go 认知循环的装配与驱动：四 Agent 组装、任务行监视、完成检测。
 // （CompletionDetector 在 completion.go；agent 启停 / 任务行监视 / 工具遥测
 // 分别见 lifecycle.go / task_watch.go / telemetry.go。）
-
+//
+// 本包属于领域中立核心层：只认识四个角色、探索图与扩展插槽（工具构造、配方形状与复现通道、
+// 交付管道），不引入任何具体业务领域或传输实现。具体部署的领域扩展由上层装配方（如
+// internal/runner）经 Deps 注入。
 package cognition
 
 import (
@@ -18,27 +21,20 @@ import (
 	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/convstream"
-	"github.com/V3teran/liusha/internal/corpus"
-	"github.com/V3teran/liusha/internal/credential"
 	"github.com/V3teran/liusha/internal/evaluator"
 	"github.com/V3teran/liusha/internal/executor"
 	"github.com/V3teran/liusha/internal/explorationgraph"
-	"github.com/V3teran/liusha/internal/finding"
 	fwllm "github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
-	"github.com/V3teran/liusha/internal/httprepro"
 	"github.com/V3teran/liusha/internal/monitor"
 	"github.com/V3teran/liusha/internal/planner"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/repro"
-	"github.com/V3teran/liusha/internal/sandbox"
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/task"
 	"github.com/V3teran/liusha/internal/toolinvocation"
-	"github.com/V3teran/liusha/internal/tools"
 	"github.com/V3teran/liusha/internal/tools/manifest"
-	"github.com/V3teran/liusha/internal/traffic"
 )
 
 // RunActivity 向所属 run 的存活心跳登记一个在途操作：until 是它最晚结束的时刻，返回的撤销函数
@@ -48,20 +44,14 @@ type RunActivity interface {
 	Busy(runID string, until time.Time) (release func())
 }
 
-// Deps 是一次认知循环的全部外部依赖（由 runner 装配注入；全部字段只读）。
-// 显式依赖结构让循环装配可以脱离 asynq/handler 单测（白名单/视图/构造链
-// 是历史 bug 高发区）。
+// Deps 是一次认知循环的全部外部依赖（由调用方装配注入；全部字段只读）。
+// 显式依赖结构让循环装配可以脱离队列与领域实现单测。
 type Deps struct {
-	AssignmentID string // 批次 ID（沙盒工作区一级分组）
-	// AgentRunID 是本次认知循环所属的 agent_run.id：模型调用、工具调用、agent 流量与
-	// 坐实漏洞都归属到它。由 runner 按投递消息注入——一个任务可有多个 run（暂停后继续、
-	// 停机中断续跑、僵尸回收重投），循环不能自行按任务反查（曾取最早的 run，续跑的
-	// 产出全部错记到早已结束的首个 run）。
+	// AgentRunID 是本次认知循环所属的 agent_run.id：模型调用、工具调用与交付归属到它。
+	// 由调用方按投递消息注入——一个任务可有多个 run（暂停后继续、停机中断续跑、僵尸回收重投），
+	// 循环不能自行按任务反查。
 	AgentRunID string
-	// RunSeq 是这个 run 的序号（agent_run.seq，runner 开跑时从 run 行读到），随沙盒命令发出，沙盒
-	// 据此认出已被后继 run 接手的旧 run（见 sandbox.ExecRequest.RunSeq）。
-	RunSeq int64
-	// Scenario 是任务的场景块（scenario.Render，由 runner 按任务行的场景快照渲染；空 = 无场景）：
+	// Scenario 是任务的场景块（scenario.Render，由调用方按任务行的场景快照渲染；空 = 无场景）：
 	// 四个 agent 的系统提示词末尾拼同一份。与章程并列的独立输入，不拼进章程。
 	Scenario string
 	Graph    *explorationgraph.Store
@@ -72,27 +62,26 @@ type Deps struct {
 
 	Skills        *skill.StoreReader
 	ToolsManifest *manifest.ToolManifest
-	// Installed 是沙盒实际安装的工具与浏览器能力（任务开始时查询）。各 agent 的工具名单与它
-	// 求交：可用 = 允许 ∩ 已安装，未安装的工具既不注册也不出现在提示词里。
-	Installed sandbox.Inventory
-	Creds     credential.Provider
 
-	// 遥测后端（toolRecordInterceptor 用）
+	// 领域与环境扩展插槽（由调用方按部署注入，核心层不感知具体领域实现）：
+	//   - BuildTools：按该角色的 skill 视图与白名单构造外部工具（nil = 无外部工具）
+	//   - FunctionInstalled / CLIInstalled：判定当前环境工具是否可用（nil = 全部可用）
+	//   - Repro：可用的配方形状注册表（nil = 只含内置 steps）
+	//   - Replayers：各配方形状对应的机器复现通道（按 kind 名索引）
+	//   - ClaimSink：坐实主张的外部交付管道（nil = 不对外交付）
+	BuildTools        func(skills skill.Reader, names []string) []registry.Tool
+	FunctionInstalled func(name string) bool
+	CLIInstalled      func(name string) bool
+	Repro             *repro.Registry
+	Replayers         map[string]evaluator.Replayer
+	ClaimSink         evaluator.ClaimSink
+
+	// 遥测与任务控制面后端
 	ToolCalls *toolinvocation.Store
 	Tasks     *task.Store
 	// Runs 是 agent_run 的行面：任务行监视据此发现本 run 已被恢复监控回收（nil = 不监视，只供
 	// 不经 runner 的调用方测试使用）。
 	Runs RunStateReader
-
-	// 工具域存储
-	Findings *finding.Store
-	Corpus   *corpus.Service
-	// CorpusScope 是本任务检索知识库的可见范围（任务场景的知识与通用知识）。
-	CorpusScope corpus.Scope
-	// WebSearch 是公开网页的检索后端（部署方接入了搜索接口才有）；nil 时 web_search 不注册。
-	WebSearch  tools.WebSearcher
-	ProxyStore *traffic.ProxyStore
-	AgentStore *traffic.AgentStore
 
 	MaxActionsPerTask int // 动作预算：一个任务最多执行多少个动作（0 = 不限）
 
@@ -106,11 +95,11 @@ type Deps struct {
 	MonitorInterval         time.Duration
 
 	// StepLLMTimeout 是单步 LLM 看门狗上限（系统配置 runtime 组快照），与工具超时上限
-	// 一起决定动作停摆的判定时长（executor.StallTimeout）。
+	// 一起决定动作停摆的判定时长（executor.StallTimeout）、规划轮次预算与评估验证上限。
 	StepLLMTimeout time.Duration
 
-	// RunActivity 把在途的工具调用与规划者的冷却登记到所属 run 的存活心跳（由 runner 提供；
-	// nil = 不登记）。模型调用由 runner 在调用链上自行登记。
+	// RunActivity 把在途的工具调用与规划者的冷却登记到所属 run 的存活心跳（由调用方提供；
+	// nil = 不登记）。模型调用由调用方在调用链上自行登记。
 	RunActivity RunActivity
 
 	// ContextRatios 是各角色的上下文历史预算占比（DB compaction 组在任务开始时
@@ -121,10 +110,6 @@ type Deps struct {
 	// ToolLimits 是工具运行时限制（DB runtime 组任务开始时快照；0 值由使用点
 	// 回退内置默认）。
 	ToolLimits ToolLimits
-
-	// SandboxListener 是沙盒对外可达性契约（config 启动期快照）：监听段 + 回连
-	// 地址，注入 command_run 工具描述（详见类型注释）。
-	SandboxListener SandboxListener
 
 	// 会话思考流（四 agent 推理实时进时间线）：两者齐备且 conversationID 非空才启用。
 	Conversations  *conversation.Store
@@ -141,23 +126,13 @@ type ContextRatios struct {
 
 // ToolLimits 是工具运行时限制（系统配置 runtime 组快照）。
 type ToolLimits struct {
-	StepToolTimeoutSeconds int // command_run 超时钳制上限秒（LLM 自传 timeout_seconds 的上界）
+	StepToolTimeoutSeconds int // 工具单步超时上限秒（参与推导执行者看门狗停摆时长）
 	// ToolOutputWindowBytes 是单条工具结果进模型上下文的窗口（字节）：ReAct 运行时统一收口——超过时
-	// 留开头与结尾、中间省略并写明省掉多少；工具自己不裁剪。同一个值交给 command_run 当沙盒的落盘
-	// 阈值：命令输出超过窗口时完整落盘，窗口省掉的部分有处可读。
+	// 留开头与结尾、中间省略并写明省掉多少；工具自己不裁剪。
 	ToolOutputWindowBytes int
 }
 
-// SandboxListener 是沙盒对外可达性契约（config sandbox 组启动期快照）：监听段
-// 与回连地址。注入 command_run 工具描述——LLM 必须知道「绑哪个端口段、payload
-// 里回连地址写什么」，反弹 shell / 代理 / payload 托管才可达。PortCount 0 = 未发布。
-type SandboxListener struct {
-	PortStart    int
-	PortCount    int
-	CallbackHost string
-}
-
-// Report 是一次 run 的报告：runner 据此收尾，停止原因写入时间线终态节点。
+// Report 是一次 run 的报告：调用方据此收尾，停止原因写入时间线终态节点。
 type Report struct {
 	StopReason string // 停止原因
 	// GoalBasis 是收敛所依据的目标（仅自然收敛时有值）：任务以它为前置落 completed，
@@ -167,19 +142,14 @@ type Report struct {
 
 // Run 驱动一次任务的认知循环：四个平级 Agent（planner/executor/evaluator/monitor）
 // 经 bus 广播协作，探索图为共享状态面，CompletionDetector 判定收敛后返回报告。
-// sb 是沙盒命令执行入口；nil 表示无沙盒（command_run/browser_drive 不注册）。
 //
 // 任务要做什么在探索图上（根目标，随任务创建、经 task.Store 改写），run 不另带目标。
-func Run(ctx context.Context, d *Deps, taskID, host, conversationID string, sb tools.CommandRunner) (Report, error) {
-	return d.run(ctx, taskID, host, conversationID, sb)
+func Run(ctx context.Context, d *Deps, taskID, conversationID string) (Report, error) {
+	return d.run(ctx, taskID, conversationID)
 }
 
 // run 是 Run 的内部实现（拆一层让 Run 的签名稳定、内部演进不惊动调用方）。
-func (d *Deps) run(
-	ctx context.Context,
-	taskID, host, conversationID string,
-	sb tools.CommandRunner,
-) (Report, error) {
+func (d *Deps) run(ctx context.Context, taskID, conversationID string) (Report, error) {
 	d.Logger.Info().Msg("[RUN_COGNITION] 启动四Agent架构")
 
 	if d.Graph == nil || taskID == "" || d.EventBus == nil {
@@ -206,7 +176,7 @@ func (d *Deps) run(
 		d.Logger.Info().Int("count", reclaimed).Msg("已交还上一 run 留下的在途动作")
 	}
 
-	stack, err := d.assembleStack(ctx, taskID, host, conversationID, sb)
+	stack, err := d.assembleStack(ctx, taskID, conversationID)
 	if err != nil {
 		return Report{}, err
 	}
@@ -265,7 +235,7 @@ func (d *Deps) run(
 		StopReason: result.StopReason,
 		GoalBasis:  result.GoalBasis,
 	}
-	// 致命失败上抛：runner 走 failTask（run 落 error、任务落 aborted、时间线「任务执行失败」带原因）。
+	// 致命失败上抛：调用方按出错终结任务。
 	return report, result.Err
 }
 
@@ -278,8 +248,7 @@ type agentConfigs struct {
 }
 
 // loadAgentConfigs 经 cfgStore 读四个 agent 的生效配置（用户层走三级缓存），工具名单收窄到
-// 沙盒已安装的部分；读失败降级为空配置（章程为空，ReAct 启动即报错）。
-// 前端改配置 → 失效广播 → 本进程缓存清 → 下个任务即新值。
+// 当前环境已安装的部分；读失败降级为空配置（章程为空，ReAct 启动即报错）。
 func (d *Deps) loadAgentConfigs(ctx context.Context) agentConfigs {
 	getCfg := func(code string) agent.Agent {
 		cfg, err := d.CfgStore.Agent(ctx, code)
@@ -307,13 +276,8 @@ type cognitionStack struct {
 	monitorAgent   *monitor.Agent
 }
 
-// assembleStack 装配四 Agent：配置 → 工具栈 → 各 Agent 构造器。装配是一次
-// 线性依赖链，按 Agent 分 constructors，各自独立可读。
-func (d *Deps) assembleStack(
-	ctx context.Context,
-	taskID, host, conversationID string,
-	sb tools.CommandRunner,
-) (*cognitionStack, error) {
+// assembleStack 装配四 Agent：配置 → 工具栈 → 各 Agent 构造器。
+func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string) (*cognitionStack, error) {
 	cfgs := d.loadAgentConfigs(ctx)
 
 	// 会话思考流：四 agent 的推理增量实时进时间线（无会话时 no-op）。
@@ -325,74 +289,44 @@ func (d *Deps) assembleStack(
 		Strs("skills", cfgs.executor.Skills).
 		Msg("Executor Agent 配置已加载")
 
-	// skill 渐进式加载视图：按各 agent 的 skills 声明从 DB 全集切白名单——
-	// Tier 1（frontmatter 索引进 system prompt）与 Tier 2（skill_read 正文）
-	// 共用同一视图，声明什么暴露什么（nil=未装配，DB 声明为空同样不装配）。
+	// skill 渐进式加载视图：按各 agent 的 skills 声明从全集切白名单——
+	// Tier 1（frontmatter 索引进 system prompt）与 Tier 2（skill_read 正文）共用同一视图。
 	executorSkillView := skillView(d.Skills, cfgs.executor.Skills)
 	evaluatorSkillView := skillView(d.Skills, cfgs.evaluator.Skills)
 
 	agentRunID := d.AgentRunID
+	reproReg := d.reproRegistry()
 
-	// 工具注册表 + 拦截器链：遥测（tool_invocation 落库 + 节流续命）与时间线
-	// （工具过程事件进会话）各一个拦截器，单一职责。跨包工具依赖（executor 注册
-	// 与 evaluator BuildTools 共用同一份，避免字面量漂移）。
+	// 工具注册表 + 拦截器链：遥测（tool_invocation 落库 + 活动打点）与时间线（工具过程事件进会话）。
 	activity := executor.NewActivityTracker() // 动作进展：工具调用结束与推理步完成都记一次，看门狗据此判停摆
 	reg := registry.New()
 	reg.AddInterceptor(d.toolRecordInterceptor(agentRunID, taskID, activity))
 	reg.AddInterceptor(d.toolTimelineInterceptor(conversationID))
-	toolDeps := func(skillsView skill.Reader) tools.Deps {
-		return tools.Deps{
-			TaskID:       taskID,
-			AssignmentID: d.AssignmentID,
-			AgentRunID:   agentRunID,
-			Host:         host,
-			Logger:       d.Logger,
-			Tasks:        d.Tasks,
-			Corpus:       d.Corpus,
-			CorpusScope:  d.CorpusScope,
-			WebSearch:    d.WebSearch, // web_search 依赖；未接入时不注册
-			ProxyStore:   d.ProxyStore,
-			AgentStore:   d.AgentStore,
-			Creds:        d.Creds,
-			Sandbox:      sb,         // command_run/browser_drive 依赖；nil 时这两个工具不注册
-			Skills:       skillsView, // skill_read 依赖；声明为空时不注册
-
-			// 沙盒命令带上 run 的序号（沙盒的 run 栅栏据此判定先后）
-			RunSeq: d.RunSeq,
-
-			// command_run 超时钳制与工具结果窗口（系统配置 runtime 组快照）
-			StepToolTimeoutSeconds: d.ToolLimits.StepToolTimeoutSeconds,
-			OutputWindowBytes:      d.ToolLimits.ToolOutputWindowBytes,
-
-			// 沙盒对外可达性契约（config 启动期快照）：command_run 描述注入
-			ListenerPortStart: d.SandboxListener.PortStart,
-			ListenerPortCount: d.SandboxListener.PortCount,
-			CallbackHost:      d.SandboxListener.CallbackHost,
+	if d.BuildTools != nil {
+		for _, t := range d.BuildTools(executorSkillView, []string{allowlist.Wildcard}) {
+			reg.Register(t)
 		}
 	}
-	tools.RegisterAll(reg, toolDeps(executorSkillView))
 
 	// CLI 工具清单按白名单过滤
 	filteredManifest := d.filterManifest(cfgs.executor.CliTools)
 
 	// executor：Engine（ReAct）→ Agent
 	executorAgent := d.buildExecutorAgent(ctx, taskID, agentRunID, cfgs.executor,
-		filteredManifest, executorSkillView, executor.NewRegistry(reg), thoughts.TapFor("executor"), activity)
+		filteredManifest, executorSkillView, executor.NewRegistry(reg), reproReg, thoughts.TapFor("executor"), activity)
 
 	// evaluator：评估者（ReAct judge）→ 复现晋升门 → Agent
-	evaluatorAgent := d.buildEvaluatorAgent(ctx, taskID, host, agentRunID, conversationID, cfgs.evaluator,
-		evaluatorSkillView, toolDeps, reg, thoughts.TapFor("evaluator"))
+	evaluatorAgent := d.buildEvaluatorAgent(ctx, taskID, agentRunID, cfgs.evaluator,
+		evaluatorSkillView, reg, reproReg, thoughts.TapFor("evaluator"))
 
-	// planner。执行经验经 gatherContext 注入：gatherContext 拉全图观察
-	// （含事实类），规划者对执行产物的消费在图上闭环，无需第二套摘要管道。
-	// 跨任务知识库只经白名单 function 工具（corpus_search）按需检索，
-	// 不在规划输入里预先注入——战略层与执行层同等接通长期记忆。
-	// 白名单先与规划安全工具集求交：规划者不做执行面动作（command_run/
-	// browser_drive/http_request 是 executor/evaluator 的职责），白名单误配
-	// "*" 不得把执行工具武装给规划者——角色边界由代码守护而非运维自觉。
-	plannerTools := tools.BuildTools(toolDeps(executorSkillView), intersectPlannerSafeTools(cfgs.planner.FunctionTools))
-	for i := range plannerTools {
-		plannerTools[i] = reg.WrapTool(plannerTools[i]) // function 工具入共享审计链（遥测/时间线）
+	// planner：白名单先与规划安全工具集求交——规划者不做执行面动作，白名单误配 "*" 不得把
+	// 执行工具武装给规划者，角色边界由代码守护。
+	var plannerTools []registry.Tool
+	if d.BuildTools != nil {
+		plannerTools = d.BuildTools(executorSkillView, intersectPlannerSafeTools(cfgs.planner.FunctionTools))
+		for i := range plannerTools {
+			plannerTools[i] = reg.WrapTool(plannerTools[i]) // function 工具入共享审计链（遥测/时间线）
+		}
 	}
 	engine := planner.NewEngine(d.Router, d.Logger).
 		WithRoundBudget(planningRoundBudget(d.stepLLMTimeout())).
@@ -415,6 +349,7 @@ func (d *Deps) assembleStack(
 		WithExtraTools(plannerTools).
 		WithThoughts(thoughts.TapFor("planner")).
 		WithToolWrapper(reg.WrapTool) // 引擎自有的图读工具入共享审计链（plannerTools 上面已包装）
+
 	// 完成检测器先于规划者构造：规划者宣告收敛时直接通知它。
 	detector := NewCompletionDetector(Config{
 		TaskID:        taskID,
@@ -432,6 +367,7 @@ func (d *Deps) assembleStack(
 		EventBus:      d.EventBus,
 		Logger:        d.Logger.With().Str("component", "planner_agent").Logger(),
 		FunctionTools: cfgs.planner.FunctionTools,
+		ActionBudget:  d.MaxActionsPerTask,
 		OnConverged:   detector.Converge,
 		Activity:      d.RunActivity,
 	})
@@ -468,13 +404,20 @@ func (d *Deps) assembleStack(
 	}, nil
 }
 
+func (d *Deps) reproRegistry() *repro.Registry {
+	if d.Repro != nil {
+		return d.Repro
+	}
+	return repro.NewRegistry()
+}
+
 // plannerSafeTools 是规划者可持有的 function 工具上界（只读/检索面）。
 // 新增规划安全工具必须在此显式登记——这是角色边界的代码化。
 var plannerSafeTools = []string{"progress_evaluate", "graph_read", "corpus_search"}
 
 // intersectPlannerSafeTools 把声明白名单约束到规划安全工具集内（求交，判定同 allowlist.Allows）：
 // 「全部」= 安全集全部，执行面工具无论怎么配都进不来。图读工具（graph_read /
-// progress_evaluate）不走 BuildTools、由 planner.Plan 按原白名单自注册，不在求交影响面内。
+// progress_evaluate）由 planner.Plan 按原白名单自注册，不在求交影响面内。
 func intersectPlannerSafeTools(whitelist []string) []string {
 	out := make([]string, 0, len(plannerSafeTools))
 	for _, n := range plannerSafeTools {
@@ -509,6 +452,7 @@ func (d *Deps) buildExecutorAgent(
 	filteredManifest *manifest.ToolManifest,
 	skillsView skill.Reader,
 	execRegistry *executor.Registry,
+	reproReg *repro.Registry,
 	thoughts reasoning.Tap,
 	activity *executor.ActivityTracker,
 ) *executor.Agent {
@@ -530,7 +474,7 @@ func (d *Deps) buildExecutorAgent(
 		ToolOutputWindowBytes: d.ToolLimits.ToolOutputWindowBytes, // 单条工具结果进上下文的窗口（运行时收口）
 		Thoughts:              thoughts,                           // 思考流（nil=不流式）
 		Activity:              activity,                           // 每完成一步推理记一次进展
-		Repro:                 repro.NewRegistry(httprepro.Kind{}),
+		Repro:                 reproReg,
 		Logger:                d.Logger,
 	})
 
@@ -541,8 +485,8 @@ func (d *Deps) buildExecutorAgent(
 		Executor:    engine,
 		EventBus:    d.EventBus,
 		Logger:      d.Logger.With().Str("component", "executor_agent").Logger(),
-		MaxParallel: d.ActionParallelism, // open 动作并发执行（浏览器已按 action 隔离 tab）
-		// 动作预算在派发处封顶；完成检测器按同一预算收尾（MaxActions）
+		MaxParallel: d.ActionParallelism, // open 动作并发执行
+		// 动作预算在派发处封顶；完成检测器按同一预算等在途工作落定后收尾（MaxActions）
 		ActionBudget: d.MaxActionsPerTask,
 		Activity:     activity,
 		StallTimeout: executor.StallTimeout(d.stepLLMTimeout(),
@@ -551,27 +495,26 @@ func (d *Deps) buildExecutorAgent(
 }
 
 // buildEvaluatorAgent 组装评估者（ReAct judge）→ 复现晋升门 → Evaluator Agent。
-// http 复现通道零依赖（http 配方自包含完整 HTTP 请求，不从 traffic 表取流量——工具自发
-// 流量同样可复现）。凭据池按 host 注入会话上下文：LLM 漏写 Cookie 的配方也能以
-// 登录态重放，防真实主张因重放落到登录页而被机器护栏误证伪。
 func (d *Deps) buildEvaluatorAgent(
 	ctx context.Context,
-	taskID, host, agentRunID, conversationID string,
+	taskID, agentRunID string,
 	cfg agent.Agent,
 	skillsView skill.Reader,
-	toolDeps func(skill.Reader) tools.Deps,
 	reg *registry.ToolRegistry,
+	reproReg *repro.Registry,
 	thoughts reasoning.Tap,
 ) *evaluator.Agent {
 	var evaluatorCLImanifest *manifest.ToolManifest
 	if d.ToolsManifest != nil && len(cfg.CliTools) > 0 {
 		evaluatorCLImanifest = d.ToolsManifest.FilterByNames(cfg.CliTools)
 	}
-	// 判定工具走共享拦截器链（遥测/时间线）——评估者对目标的动作
-	// （复现重放/HTTP 复核）与 executor 同一执行面，不遗漏、归属一致。
-	extraTools := tools.BuildTools(toolDeps(skillsView), cfg.FunctionTools)
-	for i := range extraTools {
-		extraTools[i] = reg.WrapTool(extraTools[i])
+	// 判定工具走共享拦截器链（遥测/时间线）——评估者对目标的动作与 executor 同一执行面。
+	var extraTools []registry.Tool
+	if d.BuildTools != nil {
+		extraTools = d.BuildTools(skillsView, cfg.FunctionTools)
+		for i := range extraTools {
+			extraTools[i] = reg.WrapTool(extraTools[i])
+		}
 	}
 	judge := evaluator.NewRouterJudge(d.Router, d.Logger).
 		WithFunctionTools(cfg.FunctionTools).
@@ -586,54 +529,31 @@ func (d *Deps) buildEvaluatorAgent(
 		WithCompactionTimeouts(d.compactionTimeouts()).
 		WithToolOutputWindowBytes(d.ToolLimits.ToolOutputWindowBytes).
 		WithThoughts(thoughts).
+		WithRepro(reproReg).
 		WithToolWrapper(reg.WrapTool). // judge 自有的 repro_replay 同入审计链
 		WithExtraTools(extraTools)
 
-	// 复现晋升门：交付管道（finding.ClaimSink，本部署把坐实的主张落进漏洞台账）在此装配，
-	// 门本身不认识交付物。坐实的主张落库即发时间线事件（会话发现卡）。
-	claimSink := finding.NewClaimSink(d.Findings, agentRunID).
-		// 主机兜底：坐实材料抽不出主机时回任务锚定的目标主机（task.target_host）
-		WithTaskHostFallback(func(ctx context.Context, taskID string) (string, error) {
-			t, err := d.Tasks.GetByID(ctx, taskID)
-			if err != nil {
-				return "", err
-			}
-			return t.TargetHost, nil
-		})
-	if conversationID != "" {
-		timeline := d.toolTimelineEvents()
-		claimSink = claimSink.WithObserver(func(octx context.Context, f finding.Finding) {
-			timeline.Emit(octx, conversationID, map[string]any{
-				"kind":       "finding",
-				"agent_name": "evaluator",
-				"summary":    f.Summary,
-				"severity":   f.Severity,
-				"host":       f.Host,
-				"target":     f.Target,
-			})
-		})
-	}
-	promoter := evaluator.New(d.Graph, claimSink).
-		WithReplayer(httprepro.Name, httprepro.NewReplayer().WithCredentials(d.Creds, host)).
-		WithJudge(judge). // ReAct 评估者：repro_replay + CLI 复核工具
+	promoter := evaluator.New(d.Graph, d.ClaimSink).
+		WithJudge(judge).
 		WithLogger(d.Logger)
+	for kind, replayer := range d.Replayers {
+		promoter = promoter.WithReplayer(kind, replayer)
+	}
 
 	return evaluator.NewAgent(evaluator.AgentConfig{
-		TaskID:     taskID,
-		AgentRunID: agentRunID,
-		Gate:       promoter,
-		EventBus:   d.EventBus,
-		Graph:      d.Graph,
-		Logger:     d.Logger.With().Str("component", "evaluator_agent").Logger(),
-		// 验证并发：每个验证 = 机器复放 + 一轮 judge ReAct（LLM 账单随并发线性放大）
+		TaskID:        taskID,
+		AgentRunID:    agentRunID,
+		Gate:          promoter,
+		EventBus:      d.EventBus,
+		Graph:         d.Graph,
+		Logger:        d.Logger.With().Str("component", "evaluator_agent").Logger(),
 		MaxConcurrent: d.VerificationParallelism,
-		PollInterval:  5 * time.Second, // 每 5 秒轮询一次未验证的 observation
+		PollInterval:  5 * time.Second, // 每 5 秒轮询一次待验证假设
+		VerifyTimeout: 2 * d.stepLLMTimeout(),
 	})
 }
 
-// skillView 按 agent.skills 声明从 DB 全集建白名单视图（渐进式加载两层共用）。
-// 后端未装配或声明为空 → 返回 nil 接口（skill_read 不注册、Tier 1 不渲染）——
-// 语义与 function_tools/cli_tools 白名单一致：声明什么装配什么。
+// skillView 按 agent.skills 声明从全集建白名单视图（渐进式加载两层共用）。
 func skillView(src skill.Reader, declared []string) skill.Reader {
 	if src == nil || len(declared) == 0 {
 		return nil
@@ -641,9 +561,7 @@ func skillView(src skill.Reader, declared []string) skill.Reader {
 	return skill.Allow(src, declared)
 }
 
-// skillCards 取视图的 Tier 1 索引（frontmatter 列表，经多级缓存读），
-// 供 engine/judge 渲染进 system prompt。读失败告警并降级为空索引
-// （任务不因此中断，但 LLM 将没有技能目录——配置链路需检查）。
+// skillCards 取视图的 Tier 1 索引（frontmatter 列表），供 engine/judge 渲染进 system prompt。
 func skillCards(ctx context.Context, r skill.Reader, logger zerolog.Logger, agentCode string) []*skill.Card {
 	if r == nil {
 		return nil
@@ -665,9 +583,7 @@ func (d *Deps) compactionTimeouts() runtime.CompactionTimeouts {
 
 // planningRoundBudget 是一轮规划的墙钟上限：单步 LLM 看门狗上限的 2 倍。一轮规划是若干次
 // LLM 调用（常见两次：读一遍图面、给出规划），每次调用各自受单步看门狗约束，整轮的预算按
-// 「两次调用都跑到上限」定。它不能比单次调用的上限还短——那样调用慢一点整轮就被掐断、
-// 下一轮从头再来，被掐断的生成上游照样计费（原先写死 3 分钟、单次上限 5 分钟：实测 10 分钟
-// 里 5 轮规划有 2 轮这样作废）。预算不足时规划者按 adaptBudget 放大下一轮。
+// 「两次调用都跑到上限」定。预算不足时规划者按 adaptBudget 放大下一轮。
 func planningRoundBudget(stepLLM time.Duration) time.Duration {
 	return 2 * stepLLM
 }

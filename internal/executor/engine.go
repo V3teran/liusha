@@ -225,7 +225,7 @@ func (e *Engine) buildSystemPrompt(registered []registry.Tool) string {
 	var b strings.Builder
 	b.WriteString(charter)
 	b.WriteString("\n\n")
-	b.WriteString(executorcontract.Text)
+	b.WriteString(executorcontract.Render(e.repro))
 	b.WriteString("\n\n**可用工具**（只能用这些，其余名字不可用）：\n")
 	if len(registered) == 0 {
 		b.WriteString("（无可用工具——function_tools 白名单为空）\n")

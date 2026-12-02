@@ -36,21 +36,21 @@ const maxVerifyAttempts = 3
 // 本来就超出一次验证的时限，无限重试只是每十分钟白烧一轮。
 const maxVerifyTimeouts = 2
 
-// verifyTimeout 是一次验证（复现 + 判定）的时间上限。成功验证的耗时中位约 78 秒、p90 约
-// 360 秒；超过它的那次作废，假设保持待验证、下轮重试。
-const verifyTimeout = 10 * time.Minute
+// defaultVerifyTimeout 是一次验证（复现 + 判定）的缺省时间上限（调用方未传 VerifyTimeout 时使用）。
+// 成功验证的耗时中位约 78 秒、p90 约 360 秒；超过它的那次作废，假设保持待验证、下轮重试。
+const defaultVerifyTimeout = 10 * time.Minute
 
 // Agent 是持续运行的验证 Agent
 //
 // 职责：
-// - 事件驱动 + 轮询兜底地圈定待验证的假设（observation，verification_status=pending）
+// - 定时轮询图上待验证的假设（observation，verification_status=pending）
 // - 经 PromotionGate 复现门验证后晋升为 result 节点
 // - 发布 EventVerificationPassed/Refuted 事件
 //
 // 去重分两层：
 //   - 持久层：假设节点的验证状态（pending → confirmed/refuted）是验证
 //     进度的唯一事实源，进程重启后轮询按它圈定剩余工作，不重验已有结论的假设；
-//   - 进程层：inFlight 集合防止事件与轮询并发触发同一假设；verdicts
+//   - 进程层：verifying 集合防止并发轮询重复派发同一假设；verdicts
 //     表按验证键（假设+配方联合哈希）去重——LLM 重提同一假设的同一配方时
 //     沿用既有判定，不再烧 judge。
 type Agent struct {
@@ -62,6 +62,7 @@ type Agent struct {
 	logger        zerolog.Logger
 	maxConcurrent int
 	pollInterval  time.Duration // 轮询间隔
+	verifyTimeout time.Duration // 单次验证（复现 + 判定）的时间上限，由 step_llm_timeout 推导
 
 	// inFlight 收口在途验证 goroutine：Run 退出前等它们落定（ctx 已取消时
 	// 会快速返回），避免停机后仍向 bus/图写事件的竞态。
@@ -127,6 +128,9 @@ type AgentConfig struct {
 	Logger        zerolog.Logger
 	MaxConcurrent int
 	PollInterval  time.Duration // 轮询间隔，默认 5 秒
+	// VerifyTimeout 是单次验证的时间上限（<=0 取 defaultVerifyTimeout）；装配层按
+	// 2 × step_llm_timeout 推导，与规划者轮次预算、执行者看门狗同源。
+	VerifyTimeout time.Duration
 }
 
 // NewAgent 创建 evaluator Agent。
@@ -136,6 +140,10 @@ func NewAgent(cfg AgentConfig) *Agent {
 	}
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 5 * time.Second // 默认 5 秒轮询一次
+	}
+	vt := cfg.VerifyTimeout
+	if vt <= 0 {
+		vt = defaultVerifyTimeout
 	}
 
 	return &Agent{
@@ -148,12 +156,13 @@ func NewAgent(cfg AgentConfig) *Agent {
 		logger:        cfg.Logger.With().Str("agent", "evaluator").Logger(),
 		maxConcurrent: cfg.MaxConcurrent,
 		pollInterval:  cfg.PollInterval,
+		verifyTimeout: vt,
 
 		verifying:      map[string]time.Time{},
 		verifyAttempts: map[string]int{},
 		verifyTimeouts: map[string]int{},
 		verdicts:       map[string]priorVerdict{},
-		lockTimeout:    2 * verifyTimeout,
+		lockTimeout:    2 * vt,
 	}
 }
 
@@ -576,7 +585,7 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 		return a.adoptPriorVerdict(ctx, observationID, claim, prev)
 	}
 
-	verifyCtx, cancel := context.WithTimeout(ctx, verifyTimeout)
+	verifyCtx, cancel := context.WithTimeout(ctx, a.verifyTimeout)
 	defer cancel()
 
 	// 调用 PromotionGate 验证

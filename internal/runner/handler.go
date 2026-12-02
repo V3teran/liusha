@@ -54,8 +54,8 @@ type Handler struct {
 	runLoop func(ctx context.Context, taskLogger zerolog.Logger, tk task.Task, agentRunID string, runSeq int64, host, conversationID string, installed sandbox.Inventory) (cognition.Report, error)
 	// Sandbox 是沙盒服务客户端：任务开始时查询安装状态，工具经它执行命令，run 结束时释放任务资源。
 	Sandbox sandbox.Client
-	// SandboxListener 是沙盒对外可达性契约（监听段 + 回连地址），注入认知循环的工具契约。
-	SandboxListener cognition.SandboxListener
+	// SandboxListener 是沙盒对外可达性契约（监听段 + 回连地址），注入工具契约。
+	SandboxListener SandboxListener
 	Logger          zerolog.Logger
 
 	// LLM 路由（tier → provider）

@@ -64,9 +64,12 @@ func TestAccountLeads_EveryLeadAccountedOnce(t *testing.T) {
 	assert.Zero(t, plan.left)
 }
 
-// 留待只计数、不产生任何落图的内容；处置的大小写与空白不敏感。
+// 留待只计数、不产生任何落图的内容；处置的大小写与空白不敏感（图上有在办工作时允许留待）。
 func TestAccountLeads_LeaveOnlyCounts(t *testing.T) {
-	plan := accountLeads(leadAccountingContext(), &PlanningResponse{
+	ctx := leadAccountingContext()
+	running := explorationgraph.StateRunning
+	ctx.PendingActions = []explorationgraph.Node{{ID: "in-flight", Kind: core.KindAction, State: &running}}
+	plan := accountLeads(ctx, &PlanningResponse{
 		Leads: []LeadDecisionProposal{
 			{ID: "L1", Decision: "LEAVE"},
 			{ID: "L2", Decision: " leave "},
@@ -77,6 +80,21 @@ func TestAccountLeads_LeaveOnlyCounts(t *testing.T) {
 	assert.Equal(t, 3, plan.left, "同一行的两条线索都算留待")
 	assert.Empty(t, plan.claims)
 	assert.Empty(t, plan.closings)
+}
+
+// 图上既无在办动作与待验证假设，本轮又未排新动作时，把线索标成 leave 会令任务静止并收敛
+// 丢掉这些线索——交代核对直接拦下并触发追问。
+func TestAccountLeads_IdleLeaveIsRejected(t *testing.T) {
+	plan := accountLeads(leadAccountingContext(), &PlanningResponse{
+		Leads: []LeadDecisionProposal{
+			{ID: "L1", Decision: "leave"},
+			{ID: "L2", Decision: "leave"},
+			{ID: "L4", Decision: "leave"},
+		},
+	})
+	require.Len(t, plan.problems, 1)
+	assert.Equal(t, "leads", plan.problems[0].handle)
+	assert.Contains(t, plan.problems[0].message, "不能把线索留待下一轮")
 }
 
 // 输出里一条都没提到的线索按输入里的行报出来（同一行的短号一起列）；提到了但交代不成立的
@@ -129,7 +147,10 @@ func TestAccountLeads_ReportsInvalidDispositions(t *testing.T) {
 
 // 交代不成立的条目不算已交代：同一条线索后面跟着的成立版本照常生效，不被判成重复。
 func TestAccountLeads_InvalidEntryDoesNotCoverTheLead(t *testing.T) {
-	plan := accountLeads(leadAccountingContext(), &PlanningResponse{Leads: []LeadDecisionProposal{
+	ctx := leadAccountingContext()
+	running := explorationgraph.StateRunning
+	ctx.PendingActions = []explorationgraph.Node{{ID: "in-flight", Kind: core.KindAction, State: &running}}
+	plan := accountLeads(ctx, &PlanningResponse{Leads: []LeadDecisionProposal{
 		{ID: "L4", Decision: "cover"},
 		{ID: "L4", Decision: "close", Kind: "out_of_scope", Reason: " 范围外 "},
 		{ID: "L2", Decision: "park"},

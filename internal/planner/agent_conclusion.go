@@ -25,5 +25,6 @@ func (c *conclusion) holds(now explorationgraph.Surface) bool {
 		return c.view == now
 	}
 	return c.view.Goal == now.Goal && c.view.Objectives == now.Objectives &&
-		c.view.Actions == now.Actions && c.view.Results == now.Results
+		c.view.Actions == now.Actions && c.view.Results == now.Results &&
+		c.view.Leads == now.Leads
 }

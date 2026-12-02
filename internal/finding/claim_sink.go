@@ -71,7 +71,9 @@ func (s *ClaimSink) Record(ctx context.Context, c evaluator.ConfirmedClaim) erro
 		findingLog.Info().Str("task_id", c.TaskID).Str("result_node_id", c.ResultNodeID).
 			Str("severity", c.Priority).Msg("发现严重度不在词表内，按缺省档入账")
 	}
-	host, err := s.resolveHost(ctx, c)
+	// target 由复现配方派生（method/url/path）——配方是坐实主张的机器事实，派生永不失真。
+	target := deriveTarget(c.Repro)
+	host, err := s.resolveHost(ctx, c, target)
 	if err != nil {
 		return err
 	}
@@ -110,12 +112,6 @@ func (s *ClaimSink) Record(ctx context.Context, c evaluator.ConfirmedClaim) erro
 		return fmt.Errorf("marshal evaluation: %w", err)
 	}
 
-	// target 缺席时从复现配方派生（method/url/path）——台账的定位列不该
-	// 依赖 LLM 是否记得写 target；配方是机器事实，派生永不失真。
-	if len(c.Target) == 0 || string(c.Target) == "{}" || string(c.Target) == "null" {
-		c.Target = deriveTarget(c.Repro)
-	}
-
 	// 类型收进台账的封闭词表：评估者给出词表之外的类别（场景被改写、或没遵守词表）或没给出时
 	// 归入「其他」，原值记日志备查
 	class := NormalizeClass(c.Class)
@@ -138,7 +134,7 @@ func (s *ClaimSink) Record(ctx context.Context, c evaluator.ConfirmedClaim) erro
 		Class:        class,
 		Remediation:  c.Suggestion, // 处理建议随主张坐实落台账（空串由 store NULLIF 归 NULL）
 		Evaluation:   evaluation,
-		Target:       c.Target,
+		Target:       target,
 		Repro:        c.Repro,
 	})
 	if err != nil {
@@ -153,11 +149,8 @@ func (s *ClaimSink) Record(ctx context.Context, c evaluator.ConfirmedClaim) erro
 // resolveHost 定位发现所在的主机：坐实材料里抽得到就用抽到的，抽不到回任务锚定的目标主机。
 // 任务行读失败时返回错误——此刻按空主机落账，幂等会让空主机永久留在这条记录上；不落账
 // 则由补交付带着主机收账。查到了就是空的（任务目标里没有可识别的主机），主机如实留空。
-func (s *ClaimSink) resolveHost(ctx context.Context, c evaluator.ConfirmedClaim) (string, error) {
-	host := c.HostHint
-	if host == "" || host == "unknown" {
-		host = deriveHost(c.Evidence, c.Repro, c.Target)
-	}
+func (s *ClaimSink) resolveHost(ctx context.Context, c evaluator.ConfirmedClaim, target json.RawMessage) (string, error) {
+	host := deriveHost(c.Evidence, c.Repro, target)
 	if host != "" || s.taskHost == nil {
 		return host, nil
 	}

@@ -138,6 +138,13 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 		}
 		plan.problems = append(plan.problems, planningProblem{strings.Join(handles, "、"), "还没有交代"})
 	}
+
+	// 留待只用于这一轮排不下、或等在途工作落定：图上既无在办动作与待验证假设，本轮又未排
+	// 任何动作，却仍把线索标为 leave，会令图静止并触发收敛、把留待的线索直接丢掉。
+	if plan.left > 0 && len(resp.Actions) == 0 && len(planCtx.PendingActions) == 0 && len(planCtx.PendingHypotheses) == 0 {
+		plan.problems = append(plan.problems, planningProblem{"leads",
+			"图上没有在办动作与待验证假设，本轮也没有排新动作，不能把线索留待下一轮：请排动作认领、按类别关闭，或停止探索"})
+	}
 	return plan
 }
 

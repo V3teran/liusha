@@ -323,7 +323,7 @@ func pursuitOutcome(observationIDs []string, obsByID map[string]*Node, novel fun
 			return true, true
 		case obs.IsLead():
 			progressed = true
-		case !obs.IsFact() || !informativeCategory(obs.Category()):
+		case !obs.IsFact() || !obs.IsInformative():
 		case novel(obs):
 			progressed = true
 		}
@@ -337,12 +337,6 @@ func compareCreation(a, b *Node) int {
 		return byTime
 	}
 	return strings.Compare(a.ID, b.ID)
-}
-
-// informativeCategory 判断观察类别是否陈述了世界的状态：对象清单与三类机制事实是，
-// 杂记与无法归类的不是。
-func informativeCategory(category ObservationCategory) bool {
-	return category != CategoryNote && category != ""
 }
 
 // endedStates 是有了结局的跟进动作所处的状态：被收回（aborted）不含对错判断，不在其列。

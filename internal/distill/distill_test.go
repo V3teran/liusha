@@ -78,14 +78,16 @@ func TestCollect_ClassifiesTrajectory(t *testing.T) {
 		{ID: "a-yield", Kind: core.KindAction, State: state(explorationgraph.StateCompleted), Content: json.RawMessage(`{"instruction":"有用的事"}`)},
 		{ID: "a-abort", Kind: core.KindAction, State: state(explorationgraph.StateAborted), Content: json.RawMessage(`{"instruction":"被收回的事"}`)},
 		{ID: "a-open", Kind: core.KindAction, State: state(explorationgraph.StateOpen), Content: json.RawMessage(`{"instruction":"还没做的事"}`)},
-		{ID: "o-fact", Kind: core.KindObservation, Content: json.RawMessage(`{"statement":"事实一"}`)},
-		{ID: "o-fact2", Kind: core.KindObservation, Content: json.RawMessage(`{"statement":"事实二"}`)},
+		{ID: "o-fact", Kind: core.KindObservation, Content: json.RawMessage(`{"category":"entity","statement":"事实一"}`)},
+		{ID: "o-fact2", Kind: core.KindObservation, Content: json.RawMessage(`{"category":"access","statement":"事实二"}`)},
+		// 动作零观察完结时执行者会补一条 CategoryNote 执行总结，它不算有效产出——a-empty 仍须判为弯路。
+		{ID: "o-fallback", Kind: core.KindObservation, Content: json.RawMessage(`{"category":"note","statement":"执行总结：未发现有效信息"}`)},
 		{ID: "o-ref", Kind: core.KindObservation, VerificationStatus: vstatus(explorationgraph.VerificationRefuted),
-			Content: json.RawMessage(`{"statement":"错的主张"}`), Metadata: json.RawMessage(`{"refute_reason":"claim_invalid","refute_detail":"证据不足"}`)},
-		{ID: "o-pend", Kind: core.KindObservation, VerificationStatus: vstatus(explorationgraph.VerificationPending), Content: json.RawMessage(`{"statement":"待验证"}`)},
+			Content: json.RawMessage(`{"category":"hypothesis","statement":"错的主张"}`), Metadata: json.RawMessage(`{"refute_reason":"claim_invalid","refute_detail":"证据不足"}`)},
+		{ID: "o-pend", Kind: core.KindObservation, VerificationStatus: vstatus(explorationgraph.VerificationPending), Content: json.RawMessage(`{"category":"hypothesis","statement":"待验证"}`)},
 		{ID: "r1", Kind: core.KindResult, Content: json.RawMessage(`{"statement":"结果一"}`)},
 	}
-	producedBy := map[string]string{"o-fact": "a-yield", "o-fact2": "a-yield", "o-ref": "a-fail"}
+	producedBy := map[string]string{"o-fact": "a-yield", "o-fact2": "a-yield", "o-fallback": "a-empty", "o-ref": "a-fail"}
 	for _, n := range nodes { // 动作在前：观察连同产出它的边一起写入
 		n.TaskID = "t"
 		var edges []explorationgraph.Edge

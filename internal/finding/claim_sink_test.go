@@ -38,8 +38,7 @@ func TestClaimSink_ObserverReceivesSavedFinding(t *testing.T) {
 		Statement:    "反射型 XSS：search 参数未过滤",
 		Priority:     "high",
 		Suggestion:   "对 search 参数做 HTML 实体编码输出，并启用 CSP 限制内联脚本。",
-		HostHint:     "example.com",
-		Evidence:     json.RawMessage(`{}`),
+		Evidence:     json.RawMessage(`{"url":"http://example.com/search?q=1"}`),
 		ResultNodeID: "n-1",
 	})
 	if err != nil {
@@ -124,7 +123,7 @@ func TestClaimSink_DeliversWhenNoHostIsKnown(t *testing.T) {
 				sink = sink.WithTaskHostFallback(fallback)
 			}
 			if err := sink.Record(context.Background(), evaluator.ConfirmedClaim{
-				TaskID: "task-1", ResultNodeID: "n-1", Statement: "SSH 可用弱口令登录", HostHint: "unknown",
+				TaskID: "task-1", ResultNodeID: "n-1", Statement: "SSH 可用弱口令登录",
 			}); err != nil {
 				t.Fatalf("Record: %v", err)
 			}
@@ -163,7 +162,7 @@ func TestClaimSink_StatementDeliveredVerbatim(t *testing.T) {
 		t.Fatalf("测试陈述应超过 500 字, got %d", len([]rune(long)))
 	}
 	if err := NewClaimSink(store, "run-1").Record(context.Background(), evaluator.ConfirmedClaim{
-		TaskID: "task-1", ResultNodeID: "n-1", Statement: long, HostHint: "example.com",
+		TaskID: "task-1", ResultNodeID: "n-1", Statement: long,
 	}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
@@ -178,7 +177,7 @@ func TestClaimSink_SeverityNormalized(t *testing.T) {
 	for in, want := range map[string]string{"critical": "critical", " HIGH ": "high", "info": "info", "": "medium", "P1": "medium"} {
 		store := &fakeFindingStore{}
 		if err := NewClaimSink(store, "run-1").Record(context.Background(), evaluator.ConfirmedClaim{
-			TaskID: "task-1", ResultNodeID: "n-1", Statement: "坐实", Priority: in, HostHint: "example.com",
+			TaskID: "task-1", ResultNodeID: "n-1", Statement: "坐实", Priority: in,
 		}); err != nil {
 			t.Fatalf("Record(%q): %v", in, err)
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/conversation"
+	"github.com/V3teran/liusha/internal/convstream"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
 )
@@ -140,6 +141,20 @@ func (e *toolTimelineEvents) Emit(ctx context.Context, conversationID string, me
 		return
 	}
 	e.emit(ctx, conversationID, meta)
+}
+
+// EmitTimelineEvent 向会话时间线发射一条过程事件（供外部交付管道的观察者复用，与工具过程
+// 事件走同一落库时限与实时广播通道）。conversationID 为空或依赖缺位时 no-op。
+func EmitTimelineEvent(ctx context.Context, w *conversation.Store, p *convstream.Publisher, logger zerolog.Logger, conversationID string, meta map[string]any) {
+	var writer timelineWriter
+	if w != nil {
+		writer = w
+	}
+	var pub timelinePublisher
+	if p != nil {
+		pub = p
+	}
+	newToolTimelineEvents(writer, pub, logger).Emit(ctx, conversationID, meta)
 }
 
 // toolTimelineInterceptor 从 Deps 装配工具过程事件拦截器（依赖缺位时整体直通）。

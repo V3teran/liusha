@@ -7,32 +7,38 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/agent"
-	"github.com/V3teran/liusha/internal/sandbox"
-	"github.com/V3teran/liusha/internal/tools"
 	"github.com/V3teran/liusha/internal/tools/manifest"
 )
 
 func TestRestrictToInstalled(t *testing.T) {
+	browserOK := false
+	cliMap := map[string]bool{"tool_a": true, "tool_b": false, "tool_c": true}
 	d := &Deps{
 		Logger: zerolog.Nop(),
 		ToolsManifest: &manifest.ToolManifest{Tools: []manifest.Tool{
-			{Name: "nmap"}, {Name: "sqlmap"}, {Name: "ffuf"},
+			{Name: "tool_a"}, {Name: "tool_b"}, {Name: "tool_c"},
 		}},
-		Installed: sandbox.Inventory{Tools: map[string]bool{"nmap": true, "sqlmap": false, "ffuf": true}},
+		FunctionInstalled: func(name string) bool {
+			if name == "browser_drive" {
+				return browserOK
+			}
+			return true
+		},
+		CLIInstalled: func(name string) bool { return cliMap[name] },
 	}
 
-	// 「全部」展开为工具全集再剔除未安装；浏览器不可用时 browser_drive 出局，其余函数工具保留。
+	// 「全部」展开为工具全集再剔除未安装；不可用的函数工具出局，其余保留。
 	got := d.restrictToInstalled(agent.Agent{Config: agent.Config{FunctionTools: []string{"*"}, CliTools: []string{"*"}}})
-	if slices.Contains(got.FunctionTools, tools.BrowserDrive) || !slices.Contains(got.FunctionTools, "http_request") {
+	if slices.Contains(got.FunctionTools, "browser_drive") || !slices.Contains(got.FunctionTools, "command_run") {
 		t.Fatalf("函数工具 = %v", got.FunctionTools)
 	}
-	if !slices.Equal(got.CliTools, []string{"ffuf", "nmap"}) {
+	if !slices.Equal(got.CliTools, []string{"tool_a", "tool_c"}) {
 		t.Fatalf("CLI 工具 = %v", got.CliTools)
 	}
 
 	// 显式名单：只保留允许且已安装的；拒绝（nil）保持拒绝，空集保持空集。
-	got = d.restrictToInstalled(agent.Agent{Config: agent.Config{FunctionTools: nil, CliTools: []string{"sqlmap", "ffuf"}}})
-	if got.FunctionTools != nil || !slices.Equal(got.CliTools, []string{"ffuf"}) {
+	got = d.restrictToInstalled(agent.Agent{Config: agent.Config{FunctionTools: nil, CliTools: []string{"tool_b", "tool_c"}}})
+	if got.FunctionTools != nil || !slices.Equal(got.CliTools, []string{"tool_c"}) {
 		t.Fatalf("got fn=%v cli=%v", got.FunctionTools, got.CliTools)
 	}
 	got = d.restrictToInstalled(agent.Agent{Config: agent.Config{FunctionTools: []string{}, CliTools: []string{}}})
@@ -40,10 +46,10 @@ func TestRestrictToInstalled(t *testing.T) {
 		t.Fatalf("空集应保持空集: fn=%v cli=%v", got.FunctionTools, got.CliTools)
 	}
 
-	// 浏览器可用时 browser_drive 回到名单。
-	d.Installed.Browser.Installed = true
-	got = d.restrictToInstalled(agent.Agent{Config: agent.Config{FunctionTools: []string{tools.BrowserDrive}}})
-	if !slices.Equal(got.FunctionTools, []string{tools.BrowserDrive}) {
+	// 变为可用后回到名单。
+	browserOK = true
+	got = d.restrictToInstalled(agent.Agent{Config: agent.Config{FunctionTools: []string{"browser_drive"}}})
+	if !slices.Equal(got.FunctionTools, []string{"browser_drive"}) {
 		t.Fatalf("函数工具 = %v", got.FunctionTools)
 	}
 }

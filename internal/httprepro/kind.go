@@ -38,6 +38,45 @@ func (Kind) Example() string {
 	return `{"kind": "http", "recipe": {"request": {"method": "GET", "url": "http://host/path?q=1", "headers": {}, "body": ""}}, "assert": {"body_contains": [...]}}`
 }
 
+// RecipeContract 实现 repro.Kind：返回给执行者的 http 配方契约段。
+func (Kind) RecipeContract() string {
+	return `### kind = "http"：单个自包含 HTTP 请求
+
+仅用于**单次无前置依赖的 HTTP 请求**就能完整表达触发与结论的主张。复现通道原样重发请求，按断言判定；可带一个对照请求。凡依赖前置步骤、多步链条才成立的主张（即使最后一步是单个 HTTP 请求），改用 ` + "`steps`" + ` 配方按顺序写明完整过程。
+
+` + "```json" + `
+{
+  "kind": "http",
+  "recipe": {
+    "request":  {"method": "GET", "url": "http://host.local/items/42", "headers": {}, "body": ""},
+    "baseline": {"method": "GET", "url": "http://host.local/items/41", "headers": {}, "body": ""}
+  },
+  "assert": {"body_contains": ["\"owner\":"]}
+}
+` + "```" + `
+
+- ` + "`recipe.request`" + `：完整的验证请求，四个字段齐全（` + "`headers`" + ` 可为 ` + "`{}`" + `、` + "`body`" + ` 可为 ` + "`\"\"`" + `），` + "`url`" + ` 带 ` + "`http://`" + ` 或 ` + "`https://`" + `
+- ` + "`recipe.baseline`" + `（可选）：对照请求。提供后差分自动生效——断言须命中验证响应、且对照响应不命中
+- ` + "`assert`" + `：验证响应的**独有特征**，至少一条，全部满足才算复现：
+  - ` + "`status_code`" + `：响应码等于此值
+  - ` + "`body_contains`" + ` / ` + "`body_not_contains`" + `：响应体含全部子串 / 不含任一子串（子串至少 4 个字符）
+  - ` + "`header_contains`" + `：响应头存在并含子串（子串为空即只要求该头存在）
+  - ` + "`header_not_contains`" + `：响应头不存在或不含子串（子串为空即要求该头不存在）
+  - ` + "`min_duration_ms`" + `：响应耗时至少 N 毫秒
+- 只描述目标自身某种属性、没有触发输入的主张，不带 baseline，断言直接描述该属性
+- 单独的 ` + "`status_code`" + `、页面常态内容（通用标题、导航文字）在任何响应里都会出现，不是独有特征`
+}
+
+// EvidenceContract 实现 repro.Kind：返回给评估者的 http 复现证据判读说明。
+func (Kind) EvidenceContract() string {
+	return `- **kind = "http"**：复现通道原样重发配方里的请求，返回：
+  - ` + "`status_code`" + ` / ` + "`duration_ms`" + ` / ` + "`response_headers`" + ` / ` + "`response_body_len`" + ` / ` + "`response_body_snippet`" + `：验证请求的响应（正文截断）
+  - ` + "`has_baseline`" + ` 为真时还有 ` + "`baseline_status_code`" + ` / ` + "`baseline_duration_ms`" + ` / ` + "`baseline_body_len`" + `：对照请求的响应
+  - ` + "`assert_passed`" + ` / ` + "`assert_reasons`" + `：配方断言的逐条机器判定——只是参考，不是结论
+  - ` + "`session_refresh`" + `：会话失效时换用已录入身份重试的记录，用来区分「环境会话失效」与「主张不成立」
+  - 指纹 ` + "`target`" + ` 写验证请求的「方法 + 不带查询串的 URL」（如 ` + "`GET http://host.local/items`" + `）`
+}
+
 // Normalize 实现 repro.Kind：扁平形状包装 + assert 形状矫正 + request 与鉴别力校验。
 func (Kind) Normalize(fields map[string]json.RawMessage) (recipe, assert json.RawMessage, err error) {
 	switch {

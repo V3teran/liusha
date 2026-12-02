@@ -42,10 +42,19 @@ func TestVerifyLock_QueueTimeDoesNotExpire(t *testing.T) {
 	assert.True(t, a.verifying["obs-r"].IsZero(), "重新获取后先是排队态")
 }
 
-// 锁的租期必须长于它守护的那次验证：两者相等时，验证刚好跑满时限就会被判成卡死。
+// 锁的租期必须长于它守护的那次验证：两者相等时，验证刚好跑满时限就会被判成卡死；自定义
+// VerifyTimeout（由 step_llm_timeout 推导）同样守住这一关系。
 func TestVerifyLock_OutlivesTheVerificationItGuards(t *testing.T) {
 	a := newTestAgent(t)
-	require.Greater(t, a.lockTimeout, verifyTimeout)
+	require.Greater(t, a.lockTimeout, a.verifyTimeout)
+	require.Equal(t, defaultVerifyTimeout, a.verifyTimeout)
+
+	custom := NewAgent(AgentConfig{
+		TaskID: "t1", EventBus: bus.New(context.Background()), Graph: explorationgraph.NewMemoryStore(),
+		Logger: zerolog.New(io.Discard), VerifyTimeout: 4 * time.Minute,
+	})
+	require.Equal(t, 4*time.Minute, custom.verifyTimeout)
+	require.Greater(t, custom.lockTimeout, custom.verifyTimeout)
 }
 
 // newPendingAgent 建一个评估者和一条待验证假设。

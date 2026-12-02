@@ -21,6 +21,7 @@ import (
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
+	"github.com/V3teran/liusha/internal/repro"
 	"github.com/V3teran/liusha/internal/scenario"
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/tools/manifest"
@@ -62,6 +63,7 @@ type RouterJudge struct {
 	compactionTimeouts runtime.CompactionTimeouts        // 压缩链的时间预算
 	toolWindowBytes    int                               // 单条工具结果进上下文的窗口字节（0=不设窗口，仅测试）
 	toolWrap           func(registry.Tool) registry.Tool // 装配层注入的工具包装器（共享拦截链；nil=不包装）
+	repro              *repro.Registry                   // 可用的配方形状注册表（用于拼装契约里的复现通道说明）
 }
 
 // NewRouterJudge 构造 ReAct 评估者。
@@ -70,6 +72,12 @@ func NewRouterJudge(router *llm.Router, logger zerolog.Logger) *RouterJudge {
 		router: router,
 		logger: logger.With().Str("component", "evaluator_judge").Logger(),
 	}
+}
+
+// WithRepro 注入配方形状注册表（链式）；未注入时契约按内置 steps 渲染。
+func (j *RouterJudge) WithRepro(r *repro.Registry) *RouterJudge {
+	j.repro = r
+	return j
 }
 
 // WithFunctionTools 注入 function_tools 白名单（链式）。白名单同时约束本包工具
@@ -205,11 +213,10 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 	// 审计标签（task/role/agent_run_id）由 evaluator agent 在 ctx 注入，此处继承不覆盖——
 	// 覆盖会丢 TaskID（ judge 落库行 task_id 曾恒 NULL）。
 
-	// 构建中间件链：防止验证循环、无进展
-	// 注意：Evaluator 不需要 GoalAlignment（验证任务目标固定）
+	// 构建中间件链：按「工具+参数」指纹拦截原地打转；门槛放宽到 6 次，允许评估者多次调用无参
+	// repro_replay 做间歇性采样验证（连续工具失败止损由 runtime 内置）。
 	middlewareChain := runtime.NewMiddlewareChain(
-		runtime.NewLoopDetectionMiddleware(12, 10), // 连续 12 次相同工具 / 10 次相似思考
-		runtime.NewProgressTrackingMiddleware(20),  // 20 轮无新输出终止（连续失败止损由 runtime 内置，阈值随下下发）
+		runtime.NewLoopDetectionMiddleware(6, 10), // 滑动窗口内同一「工具+参数」重复 6 次 / 10 次相似思考
 	)
 
 	var onThoughtDelta, onThinkingDelta func(string)
@@ -234,7 +241,7 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		// invalid_recipe 出圈。终稿按判定解析器验收，取不到判定 JSON 的散文终稿
 		// 由运行时带着原因请模型重述。
 		OutputFormatPrompt: "你是评估者，已完成取证，现在需要输出最终结论。",
-		OutputFormatSchema: evaluatorcontract.Text, // 收尾时重申输出契约（唯一一份）
+		OutputFormatSchema: evaluatorcontract.Render(j.repro), // 收尾时重申输出契约（含已注册配方形状）
 		OutputCheck:        verdictOutputCheck,
 	})
 	if err != nil {
@@ -312,7 +319,7 @@ func (j *RouterJudge) systemPrompt() string {
 	var sb strings.Builder
 	sb.WriteString(charter)
 	sb.WriteString("\n\n")
-	sb.WriteString(evaluatorcontract.Text)
+	sb.WriteString(evaluatorcontract.Render(j.repro))
 	// Tier 1 与 executor 同口径：skill_read 在白名单里才宣传（宣传=事实）。
 	if len(j.skills) > 0 && allowlist.Allows(j.functionTools, "skill_read") {
 		if idx := skill.RenderIndex(j.skills); idx != "" {

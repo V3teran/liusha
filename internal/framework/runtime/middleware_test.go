@@ -2,163 +2,49 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/V3teran/liusha/internal/framework/llm"
 )
 
-func TestLoopDetectionMiddleware_ToolLoop(t *testing.T) {
-	m := NewLoopDetectionMiddleware(5, 5)
-
-	// 模拟连续 5 次调用同一工具
-	state := &IterationState{
-		Iteration:       10,
-		RecentToolNames: []string{"tool_a", "tool_a", "tool_a", "tool_a", "tool_a"},
-	}
-
-	signal, err := m.AfterIteration(context.Background(), state)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if signal == nil || !signal.ShouldStop {
-		t.Error("expected stop signal for tool loop")
-	}
-
-	if signal.Reason != StopReasonToolLoop {
-		t.Errorf("expected reason %s, got %s", StopReasonToolLoop, signal.Reason)
-	}
+func callSig(name, args string) ToolCallSignature {
+	return ToolCallSignature{Name: name, ArgsKey: canonicalArgs(json.RawMessage(args))}
 }
 
-func TestLoopDetectionMiddleware_NoLoop(t *testing.T) {
-	m := NewLoopDetectionMiddleware(5, 5)
-
-	// 工具调用有变化，不应触发
-	state := &IterationState{
-		Iteration:       10,
-		RecentToolNames: []string{"tool_a", "tool_b", "tool_a", "tool_c", "tool_a"},
+// 连续调用同一个主力工具但参数不同，属于正常深挖，绝不应被判成死循环。
+func TestLoopDetectionMiddleware_SameToolDifferentArgsIsNotALoop(t *testing.T) {
+	m := NewLoopDetectionMiddleware(4, 6)
+	calls := make([]ToolCallSignature, 0, 20)
+	for i := 0; i < 20; i++ {
+		calls = append(calls, callSig("http_request", `{"url":"http://host/item/`+string(rune('a'+i))+`"}`))
 	}
 
-	signal, err := m.AfterIteration(context.Background(), state)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if signal != nil && signal.ShouldStop {
-		t.Error("should not stop for varied tool calls")
-	}
-}
-
-func TestProgressTrackingMiddleware_OutputStagnationOnly(t *testing.T) {
-	// 连续失败止损已收敛为 runtime 内置单机制（迭代中即时生效、阈值随装配
-	// 下发）——中间件只承担无新输出检测；连续失败计数不再触发中间件停止。
-	m := NewProgressTrackingMiddleware(15)
-
-	state := &IterationState{
-		Iteration:               10,
-		ConsecutiveToolFailures: 8,
-		OutputCount:             5,
-	}
-	signal, err := m.AfterIteration(context.Background(), state)
+	signal, err := m.AfterIteration(context.Background(), &IterationState{
+		Iteration:       20,
+		RecentToolCalls: calls,
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if signal != nil && signal.ShouldStop {
-		t.Error("连续失败止损由 runtime 内置机制承担，进展中间件不应因失败计数停止")
+		t.Fatalf("同一工具传不同参数不应触发循环检测: %+v", signal)
 	}
 }
 
-func TestProgressTrackingMiddleware_NoOutputProgress(t *testing.T) {
-	m := NewProgressTrackingMiddleware(5)
-
-	ctx := context.Background()
-
-	// 第一次调用，设置初始 OutputCount
+// 同一工具同一参数（哪怕 JSON 键序和空白不同）在滑动窗口内重复达阈值即终止，包含 A→B→A→B 交替空转。
+func TestLoopDetectionMiddleware_SameToolAndArgsRepeatsTriggersStop(t *testing.T) {
+	m := NewLoopDetectionMiddleware(4, 6)
 	state := &IterationState{
-		Iteration:               1,
-		ConsecutiveToolFailures: 0,
-		OutputCount:             3,
-	}
-	_, _ = m.AfterIteration(ctx, state)
-
-	// 模拟连续 5 次迭代无新输出
-	for i := 2; i <= 6; i++ {
-		state := &IterationState{
-			Iteration:               i,
-			ConsecutiveToolFailures: 0,
-			OutputCount:             3, // 输出数量不变
-		}
-
-		signal, err := m.AfterIteration(ctx, state)
-		if err != nil {
-			t.Fatalf("iteration %d: unexpected error: %v", i, err)
-		}
-
-		if i < 6 {
-			// 前 4 次（迭代 2-5）不应停止
-			if signal != nil && signal.ShouldStop {
-				t.Errorf("iteration %d: should not stop yet", i)
-			}
-		} else {
-			// 第 6 次（无新输出已经 5 次）应该停止
-			if signal == nil || !signal.ShouldStop {
-				t.Error("iteration 6: expected stop signal for no output")
-			}
-		}
-	}
-}
-
-func TestProgressTrackingMiddleware_WithNewOutput(t *testing.T) {
-	m := NewProgressTrackingMiddleware(5)
-
-	ctx := context.Background()
-
-	// 前 3 次无新输出
-	for i := 1; i <= 3; i++ {
-		state := &IterationState{
-			Iteration:   i,
-			OutputCount: 3,
-		}
-		_, _ = m.AfterIteration(ctx, state)
-	}
-
-	// 第 4 次有新输出，应该重置计数器
-	state := &IterationState{
-		Iteration:   4,
-		OutputCount: 4, // 新输出
-	}
-	signal, err := m.AfterIteration(ctx, state)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if signal != nil && signal.ShouldStop {
-		t.Error("should not stop after new output")
-	}
-
-	// 再过 4 次无输出，不应停止（因为重置了）
-	for i := 5; i <= 8; i++ {
-		state := &IterationState{
-			Iteration:   i,
-			OutputCount: 4, // 保持不变
-		}
-		signal, err := m.AfterIteration(ctx, state)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if signal != nil && signal.ShouldStop {
-			t.Errorf("iteration %d: should not stop yet (reset)", i)
-		}
-	}
-}
-
-func TestGoalAlignmentMiddleware_Aligned(t *testing.T) {
-	m := NewGoalAlignmentMiddleware("测试 DVWA 的 XSS 漏洞", 5)
-
-	state := &IterationState{
-		Iteration: 5,
-		Thought:   "现在访问 DVWA 的反射型 XSS 页面进行测试",
-		ToolCalls: []*Action{
-			{ToolCall: llm.ToolCall{Name: "http_request"}},
+		Iteration: 7,
+		RecentToolCalls: []ToolCallSignature{
+			callSig("http_request", `{"url":"http://host/a","method":"GET"}`),
+			callSig("command_run", `{"cmd":"echo 1"}`),
+			callSig("http_request", `{ "method": "GET", "url": "http://host/a" }`),
+			callSig("command_run", `{"cmd":"echo 2"}`),
+			callSig("http_request", `{"url":"http://host/a","method":"GET"}`),
+			callSig("command_run", `{"cmd":"echo 3"}`),
+			callSig("http_request", `{"method":"GET","url":"http://host/a"}`),
 		},
 	}
 
@@ -166,72 +52,109 @@ func TestGoalAlignmentMiddleware_Aligned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-
-	if signal != nil && signal.ShouldStop {
-		t.Error("should not stop for aligned actions")
+	if signal == nil || !signal.ShouldStop {
+		t.Fatal("交替重复同一工具同一参数达阈值应触发停止")
+	}
+	if signal.Reason != StopReasonToolLoop {
+		t.Fatalf("expected reason %s, got %s", StopReasonToolLoop, signal.Reason)
 	}
 }
 
-func TestGoalAlignmentMiddleware_Drift(t *testing.T) {
-	m := NewGoalAlignmentMiddleware("测试 DVWA 的 XSS 漏洞", 3)
+// 中文思考（无空格）高度重复时能被正确识别；语义不同的中文思考不会误报。
+func TestLoopDetectionMiddleware_ChineseThoughtSimilarity(t *testing.T) {
+	m := NewLoopDetectionMiddleware(4, 4)
 
-	ctx := context.Background()
+	repeating := &IterationState{
+		Iteration: 4,
+		RecentThoughts: []string{
+			"目标页面返回了空响应，我再试一次同一个参数看有没有变化。",
+			"目标页面返回了空响应，我再试一次同一个参数看有没有变化！",
+			"目标页面返回了空响应，再试一次同一个参数看有没有变化。",
+			"目标页面返回了空响应，我再试一次同一个参数看有没有变化",
+		},
+	}
+	signal, err := m.AfterIteration(context.Background(), repeating)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if signal == nil || !signal.ShouldStop || signal.Reason != StopReasonThoughtLoop {
+		t.Fatalf("高度重复的中文思考应触发思维循环，得 %+v", signal)
+	}
 
-	// 连续 3 次偏离目标的操作
-	for i := 1; i <= 3; i++ {
-		state := &IterationState{
-			Iteration: i,
-			Thought:   "查看系统日志文件的权限配置",
-			ToolCalls: []*Action{
-				{ToolCall: llm.ToolCall{Name: "command_run"}},
+	varied := &IterationState{
+		Iteration: 4,
+		RecentThoughts: []string{
+			"第一步先读取配置文件确认连接参数和入口位置。",
+			"配置文件指出管理后台在单独端口，接下来核对鉴权方式。",
+			"管理后台要求携带特定请求头，先发对照请求观察响应差异。",
+			"对照请求和验证请求差异明显，整理可复现配方并提交主张。",
+		},
+	}
+	signal, err = m.AfterIteration(context.Background(), varied)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if signal != nil && signal.ShouldStop {
+		t.Fatalf("正常推进的中文思考不应误报思维循环: %+v", signal)
+	}
+}
+
+// buildIterationState 按时间正序（旧 → 新）收集调用指纹与思考，并在正文为空时取扩展思考。
+func TestBuildIterationState_ChronologicalAndThinkingFallback(t *testing.T) {
+	r := &reactRuntime{}
+	result := &ReActResult{
+		Trace: []*IterationTrace{
+			{
+				Iteration: 1,
+				Thinking:  "第一轮扩展思考",
+				Actions:   []*Action{{ToolCall: llm.ToolCall{Name: "t1", Arguments: json.RawMessage(`{"b":2,"a":1}`)}}},
 			},
-		}
+			{
+				Iteration: 2,
+				Thought:   "第二轮正文思考",
+				Thinking:  "第二轮扩展思考",
+				Actions:   []*Action{{ToolCall: llm.ToolCall{Name: "t2", Arguments: json.RawMessage(`{"x":1}`)}}},
+			},
+		},
+	}
+	current := &IterationTrace{
+		Iteration: 3,
+		Thinking:  "第三轮扩展思考",
+		Actions:   []*Action{{ToolCall: llm.ToolCall{Name: "t3", Arguments: json.RawMessage(`{}`)}}},
+	}
 
-		signal, err := m.AfterIteration(ctx, state)
-		if err != nil {
-			t.Fatalf("iteration %d: unexpected error: %v", i, err)
-		}
-
-		if i < 3 {
-			if signal != nil && signal.ShouldStop {
-				t.Errorf("iteration %d: should not stop yet", i)
-			}
-		} else {
-			if signal == nil || !signal.ShouldStop {
-				t.Error("iteration 3: expected stop signal for goal drift")
-			}
-			if signal.Reason != StopReasonGoalDrift {
-				t.Errorf("expected reason %s, got %s", StopReasonGoalDrift, signal.Reason)
-			}
+	state := r.buildIterationState(3, result, current)
+	if len(state.RecentToolCalls) != 3 {
+		t.Fatalf("expected 3 tool calls, got %d", len(state.RecentToolCalls))
+	}
+	if state.RecentToolCalls[0].Name != "t1" || state.RecentToolCalls[0].ArgsKey != `{"a":1,"b":2}` {
+		t.Fatalf("首条应为规范化后的 t1，得 %+v", state.RecentToolCalls[0])
+	}
+	if state.RecentToolCalls[2].Name != "t3" {
+		t.Fatalf("末条应为当前迭代 t3，得 %+v", state.RecentToolCalls[2])
+	}
+	wantThoughts := []string{"第一轮扩展思考", "第二轮正文思考", "第三轮扩展思考"}
+	if len(state.RecentThoughts) != len(wantThoughts) {
+		t.Fatalf("expected %d thoughts, got %v", len(wantThoughts), state.RecentThoughts)
+	}
+	for i, w := range wantThoughts {
+		if state.RecentThoughts[i] != w {
+			t.Fatalf("thought[%d] = %q, want %q", i, state.RecentThoughts[i], w)
 		}
 	}
 }
 
 func TestMiddlewareChain(t *testing.T) {
-	loop := NewLoopDetectionMiddleware(5, 5)
-	progress := NewProgressTrackingMiddleware(10)
-	goal := NewGoalAlignmentMiddleware("测试目标", 5)
-
-	chain := NewMiddlewareChain(loop, progress, goal)
-
-	// 触发工具循环
-	state := &IterationState{
-		Iteration:       10,
-		RecentToolNames: []string{"tool_a", "tool_a", "tool_a", "tool_a", "tool_a"},
-		OutputCount:     5,
-	}
-
-	signal, err := chain.AfterIteration(context.Background(), state)
+	chain := NewMiddlewareChain(NewLoopDetectionMiddleware(3, 5))
+	sig := callSig("tool_a", `{"k":"v"}`)
+	signal, err := chain.AfterIteration(context.Background(), &IterationState{
+		Iteration:       3,
+		RecentToolCalls: []ToolCallSignature{sig, sig, sig},
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-
-	// 应该由第一个中间件（loop）停止
-	if signal == nil || !signal.ShouldStop {
-		t.Error("expected stop signal from chain")
-	}
-
-	if signal.Reason != StopReasonToolLoop {
-		t.Errorf("expected reason %s, got %s", StopReasonToolLoop, signal.Reason)
+	if signal == nil || !signal.ShouldStop || signal.Reason != StopReasonToolLoop {
+		t.Fatalf("expected tool_loop from chain, got %+v", signal)
 	}
 }

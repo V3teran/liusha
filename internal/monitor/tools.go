@@ -15,6 +15,16 @@ import (
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/monitor/metrics"
 	"github.com/V3teran/liusha/internal/registry"
+	"github.com/V3teran/liusha/internal/textx"
+)
+
+// 态势视图的体量钳制：保留全部非终态动作与最近若干条终态动作，单条文本钳长——避免长任务把
+// 工具输出窗口撑爆，把排在后面的方向、线索与路线宽度切掉。
+const (
+	surveyMaxTerminalActions = 80
+	surveyInstructionRunes   = 240
+	surveyReasonRunes        = 160
+	surveyStatementRunes     = 300
 )
 
 // ============================================
@@ -121,14 +131,24 @@ func (t *TaskSurveyTool) Execute(ctx context.Context, _ json.RawMessage) (regist
 		return registry.ToolResult{Error: fmt.Sprintf("read metrics: %v", err)}, nil
 	}
 
-	// 构建状态快照（在途动作的指令供判断重复与偏离；卡死由执行者看门狗处理）
+	// 读取动作归属方向所需的边（只取派生方向 → 动作的 generates 边）
+	edges, err := t.graph.ListEdgesByTask(ctx, t.taskID)
+	if err != nil {
+		return registry.ToolResult{Error: fmt.Sprintf("list edges: %v", err)}, nil
+	}
+	now := time.Now()
+	actions, omitted := actionViews(allActions, actionDirectionOwners(directions, edges))
+
+	// 构建紧凑状态快照（在途动作的指令供判断重复与偏离；卡死由执行者看门狗处理）
 	state := GlobalState{
 		Objective:      ObjectiveView{ID: root.ID, Goal: root.Goal()},
-		Actions:        allActions,
-		Results:        findings,
+		ActionsTotal:   len(allActions),
+		ActionsOmitted: omitted,
+		Actions:        actions,
+		Results:        resultViews(findings),
 		Hypotheses:     hypothesisViews(observations),
-		OpenLeads:      openLeadViews(openLeads, time.Now()),
-		Directions:     directionViews(directions, time.Now()),
+		OpenLeads:      openLeadViews(openLeads, now),
+		Directions:     directionViews(directions, now),
 		Breadth:        BreadthView{Lines: breadth.Lines, RecentLines: breadth.RecentLines, SingleLineMinutes: minutes(breadth.SingleLineFor)},
 		RunningActions: t.runningActionViews(allActions),
 		Metrics:        rates,
@@ -142,6 +162,95 @@ func (t *TaskSurveyTool) Execute(ctx context.Context, _ json.RawMessage) (regist
 	recordSeen(ctx, surface)
 
 	return registry.ToolResult{Output: string(stateJSON)}, nil
+}
+
+// actionDirectionOwners 建立「动作 ID → 所属方向 ID」映射（只记挂在派生方向下的动作）。
+func actionDirectionOwners(directions []explorationgraph.Direction, edges []explorationgraph.Edge) map[string]string {
+	dirSet := make(map[string]bool, len(directions))
+	for _, d := range directions {
+		dirSet[d.ID] = true
+	}
+	owners := make(map[string]string)
+	for _, e := range edges {
+		if e.Rel == explorationgraph.RelGenerates && dirSet[e.SrcID] {
+			owners[e.DstID] = e.SrcID
+		}
+	}
+	return owners
+}
+
+// actionViews 把动作列表收成紧凑视图：保留全部非终态动作（open/running）与最近
+// surveyMaxTerminalActions 条终态动作，按创建时间先后排列，返回视图与被省略的较早终态数。
+func actionViews(actions []explorationgraph.Node, owners map[string]string) ([]ActionView, int) {
+	sorted := slices.Clone(actions)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].CreatedAt.Before(sorted[j].CreatedAt) })
+
+	var active, terminal []explorationgraph.Node
+	for _, a := range sorted {
+		if a.State != nil && !a.State.IsTerminal() {
+			active = append(active, a)
+		} else {
+			terminal = append(terminal, a)
+		}
+	}
+	omitted := 0
+	if len(terminal) > surveyMaxTerminalActions {
+		omitted = len(terminal) - surveyMaxTerminalActions
+		terminal = terminal[omitted:]
+	}
+
+	kept := make([]explorationgraph.Node, 0, len(active)+len(terminal))
+	kept = append(kept, terminal...)
+	kept = append(kept, active...)
+	sort.SliceStable(kept, func(i, j int) bool { return kept[i].CreatedAt.Before(kept[j].CreatedAt) })
+
+	views := make([]ActionView, 0, len(kept))
+	for _, a := range kept {
+		var c struct {
+			Instruction string `json:"instruction"`
+		}
+		_ = json.Unmarshal(a.Content, &c)
+		var st explorationgraph.State
+		if a.State != nil {
+			st = *a.State
+		}
+		reason := ""
+		if a.StateReason != nil {
+			reason = textx.TruncateRunes(*a.StateReason, surveyReasonRunes, "…")
+		}
+		views = append(views, ActionView{
+			ID:          a.ID,
+			State:       st,
+			SourceType:  a.SourceType,
+			DirectionID: owners[a.ID],
+			Urgent:      a.Urgent,
+			Instruction: textx.TruncateRunes(c.Instruction, surveyInstructionRunes, "…"),
+			StateReason: reason,
+			CreatedAt:   a.CreatedAt,
+		})
+	}
+	return views, omitted
+}
+
+// resultViews 把坐实结果收成紧凑视图，按创建时间先后排列。
+func resultViews(results []explorationgraph.Node) []ResultView {
+	views := make([]ResultView, 0, len(results))
+	for _, r := range results {
+		var c struct {
+			Statement string `json:"statement"`
+		}
+		if json.Unmarshal(r.Content, &c) != nil {
+			continue
+		}
+		views = append(views, ResultView{
+			ID:        r.ID,
+			Priority:  r.Priority,
+			Statement: textx.TruncateRunes(c.Statement, surveyStatementRunes, "…"),
+			CreatedAt: r.CreatedAt,
+		})
+	}
+	sort.SliceStable(views, func(i, j int) bool { return views[i].CreatedAt.Before(views[j].CreatedAt) })
+	return views
 }
 
 // hypothesisViews 从观察中抽取假设的监察视图，按提交先后排列。
@@ -160,7 +269,7 @@ func hypothesisViews(observations []explorationgraph.Node) []HypothesisView {
 		}
 		views = append(views, HypothesisView{
 			ID:                 obs.ID,
-			Statement:          c.Statement,
+			Statement:          textx.TruncateRunes(c.Statement, surveyStatementRunes, "…"),
 			VerificationStatus: *obs.VerificationStatus,
 			RefuteReason:       obs.RefuteReason(),
 			CreatedAt:          obs.CreatedAt,
@@ -185,10 +294,10 @@ func openLeadViews(leads []explorationgraph.Lead, now time.Time) []OpenLead {
 			mins = 0
 		}
 		views = append(views, OpenLead{
-			ID: leads[i].ID, Statement: statement, AgeMinutes: math.Round(mins*10) / 10,
+			ID: leads[i].ID, Statement: textx.TruncateRunes(statement, surveyStatementRunes, "…"), AgeMinutes: math.Round(mins*10) / 10,
 			Truncated: leads[i].Truncated, TruncationStreak: leads[i].TruncationStreak,
 			Faults: leads[i].Faults, Progressed: leads[i].Progressed,
-			Vetoes: leads[i].Vetoes, LastVetoReason: leads[i].LastVetoReason,
+			Vetoes: leads[i].Vetoes, LastVetoReason: textx.TruncateRunes(leads[i].LastVetoReason, surveyReasonRunes, "…"),
 		})
 	}
 	return views
