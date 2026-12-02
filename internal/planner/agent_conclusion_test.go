@@ -25,10 +25,6 @@ func (p *scriptedPlanner) Plan(context.Context, *explorationgraph.Store, string,
 	return p.outcomes[i], nil
 }
 
-func (p *scriptedPlanner) AnalyzeResults(context.Context, *explorationgraph.Store, string, []explorationgraph.Node) (*ResultAnalysis, error) {
-	return &ResultAnalysis{}, nil
-}
-
 func stateRef(s explorationgraph.State) *explorationgraph.State { return &s }
 
 // incidentStore 复现停止探索时的局面：根目标；规划者的执行中动作 p-run；用户指派的执行中

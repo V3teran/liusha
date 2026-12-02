@@ -16,30 +16,6 @@ import (
 
 const revisionTask = "task-revision"
 
-// analysisPlanner 返回固定分析结论的 GraphPlanner 替身，并记录被分析的结果。
-type analysisPlanner struct {
-	analysis *ResultAnalysis
-	analyzed []string
-}
-
-func (p *analysisPlanner) Plan(context.Context, *explorationgraph.Store, string, PlanRequest) (PlanOutcome, error) {
-	return PlanOutcome{}, nil
-}
-
-func (p *analysisPlanner) AnalyzeResults(_ context.Context, _ *explorationgraph.Store, _ string, results []explorationgraph.Node) (*ResultAnalysis, error) {
-	for _, r := range results {
-		p.analyzed = append(p.analyzed, r.ID)
-	}
-	return p.analysis, nil
-}
-
-func isAnalyzed(t *testing.T, store *explorationgraph.Store, id string) bool {
-	t.Helper()
-	n, err := store.GetNode(context.Background(), id)
-	require.NoError(t, err)
-	return n.IsAnalyzed()
-}
-
 func revisionNode(id string, kind core.NodeKind, source explorationgraph.SourceType, state *explorationgraph.State, offset time.Duration) explorationgraph.Node {
 	return explorationgraph.Node{
 		ID: id, TaskID: revisionTask, Kind: kind, State: state, SourceType: source,
@@ -53,8 +29,8 @@ func openState() *explorationgraph.State {
 	return &s
 }
 
-// revisionAgent 构造带内存图的 agent：根目标 root、派生目标 d1/d2、结果 r1。
-func revisionAgent(t *testing.T, analysis *ResultAnalysis) (*Agent, *explorationgraph.Store) {
+// revisionAgent 构造带内存图的 agent：根目标 root、进行中的方向 d1/d2、结果 r1。
+func revisionAgent(t *testing.T) (*Agent, *explorationgraph.Store) {
 	t.Helper()
 	store := explorationgraph.NewMemoryStore()
 	for _, n := range []explorationgraph.Node{
@@ -69,7 +45,7 @@ func revisionAgent(t *testing.T, analysis *ResultAnalysis) (*Agent, *exploration
 	return &Agent{
 		taskID:   revisionTask,
 		graph:    store,
-		planner:  &analysisPlanner{analysis: analysis},
+		planner:  &scriptedPlanner{},
 		eventBus: &fakeEventBus{},
 		logger:   zerolog.Nop(),
 	}, store
@@ -83,147 +59,110 @@ func stateIn(t *testing.T, store *explorationgraph.Store, id string) exploration
 	return *n.State
 }
 
-// 结果分析只追加方向：新方向带着催生它的结果的滋生边落图，既有的目标原样不动；动作只由
-// 常规规划排出。
-func TestAnalyzeAndProcessResults_AppendsDirections(t *testing.T) {
-	a, store := revisionAgent(t, &ResultAnalysis{
-		NewObjectives: []NewObjective{{
-			Description: "换一个入口", TriggeredBy: []string{"r1"},
-		}},
-	})
-	ctx := context.Background()
-
-	require.NoError(t, a.analyzeNewResults(ctx))
-
-	assert.Equal(t, explorationgraph.StateOpen, stateIn(t, store, "d1"), "分析不动既有的方向")
-	assert.Equal(t, explorationgraph.StateOpen, stateIn(t, store, "d2"))
-	assert.Equal(t, explorationgraph.StateOpen, stateIn(t, store, "root"), "根目标只随任务终态收敛")
-
-	objectives, err := store.ListNodesByKind(ctx, revisionTask, core.KindObjective)
+func edgesIn(t *testing.T, store *explorationgraph.Store) [][3]string {
+	t.Helper()
+	edges, err := store.ListEdgesByTask(context.Background(), revisionTask)
 	require.NoError(t, err)
-	require.Len(t, objectives, 4)
-	added := objectives[3]
-	assert.True(t, added.IsDerivedObjective())
-	assert.Equal(t, explorationgraph.StateOpen, *added.State)
-
-	edges, err := store.ListEdgesByTask(ctx, revisionTask)
-	require.NoError(t, err)
-	var triggers int
+	out := make([][3]string, 0, len(edges))
 	for _, e := range edges {
-		if e.Rel == explorationgraph.RelTriggers && e.SrcID == "r1" && e.DstID == added.ID {
-			triggers++
-		}
+		out = append(out, [3]string{e.SrcID, string(e.Rel), e.DstID})
 	}
-	assert.Equal(t, 1, triggers, "新方向由催生它的结果滋生的边")
-
-	actions, err := store.ListNodesByKind(ctx, revisionTask, core.KindAction)
-	require.NoError(t, err)
-	assert.Empty(t, actions, "动作只由常规规划排出")
-	assert.True(t, isAnalyzed(t, store, "r1"), "分析水位随修订落图")
+	return out
 }
 
-// 引用失效（幻觉 ID、根目标）只剔除该引用：新方向照常落图，分析水位照常推进。
-func TestAnalyzeAndProcessResults_InvalidReferencesDoNotBlockRevision(t *testing.T) {
-	a, store := revisionAgent(t, &ResultAnalysis{
-		NewObjectives: []NewObjective{{
-			Description: "新方向", TriggeredBy: []string{"ghost-result"},
-		}},
-	})
-	ctx := context.Background()
-
-	require.NoError(t, a.analyzeNewResults(ctx))
-
-	assert.Equal(t, explorationgraph.StateOpen, stateIn(t, store, "root"))
-	objectives, err := store.ListNodesByKind(ctx, revisionTask, core.KindObjective)
-	require.NoError(t, err)
-	assert.Len(t, objectives, 4, "新方向照常落图")
-	assert.True(t, isAnalyzed(t, store, "r1"))
-}
-
-// 分析的视野：任务目标与已有的方向（新方向不与它们重复），方向不带 ID——分析不引用它们。
-func TestObjectiveView_ListsTaskAndDirections(t *testing.T) {
-	exhausted, aborted := explorationgraph.StateExhausted, explorationgraph.StateAborted
-	objectives := []explorationgraph.Node{
+// 规划者的视野：根目标、进行中的方向（带处境与短号）与已关闭的方向（带类别与理由）分列；
+// 新方向的编号从进行中的方向之后接着编。
+func TestGatherContext_SplitsOpenAndClosedDirections(t *testing.T) {
+	exhausted := explorationgraph.StateExhausted
+	store := explorationgraph.NewMemoryStore()
+	for _, n := range []explorationgraph.Node{
 		revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0),
 		revisionNode("live", core.KindObjective, explorationgraph.SourcePlanner, openState(), time.Second),
 		revisionNode("done", core.KindObjective, explorationgraph.SourcePlanner, &exhausted, 2*time.Second),
-		revisionNode("ended", core.KindObjective, explorationgraph.SourcePlanner, &aborted, 3*time.Second),
-	}
-
-	section := buildObjectiveViewSection(newObjectiveView(objectives))
-	assert.Contains(t, section, "## 任务目标\n\nroot")
-	assert.Contains(t, section, "## 已有的方向")
-	assert.Contains(t, section, "- live")
-	assert.Contains(t, section, "- done", "任务结束时落定的方向也在列：新方向不与它们重复")
-	assert.NotContains(t, section, "`root`", "分析不引用目标")
-
-	// 常规规划一侧：进行中的方向带短号列出（动作据它声明归属），已结束的不列。
-	store := explorationgraph.NewMemoryStore()
-	for _, n := range objectives {
-		n := n
-		n.TaskID = revisionTask
-		_, err := store.CreateNode(context.Background(), n)
-		require.NoError(t, err)
-	}
-	planCtx, err := (&Engine{}).gatherContext(context.Background(), store, revisionTask)
-	require.NoError(t, err)
-	planning := buildObjectiveSection("任务", planCtx.Directions)
-	assert.Contains(t, planning, "### 进行中的方向\n- [D1] live")
-	assert.False(t, strings.Contains(planning, "done") || strings.Contains(planning, "ended"),
-		"规划只看进行中的方向：%s", planning)
-}
-
-// 修订整体失败（此处：没有根目标，读不到分析依据）时什么都不落、水位不推进——
-// 下一轮整体重做，不会重复写入上一轮已生效的一半。
-func TestAnalyzeAndProcessResults_FailedRevisionWritesNothing(t *testing.T) {
-	store := explorationgraph.NewMemoryStore()
-	for _, n := range []explorationgraph.Node{
-		revisionNode("d1", core.KindObjective, explorationgraph.SourcePlanner, openState(), 0),
-		revisionNode("r1", core.KindResult, explorationgraph.SourceEvaluator, nil, time.Second),
 	} {
 		_, err := store.CreateNode(context.Background(), n)
 		require.NoError(t, err)
 	}
-	a := &Agent{
-		taskID: revisionTask, graph: store, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
-		planner: &analysisPlanner{analysis: &ResultAnalysis{
-			NewObjectives: []NewObjective{{Description: "新方向", TriggeredBy: []string{"r1"}}},
-		}},
-	}
-	ctx := context.Background()
+	require.NoError(t, store.UpdateNodeMetadata(context.Background(), "done",
+		explorationgraph.MustJSON(map[string]string{"state_reason": "名下能做的都做了"})))
+	action := revisionNode("a1", core.KindAction, explorationgraph.SourcePlanner, openState(), 3*time.Second)
+	require.NoError(t, store.CreateNodeWithEdges(context.Background(), action,
+		[]explorationgraph.Edge{{TaskID: revisionTask, SrcID: "live", Rel: explorationgraph.RelGenerates, DstID: "a1", CreatedAt: time.Now()}}))
 
-	require.Error(t, a.analyzeNewResults(ctx))
-
-	assert.False(t, isAnalyzed(t, store, "r1"), "修订失败，水位随之未落")
-	assert.Equal(t, explorationgraph.StateOpen, stateIn(t, store, "d1"))
-	objectives, err := store.ListNodesByKind(ctx, revisionTask, core.KindObjective)
+	planCtx, err := (&Engine{}).gatherContext(context.Background(), store, revisionTask)
 	require.NoError(t, err)
-	assert.Len(t, objectives, 1, "新目标没有落下")
+
+	assert.Equal(t, "root", planCtx.RootID)
+	require.Len(t, planCtx.Directions, 1)
+	assert.Equal(t, "live", planCtx.Directions[0].ID)
+	assert.Equal(t, 1, planCtx.Directions[0].Actions)
+	assert.Equal(t, 1, planCtx.Directions[0].InFlight)
+	require.Len(t, planCtx.ClosedDirections, 1)
+	assert.Equal(t, &explorationgraph.DirectionClosure{Kind: explorationgraph.DirectionExhausted, Reason: "名下能做的都做了"},
+		planCtx.ClosedDirections[0].Closure)
+	assert.Equal(t, "live", planCtx.owner["a1"])
+
+	section := buildObjectiveSection(planCtx)
+	assert.Contains(t, section, "### 进行中的方向\n（本轮每个方向都要交代；要提出新方向时，编号从 D2 起接着编）\n- [D1] live（")
+	assert.False(t, strings.Contains(section, "done"), "已关闭的方向另列一节：%s", section)
+	closed := buildClosedDirectionsSection(planCtx.ClosedDirections)
+	assert.Contains(t, closed, "## 已关闭的方向\n- done（已走到头：名下能做的都做了）")
 }
 
-// 水位在图上：新 run（暂停后继续、崩溃重投）的 planner 不会把已分析的结果
-// 再分析一遍，上一轮的新方向也不会被重复落图。
-func TestAnalyzeNewResults_WatermarkSurvivesAcrossRuns(t *testing.T) {
-	analysis := &ResultAnalysis{NewObjectives: []NewObjective{{Description: "新方向"}}}
-	first, store := revisionAgent(t, analysis)
-	ctx := context.Background()
-	require.NoError(t, first.analyzeNewResults(ctx))
-
-	resumedPlanner := &analysisPlanner{analysis: analysis}
-	resumed := &Agent{
-		taskID: revisionTask, graph: store, planner: resumedPlanner,
-		eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
-	}
-	require.NoError(t, resumed.analyzeNewResults(ctx))
-
-	assert.Empty(t, resumedPlanner.analyzed, "已分析的结果不再送分析")
-	objectives, err := store.ListNodesByKind(ctx, revisionTask, core.KindObjective)
-	require.NoError(t, err)
-	assert.Len(t, objectives, 4, "新方向只落一次")
+// 没有进行中的方向时也列这一节，并写明新方向从 D1 起编号。
+func TestBuildObjectiveSection_NoDirections(t *testing.T) {
+	section := buildObjectiveSection(&PlanningContext{Objective: "摸清目标"})
+	assert.Contains(t, section, "## 任务目标\n摸清目标\n\n### 进行中的方向\n（目前没有进行中的方向；要提出新方向时从 D1 起编号）\n")
+	assert.Empty(t, buildClosedDirectionsSection(nil))
 }
 
-// 收敛判定的唯一口径：未分析的结果、待验证的假设与非终态动作一样阻止收敛，
-// 常规规划与 monitor 强制重规划两条路径一致。
+// 一次常规规划的结论整体落图：新方向带着催生它的结果、动作挂在它下、走完的方向关闭并收回
+// 名下没做完的动作——同一个修订里要么全落、要么都不落。
+func TestApplyOutcome_DirectionsLandWithActionsInOneRevision(t *testing.T) {
+	a, store := revisionAgent(t)
+	ctx := context.Background()
+	queued := revisionNode("stale", core.KindAction, explorationgraph.SourcePlanner, openState(), 4*time.Second)
+	require.NoError(t, store.CreateNodeWithEdges(ctx, queued,
+		[]explorationgraph.Edge{{TaskID: revisionTask, SrcID: "d1", Rel: explorationgraph.RelGenerates, DstID: "stale", CreatedAt: time.Now()}}))
+	fresh := newDirectionDraft(revisionTask, "换一个入口", "结果打开了新的面", []string{"r1"})
+	action := planAction("p1", "沿新方向探测")
+	action.ObjectiveID = fresh.Node.ID
+	var converged bool
+	a.onConverged = func(string, explorationgraph.GoalBasis) { converged = true }
+
+	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{
+		Objectives:       []explorationgraph.ObjectiveDraft{fresh},
+		ClosedDirections: []explorationgraph.DirectionClosing{{DirectionID: "d1", Kind: explorationgraph.DirectionReached, Reason: "已有坐实的结果"}},
+		Actions:          []explorationgraph.ActionDraft{action},
+	}, "planning"))
+
+	assert.Equal(t, explorationgraph.StateOpen, stateIn(t, store, fresh.Node.ID))
+	assert.Equal(t, explorationgraph.StateCompleted, stateIn(t, store, "d1"), "关闭落成类别的终态")
+	assert.Equal(t, explorationgraph.StateAborted, stateIn(t, store, "stale"), "已关闭方向名下没做完的动作被收回")
+	assert.Equal(t, explorationgraph.StateOpen, stateIn(t, store, "d2"), "别处不动")
+	assert.Contains(t, edgesIn(t, store), [3]string{"r1", string(explorationgraph.RelTriggers), fresh.Node.ID}, "新方向由催生它的结果滋生")
+	assert.Contains(t, edgesIn(t, store), [3]string{fresh.Node.ID, string(explorationgraph.RelGenerates), "p1"}, "动作挂在新方向下")
+	assert.False(t, converged)
+	assert.Nil(t, a.conclusion, "图面有变化，此前的结论作废")
+}
+
+// 只关闭方向、不排新动作的一轮也是图面的变化：「等待」结论作废，不走收敛判定。
+func TestApplyOutcome_ClosingADirectionIsAGraphChange(t *testing.T) {
+	a, store := revisionAgent(t)
+	converged := 0
+	a.onConverged = func(string, explorationgraph.GoalBasis) { converged++ }
+
+	require.NoError(t, a.applyOutcome(context.Background(), basisOf(t, store), mustSurface(t, a), PlanOutcome{
+		ClosedDirections: []explorationgraph.DirectionClosing{{DirectionID: "d2", Kind: explorationgraph.DirectionAbandoned, Reason: "超出任务目标"}},
+	}, "planning"))
+
+	assert.Equal(t, explorationgraph.StateAborted, stateIn(t, store, "d2"))
+	assert.Nil(t, a.conclusion)
+	assert.Zero(t, converged)
+}
+
+// 收敛判定的唯一口径：待验证的假设与非终态动作阻止收敛，常规规划与 monitor 强制重规划
+// 两条路径一致；坐实的结果不是未完结工作。
 func TestHandleNoActions_PendingWorkBlocksConvergence(t *testing.T) {
 	pending := explorationgraph.VerificationPending
 	cases := []struct {
@@ -231,20 +170,22 @@ func TestHandleNoActions_PendingWorkBlocksConvergence(t *testing.T) {
 		seed    func(t *testing.T, store *explorationgraph.Store)
 		blocked bool
 	}{
-		{"未分析结果", func(*testing.T, *explorationgraph.Store) {}, true},
+		{"只有结果", func(*testing.T, *explorationgraph.Store) {}, false},
 		{"待验证假设", func(t *testing.T, store *explorationgraph.Store) {
-			markAllAnalyzed(t, store)
 			obs := revisionNode("o1", core.KindObservation, explorationgraph.SourceExecutor, nil, 5*time.Second)
 			obs.VerificationStatus = &pending
 			_, err := store.CreateNode(context.Background(), obs)
 			require.NoError(t, err)
 		}, true},
-		{"全部落定", func(t *testing.T, store *explorationgraph.Store) { markAllAnalyzed(t, store) }, false},
+		{"在途动作", func(t *testing.T, store *explorationgraph.Store) {
+			_, err := store.CreateNode(context.Background(), revisionNode("a1", core.KindAction, explorationgraph.SourcePlanner, openState(), 5*time.Second))
+			require.NoError(t, err)
+		}, true},
 	}
 	for _, tc := range cases {
 		for _, trigger := range []string{"planning", "forced replan"} {
 			t.Run(tc.name+"/"+trigger, func(t *testing.T) {
-				a, store := revisionAgent(t, &ResultAnalysis{})
+				a, store := revisionAgent(t)
 				converged := 0
 				a.onConverged = func(string, explorationgraph.GoalBasis) { converged++ }
 				tc.seed(t, store)
@@ -257,33 +198,32 @@ func TestHandleNoActions_PendingWorkBlocksConvergence(t *testing.T) {
 	}
 }
 
-func markAllAnalyzed(t *testing.T, store *explorationgraph.Store) {
-	t.Helper()
-	basis, err := store.GoalBasis(context.Background(), revisionTask)
+// 规划期间图上长出了规划者没见过的东西（新坐实的结果、新方向）：这一轮「不再新增动作」
+// 的结论不据此判收敛，下一轮按新图面重新规划；图面没有变化时照常收敛。
+func TestApplyOutcome_ProgressUnseenByThePlannerHoldsConvergence(t *testing.T) {
+	a, store := revisionAgent(t)
+	ctx := context.Background()
+	basis, view, err := a.planningBasis(ctx)
 	require.NoError(t, err)
-	_, err = store.RevisePlan(context.Background(), revisionTask, explorationgraph.PlanRevision{Basis: basis, Analyzed: []string{"r1"}})
+	converged := 0
+	a.onConverged = func(string, explorationgraph.GoalBasis) { converged++ }
+
+	_, err = store.CreateNode(ctx, revisionNode("r2", core.KindResult, explorationgraph.SourceEvaluator, nil, 6*time.Second))
 	require.NoError(t, err)
+	require.NoError(t, a.applyOutcome(ctx, basis, view, PlanOutcome{}, "planning"))
+	assert.Zero(t, converged, "结果是在规划期间坐实的，规划者没见过它")
+	require.NotNil(t, a.conclusion)
+	assert.False(t, a.conclusion.holds(mustSurface(t, a)), "等待的结论对新图面不成立：下一轮重新规划")
+
+	require.NoError(t, a.applyOutcome(ctx, basis, mustSurface(t, a), PlanOutcome{}, "planning"))
+	assert.Equal(t, 1, converged, "按新图面再判一次，没有未完结工作即收敛")
 }
 
-// 新目标按描述字面去重：与既有目标（含根目标）描述相同、空描述、本批内重复的新目标
-// 都不落图。
-func TestAnalyzeAndProcessResults_NewObjectivesAreDeduplicated(t *testing.T) {
-	a, store := revisionAgent(t, &ResultAnalysis{NewObjectives: []NewObjective{
-		{Description: "d1"},     // 既有派生目标
-		{Description: " root "}, // 根目标
-		{Description: "  "},
-		{Description: "新方向"},
-		{Description: "新方向 "},
-	}})
-	ctx := context.Background()
-
-	require.NoError(t, a.analyzeNewResults(ctx))
-
-	objectives, err := store.ListNodesByKind(ctx, revisionTask, core.KindObjective)
+func mustSurface(t *testing.T, a *Agent) explorationgraph.Surface {
+	t.Helper()
+	_, view, err := a.planningBasis(context.Background())
 	require.NoError(t, err)
-	require.Len(t, objectives, 4, "只新增一条「新方向」")
-	assert.Equal(t, "新方向", objectiveDescription(objectives[3]))
-	assert.True(t, isAnalyzed(t, store, "r1"), "分析水位随修订照常落图")
+	return view
 }
 
 func planAction(id, instruction string) explorationgraph.ActionDraft {
@@ -292,12 +232,12 @@ func planAction(id, instruction string) explorationgraph.ActionDraft {
 	return explorationgraph.ActionDraft{Node: n}
 }
 
-// 规划入口与结果分析、人工注入同一口径：动作挂根目标；空指令与重复指令不落图。
+// 规划入口与人工注入同一口径：没声明方向的动作挂根目标；空指令与重复指令不落图。
 func TestApplyPlan_HangsOnRootAndSkipsBlankAndRepeats(t *testing.T) {
-	a, store := revisionAgent(t, &ResultAnalysis{})
+	a, store := revisionAgent(t)
 	ctx := context.Background()
 
-	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), explorationgraph.Surface{}, PlanOutcome{Actions: []explorationgraph.ActionDraft{
+	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{Actions: []explorationgraph.ActionDraft{
 		planAction("p1", "探测登录接口"),
 		planAction("p2", " 探测登录接口 "),
 		planAction("p3", "  "),
@@ -307,11 +247,7 @@ func TestApplyPlan_HangsOnRootAndSkipsBlankAndRepeats(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, actions, 1)
 	assert.Equal(t, "p1", actions[0].ID)
-	edges, err := store.ListEdgesByTask(ctx, revisionTask)
-	require.NoError(t, err)
-	require.Len(t, edges, 1)
-	assert.Equal(t, [3]string{"root", string(explorationgraph.RelGenerates), "p1"},
-		[3]string{edges[0].SrcID, string(edges[0].Rel), edges[0].DstID})
+	assert.Equal(t, [][3]string{{"root", string(explorationgraph.RelGenerates), "p1"}}, edgesIn(t, store))
 }
 
 // 没有根目标就没有规划依据：不调用规划器，也不落孤立动作。
@@ -319,11 +255,10 @@ func TestPlanActions_RequiresRootObjective(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
 	planner := &goalShiftingPlanner{store: store, plans: [][]explorationgraph.ActionDraft{{planAction("p1", "x")}}}
 	a := &Agent{taskID: revisionTask, graph: store, planner: planner, eventBus: &fakeEventBus{}, logger: zerolog.Nop()}
-	ctx := context.Background()
 
-	require.Error(t, a.planActions(ctx))
+	require.Error(t, a.planActions(context.Background()))
 	assert.Zero(t, planner.planCalls)
-	actions, err := store.ListNodesByKind(ctx, revisionTask, core.KindAction)
+	actions, err := store.ListNodesByKind(context.Background(), revisionTask, core.KindAction)
 	require.NoError(t, err)
 	assert.Empty(t, actions, "无根目标不落孤立动作")
 }

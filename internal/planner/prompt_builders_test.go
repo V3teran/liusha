@@ -117,34 +117,19 @@ func TestActionSections_LabelUserAssigned(t *testing.T) {
 	}
 }
 
-// 结果分析是规划者的另一项职责：system prompt 由规划者章程（可自定义）+ 结果分析契约组成，
-// 方法论只在章程里；章程为空时不发起调用。
-func TestBuildAnalysisSystemPrompt(t *testing.T) {
-	e := NewEngine(nil, zerolog.Nop()).WithCharter("规划者章程正文")
-	got := e.buildAnalysisSystemPrompt()
-	if !strings.HasPrefix(got, "规划者章程正文") || !strings.Contains(got, plannercontract.AnalysisText) {
-		t.Fatalf("应为章程 + 结果分析契约:\n%s", got)
-	}
-	if (&Engine{}).buildAnalysisSystemPrompt() != "" {
-		t.Fatal("章程为空时应返回空串")
-	}
-}
-
-// 场景块拼在常规规划与结果分析两份系统提示词末尾；无场景时与原来逐字一致。
-func TestPlannerSystemPrompts_AppendScenario(t *testing.T) {
+// 场景块拼在规划系统提示词末尾；无场景时与原来逐字一致。
+func TestPlannerSystemPrompt_AppendScenario(t *testing.T) {
 	plain := NewEngine(nil, zerolog.Nop()).WithCharter("章程")
 	block := "<scenario name=\"渗透测试\">\n正文\n</scenario>"
 	withScenario := NewEngine(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block)
-	for name, pair := range map[string][2]string{
-		"规划": {plain.buildPlannerSystemPrompt(), withScenario.buildPlannerSystemPrompt()},
-		"分析": {plain.buildAnalysisSystemPrompt(), withScenario.buildAnalysisSystemPrompt()},
-	} {
-		if pair[1] != pair[0]+"\n\n"+block {
-			t.Errorf("%s：场景块应拼在末尾:\n%s", name, pair[1])
-		}
-		if strings.Contains(pair[0], "<scenario") {
-			t.Errorf("%s：无场景时不应有场景块", name)
-		}
+	if got := withScenario.buildPlannerSystemPrompt(); got != plain.buildPlannerSystemPrompt()+"\n\n"+block {
+		t.Errorf("场景块应拼在末尾:\n%s", got)
+	}
+	if strings.Contains(plain.buildPlannerSystemPrompt(), "<scenario") {
+		t.Errorf("无场景时不应有场景块")
+	}
+	if !strings.Contains(plain.buildPlannerSystemPrompt(), plannercontract.Text) {
+		t.Errorf("系统提示应由章程与输出契约组成")
 	}
 }
 
@@ -311,16 +296,19 @@ func TestBuildClosedLeadsSection(t *testing.T) {
 	}
 }
 
-// 进行中的派生目标逐条列出、带短号（动作声明所属方向时引用），供规划者分组与取舍。
-func TestBuildObjectiveSection_listsLiveObjectives(t *testing.T) {
-	got := buildObjectiveSection("摸清目标", []explorationgraph.Node{
-		{ID: "d1", Kind: core.KindObjective, Content: []byte(`{"description":"摸清配置面"}`)},
-		{ID: "d2", Kind: core.KindObjective, Content: []byte(`{"description":"验证注入"}`)},
-	})
-	if !strings.Contains(got, "## 任务目标\n摸清目标\n\n### 进行中的方向\n- [D1] 摸清配置面\n- [D2] 验证注入\n") {
-		t.Fatalf("进行中的派生目标逐条列出、按创建序带短号，得:\n%s", got)
+// 已关闭的方向尾部逐条渲染、更早的折叠成计数行，带着类别与原因。
+func TestBuildClosedDirectionsSection_foldsTheTail(t *testing.T) {
+	var many []explorationgraph.Direction
+	for i := 0; i < closedDirectionFoldLimit+5; i++ {
+		many = append(many, closedDirection(fmt.Sprintf("d-%d", i), fmt.Sprintf("方向-%d", i),
+			explorationgraph.DirectionAbandoned, "超出任务目标"))
 	}
-	if got := buildObjectiveSection("摸清目标", nil); strings.Contains(got, "进行中的方向") {
-		t.Fatalf("没有进行中的方向时不出现该小节，得:\n%s", got)
+	got := buildClosedDirectionsSection(many)
+	if strings.Count(got, "\n- 方向-") != closedDirectionFoldLimit {
+		t.Fatalf("只逐条渲染最新的 %d 条，得 %d 行:\n%s", closedDirectionFoldLimit, strings.Count(got, "\n- 方向-"), got)
+	}
+	if !strings.Contains(got, fmt.Sprintf("（更早的 %d 条已关闭的方向已折叠）", 5)) ||
+		!strings.Contains(got, "\n- 方向-5（放弃：超出任务目标）\n") || strings.Contains(got, "\n- 方向-4（") {
+		t.Fatalf("折叠的应是最早的 5 条并留计数行，得:\n%s", got)
 	}
 }

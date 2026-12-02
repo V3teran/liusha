@@ -5,6 +5,7 @@ package explorationgraph
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ import (
 	"github.com/V3teran/liusha/internal/framework/core"
 )
 
-// TestRevisePlanPostgres 验证结果分析与常规规划的一次修订在 PG 后端的真实落库：新方向、
+// TestRevisePlanPostgres 验证常规规划的一次修订在 PG 后端的真实落库：新方向、
 // 滋生边、动作与它的所属边要过 DB CHECK 约束（ck_exploration_node_state /
 // ck_exploration_edge_rel）；变更集的前置不成立时整体回滚——内存后端证明不了的约束与
 // 事务语义在这里兜底。
@@ -61,7 +62,6 @@ func TestRevisePlanPostgres(t *testing.T) {
 	report, err := store.RevisePlan(ctx, taskID, PlanRevision{Basis: pgBasis(t, store, taskID),
 		AddedActions:    []ActionDraft{{Node: mk(actionID, core.KindAction, SourcePlanner, &open), ObjectiveID: newA, TriggeredBy: []string{resultID}}},
 		AddedObjectives: []ObjectiveDraft{draftOf(newA), draftOf(newB)},
-		Analyzed:        []string{resultID},
 	})
 	require.NoError(t, err)
 	assert.Empty(t, report.Rejected)
@@ -83,9 +83,6 @@ func TestRevisePlanPostgres(t *testing.T) {
 		assert.True(t, have[want], "落边 %s →(%s)→ %s", want[0], want[1], want[2])
 	}
 	assert.Len(t, have, 4)
-	analyzed, err := store.GetNode(ctx, resultID)
-	require.NoError(t, err)
-	assert.True(t, analyzed.IsAnalyzed(), "分析水位随修订落库")
 
 	// 2. 冲突回滚：先把 newA 落成 completed，再提交一个前置不成立的变更集（newA 仍 open），
 	//    新节点与边一个都不落
@@ -159,10 +156,10 @@ func TestActionHangsOnDirectionPostgres(t *testing.T) {
 	assert.Equal(t, map[string]string{underID: liveID, fallbackID: rootID}, ownership)
 }
 
-// TestRejectAndWatermarkKeepIdentityPostgres 锁定 PG 端的元数据合并语义：带原因的
-// 否决与分析水位都只合并各自的键（state_reason / rejected_by、analyzed）：整体替换
-// metadata 会抹掉节点的来源、优先级等身份字段，而内存后端是合并语义，单测看不出来。
-func TestRejectAndWatermarkKeepIdentityPostgres(t *testing.T) {
+// TestRejectKeepsIdentityPostgres 锁定 PG 端的元数据合并语义：带原因的否决只合并自己的键
+// （state_reason / rejected_by / rejected_scope）：整体替换 metadata 会抹掉节点的来源、加急等
+// 身份字段，而内存后端是合并语义，单测看不出来。
+func TestRejectKeepsIdentityPostgres(t *testing.T) {
 	if testing.Short() {
 		t.Skip("跳过集成测试")
 	}
@@ -174,7 +171,6 @@ func TestRejectAndWatermarkKeepIdentityPostgres(t *testing.T) {
 	const (
 		taskID   = "bbbbbbb2-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 		actionID = "2b2f6a9e-1111-4111-8111-000000000001"
-		resultID = "2b2f6a9e-1111-4111-8111-000000000002"
 	)
 	dbtest.SeedTask(t, pool, taskID)
 	open := StateOpen
@@ -184,9 +180,6 @@ func TestRejectAndWatermarkKeepIdentityPostgres(t *testing.T) {
 	_, err = store.CreateNode(ctx, Node{ID: actionID, TaskID: taskID, Kind: core.KindAction, State: &open,
 		SourceType: SourcePlanner, Urgent: true,
 		Content: []byte(`{"instruction":"x"}`)})
-	require.NoError(t, err)
-	_, err = store.CreateNode(ctx, Node{ID: resultID, TaskID: taskID, Kind: core.KindResult,
-		SourceType: SourceEvaluator, Content: []byte(`{"statement":"s"}`)})
 	require.NoError(t, err)
 
 	reason := "偏离目标"
@@ -202,13 +195,6 @@ func TestRejectAndWatermarkKeepIdentityPostgres(t *testing.T) {
 	assert.Equal(t, SourcePlanner, action.SourceType)
 	assert.True(t, action.Urgent, "否决只合并 state_reason / rejected_by，加急不丢")
 	assert.Equal(t, taskID, action.TaskID)
-
-	_, err = store.RevisePlan(ctx, taskID, PlanRevision{Basis: pgBasis(t, store, taskID), Analyzed: []string{resultID}})
-	require.NoError(t, err)
-	result, err := store.GetNode(ctx, resultID)
-	require.NoError(t, err)
-	assert.True(t, result.IsAnalyzed())
-	assert.Equal(t, SourceEvaluator, result.SourceType, "水位批注不触碰其余元数据")
 }
 
 // 线索的处置在 PG 下真实落图，过得了库里的 CHECK 约束：新动作认领一条线索（pursues
@@ -377,9 +363,10 @@ func TestLeadShapeEnforcedByPostgres(t *testing.T) {
 	}
 }
 
-// TestRevisePlanConsumesOncePostgres 锁定 PG 端分析水位的一次性语义：同一结果
-// 被第二次修订消费时整体回滚（键存在 → 冲突），不存在的结果仍报 NotFound 语义。
-func TestRevisePlanConsumesOncePostgres(t *testing.T) {
+// TestDirectionClosingPostgres 方向的关闭在 PG 下真实落图：条件状态迁移把目标节点迁到关闭
+// 类别的终态（过得了 ck_exploration_node_state），理由经批注合并在 state_reason 上、不抹掉
+// 来源；之后它退出进行中的方向，处境读得回来，路线宽度也按关闭后的图算。
+func TestDirectionClosingPostgres(t *testing.T) {
 	if testing.Short() {
 		t.Skip("跳过集成测试")
 	}
@@ -388,32 +375,66 @@ func TestRevisePlanConsumesOncePostgres(t *testing.T) {
 	defer pool.Close()
 	store := NewStore(pool)
 
-	const (
-		taskID   = "bbbbbbb3-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-		rootID   = "3b2f6a9e-1111-4111-8111-000000000001"
-		resultID = "3b2f6a9e-1111-4111-8111-000000000002"
-		firstID  = "3b2f6a9e-1111-4111-8111-00000000000a"
-		secondID = "3b2f6a9e-1111-4111-8111-00000000000b"
-	)
+	taskID := "bbbbbbb3-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 	dbtest.SeedTask(t, pool, taskID)
 	open := StateOpen
-	_, err := store.CreateNode(ctx, Node{ID: rootID, TaskID: taskID, Kind: core.KindObjective, State: &open,
+	_, err := store.CreateNode(ctx, Node{ID: "3b2f6a9e-1111-4111-8111-000000000001", TaskID: taskID, Kind: core.KindObjective, State: &open,
 		SourceType: SourceUser, Content: []byte(`{"description":"root"}`)})
 	require.NoError(t, err)
-	_, err = store.CreateNode(ctx, Node{ID: resultID, TaskID: taskID, Kind: core.KindResult,
-		SourceType: SourceEvaluator, Content: []byte(`{"statement":"s"}`)})
+	const (
+		directionID = "3b2f6a9e-1111-4111-8111-000000000002"
+		queuedID    = "3b2f6a9e-1111-4111-8111-00000000000a"
+	)
+	_, err = store.CreateNode(ctx, Node{ID: queuedID, TaskID: taskID, Kind: core.KindAction, State: &open,
+		SourceType: SourcePlanner, Content: []byte(`{"instruction":"深挖"}`)})
 	require.NoError(t, err)
-	objective := func(id string) ObjectiveDraft {
-		return ObjectiveDraft{Node: Node{ID: id, TaskID: taskID, Kind: core.KindObjective, State: &open,
-			SourceType: SourcePlanner, Content: []byte(`{"description":"d"}`)}}
-	}
+	err = store.CreateNodeWithEdges(ctx, Node{ID: directionID, TaskID: taskID, Kind: core.KindObjective, State: &open,
+		SourceType: SourcePlanner, Content: []byte(`{"description":"打访问控制"}`)},
+		[]Edge{{TaskID: taskID, SrcID: directionID, Rel: RelGenerates, DstID: queuedID, CreatedAt: time.Now()}})
+	require.NoError(t, err)
 
-	_, err = store.RevisePlan(ctx, taskID, PlanRevision{Basis: pgBasis(t, store, taskID), Analyzed: []string{resultID}, AddedObjectives: []ObjectiveDraft{objective(firstID)}})
+	report, err := store.RevisePlan(ctx, taskID, PlanRevision{Basis: pgBasis(t, store, taskID),
+		ClosedDirections: []DirectionClosing{{DirectionID: directionID, Kind: DirectionAbandoned, Reason: " 超出任务目标 "}},
+	})
 	require.NoError(t, err)
-	_, err = store.RevisePlan(ctx, taskID, PlanRevision{Basis: pgBasis(t, store, taskID), Analyzed: []string{resultID}, AddedObjectives: []ObjectiveDraft{objective(secondID)}})
-	require.True(t, errors.Is(err, core.ErrGraphStateConflict), "got %v", err)
-	_, err = store.GetNode(ctx, secondID)
-	assert.Error(t, err, "后到的修订整体回滚")
+	assert.Equal(t, []string{directionID}, report.ClosedDirections)
+
+	d, err := store.GetNode(ctx, directionID)
+	require.NoError(t, err)
+	assert.Equal(t, StateAborted, *d.State)
+	assert.Equal(t, "超出任务目标", *d.StateReason)
+	assert.Equal(t, SourcePlanner, d.SourceType, "关闭只合并 state_reason，来源不丢")
+
+	openDirs, err := store.OpenDirections(ctx, taskID)
+	require.NoError(t, err)
+	assert.Empty(t, openDirs, "关闭后不再是进行中的方向")
+	closed, err := store.ClosedDirections(ctx, taskID)
+	require.NoError(t, err)
+	require.Len(t, closed, 1)
+	assert.Equal(t, &DirectionClosure{Kind: DirectionAbandoned, Reason: "超出任务目标"}, closed[0].Closure)
+
+	// 方向名下待执行的动作随关闭收回；再排一个挂在已关闭方向下的动作：引用剔除，动作挂在
+	// 根目标下
+	assert.Equal(t, []string{queuedID}, report.WithdrawnActions)
+	assert.Equal(t, StateAborted, nodeStateByID(t, store, queuedID))
+	fallback := "3b2f6a9e-1111-4111-8111-00000000000b"
+	report, err = store.RevisePlan(ctx, taskID, PlanRevision{Basis: pgBasis(t, store, taskID),
+		AddedActions: []ActionDraft{{Node: Node{ID: fallback, TaskID: taskID, Kind: core.KindAction, State: &open,
+			SourceType: SourcePlanner, Content: []byte(`{"instruction":"深挖"}`)}, ObjectiveID: d.ID}},
+	})
+	require.NoError(t, err)
+	require.Len(t, report.Rejected, 1)
+	breadth, err := store.Breadth(ctx, taskID, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 1, breadth.Lines, "收回的动作不在办，只剩挂在根目标下的那一个")
+}
+
+func nodeStateByID(t *testing.T, store *Store, id string) State {
+	t.Helper()
+	n, err := store.GetNode(context.Background(), id)
+	require.NoError(t, err)
+	require.NotNil(t, n.State)
+	return *n.State
 }
 
 // pgBasis 读取任务当前的目标依据。
@@ -521,6 +542,44 @@ func TestRevisePlanLeadDispositionIsExclusivePostgres(t *testing.T) {
 			} else {
 				assert.Equal(t, 1, n, "第 %d 轮：没关闭则恰有一个动作跟进", round)
 			}
+		}
+	})
+
+	t.Run("同一个方向只关闭一次", func(t *testing.T) {
+		kinds := []DirectionClosureKind{DirectionReached, DirectionExhausted, DirectionAbandoned}
+		for round := 0; round < 5; round++ {
+			taskID, directionID := uuid.NewString(), uuid.NewString()
+			dbtest.SeedTask(t, pool, taskID)
+			_, err := store.CreateNode(ctx, Node{ID: uuid.NewString(), TaskID: taskID, Kind: core.KindObjective,
+				State: &open, SourceType: SourceUser, Content: []byte(`{"description":"root"}`)})
+			require.NoError(t, err)
+			_, err = store.CreateNode(ctx, Node{ID: directionID, TaskID: taskID, Kind: core.KindObjective,
+				State: &open, SourceType: SourcePlanner, Content: []byte(`{"description":"打访问控制"}`)})
+			require.NoError(t, err)
+			basis := pgBasis(t, store, taskID)
+			revs := make([]PlanRevision, len(kinds))
+			for i := range revs {
+				revs[i] = PlanRevision{Basis: basis, AddedActions: []ActionDraft{{Node: action(taskID)}},
+					ClosedDirections: []DirectionClosing{{DirectionID: directionID, Kind: kinds[i], Reason: fmt.Sprintf("理由 %d", i)}}}
+			}
+			for _, err := range concurrently(t, taskID, revs) {
+				require.NoError(t, err, "落空的关闭只剔除引用，不拖垮修订")
+			}
+
+			d, err := store.GetNode(ctx, directionID)
+			require.NoError(t, err)
+			require.NotNil(t, d.State, "第 %d 轮：方向已关闭", round)
+			winners := 0
+			for i, kind := range kinds {
+				if *d.StateReason == fmt.Sprintf("理由 %d", i) {
+					winners++
+					assert.Equal(t, kind.State(), *d.State, "先提交的那次关闭为准，状态与理由是同一次的")
+				}
+			}
+			assert.Equal(t, 1, winners, "第 %d 轮：恰有一次关闭生效", round)
+			actions, err := store.ListNodesByKind(ctx, taskID, core.KindAction)
+			require.NoError(t, err)
+			assert.Len(t, actions, len(revs), "各次修订的动作照常落图")
 		}
 	})
 }

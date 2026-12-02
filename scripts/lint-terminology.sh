@@ -256,8 +256,8 @@ FORBIDDEN=(
   # 探索图的关系只剩三种（推导 generates / 滋生 triggers / 跟进 pursues）后的名字不得回流：
   #   serves（动作或线索「推进」某个派生目标，没有任何判断依赖它）、attaches 与它的改名
   #   covers（在办的动作「覆盖」某条线索的记账边；实测从未产生过，线索的处置只有认领与关闭，
-  #   迁移 0262）、supersedes / superseded / ObjectiveCompletion（方向的「吸收」与「达成」：方向
-  #   只作分组、没有生命周期，实测从未发生过，迁移 0262）。
+  #   迁移 0262）、supersedes / superseded / ObjectiveCompletion（方向的「吸收」：方向之间不互相
+  #   取代，实测从未发生过，迁移 0262；方向的关闭现在经常规规划按类别落成目标的终态）。
   "RelServes"
   "'serves'"
   "'attaches'"
@@ -300,6 +300,14 @@ FORBIDDEN=(
   'RunTailBytes'
   'ToolOutputTailBytes'
   'tailRunOutput'
+  # 结果分析退役（迁移 0273）：方向改由常规规划提出、每轮逐条交代，结果不再经单独的分析环节——
+  #   分析水位（analyzed）与它的契约、接口随之删除。
+  'AnalyzeResults'
+  'IsAnalyzed'
+  'analyzeNewResults'
+  'AnalysisText'
+  'ResultAnalysis'
+  'metaAnalyzed'
 )
 
 # 术语豁免：某条术语在含「豁免串」的行里不算残留。写法是「术语||豁免串」——分隔符用两个竖线，

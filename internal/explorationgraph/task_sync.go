@@ -50,8 +50,8 @@ func ConvergenceHolds(ctx context.Context, db Querier, taskID string, basis Goal
 //
 //   - 根目标代表任务本身，状态跟随任务：active → open，completed → completed，
 //     aborted → aborted；
-//   - 任务结束时仍 open 的派生目标：正常完成是未达成的方向，落 exhausted；被终止
-//     则落 aborted；
+//   - 任务结束时仍 open 的派生目标——规划层没有关闭的：正常完成是未达成的方向，落
+//     exhausted；被终止则落 aborted；
 //   - 任务结束时未结束的动作（open / running）落 aborted 并记下原因；仍在执行的旧
 //     run 迟到的结果因动作已不在 running 而落空；
 //   - 已收口的派生目标与动作是历史，任务重开时不动；待验证的假设如实保持 pending。

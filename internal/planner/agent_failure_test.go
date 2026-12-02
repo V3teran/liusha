@@ -114,10 +114,6 @@ func (p *countingPlanner) Plan(context.Context, *explorationgraph.Store, string,
 	return PlanOutcome{}, p.err
 }
 
-func (p *countingPlanner) AnalyzeResults(context.Context, *explorationgraph.Store, string, []explorationgraph.Node) (*ResultAnalysis, error) {
-	return &ResultAnalysis{}, nil
-}
-
 func runnableAgent(t *testing.T, planner GraphPlanner) *Agent {
 	t.Helper()
 	store := explorationgraph.NewMemoryStore()

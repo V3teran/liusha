@@ -46,7 +46,7 @@ export const STATE_META: Record<string, StateMeta> = {
   open: { label: '待处理', dotClass: 'bg-status-neutral' },
   running: { label: '执行中', dotClass: 'bg-status-info motion-safe:animate-pulse' },
   completed: { label: '已完成', dotClass: 'bg-status-success' },
-  // action：执行预算耗尽；派生目标：任务结束时方向未达成——两者都是「已穷尽」
+  // action：执行预算耗尽；派生目标：走到头（规划者关闭，或任务结束时仍未达成）——两者都是「已穷尽」
   exhausted: { label: '已穷尽', dotClass: 'bg-status-warning' },
   failed: { label: '失败', dotClass: 'bg-status-error' },
   // 没做完就被收回（任务结束、目标调整），不含对错判断

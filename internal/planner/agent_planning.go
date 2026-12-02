@@ -53,21 +53,9 @@ func (a *Agent) untilGoalStable(ctx context.Context, phase string, round func(co
 	}
 }
 
-// planRound 是一轮常规规划。
+// planRound 是一轮常规规划：立方向、排动作、交代线索与方向，一次修订落图。
 func (a *Agent) planRound(ctx context.Context) error {
-	// 1. 分析新出现的 Results。分析结论作废于目标变化时整轮重做；其余失败仅记录
-	//    （分析不是规划的前置硬依赖，水位未推进，下一轮重新分析）。
-	if err := a.analyzeNewResults(ctx); err != nil {
-		if errors.Is(err, explorationgraph.ErrGoalChanged) {
-			return err
-		}
-		// 本轮被停掉（任务终止、暂停、停机）时的取消是正常收尾，不是分析的失败。
-		if ctx.Err() == nil {
-			a.logger.Warn().Err(err).Msg("分析新 Results 失败（继续规划）")
-		}
-	}
-
-	// 2. 还有待执行动作则本轮不规划
+	// 1. 还有待执行动作则本轮不规划
 	hasOpen, err := a.hasOpenActions(ctx)
 	if err != nil {
 		return err
@@ -76,7 +64,7 @@ func (a *Agent) planRound(ctx context.Context) error {
 		return nil
 	}
 
-	// 3. 依据与图面在调用规划器之前读取——规划器看到的目标与图面不会比它们旧
+	// 2. 依据与图面在调用规划器之前读取——规划器看到的目标与图面不会比它们旧
 	basis, view, err := a.planningBasis(ctx)
 	if err != nil {
 		return err
@@ -90,7 +78,7 @@ func (a *Agent) planRound(ctx context.Context) error {
 		return err
 	}
 
-	// 4. 落定结论
+	// 3. 落定结论
 	return a.applyOutcome(ctx, basis, view, outcome, "planning")
 }
 
@@ -109,12 +97,14 @@ func (a *Agent) planningBasis(ctx context.Context) (explorationgraph.GoalBasis, 
 
 // applyOutcome 落定一次规划结论（常规规划与强制重规划共用）：
 //   - 停止探索：收回规划者排出、还没做完的动作（以 basis 为前置），记下结论，走收敛判定——
-//     余下的只有用户指派的动作、待验证假设与待分析结果，落定后即收敛；
-//   - 图面有了变化（排了新动作、安排了线索的跟进，或关闭了线索）：落图，此前的结论随之
-//     作废，下一轮按新图面重新规划；
+//     余下的只有用户指派的动作、待验证假设，落定后即收敛；
+//   - 图面有了变化（立了方向、排了新动作、安排了线索的跟进，或关闭了线索与方向）：落图，
+//     此前的结论随之作废，下一轮按新图面重新规划；
 //   - 没有变化：记下「等待」结论，走收敛判定。
 //
-// 目标在规划期间被改写时返回 ErrGoalChanged，什么都不落。
+// 规划期间图上长出了规划者没见过的东西（新坐实的结果、新方向）时，这一轮的「不再新增
+// 动作」「停止探索」都是按旧图面得出的：结论照常记下，但不据此判收敛——结论对新的图面
+// 不成立，下一轮按新图面重新规划。目标在规划期间被改写时返回 ErrGoalChanged，什么都不落。
 func (a *Agent) applyOutcome(ctx context.Context, basis explorationgraph.GoalBasis, view explorationgraph.Surface, outcome PlanOutcome, trigger string) error {
 	if outcome.Stop {
 		withdrawn, err := a.graph.StopExploration(ctx, a.taskID, basis, stopReason)
@@ -123,6 +113,9 @@ func (a *Agent) applyOutcome(ctx context.Context, basis explorationgraph.GoalBas
 		}
 		a.logger.Info().Str("trigger", trigger).Strs("withdrawn", withdrawn).Msg("规划者停止探索，已收回未做完的规划动作")
 		a.conclusion = &conclusion{stop: true, view: view}
+		if a.unseenProgress(ctx, view) {
+			return nil
+		}
 		return a.handleNoActions(ctx, basis, trigger)
 	}
 	changed, err := a.applyPlan(ctx, basis, outcome)
@@ -134,25 +127,47 @@ func (a *Agent) applyOutcome(ctx context.Context, basis explorationgraph.GoalBas
 		return nil
 	}
 	a.conclusion = &conclusion{view: view}
+	if a.unseenProgress(ctx, view) {
+		return nil
+	}
 	return a.handleNoActions(ctx, basis, trigger)
+}
+
+// unseenProgress 报告规划期间图上是否长出了规划者没见过的东西（新坐实的结果、新方向）。
+// 读不到当前图面时保守视为没有（判定失败不拦收敛判定，与 pendingWork 的取向一致）。
+func (a *Agent) unseenProgress(ctx context.Context, view explorationgraph.Surface) bool {
+	_, now, err := a.planningBasis(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.logger.Warn().Err(err).Msg("读取图面失败，按规划时的图面判定收敛")
+		}
+		return false
+	}
+	if view.Results == now.Results && view.Objectives == now.Objectives {
+		return false
+	}
+	a.logger.Info().Int("results", now.Results-view.Results).Int("objectives", now.Objectives-view.Objectives).
+		Msg("规划期间图上有了新结果或新方向，这一轮的结论不据此判收敛，下一轮按新图面重新规划")
+	return true
 }
 
 // stopReason 是规划者停止探索时收回动作所记的原因。
 const stopReason = "规划者已停止探索，收回未做完的规划动作"
 
-// applyPlan 把规划结论以 basis 为前置原子落图（与结果分析的修订同一条写入路径），返回
-// 图面是否因此有了变化——新增了动作、安排了线索的跟进，或关闭了线索。什么都没有落，与
-// 「没有提案」是同一局面，由调用方走无动作处理。目标在规划期间被改写时返回
-// ErrGoalChanged，什么都不落。
+// applyPlan 把规划结论以 basis 为前置原子落图，返回图面是否因此有了变化——立了方向、新增了
+// 动作、安排了线索的跟进，或关闭了线索与方向。什么都没有落，与「没有提案」是同一局面，由
+// 调用方走无动作处理。目标在规划期间被改写时返回 ErrGoalChanged，什么都不落。
 func (a *Agent) applyPlan(ctx context.Context, basis explorationgraph.GoalBasis, outcome PlanOutcome) (bool, error) {
-	// 被去重拦下的动作不存在，它对线索的认领随之落空：这些线索本轮没有人跟进，下一轮仍在。
+	// 被去重拦下的动作不存在，它对线索的认领与所属的方向随之落空：线索本轮没有人跟进，
+	// 下一轮仍在；方向照常立着，下一轮照样要交代。
 	drafts := a.admitActions(ctx, outcome.Actions)
 
-	if len(drafts) == 0 && len(outcome.Closings) == 0 {
+	if len(drafts) == 0 && len(outcome.Closings) == 0 && len(outcome.Objectives) == 0 && len(outcome.ClosedDirections) == 0 {
 		return false, nil
 	}
 	report, err := a.graph.RevisePlan(ctx, a.taskID, explorationgraph.PlanRevision{
-		Basis: basis, AddedActions: drafts, ClosedLeads: outcome.Closings,
+		Basis: basis, AddedObjectives: outcome.Objectives, ClosedDirections: outcome.ClosedDirections,
+		AddedActions: drafts, ClosedLeads: outcome.Closings,
 	})
 	for _, r := range report.Rejected {
 		a.logger.Warn().Str("field", string(r.Field)).Str("ref", r.ID).Str("reason", r.Reason).Msg("规划提案剔除无效引用")
@@ -163,13 +178,23 @@ func (a *Agent) applyPlan(ctx context.Context, basis explorationgraph.GoalBasis,
 	for _, id := range report.AddedActions {
 		a.eventBus.PublishActionProposed(a.taskID, id)
 	}
+	if n := len(report.AddedObjectives); n > 0 {
+		a.logger.Info().Strs("objective_ids", report.AddedObjectives).Msg("新方向已落图")
+	}
+	if n := len(report.ClosedDirections); n > 0 {
+		a.logger.Info().Strs("objective_ids", report.ClosedDirections).Msg("方向已关闭")
+	}
+	if n := len(report.WithdrawnActions); n > 0 {
+		a.logger.Info().Strs("action_ids", report.WithdrawnActions).Msg("所属方向已关闭，未做完的动作已收回")
+	}
 	if len(report.AddedActions) > 0 {
 		a.logger.Info().Strs("action_ids", report.AddedActions).Msg("新 Action 已落图")
 	}
 	if len(report.ClosedLeads) > 0 {
 		a.logger.Info().Strs("lead_ids", report.ClosedLeads).Msg("线索已关闭")
 	}
-	return len(report.AddedActions) > 0 || len(report.ClosedLeads) > 0, nil
+	return len(report.AddedObjectives) > 0 || len(report.ClosedDirections) > 0 ||
+		len(report.AddedActions) > 0 || len(report.ClosedLeads) > 0, nil
 }
 
 // admitActions 过滤规划提案：指令级字面去重（见 admit）——空指令不可执行，与图上既有

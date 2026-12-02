@@ -32,7 +32,7 @@ func TestApplyPlan_AllProposalsFilteredIsNoActions(t *testing.T) {
 		onConverged: func(string, explorationgraph.GoalBasis) { converged++ }}
 	ctx := context.Background()
 
-	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), explorationgraph.Surface{}, PlanOutcome{Actions: []explorationgraph.ActionDraft{
+	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{Actions: []explorationgraph.ActionDraft{
 		planAction("p1", " 探测登录接口 "),
 		planAction("p2", "  "),
 	}}, "planning"))
@@ -64,7 +64,7 @@ func TestApplyPlan_AbortedInstructionMayBeReproposed(t *testing.T) {
 		onConverged: func(string, explorationgraph.GoalBasis) {}}
 	ctx := context.Background()
 
-	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), explorationgraph.Surface{}, PlanOutcome{Actions: []explorationgraph.ActionDraft{
+	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{Actions: []explorationgraph.ActionDraft{
 		planAction("p1", "探测登录接口"),
 		planAction("p2", "爆破后台口令"),
 	}}, "planning"))
@@ -113,7 +113,7 @@ func TestApplyOutcome_PursuingActionClaimsLead(t *testing.T) {
 
 	action := planAction("p1", "沿线索一深挖")
 	action.Pursues = []string{"lead-1"}
-	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), explorationgraph.Surface{}, PlanOutcome{
+	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{
 		Actions: []explorationgraph.ActionDraft{action},
 	}, "planning"))
 
@@ -133,7 +133,7 @@ func TestApplyOutcome_ClosingLeadsIsAGraphChange(t *testing.T) {
 	a := &Agent{taskID: revisionTask, graph: store, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
 		onConverged: func(string, explorationgraph.GoalBasis) { converged++ }}
 
-	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), explorationgraph.Surface{}, PlanOutcome{
+	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{
 		Closings: []explorationgraph.LeadClosing{{LeadID: "lead-1", Kind: explorationgraph.ClosureOutOfScope, Reason: "超出任务目标"}},
 	}, "planning"))
 
@@ -175,20 +175,17 @@ func TestApplyPlan_ClaimFallsWithDuplicateProposal(t *testing.T) {
 	}
 }
 
-// goalShiftingPlanner 在第一次规划（或分析）期间改写任务目标，模拟用户在 LLM 调用
-// 期间调整目标；之后各次按 plans 依次给出提案。
+// goalShiftingPlanner 在第一次规划期间改写任务目标，模拟用户在 LLM 调用期间调整目标；之后
+// 各次按 plans 依次给出提案。
 type goalShiftingPlanner struct {
-	store          *explorationgraph.Store
-	plans          [][]explorationgraph.ActionDraft
-	analysis       *ResultAnalysis
-	shiftOnAnalyze bool
-	planCalls      int
-	analyzeCalls   int
+	store     *explorationgraph.Store
+	plans     [][]explorationgraph.ActionDraft
+	planCalls int
 }
 
 func (p *goalShiftingPlanner) Plan(ctx context.Context, _ *explorationgraph.Store, taskID string, _ PlanRequest) (PlanOutcome, error) {
 	p.planCalls++
-	if p.planCalls == 1 && !p.shiftOnAnalyze {
+	if p.planCalls == 1 {
 		if err := p.shiftGoal(ctx, taskID); err != nil {
 			return PlanOutcome{}, err
 		}
@@ -197,16 +194,6 @@ func (p *goalShiftingPlanner) Plan(ctx context.Context, _ *explorationgraph.Stor
 		return PlanOutcome{}, nil
 	}
 	return PlanOutcome{Actions: p.plans[p.planCalls-1]}, nil
-}
-
-func (p *goalShiftingPlanner) AnalyzeResults(ctx context.Context, _ *explorationgraph.Store, taskID string, _ []explorationgraph.Node) (*ResultAnalysis, error) {
-	p.analyzeCalls++
-	if p.analyzeCalls == 1 && p.shiftOnAnalyze {
-		if err := p.shiftGoal(ctx, taskID); err != nil {
-			return nil, err
-		}
-	}
-	return p.analysis, nil
 }
 
 // shiftGoal 改写根目标的描述（生产路径经 task.Store.SetGoal 与任务行同事务写入）。
@@ -264,24 +251,6 @@ func TestPlanActions_GoalChangedBeforeConvergenceReplans(t *testing.T) {
 	assert.Equal(t, []explorationgraph.GoalBasis{current}, converged, "只按新目标的规划宣告收敛")
 }
 
-// 结果分析期间目标被改写：分析结论连同水位作废，按新目标重新分析。
-func TestPlanActions_GoalChangedDuringAnalysisReanalyzes(t *testing.T) {
-	a, store := revisionAgent(t, nil)
-	planner := &goalShiftingPlanner{store: store, shiftOnAnalyze: true,
-		analysis: &ResultAnalysis{NewObjectives: []NewObjective{{Description: "沿结果深挖"}}}}
-	a.planner = planner
-	a.onConverged = func(string, explorationgraph.GoalBasis) {}
-	ctx := context.Background()
-
-	require.NoError(t, a.planActions(ctx))
-
-	assert.Equal(t, 2, planner.analyzeCalls, "目标变化后立即重新分析")
-	assert.True(t, isAnalyzed(t, store, "r1"))
-	objectives, err := store.ListNodesByKind(ctx, revisionTask, core.KindObjective)
-	require.NoError(t, err)
-	assert.Len(t, objectives, 4, "作废的那次分析什么都没落：只有重做的那次落下一个新方向")
-}
-
 // basisOf 读取任务当前的目标依据。
 func basisOf(t *testing.T, store *explorationgraph.Store) explorationgraph.GoalBasis {
 	t.Helper()
@@ -290,70 +259,12 @@ func basisOf(t *testing.T, store *explorationgraph.Store) explorationgraph.GoalB
 	return basis
 }
 
-// directionPlanner 记录常规规划被调用时图上进行中的派生目标：验证结果分析修订的方向
-// 在同一轮里就交给看得到全貌的常规规划。
-type directionPlanner struct {
-	store       *explorationgraph.Store
-	analysis    *ResultAnalysis
-	plan        []explorationgraph.ActionDraft
-	planCalls   int
-	liveAtPlans []string
-}
-
-func (p *directionPlanner) Plan(ctx context.Context, _ *explorationgraph.Store, taskID string, _ PlanRequest) (PlanOutcome, error) {
-	p.planCalls++
-	objectives, err := p.store.ListNodesByKind(ctx, taskID, core.KindObjective)
-	if err != nil {
-		return PlanOutcome{}, err
-	}
-	for _, o := range objectives {
-		if o.IsDerivedObjective() && o.State != nil && *o.State == explorationgraph.StateOpen {
-			p.liveAtPlans = append(p.liveAtPlans, o.ID)
-		}
-	}
-	return PlanOutcome{Actions: p.plan}, nil
-}
-
-func (p *directionPlanner) AnalyzeResults(context.Context, *explorationgraph.Store, string, []explorationgraph.Node) (*ResultAnalysis, error) {
-	return p.analysis, nil
-}
-
-// 结果分析只追加方向，动作由同一轮的常规规划排出：常规规划看得到分析刚落下的新方向，
-// 不会因为分析先排了动作而被跳过（实测：分析看不到已有事实与动作，排出的重复动作挤掉了
-// 看得到全貌的那次规划）。
-func TestPlanActions_AnalysisRevisesDirectionThenPlanningSchedules(t *testing.T) {
-	a, store := revisionAgent(t, nil)
-	planner := &directionPlanner{
-		store:    store,
-		analysis: &ResultAnalysis{NewObjectives: []NewObjective{{Description: "换一个入口", TriggeredBy: []string{"r1"}}}},
-		plan:     []explorationgraph.ActionDraft{planAction("p1", "沿新结果探测")},
-	}
-	a.planner = planner
-	a.onConverged = func(string, explorationgraph.GoalBasis) { t.Fatal("有新动作时不应收敛") }
-	ctx := context.Background()
-
-	require.NoError(t, a.planActions(ctx))
-
-	assert.True(t, isAnalyzed(t, store, "r1"))
-	assert.Equal(t, 1, planner.planCalls, "分析之后同一轮即常规规划")
-	// 常规规划看到的是分析追加后的方向：原有的两条原样在，新方向排在后面
-	require.Len(t, planner.liveAtPlans, 3)
-	assert.Equal(t, []string{"d1", "d2"}, planner.liveAtPlans[:2], "分析只追加，既有的方向不动")
-	added, err := store.GetNode(ctx, planner.liveAtPlans[2])
-	require.NoError(t, err)
-	assert.Equal(t, "换一个入口", added.Goal())
-	open, err := store.ListOpenActions(ctx, revisionTask)
-	require.NoError(t, err)
-	require.Len(t, open, 1)
-	assert.Equal(t, "p1", open[0].ID)
-}
-
 // 带着所见图面的重规划请求，在处理时图面已有实质进展（目标改写、新的派生目标、新结果）
 // 即作废：判断的前提已经变了（实测：监察者基于「1/2 已坐实」的图面请求重规划，三分钟后
 // 才被处理，那时两个结果都已坐实）。新增的动作不使请求作废——原地打转时动作照样增长，
 // 那正是请求要纠正的局面。不带图面的请求（目标调整）无条件有效。
 func TestLiveReplanReasons_DropsRequestsWhosePremiseChanged(t *testing.T) {
-	a, store := revisionAgent(t, nil)
+	a, store := revisionAgent(t)
 	ctx := context.Background()
 	basis := basisOf(t, store)
 	seen, err := store.Surface(ctx, revisionTask, basis)
