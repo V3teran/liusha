@@ -53,7 +53,7 @@ func (h *Handler) runCognition(
 			Corpus:                 h.Corpus,
 			CorpusScope:            corpusScope(tk),
 			WebSearch:              webSearch,
-			WebRead:                h.WebRead,
+			WebFetch:               h.WebFetch,
 			ProxyStore:             h.ProxyStore,
 			AgentStore:             h.AgentStore,
 			Creds:                  h.Creds,

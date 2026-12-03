@@ -1,4 +1,4 @@
-package webread
+package webfetch
 
 import (
 	"context"
@@ -130,20 +130,20 @@ func TestRender_BodyWhenNoMain(t *testing.T) {
 	}
 }
 
-func serveRead(t *testing.T, h http.HandlerFunc) (*Reader, *httptest.Server) {
+func serveFetch(t *testing.T, h http.HandlerFunc) (*Fetcher, *httptest.Server) {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return newReader(allowAll), srv
+	return newFetcher(allowAll), srv
 }
 
-func TestRead_HTMLAndCharset(t *testing.T) {
+func TestFetch_HTMLAndCharset(t *testing.T) {
 	gbk, _ := simplifiedchinese.GBK.NewEncoder().String(`<html><head><meta charset="gbk"><title>中文页</title></head><body><main><p>编码转换正确</p></main></body></html>`)
-	r, srv := serveRead(t, func(w http.ResponseWriter, _ *http.Request) {
+	f, srv := serveFetch(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = w.Write([]byte(gbk))
 	})
-	p, err := r.Read(context.Background(), srv.URL+"/page#frag")
+	p, err := f.Fetch(context.Background(), srv.URL+"/page#frag")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,8 +152,8 @@ func TestRead_HTMLAndCharset(t *testing.T) {
 	}
 }
 
-func TestRead_TextTypes(t *testing.T) {
-	r, srv := serveRead(t, func(w http.ResponseWriter, req *http.Request) {
+func TestFetch_TextTypes(t *testing.T) {
+	f, srv := serveFetch(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/a.json":
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -167,15 +167,15 @@ func TestRead_TextTypes(t *testing.T) {
 		}
 	})
 	for path, want := range map[string]string{"/a.json": `{"k":"值"}`, "/plain": "纯文本\n第二行", "/sniff": "嗅探出网页"} {
-		p, err := r.Read(context.Background(), srv.URL+path)
+		p, err := f.Fetch(context.Background(), srv.URL+path)
 		if err != nil || p.Text != want {
 			t.Errorf("%s: 得 %q err=%v", path, p.Text, err)
 		}
 	}
 }
 
-func TestRead_Failures(t *testing.T) {
-	r, srv := serveRead(t, func(w http.ResponseWriter, req *http.Request) {
+func TestFetch_Failures(t *testing.T) {
+	f, srv := serveFetch(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/pdf":
 			w.Header().Set("Content-Type", "application/pdf")
@@ -191,36 +191,36 @@ func TestRead_Failures(t *testing.T) {
 	})
 	ctx := context.Background()
 	var unsupported *UnsupportedTypeError
-	if _, err := r.Read(ctx, srv.URL+"/pdf"); !errors.As(err, &unsupported) || unsupported.MediaType != "application/pdf" || !strings.Contains(err.Error(), "2.0 KiB") {
+	if _, err := f.Fetch(ctx, srv.URL+"/pdf"); !errors.As(err, &unsupported) || unsupported.MediaType != "application/pdf" || !strings.Contains(err.Error(), "2.0 KiB") {
 		t.Errorf("PDF 应报内容类型不支持，得 %v", err)
 	}
 	var status *StatusError
-	if _, err := r.Read(ctx, srv.URL+"/missing"); !errors.As(err, &status) || status.Code != 404 {
+	if _, err := f.Fetch(ctx, srv.URL+"/missing"); !errors.As(err, &status) || status.Code != 404 {
 		t.Errorf("404 应报 StatusError，得 %v", err)
 	}
-	if _, err := r.Read(ctx, srv.URL+"/loop"); err == nil || !strings.Contains(err.Error(), "重定向超过") {
+	if _, err := f.Fetch(ctx, srv.URL+"/loop"); err == nil || !strings.Contains(err.Error(), "重定向超过") {
 		t.Errorf("重定向次数应有上限，得 %v", err)
 	}
 	// 用只放行本机测试服务的判定：重定向到内网地址被拒
-	strict := newReader(func(ip netip.Addr) bool { return ip.IsLoopback() })
+	strict := newFetcher(func(ip netip.Addr) bool { return ip.IsLoopback() })
 	var blocked *BlockedAddressError
-	if _, err := strict.Read(ctx, srv.URL+"/to-private"); !errors.As(err, &blocked) {
+	if _, err := strict.Fetch(ctx, srv.URL+"/to-private"); !errors.As(err, &blocked) {
 		t.Errorf("重定向到内网地址应被拒，得 %v", err)
 	}
 	for _, bad := range []string{"ftp://x.test/a", "//x.test/a", "https://user:pw@x.test/", "not a url"} {
-		if _, err := r.Read(ctx, bad); !errors.Is(err, ErrInvalidURL) {
+		if _, err := f.Fetch(ctx, bad); !errors.Is(err, ErrInvalidURL) {
 			t.Errorf("%q 应报 ErrInvalidURL，得 %v", bad, err)
 		}
 	}
 }
 
-// 只读公开网络：写成 IP 的内网地址、localhost 在请求前拒绝；域名解析到内网地址时在拨号那一刻拒绝。
-func TestRead_PublicOnly(t *testing.T) {
+// 只取公开网络：写成 IP 的内网地址、localhost 在请求前拒绝；域名解析到内网地址时在拨号那一刻拒绝。
+func TestFetch_PublicOnly(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	defer srv.Close()
 	port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
-	r := New()
+	f := New()
 	for _, u := range []string{
 		srv.URL,                             // 127.0.0.1
 		"http://localhost:" + port,          // 请求前按名字拒绝
@@ -232,7 +232,7 @@ func TestRead_PublicOnly(t *testing.T) {
 			blocked *BlockedAddressError
 			dnsErr  *net.DNSError
 		)
-		_, err := r.Read(context.Background(), u)
+		_, err := f.Fetch(context.Background(), u)
 		if errors.As(err, &dnsErr) { // 运行环境解析不了这个名字：这一项测不到，不算失败
 			t.Logf("%s 解析失败，跳过：%v", u, err)
 			continue
@@ -246,15 +246,15 @@ func TestRead_PublicOnly(t *testing.T) {
 	}
 }
 
-func TestRead_Cache(t *testing.T) {
+func TestFetch_Cache(t *testing.T) {
 	var hits atomic.Int32
-	r, srv := serveRead(t, func(w http.ResponseWriter, _ *http.Request) {
+	f, srv := serveFetch(t, func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("内容"))
 	})
 	for range 3 {
-		if _, err := r.Read(context.Background(), srv.URL+"/x#a"); err != nil {
+		if _, err := f.Fetch(context.Background(), srv.URL+"/x#a"); err != nil {
 			t.Fatal(err)
 		}
 	}

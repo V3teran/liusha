@@ -39,8 +39,8 @@ type Deps struct {
 	// WebSearch 是公开网页的检索（部署方在「工具」页按顺序接入的搜索服务）；没有接入任何服务时
 	// 为 nil，web_search 不注册。
 	WebSearch WebSearcher
-	// WebRead 读公开网页的正文（只读公开网络）；nil 时 web_read 不注册。
-	WebRead    WebReader
+	// WebFetch 取回公开网页的正文（只取公开网络）；nil 时 web_fetch 不注册。
+	WebFetch   WebFetcher
 	ProxyStore *traffic.ProxyStore
 	AgentStore *traffic.AgentStore
 	Creds      credential.Provider

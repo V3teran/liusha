@@ -50,7 +50,7 @@ import (
 	"github.com/V3teran/liusha/internal/toolinvocation"
 	"github.com/V3teran/liusha/internal/tools/manifest"
 	"github.com/V3teran/liusha/internal/traffic"
-	"github.com/V3teran/liusha/internal/webread"
+	"github.com/V3teran/liusha/internal/webfetch"
 	"github.com/V3teran/liusha/internal/websearch"
 	"github.com/V3teran/liusha/internal/worker"
 )
@@ -183,7 +183,7 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		// 公开网页：搜索服务在「工具」页接入，每轮运行开始时按当下配置装配（没接入时 web_search
 		// 不注册，装配了它的智能体只是调不到）；读网页只读公开网络、恒可用。
 		WebSearch:      websearch.NewSource(websearch.NewStore(pool), keyCipher),
-		WebRead:        webread.New(),
+		WebFetch:       webfetch.New(),
 		ProxyStore:     st.proxyStore,
 		AgentStore:     st.agentStore,
 		Calls:          st.calls,

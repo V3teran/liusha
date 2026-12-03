@@ -1,4 +1,4 @@
-package webread
+package webfetch
 
 import (
 	"fmt"

@@ -317,8 +317,8 @@ FORBIDDEN=(
   'StopReasonNoProgress'
   'HostHint'
   # 网页检索按协议接入、在「工具」页配置（迁移 0274）：配置文件的 web_search 段与它的环境变量删除；
-  #   工具的「安装状态」改为带原因的「可用性」（没接入搜索服务不是没装）；读网页的工具叫 web_read
-  #   （对象_动词：read 是读内容）。
+  #   工具的「安装状态」改为带原因的「可用性」（没接入搜索服务不是没装）；取回网页正文的工具叫
+  #   web_fetch（对象_动词：fetch 是从外部取回内容），曾短暂叫 web_read。
   'WebSearchConfig'
   'LIUSHA_WEB_SEARCH'
   'CatWebSearch'
@@ -326,7 +326,9 @@ FORBIDDEN=(
   'CLIInstalled'
   'restrictToInstalled'
   'installedFunc'
-  'web_fetch'
+  'web_read'
+  'webread'
+  'WebReader'
 )
 
 # 术语豁免：某条术语在含「豁免串」的行里不算残留。写法是「术语||豁免串」——分隔符用两个竖线，

@@ -13,7 +13,7 @@ import (
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/task"
 	"github.com/V3teran/liusha/internal/traffic"
-	"github.com/V3teran/liusha/internal/webread"
+	"github.com/V3teran/liusha/internal/webfetch"
 	"github.com/V3teran/liusha/internal/websearch"
 )
 
@@ -47,9 +47,11 @@ func (noOpWebSearch) Search(context.Context, string, int) ([]websearch.Result, e
 }
 func (noOpWebSearch) Budget() time.Duration { return time.Second }
 
-type noOpWebRead struct{}
+type noOpWebFetch struct{}
 
-func (noOpWebRead) Read(context.Context, string) (webread.Page, error) { return webread.Page{}, nil }
+func (noOpWebFetch) Fetch(context.Context, string) (webfetch.Page, error) {
+	return webfetch.Page{}, nil
+}
 
 // TestFunctionToolCatalogSync 防漂移：registry.FunctionToolCatalog（前端工具目录
 // 事实源，经 toolstore.Reconcile 入库）与 BuildTools 实际构造集严格双向一致。
@@ -65,7 +67,7 @@ func TestFunctionToolCatalogSync(t *testing.T) {
 		AgentStore:             &traffic.AgentStore{},
 		Creds:                  noOpCredProvider{},
 		WebSearch:              noOpWebSearch{},
-		WebRead:                noOpWebRead{},
+		WebFetch:               noOpWebFetch{},
 		Sandbox:                noOpSandbox{},
 		StepToolTimeoutSeconds: 1800,
 		OutputWindowBytes:      65536,

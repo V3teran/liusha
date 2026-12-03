@@ -7,30 +7,30 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/V3teran/liusha/internal/webread"
+	"github.com/V3teran/liusha/internal/webfetch"
 )
 
-type fakeWebRead struct {
-	page  webread.Page
+type fakeWebFetch struct {
+	page  webfetch.Page
 	err   error
 	calls int
 }
 
-func (f *fakeWebRead) Read(context.Context, string) (webread.Page, error) {
+func (f *fakeWebFetch) Fetch(context.Context, string) (webfetch.Page, error) {
 	f.calls++
 	return f.page, f.err
 }
 
-func readTool(f *fakeWebRead, host string, window int) *webReadTool {
-	return newWebReadTool(Deps{WebRead: f, Host: host, OutputWindowBytes: window}, 0)
+func fetchTool(f *fakeWebFetch, host string, window int) *webFetchTool {
+	return newWebFetchTool(Deps{WebFetch: f, Host: host, OutputWindowBytes: window}, 0)
 }
 
-func TestWebReadTool(t *testing.T) {
+func TestWebFetchTool(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("短网页一次读完：说明来历、标题、地址、全文多长", func(t *testing.T) {
-		f := &fakeWebRead{page: webread.Page{URL: "https://a.test/x", Title: "标题", ContentType: "text/html", Text: "正文内容"}}
-		res, err := readTool(f, "", 65536).Execute(ctx, []byte(`{"url":"https://a.test/x"}`))
+		f := &fakeWebFetch{page: webfetch.Page{URL: "https://a.test/x", Title: "标题", ContentType: "text/html", Text: "正文内容"}}
+		res, err := fetchTool(f, "", 65536).Execute(ctx, []byte(`{"url":"https://a.test/x"}`))
 		if err != nil || res.Error != "" {
 			t.Fatalf("res=%+v err=%v", res, err)
 		}
@@ -52,13 +52,13 @@ func TestWebReadTool(t *testing.T) {
 			b.WriteString("段。\n")
 		}
 		full := b.String()
-		f := &fakeWebRead{page: webread.Page{URL: "https://a.test/long", ContentType: "text/plain", Text: full}}
-		tool := readTool(f, "", 16<<10)
+		f := &fakeWebFetch{page: webfetch.Page{URL: "https://a.test/long", ContentType: "text/plain", Text: full}}
+		tool := fetchTool(f, "", 16<<10)
 		var got strings.Builder
 		offset, rounds := 0, 0
 		for {
 			rounds++
-			res, err := tool.Execute(ctx, []byte(`{"url":"https://a.test/long","offset":`+itoa(offset)+`}`))
+			res, err := tool.Execute(ctx, []byte(`{"url":"https://a.test/long","offset":`+strconv.Itoa(offset)+`}`))
 			if err != nil || res.Error != "" {
 				t.Fatalf("res=%+v err=%v", res, err)
 			}
@@ -73,7 +73,7 @@ func TestWebReadTool(t *testing.T) {
 			}
 			got.WriteString(body[:next])
 			n := body[next+len("\n\n（未读完：续读传 offset="):]
-			offset = atoi(strings.TrimSuffix(n, "）"))
+			offset, _ = strconv.Atoi(strings.TrimSuffix(n, "）"))
 			if rounds > 100 {
 				t.Fatal("分段读不完")
 			}
@@ -83,32 +83,32 @@ func TestWebReadTool(t *testing.T) {
 		}
 	})
 
-	t.Run("目标主机不读：与目标的交互要留下记录", func(t *testing.T) {
-		f := &fakeWebRead{}
+	t.Run("目标主机不取：与目标的交互要留下记录", func(t *testing.T) {
+		f := &fakeWebFetch{}
 		for _, host := range []string{"target.test", "target.test:8080", "TARGET.test"} {
-			res, _ := readTool(f, host, 65536).Execute(ctx, []byte(`{"url":"https://target.test/admin"}`))
+			res, _ := fetchTool(f, host, 65536).Execute(ctx, []byte(`{"url":"https://target.test/admin"}`))
 			if !strings.Contains(res.Error, "目标主机") {
 				t.Errorf("host=%s：应拒绝，得 %q", host, res.Error)
 			}
 		}
 		if f.calls != 0 {
-			t.Fatal("拒绝时不应发出读取")
+			t.Fatal("拒绝时不应发出请求")
 		}
 	})
 
-	t.Run("读取失败作为工具错误交回；不支持的类型提示用沙盒处理", func(t *testing.T) {
-		res, err := readTool(&fakeWebRead{err: &webread.UnsupportedTypeError{MediaType: "application/pdf"}}, "", 65536).
+	t.Run("取回失败作为工具错误交回；不支持的类型提示用沙盒处理", func(t *testing.T) {
+		res, err := fetchTool(&fakeWebFetch{err: &webfetch.UnsupportedTypeError{MediaType: "application/pdf"}}, "", 65536).
 			Execute(ctx, []byte(`{"url":"https://a.test/x.pdf"}`))
-		if err != nil || !strings.HasPrefix(res.Error, "web_read: ") || !strings.Contains(res.Error, "沙盒") {
+		if err != nil || !strings.HasPrefix(res.Error, "web_fetch: ") || !strings.Contains(res.Error, "沙盒") {
 			t.Fatalf("res=%+v err=%v", res, err)
 		}
-		if _, err := readTool(&fakeWebRead{err: context.Canceled}, "", 65536).Execute(ctx, []byte(`{"url":"https://a.test/"}`)); !errors.Is(err, context.Canceled) {
+		if _, err := fetchTool(&fakeWebFetch{err: context.Canceled}, "", 65536).Execute(ctx, []byte(`{"url":"https://a.test/"}`)); !errors.Is(err, context.Canceled) {
 			t.Fatalf("取消应原样交回，得 %v", err)
 		}
 	})
 
 	t.Run("参数不合法", func(t *testing.T) {
-		tool := readTool(&fakeWebRead{page: webread.Page{Text: "abc"}}, "", 65536)
+		tool := fetchTool(&fakeWebFetch{page: webfetch.Page{Text: "abc"}}, "", 65536)
 		for name, args := range map[string]string{
 			"不是 JSON":   `{`,
 			"没有网址":      `{}`,
@@ -116,16 +116,9 @@ func TestWebReadTool(t *testing.T) {
 			"offset 越界": `{"url":"https://a.test/","offset":99}`,
 		} {
 			res, err := tool.Execute(ctx, []byte(args))
-			if err != nil || !strings.HasPrefix(res.Error, "web_read: ") {
+			if err != nil || !strings.HasPrefix(res.Error, "web_fetch: ") {
 				t.Errorf("%s：应作为工具错误交回，得 res=%+v err=%v", name, res, err)
 			}
 		}
 	})
-}
-
-func itoa(n int) string { return strconv.Itoa(n) }
-
-func atoi(s string) int {
-	n, _ := strconv.Atoi(s)
-	return n
 }
