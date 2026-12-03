@@ -184,7 +184,8 @@ if ($PgBin -and $RedisDir) {
         Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8580/api/auth/login' -WebSession $s -ContentType 'application/json' `
           -Body (@{ username = 'admin'; password = $password } | ConvertTo-Json) | Out-Null
         $tools = (Invoke-RestMethod 'http://127.0.0.1:8580/api/tools' -WebSession $s).tools
-        $known = @($tools | Where-Object { $null -ne $_.installed }).Count
+        # CLI 工具的可用性只能从沙盒的安装状态得出：沙盒不可达时一律为 null
+        $known = @($tools | Where-Object { $_.kind -eq 'cli' -and $null -ne $_.availability }).Count
         if ($known -eq 0) { throw 'api 未从沙盒取到工具安装状态' }
         Write-Host "工具安装状态：$known 项已探测"
         # 经 MITM 代理访问本机页面，流量落库（代理 → Redis Stream → runner 摄入 → PostgreSQL）。

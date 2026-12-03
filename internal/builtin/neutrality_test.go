@@ -71,7 +71,8 @@ func TestContractsAreDomainNeutral(t *testing.T) {
 var coreSources = []string{
 	"planner", "executor", "evaluator", "monitor", "cognition", "framework",
 	"explorationgraph", "reasoning", "repro", "distill", "skill",
-	"websearch", "tools/websearch.go", "tools/corpus.go", "tools/skill.go", "tools/command.go", "scenario",
+	"websearch", "webread", "tools/websearch.go", "tools/webread.go", "tools/corpus.go", "tools/skill.go",
+	"tools/command.go", "scenario",
 }
 
 // isLogCall 判断字符串字面量是否位于日志调用里（日志不进 LLM）。
@@ -158,7 +159,7 @@ func TestCorePackagesDoNotImportDomainPackages(t *testing.T) {
 	const modulePrefix = "github.com/V3teran/liusha/internal/"
 	corePackages := []string{
 		"planner", "executor", "evaluator", "monitor", "cognition",
-		"explorationgraph", "framework", "repro", "distill", "scenario",
+		"explorationgraph", "framework", "repro", "distill", "scenario", "websearch", "webread",
 	}
 	forbiddenExact := map[string]bool{
 		"tools": true, // 具体工具实现包（含 Web/凭证/流量工具）；tools/manifest 仅为配置清单，不在此列

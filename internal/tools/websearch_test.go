@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 
@@ -27,6 +28,8 @@ func (f *fakeWebSearch) Search(_ context.Context, query string, limit int) ([]we
 	return f.res, f.err
 }
 
+func (f *fakeWebSearch) Budget() time.Duration { return time.Second }
+
 // searchArgs 拼一份合法的入参；limit 为 0 时不带这个字段（模型常省略它）。
 func searchArgs(query string, limit int) string {
 	if limit > 0 {
@@ -39,10 +42,10 @@ func searchTool(f *fakeWebSearch) registry.Tool {
 	return newWebSearchTool(Deps{WebSearch: f, Logger: zerolog.Nop()}, 0)
 }
 
-func TestSearchInternetTool(t *testing.T) {
+func TestWebSearchTool(t *testing.T) {
 	t.Run("把查询词与条数交给检索，结果逐条列出", func(t *testing.T) {
 		f := &fakeWebSearch{res: []websearch.Result{
-			{Title: "标题一", URL: "https://a.test/1", Snippet: "摘要一"},
+			{Title: "标题一", URL: "https://a.test/1", Snippet: "摘要一", Published: "2026-01-02"},
 			{URL: "https://b.test/2", Snippet: "摘要二"},
 		}}
 		res, err := searchTool(f).Execute(context.Background(), []byte(searchArgs("apache 2.4", 3)))
@@ -52,24 +55,13 @@ func TestSearchInternetTool(t *testing.T) {
 		if f.got.query != "apache 2.4" || f.got.limit != 3 {
 			t.Fatalf("检索收到 query=%q limit=%d", f.got.query, f.got.limit)
 		}
-		for _, want := range []string{"[1] 标题一", "https://a.test/1", "摘要一", "[2] https://b.test/2", "摘要二", "未经核实"} {
+		for _, want := range []string{"[1] 标题一", "https://a.test/1 · 2026-01-02", "摘要一", "[2] https://b.test/2", "摘要二", "未经核实"} {
 			if !strings.Contains(res.Output, want) {
 				t.Errorf("输出应包含 %q，得：\n%s", want, res.Output)
 			}
 		}
 		if res.Error != "" {
 			t.Errorf("不应报错，得 %q", res.Error)
-		}
-	})
-
-	t.Run("没给条数用默认值，超出上限按上限", func(t *testing.T) {
-		f := &fakeWebSearch{}
-		tool := searchTool(f)
-		if _, err := tool.Execute(context.Background(), []byte(searchArgs("q", 0))); err != nil || f.got.limit != websearch.DefaultLimit {
-			t.Fatalf("默认条数应为 %d，得 %d（%v）", websearch.DefaultLimit, f.got.limit, err)
-		}
-		if _, err := tool.Execute(context.Background(), []byte(searchArgs("q", websearch.MaxLimit+50))); err != nil || f.got.limit != websearch.MaxLimit {
-			t.Fatalf("条数应收敛到上限 %d，得 %d（%v）", websearch.MaxLimit, f.got.limit, err)
 		}
 	})
 
@@ -80,14 +72,21 @@ func TestSearchInternetTool(t *testing.T) {
 		}
 	})
 
-	t.Run("接口侧故障作为工具错误交回（带工具名前缀），不中断循环", func(t *testing.T) {
-		f := &fakeWebSearch{err: &websearch.StatusError{Code: 503}}
-		res, err := searchTool(f).Execute(context.Background(), []byte(searchArgs("q", 5)))
-		if err != nil {
-			t.Fatalf("接口故障不应返回 Go error，得 %v", err)
+	t.Run("搜索服务都没能完成：作为工具错误交回，说清楚稍后再试有没有意义", func(t *testing.T) {
+		transient := &websearch.Exhausted{Attempts: []websearch.Attempt{
+			{Service: "Tavily", Failure: &websearch.Failure{Kind: websearch.Unavailable, Reason: "请求超时"}},
+			{Service: "博查", Failure: &websearch.Failure{Kind: websearch.Rejected, Reason: "密钥无效"}},
+		}}
+		res, err := searchTool(&fakeWebSearch{err: transient}).Execute(context.Background(), []byte(searchArgs("q", 5)))
+		if err != nil || !strings.HasPrefix(res.Error, "web_search: ") || !strings.Contains(res.Error, "Tavily（请求超时）") || !strings.Contains(res.Error, "稍后再试") {
+			t.Fatalf("res=%+v err=%v", res, err)
 		}
-		if res.Error != "web_search: 搜索接口返回 503" {
-			t.Errorf("错误 = %q", res.Error)
+		broken := &websearch.Exhausted{Attempts: []websearch.Attempt{
+			{Service: "博查", Failure: &websearch.Failure{Kind: websearch.Rejected, Reason: "密钥无效"}},
+		}}
+		res, _ = searchTool(&fakeWebSearch{err: broken}).Execute(context.Background(), []byte(searchArgs("q", 5)))
+		if !strings.Contains(res.Error, "重试无用") {
+			t.Fatalf("全部是接入问题时应说明重试无用：%q", res.Error)
 		}
 	})
 

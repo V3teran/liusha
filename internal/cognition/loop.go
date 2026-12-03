@@ -65,13 +65,13 @@ type Deps struct {
 
 	// 领域与环境扩展插槽（由调用方按部署注入，核心层不感知具体领域实现）：
 	//   - BuildTools：按该角色的 skill 视图与白名单构造外部工具（nil = 无外部工具）
-	//   - FunctionInstalled / CLIInstalled：判定当前环境工具是否可用（nil = 全部可用）
+	//   - FunctionAvailable / CLIAvailable：判定当前环境工具是否可用（nil = 全部可用）
 	//   - Repro：可用的配方形状注册表（nil = 只含内置 steps）
 	//   - Replayers：各配方形状对应的机器复现通道（按 kind 名索引）
 	//   - ClaimSink：坐实主张的外部交付管道（nil = 不对外交付）
 	BuildTools        func(skills skill.Reader, names []string) []registry.Tool
-	FunctionInstalled func(name string) bool
-	CLIInstalled      func(name string) bool
+	FunctionAvailable func(name string) bool
+	CLIAvailable      func(name string) bool
 	Repro             *repro.Registry
 	Replayers         map[string]evaluator.Replayer
 	ClaimSink         evaluator.ClaimSink
@@ -248,7 +248,7 @@ type agentConfigs struct {
 }
 
 // loadAgentConfigs 经 cfgStore 读四个 agent 的生效配置（用户层走三级缓存），工具名单收窄到
-// 当前环境已安装的部分；读失败降级为空配置（章程为空，ReAct 启动即报错）。
+// 当前环境可用的部分；读失败降级为空配置（章程为空，ReAct 启动即报错）。
 func (d *Deps) loadAgentConfigs(ctx context.Context) agentConfigs {
 	getCfg := func(code string) agent.Agent {
 		cfg, err := d.CfgStore.Agent(ctx, code)
@@ -256,7 +256,7 @@ func (d *Deps) loadAgentConfigs(ctx context.Context) agentConfigs {
 			d.Logger.Warn().Err(err).Str("code", code).Msg("加载 agent 配置失败，使用空配置")
 			return agent.Agent{Code: code}
 		}
-		return d.restrictToInstalled(cfg)
+		return d.restrictToAvailable(cfg)
 	}
 	return agentConfigs{
 		executor:  getCfg(constants.AgentCodeExecutor),

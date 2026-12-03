@@ -17,6 +17,7 @@ import (
 	"github.com/V3teran/liusha/internal/override"
 	"github.com/V3teran/liusha/internal/sandbox"
 	"github.com/V3teran/liusha/internal/toolstore"
+	"github.com/V3teran/liusha/internal/websearch"
 )
 
 // fakeConfig 是 ConfigAPI 的可编程桩：记录最近一次写入的参数。
@@ -102,7 +103,7 @@ func TestToolHandlers_StorageFailureIs5xx(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	cfg := &fakeConfig{agents: twoAgents()}
-	r.GET("/tools/:name", getToolHandler(brokenToolCatalog{}, cfg, nil))
+	r.GET("/tools/:name", getToolHandler(brokenToolCatalog{}, cfg, nil, nil))
 	r.PUT("/tools/:name/agents/:code", assignToolHandler(brokenToolCatalog{}, cfg))
 	if w := serve(r, http.MethodGet, "/tools/nmap", ""); w.Code != http.StatusInternalServerError {
 		t.Fatalf("读取失败应 500，得 %d", w.Code)
@@ -127,7 +128,7 @@ type fakeInventory struct {
 
 func (f fakeInventory) Inventory(context.Context) (sandbox.Inventory, error) { return f.inv, f.err }
 
-func toolRouterWith(cfg *fakeConfig, inv SandboxInventoryAPI) *gin.Engine {
+func toolRouterWith(cfg *fakeConfig, inv SandboxInventoryAPI, ws WebSearchAPI) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	tools := fakeToolCatalog{tools: []toolstore.Definition{
@@ -135,43 +136,65 @@ func toolRouterWith(cfg *fakeConfig, inv SandboxInventoryAPI) *gin.Engine {
 		{Name: "sqlmap", Kind: toolstore.KindCLI},
 		{Name: "http_request", Kind: toolstore.KindFunction},
 		{Name: "browser_drive", Kind: toolstore.KindFunction},
+		{Name: "web_search", Kind: toolstore.KindFunction},
 	}}
-	r.GET("/tools", listToolsHandler(tools, inv))
-	r.GET("/tools/:name", getToolHandler(tools, cfg, inv))
+	r.GET("/tools", listToolsHandler(tools, inv, ws))
+	r.GET("/tools/:name", getToolHandler(tools, cfg, inv, ws))
 	r.PUT("/tools/:name/agents/:code", assignToolHandler(tools, cfg))
 	return r
 }
 
-func toolRouter(cfg *fakeConfig) *gin.Engine { return toolRouterWith(cfg, nil) }
+func toolRouter(cfg *fakeConfig) *gin.Engine { return toolRouterWith(cfg, nil, nil) }
 
-// 安装状态：CLI 工具按沙盒上报，browser_drive 按浏览器能力，其余函数工具恒已安装；
-// 沙盒不可达时一律 null（未知），不误报「未安装」。
-func TestListTools_InstalledState(t *testing.T) {
-	inv := fakeInventory{inv: sandbox.Inventory{Tools: map[string]bool{"nmap": true, "sqlmap": false}}}
-	body := serve(toolRouterWith(&fakeConfig{}, inv), http.MethodGet, "/tools", "").Body.String()
+func toolAvailability(t *testing.T, r *gin.Engine) map[string]*string {
+	t.Helper()
+	body := serve(r, http.MethodGet, "/tools", "").Body.String()
 	var resp struct {
 		Tools []struct {
-			Name      string `json:"name"`
-			Installed *bool  `json:"installed"`
+			Name         string  `json:"name"`
+			Availability *string `json:"availability"`
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal([]byte(body), &resp); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"nmap": true, "sqlmap": false, "http_request": true, "browser_drive": false}
-	if len(resp.Tools) != len(want) {
-		t.Fatalf("应返回全部工具: %s", body)
-	}
+	out := map[string]*string{}
 	for _, tool := range resp.Tools {
-		if tool.Installed == nil || *tool.Installed != want[tool.Name] {
-			t.Fatalf("%s installed=%v, 期望 %v", tool.Name, tool.Installed, want[tool.Name])
+		out[tool.Name] = tool.Availability
+	}
+	return out
+}
+
+// 可用性：CLI 工具按沙盒上报，browser_drive 按浏览器能力，web_search 按有没有接入搜索服务，
+// 其余函数工具恒可用；判定依赖读不到时为 null（未知），不误报不可用。
+func TestListTools_Availability(t *testing.T) {
+	inv := fakeInventory{inv: sandbox.Inventory{Tools: map[string]bool{"nmap": true, "sqlmap": false}}}
+	got := toolAvailability(t, toolRouterWith(&fakeConfig{}, inv, &fakeWebSearch{}))
+	want := map[string]string{"nmap": "available", "sqlmap": "not_installed", "http_request": "available",
+		"browser_drive": "not_installed", "web_search": "not_connected"}
+	for name, w := range want {
+		if got[name] == nil || *got[name] != w {
+			t.Errorf("%s availability=%v，期望 %s", name, got[name], w)
 		}
 	}
 
+	connected := &fakeWebSearch{recs: []websearch.Record{{ID: "a", Enabled: true}}}
+	if a := toolAvailability(t, toolRouterWith(&fakeConfig{}, inv, connected))["web_search"]; a == nil || *a != "available" {
+		t.Errorf("接入了搜索服务后 web_search 应可用，得 %v", a)
+	}
+
+	// 沙盒不可达：依赖沙盒的未知，不依赖的照常判定
 	down := fakeInventory{err: errors.New("connection refused")}
-	w := serve(toolRouterWith(&fakeConfig{agents: twoAgents()}, down), http.MethodGet, "/tools/nmap", "")
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"installed":null`) {
-		t.Fatalf("沙盒不可达时安装状态应为 null: %d %s", w.Code, w.Body.String())
+	got = toolAvailability(t, toolRouterWith(&fakeConfig{}, down, nil))
+	if got["nmap"] != nil || got["browser_drive"] != nil || got["web_search"] != nil {
+		t.Errorf("依赖读不到的应为 null：%v %v %v", got["nmap"], got["browser_drive"], got["web_search"])
+	}
+	if got["http_request"] == nil || *got["http_request"] != "available" {
+		t.Errorf("不依赖沙盒的函数工具照常可用，得 %v", got["http_request"])
+	}
+	w := serve(toolRouterWith(&fakeConfig{agents: twoAgents()}, down, nil), http.MethodGet, "/tools/nmap", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"availability":null`) {
+		t.Fatalf("详情同样给 null: %d %s", w.Code, w.Body.String())
 	}
 }
 

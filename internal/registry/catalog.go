@@ -7,7 +7,7 @@ type FunctionToolCategory string
 const (
 	CatCredentials FunctionToolCategory = "credentials"
 	CatCorpus      FunctionToolCategory = "corpus"
-	CatWebSearch   FunctionToolCategory = "web_search"
+	CatWeb         FunctionToolCategory = "web"
 	CatTraffic     FunctionToolCategory = "traffic"
 	CatSandbox     FunctionToolCategory = "sandbox"
 	CatSkill       FunctionToolCategory = "skill"
@@ -22,8 +22,8 @@ func (c FunctionToolCategory) Name() string {
 		return "凭证共享"
 	case CatCorpus:
 		return "知识库"
-	case CatWebSearch:
-		return "网页检索"
+	case CatWeb:
+		return "公开网页"
 	case CatTraffic:
 		return "流量分析"
 	case CatSandbox:
@@ -52,7 +52,8 @@ var FunctionToolCatalog = []FunctionToolMeta{
 	{"credential_read", CatCredentials, "读取本 host 预录入的真实身份（cookie/token/body 字段），可直接拼请求做重放/越权测试。"},
 	{"credential_write", CatCredentials, "把刚拿到的活凭证录入本 host 凭证池，供同 task 下其他执行者共享复用。"},
 	{"corpus_search", CatCorpus, "检索跨任务长期知识库：以往任务沉淀与人工编写的方法、经验与教训，按相关度过滤。"},
-	{"web_search", CatWebSearch, "检索公开网页：返回与查询相关的网页（标题、地址、内容摘要）。接入方法见 config.yaml 的 web_search 段。"},
+	{"web_search", CatWeb, "检索公开网页：返回与查询相关的网页（标题、地址、摘要）。经本页接入的搜索服务按顺序检索，前一个不可用时自动换下一个；没有接入搜索服务时不可用。"},
+	{"web_read", CatWeb, "读取公开网页的正文：网页转成 Markdown、长网页分段读。只读公开网络，不读内网与本机地址，也不读任务的目标主机。"},
 	{"traffic_list", CatTraffic, "列出本次任务范围内的历史 HTTP 流量摘要，可按 method/path/status 等过滤。"},
 	{"traffic_view", CatTraffic, "取单条历史流量的完整 raw HTTP 请求+响应（headers/body 全量）。"},
 	{"http_request", CatTraffic, "发完整 HTTP 请求（自动注入凭证库身份、保留会话 cookie、抓流落库），漏洞复现配方的采集前端。"},

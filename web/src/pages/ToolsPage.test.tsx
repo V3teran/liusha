@@ -4,13 +4,29 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import { ToolsPage } from './ToolsPage'
 import { listTools, getTool, assignTool } from '@/api/config'
-import type { Tool, ToolAgent, ToolDetail, ToolKind } from '@/api/types'
+import type { Tool, ToolAgent, ToolAvailability, ToolDetail, ToolKind } from '@/api/types'
 import { Toaster } from '@/components/ui/toast'
+import {
+  createWebSearchService,
+  diagnoseWebSearchService,
+  getWebSearch,
+  updateWebSearchService,
+  type WebSearchSetup,
+} from '@/api/webSearch'
 
 vi.mock('@/api/config', () => ({
   listTools: vi.fn(),
   getTool: vi.fn(),
   assignTool: vi.fn(),
+}))
+
+vi.mock('@/api/webSearch', () => ({
+  getWebSearch: vi.fn(),
+  createWebSearchService: vi.fn(),
+  updateWebSearchService: vi.fn(),
+  deleteWebSearchService: vi.fn(),
+  reorderWebSearchServices: vi.fn(),
+  diagnoseWebSearchService: vi.fn(),
 }))
 
 const mList = listTools as unknown as ReturnType<typeof vi.fn>
@@ -21,8 +37,14 @@ function agent(code: string, name: string, involved: boolean): ToolAgent {
   return { code, name, involved }
 }
 
-function tool(name: string, kind: ToolKind, category: string, categoryName = category, installed: boolean | null = true): Tool {
-  return { name, kind, category, category_name: categoryName, description: `${name} 的描述`, sort_order: 0, installed }
+function tool(
+  name: string,
+  kind: ToolKind,
+  category: string,
+  categoryName = category,
+  availability: ToolAvailability | null = 'available',
+): Tool {
+  return { name, kind, category, category_name: categoryName, description: `${name} 的描述`, sort_order: 0, availability }
 }
 
 const FN = tool('credential_read', 'function', 'credentials')
@@ -63,7 +85,7 @@ describe('ToolsPage', () => {
   })
 
   it('沙盒未安装的工具：列表行标「未安装」，详情提示已允许的智能体运行时不可用', async () => {
-    const missing = tool('sqlmap', 'cli', 'injection', '注入', false)
+    const missing = tool('sqlmap', 'cli', 'injection', '注入', 'not_installed')
     mList.mockResolvedValue({ tools: [missing], total: 1 })
     mGet.mockResolvedValue(detailOf(missing, [agent('executor', '执行者', true), agent('planner', '规划者', false)]))
     renderPage()
@@ -71,14 +93,80 @@ describe('ToolsPage', () => {
     expect(screen.getAllByText('未安装').length).toBeGreaterThan(0)
   })
 
-  it('沙盒不可达时详情显示状态未知，不误报未安装', async () => {
+  it('状态未知时详情如实显示，不误报不可用', async () => {
     const unknown = tool('nuclei', 'cli', 'vulnscan', '漏洞扫描', null)
     mList.mockResolvedValue({ tools: [unknown], total: 1 })
     mGet.mockResolvedValue(detailOf(unknown, [agent('executor', '执行者', true)]))
     renderPage()
-    expect(await screen.findByText('状态未知（沙盒不可达）')).toBeTruthy()
+    expect(await screen.findByText('状态未知')).toBeTruthy()
     expect(screen.queryByText('未安装')).toBeNull()
     expect(screen.queryByRole('note')).toBeNull()
+  })
+
+  describe('web_search 的搜索服务', () => {
+    const mWS = getWebSearch as unknown as ReturnType<typeof vi.fn>
+    const mCreate = createWebSearchService as unknown as ReturnType<typeof vi.fn>
+    const mUpdate = updateWebSearchService as unknown as ReturnType<typeof vi.fn>
+    const mDiagnose = diagnoseWebSearchService as unknown as ReturnType<typeof vi.fn>
+    const protocols = [
+      { protocol: 'tavily_search', label: 'Tavily', default_endpoint: 'https://api.tavily.com/search', key_required: true },
+      { protocol: 'bocha_web_search', label: '博查', default_endpoint: 'https://api.bochaai.com/v1/web-search', key_required: true },
+      { protocol: 'searxng_search', label: 'SearXNG', default_endpoint: '', key_required: false },
+    ]
+    const WS = tool('web_search', 'function', 'web', '公开网页', 'not_connected')
+
+    beforeEach(() => {
+      mWS.mockReset()
+      mCreate.mockReset()
+      mUpdate.mockReset()
+      mDiagnose.mockReset()
+      mList.mockResolvedValue({ tools: [WS], total: 1 })
+      mGet.mockResolvedValue(detailOf(WS, [agent('executor', '执行者', true)]))
+    })
+
+    it('没接入时标「未接入」并提示添加；添加一个自建实例', async () => {
+      const empty: WebSearchSetup = { services: [], protocols }
+      mWS.mockResolvedValue(empty)
+      mCreate.mockResolvedValue({})
+      renderPage()
+      expect(await screen.findByRole('note')).toHaveTextContent('没有接入搜索服务：装配它的 1 个智能体运行时无法调用')
+      expect(await screen.findByText(/还没有接入搜索服务/)).toBeTruthy()
+
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('button', { name: '添加' }))
+      await user.selectOptions(screen.getByLabelText('搜索服务协议'), 'searxng_search')
+      await user.type(screen.getByLabelText('搜索服务地址'), 'http://127.0.0.1:8888/search')
+      await user.click(screen.getByRole('button', { name: '保存' }))
+      await waitFor(() =>
+        expect(mCreate).toHaveBeenCalledWith({
+          protocol: 'searxng_search',
+          endpoint: 'http://127.0.0.1:8888/search',
+          api_key: undefined,
+          clear_api_key: undefined,
+          enabled: true,
+        }),
+      )
+    })
+
+    it('列出已接入的服务（不回显密钥），测试结果就地显示', async () => {
+      mWS.mockResolvedValue({
+        services: [
+          { id: 'a', protocol: 'tavily_search', label: 'Tavily', endpoint: 'https://api.tavily.com/search', key_present: true, key_last4: 'abcd', enabled: true, position: 1, updated_at: '' },
+          { id: 'b', protocol: 'bocha_web_search', label: '博查', endpoint: 'https://api.bochaai.com/v1/web-search', key_present: true, key_last4: 'wxyz', enabled: true, position: 2, updated_at: '' },
+        ],
+        protocols,
+      })
+      mDiagnose.mockResolvedValue({ ok: false, duration_ms: 12, failure: 'rejected', reason: '密钥无效、无权访问或余额不足（HTTP 401）' })
+      renderPage()
+      const first = await screen.findByLabelText('搜索服务 1：Tavily')
+      expect(first).toHaveTextContent('密钥 ····abcd')
+      expect(screen.getByLabelText('搜索服务 2：博查')).toBeTruthy()
+
+      const user = userEvent.setup()
+      await user.click(screen.getAllByRole('button', { name: '测试' })[0])
+      expect(await screen.findByText('接入有误：密钥无效、无权访问或余额不足（HTTP 401）')).toBeTruthy()
+      expect(mDiagnose).toHaveBeenCalledWith({ id: 'a', protocol: 'tavily_search', endpoint: 'https://api.tavily.com/search' })
+    })
   })
 
   it('自动选中首项并在右栏常驻面板展示全量智能体（已装配者高亮）', async () => {

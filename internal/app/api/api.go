@@ -51,6 +51,7 @@ import (
 	"github.com/V3teran/liusha/internal/tools/manifest"
 	"github.com/V3teran/liusha/internal/toolstore"
 	"github.com/V3teran/liusha/internal/traffic"
+	"github.com/V3teran/liusha/internal/websearch"
 	"github.com/V3teran/liusha/internal/worker"
 	"github.com/V3teran/liusha/internal/workspace"
 	"github.com/V3teran/liusha/web"
@@ -222,6 +223,8 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			Corpus:              kb,
 			ToolCatalog:         toolCatalog,
 			SandboxInventory:    sandbox.NewClient(cfg.Sandbox.URL, cfg.Sandbox.Token),
+			WebSearch:           websearch.NewStore(pool),
+			KeyDecrypter:        llmKeyCipher,
 			Models:              llmStore,
 			KeyEncrypter:        llmKeyCipher,
 			ProviderProber:      llmprobe.New(llmStore, llmKeyCipher),

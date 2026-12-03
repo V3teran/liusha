@@ -1,13 +1,15 @@
-import type { ToolDetail } from '@/api/types'
-import { categoryLabel } from './toolMeta'
+import type { ToolAvailability, ToolDetail } from '@/api/types'
+import { UNAVAILABLE_HINT, categoryLabel, unavailable } from './toolMeta'
 import { KindBadge } from './KindBadge'
+import { WebSearchServices } from './WebSearchServices'
 import { AgentAssignSection } from '@/components/AgentAssignSection'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 
 // 工具详情面板（主从视图右栏常驻，非 modal）。四态：未选 / 加载中 / 加载失败 / 已选。
-// 已选态展示：种类徽章 + 分类 + 沙盒安装状态 + 完整描述 + 全量智能体（已装配者高亮，点击装/卸）。
+// 已选态展示：种类徽章 + 分类 + 可用性 + 完整描述 +（web_search）搜索服务 + 全量智能体（已装配者
+// 高亮，点击装/卸）。
 // 装配态 involved 由后端权威计算并随 detail 下发，本组件只渲染与回调，不自算成员关系。
 export function ToolDetailPanel({
   detail,
@@ -26,6 +28,7 @@ export function ToolDetailPanel({
 }) {
   const tool = detail?.tool
   const allowedCount = detail?.agents.filter((a) => a.involved).length ?? 0
+  const missing = tool ? unavailable(tool) : null
 
   if (loading && !detail) {
     return (
@@ -61,14 +64,12 @@ export function ToolDetailPanel({
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-sm">
           <dt className="text-text-secondary">分类</dt>
           <dd className="text-text">{categoryLabel(tool)}</dd>
-          <dt className="text-text-secondary">沙盒</dt>
-          <dd className={tool.installed === false ? 'text-status-warning' : 'text-text'}>
-            {installLabel(tool.installed)}
-          </dd>
+          <dt className="text-text-secondary">状态</dt>
+          <dd className={missing ? 'text-status-warning' : 'text-text'}>{availabilityLabel(tool.availability)}</dd>
         </dl>
-        {tool.installed === false && allowedCount > 0 && (
+        {missing && allowedCount > 0 && (
           <p role="note" className="rounded-md border border-status-warning/40 px-3 py-2 text-xs text-status-warning">
-            沙盒未安装：装配它的 {allowedCount} 个智能体运行时无法调用
+            {UNAVAILABLE_HINT[missing]}：装配它的 {allowedCount} 个智能体运行时无法调用
           </p>
         )}
         <section>
@@ -77,6 +78,7 @@ export function ToolDetailPanel({
             {tool.description || '暂无描述'}
           </p>
         </section>
+        {tool.name === 'web_search' && <WebSearchServices />}
         <AgentAssignSection
           agents={detail?.agents ?? []}
           savingCode={savingCode}
@@ -87,9 +89,10 @@ export function ToolDetailPanel({
   )
 }
 
-function installLabel(installed: boolean | null): string {
-  if (installed === null) return '状态未知（沙盒不可达）'
-  return installed ? '已安装' : '未安装'
+function availabilityLabel(a: ToolAvailability | null): string {
+  if (a === null) return '状态未知'
+  if (a === 'available') return '可用'
+  return UNAVAILABLE_HINT[a]
 }
 
 // 面板外框：与卡片同质感的圆角描边容器，撑满右栏高度。
