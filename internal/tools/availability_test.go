@@ -21,7 +21,7 @@ func TestAvailability(t *testing.T) {
 	if FunctionAvailability(inv, false, WebSearch) != NotConnected || FunctionAvailability(inv, true, WebSearch) != Available {
 		t.Fatal("web_search 取决于有没有接入搜索服务")
 	}
-	if FunctionAvailability(inv, false, "web_read") != Available {
-		t.Fatal("web_read 不依赖搜索服务")
+	if FunctionAvailability(inv, false, "web_fetch") != Available {
+		t.Fatal("web_fetch 不依赖搜索服务")
 	}
 }

@@ -1,10 +1,10 @@
-// Package webread 读取公开网页的正文：取回一个网址，把网页转成 Markdown（链接改写成完整地址），
+// Package webfetch 取回公开网页的正文：取回一个网址，把网页转成 Markdown（链接改写成完整地址），
 // 纯文本原样交回。
 //
-// 只读公开网络：连接前按实际解析出的地址判定（回环、内网、链路本地、保留网段一律拒绝），
+// 只取公开网络：连接前按实际解析出的地址判定（回环、内网、链路本地、保留网段一律拒绝），
 // 每次重定向的落点同样判定，判定发生在拨号那一刻——域名先解析到公网、再在连接时改解析到
 // 内网的绕法因此无效。不走环境变量里的代理，不带 Cookie 与凭证。
-package webread
+package webfetch
 
 import (
 	"bytes"
@@ -30,14 +30,14 @@ const (
 	MaxBodyBytes = 8 << 20
 	// MaxTextRunes 是转换后的正文至多保留的字符数。
 	MaxTextRunes = 1 << 20
-	// FetchTimeout 是一次读取（连接、重定向、读完响应）的时限。
+	// FetchTimeout 是一次取回（连接、重定向、读完响应）的时限。
 	FetchTimeout = 25 * time.Second
 
 	maxRedirects = 5
-	userAgent    = "Mozilla/5.0 (compatible; liusha-web-read/1.0)"
+	userAgent    = "Mozilla/5.0 (compatible; liusha-web-fetch/1.0)"
 )
 
-// Page 是读到的一页。
+// Page 是取回的一页。
 type Page struct {
 	URL         string // 最终地址（跟随重定向之后）
 	Title       string
@@ -54,9 +54,9 @@ type BlockedAddressError struct {
 
 func (e *BlockedAddressError) Error() string {
 	if e.Host != "" && e.Host != e.Addr.String() {
-		return fmt.Sprintf("%s 解析到非公开地址 %s：只读公开网页", e.Host, e.Addr)
+		return fmt.Sprintf("%s 解析到非公开地址 %s：只取公开网页", e.Host, e.Addr)
 	}
-	return fmt.Sprintf("%s 不是公开地址：只读公开网页", e.Addr)
+	return fmt.Sprintf("%s 不是公开地址：只取公开网页", e.Addr)
 }
 
 // UnsupportedTypeError 是内容既不是网页也不是文本（PDF、图片、压缩包……）。
@@ -70,7 +70,7 @@ func (e *UnsupportedTypeError) Error() string {
 	if e.Size > 0 {
 		size = fmt.Sprintf("，约 %s", humanBytes(e.Size))
 	}
-	return fmt.Sprintf("内容类型是 %s%s：只读网页与文本", e.MediaType, size)
+	return fmt.Sprintf("内容类型是 %s%s：只取网页与文本", e.MediaType, size)
 }
 
 // StatusError 是网页返回了非 2xx 状态。
@@ -81,19 +81,19 @@ func (e *StatusError) Error() string { return fmt.Sprintf("网页返回 HTTP %d"
 // ErrInvalidURL 是网址不是带主机的 http(s) 地址，或带着账号密码。
 var ErrInvalidURL = errors.New("网址须为 http:// 或 https:// 开头的完整地址，且不带账号密码")
 
-// Reader 读公开网页；同一网址 15 分钟内的重复读取取自缓存（分段续读时前后一致）。并发安全。
-type Reader struct {
+// Fetcher 取回公开网页；同一网址 15 分钟内的重复取回取自缓存（分段续读时前后一致）。并发安全。
+type Fetcher struct {
 	client *http.Client
 	cache  *cache
 	public func(netip.Addr) bool
 }
 
-// New 构造只读公开网络的 Reader。
-func New() *Reader { return newReader(Public) }
+// New 构造只取公开网络的 Fetcher。
+func New() *Fetcher { return newFetcher(Public) }
 
-// newReader 按给定的地址判定构造（测试用它放行本机的测试服务）。
-func newReader(public func(netip.Addr) bool) *Reader {
-	r := &Reader{cache: newCache(), public: public}
+// newFetcher 按给定的地址判定构造（测试用它放行本机的测试服务）。
+func newFetcher(public func(netip.Addr) bool) *Fetcher {
+	f := &Fetcher{cache: newCache(), public: public}
 	dialer := &net.Dialer{
 		Timeout: 10 * time.Second,
 		// 判定在拨号那一刻、按实际要连的地址做：重定向的每一跳、域名的每一次解析都过这一道
@@ -106,13 +106,13 @@ func newReader(public func(netip.Addr) bool) *Reader {
 			if err != nil {
 				return err
 			}
-			if !r.public(ip) {
+			if !f.public(ip) {
 				return &BlockedAddressError{Addr: ip.Unmap()}
 			}
 			return nil
 		},
 	}
-	r.client = &http.Client{
+	f.client = &http.Client{
 		Transport: &http.Transport{
 			Proxy:                 nil, // 不走环境代理：判定的是目标地址，代理会让它失效
 			DialContext:           dialer.DialContext,
@@ -129,14 +129,14 @@ func newReader(public func(netip.Addr) bool) *Reader {
 			if err := checkURL(req.URL); err != nil {
 				return err
 			}
-			return r.checkLiteral(req.URL)
+			return f.checkLiteral(req.URL)
 		},
 	}
-	return r
+	return f
 }
 
-// Read 读一个网址。ctx 被取消或到期时原样交回它的错误。
-func (r *Reader) Read(ctx context.Context, rawURL string) (Page, error) {
+// Fetch 取回一个网址。ctx 被取消或到期时原样交回它的错误。
+func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (Page, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return Page{}, ErrInvalidURL
@@ -144,19 +144,19 @@ func (r *Reader) Read(ctx context.Context, rawURL string) (Page, error) {
 	if err := checkURL(u); err != nil {
 		return Page{}, err
 	}
-	if err := r.checkLiteral(u); err != nil {
+	if err := f.checkLiteral(u); err != nil {
 		return Page{}, err
 	}
 	u.Fragment = ""
 	key := u.String()
-	if p, ok := r.cache.get(key); ok {
+	if p, ok := f.cache.get(key); ok {
 		return p, nil
 	}
-	p, err := r.fetch(ctx, u)
+	p, err := f.get(ctx, u)
 	if err != nil {
 		return Page{}, err
 	}
-	r.cache.put(key, p)
+	f.cache.put(key, p)
 	return p, nil
 }
 
@@ -168,8 +168,8 @@ func checkURL(u *url.URL) error {
 }
 
 // checkLiteral 在发出请求之前判定写成 IP 的主机，报错比拨号时更直接。域名的判定在拨号时做。
-func (r *Reader) checkLiteral(u *url.URL) error {
-	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !r.public(ip) {
+func (f *Fetcher) checkLiteral(u *url.URL) error {
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !f.public(ip) {
 		return &BlockedAddressError{Addr: ip.Unmap()}
 	}
 	if strings.EqualFold(u.Hostname(), "localhost") || strings.HasSuffix(strings.ToLower(u.Hostname()), ".localhost") {
@@ -178,7 +178,7 @@ func (r *Reader) checkLiteral(u *url.URL) error {
 	return nil
 }
 
-func (r *Reader) fetch(parent context.Context, u *url.URL) (Page, error) {
+func (f *Fetcher) get(parent context.Context, u *url.URL) (Page, error) {
 	ctx, cancel := context.WithTimeout(parent, FetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -188,7 +188,7 @@ func (r *Reader) fetch(parent context.Context, u *url.URL) (Page, error) {
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8,*/*;q=0.5")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-	resp, err := r.client.Do(req)
+	resp, err := f.client.Do(req)
 	if err != nil {
 		return Page{}, requestError(parent, ctx, u, err)
 	}
@@ -240,14 +240,14 @@ func (r *Reader) fetch(parent context.Context, u *url.URL) (Page, error) {
 	return page, nil
 }
 
-// requestError 归类请求没有完成的原因：调用方的 ctx 结束原样交回；读取自己的时限到期说明超时；
+// requestError 归类请求没有完成的原因：调用方的 ctx 结束原样交回；取回自己的时限到期说明超时；
 // 拨号时被拒的非公开地址带上主机名；其余只留底层原因（*url.Error 的文本带着完整地址）。
 func requestError(parent, ctx context.Context, u *url.URL, err error) error {
 	if parent.Err() != nil {
 		return parent.Err()
 	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("读取超时（%s 内没有读完）", FetchTimeout)
+		return fmt.Errorf("取回超时（%s 内没有读完）", FetchTimeout)
 	}
 	var blocked *BlockedAddressError
 	if errors.As(err, &blocked) {

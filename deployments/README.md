@@ -284,7 +284,7 @@ make dev-down             # 收工（-v 清数据）
 - 配置文件里还留着 `web_search` 段会拒绝启动：删掉整段（`url` / `auth_header` / `api_key`）。
 - `.env` 里的 `LIUSHA_WEB_SEARCH_API_KEY` 不再使用，删掉它；原来接的服务按上面重新添加一遍。原来的
   接法只认响应形状，现在按协议接入，三种协议之外的服务接不进来。
-- `web_search` 与新增的 `web_read`（读公开网页的正文，只读公网地址）默认装配给执行者与评估者。
+- `web_search` 与新增的 `web_fetch`（取回公开网页的正文，只取公网地址）默认装配给执行者与评估者。
   没有接入任何搜索服务时 `web_search` 不可用（「工具」页标「未接入」），任务照常进行。
 - 自建 SearXNG 要开放 JSON 输出：实例的 `settings.yml` 里给 `search.formats` 加上 `json`。
 

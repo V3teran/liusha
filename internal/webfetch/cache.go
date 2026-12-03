@@ -1,4 +1,4 @@
-package webread
+package webfetch
 
 import (
 	"container/list"
@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// 读过的网页缓存一段时间：长网页分段读时每段都要同一份全文，重新取回不但慢，页面若在两段之间
+// 取回的网页缓存一段时间：长网页分段读时每段都要同一份全文，重新取回不但慢，页面若在两段之间
 // 变了，续读的位置也就对不上了。
 const (
 	cacheTTL     = 15 * time.Minute

@@ -45,7 +45,7 @@ func (t *webSearchTool) Name() string      { return "web_search" }
 func (t *webSearchTool) ShortDesc() string { return "检索公开网页" }
 func (t *webSearchTool) Desc() string {
 	return "检索公开网页：返回与查询相关的网页列表，每条有标题、地址、内容摘要（有发布时间时附上），按相关度排序。" +
-		"至多返回 limit 条；返回为空表示没有搜到相关内容。摘要只用来挑出值得读的网页，读全文用 web_read。" +
+		"至多返回 limit 条；返回为空表示没有搜到相关内容。摘要只用来挑出值得读的网页，读全文用 web_fetch。" +
 		"摘要摘自外部网页，未经核实。"
 }
 func (t *webSearchTool) Schema() json.RawMessage { return webSearchSchema }

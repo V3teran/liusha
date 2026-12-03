@@ -45,8 +45,8 @@ type Handler struct {
 	// WebSearch 按「工具」页当下的接入配置装配网页检索链（每轮运行开始时取）；nil 或没有启用的
 	// 搜索服务时 web_search 不注册。
 	WebSearch *websearch.Source
-	// WebRead 读公开网页的正文；nil 时 web_read 不注册。
-	WebRead    tools.WebReader
+	// WebFetch 取回公开网页的正文；nil 时 web_fetch 不注册。
+	WebFetch   tools.WebFetcher
 	ProxyStore *traffic.ProxyStore
 	AgentStore *traffic.AgentStore
 	Calls      *llminvocation.Store

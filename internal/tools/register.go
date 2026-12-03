@@ -38,8 +38,8 @@ func BuildTools(deps Deps, names []string) []registry.Tool {
 	if deps.WebSearch != nil {
 		add(newWebSearchTool(deps, deps.WebSearch.Budget()))
 	}
-	if deps.WebRead != nil {
-		add(newWebReadTool(deps, constants.ToolTimeoutLong))
+	if deps.WebFetch != nil {
+		add(newWebFetchTool(deps, constants.ToolTimeoutLong))
 	}
 
 	// traffic（读取可能较慢，replay 更慢且不安全）
