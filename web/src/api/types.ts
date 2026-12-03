@@ -248,6 +248,9 @@ export interface SkillDetail {
 // 工具种类：function（进程内函数工具）/ cli（外置 CLI 工具白名单项）。
 export type ToolKind = 'function' | 'cli'
 
+// ToolAvailability 是工具的可用性：可用、沙盒没装（或没有浏览器）、没接入搜索服务。
+export type ToolAvailability = 'available' | 'not_installed' | 'not_connected'
+
 // Tool 是工具目录一项（GET /tools 列表、智能体页 function_tools/cli_tools 多选器候选）。
 // 源出代码（函数注册表 + tools.yaml），DB 为启动期同步的只读目录。
 export interface Tool {
@@ -258,9 +261,10 @@ export interface Tool {
   description: string
   sort_order: number
   synced_at?: string
-  // 沙盒是否已安装（CLI 工具看沙盒的 PATH，browser_drive 看浏览器能力，其余函数工具恒为 true）；
-  // null = 沙盒不可达、状态未知。工具可用 = 已装配到智能体 ∩ 已安装。
-  installed: boolean | null
+  // 此刻能不能用：CLI 工具看沙盒的 PATH，browser_drive 看沙盒的浏览器能力，web_search 看有没有接入
+  // 搜索服务，其余函数工具恒可用。null = 判定依赖（沙盒、搜索服务配置）读不到、状态未知。
+  // 工具实际可用 = 已装配到智能体 ∩ 可用。
+  availability: ToolAvailability | null
 }
 
 // ToolListResponse 是 GET /tools 的响应信封（分页时带 total）。

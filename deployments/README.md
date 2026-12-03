@@ -52,12 +52,12 @@ liusha 是一个程序，组件是它的子命令：`api`（控制台与 API）�
 | `LIUSHA_SANDBOX_TOKEN` | `sandbox.token` | 沙盒与 runner / api 的共享密钥 | sandbox、runner、api |
 | `LIUSHA_LLM_ENCRYPTION_KEY` | `llm.encryption_key` | 加密数据库里保存的 LLM 密钥（32 字节 hex），生成后不要更改 | api、runner |
 | `LIUSHA_ADMIN_INITIAL_PASSWORD` | `admin.initial_password` | 首次启动创建 admin 的密码 | api |
-| `LIUSHA_WEB_SEARCH_API_KEY` | `web_search.api_key` | 可选：网页检索后端的鉴权密钥（接入方法见 config.yaml 的 `web_search` 段） | runner |
 | `LIUSHA_POSTGRES_URL` | `postgres.url` | 二进制：数据库连接串（容器部署由容器拼出） | 除 sandbox 外全部 |
 | `LIUSHA_REDIS_URL` | `redis.url` | 二进制：Redis 连接串 `redis://[用户名]:密码@主机:端口/库号`，TLS 用 `rediss://` | 除 sandbox 外全部 |
 
 密钥与密码用 `openssl rand -hex` 生成：只含十六进制字符，放进连接串无需转义。LLM provider 与
-检索模型的密钥都在控制台「模型」页维护，加密保存在数据库（检索模型不配则知识库只做字面检索）。
+检索模型的密钥都在控制台「模型」页维护，网页检索的搜索服务在「工具」页 `web_search` 里接入，密钥都
+加密保存在数据库（检索模型不配则知识库只做字面检索；不接搜索服务则 `web_search` 不可用）。
 
 **数据目录**（`data_dir`）是持久数据的根：`workspace/`（任务工作区）、`logs/`（日志）、`certs/`
 （代理的根证书与私钥）都在其下。单镜像与多镜像的数据库数据也放在同一目录
@@ -271,6 +271,22 @@ make dev-down             # 收工（-v 清数据）
 
 宿主上的组件由 `scripts/dev/env.sh` 按 `.env` 拼出连接串，经宿主端口访问容器；runner 经
 `127.0.0.1:58591` 调用容器里的沙盒，沙盒的浏览器流量回灌到 `host.docker.internal:8590`。
+
+## 从 0.17 升级
+
+**网页检索的搜索服务改在「工具」页接入（`config.yaml` 删除 `web_search` 段）**
+
+搜索服务不再写在配置文件里：在控制台「工具」页打开 `web_search`，在「搜索服务」里添加，可以按顺序
+接多个——排在前面的暂时不可用或接入有误时，同一次检索自动换下一个。每个服务选协议（Tavily、博查、
+自建的 SearXNG）、填地址（Tavily 与博查留空即用官方地址）与密钥，「测试」按钮当场发一次检索看
+结果。密钥与模型密钥一样加密存进数据库，保存后下一轮运行即生效，不用重启。
+
+- 配置文件里还留着 `web_search` 段会拒绝启动：删掉整段（`url` / `auth_header` / `api_key`）。
+- `.env` 里的 `LIUSHA_WEB_SEARCH_API_KEY` 不再使用，删掉它；原来接的服务按上面重新添加一遍。原来的
+  接法只认响应形状，现在按协议接入，三种协议之外的服务接不进来。
+- `web_search` 与新增的 `web_read`（读公开网页的正文，只读公网地址）默认装配给执行者与评估者。
+  没有接入任何搜索服务时 `web_search` 不可用（「工具」页标「未接入」），任务照常进行。
+- 自建 SearXNG 要开放 JSON 输出：实例的 `settings.yml` 里给 `search.formats` 加上 `json`。
 
 ## 从 0.16 升级到 0.17
 

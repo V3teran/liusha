@@ -3,7 +3,8 @@
 // 数据源是 tool 表（启动期由代码事实源 reconcile 同步），非直读工具清单/注册表。
 // 列表支持 kind/q 过滤 + page/size 分页；详情附全部 agent 及各自是否已装配该工具（involved）。
 // 装配态的读与写都在后端（单一权威）：读按 agent 生效名单计算，写记为名单的单项勾选或取消。
-// 每个工具附沙盒安装状态 installed（true / false；沙盒不可达时为 null）：工具可用 = 已装配 ∩ 已安装。
+// 每个工具附可用性 availability（available / not_installed / not_connected；判定所依赖的沙盒或
+// 搜索服务配置读不到时为 null）：工具实际可用 = 已装配 ∩ 可用。
 
 package httpapi
 
@@ -25,23 +26,45 @@ type SandboxInventoryAPI interface {
 	Inventory(ctx context.Context) (sandbox.Inventory, error)
 }
 
-// installedFunc 返回按工具判定安装状态的函数：沙盒不可达（或未注入）时一律 nil（未知），
-// 前端据此不显示安装状态而非误报「未安装」。
-func installedFunc(ctx context.Context, inv SandboxInventoryAPI) func(toolstore.Definition) *bool {
-	if inv == nil {
-		return func(toolstore.Definition) *bool { return nil }
-	}
-	got, err := inv.Inventory(ctx)
-	if err != nil {
-		apiLog.Warn().Err(err).Msg("查询沙盒安装状态失败，工具目录不附安装状态")
-		return func(toolstore.Definition) *bool { return nil }
-	}
-	return func(t toolstore.Definition) *bool {
-		ok := tools.FunctionInstalled(got, t.Name)
-		if t.Kind == toolstore.KindCLI {
-			ok = tools.CLIInstalled(got, t.Name)
+// availabilityFunc 返回按工具判定可用性的函数。判定依赖读不到时给 nil（未知）而不是误报不可用：
+// 沙盒不可达（或未注入）时 CLI 工具与依赖沙盒的函数工具未知；搜索服务配置读不到（或未注入）时
+// web_search 未知；其余函数工具在 runner 进程内执行，恒可用。
+func availabilityFunc(ctx context.Context, inv SandboxInventoryAPI, ws WebSearchAPI) func(toolstore.Definition) *tools.Availability {
+	var (
+		got      sandbox.Inventory
+		invKnown bool
+	)
+	if inv != nil {
+		var err error
+		if got, err = inv.Inventory(ctx); err != nil {
+			apiLog.Warn().Err(err).Msg("查询沙盒安装状态失败，依赖沙盒的工具可用性未知")
+		} else {
+			invKnown = true
 		}
-		return &ok
+	}
+	var connected, connKnown bool
+	if ws != nil {
+		var err error
+		if connected, err = ws.AnyEnabled(ctx); err != nil {
+			apiLog.Warn().Err(err).Msg("读取搜索服务配置失败，web_search 可用性未知")
+		} else {
+			connKnown = true
+		}
+	}
+	return func(t toolstore.Definition) *tools.Availability {
+		var a tools.Availability
+		switch {
+		case t.Kind == toolstore.KindCLI:
+			if !invKnown {
+				return nil
+			}
+			a = tools.CLIAvailability(got, t.Name)
+		case tools.DependsOnSandbox(t.Name) && !invKnown, t.Name == tools.WebSearch && !connKnown:
+			return nil
+		default:
+			a = tools.FunctionAvailability(got, connected, t.Name)
+		}
+		return &a
 	}
 }
 
@@ -61,7 +84,7 @@ const (
 // listToolsHandler 处理 GET /tools?kind=&search=&page=&size= → {tools, total}。
 // kind 空 = 两套体系都要；page 缺省 = 不分页返回过滤后全量（智能体选工具器依赖此契约，
 // 绝不能被默认 size 截断）；page 存在才分页，从 1 起，非法回退默认页。
-func listToolsHandler(api ToolCatalogAPI, inv SandboxInventoryAPI) gin.HandlerFunc {
+func listToolsHandler(api ToolCatalogAPI, inv SandboxInventoryAPI, ws WebSearchAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		kind := toolstore.Kind(c.Query("kind"))
 		if kind != "" && kind != toolstore.KindFunction && kind != toolstore.KindCLI {
@@ -86,10 +109,10 @@ func listToolsHandler(api ToolCatalogAPI, inv SandboxInventoryAPI) gin.HandlerFu
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		installed := installedFunc(ctx, inv)
+		availability := availabilityFunc(ctx, inv, ws)
 		out := make([]gin.H, 0, len(rows))
 		for _, t := range rows {
-			out = append(out, toolJSON(t, installed(t)))
+			out = append(out, toolJSON(t, availability(t)))
 		}
 		c.JSON(http.StatusOK, gin.H{"tools": out, "total": total})
 	}
@@ -113,7 +136,7 @@ func agentToolField(kind toolstore.Kind) string {
 
 // getToolHandler 处理 GET /tools/:name → {tool, agents:[{code,name,involved}]}。
 // involved 按 agent 生效名单判断（"*" = 全部），由后端权威计算。
-func getToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI, inv SandboxInventoryAPI) gin.HandlerFunc {
+func getToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI, inv SandboxInventoryAPI, ws WebSearchAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		name := c.Param("name")
 		ctx := c.Request.Context()
@@ -134,7 +157,7 @@ func getToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI, inv SandboxInventoryA
 				"involved": allowlist.Allows(agentToolList(a, t.Kind), t.Name),
 			})
 		}
-		c.JSON(http.StatusOK, gin.H{"tool": toolJSON(t, installedFunc(ctx, inv)(t)), "agents": views})
+		c.JSON(http.StatusOK, gin.H{"tool": toolJSON(t, availabilityFunc(ctx, inv, ws)(t)), "agents": views})
 	}
 }
 
@@ -162,12 +185,12 @@ func assignToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI) gin.HandlerFunc {
 	}
 }
 
-// toolJSON 是 tool 响应的单一序列化点（防字段漂移）。installed 为 nil 表示安装状态未知。
-func toolJSON(t toolstore.Definition, installed *bool) gin.H {
+// toolJSON 是 tool 响应的单一序列化点（防字段漂移）。availability 为 nil 表示可用性未知。
+func toolJSON(t toolstore.Definition, availability *tools.Availability) gin.H {
 	return gin.H{
 		"name": t.Name, "kind": string(t.Kind), "category": t.Category, "category_name": t.CategoryName,
 		"description": t.Description,
 		"sort_order":  t.SortOrder, "synced_at": t.SyncedAt,
-		"installed": installed,
+		"availability": availability,
 	}
 }

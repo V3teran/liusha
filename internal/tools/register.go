@@ -34,9 +34,12 @@ func BuildTools(deps Deps, names []string) []registry.Tool {
 		add(newCorpusSearchTool(deps, constants.ToolTimeoutLong))
 	}
 
-	// web search（一次检索要等搜索接口查完，时长中等）
+	// 公开网页：检索的时限随接入的服务个数增长（前一个不行要换下一个）；读一页要等对方传完
 	if deps.WebSearch != nil {
-		add(newWebSearchTool(deps, constants.ToolTimeoutMedium))
+		add(newWebSearchTool(deps, deps.WebSearch.Budget()))
+	}
+	if deps.WebRead != nil {
+		add(newWebReadTool(deps, constants.ToolTimeoutLong))
 	}
 
 	// traffic（读取可能较慢，replay 更慢且不安全）

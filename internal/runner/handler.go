@@ -32,6 +32,7 @@ import (
 	"github.com/V3teran/liusha/internal/tools"
 	"github.com/V3teran/liusha/internal/tools/manifest"
 	"github.com/V3teran/liusha/internal/traffic"
+	"github.com/V3teran/liusha/internal/websearch"
 	"github.com/V3teran/liusha/internal/worker"
 )
 
@@ -41,8 +42,11 @@ type Handler struct {
 	Tasks     *task.Store
 	Findings  *finding.Store
 	Corpus    *corpus.Service
-	// WebSearch 是公开网页的检索后端（部署方接入了搜索接口才有）；nil 时 web_search 不注册。
-	WebSearch  tools.WebSearcher
+	// WebSearch 按「工具」页当下的接入配置装配网页检索链（每轮运行开始时取）；nil 或没有启用的
+	// 搜索服务时 web_search 不注册。
+	WebSearch *websearch.Source
+	// WebRead 读公开网页的正文；nil 时 web_read 不注册。
+	WebRead    tools.WebReader
 	ProxyStore *traffic.ProxyStore
 	AgentStore *traffic.AgentStore
 	Calls      *llminvocation.Store

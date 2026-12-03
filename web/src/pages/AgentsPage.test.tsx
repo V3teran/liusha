@@ -36,7 +36,7 @@ const mListCandidates = listToolCandidates as unknown as ReturnType<typeof vi.fn
 const mListSkills = listSkillCandidates as unknown as ReturnType<typeof vi.fn>
 
 function tool(name: string, kind: ToolKind, category: string, categoryName = category): Tool {
-  return { name, kind, category, category_name: categoryName, description: `${name} 描述`, sort_order: 0, installed: true }
+  return { name, kind, category, category_name: categoryName, description: `${name} 描述`, sort_order: 0, availability: 'available' }
 }
 
 const FUNCTION_TOOLS = [tool('credential_read', 'function', 'credentials'), tool('credential_write', 'function', 'credentials')]

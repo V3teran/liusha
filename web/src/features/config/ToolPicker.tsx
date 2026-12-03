@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
-import { categoryLabel } from '@/features/tools/toolMeta'
+import type { ToolAvailability } from '@/api/types'
+import { categoryLabel, unavailable, UNAVAILABLE_HINT, UNAVAILABLE_LABEL } from '@/features/tools/toolMeta'
 import type { SetDraft } from '@/lib/override'
 import { ToggleChip } from '@/components/ui/ToggleChip'
 
@@ -13,7 +14,7 @@ export interface PickerCandidate {
   category: string
   category_name?: string // 分类显示名（工具有；技能没有，展示分类码）
   description: string
-  installed?: boolean | null // 沙盒安装状态（工具有；false = 未安装，运行时不可用）
+  availability?: ToolAvailability | null // 工具的可用性（工具有；不是 available 即运行时不可用）
 }
 
 interface ToolPickerProps {
@@ -49,8 +50,8 @@ export function ToolPicker({ catalog, draft, onToggle, onToggleAll, emptyHint }:
   }
 
   const checkedCount = draft.checked.filter((n) => catalog.some((t) => t.name === n)).length
-  // 已允许但沙盒未安装：名单照常保存，运行时不可用，在沙盒装上后自动生效。
-  const allowedMissing = catalog.filter((t) => t.installed === false && draft.checked.includes(t.name)).length
+  // 已允许但当前不可用（沙盒没装、没接入搜索服务）：名单照常保存，运行时用不上，条件满足后自动生效。
+  const allowedMissing = catalog.filter((t) => unavailable(t) && draft.checked.includes(t.name)).length
 
   // 结构：头部（计数 + 全部开关）+ 列表。列表随内容长高、由所在抽屉体滚动；头部吸附在抽屉体
   // 顶端（-top-4 抵消抽屉体的上内边距），滚到哪里都能看到计数与「全部」开关。
@@ -70,7 +71,7 @@ export function ToolPicker({ catalog, draft, onToggle, onToggleAll, emptyHint }:
       <div className="space-y-3 p-3">
         {allowedMissing > 0 && (
           <p className="text-xs text-status-warning">
-            {allowedMissing} 个已允许的工具沙盒未安装，运行时不可用
+            {allowedMissing} 个已允许的工具当前不可用，运行时用不上
           </p>
         )}
         {stale.length > 0 && (
@@ -97,18 +98,18 @@ export function ToolPicker({ catalog, draft, onToggle, onToggleAll, emptyHint }:
             <div className="flex flex-wrap gap-2">
               {tools.map((t) => {
                 const active = draft.checked.includes(t.name)
-                const missing = t.installed === false
+                const missing = unavailable(t)
                 return (
                   <ToggleChip
                     key={t.name}
                     mono
                     pressed={active}
-                    title={missing ? `${t.description}（沙盒未安装，运行时不可用）` : t.description}
-                    aria-label={missing ? `${t.name} · 未安装` : undefined}
+                    title={missing ? `${t.description}（${UNAVAILABLE_HINT[missing]}，运行时不可用）` : t.description}
+                    aria-label={missing ? `${t.name} · ${UNAVAILABLE_LABEL[missing]}` : undefined}
                     onClick={() => onToggle(t.name)}
                   >
                     {t.name}
-                    {missing && <span className="ml-1 font-sans text-status-warning">· 未安装</span>}
+                    {missing && <span className="ml-1 font-sans text-status-warning">· {UNAVAILABLE_LABEL[missing]}</span>}
                   </ToggleChip>
                 )
               })}

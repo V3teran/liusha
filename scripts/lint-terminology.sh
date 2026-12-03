@@ -316,6 +316,17 @@ FORBIDDEN=(
   'StopReasonGoalDrift'
   'StopReasonNoProgress'
   'HostHint'
+  # 网页检索按协议接入、在「工具」页配置（迁移 0274）：配置文件的 web_search 段与它的环境变量删除；
+  #   工具的「安装状态」改为带原因的「可用性」（没接入搜索服务不是没装）；读网页的工具叫 web_read
+  #   （对象_动词：read 是读内容）。
+  'WebSearchConfig'
+  'LIUSHA_WEB_SEARCH'
+  'CatWebSearch'
+  'FunctionInstalled'
+  'CLIInstalled'
+  'restrictToInstalled'
+  'installedFunc'
+  'web_fetch'
 )
 
 # 术语豁免：某条术语在含「豁免串」的行里不算残留。写法是「术语||豁免串」——分隔符用两个竖线，
@@ -325,6 +336,9 @@ FORBIDDEN=(
 #   恰好同形，不是本项目的概念。git grep -E 是 POSIX 正则，表达不了「后面不跟点」，所以在这里豁免。
 FORBIDDEN_EXEMPT=(
   "drive_browser||Event handler drive_browser.browser"
+  # 升级文档里写着旧版本怎么接入网页检索、升级时删掉哪个变量：说的就是旧名，不算残留。
+  'LIUSHA_WEB_SEARCH||里的 `LIUSHA_WEB_SEARCH_API_KEY` 不再使用'
+  'LIUSHA_WEB_SEARCH||经 `.env` 的 `LIUSHA_WEB_SEARCH_API_KEY` 注入'
   # 升级文档的改名对照表（deployments/README.md）：旧名 → 新名各占一行，表里的这些行不算残留。
   # 只豁免对照表的行本身；README 的其余部分照常扫，正文里用旧名仍然会被拦下。
   'search_corpus|| `search_corpus` | `corpus_search` |'

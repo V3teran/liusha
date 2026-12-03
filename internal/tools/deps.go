@@ -36,8 +36,11 @@ type Deps struct {
 	Tasks       *task.Store
 	Corpus      *corpus.Service
 	CorpusScope corpus.Scope // corpus_search 的可见范围
-	// WebSearch 是公开网页的检索后端（部署方接入的搜索接口）；nil 时 web_search 不注册。
-	WebSearch  WebSearcher
+	// WebSearch 是公开网页的检索（部署方在「工具」页按顺序接入的搜索服务）；没有接入任何服务时
+	// 为 nil，web_search 不注册。
+	WebSearch WebSearcher
+	// WebRead 读公开网页的正文（只读公开网络）；nil 时 web_read 不注册。
+	WebRead    WebReader
 	ProxyStore *traffic.ProxyStore
 	AgentStore *traffic.AgentStore
 	Creds      credential.Provider

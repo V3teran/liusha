@@ -40,6 +40,7 @@ func (h *Handler) runCognition(
 ) (cognition.Report, error) {
 	limits := h.runLimits(ctx, taskLogger)
 	comp, rt := limits.Compaction, limits.Runtime
+	webSearch := h.webSearch(ctx, taskLogger)
 
 	buildTools := func(skillsView skill.Reader, names []string) []registry.Tool {
 		return tools.BuildTools(tools.Deps{
@@ -51,7 +52,8 @@ func (h *Handler) runCognition(
 			Tasks:                  h.Tasks,
 			Corpus:                 h.Corpus,
 			CorpusScope:            corpusScope(tk),
-			WebSearch:              h.WebSearch,
+			WebSearch:              webSearch,
+			WebRead:                h.WebRead,
 			ProxyStore:             h.ProxyStore,
 			AgentStore:             h.AgentStore,
 			Creds:                  h.Creds,
@@ -96,12 +98,14 @@ func (h *Handler) runCognition(
 		Router:     h.Router,
 		Logger:     taskLogger,
 
-		Skills:            h.Skills,
-		ToolsManifest:     h.ToolsManifest,
-		BuildTools:        buildTools,
-		FunctionInstalled: func(name string) bool { return tools.FunctionInstalled(installed, name) },
-		CLIInstalled:      func(name string) bool { return tools.CLIInstalled(installed, name) },
-		Repro:             repro.NewRegistry(httprepro.Kind{}),
+		Skills:        h.Skills,
+		ToolsManifest: h.ToolsManifest,
+		BuildTools:    buildTools,
+		FunctionAvailable: func(name string) bool {
+			return tools.FunctionAvailability(installed, webSearch != nil, name) == tools.Available
+		},
+		CLIAvailable: func(name string) bool { return tools.CLIAvailability(installed, name) == tools.Available },
+		Repro:        repro.NewRegistry(httprepro.Kind{}),
 		Replayers: map[string]evaluator.Replayer{
 			httprepro.Name: httprepro.NewReplayer().WithCredentials(h.Creds, host),
 		},
@@ -132,6 +136,22 @@ func (h *Handler) runCognition(
 		Conversations:  h.Conversations,
 		EventPublisher: h.EventPublisher,
 	}, tk.ID, conversationID)
+}
+
+// webSearch 按「工具」页当下的接入配置装配本轮的网页检索链。没有启用的搜索服务（或读配置失败）
+// 时返回 nil：web_search 本轮不注册，任务照常进行。
+func (h *Handler) webSearch(ctx context.Context, logger zerolog.Logger) tools.WebSearcher {
+	if h.WebSearch == nil {
+		return nil
+	}
+	chain, err := h.WebSearch.Chain(ctx)
+	if err != nil {
+		logger.Warn().Err(err).Msg("读取搜索服务的接入配置出错，出错的服务本轮不可用")
+	}
+	if chain == nil {
+		return nil
+	}
+	return chain
 }
 
 // scenarioBlock 按任务行的场景快照渲染场景块（不查场景表：场景之后被改、删都不影响已建任务，

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react'
 import type { Tool, ToolKind } from '@/api/types'
-import { KIND_LABEL, categoryLabel } from './toolMeta'
+import { KIND_LABEL, UNAVAILABLE_LABEL, categoryLabel, unavailable } from './toolMeta'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
@@ -181,7 +181,7 @@ export function ToolMasterList({
   )
 }
 
-// 单个工具行：名称（等宽，沙盒未安装时附标记）+ 描述单行省略。选中态左侧荧光竖条（row-selected）。
+// 单个工具行：名称（等宽，不可用时附原因）+ 描述单行省略。选中态左侧荧光竖条（row-selected）。
 function ToolListRow({
   tool,
   active,
@@ -191,6 +191,7 @@ function ToolListRow({
   active: boolean
   onClick: () => void
 }) {
+  const missing = unavailable(tool)
   return (
     <button
       type="button"
@@ -205,7 +206,7 @@ function ToolListRow({
     >
       <span className="flex min-w-0 items-center gap-2">
         <span className="truncate font-mono text-sm font-semibold text-text">{tool.name}</span>
-        {tool.installed === false && <span className="flex-shrink-0 text-xs text-status-warning">未安装</span>}
+        {missing && <span className="flex-shrink-0 text-xs text-status-warning">{UNAVAILABLE_LABEL[missing]}</span>}
       </span>
       <span className="truncate text-xs text-text-secondary">{tool.description || '暂无描述'}</span>
     </button>
