@@ -37,7 +37,7 @@ type ProtocolSpec struct {
 // protocols 是全部协议的接入要点，顺序即页面上的列出顺序。
 var protocols = []ProtocolSpec{
 	{ProtocolTavily, "Tavily", "https://api.tavily.com/search", true},
-	{ProtocolBocha, "博查", "https://api.bochaai.com/v1/web-search", true},
+	{ProtocolBocha, "博查", "https://api.bocha.cn/v1/web-search", true},
 	{ProtocolSearXNG, "SearXNG", "", false},
 }
 

@@ -13,10 +13,10 @@ const AttemptTimeout = 10 * time.Second
 // 冷却：一个服务没能完成检索后，之后的检索先跳过它一段时间，排在它后面的服务直接顶上——
 // 否则服务连不上时，每一次检索都要先白等它一个时限。
 const (
-	unavailableCooldown = time.Minute      // 暂时不可用：过一会儿再试
-	rejectedCooldown    = 10 * time.Minute // 接入有误：要等部署方处理，改了配置即解除（冷却按配置版本记）
-	minRetryAfter       = 5 * time.Second  // 服务告知的恢复时长落在这个区间里
-	maxRetryAfter       = 2 * time.Minute
+	unavailableCooldown   = time.Minute      // 暂时不可用：过一会儿再试
+	misconfiguredCooldown = 10 * time.Minute // 接入有误：要等部署方处理，改了配置即解除（冷却按配置版本记）
+	minRetryAfter         = 5 * time.Second  // 服务告知的恢复时长落在这个区间里
+	maxRetryAfter         = 2 * time.Minute
 )
 
 // Health 记着各搜索服务的冷却期，进程内共享：每轮运行按当时的配置重建 Chain，冷却跨运行沿用。
@@ -37,11 +37,15 @@ func (h *Health) cooling(s Service) bool {
 	return h.now().Before(h.until[s.healthKey()])
 }
 
+// failed 登记一次没能完成的检索。查询没被接受不冷却：服务本身没毛病。
 func (h *Health) failed(s Service, f *Failure) {
+	if f.Kind == QueryRefused {
+		return
+	}
 	d := unavailableCooldown
 	switch {
-	case f.Kind == Rejected:
-		d = rejectedCooldown
+	case f.Kind == Misconfigured:
+		d = misconfiguredCooldown
 	case f.RetryAfter > 0:
 		d = min(max(f.RetryAfter, minRetryAfter), maxRetryAfter)
 	}
@@ -56,8 +60,9 @@ func (h *Health) succeeded(s Service) {
 	delete(h.until, s.healthKey())
 }
 
-// Chain 是按顺序接入的一组搜索服务：一次检索从第一个开始，暂时不可用或接入有误就换下一个，
-// 第一个完成检索的服务给出结果。「没有结果」是完成了的检索，不换服务——它是一个回答。
+// Chain 是按顺序接入的一组搜索服务：一次检索从第一个开始，没能完成（暂时不可用、接入有误、
+// 没接受这次的查询）就换下一个，第一个完成检索的服务给出结果。「没有结果」是完成了的检索，
+// 不换服务——它是一个回答。
 type Chain struct {
 	services []Service
 	health   *Health

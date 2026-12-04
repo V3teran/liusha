@@ -39,13 +39,16 @@ export interface WebSearchServiceDraft {
   enabled?: boolean
 }
 
-/** 一次测试的结果：ok 为假时 failure 说明性质（unavailable 暂时不可用 / rejected 接入有误）。 */
+/**
+ * 一次测试的结果：ok 为假时 failure 说明性质——unavailable 暂时不可用 / misconfigured 接入有误 /
+ * query_refused 查询没被接受。
+ */
 export interface WebSearchDiagnosis {
   ok: boolean
   duration_ms: number
   result_count?: number
   titles?: string[]
-  failure?: 'unavailable' | 'rejected'
+  failure?: 'unavailable' | 'misconfigured' | 'query_refused'
   reason?: string
 }
 

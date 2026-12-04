@@ -110,7 +110,7 @@ describe('ToolsPage', () => {
     const mDiagnose = diagnoseWebSearchService as unknown as ReturnType<typeof vi.fn>
     const protocols = [
       { protocol: 'tavily_search', label: 'Tavily', default_endpoint: 'https://api.tavily.com/search', key_required: true },
-      { protocol: 'bocha_web_search', label: '博查', default_endpoint: 'https://api.bochaai.com/v1/web-search', key_required: true },
+      { protocol: 'bocha_web_search', label: '博查', default_endpoint: 'https://api.bocha.cn/v1/web-search', key_required: true },
       { protocol: 'searxng_search', label: 'SearXNG', default_endpoint: '', key_required: false },
     ]
     const WS = tool('web_search', 'function', 'web', '公开网页', 'not_connected')
@@ -152,11 +152,11 @@ describe('ToolsPage', () => {
       mWS.mockResolvedValue({
         services: [
           { id: 'a', protocol: 'tavily_search', label: 'Tavily', endpoint: 'https://api.tavily.com/search', key_present: true, key_last4: 'abcd', enabled: true, position: 1, updated_at: '' },
-          { id: 'b', protocol: 'bocha_web_search', label: '博查', endpoint: 'https://api.bochaai.com/v1/web-search', key_present: true, key_last4: 'wxyz', enabled: true, position: 2, updated_at: '' },
+          { id: 'b', protocol: 'bocha_web_search', label: '博查', endpoint: 'https://api.bocha.cn/v1/web-search', key_present: true, key_last4: 'wxyz', enabled: true, position: 2, updated_at: '' },
         ],
         protocols,
       })
-      mDiagnose.mockResolvedValue({ ok: false, duration_ms: 12, failure: 'rejected', reason: '密钥无效、无权访问或余额不足（HTTP 401）' })
+      mDiagnose.mockResolvedValue({ ok: false, duration_ms: 12, failure: 'misconfigured', reason: '密钥无效、无权访问或余额不足（HTTP 401）' })
       renderPage()
       const first = await screen.findByLabelText('搜索服务 1：Tavily')
       expect(first).toHaveTextContent('密钥 ····abcd')

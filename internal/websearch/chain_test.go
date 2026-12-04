@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,15 +67,42 @@ func TestChain_Exhausted(t *testing.T) {
 	b, _ := fakeService(t, "b", badKey)
 	_, err := NewChain([]Service{a, b}, NewHealth()).Search(context.Background(), "q", 5)
 	var ex *Exhausted
-	if !errors.As(err, &ex) || len(ex.Attempts) != 2 || !ex.Retryable() {
+	if !errors.As(err, &ex) || len(ex.Attempts) != 2 || !strings.Contains(ex.Advice(), "稍后再试") {
 		t.Fatalf("得 %v", err)
 	}
 
 	// 全部是接入有误：重试无用
 	c, _ := fakeService(t, "c", badKey)
 	_, err = NewChain([]Service{c}, NewHealth()).Search(context.Background(), "q", 5)
-	if !errors.As(err, &ex) || ex.Retryable() {
-		t.Fatalf("全部接入有误时不应可重试：%v", err)
+	if !errors.As(err, &ex) || !strings.Contains(ex.Advice(), "重试无用") {
+		t.Fatalf("全部接入有误时应说明重试无用：%v", err)
+	}
+}
+
+// 查询没被接受：换下一个服务试，但不冷却——服务本身没毛病，下一次换个查询照样先用它。
+func TestChain_QueryRefusedFailsOverWithoutCooldown(t *testing.T) {
+	a, aCalls := fakeService(t, "a", func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"detail":{"error":"Query is too long."}}`))
+	})
+	b, _ := fakeService(t, "b", ok)
+	h := NewHealth()
+	chain := NewChain([]Service{a, b}, h)
+	if res, err := chain.Search(context.Background(), "q", 5); err != nil || len(res) != 1 {
+		t.Fatalf("第一个没接受查询，应由第二个给出结果：res=%v err=%v", res, err)
+	}
+	if h.cooling(a) {
+		t.Fatal("查询没被接受不应让服务进入冷却")
+	}
+	_, _ = chain.Search(context.Background(), "q", 5)
+	if aCalls.Load() != 2 {
+		t.Fatalf("下一次检索应照样先试第一个服务，调用 %d 次", aCalls.Load())
+	}
+
+	_, err := NewChain([]Service{a}, NewHealth()).Search(context.Background(), "q", 5)
+	var ex *Exhausted
+	if !errors.As(err, &ex) || !strings.Contains(err.Error(), "Query is too long.") || !strings.Contains(ex.Advice(), "更短、更简单") {
+		t.Fatalf("原因应带上服务给的说明，下一步提示改查询：%v", err)
 	}
 }
 
@@ -102,7 +130,7 @@ func TestChain_AllCoolingStillTried(t *testing.T) {
 func TestHealth_RevisionResets(t *testing.T) {
 	h := NewHealth()
 	s := Service{ID: "x", Revision: time.Unix(1, 0)}
-	h.failed(s, rejected("密钥无效"))
+	h.failed(s, misconfigured("密钥无效"))
 	if !h.cooling(s) {
 		t.Fatal("前置：失败后应在冷却期")
 	}
@@ -122,7 +150,7 @@ func TestHealth_Durations(t *testing.T) {
 		want time.Duration
 	}{
 		{unavailable("超时"), unavailableCooldown},
-		{rejected("密钥无效"), rejectedCooldown},
+		{misconfigured("密钥无效"), misconfiguredCooldown},
 		{&Failure{Kind: Unavailable, RetryAfter: time.Second}, minRetryAfter},
 		{&Failure{Kind: Unavailable, RetryAfter: 30 * time.Second}, 30 * time.Second},
 		{&Failure{Kind: Unavailable, RetryAfter: time.Hour}, maxRetryAfter},

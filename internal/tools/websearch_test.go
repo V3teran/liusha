@@ -72,21 +72,31 @@ func TestWebSearchTool(t *testing.T) {
 		}
 	})
 
-	t.Run("搜索服务都没能完成：作为工具错误交回，说清楚稍后再试有没有意义", func(t *testing.T) {
-		transient := &websearch.Exhausted{Attempts: []websearch.Attempt{
-			{Service: "Tavily", Failure: &websearch.Failure{Kind: websearch.Unavailable, Reason: "请求超时"}},
-			{Service: "博查", Failure: &websearch.Failure{Kind: websearch.Rejected, Reason: "密钥无效"}},
-		}}
-		res, err := searchTool(&fakeWebSearch{err: transient}).Execute(context.Background(), []byte(searchArgs("q", 5)))
-		if err != nil || !strings.HasPrefix(res.Error, "web_search: ") || !strings.Contains(res.Error, "Tavily（请求超时）") || !strings.Contains(res.Error, "稍后再试") {
-			t.Fatalf("res=%+v err=%v", res, err)
+	t.Run("搜索服务都没能完成：作为工具错误交回，说清楚下一步怎么办", func(t *testing.T) {
+		attempt := func(service string, kind websearch.FailureKind, reason string) websearch.Attempt {
+			return websearch.Attempt{Service: service, Failure: &websearch.Failure{Kind: kind, Reason: reason}}
 		}
-		broken := &websearch.Exhausted{Attempts: []websearch.Attempt{
-			{Service: "博查", Failure: &websearch.Failure{Kind: websearch.Rejected, Reason: "密钥无效"}},
-		}}
-		res, _ = searchTool(&fakeWebSearch{err: broken}).Execute(context.Background(), []byte(searchArgs("q", 5)))
-		if !strings.Contains(res.Error, "重试无用") {
-			t.Fatalf("全部是接入问题时应说明重试无用：%q", res.Error)
+		cases := []struct {
+			name     string
+			attempts []websearch.Attempt
+			want     string
+		}{
+			{"有服务暂时不可用：稍后再试", []websearch.Attempt{
+				attempt("Tavily", websearch.Unavailable, "请求超时"), attempt("博查", websearch.Misconfigured, "密钥无效"),
+			}, "稍后再试"},
+			{"全是接入问题：重试无用", []websearch.Attempt{attempt("博查", websearch.Misconfigured, "密钥无效")}, "重试无用"},
+			{"查询没被接受：换个更简单的查询", []websearch.Attempt{
+				attempt("Tavily", websearch.QueryRefused, "查询没被接受（HTTP 400：query too long）"),
+				attempt("博查", websearch.Misconfigured, "密钥无效"),
+			}, "写得更短、更简单"},
+		}
+		for _, c := range cases {
+			res, err := searchTool(&fakeWebSearch{err: &websearch.Exhausted{Attempts: c.attempts}}).
+				Execute(context.Background(), []byte(searchArgs("q", 5)))
+			if err != nil || !strings.HasPrefix(res.Error, "web_search: ") || !strings.Contains(res.Error, c.attempts[0].Service+"（") ||
+				!strings.Contains(res.Error, c.want) {
+				t.Errorf("%s：res=%+v err=%v", c.name, res, err)
+			}
 		}
 	})
 
