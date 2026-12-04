@@ -271,9 +271,13 @@ func diagnoseWebSearchHandler(api WebSearchAPI, dec KeyDecrypter) gin.HandlerFun
 	}
 }
 
+// failureKind 是测试结果里故障性质的取值（前端据此给出说法）。
 func failureKind(k websearch.FailureKind) string {
-	if k == websearch.Rejected {
-		return "rejected"
+	switch k {
+	case websearch.Misconfigured:
+		return "misconfigured"
+	case websearch.QueryRefused:
+		return "query_refused"
 	}
 	return "unavailable"
 }

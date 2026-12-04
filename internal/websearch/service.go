@@ -64,7 +64,7 @@ func (s Service) Search(ctx context.Context, query string, limit int) ([]Result,
 	case ProtocolSearXNG:
 		raw, err = s.searchSearXNG(ctx, query)
 	default:
-		return nil, rejected("不支持的协议 " + string(s.Protocol))
+		return nil, misconfigured("不支持的协议 " + string(s.Protocol))
 	}
 	if err != nil {
 		return nil, err
@@ -75,8 +75,10 @@ func (s Service) Search(ctx context.Context, query string, limit int) ([]Result,
 // ─── 各协议 ──────────────────────────────────────────────────────────────
 
 func (s Service) searchTavily(ctx context.Context, query string, limit int) ([]rawResult, error) {
-	// 显式要 basic：不写时服务可能自动升到更贵的检索深度
-	body, _ := json.Marshal(map[string]any{"query": query, "max_results": limit, "search_depth": "basic"})
+	// 显式要 basic：不写时服务可能自动升到更贵的检索深度。发布时间要显式要，不要就不给。
+	body, _ := json.Marshal(map[string]any{
+		"query": query, "max_results": limit, "search_depth": "basic", "include_published_date": true,
+	})
 	data, err := s.exchange(ctx, http.MethodPost, s.Endpoint, body, nil)
 	if err != nil {
 		return nil, err
@@ -116,18 +118,18 @@ func (s Service) searchBocha(ctx context.Context, query string, limit int) ([]ra
 			} `json:"value"`
 		} `json:"webPages"`
 	}
-	// 响应可能包一层 {code, msg, data}：外层 code 不是成功时，HTTP 状态虽是 200 也是失败
+	// 响应包一层 {code, log_id, msg, data}。code 有时是数字、有时是字符串（实测错误响应里是
+	// "401"），两种都认；不是成功时 HTTP 状态虽是 200 也按它归类
 	var resp struct {
 		pages
-		Code *int            `json:"code"`
-		Msg  string          `json:"msg"`
+		Code json.RawMessage `json:"code"`
 		Data json.RawMessage `json:"data"`
 	}
 	if json.Unmarshal(data, &resp) != nil {
 		return nil, malformed(s)
 	}
-	if resp.Code != nil && *resp.Code != http.StatusOK {
-		return nil, statusFailure(s, *resp.Code, 0)
+	if code, ok := statusCode(resp.Code); ok && code != http.StatusOK {
+		return nil, statusFailure(s, code, 0, errorDetail(data))
 	}
 	p := resp.pages
 	if len(resp.Data) > 0 && string(resp.Data) != "null" {
@@ -152,7 +154,7 @@ func (s Service) searchBocha(ctx context.Context, query string, limit int) ([]ra
 func (s Service) searchSearXNG(ctx context.Context, query string) ([]rawResult, error) {
 	u, err := url.Parse(s.Endpoint)
 	if err != nil {
-		return nil, rejected("服务地址无效")
+		return nil, misconfigured("服务地址无效")
 	}
 	q := u.Query()
 	q.Set("q", query)
@@ -160,7 +162,7 @@ func (s Service) searchSearXNG(ctx context.Context, query string) ([]rawResult, 
 	u.RawQuery = q.Encode()
 	data, err := s.exchange(ctx, http.MethodGet, u.String(), nil, func(code int) *Failure {
 		if code == http.StatusForbidden {
-			return rejected("实例没有开放 JSON 输出（在实例的 settings.yml 里给 search.formats 加上 json）")
+			return misconfigured("实例没有开放 JSON 输出（在实例的 settings.yml 里给 search.formats 加上 json）")
 		}
 		return nil
 	})
@@ -211,7 +213,7 @@ func (s Service) exchange(ctx context.Context, method, endpoint string, body []b
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, rd)
 	if err != nil {
-		return nil, rejected("服务地址无效")
+		return nil, misconfigured("服务地址无效")
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
@@ -231,7 +233,8 @@ func (s Service) exchange(ctx context.Context, method, endpoint string, body []b
 				return nil, f
 			}
 		}
-		return nil, statusFailure(s, resp.StatusCode, retryAfter(resp.Header.Get("Retry-After")))
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+		return nil, statusFailure(s, resp.StatusCode, retryAfter(resp.Header.Get("Retry-After")), errorDetail(errBody))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
@@ -257,27 +260,98 @@ func transportFailure(ctx context.Context, err error) error {
 	return unavailable("请求没有完成：" + err.Error())
 }
 
-// statusFailure 归类非 2xx 状态。
-func statusFailure(s Service, code int, after time.Duration) *Failure {
+// statusCode 读响应体里的状态码字段：数字或数字字符串都认；没有或读不出 ok=false。
+func statusCode(raw json.RawMessage) (int, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0, false
+	}
+	var n int
+	if json.Unmarshal(raw, &n) == nil {
+		return n, true
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// maxErrorBodyBytes 是错误响应至多读取的字节数：只用来取出服务给的错误说明。
+const maxErrorBodyBytes = 4 << 10
+
+// maxDetailRunes 是服务给的错误说明至多保留的字符数。
+const maxDetailRunes = 200
+
+// statusFailure 归类非 2xx 状态。detail 是服务在响应里给的错误说明（可能为空）：查询没被接受时
+// 带上它，模型才知道该怎么改查询。
+func statusFailure(s Service, code int, after time.Duration, detail string) *Failure {
 	switch {
 	case code == http.StatusTooManyRequests:
 		return &Failure{Kind: Unavailable, Reason: "被限流（HTTP 429）", RetryAfter: after}
 	case code >= 500:
 		return unavailable(fmt.Sprintf("服务端故障（HTTP %d）", code))
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
-		return rejected(fmt.Sprintf("密钥无效、无权访问或余额不足（HTTP %d）", code))
+		return misconfigured(fmt.Sprintf("密钥无效、无权访问或余额不足（HTTP %d）", code))
 	case code == http.StatusNotFound:
-		return rejected("服务地址不对（HTTP 404）")
+		return misconfigured("服务地址不对（HTTP 404）")
+	case code == http.StatusBadRequest || code == http.StatusRequestEntityTooLarge ||
+		code == http.StatusRequestURITooLong || code == http.StatusUnprocessableEntity:
+		reason := fmt.Sprintf("查询没被接受（HTTP %d）", code)
+		if detail != "" {
+			reason = fmt.Sprintf("查询没被接受（HTTP %d：%s）", code, detail)
+		}
+		return queryRefused(reason)
 	case s.Protocol == ProtocolTavily && (code == 432 || code == 433):
-		return rejected(fmt.Sprintf("额度已用完（HTTP %d）", code))
+		return misconfigured(fmt.Sprintf("额度已用完（HTTP %d）", code))
 	case s.Protocol == ProtocolTavily && code == 434:
 		return unavailable("服务繁忙（HTTP 434）")
 	}
-	return rejected(fmt.Sprintf("请求被拒绝（HTTP %d）", code))
+	return misconfigured(fmt.Sprintf("请求被拒绝（HTTP %d）", code))
+}
+
+// errorDetail 从错误响应里取出服务给的说明：认 message / msg / error 字段，以及 detail 的三种写法
+// （字符串、{error}、校验错误数组 [{msg}]）。取不出返回空串；结果折成一行并截短。
+func errorDetail(body []byte) string {
+	var resp struct {
+		Message string          `json:"message"`
+		Msg     string          `json:"msg"`
+		Error   json.RawMessage `json:"error"`
+		Detail  json.RawMessage `json:"detail"`
+	}
+	if json.Unmarshal(body, &resp) != nil {
+		return ""
+	}
+	text := func(raw json.RawMessage) string {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+		var obj struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &obj) == nil && obj.Error != "" {
+			return obj.Error
+		}
+		var list []struct {
+			Msg string `json:"msg"`
+		}
+		if json.Unmarshal(raw, &list) == nil && len(list) > 0 {
+			return list[0].Msg
+		}
+		return ""
+	}
+	for _, v := range []string{resp.Message, resp.Msg, text(resp.Error), text(resp.Detail)} {
+		if v = oneLine(v); v != "" {
+			return clip(v, maxDetailRunes)
+		}
+	}
+	return ""
 }
 
 func malformed(s Service) *Failure {
-	return rejected("响应不是 " + s.Name() + " 协议约定的格式（服务地址可能填错了）")
+	return misconfigured("响应不是 " + s.Name() + " 协议约定的格式（服务地址可能填错了）")
 }
 
 // retryAfter 读 Retry-After：秒数或 HTTP 日期；读不出返回 0。

@@ -140,7 +140,7 @@ func TestWebSearch_Create(t *testing.T) {
 		if w.Code != http.StatusCreated || f.saved == nil {
 			t.Fatalf("%d %s", w.Code, w.Body.String())
 		}
-		if f.saved.Endpoint != "https://api.bochaai.com/v1/web-search" || string(f.saved.EncryptedAPIKey) != "sealed:sk-12345678" ||
+		if f.saved.Endpoint != "https://api.bocha.cn/v1/web-search" || string(f.saved.EncryptedAPIKey) != "sealed:sk-12345678" ||
 			f.saved.APIKeyLast4 != "5678" || !f.saved.Enabled {
 			t.Fatalf("入参 = %+v", f.saved)
 		}
@@ -261,7 +261,7 @@ func TestWebSearch_Diagnose(t *testing.T) {
 		Reason      string   `json:"reason"`
 	}{}
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
-	if w.Code != http.StatusOK || resp.OK || resp.Failure != "rejected" || resp.Reason == "" {
+	if w.Code != http.StatusOK || resp.OK || resp.Failure != "misconfigured" || resp.Reason == "" {
 		t.Fatalf("接入有误应如实报出：%d %s", w.Code, w.Body.String())
 	}
 

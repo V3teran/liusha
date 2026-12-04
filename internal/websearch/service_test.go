@@ -59,7 +59,9 @@ func TestTavily(t *testing.T) {
 		}
 		var sent map[string]any
 		_ = json.Unmarshal(*body, &sent)
-		if sent["query"] != "log4j 影响版本" || sent["max_results"] != float64(3) || sent["search_depth"] != "basic" {
+		// 发布时间要显式要（include_published_date），不要就不给
+		if sent["query"] != "log4j 影响版本" || sent["max_results"] != float64(3) || sent["search_depth"] != "basic" ||
+			sent["include_published_date"] != true {
 			t.Fatalf("请求体 = %v", sent)
 		}
 		want := []Result{
@@ -70,9 +72,13 @@ func TestTavily(t *testing.T) {
 			t.Fatalf("结果 = %+v", res)
 		}
 	})
-	for code, want := range map[int]FailureKind{401: Rejected, 432: Rejected, 433: Rejected, 434: Unavailable, 429: Unavailable, 500: Unavailable, 400: Rejected} {
+	for code, want := range map[int]FailureKind{
+		401: Misconfigured, 403: Misconfigured, 404: Misconfigured, 432: Misconfigured, 433: Misconfigured,
+		434: Unavailable, 429: Unavailable, 500: Unavailable, 400: QueryRefused, 422: QueryRefused,
+	} {
 		t.Run(fmt.Sprintf("HTTP %d", code), func(t *testing.T) {
-			srv, _, _ := serve(t, code, `{"detail":{"error":"x"}}`, map[string]string{"Retry-After": "7"})
+			// 401 的响应体是实测的原文
+			srv, _, _ := serve(t, code, `{"detail":{"error":"Unauthorized: missing or invalid API key."}}`, map[string]string{"Retry-After": "7"})
 			_, err := Service{Protocol: ProtocolTavily, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q", 3)
 			f := failureOf(t, err)
 			if f.Kind != want {
@@ -83,10 +89,22 @@ func TestTavily(t *testing.T) {
 			}
 		})
 	}
+	t.Run("查询没被接受：原因带上服务给的说明（两种写法）", func(t *testing.T) {
+		for body, want := range map[string]string{
+			`{"detail":{"error":"Invalid topic. Must be 'general' or 'news'."}}`:                                "Invalid topic",
+			`{"detail":[{"type":"string_type","loc":["body","query"],"msg":"Input should be a valid string"}]}`: "Input should be a valid string",
+		} {
+			srv, _, _ := serve(t, 422, body, nil)
+			_, err := Service{Protocol: ProtocolTavily, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q", 3)
+			if f := failureOf(t, err); f.Kind != QueryRefused || !strings.Contains(f.Reason, want) {
+				t.Errorf("得 %+v，期望原因含 %q", f, want)
+			}
+		}
+	})
 	t.Run("响应不是约定格式：接入有误", func(t *testing.T) {
 		srv, _, _ := serve(t, 200, `<html>login</html>`, nil)
 		_, err := Service{Protocol: ProtocolTavily, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q", 3)
-		if f := failureOf(t, err); f.Kind != Rejected {
+		if f := failureOf(t, err); f.Kind != Misconfigured {
 			t.Fatalf("得 %+v", f)
 		}
 	})
@@ -103,8 +121,9 @@ func TestBocha(t *testing.T) {
 		{Title: "只有长摘要", URL: "https://b.test/2", Snippet: "长摘要二"},
 	}
 	for name, body := range map[string]string{
-		"直接返回":           page,
-		"包在 code/data 里": `{"code":200,"log_id":"x","msg":null,"data":` + page + `}`,
+		"直接返回":                     page,
+		"包在 code/data 里（数字 code）":  `{"code":200,"log_id":"x","msg":null,"data":` + page + `}`,
+		"包在 code/data 里（字符串 code）": `{"code":"200","log_id":"x","msg":null,"data":` + page + `}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, got, sent := serve(t, 200, body, nil)
@@ -128,8 +147,17 @@ func TestBocha(t *testing.T) {
 	t.Run("HTTP 200 但外层 code 报错：按 code 归类", func(t *testing.T) {
 		srv, _, _ := serve(t, 200, `{"code":403,"msg":"余额不足","data":null}`, nil)
 		_, err := Service{Protocol: ProtocolBocha, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q", 5)
-		if f := failureOf(t, err); f.Kind != Rejected {
+		if f := failureOf(t, err); f.Kind != Misconfigured {
 			t.Fatalf("得 %+v", f)
+		}
+	})
+	t.Run("错误响应（实测原文：code 是字符串）", func(t *testing.T) {
+		for code, want := range map[int]FailureKind{401: Misconfigured, 403: Misconfigured, 429: Unavailable, 400: QueryRefused} {
+			srv, _, _ := serve(t, code, `{"message":"Invalid API KEY","log_id":"40e2c2e2891cfcef","code":"`+fmt.Sprint(code)+`"}`, nil)
+			_, err := Service{Protocol: ProtocolBocha, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q", 5)
+			if f := failureOf(t, err); f.Kind != want {
+				t.Errorf("HTTP %d：得 %+v，期望 %v", code, f, want)
+			}
 		}
 	})
 	t.Run("没有网页结果是空列表，不是故障", func(t *testing.T) {
@@ -184,7 +212,7 @@ func TestSearXNG(t *testing.T) {
 	t.Run("403：实例没开 JSON 输出，说明怎么改", func(t *testing.T) {
 		srv, _, _ := serve(t, 403, `Forbidden`, nil)
 		_, err := Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL}.Search(context.Background(), "q", 5)
-		if f := failureOf(t, err); f.Kind != Rejected || !strings.Contains(f.Reason, "search.formats") {
+		if f := failureOf(t, err); f.Kind != Misconfigured || !strings.Contains(f.Reason, "search.formats") {
 			t.Fatalf("得 %+v", f)
 		}
 	})

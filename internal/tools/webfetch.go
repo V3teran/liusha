@@ -157,7 +157,8 @@ func renderPage(p webfetch.Page, runes []rune, offset, end int) string {
 	}
 	sb.WriteString("\n\n")
 	if len(runes) == 0 {
-		sb.WriteString("（网页没有可读的正文）")
+		// 取回的是网页原文、不执行脚本：靠脚本渲染的页面，正文要在浏览器里执行脚本后才出现
+		sb.WriteString("（网页没有可读的正文：取回的是网页原文、不执行脚本，靠脚本渲染的页面正文要在浏览器里才看得到）")
 	} else {
 		sb.WriteString(string(runes[offset:end]))
 	}

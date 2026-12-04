@@ -282,3 +282,26 @@ func TestCache_ExpiryAndEviction(t *testing.T) {
 		t.Fatal("最久没用的应被淘汰")
 	}
 }
+
+// 总字节封顶：大页面挤掉最久没用的；刚放进来的那一页即使自己就超了上限也留着（续读要用它）。
+func TestCache_ByteBudget(t *testing.T) {
+	c := newCache()
+	big := strings.Repeat("字", cacheMaxBytes/3/3) // 每页约三分之一的上限
+	for _, k := range []string{"a", "b", "c", "d"} {
+		c.put(k, Page{Text: big})
+	}
+	if c.bytes > cacheMaxBytes {
+		t.Fatalf("总字节 %d 超过上限 %d", c.bytes, cacheMaxBytes)
+	}
+	if _, ok := c.get("a"); ok {
+		t.Fatal("超出字节上限时应淘汰最久没用的")
+	}
+	if _, ok := c.get("d"); !ok {
+		t.Fatal("最近放进来的应留着")
+	}
+	huge := strings.Repeat("x", cacheMaxBytes+1)
+	c.put("huge", Page{Text: huge})
+	if _, ok := c.get("huge"); !ok || len(c.items) != 1 || c.bytes != len(huge) {
+		t.Fatalf("单页超过上限时只留它自己：条目 %d，字节 %d", len(c.items), c.bytes)
+	}
+}

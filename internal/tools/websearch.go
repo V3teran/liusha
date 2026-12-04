@@ -76,16 +76,14 @@ func (t *webSearchTool) Execute(ctx context.Context, args json.RawMessage) (regi
 	return registry.ToolResult{Output: renderWebResults(res)}, nil
 }
 
-// searchFailure 把检索失败写成交给模型的说明：暂时不可用的提示稍后再试，接入有误的说明重试无用。
+// searchFailure 把检索失败写成交给模型的说明：各服务没能完成的原因，加上下一步怎么办（换个查询、
+// 稍后再试，还是重试无用）。
 func searchFailure(err error) string {
 	var ex *websearch.Exhausted
 	if !errors.As(err, &ex) {
 		return err.Error()
 	}
-	if ex.Retryable() {
-		return ex.Error() + "。这是暂时的，稍后再试。"
-	}
-	return ex.Error() + "。这是搜索服务的接入问题，重试无用。"
+	return ex.Error() + "。" + ex.Advice()
 }
 
 // renderWebResults 把检索结果写成交给 LLM 的文本：先说明这是什么，再逐条列出（标题、地址

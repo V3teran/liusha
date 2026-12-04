@@ -336,7 +336,14 @@ function ServiceEditor({
   )
 }
 
-// 测试结果：成功给条数与耗时，失败说明性质（暂时不可用还是接入有误）与原因。
+// 测试失败的性质说法。
+const FAILURE_LABEL: Record<NonNullable<WebSearchDiagnosis['failure']>, string> = {
+  unavailable: '暂时不可用',
+  misconfigured: '接入有误',
+  query_refused: '查询没被接受',
+}
+
+// 测试结果：成功给条数与耗时，失败说明性质与原因。
 function DiagnosisLine({ result }: { result: WebSearchDiagnosis }) {
   if (result.ok) {
     return (
@@ -345,7 +352,7 @@ function DiagnosisLine({ result }: { result: WebSearchDiagnosis }) {
       </p>
     )
   }
-  const kind = result.failure === 'rejected' ? '接入有误' : '暂时不可用'
+  const kind = FAILURE_LABEL[result.failure ?? 'unavailable']
   return (
     <p role="status" className="mt-2 text-xs text-status-error">
       {`${kind}：${result.reason ?? ''}`}
