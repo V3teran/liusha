@@ -3,7 +3,7 @@
 ## [0.18.0](https://github.com/V3teran/liusha/compare/v0.17.1...v0.18.0) (2026-12-04)
 
 
-### ⚠ BREAKING CHANGES
+### ⚠ 破坏性变更
 
 * **config:** 配置文件的 web_search 段与 LIUSHA_WEB_SEARCH_API_KEY 删除，留着会拒绝启动；升级时删掉它们，在「工具」页 web_search 的「搜索服务」里重新接入（仅支持 Tavily、博查、SearXNG）
 
