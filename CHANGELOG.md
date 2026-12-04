@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.18.0](https://github.com/V3teran/liusha/compare/v0.17.1...v0.18.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* **config:** 配置文件的 web_search 段与 LIUSHA_WEB_SEARCH_API_KEY 删除，留着会拒绝启动；升级时删掉它们，在「工具」页 web_search 的「搜索服务」里重新接入（仅支持 Tavily、博查、SearXNG）
+
+### 新功能
+
+* **config:** 网页检索可接入多个搜索服务并自动切换，智能体能读网页全文 ([0ae4573](https://github.com/V3teran/liusha/commit/0ae4573d89b2306da8a4bb6498ccb3417410c4f0))
+
+
+### 问题修复
+
+* **config:** 网页检索按各家接口实测校正，查询被拒不再冷却服务 ([ccd81d9](https://github.com/V3teran/liusha/commit/ccd81d92871b3ad858e8ea852fc3e3b44cf85a37))
+* **config:** 网页检索按各家接口实测校正，查询被拒不再冷却服务 ([f6b1462](https://github.com/V3teran/liusha/commit/f6b1462cf10a8f3d32a0550306be4eedb4dbfcb0))
+
 ## [0.17.1](https://github.com/V3teran/liusha/compare/v0.17.0...v0.17.1) (2026-12-02)
 
 
