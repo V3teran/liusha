@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.18.1](https://github.com/V3teran/liusha/compare/v0.18.0...v0.18.1) (2026-12-04)
+
+
+### 问题修复
+
+* **release:** 本地化 Release 页面改读 tag_name 输出 ([db8d019](https://github.com/V3teran/liusha/commit/db8d0190aa2dab5b0eef1b91d940f5613b97ea8f))
+* **release:** 本地化 Release 页面改读 tag_name 输出 ([8e90129](https://github.com/V3teran/liusha/commit/8e901291286f1be85d40bd7077e2629ee6f6ec42))
+
 ## [0.18.0](https://github.com/V3teran/liusha/compare/v0.17.1...v0.18.0) (2026-12-04)
 
 
