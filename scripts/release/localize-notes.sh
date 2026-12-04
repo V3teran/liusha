@@ -14,10 +14,10 @@
 #
 # 用法：
 #   localize-notes.sh '<release-please 输出的 prs>'        # 用法 1：本地化 Release PR
-#   localize-notes.sh --release '<release-please 输出的 releases>'  # 用法 2：本地化 GitHub Release
-#   prs / releases 分别是 release-please action 的同名输出（JSON 数组；prs 元素含 number 与
-#   headBranchName，releases 元素含 tag_name）。Release PR 不按标签查询：标签查询走搜索索引，
-#   刚加上的标签要过一会儿才查得到，会漏掉刚创建的 PR。
+#   localize-notes.sh --release '<release-please 输出的 tag_name>'  # 用法 2：本地化 GitHub Release
+#   prs 是 release-please action 的同名输出（JSON 数组，元素含 number 与 headBranchName）；
+#   tag_name 是根路径这次发布的标签（action 没有汇总全部发布的输出）。Release PR 不按标签查询：
+#   标签查询走搜索索引，刚加上的标签要过一会儿才查得到，会漏掉刚创建的 PR。
 #
 # 前置：gh 已登录（GH_TOKEN）；在仓库检出里运行，git 能推送 Release PR 的分支且已设置提交身份。
 set -euo pipefail
@@ -26,15 +26,12 @@ FROM='### ⚠ BREAKING CHANGES'
 TO='### ⚠ 破坏性变更'
 
 if [[ "${1:-}" == "--release" ]]; then
-  RELEASES="${2:?用法：localize-notes.sh --release '<releases json>'}"
-  mapfile -t releases < <(jq -r '.[] | .tag_name' <<<"$RELEASES")
-  for tag in "${releases[@]}"; do
-    body="$(gh release view "$tag" --json body --jq .body)"
-    if [[ "$body" == *"$FROM"* ]]; then
-      printf '%s\n' "${body//"$FROM"/"$TO"}" | gh release edit "$tag" --notes-file -
-      echo "$tag：Release 正文标题已改为中文"
-    fi
-  done
+  tag="${2:?用法：localize-notes.sh --release '<tag>'}"
+  body="$(gh release view "$tag" --json body --jq .body)"
+  if [[ "$body" == *"$FROM"* ]]; then
+    printf '%s\n' "${body//"$FROM"/"$TO"}" | gh release edit "$tag" --notes-file -
+    echo "$tag：Release 正文标题已改为中文"
+  fi
   exit 0
 fi
 

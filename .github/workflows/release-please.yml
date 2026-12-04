@@ -44,8 +44,9 @@ jobs:
           git config user.email "$id+$login@users.noreply.github.com"
           scripts/release/localize-notes.sh "$PRS"
       - name: GitHub Release 页面标题改为中文
-        if: steps.release.outputs.releases_created == 'true'
+        if: steps.release.outputs.release_created == 'true'
         env:
           GH_TOKEN: ${{ secrets.GHCR_PAT }}
-          RELEASES: ${{ steps.release.outputs.releases }}
-        run: scripts/release/localize-notes.sh --release "$RELEASES"
+          # 单包仓库（manifest 只有根路径）：根路径这次发布的标签由 action 直接输出为 tag_name。
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: scripts/release/localize-notes.sh --release "$TAG"
