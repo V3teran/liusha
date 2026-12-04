@@ -14,7 +14,6 @@
 
 ### 问题修复
 
-* **config:** 网页检索按各家接口实测校正，查询被拒不再冷却服务 ([ccd81d9](https://github.com/V3teran/liusha/commit/ccd81d92871b3ad858e8ea852fc3e3b44cf85a37))
 * **config:** 网页检索按各家接口实测校正，查询被拒不再冷却服务 ([f6b1462](https://github.com/V3teran/liusha/commit/f6b1462cf10a8f3d32a0550306be4eedb4dbfcb0))
 
 ## [0.17.1](https://github.com/V3teran/liusha/compare/v0.17.0...v0.17.1) (2026-12-02)
