@@ -534,8 +534,8 @@ func (t *DecisionPublishTool) rejectAction(ctx context.Context, decision Decisio
 	if node.State != nil && *node.State == explorationgraph.StateAwaitingApproval {
 		return fmt.Sprintf("reject_action 拒绝：动作 %s 正在等人批准，由人决定", decision.ActionID)
 	}
-	if node.Approved() {
-		return fmt.Sprintf("reject_action 拒绝：动作 %s 已经人批准，只有用户能否决", decision.ActionID)
+	if node.Reviewed() {
+		return fmt.Sprintf("reject_action 拒绝：动作 %s 经人审过、正从断点继续，只有用户能否决", decision.ActionID)
 	}
 	// 否决不可逆（规划者不得重提等效动作，部分类别还关闭线索），只能依据仍然成立的目标：
 	// 读过态势之后目标被改写，按旧目标得出的判断作废。

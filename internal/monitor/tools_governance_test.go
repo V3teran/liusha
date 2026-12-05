@@ -59,12 +59,12 @@ func TestDecisionPublishTool_ViolatesConstraint_BatchCode(t *testing.T) {
 	}
 }
 
-// 等人批准与经人批准的动作由人决定，监察者不能否决；状态不得改变。
+// 等人批准与经人审过（批准或驳回后正从断点继续）的动作由人决定，监察者不能否决；状态不得改变。
 func TestDecisionPublishTool_RejectAction_SparesApprovalDecisions(t *testing.T) {
 	graph := newGraphWithActions(t)
 	ctx := context.Background()
 	awaiting, open := explorationgraph.StateAwaitingApproval, explorationgraph.StateOpen
-	for id, st := range map[string]*explorationgraph.State{"a-awaiting": &awaiting, "a-approved": &open} {
+	for id, st := range map[string]*explorationgraph.State{"a-awaiting": &awaiting, "a-reviewed": &open} {
 		_, err := graph.CreateNode(ctx, explorationgraph.Node{
 			ID: id, TaskID: "t1", Kind: core.KindAction, State: st, SourceType: explorationgraph.SourcePlanner,
 			Content: []byte(`{"instruction":"一步"}`), Metadata: []byte(`{"approval_id":"ap-1"}`),
@@ -72,7 +72,7 @@ func TestDecisionPublishTool_RejectAction_SparesApprovalDecisions(t *testing.T) 
 		require.NoError(t, err)
 	}
 	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1", nil)
-	for _, id := range []string{"a-awaiting", "a-approved"} {
+	for _, id := range []string{"a-awaiting", "a-reviewed"} {
 		out, err := tool.Execute(observedCtx(t, graph, "t1"), decisionArgs(t, Decision{
 			Type: DecisionRejectAction, ActionID: id, Problem: ProblemDuplicate, EvidenceIDs: []string{"a-done"}, Reason: "重复",
 		}))

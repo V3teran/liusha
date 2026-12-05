@@ -56,7 +56,7 @@ func TestDecideApproval(t *testing.T) {
 	assert.ErrorIs(t, err, approval.ErrNoteRequired)
 	_, err = f.svc.DecideApproval(ctx, f.taskID, req2.ID, false, "user:admin", "不允许改生产数据")
 	require.NoError(t, err)
-	assert.Equal(t, explorationgraph.StateRejected, f.state(t, rejected))
+	assert.Equal(t, explorationgraph.StateOpen, f.state(t, rejected), "驳回的是那一次调用：动作回到待执行，执行者带着理由续跑")
 	assert.Equal(t, 1, f.liveRuns(t), "已有存活的 run 时不重复投递")
 
 	ops := map[string]string{}

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/rs/zerolog"
 )
 
 // profile 描述一个 e2e 验收剧本：自然语言任务简报 + 验收门槛。
@@ -19,13 +22,20 @@ type profile struct {
 
 	// 验收标准：图谱节点数量门槛（验证完整认知循环）
 	acceptance AcceptanceCriteria
+
+	// play 是自有流程的剧本（运行中要人介入的，如人工审批）：设了它就不走「下发简报 → 按节点数
+	// 验收」，由它自己下发 brief、操作与断言，acceptance 不用。
+	play func(ctx context.Context, target string, api taskAPI, logger *zerolog.Logger) error
 }
 
 // profiles 是 e2e 验收剧本集，CLI 参数直接写剧本名选择（如 xss / full）。
 //
 // - xss: 单一漏洞类型专项扫描
 // - full: 综合开放性扫描
+// - approval: 人工审批（申请 → 停驻 → 决定唤醒 → 续跑收敛，批准与驳回各一遍）
 var profiles = map[string]profile{
+	"approval": {name: "approval", brief: approvalBrief, play: playApproval},
+
 	// full 综合扫描：开放性 brief，不剧透漏洞类型/路径。
 	// 压测 LLM 自主 recon 能力 + 多攻击面 spawn 决策。
 	//

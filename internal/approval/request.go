@@ -52,7 +52,7 @@ type Request struct {
 	Note          string     `json:"note"`
 	DecidedBy     *string    `json:"decided_by,omitempty"`
 	DecidedAt     *time.Time `json:"decided_at,omitempty"`
-	ExecutedAt    *time.Time `json:"executed_at,omitempty"`
+	ResumedAt     *time.Time `json:"resumed_at,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 }
 

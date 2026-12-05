@@ -129,7 +129,7 @@ func (e *Engine) buildReActConfigWithMonitoring(
 	var history []llm.Message
 	if resumption != nil {
 		// 从挂起处继续：系统提示放进历史最前（ReActConfig.SystemPrompt 会排在初始历史之后），
-		// 被批准的调用的结果补在挂起的那个 approval_request 调用之后。
+		// 人的决定补在挂起的那个 approval_request 调用之后。
 		history, err = resumeHistory(resumption.Checkpoint, systemPrompt, resumed)
 		if err != nil {
 			return nil, err

@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/evaluator"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
@@ -64,6 +65,22 @@ func TestBuildRejectedActionsSection_NamesRejecterAndMeaning(t *testing.T) {
 		Content: []byte(`{"instruction":"扫描 C 段"}`), Metadata: []byte(`{"rejected_by":"user"}`),
 	}})
 	for _, want := range []string{"不该做", "扫描 C 段", reason, "用户"} {
+		if !strings.Contains(section, want) {
+			t.Fatalf("缺少 %q:\n%s", want, section)
+		}
+	}
+}
+
+// 人驳回的操作：规划者看到规则、被驳回的那一次调用与人的理由（不得再安排等效操作的纪律在章程）。
+func TestBuildRejectedCallsSection_ShowsCallAndReason(t *testing.T) {
+	if buildRejectedCallsSection(nil) != "" {
+		t.Fatal("没有驳回时不渲染")
+	}
+	section := buildRejectedCallsSection([]approval.Request{{
+		RuleCode: "H1", RuleName: "提交表单", Note: "一次成功登录已足够",
+		Call: &approval.Call{Tool: "http_request", Arguments: []byte(`{"method":"POST","url":"/login"}`)},
+	}})
+	for _, want := range []string{"人驳回的操作", "H1「提交表单」", "http_request", `"method":"POST"`, "一次成功登录已足够"} {
 		if !strings.Contains(section, want) {
 			t.Fatalf("缺少 %q:\n%s", want, section)
 		}

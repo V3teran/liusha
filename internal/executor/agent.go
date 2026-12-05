@@ -220,10 +220,11 @@ func dispatchOrder(a, b explorationgraph.Node, claimants map[string]bool) bool {
 	return a.ID < b.ID
 }
 
-// dispatchRank 是派发先后的档位（小者先）：用户指派、加急、认领线索、其余。
+// dispatchRank 是派发先后的档位（小者先）：用户指派与经人审过的、加急、认领线索、其余。经人
+// 审过的动作带着断点在等人决定之后的续跑，与用户指派同是人的介入，不排在规划者的动作后面。
 func dispatchRank(action explorationgraph.Node, claimants map[string]bool) int {
 	switch {
-	case action.SourceType == explorationgraph.SourceUser:
+	case action.SourceType == explorationgraph.SourceUser, action.Reviewed():
 		return 0
 	case action.Urgent:
 		return 1

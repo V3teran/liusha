@@ -6,7 +6,8 @@
 -- 审批规则（approval_rule）：做哪类操作之前要先经人批准。执行者只能引用一条适用于本任务的
 --   规则发起审批，系统当场校验——没有规则就没有审批。
 -- 审批（approval）：一次具体的申请。动作的申请带着要执行的那一个工具调用与挂起时的对话历史，
---   批准后系统原样执行这一个调用、执行者从断点继续；假设的申请审的是它的复现配方。
+--   人决定后执行者从断点继续：批准则系统原样执行这一个调用，驳回则这一调用不执行、执行者带着
+--   理由做完动作的其余部分（驳回的是这一次调用，不是动作）；假设的申请审的是它的复现配方。
 --
 -- 约束与规则的编号（C1… / H1…）取自 identity 列：建立时分配、永不复用——运行中调整顺序或
 -- 删掉一条，已经写进提示词与申请里的编号也不会改指别的条目。
@@ -83,7 +84,7 @@ CREATE TABLE public.approval (
     note text DEFAULT ''::text NOT NULL,
     decided_by text,
     decided_at timestamp with time zone,
-    executed_at timestamp with time zone,
+    resumed_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT approval_pkey PRIMARY KEY (id),
     CONSTRAINT approval_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.task(id) ON DELETE CASCADE,
@@ -93,7 +94,7 @@ CREATE TABLE public.approval (
     CONSTRAINT ck_approval_status CHECK (status IN ('pending', 'approved', 'rejected', 'withdrawn')),
     CONSTRAINT ck_approval_call CHECK ((subject = 'action') = (call IS NOT NULL)),
     CONSTRAINT ck_approval_decided CHECK ((status = 'pending') = (decided_at IS NULL)),
-    CONSTRAINT ck_approval_executed CHECK (executed_at IS NULL OR (subject = 'action' AND status = 'approved'))
+    CONSTRAINT ck_approval_resumed CHECK (resumed_at IS NULL OR (subject = 'action' AND status IN ('approved', 'rejected')))
 );
 
 CREATE UNIQUE INDEX approval_one_pending_per_node ON public.approval USING btree (node_id) WHERE (status = 'pending');
@@ -104,9 +105,9 @@ COMMENT ON TABLE public.approval IS '审批：执行者引用审批规则发起�
 COMMENT ON COLUMN public.approval.subject IS 'action：执行前申请，审的是 call；claim：假设的复现配方含规则所指的操作，审的是配方';
 COMMENT ON COLUMN public.approval.rule_code IS '申请时引用的规则编号（H<seq>）；rule_name / rule_condition 是申请时的规则原文快照';
 COMMENT ON COLUMN public.approval.call IS 'action：申请执行的工具调用 {"tool": 名称, "arguments": 参数}，批准后系统原样执行';
-COMMENT ON COLUMN public.approval.checkpoint IS 'action：挂起时执行者的对话历史，批准后执行者据此从断点继续；恢复、驳回或收回后清空';
+COMMENT ON COLUMN public.approval.checkpoint IS 'action：挂起时执行者的对话历史，人决定后执行者据此从断点继续；取走或收回后清空';
 COMMENT ON COLUMN public.approval.status IS 'pending 待批准 / approved 已批准 / rejected 已驳回 / withdrawn 已收回（目标调整、方向关闭、任务结束等）';
-COMMENT ON COLUMN public.approval.executed_at IS 'action：被批准的调用开始执行的时刻——至多执行一次，运行中断后不重放';
+COMMENT ON COLUMN public.approval.resumed_at IS 'action：执行者取走决定、从断点继续的时刻（批准的调用此刻开始执行）——每个决定至多续跑一次，运行中断后不重放';
 
 -- 「待处理的审批」与「节点在等批准」是同一个事实：节点离开待批准状态而审批还没有决定（目标调整
 -- 撤回、方向关闭、停止探索、任务结束……），审批即为已收回。收回的路径分散在各处，由触发器在

@@ -126,16 +126,19 @@ func (s *Service) actionMaterials(ctx context.Context, taskID string, obs []expl
 		}
 		switch *a.State {
 		case explorationgraph.StateFailed:
-			detours = append(detours, "失败的动作："+inst+reason)
-		case explorationgraph.StateRejected:
-			// 审批被驳回的动作不是弯路：那是人对一次操作的取舍，记进知识库会把一时的管理决定
-			// 当成跨任务的经验
-			if s.rejectedByApproval(ctx, a) {
+			// 因人驳回了它申请的调用而没做成的动作不是弯路：那是人对一次操作的取舍，记进知识库
+			// 会把一时的管理决定当成跨任务的经验（没有产出的同理）
+			if s.deniedByHuman(ctx, a) {
 				continue
 			}
+			detours = append(detours, "失败的动作："+inst+reason)
+		case explorationgraph.StateRejected:
 			detours = append(detours, "被否决的动作："+inst+reason)
 		case explorationgraph.StateCompleted:
 			if n := produced[a.ID]; n == 0 {
+				if s.deniedByHuman(ctx, a) {
+					continue
+				}
 				detours = append(detours, "没有任何产出的动作："+inst)
 			} else {
 				yielded = append(yielded, fmt.Sprintf("有产出的动作（%d 条观察）：%s", n, inst))
@@ -143,6 +146,17 @@ func (s *Service) actionMaterials(ctx context.Context, taskID string, obs []expl
 		}
 	}
 	return detours, yielded, nil
+}
+
+// deniedByHuman 报告动作最近一次申请批准是否被人驳回：驳回的是那一次调用，动作带着理由做完
+// 其余部分，没做成多半因为这一步不被允许。读不到审批时按普通动作处理。
+func (s *Service) deniedByHuman(ctx context.Context, a explorationgraph.Node) bool {
+	id := a.ApprovalID()
+	if id == "" {
+		return false
+	}
+	r, err := s.graph.Approval(ctx, id)
+	return err == nil && r.Status == approval.StatusRejected
 }
 
 // assembleMaterials 按桶优先级组装并编号：弯路、结果、事实、有产出的动作。单条截断；预算
@@ -208,15 +222,4 @@ func renderMaterials(ms []material) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
-}
-
-// rejectedByApproval 报告动作是否因人驳回了它的审批而被否决（不是人用否决操作否掉的）。
-// 读不到审批时按普通否决处理。
-func (s *Service) rejectedByApproval(ctx context.Context, a explorationgraph.Node) bool {
-	id := a.ApprovalID()
-	if id == "" || a.RejectedBy() != explorationgraph.SourceUser {
-		return false
-	}
-	r, err := s.graph.Approval(ctx, id)
-	return err == nil && r.Status == approval.StatusRejected
 }

@@ -19,8 +19,9 @@ import (
 //
 //   - 执行前：下一步操作符合审批规则时，执行者不直接调用工具，而是调用 approval_request 提交
 //     那一次调用。本次推理随之挂起（runtime 的 Suspension），动作转入待批准、对话历史随审批
-//     存下；人批准后动作回到待执行，重新认领时由系统原样执行被批准的调用，结果作为
-//     approval_request 的返回值交回，执行者从断点继续。
+//     存下；人决定后动作回到待执行，重新认领时人的决定作为 approval_request 的返回值交回，
+//     执行者从断点继续——批准则系统先原样执行被批准的调用、交回它的输出，驳回则不执行、交回
+//     人的理由（驳回的是这一次调用，动作照常做完其余部分）。
 //   - 上报假设：复现配方含有规则所指的操作时，假设写明引用的规则，以待批准写入；同一个动作
 //     已经批准过这条规则的，随那次批准直接进入待验证。
 //
@@ -59,8 +60,8 @@ func (t *approvalRequestTool) ShortDesc() string {
 }
 func (t *approvalRequestTool) Desc() string {
 	return "下一步操作符合审批规则时，不要直接调用工具，用本工具提交那一次调用（工具名与参数）。提交后本次执行暂停，" +
-		"等人决定；批准后系统原样执行这次调用，结果作为本工具的返回值交给你，你从这里继续；驳回则这个动作结束。" +
-		"一次只申请一个调用；不属于任何审批规则的操作不要申请，直接执行。"
+		"等人决定，决定作为本工具的返回值交给你，你从这里继续：批准则系统已原样执行这次调用、附上它的输出；" +
+		"驳回则这次调用没有执行、附上人的理由，动作并未结束。一次只申请一个调用；不属于任何审批规则的操作不要申请，直接执行。"
 }
 func (t *approvalRequestTool) Schema() json.RawMessage { return approvalRequestSchema }
 func (t *approvalRequestTool) Timeout() time.Duration  { return 0 }
@@ -103,9 +104,9 @@ func (t *approvalRequestTool) Execute(_ context.Context, args json.RawMessage) (
 // 约束与规则的情况下做，动作交还待执行（与瞬时故障同类，不记失败）。
 var ErrContextUnavailable = errors.New("读不到执行所需的约束与审批规则")
 
-// prepareApproval 读本次执行的审批上下文：适用的规则、本动作已批准过的规则，以及批准后待
-// 继续的那次挂起（取走即记为已执行，见 TakeApprovedCall）。没有待继续的挂起、而动作之前经批准
-// 的调用已经执行过（那次执行被中断）时，执行输入里如实说明，不再执行同一操作。
+// prepareApproval 读本次执行的审批上下文：适用的规则、本动作已批准过的规则，以及人决定后待
+// 继续的那次挂起（取走即记为已续跑，见 TakeDecision）。没有待继续的挂起、而动作上一次的决定
+// 已经续跑过（那次执行被中断）时，执行输入里如实说明：批准的调用不再执行，驳回的照旧不做。
 func (e *Engine) prepareApproval(ctx context.Context, action explorationgraph.Node) (*approvalContext, *explorationgraph.Resumption, error) {
 	ac := &approvalContext{}
 	if e.approvalRules != nil {
@@ -123,7 +124,7 @@ func (e *Engine) prepareApproval(ctx context.Context, action explorationgraph.No
 		return nil, nil, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
 	}
 	ac.approved = approved
-	res, err := e.graph.TakeApprovedCall(ctx, action.TaskID, action.ID, e.agentRunID)
+	res, err := e.graph.TakeDecision(ctx, action.TaskID, action.ID, e.agentRunID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
 	}
@@ -132,7 +133,7 @@ func (e *Engine) prepareApproval(ctx context.Context, action explorationgraph.No
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
 		}
-		if last.Status == approval.StatusApproved && last.ExecutedAt != nil && last.Call != nil {
+		if last.ResumedAt != nil && last.Call != nil {
 			ac.interrupted = &last
 		}
 	}
@@ -152,7 +153,7 @@ func toolNames(tools []registry.Tool) map[string]bool {
 type approvalContext struct {
 	rules    []approval.Rule
 	approved map[string]string // 已批准的规则编号 → 审批 ID
-	// interrupted 是之前已经执行过、但那次执行被中断的批准调用（重新执行时如实说明）。
+	// interrupted 是上一次已经续跑、但那次执行被中断的决定（重新执行时如实说明）。
 	interrupted *approval.Request
 }
 
@@ -242,7 +243,7 @@ func checkpointOf(history json.RawMessage, toolCallID string) json.RawMessage {
 }
 
 // resumeHistory 由挂起时的对话历史接出继续执行的初始历史：系统提示换成这一次组装的（约束与
-// 规则可能已经改了），补上 approval_request 的结果——被批准的调用原样执行的输出与人的批注。
+// 规则可能已经改了），补上 approval_request 的结果——人的决定（见 decisionResult）。
 func resumeHistory(raw json.RawMessage, systemPrompt, observation string) ([]llm.Message, error) {
 	var cp checkpoint
 	if err := json.Unmarshal(raw, &cp); err != nil {
@@ -263,10 +264,20 @@ func resumeHistory(raw json.RawMessage, systemPrompt, observation string) ([]llm
 	return append(out, llm.Message{Role: llm.RoleTool, ToolCallID: cp.ToolCallID, Content: observation}), nil
 }
 
+// decisionResult 是交还给执行者的 approval_request 结果：批准则原样执行被批准的调用、交还它的
+// 输出，驳回则不执行、交还人的理由——驳回的是这一次调用，动作已经做的不丢，其余部分照常做完。
+func (e *Engine) decisionResult(ctx context.Context, tools []registry.Tool, res *explorationgraph.Resumption) string {
+	a := res.Approval
+	if a.Status == approval.StatusRejected {
+		return fmt.Sprintf("未获批准（%s「%s」），理由：%s。这一调用没有执行。不要执行它或等效的操作；"+
+			"不需要它的部分照常做完，因此做不成的在观察里如实写明。", a.RuleCode, a.RuleName, strings.TrimSpace(a.Note))
+	}
+	return e.runApprovedCall(ctx, tools, a)
+}
+
 // runApprovedCall 原样执行被批准的调用，返回交给执行者的那段结果。工具已不在本次装配里（智能体
 // 配置改了）时如实说明没有执行。
-func (e *Engine) runApprovedCall(ctx context.Context, tools []registry.Tool, res *explorationgraph.Resumption) string {
-	a := res.Approval
+func (e *Engine) runApprovedCall(ctx context.Context, tools []registry.Tool, a approval.Request) string {
 	head := fmt.Sprintf("已获批准（%s「%s」）", a.RuleCode, a.RuleName)
 	if note := strings.TrimSpace(a.Note); note != "" {
 		head += "，批注：" + note
@@ -300,12 +311,16 @@ func (e *Engine) runApprovedCall(ctx context.Context, tools []registry.Tool, res
 	return runtime.WindowToolOutput(head+"。系统已按申请原样执行：\n\n"+body, e.toolOutputWindowBytes)
 }
 
-// resumeObjective 是继续执行时的输入：说明审批已决定、结果在上面，接着做完这个动作。
-const resumeObjective = "人已决定你的审批申请，被批准的调用已按申请原样执行，结果见上一条工具结果。接着完成这个动作，最后按输出契约交出终稿。"
+// resumeObjective 是继续执行时的输入：说明审批已决定、决定在上面，接着做完这个动作。
+const resumeObjective = "人已决定你的审批申请，决定见上一条工具结果（批准则被批准的调用已按申请原样执行、附上它的输出）。接着完成这个动作，最后按输出契约交出终稿。"
 
-// interruptedApprovalNote 是动作重新执行时的说明：之前批准的调用已经执行过一次，但那次执行
-// 被中断、结果没有保留——被批准的调用至多执行一次。
+// interruptedApprovalNote 是动作重新执行时的说明：上一次的决定已经续跑过，但那次执行被中断、
+// 结果没有保留——被批准的调用至多执行一次，被驳回的照旧不做。
 func interruptedApprovalNote(a approval.Request) string {
+	if a.Status == approval.StatusRejected {
+		return fmt.Sprintf("\n## 被驳回的申请\n此前申请的调用 %s（%s「%s」）被人驳回，理由：%s。"+
+			"不要执行它或等效的操作；不需要它的部分照常做完。\n", a.Call.Tool, a.RuleCode, a.RuleName, strings.TrimSpace(a.Note))
+	}
 	return fmt.Sprintf("\n## 已执行过的批准调用\n此前经批准（%s「%s」）的调用 %s 已经执行过一次，那次执行被中断，结果没有保留。"+
 		"不要再执行同一操作；确实需要重做时重新申请批准。\n", a.RuleCode, a.RuleName, a.Call.Tool)
 }

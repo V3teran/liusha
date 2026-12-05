@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/textx"
 )
@@ -286,6 +287,28 @@ func buildRejectedActionsSection(actions []explorationgraph.Node) string {
 	for _, action := range shown {
 		fmt.Fprintf(&sb, "- [已否决·%s] [ID: %s] %s（理由：%s）\n",
 			rejecterLabel(action.RejectedBy()), action.ID, actionInstruction(action), stateReason(action, "未注明"))
+	}
+	sb.WriteString("\n")
+	return sb.String()
+}
+
+// buildRejectedCallsSection 构建人驳回的操作：执行者申请批准、被人驳回的那一次调用，连同规则
+// 与人的理由。驳回的是这一次调用，动作照常做完；规划者据此不再安排需要它或等效操作的动作。
+// 尾部逐条 + 更早折叠。
+func buildRejectedCallsSection(calls []approval.Request) string {
+	if len(calls) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("## 人驳回的操作（申请批准被驳回；不得再安排需要它或等效操作的动作）\n")
+	shown, total := foldTail(calls, actionFoldLimit)
+	sb.WriteString(foldLine("人驳回的操作", total))
+	for _, r := range shown {
+		call := "（无调用）"
+		if r.Call != nil {
+			call = r.Call.Tool + " " + textx.TruncateRunes(string(r.Call.Arguments), actionClampRunes, "…（截断）")
+		}
+		fmt.Fprintf(&sb, "- [%s「%s」] %s（理由：%s）\n", r.RuleCode, r.RuleName, call, strings.TrimSpace(r.Note))
 	}
 	sb.WriteString("\n")
 	return sb.String()

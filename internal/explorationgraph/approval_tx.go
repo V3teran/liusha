@@ -34,10 +34,10 @@ func lockApproval(ctx context.Context, tx pgx.Tx, taskID, approvalID string) (ap
 	var call []byte
 	err := tx.QueryRow(ctx, `
 		SELECT id, task_id, node_id, subject, rule_code, rule_name, rule_condition, reason, call,
-		       status, note, decided_by, decided_at, executed_at, created_at
+		       status, note, decided_by, decided_at, resumed_at, created_at
 		  FROM approval WHERE id::text = $1 AND task_id = $2 FOR UPDATE`, approvalID, taskID).
 		Scan(&r.ID, &r.TaskID, &r.NodeID, &r.Subject, &r.RuleCode, &r.RuleName, &r.RuleCondition, &r.Reason, &call,
-			&r.Status, &r.Note, &r.DecidedBy, &r.DecidedAt, &r.ExecutedAt, &r.CreatedAt)
+			&r.Status, &r.Note, &r.DecidedBy, &r.DecidedAt, &r.ResumedAt, &r.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return approval.Request{}, approval.ErrNotFound
 	}
@@ -66,20 +66,19 @@ func nodeAwaiting(ctx context.Context, tx pgx.Tx, r approval.Request) (bool, err
 	return awaiting, nil
 }
 
-// markDecided 记下决定。驳回时对话历史不再有用，一并清掉。
+// markDecided 记下决定。对话历史留着：无论批准还是驳回，执行者都从断点继续（见 TakeDecision）。
 func markDecided(ctx context.Context, tx pgx.Tx, r approval.Request, status approval.Status, d ApprovalDecision) (approval.Request, error) {
 	var out approval.Request
 	var call []byte
 	err := tx.QueryRow(ctx, `
 		UPDATE approval
-		   SET status = $2, note = $3, decided_by = $4, decided_at = now(),
-		       checkpoint = CASE WHEN $2 = 'approved' THEN checkpoint END
+		   SET status = $2, note = $3, decided_by = $4, decided_at = now()
 		 WHERE id = $1
 		RETURNING id, task_id, node_id, subject, rule_code, rule_name, rule_condition, reason, call,
-		          status, note, decided_by, decided_at, executed_at, created_at`,
+		          status, note, decided_by, decided_at, resumed_at, created_at`,
 		r.ID, string(status), d.Note, d.By).
 		Scan(&out.ID, &out.TaskID, &out.NodeID, &out.Subject, &out.RuleCode, &out.RuleName, &out.RuleCondition, &out.Reason, &call,
-			&out.Status, &out.Note, &out.DecidedBy, &out.DecidedAt, &out.ExecutedAt, &out.CreatedAt)
+			&out.Status, &out.Note, &out.DecidedBy, &out.DecidedAt, &out.ResumedAt, &out.CreatedAt)
 	if err != nil {
 		return approval.Request{}, fmt.Errorf("记下审批 %s 的决定: %w", r.ID, err)
 	}
@@ -89,12 +88,10 @@ func markDecided(ctx context.Context, tx pgx.Tx, r approval.Request, status appr
 	return out, nil
 }
 
-// 节点跟随决定的四种写法（见 DecideApprovalTx）。
+// 节点跟随决定的三种写法（见 DecideApprovalTx）：动作无论批准还是驳回都回到待执行，由执行者
+// 重新认领后从断点继续——决定只改变交还给它的那条工具结果。
 const (
-	sqlApproveAction = `UPDATE exploration_node SET state = 'open' WHERE id = $1 AND state = 'awaiting_approval'`
-	sqlRejectAction  = `UPDATE exploration_node SET state = 'rejected',
-		       metadata = metadata || jsonb_build_object('state_reason', $2::text, 'rejected_by', $3::text, 'rejected_scope', $4::text)
-		 WHERE id = $1 AND state = 'awaiting_approval'`
+	sqlResumeAction = `UPDATE exploration_node SET state = 'open' WHERE id = $1 AND state = 'awaiting_approval'`
 	sqlApproveClaim = `UPDATE exploration_node SET metadata = metadata || jsonb_build_object('verification_status', $2::text)
 		 WHERE id = $1 AND metadata->>'verification_status' = 'awaiting_approval'`
 	sqlRejectClaim = `UPDATE exploration_node SET metadata = metadata || jsonb_build_object(
@@ -107,10 +104,8 @@ func applyDecisionToNode(ctx context.Context, tx pgx.Tx, r approval.Request, d A
 	var sql string
 	var args []any
 	switch {
-	case r.Subject == approval.SubjectAction && d.Approve:
-		sql, args = sqlApproveAction, []any{r.NodeID}
 	case r.Subject == approval.SubjectAction:
-		sql, args = sqlRejectAction, []any{r.NodeID, d.Note, string(SourceUser), string(RejectStep)}
+		sql, args = sqlResumeAction, []any{r.NodeID}
 	case d.Approve:
 		sql, args = sqlApproveClaim, []any{r.NodeID, string(VerificationPending)}
 	default:

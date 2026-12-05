@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/task"
@@ -116,6 +117,43 @@ func TestCollect_ClassifiesTrajectory(t *testing.T) {
 	for _, absent := range []string{"被收回的事", "还没做的事", "待验证"} {
 		assert.NotContains(t, got, absent)
 	}
+}
+
+// 人驳回了动作申请的调用：动作带着理由做完其余部分，没做成（失败或没有产出）不是弯路——那是人
+// 对一次操作的取舍，不是技术上走错了。
+func TestCollect_DeniedByHumanIsNoDetour(t *testing.T) {
+	ctx := context.Background()
+	g := explorationgraph.NewMemoryStore()
+	open := explorationgraph.StateOpen
+	for _, id := range []string{"a-denied", "a-plain"} {
+		_, err := g.CreateNode(ctx, explorationgraph.Node{ID: id, TaskID: "t", Kind: core.KindAction, State: &open,
+			Content: json.RawMessage(`{"instruction":"` + id + `"}`)})
+		require.NoError(t, err)
+		ok, err := g.ClaimAction(ctx, "t", id, "run-1")
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	req, err := g.SuspendForApproval(ctx, "t", "a-denied", "run-1", approval.Draft{
+		Rule: approval.Rule{Code: "H1", Name: "写操作"}, Reason: "要提交表单",
+		Call: &approval.Call{Tool: "echo", Arguments: json.RawMessage(`{}`)},
+	})
+	require.NoError(t, err)
+	require.NoError(t, g.DecideApprovalInMemory(ctx, req.ID, explorationgraph.ApprovalDecision{Note: "不允许"}))
+	ok, err := g.ClaimAction(ctx, "t", "a-denied", "run-2")
+	require.NoError(t, err)
+	require.True(t, ok)
+	for id, run := range map[string]string{"a-denied": "run-2", "a-plain": "run-1"} {
+		ok, err := g.FinishAction(ctx, "t", id, run, explorationgraph.StateFailed, "执行者报告未能完成")
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+
+	s := &Service{graph: g, logger: zerolog.Nop()}
+	ms, err := s.collect(ctx, "t")
+	require.NoError(t, err)
+	got := strings.Join(texts(ms), "\n")
+	assert.Contains(t, got, "失败的动作：a-plain")
+	assert.NotContains(t, got, "a-denied")
 }
 
 func TestAdmit_EvidenceGate(t *testing.T) {

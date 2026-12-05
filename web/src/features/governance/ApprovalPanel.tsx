@@ -136,7 +136,7 @@ export function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
         description={
           rejecting
             ? a.subject === 'action'
-              ? '这个动作随之否决，理由交给规划者，它不会再提出等效的做法。'
+              ? '这一次调用不会执行。理由交还执行者，它跳过这一步、做完动作的其余部分；规划者也会看到，不再安排等效的操作。'
               : '这条假设不再验证，理由交给规划者，它不会按原方向重提。'
             : a.subject === 'action'
               ? '系统会按申请原样执行这一次调用，结果与批注交还执行者，从断点继续。'
@@ -157,7 +157,7 @@ export function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
             value={note}
             maxLength={1000}
             onChange={(e) => setNote(e.target.value)}
-            placeholder={rejecting ? '为什么不允许，规划者据此换一种做法' : '例如：只改这一条，不要动其他数据'}
+            placeholder={rejecting ? '为什么不允许，执行者与规划者据此换一种做法' : '例如：只改这一条，不要动其他数据'}
           />
         </label>
       </FormDialog>

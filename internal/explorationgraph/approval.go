@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -25,12 +26,20 @@ const RefuteNotApproved = "not_approved"
 // ApprovalID 返回动作最近一次审批的 ID（没有申请过为空）。
 func (n *Node) ApprovalID() string { return metadataString(n.Metadata, metaApprovalID) }
 
-// Approved 报告动作是否经人批准、还没做完：带着审批 ID、不在待批准，也没有结束——待批准的
-// 动作只有人的决定能迁回待执行（驳回即否决，进入终态）。批准过的动作监察者不能否决，派发与
-// 用户指派的动作同档。
-func (n *Node) Approved() bool {
+// Reviewed 报告动作是否经人审过、还没做完：带着审批 ID、不在待批准，也没有结束——待批准的
+// 动作只有人的决定（批准或驳回）能迁回待执行，执行者从断点继续。人看过这个动作、让它往下做，
+// 监察者不能否决它；它带着断点在等，派发与用户指派的动作同档。
+func (n *Node) Reviewed() bool {
 	return n.IsAction() && n.ApprovalID() != "" && n.State != nil &&
 		*n.State != StateAwaitingApproval && !n.State.IsTerminal()
+}
+
+// WithdrawableByPlanner 报告规划者能否单方面收回这个动作（停止探索、关闭方向）：只有它自己
+// 排出、人没有介入过的。用户指派的与经人审过的动作照常做完——人介入过的工作不由智能体单方面
+// 丢掉（实测驳回后任务被唤醒，规划者读到「人驳回的操作」随即停止探索，把正从断点续跑的动作
+// 连同挂起前查明的事实一起收回了）。
+func (n *Node) WithdrawableByPlanner() bool {
+	return n.SourceType == SourcePlanner && !n.Reviewed()
 }
 
 // ApprovalDecision 是人对一次审批的决定。
@@ -138,17 +147,17 @@ func (s *Store) applyWithApproval(ctx context.Context, changes core.GraphChangeS
 	})
 }
 
-// Resumption 是批准后从断点继续所需的一切：审批（含被批准的调用与人的批注）与挂起时的
-// 对话历史。
+// Resumption 是人决定后从断点继续所需的一切：审批（含申请的调用、决定与人的批注或理由）与
+// 挂起时的对话历史。
 type Resumption struct {
 	Approval   approval.Request
 	Checkpoint json.RawMessage
 }
 
-// TakeApprovedCall 取走本 run 刚认领的动作上已批准、还没执行的调用：记下执行时刻、清掉对话
-// 历史，一并返回——被批准的调用至多执行一次，取走之后运行中断也不会重放。没有可取的（从未
-// 申请，或已经取走）返回 nil。动作须仍由本 run 持有。
-func (s *Store) TakeApprovedCall(ctx context.Context, taskID, actionID, runID string) (*Resumption, error) {
+// TakeDecision 取走本 run 刚认领的动作上人已决定、还没续跑的审批：记下续跑时刻、清掉对话
+// 历史，一并返回——每个决定至多续跑一次，被批准的调用至多执行一次，取走之后运行中断也不会
+// 重放。没有可取的（从未申请，或已经取走）返回 nil。动作须仍由本 run 持有。
+func (s *Store) TakeDecision(ctx context.Context, taskID, actionID, runID string) (*Resumption, error) {
 	if s.pool == nil {
 		return s.memApprovals.take(actionID), nil
 	}
@@ -159,24 +168,24 @@ func (s *Store) TakeApprovedCall(ctx context.Context, taskID, actionID, runID st
 	err := s.pool.QueryRow(ctx, `
 		WITH target AS (
 			SELECT ap.id, ap.checkpoint FROM approval ap
-			 WHERE ap.task_id = $1 AND ap.node_id = $2 AND ap.subject = 'action' AND ap.status = 'approved'
-			   AND ap.executed_at IS NULL
+			 WHERE ap.task_id = $1 AND ap.node_id = $2 AND ap.subject = 'action'
+			   AND ap.status IN ('approved', 'rejected') AND ap.resumed_at IS NULL
 			   AND EXISTS (SELECT 1 FROM exploration_node n
 			                WHERE n.id = $2 AND n.state = 'running' AND n.metadata->>'claimed_by' = $3)
 			   FOR UPDATE OF ap
 		)
-		UPDATE approval ap SET executed_at = now(), checkpoint = NULL
+		UPDATE approval ap SET resumed_at = now(), checkpoint = NULL
 		  FROM target WHERE ap.id = target.id
 		RETURNING target.checkpoint, ap.id, ap.task_id, ap.node_id, ap.subject, ap.rule_code, ap.rule_name,
 		          ap.rule_condition, ap.reason, ap.call, ap.status, ap.note, ap.decided_by, ap.decided_at,
-		          ap.executed_at, ap.created_at`,
+		          ap.resumed_at, ap.created_at`,
 		taskID, actionID, runID).Scan(&checkpoint, &a.ID, &a.TaskID, &a.NodeID, &a.Subject, &a.RuleCode, &a.RuleName,
-		&a.RuleCondition, &a.Reason, &call, &a.Status, &a.Note, &a.DecidedBy, &a.DecidedAt, &a.ExecutedAt, &a.CreatedAt)
+		&a.RuleCondition, &a.Reason, &call, &a.Status, &a.Note, &a.DecidedBy, &a.DecidedAt, &a.ResumedAt, &a.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("取走已批准的调用: %w", err)
+		return nil, fmt.Errorf("取走人对审批的决定: %w", err)
 	}
 	if err := decodeCall(call, a); err != nil {
 		return nil, err
@@ -215,6 +224,47 @@ func (s *Store) ApprovedRules(ctx context.Context, taskID, nodeID string) (map[s
 	return out, rows.Err()
 }
 
+// RejectedCalls 返回任务里人驳回过的执行前申请（按申请先后）：驳回的是那一次调用，动作照常
+// 做完，规划者据此知道哪些操作人不允许、不再安排需要它或等效操作的动作。
+func (s *Store) RejectedCalls(ctx context.Context, taskID string) ([]approval.Request, error) {
+	if s.pool == nil {
+		s.memApprovals.mu.Lock()
+		defer s.memApprovals.mu.Unlock()
+		var out []approval.Request
+		for _, r := range s.memApprovals.byID {
+			if r.TaskID == taskID && r.Subject == approval.SubjectAction && r.Status == approval.StatusRejected {
+				out = append(out, r)
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, task_id, node_id, subject, rule_code, rule_name, rule_condition, reason, call,
+		       status, note, decided_by, decided_at, resumed_at, created_at
+		  FROM approval
+		 WHERE task_id = $1 AND subject = 'action' AND status = 'rejected'
+		 ORDER BY created_at`, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("读取任务 %s 人驳回的申请: %w", taskID, err)
+	}
+	defer rows.Close()
+	var out []approval.Request
+	for rows.Next() {
+		var r approval.Request
+		var call []byte
+		if err := rows.Scan(&r.ID, &r.TaskID, &r.NodeID, &r.Subject, &r.RuleCode, &r.RuleName, &r.RuleCondition,
+			&r.Reason, &call, &r.Status, &r.Note, &r.DecidedBy, &r.DecidedAt, &r.ResumedAt, &r.CreatedAt); err != nil {
+			return nil, fmt.Errorf("读取任务 %s 人驳回的申请: %w", taskID, err)
+		}
+		if err := decodeCall(call, &r); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // withMetadataKey 在节点的扩展元数据里设一个键（其余键保留）。
 func withMetadataKey(raw json.RawMessage, key, value string) json.RawMessage {
 	m := map[string]interface{}{}
@@ -237,9 +287,9 @@ func (s *Store) Approval(ctx context.Context, id string) (approval.Request, erro
 	var call []byte
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, task_id, node_id, subject, rule_code, rule_name, rule_condition, reason, call,
-		       status, note, decided_by, decided_at, executed_at, created_at
+		       status, note, decided_by, decided_at, resumed_at, created_at
 		  FROM approval WHERE id = $1`, id).Scan(&r.ID, &r.TaskID, &r.NodeID, &r.Subject, &r.RuleCode, &r.RuleName,
-		&r.RuleCondition, &r.Reason, &call, &r.Status, &r.Note, &r.DecidedBy, &r.DecidedAt, &r.ExecutedAt, &r.CreatedAt)
+		&r.RuleCondition, &r.Reason, &call, &r.Status, &r.Note, &r.DecidedBy, &r.DecidedAt, &r.ResumedAt, &r.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return approval.Request{}, approval.ErrNotFound
 	}
@@ -266,10 +316,11 @@ func decodeCall(raw []byte, r *approval.Request) error {
 // DecideApprovalTx 在调用方事务里落定人对一次审批的决定（调用方已锁住任务行）：先改审批，
 // 再改节点——
 //
-//   - 批准动作：awaiting_approval → open，由执行者重新认领后原样执行被批准的调用、从断点继续；
-//   - 驳回动作：→ rejected（否决方 user，只否决这一步），规划者不再提出等效动作；
+//   - 动作（批准或驳回）：awaiting_approval → open，由执行者重新认领后从断点继续——批准则原样
+//     执行被批准的调用、交还它的结果，驳回则不执行、交还人的理由。驳回的是那一次调用而不是
+//     动作：动作已经做的不丢，其余部分照常做完；规划者从「人驳回的操作」得知不得再安排等效操作；
 //   - 批准假设：验证状态 → pending，评估者照常领取；
-//   - 驳回假设：→ refuted（not_approved），对话历史不保留。
+//   - 驳回假设：→ refuted（not_approved）。
 //
 // 审批不存在或不属于该任务返回 approval.ErrNotFound；已决定、已收回或节点已不在等批准返回
 // approval.ErrSettled。
@@ -342,9 +393,10 @@ func (l *memApprovalLog) take(nodeID string) *Resumption {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for id, r := range l.byID {
-		if r.NodeID == nodeID && r.Subject == approval.SubjectAction && r.Status == approval.StatusApproved && r.ExecutedAt == nil {
+		decided := r.Status == approval.StatusApproved || r.Status == approval.StatusRejected
+		if r.NodeID == nodeID && r.Subject == approval.SubjectAction && decided && r.ResumedAt == nil {
 			now := time.Now()
-			r.ExecutedAt = &now
+			r.ResumedAt = &now
 			l.byID[id] = r
 			cp := l.checkpoints[id]
 			delete(l.checkpoints, id)
@@ -354,8 +406,8 @@ func (l *memApprovalLog) take(nodeID string) *Resumption {
 	return nil
 }
 
-// DecideApprovalInMemory 只用于内存后端的测试：模拟人的决定（批准 → 动作回到待执行、假设
-// 回到待验证；驳回 → 动作否决、假设出圈）。
+// DecideApprovalInMemory 只用于内存后端的测试：模拟人的决定（动作回到待执行；假设批准回到
+// 待验证、驳回出圈）。
 func (s *Store) DecideApprovalInMemory(ctx context.Context, approvalID string, d ApprovalDecision) error {
 	r, ok := s.memApprovals.get(approvalID)
 	if !ok {
@@ -378,16 +430,7 @@ func (s *Store) DecideApprovalInMemory(ctx context.Context, approvalID string, d
 			Guard: map[string]string{metaVerification: string(VerificationAwaitingApproval)},
 		}}})
 	}
-	to := StateOpen
-	changes := core.GraphChangeSet{}
-	if !d.Approve {
-		to = StateRejected
-		changes.Annotations = []core.GraphNodeAnnotation{{TaskID: r.TaskID, NodeID: r.NodeID, Metadata: map[string]interface{}{
-			"state_reason": d.Note, metaRejectedBy: string(SourceUser), metaRejectedScope: string(RejectStep),
-		}}}
-	}
-	changes.Transitions = []core.GraphStateTransition{{
-		TaskID: r.TaskID, NodeID: r.NodeID, From: string(StateAwaitingApproval), To: string(to),
-	}}
-	return s.graphStore.ApplyChangeSet(ctx, changes)
+	return s.graphStore.ApplyChangeSet(ctx, core.GraphChangeSet{Transitions: []core.GraphStateTransition{{
+		TaskID: r.TaskID, NodeID: r.NodeID, From: string(StateAwaitingApproval), To: string(StateOpen),
+	}}})
 }

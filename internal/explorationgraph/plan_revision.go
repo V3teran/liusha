@@ -294,7 +294,7 @@ func (b *revisionBuilder) closeDirections(closings []DirectionClosing) {
 // withdrawUnderClosed 收回本次关闭的方向名下还没做完的规划动作（待执行与执行中 → 已中止，记下
 // 原因）。方向关闭即这条线不再投入：排在它下面的动作不该再开跑、执行中的不该继续占着席位
 // ——规划者没有逐个收回动作的手段，关闭方向就是那个手段。用户指派的动作挂在根目标下，不受
-// 影响。收回按快照逐个 CAS：快照之后有动作被认领或结束时整次修订按新快照重来（见 RevisePlan），
+// 影响；经人审过的动作照常做完（见 Node.WithdrawableByPlanner）。收回按快照逐个 CAS：快照之后有动作被认领或结束时整次修订按新快照重来（见 RevisePlan），
 // 不会把已结束的动作改回中止。
 func (b *revisionBuilder) withdrawUnderClosed(ctx context.Context) error {
 	if len(b.closedDirection) == 0 {
@@ -317,7 +317,7 @@ func (b *revisionBuilder) withdrawUnderClosed(ctx context.Context) error {
 		}
 		for _, a := range actions {
 			direction, ok := under[a.ID]
-			if !ok || a.SourceType != SourcePlanner {
+			if !ok || !a.WithdrawableByPlanner() {
 				continue
 			}
 			b.changes.Transitions = append(b.changes.Transitions, core.GraphStateTransition{

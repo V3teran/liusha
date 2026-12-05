@@ -59,7 +59,8 @@ export interface ApprovalItem {
   note: string
   decided_by?: string
   decided_at?: string
-  executed_at?: string
+  /** subject=action：执行者取走决定、从断点继续的时刻（批准的调用此刻执行）。 */
+  resumed_at?: string
   created_at: string
   task_goal: string
   task_active: boolean
@@ -135,7 +136,7 @@ export async function getApproval(id: string): Promise<ApprovalItem> {
   return (await get<{ approval: ApprovalItem }>(`/approvals/${encodeURIComponent(id)}`)).approval
 }
 
-/** 人的决定：approve 批准（批注可空）；reject 驳回（理由必填，交给规划者避开等效做法）。 */
+/** 人的决定：approve 批准（批注可空）；reject 驳回这一次调用（理由必填，交还执行者并让规划者避开等效操作）。 */
 export async function decideApproval(id: string, decision: 'approve' | 'reject', note: string): Promise<void> {
   await post<{ approval: unknown }>(`/approvals/${encodeURIComponent(id)}/decision`, { decision, note })
 }

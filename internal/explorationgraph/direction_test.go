@@ -226,14 +226,17 @@ func TestRevisePlan_RejectsInvalidDirectionClosings(t *testing.T) {
 	assert.Equal(t, StateOpen, nodeState(t, store, "d2"))
 }
 
-// 关闭方向连带收回它名下还没做完的规划动作：待执行与执行中的都落已中止并记下原因；已结束的
-// 与别的方向下的不动。
+// 关闭方向连带收回它名下还没做完的规划动作：待执行与执行中的都落已中止并记下原因；已结束的、
+// 经人审过的与别的方向下的不动。
 func TestRevisePlan_ClosingADirectionWithdrawsItsUnfinishedActions(t *testing.T) {
 	store := revisionFixture(t)
 	ctx := context.Background()
 	now := time.Now()
 	seedWithEdges(t, store, endedAction("queued", StateOpen, now), generates("d1", "queued"))
 	seedWithEdges(t, store, endedAction("running", StateRunning, now), generates("d1", "running"))
+	reviewed := endedAction("reviewed", StateRunning, now)
+	reviewed.Metadata = []byte(`{"approval_id":"ap-1"}`)
+	seedWithEdges(t, store, reviewed, generates("d1", "reviewed"))
 	seedWithEdges(t, store, endedAction("done", StateCompleted, now), generates("d1", "done"))
 	seedWithEdges(t, store, endedAction("elsewhere", StateOpen, now), generates("d2", "elsewhere"))
 
@@ -249,6 +252,7 @@ func TestRevisePlan_ClosingADirectionWithdrawsItsUnfinishedActions(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, "所属方向已关闭：超出任务目标", *queued.StateReason)
 	assert.Equal(t, StateCompleted, nodeState(t, store, "done"))
+	assert.Equal(t, StateRunning, nodeState(t, store, "reviewed"), "经人审过的动作照常做完")
 	assert.Equal(t, StateOpen, nodeState(t, store, "elsewhere"), "别的方向下的动作不动")
 
 	_, err = store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store), AddedActions: []ActionDraft{actionDraft("a1", nil)}})

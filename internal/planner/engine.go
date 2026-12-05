@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
@@ -252,6 +253,7 @@ type PlanningContext struct {
 	FailedActions     []explorationgraph.Node      // 失败的 Action
 	AbortedActions    []explorationgraph.Node      // 已中止的 Action（任务收口或目标调整时未执行完；无对错判断，相关的可重提）
 	RejectedActions   []explorationgraph.Node      // 已否决的 Action（监察者或用户判定不该做；含原因与否决方，禁止等效重提）
+	RejectedCalls     []approval.Request           // 人驳回的执行前申请（驳回的是那一次调用，动作照常做完；不再安排需要它或等效操作的动作）
 	RefutedHypotheses []RefutedHypothesis          // 已被复现门证伪的假设（含反驳原因，防止复读）
 	PendingHypotheses []string                     // 待验证的假设陈述（复现门验证中，不必为它们安排动作）
 	OpenLeads         []OpenLead                   // 待深挖的线索，创建序；第 i 个的短号是 L{i+1}
@@ -621,6 +623,13 @@ func (planCtx *PlanningContext) gatherActions(ctx context.Context, graph *explor
 			planCtx.RejectedActions = append(planCtx.RejectedActions, action)
 		}
 	}
+	// 人驳回的调用同样必须进规划视野：动作照常做完、不留否决痕迹，不列出来规划者会再排出需要
+	// 同一操作的动作，人就要一次次驳回同一件事。
+	rejectedCalls, err := graph.RejectedCalls(ctx, taskID)
+	if err != nil {
+		return fmt.Errorf("获取人驳回的操作失败: %w", err)
+	}
+	planCtx.RejectedCalls = rejectedCalls
 	return planCtx.indexEdges(ctx, graph, taskID, allActions)
 }
 
@@ -812,6 +821,7 @@ func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 		{name: "失败动作", text: buildFailedActionsSection(ctx.FailedActions)},
 		// 6.1 已否决的动作与已中止的动作
 		{name: "已否决动作", text: buildRejectedActionsSection(ctx.RejectedActions)},
+		{name: "人驳回的操作", text: buildRejectedCallsSection(ctx.RejectedCalls)},
 		{name: "已中止动作", text: buildAbortedActionsSection(ctx.AbortedActions)},
 		// 7. 已坐实的结果
 		{name: "已坐实的结果", text: buildResultsSection(ctx.Results)},

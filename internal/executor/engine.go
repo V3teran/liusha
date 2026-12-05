@@ -172,7 +172,7 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 	defer stopOwnershipWatch()
 
 	// 6. 审批：本任务适用的规则（有规则才装配 approval_request）与本动作已批准过的规则；
-	//    批准后重新认领的动作，先原样执行被批准的调用，再从挂起处继续。
+	//    人决定后重新认领的动作从挂起处继续：批准则先原样执行被批准的调用，驳回则交还理由。
 	ac, resumption, err := e.prepareApproval(ctx, action)
 	if err != nil {
 		return OutcomeDone, err
@@ -182,7 +182,7 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 	}
 	var resumed string
 	if resumption != nil {
-		resumed = e.runApprovedCall(ctx, reactTools, resumption)
+		resumed = e.decisionResult(ctx, reactTools, resumption)
 	}
 
 	// 7. 构建 ReAct 配置
