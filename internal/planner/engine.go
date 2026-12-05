@@ -1055,7 +1055,10 @@ func (e *Engine) convertProposals(ctx context.Context, graph *explorationgraph.S
 func planningNarrative(r PlanningResponse, directions directionPlan) string {
 	var lines []string
 	if !r.ShouldContinue {
-		lines = append(lines, "任务收敛，不再派发动作。")
+		// 停止探索是规划者的结论，不是任务的终态：在途的动作与待验证的假设落定之后任务才
+		// 收敛（时间线另有「任务完成」）。写成「任务收敛」，等验证的几分钟里会读成任务已经
+		// 结束，真正收敛时又说一遍。
+		lines = append(lines, "停止探索，不再派发新动作；在途工作落定后任务收敛。")
 	} else {
 		var founded, closedDirections, closedLeads []string
 		for _, d := range directions.objectives {
@@ -1071,8 +1074,10 @@ func planningNarrative(r PlanningResponse, directions directionPlan) string {
 				closedLeads = append(closedLeads, "关闭的线索（"+closureLabel(explorationgraph.LeadClosureKind(d.Kind))+"）："+d.Reason)
 			}
 		}
-		// 留待的线索与方向图上没有变化，不写；只留待与没有处置是同一种局面。
-		if len(r.Actions) > 0 || (len(founded) == 0 && len(closedDirections) == 0 && len(closedLeads) == 0) {
+		// 留待的线索与方向图上没有变化，不写；只留待与没有处置是同一种局面。没有新动作、也没有
+		// 方向与线索的处置，就是等待（等在途的动作、待验证的假设或人的批准）。
+		switch {
+		case len(r.Actions) > 0:
 			line := fmt.Sprintf("继续执行，本轮派发 %d 个动作：", len(r.Actions))
 			for i, a := range r.Actions {
 				line += fmt.Sprintf("\n%d. %s", i+1, a.Instruction)
@@ -1081,6 +1086,8 @@ func planningNarrative(r PlanningResponse, directions directionPlan) string {
 				}
 			}
 			lines = append(lines, line)
+		case len(founded) == 0 && len(closedDirections) == 0 && len(closedLeads) == 0:
+			lines = append(lines, "等待在途工作落定，本轮不派发新动作。")
 		}
 		if len(founded) > 0 {
 			lines = append(lines, "新立的方向："+strings.Join(founded, "；"))

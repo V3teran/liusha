@@ -134,8 +134,8 @@ func (r *reactRuntime) runIteration(
 	// 添加助手消息（包含工具调用；thinking 随消息携带供多轮 tool_use 规范回传）
 	result.AddAssistantMessage(response.Content, response.ToolCalls, response.Thinking)
 
-	// 3. 执行工具调用（Observation）。循环到此为止只有两种情形：外部中止，或本次运行
-	//    一个工具也没有注册（见 executeToolCalls）。
+	// 3. 执行工具调用（Observation）。循环到此为止只有三种情形：外部中止，本次运行一个
+	//    工具也没有注册，或有工具要求挂起（见 executeToolCalls）。
 	if r.executeToolCalls(ctx, config, iteration, result, trace, response) {
 		return trace, true, nil
 	}

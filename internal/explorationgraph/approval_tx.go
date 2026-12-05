@@ -66,7 +66,7 @@ func nodeAwaiting(ctx context.Context, tx pgx.Tx, r approval.Request) (bool, err
 	return awaiting, nil
 }
 
-// markDecided 记下决定。对话历史留着：无论批准还是驳回，执行者都从断点继续（见 TakeDecision）。
+// markDecided 记下决定。检查点留着：无论批准还是驳回，执行者都从断点继续（见 TakeDecision）。
 func markDecided(ctx context.Context, tx pgx.Tx, r approval.Request, status approval.Status, d ApprovalDecision) (approval.Request, error) {
 	var out approval.Request
 	var call []byte

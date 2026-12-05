@@ -574,7 +574,7 @@ func (a *Agent) claimFromHypothesis(obs explorationgraph.Node) (Claim, error) {
 		Content:  attContent,
 		Priority: string(obs.Priority),
 		// 待验证的假设带着审批 ID，只能是人批准了它的复现配方（驳回的落无定论，不会回到待验证）
-		Approved: obs.ApprovalID() != "",
+		ApprovalID: obs.ApprovalID(),
 	}, nil
 }
 
@@ -612,8 +612,18 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 	verifyCtx, cancel := context.WithTimeout(ctx, a.verifyTimeout)
 	defer cancel()
 
-	// 复现之前核对：配方含审批规则所指的操作、而这条假设没经人批准的，转给人决定，不复现
-	if a.screen != nil {
+	// 复现之前核对：配方含审批规则所指的操作、而这条假设没经人批准的，转给人决定，不复现。
+	// 经人批准的不再核对：读出那次审批，判定输入据它写明人批准的范围
+	switch {
+	case claim.ApprovalID != "":
+		if a.graph != nil {
+			req, err := a.graph.Approval(verifyCtx, claim.ApprovalID)
+			if err != nil {
+				return fmt.Errorf("%w: 读取审批 %s: %w", ErrContextUnavailable, claim.ApprovalID, err)
+			}
+			claim.Approval = &req
+		}
+	case a.screen != nil:
 		draft, err := a.screen.ScreenRecipe(verifyCtx, claim)
 		if err != nil {
 			return err

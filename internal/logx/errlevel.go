@@ -16,3 +16,12 @@ func ErrorUnlessCanceled(l zerolog.Logger, err error) *zerolog.Event {
 	}
 	return l.Error()
 }
+
+// WarnUnlessCanceled 与 ErrorUnlessCanceled 同一口径，用于本来记 warn 的失败：取消记 debug，
+// 其余记 warn。
+func WarnUnlessCanceled(l zerolog.Logger, err error) *zerolog.Event {
+	if errors.Is(err, context.Canceled) {
+		return l.Debug()
+	}
+	return l.Warn()
+}

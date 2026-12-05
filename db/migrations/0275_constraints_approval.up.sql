@@ -5,7 +5,8 @@
 --   写的一段文字（assignment.constraints），定时模板带一份、每次触发复制进新批次。
 -- 审批规则（approval_rule）：做哪类操作之前要先经人批准。执行者只能引用一条适用于本任务的
 --   规则发起审批，系统当场校验——没有规则就没有审批。
--- 审批（approval）：一次具体的申请。动作的申请带着要执行的那一个工具调用与挂起时的对话历史，
+-- 审批（approval）：一次具体的申请。动作的申请带着要执行的那一个工具调用与挂起时的检查点
+--   （接着跑所需的对话，由运行时交出），
 --   人决定后执行者从断点继续：批准则系统原样执行这一个调用，驳回则这一调用不执行、执行者带着
 --   理由做完动作的其余部分（驳回的是这一次调用，不是动作）；假设的申请审的是它的复现配方——
 --   执行者上报时申请，执行者没申请的由评估者在复现之前核对、补上（人批准之前不复现）。
@@ -109,7 +110,7 @@ COMMENT ON COLUMN public.approval.subject IS 'action：执行前申请，审的�
 COMMENT ON COLUMN public.approval.requested_by IS 'executor：执行者写下具体操作时申请；evaluator：评估者复现前核对配方，替执行者没申请的假设补上（只审假设）';
 COMMENT ON COLUMN public.approval.rule_code IS '申请时引用的规则编号（H<seq>）；rule_name / rule_condition 是申请时的规则原文快照';
 COMMENT ON COLUMN public.approval.call IS 'action：申请执行的工具调用 {"tool": 名称, "arguments": 参数}，批准后系统原样执行';
-COMMENT ON COLUMN public.approval.checkpoint IS 'action：挂起时执行者的对话历史，人决定后执行者据此从断点继续；取走或收回后清空';
+COMMENT ON COLUMN public.approval.checkpoint IS 'action：挂起时运行时交出的检查点（接着跑所需的对话，不含系统提示），人决定后执行者据此从断点继续；取走或收回后清空';
 COMMENT ON COLUMN public.approval.status IS 'pending 待批准 / approved 已批准 / rejected 已驳回 / withdrawn 已收回（目标调整、方向关闭、任务结束等）';
 COMMENT ON COLUMN public.approval.resumed_at IS 'action：执行者取走决定、从断点继续的时刻（批准的调用此刻开始执行）——每个决定至多续跑一次，运行中断后不重放';
 

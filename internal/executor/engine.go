@@ -171,30 +171,31 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 	ctx, own, stopOwnershipWatch := watchOwnership(ctx, e.graphReader(), action.ID, e.agentRunID, ownershipPollInterval, e.logger)
 	defer stopOwnershipWatch()
 
-	// 6. 审批：本任务适用的规则（有规则才装配 approval_request）与本动作已批准过的规则；
-	//    人决定后重新认领的动作从挂起处继续：批准则先原样执行被批准的调用，驳回则交还理由。
-	ac, resumption, err := e.prepareApproval(ctx, action)
+	// 6. 审批：本任务适用的规则（有规则才装配 approval_request），以及这个动作上人已决定的审批
+	//    （见下面的 resume）
+	ac, err := e.prepareApproval(ctx, action)
 	if err != nil {
 		return OutcomeDone, err
 	}
 	if len(ac.rules) > 0 {
 		reactTools = append(reactTools, e.registry.Wrap(&approvalRequestTool{rules: ac.rules, tools: toolNames(reactTools)}))
 	}
-	var resumed string
-	if resumption != nil {
-		resumed = e.decisionResult(ctx, reactTools, resumption)
-	}
 
-	// 7. 构建 ReAct 配置
-	reactConfig, err := e.buildReActConfigWithMonitoring(ctx, action, actionContent, root.Goal(), reactTools, own, ac, resumption, resumed)
-	if err != nil {
-		return OutcomeDone, err
-	}
-
-	// 7. 创建 ReAct Runtime 并注册工具
+	// 7. 创建 ReAct Runtime、注册工具、构建配置
 	reactRuntime := runtime.NewReActRuntime()
 	if err := e.registerReActTools(reactRuntime, reactTools, action.ID); err != nil {
 		return OutcomeDone, err
+	}
+	reactConfig, err := e.buildReActConfigWithMonitoring(ctx, action, actionContent, root.Goal(), reactTools, own, ac)
+	if err != nil {
+		return OutcomeDone, err
+	}
+	// 人已决定这个动作申请过的审批：这次运行从断点继续。取走决定与执行被批准的调用都在一切
+	// 就绪之后——约束、线索读不到时动作交还待执行，决定还挂在原处
+	if ac.decision != nil {
+		if err := e.resume(ctx, reactRuntime, action, reactConfig); err != nil {
+			return OutcomeDone, err
+		}
 	}
 
 	// 8. 执行 ReAct 循环（被收回导致的退出如实报告为收回，不报成执行错误）
@@ -211,7 +212,7 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 		return OutcomeDone, err
 	}
 
-	// 10. 申请了批准：动作转入待批准，对话历史随审批存下，等人决定
+	// 10. 申请了批准：动作转入待批准，检查点随审批存下，等人决定
 	if result.Status == runtime.ReActStatusSuspended {
 		if err := e.suspend(ctx, action, result); err != nil {
 			return OutcomeDone, err

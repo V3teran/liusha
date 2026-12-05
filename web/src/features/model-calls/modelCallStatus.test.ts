@@ -7,6 +7,13 @@ describe('modelCallStatus', () => {
     expect(s).toEqual({ level: 'critical', label: '失败', detail: '连接超时' })
   })
 
+  // 调用方主动取消不是故障：标「已取消」（warn），不标失败
+  it('error_kind=canceled → warn/已取消', () => {
+    const s = modelCallStatus({ latency_ms: 100, error_message: 'stream abandoned: context canceled', error_kind: 'canceled', finish_reason: '' })
+    expect(s?.level).toBe('warn')
+    expect(s?.label).toBe('已取消')
+  })
+
   // 看门狗超时的调用在后端一律以失败落库（带错误正文）：没有错误的行就是成功返回了结果。
   // 曾拿「当前」看门狗配置与历史耗时比，配置调低之后，成功拿到结果的历史调用被标成「超时、未获得响应」。
   it('没有错误的行不按耗时推断超时，无论耗时多长', () => {

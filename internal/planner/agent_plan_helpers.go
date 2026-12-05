@@ -8,6 +8,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
+	"github.com/V3teran/liusha/internal/logx"
 )
 
 // hasOpenActions 判断图上是否还有待执行的动作：有则本轮不规划，等执行者消化。
@@ -122,7 +123,7 @@ func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.Goal
 	st, err := a.graph.Stats(ctx, a.taskID)
 	if err != nil {
 		// 判定失败保守不收敛（宁可多等一轮，不误终止任务）
-		a.logger.Warn().Err(err).Msg("统计任务图失败，本轮不收敛")
+		logx.WarnUnlessCanceled(a.logger, err).Err(err).Msg("统计任务图失败，本轮不收敛")
 		return nil
 	}
 	if st.OnlyAwaitingApproval() && a.onParked != nil {
@@ -139,7 +140,7 @@ func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.Goal
 	current, err := a.graph.GoalBasis(ctx, a.taskID)
 	if err != nil {
 		// 判定失败保守不收敛（与 pendingWork 同一取向），下一轮再判
-		a.logger.Warn().Err(err).Msg("读取目标依据失败，本轮不收敛")
+		logx.WarnUnlessCanceled(a.logger, err).Err(err).Msg("读取目标依据失败，本轮不收敛")
 		return nil
 	}
 	if current != basis {

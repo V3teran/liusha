@@ -34,3 +34,17 @@ func TestErrorUnlessCanceled(t *testing.T) {
 		})
 	}
 }
+
+// warn 级的失败同一口径：取消降为 debug，其余仍是 warn。
+func TestWarnUnlessCanceled(t *testing.T) {
+	for err, level := range map[error]string{
+		fmt.Errorf("publish: %w", context.Canceled): `"level":"debug"`,
+		errors.New("redis down"):                    `"level":"warn"`,
+	} {
+		var buf bytes.Buffer
+		WarnUnlessCanceled(zerolog.New(&buf).Level(zerolog.DebugLevel), err).Err(err).Msg("m")
+		if !strings.Contains(buf.String(), level) {
+			t.Fatalf("%v：期望 %s，得 %s", err, level, buf.String())
+		}
+	}
+}

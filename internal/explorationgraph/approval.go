@@ -50,8 +50,8 @@ type ApprovalDecision struct {
 }
 
 // SuspendForApproval 把本 run 持有的动作挂起等人批准：running → awaiting_approval，记下审批
-// ID，同一事务里建审批（要执行的调用与挂起时的对话历史）。动作已不由本 run 持有时返回
-// ErrActionNotHeld，什么都不写。
+// ID，同一事务里建审批（要执行的调用与挂起时运行时交出的检查点）。动作已不由本 run 持有时
+// 返回 ErrActionNotHeld，什么都不写。
 func (s *Store) SuspendForApproval(ctx context.Context, taskID, actionID, runID string, d approval.Draft) (approval.Request, error) {
 	if d.Call == nil {
 		return approval.Request{}, fmt.Errorf("执行前的申请须带要执行的调用（动作 %s）", actionID)
@@ -172,14 +172,14 @@ func (s *Store) applyWithApproval(ctx context.Context, changes core.GraphChangeS
 }
 
 // Resumption 是人决定后从断点继续所需的一切：审批（含申请的调用、决定与人的批注或理由）与
-// 挂起时的对话历史。
+// 挂起时的检查点（运行时交出，对这里不透明）。
 type Resumption struct {
 	Approval   approval.Request
 	Checkpoint json.RawMessage
 }
 
-// TakeDecision 取走本 run 刚认领的动作上人已决定、还没续跑的审批：记下续跑时刻、清掉对话
-// 历史，一并返回——每个决定至多续跑一次，被批准的调用至多执行一次，取走之后运行中断也不会
+// TakeDecision 取走本 run 刚认领的动作上人已决定、还没续跑的审批：记下续跑时刻、清掉检查点，
+// 一并返回——每个决定至多续跑一次，被批准的调用至多执行一次，取走之后运行中断也不会
 // 重放。没有可取的（从未申请，或已经取走）返回 nil。动作须仍由本 run 持有。
 func (s *Store) TakeDecision(ctx context.Context, taskID, actionID, runID string) (*Resumption, error) {
 	if s.pool == nil {
@@ -218,27 +218,40 @@ func (s *Store) TakeDecision(ctx context.Context, taskID, actionID, runID string
 	return &res, nil
 }
 
-// RejectedCalls 返回任务里人驳回过的执行前申请（按申请先后）：驳回的是那一次调用，动作照常
-// 做完，规划者据此知道哪些操作人不允许、不再安排需要它或等效操作的动作。
+// RejectedCalls 返回任务里人驳回过、至今仍然作数的执行前申请（按申请先后）：驳回的是那一次
+// 调用，动作照常做完，规划者据此知道哪些操作人不允许、不再安排需要它或等效操作的动作。
+// 人的最新决定作数：同一次调用后来又被批准（如用户指派的动作里再申请），先前的驳回不再列。
 func (s *Store) RejectedCalls(ctx context.Context, taskID string) ([]approval.Request, error) {
 	if s.pool == nil {
 		s.memApprovals.mu.Lock()
 		defer s.memApprovals.mu.Unlock()
-		var out []approval.Request
+		var all []approval.Request
 		for _, r := range s.memApprovals.byID {
-			if r.TaskID == taskID && r.Subject == approval.SubjectAction && r.Status == approval.StatusRejected {
+			if r.TaskID == taskID && r.Subject == approval.SubjectAction {
+				all = append(all, r)
+			}
+		}
+		sort.Slice(all, func(i, j int) bool { return all[i].CreatedAt.Before(all[j].CreatedAt) })
+		var out []approval.Request
+		for _, r := range all {
+			if r.Status == approval.StatusRejected && !liftedByLaterApproval(all, r) {
 				out = append(out, r)
 			}
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 		return out, nil
 	}
+	// 驳回之后（按决定的时间）同一调用又被批准的，不再列。
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, task_id, node_id, subject, requested_by, rule_code, rule_name, rule_condition, reason, call,
-		       status, note, decided_by, decided_at, resumed_at, created_at
-		  FROM approval
-		 WHERE task_id = $1 AND subject = 'action' AND status = 'rejected'
-		 ORDER BY created_at`, taskID)
+		SELECT a.id, a.task_id, a.node_id, a.subject, a.requested_by, a.rule_code, a.rule_name, a.rule_condition, a.reason, a.call,
+		       a.status, a.note, a.decided_by, a.decided_at, a.resumed_at, a.created_at
+		  FROM approval a
+		 WHERE a.task_id = $1 AND a.subject = 'action' AND a.status = 'rejected'
+		   AND NOT EXISTS (
+		       SELECT 1 FROM approval b
+		        WHERE b.task_id = a.task_id AND b.subject = 'action' AND b.status = 'approved'
+		          AND b.decided_at > a.decided_at
+		          AND b.call->>'tool' = a.call->>'tool' AND b.call->'arguments' = a.call->'arguments')
+		 ORDER BY a.created_at`, taskID)
 	if err != nil {
 		return nil, fmt.Errorf("读取任务 %s 人驳回的申请: %w", taskID, err)
 	}
@@ -257,6 +270,18 @@ func (s *Store) RejectedCalls(ctx context.Context, taskID string) ([]approval.Re
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// liftedByLaterApproval 报告一次被驳回的申请是否已被其后的批准解除：同一任务里同一次调用在它
+// 之后（按决定的时间）获准。
+func liftedByLaterApproval(all []approval.Request, rejected approval.Request) bool {
+	for _, later := range all {
+		if later.Status == approval.StatusApproved && later.DecidedAt != nil && rejected.DecidedAt != nil &&
+			later.DecidedAt.After(*rejected.DecidedAt) && later.Call.Equal(rejected.Call) {
+			return true
+		}
+	}
+	return false
 }
 
 // withMetadataKey 在节点的扩展元数据里设一个键（其余键保留）。

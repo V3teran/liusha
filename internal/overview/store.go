@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/V3teran/liusha/internal/finding"
+	"github.com/V3teran/liusha/internal/llminvocation"
 )
 
 // Store 读概览快照。
@@ -185,7 +186,7 @@ func findingClasses(ctx context.Context, tx pgx.Tx) ([]ClassCount, error) {
 	return out, nil
 }
 
-const usageColumns = `count(*), count(*) FILTER (WHERE error_message <> ''),
+var usageColumns = `count(*), count(*) FILTER (WHERE ` + llminvocation.FailedPredicate("") + `),
 	coalesce(sum(in_tokens), 0), coalesce(sum(out_tokens), 0), coalesce(sum(cached_tokens), 0)`
 
 func dailyUsage(ctx context.Context, tx pgx.Tx, since time.Time, loc *time.Location, window int) ([]DailyUsage, error) {

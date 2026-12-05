@@ -114,14 +114,15 @@ func (e *Engine) completeAccounting(
 	if e.thoughts != nil {
 		onThoughtDelta, onThinkingDelta = e.thoughts.Delta, e.thoughts.ThinkingDelta
 	}
-	// 追问不带工具：它要的都在刚才的对话里。ReActConfig.SystemPrompt 会排到初始历史之后，
-	// 所以系统提示直接放进历史、排在最前（见 followUpHistory）。
+	// 追问不带工具：它要的都在刚才的对话里。接着第一轮的对话、系统提示仍是这一份，追问
+	// 作为新的用户消息接在后面。
 	followUp := runtime.NewReActRuntime()
 	next, err := followUp.Run(ctx, &runtime.ReActConfig{
 		Objective:             accountingFollowUp(problems),
+		SystemPrompt:          systemPrompt,
 		LLMProvider:           provider,
 		MaxIterations:         e.maxIt,
-		InitialHistory:        followUpHistory(first.MessageHistory, systemPrompt),
+		InitialHistory:        first.MessageHistory,
 		OnThoughtDelta:        onThoughtDelta,
 		OnThinkingDelta:       onThinkingDelta,
 		MessageModifierChain:  runtime.NewCompactionChain(e.contextBudget(ctx), "planner", e.distiller, e.compactionTimeouts),
@@ -164,26 +165,6 @@ func accountingFollowUp(problems []planningProblem) string {
 		fmt.Fprintf(&b, "- %s：%s\n", problem.handle, problem.message)
 	}
 	return b.String()
-}
-
-// followUpHistory 是追问的初始消息历史：系统提示仍在最前（沿用第一轮实际发出去的那一份，
-// 压缩过的也是它），随后是第一轮的全部往来。
-func followUpHistory(history []llm.Message, systemPrompt string) []llm.Message {
-	out := make([]llm.Message, 0, len(history)+1)
-	for _, m := range history {
-		if m.Role == llm.RoleSystem {
-			out = append(out, m)
-		}
-	}
-	if len(out) == 0 {
-		out = append(out, llm.Message{Role: llm.RoleSystem, Content: systemPrompt})
-	}
-	for _, m := range history {
-		if m.Role != llm.RoleSystem {
-			out = append(out, m)
-		}
-	}
-	return out
 }
 
 // absorb 把追问这次运行的用量与耗时并进首轮：时间线上这一轮的用量与「等了多久」是两次

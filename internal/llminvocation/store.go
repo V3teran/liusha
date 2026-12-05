@@ -285,7 +285,7 @@ type ListFilter struct {
 	ConversationID string
 	Role           string     // 精确匹配调用者角色；空 = 不筛
 	Model          string     // 精确匹配模型名；空 = 不筛
-	OnlyErr        bool       // true = 只看失败调用（error_message 非空）
+	OnlyErr        bool       // true = 只看失败调用（见 FailedPredicate：有错误、且不是调用方主动取消）
 	Start          *time.Time // created_at >= Start；nil = 不限
 	End            *time.Time // created_at <= End；nil = 不限
 	Search         string     // 全局搜索：匹配 task_id/conversation_id/assignment_id；空 = 不筛
@@ -321,7 +321,7 @@ func (f ListFilter) where() (conds []string, args []any) {
 		add("li.model = $%d", f.Model)
 	}
 	if f.OnlyErr {
-		conds = append(conds, "li.error_message <> ''")
+		conds = append(conds, FailedPredicate("li."))
 	}
 	if f.Start != nil {
 		add("li.created_at >= $%d", *f.Start)

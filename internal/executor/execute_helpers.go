@@ -12,7 +12,6 @@ import (
 	"github.com/V3teran/liusha/internal/constraint"
 	executorcontract "github.com/V3teran/liusha/internal/executor/contract"
 	"github.com/V3teran/liusha/internal/explorationgraph"
-	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/reasoning"
@@ -94,7 +93,9 @@ func (e *Engine) prepareReActTools() []registry.Tool {
 	return tools
 }
 
-// buildReActConfigWithMonitoring 构建带监控回调的 ReAct 配置
+// buildReActConfigWithMonitoring 构建带监控回调的 ReAct 配置。人已决定了这个动作的审批时
+// （ac.decision）这次运行从断点继续：不给目标——它已在挂起时的对话里，由引擎在配置就绪后接上
+// （见 resume）。
 func (e *Engine) buildReActConfigWithMonitoring(
 	ctx context.Context,
 	action explorationgraph.Node,
@@ -103,21 +104,22 @@ func (e *Engine) buildReActConfigWithMonitoring(
 	tools []registry.Tool,
 	own *ownership,
 	ac *approvalContext,
-	resumption *explorationgraph.Resumption,
-	resumed string,
 ) (*runtime.ReActConfig, error) {
-	// 读不到认领的线索时照常执行，只是不带这一节：把读失败上抛会让这个动作按执行故障收场，
-	// 白跑一趟——线索虽然会重新回到待深挖，这一轮的执行却浪费了。run 被打断的情形原样交还。
-	leads, err := e.pursuedLeadLines(ctx, action)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, err
+	objective := ""
+	if ac.decision == nil {
+		// 读不到认领的线索时照常执行，只是不带这一节：把读失败上抛会让这个动作按执行故障收场，
+		// 白跑一趟——线索虽然会重新回到待深挖，这一轮的执行却浪费了。run 被打断的情形原样交还。
+		leads, err := e.pursuedLeadLines(ctx, action)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			e.logger.Warn().Err(err).Str("action_id", action.ID).Msg("读取认领的线索失败，本动作不带线索执行")
 		}
-		e.logger.Warn().Err(err).Str("action_id", action.ID).Msg("读取认领的线索失败，本动作不带线索执行")
-	}
-	objective := actionObjective(action, actionContent, goal, leads)
-	if ac.interrupted != nil {
-		objective += interruptedApprovalNote(*ac.interrupted)
+		objective = actionObjective(action, actionContent, goal, leads)
+		if ac.interrupted != nil {
+			objective += interruptedApprovalNote(*ac.interrupted)
+		}
 	}
 	systemPrompt, err := constraint.Append(ctx, e.buildSystemPrompt(tools), e.constraints)
 	if err != nil {
@@ -125,16 +127,6 @@ func (e *Engine) buildReActConfigWithMonitoring(
 	}
 	if block := approval.RenderRules(ac.rules); block != "" && systemPrompt != "" {
 		systemPrompt += "\n\n" + block
-	}
-	var history []llm.Message
-	if resumption != nil {
-		// 从挂起处继续：系统提示放进历史最前（ReActConfig.SystemPrompt 会排在初始历史之后），
-		// 人的决定补在挂起的那个 approval_request 调用之后。
-		history, err = resumeHistory(resumption.Checkpoint, systemPrompt, resumed)
-		if err != nil {
-			return nil, err
-		}
-		objective, systemPrompt = resumeObjective, ""
 	}
 
 	// 获取 LLM Provider
@@ -159,7 +151,6 @@ func (e *Engine) buildReActConfigWithMonitoring(
 	config := &runtime.ReActConfig{
 		Objective:                  objective,
 		SystemPrompt:               systemPrompt,
-		InitialHistory:             history,
 		LLMProvider:                provider,
 		MaxIterations:              e.maxIt,
 		MaxConsecutiveToolFailures: 10, // 连续工具失败止损阈值（单机制：runtime 内置，执行链路容忍中档）

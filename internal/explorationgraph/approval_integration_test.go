@@ -144,6 +144,67 @@ func TestApprovalPostgres(t *testing.T) {
 		assert.Nil(t, again, "每个决定至多续跑一次")
 	})
 
+	t.Run("人的最新决定作数：同一次调用后来又被批准，先前的驳回不再列", func(t *testing.T) {
+		const (
+			first  = "6c2f6a9e-2222-4222-8222-000000000011"
+			second = "6c2f6a9e-2222-4222-8222-000000000012"
+			third  = "6c2f6a9e-2222-4222-8222-000000000013"
+			fourth = "6c2f6a9e-2222-4222-8222-000000000014"
+			fifth  = "6c2f6a9e-2222-4222-8222-000000000015"
+			sixth  = "6c2f6a9e-2222-4222-8222-000000000016"
+		)
+		suspendCall := func(id string, source SourceType, args string) approval.Request {
+			t.Helper()
+			action(id, source)
+			req, err := store.SuspendForApproval(ctx, taskID, id, runID, approval.Draft{
+				Rule: rule, Reason: "要改一条数据", Call: &approval.Call{Tool: "echo", Arguments: json.RawMessage(args)},
+			})
+			require.NoError(t, err)
+			return req
+		}
+		// 决定的先后按决定时刻比：两次决定之间留出可分辨的间隔
+		decideLater := func(id string, d ApprovalDecision) {
+			t.Helper()
+			time.Sleep(5 * time.Millisecond)
+			_, err := decide(id, d)
+			require.NoError(t, err)
+		}
+		listed := func(r approval.Request) bool {
+			t.Helper()
+			rejected, err := store.RejectedCalls(ctx, taskID)
+			require.NoError(t, err)
+			for _, got := range rejected {
+				if got.ID == r.ID {
+					return true
+				}
+			}
+			return false
+		}
+
+		// 同一次调用（参数按 JSON 的意思相同，键的先后不算）：先驳回、后批准
+		turnedDown := suspendCall(first, SourcePlanner, `{"id":81,"note":"x"}`)
+		decideLater(turnedDown.ID, ApprovalDecision{By: "user:admin", Note: "先不做"})
+		assert.True(t, listed(turnedDown), "驳回之后列在人驳回的操作里")
+		allowed := suspendCall(second, SourceUser, `{"note":"x","id":81}`)
+		decideLater(allowed.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		assert.False(t, listed(turnedDown), "后来又被批准：先前的驳回不再作数")
+
+		// 批准的是另一次调用（参数不同）：解除不了驳回
+		turnedDown = suspendCall(third, SourcePlanner, `{"id":82}`)
+		decideLater(turnedDown.ID, ApprovalDecision{By: "user:admin", Note: "不做"})
+		other := suspendCall(fourth, SourceUser, `{"id":820}`)
+		decideLater(other.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		assert.True(t, listed(turnedDown), "批准的是另一次调用：驳回照旧作数")
+
+		// 反过来：批准之后同一次调用又被驳回，以最后一次为准
+		approved := suspendCall(fifth, SourceUser, `{"id":83}`)
+		decideLater(approved.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		assert.False(t, listed(approved), "批准不是驳回")
+		overruled := suspendCall(sixth, SourcePlanner, `{"id":83}`)
+		decideLater(overruled.ID, ApprovalDecision{By: "user:admin", Note: "改主意了"})
+		assert.True(t, listed(overruled), "后来的驳回作数")
+	})
+
 	t.Run("目标调整撤回等批准的规划动作，审批随之收回", func(t *testing.T) {
 		const id = "6c2f6a9e-2222-4222-8222-000000000003"
 		action(id, SourcePlanner)

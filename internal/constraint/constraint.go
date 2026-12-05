@@ -127,18 +127,3 @@ func CitedIn(block, code string) bool {
 		return strings.Contains(block, "\n- "+code+"：")
 	}
 }
-
-// Cites 报告 code 是否指向一条生效的约束（通用约束编号或 BatchCode）：监察者以违反约束
-// 否决动作时必须引用一条真实存在的约束。
-func Cites(standing []Standing, batch, code string) bool {
-	code = strings.TrimSpace(code)
-	if code == BatchCode {
-		return strings.TrimSpace(batch) != ""
-	}
-	for _, c := range standing {
-		if c.Enabled && c.Code == code {
-			return true
-		}
-	}
-	return false
-}

@@ -17,9 +17,9 @@ import (
 type ToolResult struct {
 	Output string
 	Error  string // 工具错误的人类可读文本（非 Go error，不中断 ReAct 循环）
-	// Suspend 非空表示工具要求挂起本次运行、等外部输入后再继续：运行时执行完同一步的其余调用
-	// 后结束循环（不请模型收尾），这个调用的结果不写进历史——继续时由调用方补上。内容原样交给
-	// 调用方（ReActResult.Suspension）；Output 只是给审计与时间线看的说明。
+	// Suspend 非空表示工具要求挂起本次运行、等外部输入后再接着跑：运行时执行完同一步的其余
+	// 调用后结束循环（不请模型收尾），这个调用的结果不写进历史。内容原样交给调用方
+	// （ReActResult.Suspension.Payload），说明它在等什么；Output 只是给审计与时间线看的说明。
 	Suspend json.RawMessage
 }
 

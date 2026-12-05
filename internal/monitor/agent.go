@@ -18,6 +18,7 @@ import (
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
+	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/monitor/metrics"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
@@ -258,7 +259,8 @@ func (a *Agent) evaluationFailure(err error, phase string) error {
 		a.logger.Error().Err(err).Str("phase", phase).Msg("模型配置错误，监察无法继续")
 		return err
 	}
-	a.logger.Error().Err(err).Str("phase", phase).Msg("评估失败（继续运行）")
+	// 本轮运行收尾（收敛、停驻、停止）时在途的评估被取消，不是失败
+	logx.ErrorUnlessCanceled(a.logger, err).Err(err).Str("phase", phase).Msg("评估失败（继续运行）")
 	return nil
 }
 

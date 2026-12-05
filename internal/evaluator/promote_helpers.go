@@ -114,6 +114,7 @@ func (g *PromotionGate) executeLLMJudge(
 		Evidence:   res.Evidence,
 		Replay:     func(rctx context.Context) (Result, error) { return replay(rctx, "judge") },
 		Confirmed:  confirmed,
+		Approval:   a.Approval,
 	})
 	if err != nil {
 		return Verdict{}, fmt.Errorf("%w: verifier: LLM 判定失败（本次未出结论，不回退机器）: %w",

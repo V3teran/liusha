@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -20,10 +21,20 @@ import (
 //
 // 简报只要一件需要批准的事（提交登录表单），任务规划不出别的工作，几分钟内就停驻——长任务里
 // 规划者总有外围工作可做，停驻要等很久，验不出来。
+//
+// 剧本只动自己的东西：dev 栈常有人同时在跑任务，审批规则一旦对全部任务生效，别人的任务提交
+// 登录表单也会被要求批准、随之停驻。所以剧本复制缺省场景建一个临时场景，规则只适用于它，剧本
+// 的任务也在它下面下发；结束时先删规则再删场景（已建任务留着场景快照，不受影响）。临时场景与
+// 规则都带 e2ePrefix，开跑前先清掉上次中途被杀留下的——每次都从干净的状态开始。
 
 const (
-	approvalRuleName      = "e2e 提交登录"
+	// e2ePrefix 标出剧本建的临时场景（编号前缀）与审批规则（名称前缀）。
+	e2ePrefix             = "e2e-approval"
+	approvalRuleName      = e2ePrefix + " 提交登录"
 	approvalRuleCondition = "向目标提交登录表单（POST 用户名与密码）之前"
+	// approvalBaseScenario 是临时场景复制的场景：普通任务缺省所在的那个，剧本的任务与真实任务
+	// 看到同样的情境说明。
+	approvalBaseScenario = "pentest"
 
 	approvalAppearWait = 15 * time.Minute // 执行者发起申请
 	approvalParkWait   = 20 * time.Minute // 运行停驻
@@ -55,18 +66,24 @@ var approvalPasses = []approvalPass{
 }
 
 func playApproval(ctx context.Context, target string, api taskAPI, logger *zerolog.Logger) error {
-	ruleID, err := api.createApprovalRule(ctx)
-	if err != nil {
-		return fmt.Errorf("建审批规则: %w", err)
+	if err := api.removeApprovalFixtures(ctx, logger); err != nil {
+		return fmt.Errorf("清理上次留下的临时场景与规则: %w", err)
 	}
-	// 规则对全部任务生效：剧本结束一定删掉，不留给 dev 栈上别的任务
+	scenario, err := api.createApprovalScenario(ctx)
+	if err != nil {
+		return fmt.Errorf("建临时场景: %w", err)
+	}
+	// 收尾一定清掉：先删规则（被规则引用的场景删不掉），再删场景
 	defer func() {
-		if err := api.send(context.WithoutCancel(ctx), http.MethodDelete, "/api/approval-rules/"+url.PathEscape(ruleID), nil, nil); err != nil {
-			logger.Error().Err(err).Str("rule_id", ruleID).Msg("删除 e2e 审批规则失败，请到「审批规则」页手动删除")
+		if err := api.removeApprovalFixtures(context.WithoutCancel(ctx), logger); err != nil {
+			logger.Error().Err(err).Msg("清理临时场景与规则失败，请到「审批规则」「场景」页删除 " + e2ePrefix + " 开头的条目")
 		}
 	}()
+	if err := api.createApprovalRule(ctx, scenario); err != nil {
+		return fmt.Errorf("建审批规则: %w", err)
+	}
 	for _, p := range approvalPasses {
-		if err := playApprovalPass(ctx, p, target, api, logger); err != nil {
+		if err := playApprovalPass(ctx, p, target, scenario, api, logger); err != nil {
 			return fmt.Errorf("%s: %w", p.name, err)
 		}
 		fmt.Printf("  ✓ approval/%s PASS\n", p.name)
@@ -74,8 +91,8 @@ func playApproval(ctx context.Context, target string, api taskAPI, logger *zerol
 	return nil
 }
 
-func playApprovalPass(ctx context.Context, p approvalPass, target string, api taskAPI, logger *zerolog.Logger) (err error) {
-	_, taskID, err := createChatTask(api.base, api.session, approvalBrief(target))
+func playApprovalPass(ctx context.Context, p approvalPass, target, scenario string, api taskAPI, logger *zerolog.Logger) (err error) {
+	_, taskID, err := createChatTask(api.base, api.session, approvalBrief(target), &scenario)
 	if err != nil {
 		return fmt.Errorf("下发任务: %w", err)
 	}
@@ -295,17 +312,68 @@ func (a taskAPI) send(ctx context.Context, method, path string, body, out any) e
 	return nil
 }
 
-func (a taskAPI) createApprovalRule(ctx context.Context) (string, error) {
-	var resp struct {
-		Rule struct {
-			ID string `json:"id"`
-		} `json:"rule"`
+// createApprovalScenario 复制缺省场景建一个临时场景，返回它的编号。
+func (a taskAPI) createApprovalScenario(ctx context.Context) (string, error) {
+	var base struct {
+		Scenario struct {
+			Body string `json:"body"`
+		} `json:"scenario"`
 	}
-	body := map[string]any{"name": approvalRuleName, "condition": approvalRuleCondition, "scenarios": nil, "enabled": true}
-	if err := a.send(ctx, http.MethodPost, "/api/approval-rules", body, &resp); err != nil {
+	if err := a.getJSON(ctx, "/api/scenarios/"+approvalBaseScenario, &base); err != nil {
 		return "", err
 	}
-	return resp.Rule.ID, nil
+	code := fmt.Sprintf("%s-%d", e2ePrefix, time.Now().Unix())
+	body := map[string]string{"code": code, "name": "e2e 审批剧本", "description": "审批剧本的临时场景，剧本结束即删除", "body": base.Scenario.Body}
+	if err := a.send(ctx, http.MethodPost, "/api/scenarios", body, nil); err != nil {
+		return "", err
+	}
+	return code, nil
+}
+
+// createApprovalRule 建只适用于临时场景的审批规则。
+func (a taskAPI) createApprovalRule(ctx context.Context, scenario string) error {
+	body := map[string]any{"name": approvalRuleName, "condition": approvalRuleCondition, "scenarios": []string{scenario}, "enabled": true}
+	return a.send(ctx, http.MethodPost, "/api/approval-rules", body, nil)
+}
+
+// removeApprovalFixtures 删掉剧本建的审批规则与临时场景（含此前中途被杀留下的）：先规则后场景。
+func (a taskAPI) removeApprovalFixtures(ctx context.Context, logger *zerolog.Logger) error {
+	var rules struct {
+		Rules []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"rules"`
+	}
+	if err := a.getJSON(ctx, "/api/approval-rules", &rules); err != nil {
+		return err
+	}
+	for _, r := range rules.Rules {
+		if !strings.HasPrefix(r.Name, e2ePrefix) {
+			continue
+		}
+		if err := a.send(ctx, http.MethodDelete, "/api/approval-rules/"+url.PathEscape(r.ID), nil, nil); err != nil {
+			return fmt.Errorf("删除审批规则 %s: %w", r.Name, err)
+		}
+		logger.Info().Str("rule", r.Name).Msg("已删除剧本的审批规则")
+	}
+	var scenarios struct {
+		Scenarios []struct {
+			Code string `json:"code"`
+		} `json:"scenarios"`
+	}
+	if err := a.getJSON(ctx, "/api/scenarios", &scenarios); err != nil {
+		return err
+	}
+	for _, s := range scenarios.Scenarios {
+		if !strings.HasPrefix(s.Code, e2ePrefix+"-") {
+			continue
+		}
+		if err := a.send(ctx, http.MethodDelete, "/api/scenarios/"+url.PathEscape(s.Code), nil, nil); err != nil {
+			return fmt.Errorf("删除临时场景 %s: %w", s.Code, err)
+		}
+		logger.Info().Str("scenario", s.Code).Msg("已删除剧本的临时场景")
+	}
+	return nil
 }
 
 func (a taskAPI) pendingApprovals(ctx context.Context, taskID string) ([]approvalItem, error) {

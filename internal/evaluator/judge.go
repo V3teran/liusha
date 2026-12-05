@@ -34,13 +34,15 @@ import (
 type ReplayFunc func(ctx context.Context) (Result, error)
 
 // JudgeInput 是一次判定的输入：被验证的假设、它的复现配方、机器预跑证据、评估者可调用的重放，
-// 以及本任务已坐实的结果——评估者据它判断本次坐实是不是其中某一条的再次确认。
+// 本任务已坐实的结果——评估者据它判断本次坐实是不是其中某一条的再次确认——以及人对这份配方
+// 复现的批准。
 type JudgeInput struct {
 	Hypothesis string          // 被验证的假设陈述
 	Recipe     json.RawMessage // 复现配方（信封）
 	Evidence   json.RawMessage // 机器预跑证据
 	Replay     ReplayFunc      // 评估者可调用的机器重放（nil = 没有通道）
 	Confirmed  []ConfirmedResult
+	Approval   *approval.Request // 人批准这份配方复现的那次审批（nil = 没经人批准）
 }
 
 // LLMJudge 是晋升门的语义判定器接口（ReAct 实现 + 测试 stub）。
@@ -303,8 +305,8 @@ func verdictNarrative(v Verdict) string {
 	return head + "\n\n理由：" + v.Reasoning
 }
 
-// buildObjective 组装判定输入：只陈述被验证的事实——假设陈述、复现配方、机器预跑证据，以及
-// 本任务已坐实的结果。怎样取证、证据怎样读、怎样判由章程与判定契约说明。
+// buildObjective 组装判定输入：只陈述被验证的事实——假设陈述、复现配方、机器预跑证据、人对
+// 这份配方复现的批准，以及本任务已坐实的结果。怎样取证、证据怎样读、怎样判由章程与判定契约说明。
 func (j *RouterJudge) buildObjective(in JudgeInput) string {
 	var sb strings.Builder
 	sb.WriteString("## 待验证的假设\n")
@@ -317,11 +319,26 @@ func (j *RouterJudge) buildObjective(in JudgeInput) string {
 	sb.WriteString(stringOrEmpty(in.Recipe))
 	sb.WriteString("\n\n## 机器预跑证据\n")
 	sb.WriteString(stringOrEmpty(in.Evidence))
+	if in.Approval != nil {
+		sb.WriteString("\n\n")
+		sb.WriteString(renderApproval(*in.Approval))
+	}
 	if confirmed := renderConfirmedResults(in.Confirmed); confirmed != "" {
 		sb.WriteString("\n\n")
 		sb.WriteString(confirmed)
 	}
 	return sb.String()
+}
+
+// renderApproval 陈述人对这份配方复现的批准：依据哪条审批规则、批准的对象、人的附言。
+func renderApproval(r approval.Request) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## 人的批准\n依据审批规则 %s「%s」（%s），人批准了按上面的复现配方复现：批准的是这份配方。",
+		r.RuleCode, r.RuleName, r.RuleCondition)
+	if note := strings.TrimSpace(r.Note); note != "" {
+		b.WriteString("\n附言：" + note)
+	}
+	return b.String()
 }
 
 // systemPrompt 组装评估者 system prompt：

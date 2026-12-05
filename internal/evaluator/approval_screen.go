@@ -15,7 +15,8 @@ import (
 // 所以评估者在复现之前再核对一遍：配方含规则所指的操作、而这条假设没经人批准的，转给人决定，
 // 人批准之前不复现。拿不准算属于：默认拒绝，交给人。核对本身失败的，这一轮不复现。
 
-// RecipeScreen 在复现之前核对配方（见本文件开头）。
+// RecipeScreen 在复现之前核对配方（见本文件开头）。只核对没经人批准的假设：经人批准的由调用方
+// 跳过。
 type RecipeScreen interface {
 	// ScreenRecipe 返回要替这条假设补上的审批；不需要人批准时返回 nil。
 	ScreenRecipe(ctx context.Context, claim Claim) (*approval.Draft, error)
@@ -26,11 +27,11 @@ const screenSystemPrompt = `你在复现一条主张之前做一次核对：复�
 只输出一个 JSON 对象：{"rule": "规则编号；配方里没有任何规则所指的操作时为空串", "reason": "配方里哪一步属于这条规则、为什么（rule 为空时写空串）"}
 配方里有多处操作属于规则时，写最先遇到的那一条规则。拿不准是否属于时按属于处理——由人决定。`
 
-// ScreenRecipe 实现 RecipeScreen：没有适用的规则、或这条假设已经人批准时不核对；否则请模型
-// 对照规则读配方。模型的回复取不出、或引用了不存在的规则，按评估环节没跑通处理
-// （ErrJudgeUnavailable）：核对不了就不复现。
+// ScreenRecipe 实现 RecipeScreen：没有适用的规则时不核对；否则请模型对照规则读配方。模型的
+// 回复取不出、或引用了不存在的规则，按评估环节没跑通处理（ErrJudgeUnavailable）：核对不了就
+// 不复现。
 func (j *RouterJudge) ScreenRecipe(ctx context.Context, claim Claim) (*approval.Draft, error) {
-	if claim.Approved || j.approvalRules == nil {
+	if j.approvalRules == nil {
 		return nil, nil
 	}
 	rules, err := j.approvalRules(ctx)

@@ -66,9 +66,34 @@ func TestApprovalRequestTool_ValidatesAndSuspends(t *testing.T) {
 	assert.JSONEq(t, `{"id":7}`, string(s.Call.Arguments))
 }
 
-// 挂起落图：动作转入待批准、带审批 ID，审批存下调用与对话历史；人批准后动作回到待执行，
-// 重新认领时取走被批准的调用（至多一次），系统原样执行，结果补在挂起的那个调用之后、
-// 系统提示换成新组装的。
+// suspendedOnApproval 跑一次被 approval_request 挂起的运行，返回挂起的结果（检查点由运行时
+// 交出）：模型先直接调一次 echo，再申请批准另一次 echo 调用，运行停在这次申请上。
+func suspendedOnApproval(t *testing.T, systemPrompt, reason string) *runtime.ReActResult {
+	t.Helper()
+	args, err := json.Marshal(map[string]any{
+		"rule": "H1", "reason": reason, "tool": "echo", "arguments": json.RawMessage(`{"id":7}`),
+	})
+	require.NoError(t, err)
+	provider := &scriptedProvider{responses: []llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "call-1", Name: "echo", Arguments: json.RawMessage(`{"id":1}`)}}},
+		{ToolCalls: []llm.ToolCall{{ID: "call-9", Name: approvalRequestName, Arguments: args}}},
+	}}
+	rt := runtime.NewReActRuntime()
+	require.NoError(t, rt.RegisterTool(&echoTool{}))
+	require.NoError(t, rt.RegisterTool(&approvalRequestTool{rules: testRules, tools: map[string]bool{"echo": true}}))
+	result, err := rt.Run(context.Background(), &runtime.ReActConfig{
+		Objective: "## 动作指令\n改数据", SystemPrompt: systemPrompt, LLMProvider: provider,
+		OutputCheck: outputCheckFor(&approvalContext{rules: testRules}),
+	})
+	require.NoError(t, err)
+	require.Equal(t, runtime.ReActStatusSuspended, result.Status, "模型申请批准，运行停在这次申请上")
+	require.NotEmpty(t, result.Suspension.Checkpoint)
+	return result
+}
+
+// 挂起落图：动作转入待批准、带审批 ID，审批存下调用与检查点；人批准后动作回到待执行，重新
+// 认领时取走被批准的调用（至多一次），系统原样执行，结果作为挂起的那个调用的结果交回、
+// 系统提示换成新组装的——挂着之前做过的都在对话里。
 func TestSuspendApproveResume(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
 	ctx := context.Background()
@@ -84,18 +109,7 @@ func TestSuspendApproveResume(t *testing.T) {
 	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop(),
 		OnApproval: func(_ context.Context, r approval.Request) { notified = append(notified, r) }})
 
-	payload, err := json.Marshal(approvalSuspension{Rule: testRules[0], Reason: "要改一条测试数据",
-		Call: approval.Call{Tool: "echo", Arguments: json.RawMessage(`{"id":7}`)}})
-	require.NoError(t, err)
-	suspended := &runtime.ReActResult{
-		Status: runtime.ReActStatusSuspended,
-		MessageHistory: []llm.Message{
-			{Role: llm.RoleSystem, Content: "旧系统提示"},
-			{Role: llm.RoleUser, Content: "## 动作指令\n改数据"},
-			{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "call-9", Name: approvalRequestName, Arguments: payload}}},
-		},
-		Suspension: &runtime.Suspension{ToolCallID: "call-9", ToolName: approvalRequestName, Payload: payload},
-	}
+	suspended := suspendedOnApproval(t, "旧系统提示", "要改一条测试数据")
 	action, err := graph.GetNode(ctx, "act-1")
 	require.NoError(t, err)
 	require.NoError(t, e.suspend(ctx, *action, suspended))
@@ -116,36 +130,45 @@ func TestSuspendApproveResume(t *testing.T) {
 	assert.Equal(t, 0, dispatchRank(*action, nil), "经人审过的动作带着断点在等，派发与用户指派同档")
 	holdAction(t, graph, taskID, "act-1")
 
-	_, res, err := e.prepareApproval(ctx, *action)
+	ac, err := e.prepareApproval(ctx, *action)
 	require.NoError(t, err)
-	require.NotNil(t, res, "批准后重新认领，取走被批准的调用")
+	require.NotNil(t, ac.decision, "批准后重新认领，人已决定的审批等着续跑")
+	assert.Nil(t, ac.interrupted)
+
+	// 一切就绪之后才取走决定：取走了就一定续跑，被批准的调用经运行时原样执行一次
 	echo := &echoTool{}
-	observation := e.decisionResult(ctx, []registry.Tool{echo}, res)
+	rt := runtime.NewReActRuntime()
+	require.NoError(t, rt.RegisterTool(echo))
+	continued := &scriptedProvider{responses: []llm.Response{{Content: outputJSON}}}
+	config := &runtime.ReActConfig{SystemPrompt: "新系统提示", LLMProvider: continued, OutputCheck: outputCheck}
+	require.NoError(t, e.resume(ctx, rt, *action, config))
 	require.Len(t, echo.calls, 1, "被批准的调用原样执行一次")
 	assert.JSONEq(t, `{"id":7}`, string(echo.calls[0]))
-	assert.Contains(t, observation, "只改这一条", "人的批注交还执行者")
-	assert.Contains(t, observation, `执行了 {"id":7}`)
 
-	history, err := resumeHistory(res.Checkpoint, "新系统提示", observation)
+	again, err := rt.Run(ctx, config)
 	require.NoError(t, err)
-	require.Len(t, history, 4)
-	assert.Equal(t, llm.Message{Role: llm.RoleSystem, Content: "新系统提示"}, history[0], "系统提示换成新组装的（约束与规则可能已改）")
-	assert.Equal(t, llm.RoleAssistant, history[2].Role)
-	assert.Equal(t, llm.Message{Role: llm.RoleTool, ToolCallID: "call-9", Content: observation}, history[3])
+	assert.Equal(t, runtime.ReActStatusSuccess, again.Status)
+	sent := continued.requests[0].Messages
+	require.Len(t, sent, 6)
+	assert.Equal(t, llm.Message{Role: llm.RoleSystem, Content: "新系统提示"}, sent[0], "系统提示换成新组装的（约束与规则可能已改）")
+	assert.Equal(t, "## 动作指令\n改数据", sent[1].Content, "目标还在，不重给")
+	assert.Equal(t, "执行了 {\"id\":1}", sent[3].Content, "挂着之前做过的都在")
+	assert.Equal(t, approvalRequestName, sent[4].ToolCalls[0].Name)
+	assert.Equal(t, llm.RoleTool, sent[5].Role)
+	assert.Equal(t, "call-9", sent[5].ToolCallID, "人的决定作为挂起的那个调用的结果交回")
+	assert.Contains(t, sent[5].Content, "只改这一条", "人的批注交还执行者")
+	assert.Contains(t, sent[5].Content, `执行了 {"id":7}`)
 
-	// 至多执行一次：再次认领时不再取到；之前的执行被中断时如实说明
-	_, again, err := e.prepareApproval(ctx, *action)
+	// 至多续跑一次：再次认领时决定已取走，之前的执行被中断时如实说明
+	settled, err := e.prepareApproval(ctx, *action)
 	require.NoError(t, err)
-	assert.Nil(t, again)
-	ac, _, err := e.prepareApproval(ctx, *action)
-	require.NoError(t, err)
-	require.NotNil(t, ac.interrupted)
-	assert.Contains(t, interruptedApprovalNote(*ac.interrupted), "不要再执行同一操作")
+	assert.Nil(t, settled.decision)
+	require.NotNil(t, settled.interrupted)
+	assert.Contains(t, interruptedApprovalNote(*settled.interrupted), "不要再执行同一操作")
 }
 
-// 驳回的是那一次调用而不是动作：动作同样回到待执行、断点保留，重新认领时调用不执行，交还的是
-// 人的理由，执行者从断点继续做完其余部分——驳回前这个动作做过的（包括此前批准执行过的调用的
-// 结果）都在对话历史里，不丢。
+// 驳回的是那一次调用而不是动作：动作同样回到待执行、断点保留，重新认领时调用不执行，交回的是
+// 人的理由，执行者从断点继续做完其余部分——驳回前这个动作做过的都在对话历史里，不丢。
 func TestSuspendRejectResume(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
 	ctx := context.Background()
@@ -160,18 +183,7 @@ func TestSuspendRejectResume(t *testing.T) {
 	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop(),
 		OnApproval: func(_ context.Context, r approval.Request) { notified = append(notified, r) }})
 
-	payload, err := json.Marshal(approvalSuspension{Rule: testRules[0], Reason: "再改一条",
-		Call: approval.Call{Tool: "echo", Arguments: json.RawMessage(`{"id":8}`)}})
-	require.NoError(t, err)
-	suspended := &runtime.ReActResult{
-		Status: runtime.ReActStatusSuspended,
-		MessageHistory: []llm.Message{
-			{Role: llm.RoleUser, Content: "## 动作指令\n改数据"},
-			{Role: llm.RoleTool, ToolCallID: "call-1", Content: "此前批准执行的结果：登录成功"},
-			{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "call-2", Name: approvalRequestName, Arguments: payload}}},
-		},
-		Suspension: &runtime.Suspension{ToolCallID: "call-2", ToolName: approvalRequestName, Payload: payload},
-	}
+	suspended := suspendedOnApproval(t, "", "再改一条")
 	action, err := graph.GetNode(ctx, "act-1")
 	require.NoError(t, err)
 	require.NoError(t, e.suspend(ctx, *action, suspended))
@@ -188,30 +200,107 @@ func TestSuspendRejectResume(t *testing.T) {
 	assert.Equal(t, "echo", rejected[0].Call.Tool)
 	holdAction(t, graph, taskID, "act-1")
 
-	_, res, err := e.prepareApproval(ctx, *action)
+	ac, err := e.prepareApproval(ctx, *action)
 	require.NoError(t, err)
-	require.NotNil(t, res, "驳回后重新认领，同样从断点继续")
+	require.NotNil(t, ac.decision, "驳回后重新认领，同样从断点继续")
 	echo := &echoTool{}
-	observation := e.decisionResult(ctx, []registry.Tool{echo}, res)
+	rt := runtime.NewReActRuntime()
+	require.NoError(t, rt.RegisterTool(echo))
+	continued := &scriptedProvider{responses: []llm.Response{{Content: outputJSON}}}
+	config := &runtime.ReActConfig{SystemPrompt: "新系统提示", LLMProvider: continued, OutputCheck: outputCheck}
+	require.NoError(t, e.resume(ctx, rt, *action, config))
+	_, err = rt.Run(ctx, config)
+	require.NoError(t, err)
 	assert.Empty(t, echo.calls, "驳回的调用不执行")
-	assert.Contains(t, observation, "不许再改")
-	assert.Contains(t, observation, "没有执行")
+	sent := continued.requests[0].Messages
+	require.Len(t, sent, 6)
+	assert.Equal(t, "执行了 {\"id\":1}", sent[3].Content, "驳回前做过的都在")
+	assert.Equal(t, llm.RoleTool, sent[5].Role)
+	assert.Equal(t, "call-9", sent[5].ToolCallID)
+	assert.Contains(t, sent[5].Content, "不许再改")
+	assert.Contains(t, sent[5].Content, "没有执行")
 
-	history, err := resumeHistory(res.Checkpoint, "新系统提示", observation)
+	ac, err = e.prepareApproval(ctx, *action)
 	require.NoError(t, err)
-	require.Len(t, history, 5)
-	assert.Equal(t, "此前批准执行的结果：登录成功", history[2].Content, "驳回前做过的都在")
-	assert.Equal(t, llm.Message{Role: llm.RoleTool, ToolCallID: "call-2", Content: observation}, history[4])
-
-	_, again, err := e.prepareApproval(ctx, *action)
-	require.NoError(t, err)
-	assert.Nil(t, again, "每个决定至多续跑一次")
-	ac, _, err := e.prepareApproval(ctx, *action)
-	require.NoError(t, err)
+	assert.Nil(t, ac.decision, "每个决定至多续跑一次")
 	require.NotNil(t, ac.interrupted)
 	note := interruptedApprovalNote(*ac.interrupted)
 	assert.Contains(t, note, "被驳回的申请")
 	assert.Contains(t, note, "不许再改")
+}
+
+// 读执行上下文不取走决定：约束、线索读不到时动作交还待执行，下一次认领照常续跑。取走只发生在
+// 续跑那一刻，且只有一次。
+func TestApprovalContext_DoesNotConsumeTheDecision(t *testing.T) {
+	graph := explorationgraph.NewMemoryStore()
+	ctx := context.Background()
+	open := explorationgraph.StateOpen
+	_, err := graph.CreateNode(ctx, explorationgraph.Node{
+		ID: "act-1", TaskID: "t-late", Kind: core.KindAction, State: &open, Content: json.RawMessage(`{"instruction":"改数据"}`),
+	})
+	require.NoError(t, err)
+	holdAction(t, graph, "t-late", "act-1")
+	var notified []approval.Request
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop(),
+		OnApproval: func(_ context.Context, r approval.Request) { notified = append(notified, r) }})
+	action, err := graph.GetNode(ctx, "act-1")
+	require.NoError(t, err)
+	require.NoError(t, e.suspend(ctx, *action, suspendedOnApproval(t, "", "要改一条测试数据")))
+	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified[0].ID, explorationgraph.ApprovalDecision{Approve: true}))
+	action, err = graph.GetNode(ctx, "act-1")
+	require.NoError(t, err)
+	holdAction(t, graph, "t-late", "act-1")
+
+	for range 2 {
+		ac, err := e.prepareApproval(ctx, *action)
+		require.NoError(t, err)
+		require.NotNil(t, ac.decision, "读上下文不动决定：交还待执行之后，下一次认领仍续得上")
+	}
+
+	echo := &echoTool{}
+	rt := runtime.NewReActRuntime()
+	require.NoError(t, rt.RegisterTool(echo))
+	config := &runtime.ReActConfig{LLMProvider: &scriptedProvider{}, OutputCheck: outputCheck}
+	require.NoError(t, e.resume(ctx, rt, *action, config))
+	require.Len(t, echo.calls, 1, "被批准的调用只执行这一次")
+	assert.Contains(t, config.Resume.Result, `执行了 {"id":7}`)
+
+	again := &runtime.ReActConfig{LLMProvider: &scriptedProvider{}, OutputCheck: outputCheck}
+	require.ErrorContains(t, e.resume(ctx, rt, *action, again), "已不待续跑", "决定已经取走，续不上第二次")
+	assert.Nil(t, again.Resume)
+	assert.Len(t, echo.calls, 1, "调用不重放")
+}
+
+// 人的最新决定作数：同一次调用先被驳回、后来又被批准，先前的驳回不再列进「人驳回的操作」。
+func TestRejectedCalls_LaterApprovalLiftsTheRejection(t *testing.T) {
+	graph := explorationgraph.NewMemoryStore()
+	ctx := context.Background()
+	const taskID = "t-lift"
+	open := explorationgraph.StateOpen
+	var notified []approval.Request
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop(),
+		OnApproval: func(_ context.Context, r approval.Request) { notified = append(notified, r) }})
+	for _, id := range []string{"act-rejected", "act-approved"} {
+		_, err := graph.CreateNode(ctx, explorationgraph.Node{
+			ID: id, TaskID: taskID, Kind: core.KindAction, State: &open, Content: json.RawMessage(`{"instruction":"改数据"}`),
+		})
+		require.NoError(t, err)
+		holdAction(t, graph, taskID, id)
+		action, err := graph.GetNode(ctx, id)
+		require.NoError(t, err)
+		require.NoError(t, e.suspend(ctx, *action, suspendedOnApproval(t, "", "要改一条测试数据")))
+	}
+	require.Len(t, notified, 2)
+
+	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified[0].ID, explorationgraph.ApprovalDecision{Note: "先不做"}))
+	rejected, err := graph.RejectedCalls(ctx, taskID)
+	require.NoError(t, err)
+	require.Len(t, rejected, 1, "驳回之后列在人驳回的操作里")
+
+	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified[1].ID, explorationgraph.ApprovalDecision{Approve: true}))
+	rejected, err = graph.RejectedCalls(ctx, taskID)
+	require.NoError(t, err)
+	assert.Empty(t, rejected, "同一次调用后来又被批准：先前的驳回不再作数")
 }
 
 // 假设的复现配方含规则所指的操作：以待批准写入并建审批——同一动作里批准过的调用不顶替，复现要

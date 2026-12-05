@@ -33,6 +33,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/repro"
@@ -95,8 +96,11 @@ type Claim struct {
 	Repro    json.RawMessage // 复现配方（信封）
 	Content  json.RawMessage // 坐实后写入结果节点的载荷（statement/impact/suggestion，与假设同名）
 	Priority string          // 优先级（取假设节点的）
-	// Approved 报告这条假设的复现配方已经人批准（带着审批 ID 回到待验证的）：复现前不再核对。
-	Approved bool
+	// ApprovalID 是人批准这份配方复现的那次审批（带着审批 ID 回到待验证的假设）：复现前不再核对。
+	// 空 = 没经人批准。
+	ApprovalID string
+	// Approval 是那次审批，验证开始时按 ApprovalID 读出：判定输入据它写明人批准了什么、依据哪条规则。
+	Approval *approval.Request
 }
 
 // Verdict 是 LLM 判定的两态结论字面量。

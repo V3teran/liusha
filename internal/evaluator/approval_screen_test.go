@@ -43,7 +43,8 @@ func TestScreenVerdict(t *testing.T) {
 	}
 }
 
-// 没有适用的规则、或这条假设已经人批准时不核对（也就不调用模型）；读不到规则时这一轮不开始。
+// 没有适用的规则时不核对（也就不调用模型）；读不到规则时这一轮不开始。经人批准的假设不核对，
+// 由评估者在调用之前跳过（见 TestAgent_HoldsGatedClaimBeforeReplay）。
 func TestRouterJudge_ScreenRecipeSkips(t *testing.T) {
 	ctx := context.Background()
 	judge := NewRouterJudge(nil, zerolog.Nop()) // 走到调用模型这一步会因路由为空而失败
@@ -55,12 +56,6 @@ func TestRouterJudge_ScreenRecipeSkips(t *testing.T) {
 	draft, err = judge.WithApprovalRules(func(context.Context) ([]approval.Rule, error) { return nil, nil }).ScreenRecipe(ctx, baseClaim())
 	require.NoError(t, err)
 	assert.Nil(t, draft, "没有适用的规则")
-
-	approved := baseClaim()
-	approved.Approved = true
-	draft, err = judge.WithApprovalRules(func(context.Context) ([]approval.Rule, error) { return screenRules, nil }).ScreenRecipe(ctx, approved)
-	require.NoError(t, err)
-	assert.Nil(t, draft, "已经人批准的配方不再核对")
 
 	_, err = judge.WithApprovalRules(func(context.Context) ([]approval.Rule, error) { return nil, errors.New("库故障") }).ScreenRecipe(ctx, baseClaim())
 	assert.ErrorIs(t, err, ErrContextUnavailable)
@@ -110,16 +105,30 @@ func TestAgent_HoldsGatedClaimBeforeReplay(t *testing.T) {
 	assert.Equal(t, approval.SubjectClaim, notified[0].Subject)
 	assert.Equal(t, approval.RequestedByEvaluator, notified[0].RequestedBy)
 
-	// 人批准后带着审批 ID 回到待验证：claimFromHypothesis 认出它已批准，不再核对
-	require.NoError(t, g.DecideApprovalInMemory(ctx, notified[0].ID, explorationgraph.ApprovalDecision{Approve: true}))
+	// 人批准后带着审批 ID 回到待验证：claimFromHypothesis 认出它已批准，不再核对；复现时判定输入
+	// 带上那次批准——依据的规则与人的附言，评估者据它守住批准的范围
+	require.NoError(t, g.DecideApprovalInMemory(ctx, notified[0].ID, explorationgraph.ApprovalDecision{Approve: true, Note: "只复现一次"}))
 	node, err = g.GetNode(ctx, claim.NodeID)
 	require.NoError(t, err)
 	back, err := a.claimFromHypothesis(*node)
 	require.NoError(t, err)
-	assert.True(t, back.Approved)
+	assert.Equal(t, notified[0].ID, back.ApprovalID)
+
+	judge := &recordingJudge{verdict: Verdict{Verdict: VerdictConfirmed}}
+	approvedRun := NewAgent(AgentConfig{TaskID: claim.TaskID, Gate: gateWith(&fakeGraphStore{}, replayer, &fakeClaimSink{}).WithJudge(judge),
+		EventBus: bus.New(ctx), Graph: g, Logger: zerolog.New(io.Discard),
+		Screen: fixedScreen{err: errors.New("已批准的不应再核对")}})
+	require.NoError(t, approvedRun.verifyObservation(ctx, claim.NodeID, back))
+	require.NotNil(t, judge.input.Approval)
+	assert.Equal(t, "H1", judge.input.Approval.RuleCode)
+	objective := NewRouterJudge(nil, zerolog.Nop()).buildObjective(judge.input)
+	assert.Contains(t, objective, "## 人的批准\n依据审批规则 H1「提交表单」（向目标提交表单之前）")
+	assert.Contains(t, objective, "附言：只复现一次")
+	assert.NotContains(t, NewRouterJudge(nil, zerolog.Nop()).buildObjective(JudgeInput{}), "人的批准")
+	replays := replayer.calls.Load()
 
 	failing := NewAgent(AgentConfig{TaskID: claim.TaskID, Gate: gate, EventBus: bus.New(ctx), Graph: g, Logger: zerolog.New(io.Discard),
 		Screen: fixedScreen{err: ErrJudgeUnavailable}})
 	assert.ErrorIs(t, failing.verifyObservation(ctx, claim.NodeID, claim), ErrJudgeUnavailable)
-	assert.Zero(t, replayer.calls.Load(), "核对不了就不复现")
+	assert.Equal(t, replays, replayer.calls.Load(), "核对不了就不复现")
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/registry"
@@ -24,12 +25,16 @@ import (
 // - 工具注册和调用（支持函数调用）
 // - 循环控制（最大迭代次数、提前终止）
 // - 消息压缩（超过上下文窗口时自动压缩历史）
+// - 挂起与接着跑（见 suspend.go）
 type ReActRuntime interface {
-	// Run 运行 ReAct 循环
+	// Run 运行 ReAct 循环：从头开始，或从一次挂起处接着跑（ReActConfig.Resume）
 	Run(ctx context.Context, config *ReActConfig) (*ReActResult, error)
 
 	// RegisterTool 注册工具
 	RegisterTool(tool registry.Tool) error
+
+	// ExecuteTool 在循环之外执行一次工具调用，口径与循环内相同
+	ExecuteTool(ctx context.Context, call llm.ToolCall) (string, error)
 }
 
 // ReActConfig 是 ReAct 运行时的配置
@@ -37,7 +42,8 @@ type ReActConfig struct {
 	// 目标（用户的原始请求）
 	Objective string
 
-	// 系统提示（可选，用于设定 Agent 角色）
+	// 系统提示（可选，用于设定 Agent 角色）。排在消息历史的最前。沿用的历史（InitialHistory）与
+	// 检查点（Resume）都不带系统提示：它每次运行现组装，只认这里给的。
 	SystemPrompt string
 
 	// LLM 提供者
@@ -46,8 +52,13 @@ type ReActConfig struct {
 	// 最大迭代次数（防止无限循环；<=0 = 不设限，上限由调用方配置唯一决定）
 	MaxIterations int
 
-	// 初始消息历史（可选，用于多轮对话）
+	// InitialHistory 是沿用的一段对话：接着它开始本次运行，Objective 作为新的用户消息接在
+	// 后面（如就刚才的对话追问一句）。其中的系统提示被忽略，见 SystemPrompt。
 	InitialHistory []llm.Message
+
+	// Resume 从一次挂起处接着跑；nil = 从头开始。给了它 Objective 必须留空——目标已在挂起时的
+	// 对话里；InitialHistory 也不能给。接着跑是一次新的运行：迭代上限与止损计数从头算。
+	Resume *Resume
 
 	// 提前终止条件（返回 true 时停止循环）
 	EarlyStopCondition func(thought string) bool
@@ -169,16 +180,28 @@ type ReActResult struct {
 	InternalError error
 
 	// Suspension 非 nil 表示本次运行被一个工具挂起（Status 为 ReActStatusSuspended）：没有终稿，
-	// MessageHistory 停在发起挂起的那条工具调用上、缺它的结果。调用方等到外部输入后，以这段
-	// 历史加上这个调用的结果作为 InitialHistory 继续。
+	// MessageHistory 停在发起挂起的那条工具调用上、缺它的结果。调用方保存它的 Checkpoint，
+	// 等到外部输入后以两者接着跑（ReActConfig.Resume）。
 	Suspension *Suspension
 }
 
-// Suspension 是一次挂起：哪个工具调用要求挂起，交给调用方的内容。
+// Suspension 是一次挂起：哪个工具调用要求挂起、它交给调用方的内容，与接着跑所需的检查点。
 type Suspension struct {
 	ToolCallID string
 	ToolName   string
-	Payload    json.RawMessage
+	// Payload 是挂起的工具交给调用方的内容：它在等什么、关于这次等待的说明，原样交出。
+	Payload json.RawMessage
+	// Checkpoint 是从这次挂起处接着跑所需的检查点，运行时生成：调用方原样保存，继续时经
+	// ReActConfig.Resume 交回。内容对调用方不透明。
+	Checkpoint json.RawMessage
+}
+
+// Resume 是从一次挂起处接着跑的输入（ReActConfig.Resume）。
+type Resume struct {
+	// Checkpoint 是挂起时交出的检查点（Suspension.Checkpoint），原样交回。
+	Checkpoint json.RawMessage
+	// Result 是外部输入：作为挂起的那个调用的工具结果交给模型。
+	Result string
 }
 
 // ReActStatus 执行状态
@@ -251,12 +274,24 @@ const (
 
 // Validate 验证配置的合法性
 func (c *ReActConfig) Validate() error {
-	if c.Objective == "" {
+	if c.Resume == nil && c.Objective == "" {
 		return fmt.Errorf("目标（Objective）不能为空")
 	}
 
 	if c.LLMProvider == nil {
 		return fmt.Errorf("LLM 提供者不能为空")
+	}
+
+	if c.Resume != nil {
+		if c.Objective != "" {
+			return fmt.Errorf("从挂起处接着跑（Resume）时不再给目标（Objective）：目标已在挂起时的对话里")
+		}
+		if len(c.InitialHistory) > 0 {
+			return fmt.Errorf("Resume 与 InitialHistory 不能同时给：历史已在检查点里")
+		}
+		if strings.TrimSpace(c.Resume.Result) == "" {
+			return fmt.Errorf("从挂起处接着跑（Resume）必须给出外部输入（Result）")
+		}
 	}
 
 	// 配了输出格式就必须给出验收：没有验收方，运行时无从判断终稿合不合格。

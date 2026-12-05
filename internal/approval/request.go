@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,8 +17,8 @@ const (
 	// SubjectAction：执行前申请，审的是执行者要执行的那一个工具调用；批准后系统原样执行它，
 	// 执行者从断点继续。
 	SubjectAction Subject = "action"
-	// SubjectClaim：执行者上报的假设，复现配方含有规则所指的操作，审的是配方——复现验证会
-	// 按它执行其中的操作，可能不止一次。
+	// SubjectClaim：假设的复现配方含有规则所指的操作，审的是配方——复现验证会按它执行其中的
+	// 操作，可能不止一次。执行者上报时申请，执行者没申请的由评估者在复现之前补上。
 	SubjectClaim Subject = "claim"
 )
 
@@ -48,6 +49,22 @@ type Call struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
+// Equal 报告两个调用是不是同一次调用：工具名相同，参数按 JSON 的意思相同（与键的先后、空白
+// 无关；参数不是合法 JSON 时按原文比）。
+func (c *Call) Equal(other *Call) bool {
+	if c == nil || other == nil {
+		return false
+	}
+	if c.Tool != other.Tool {
+		return false
+	}
+	var a, b any
+	if json.Unmarshal(c.Arguments, &a) != nil || json.Unmarshal(other.Arguments, &b) != nil {
+		return string(c.Arguments) == string(other.Arguments)
+	}
+	return reflect.DeepEqual(a, b)
+}
+
 // Request 是一次审批申请。
 type Request struct {
 	ID            string     `json:"id"`
@@ -72,8 +89,8 @@ type Request struct {
 type Draft struct {
 	Rule   Rule
 	Reason string
-	// Call 与 Checkpoint 只属于执行前的申请（SubjectAction）：要执行的调用，与挂起时的对话
-	// 历史（批准后执行者据此从断点继续）。
+	// Call 与 Checkpoint 只属于执行前的申请（SubjectAction）：要执行的调用，与挂起时运行时
+	// 交出的检查点（批准后执行者据此从断点继续）。
 	Call       *Call
 	Checkpoint json.RawMessage
 }

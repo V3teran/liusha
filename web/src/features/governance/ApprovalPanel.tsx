@@ -146,7 +146,7 @@ export function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
               : '这条假设不做复现，标为「无定论」；理由交给规划者，它不会按原方向重提。'
             : a.subject === 'action'
               ? '系统会按申请原样执行这一次调用，结果与批注交还执行者，从断点继续。'
-              : '假设进入验证：复现会按配方执行其中的操作，可能不止一次。'
+              : '假设进入验证：复现会按配方执行其中的操作，可能不止一次；配方之外的同类操作不做。'
         }
         submitLabel={rejecting ? '确认驳回' : '确认批准'}
         danger={rejecting}

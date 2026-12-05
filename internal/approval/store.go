@@ -19,7 +19,7 @@ type Item struct {
 	ConversationID string          `json:"conversation_id,omitempty"`
 	Instruction    string          `json:"instruction,omitempty"` // subject=action：动作指令
 	Statement      string          `json:"statement,omitempty"`   // subject=claim：假设陈述
-	Recipe         json.RawMessage `json:"recipe,omitempty"`      // subject=claim：复现配方（复现会原样重放它）
+	Recipe         json.RawMessage `json:"recipe,omitempty"`      // subject=claim：复现配方（复现会按它执行其中的操作，可能不止一次）
 }
 
 // Filter 是收件箱的筛选。

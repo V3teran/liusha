@@ -27,8 +27,6 @@ func TestRender(t *testing.T) {
 	assert.True(t, CitedIn(both, BatchCode))
 	assert.False(t, CitedIn(Render(standing, ""), BatchCode), "没有批次约束时不能引用它")
 	assert.False(t, CitedIn(both, ""))
-	assert.True(t, Cites(standing, "x", "C1"))
-	assert.False(t, Cites(standing, "", BatchCode))
 }
 
 func TestNormalize(t *testing.T) {

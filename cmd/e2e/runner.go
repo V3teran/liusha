@@ -20,7 +20,7 @@ func runProfiles(ctx context.Context, profs []profile, target string, api taskAP
 			continue
 		}
 		// 走会话入口（POST /chat）
-		conversationID, taskID, err := createChatTask(api.base, api.session, p.brief(target))
+		conversationID, taskID, err := createChatTask(api.base, api.session, p.brief(target), nil)
 		if err != nil {
 			return fmt.Errorf("profile %s: createChatTask: %w", p.name, err)
 		}
