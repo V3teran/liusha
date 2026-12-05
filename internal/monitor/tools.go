@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/V3teran/liusha/internal/constants"
+	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/monitor/metrics"
@@ -392,6 +393,7 @@ const (
 	ProblemDiminishingReturns = "diminishing_returns" // 动作大量累积而结果寥寥
 	ProblemLeadsNeglected     = "leads_neglected"     // 线索挂着没人跟进，动作都去了新的对象面
 	ProblemNarrowed           = "narrowed"            // 路线收窄：在办与最近结束的动作都压在一条路线上，持续较久
+	ProblemViolatesConstraint = "violates_constraint" // 动作的做法违反了一条约束
 )
 
 // problemLabels 是问题类别交给规划者时的说法（写在否决原因与重规划理由的开头）。
@@ -404,11 +406,12 @@ var problemLabels = map[string]string{
 	ProblemDiminishingReturns: "收益递减",
 	ProblemLeadsNeglected:     "线索被搁置",
 	ProblemNarrowed:           "路线收窄",
+	ProblemViolatesConstraint: "违反约束",
 }
 
 // decisionProblems 是每种决策可针对的问题类别。
 var decisionProblems = map[string][]string{
-	DecisionRejectAction:  {ProblemDuplicate, ProblemDirectionRefuted, ProblemOffGoal},
+	DecisionRejectAction:  {ProblemDuplicate, ProblemDirectionRefuted, ProblemOffGoal, ProblemViolatesConstraint},
 	DecisionRequestReplan: {ProblemStalled, ProblemGoalSatisfied, ProblemDiminishingReturns, ProblemOffGoal, ProblemLeadsNeglected, ProblemNarrowed},
 }
 
@@ -416,17 +419,19 @@ var decisionProblems = map[string][]string{
 // 规划者（控制信号不走可丢的事件总线，也不是图上的事实）。
 type DecisionPublishTool struct {
 	registry.BaseTool
-	graph     *explorationgraph.Store
-	replanner Replanner
-	taskID    string
+	graph       *explorationgraph.Store
+	replanner   Replanner
+	taskID      string
+	constraints constraint.Source // 核对「违反约束」引用的约束真实存在（nil = 没有约束）
 }
 
 // NewDecisionPublishTool 构造决策发布工具。
-func NewDecisionPublishTool(graph *explorationgraph.Store, replanner Replanner, taskID string) *DecisionPublishTool {
+func NewDecisionPublishTool(graph *explorationgraph.Store, replanner Replanner, taskID string, constraints constraint.Source) *DecisionPublishTool {
 	t := &DecisionPublishTool{
-		graph:     graph,
-		replanner: replanner,
-		taskID:    taskID,
+		graph:       graph,
+		replanner:   replanner,
+		taskID:      taskID,
+		constraints: constraints,
 	}
 	t.SetTimeout(constants.ToolTimeoutMedium)
 	return t
@@ -459,8 +464,8 @@ func (t *DecisionPublishTool) Schema() json.RawMessage {
 			},
 			"problem": {
 				"type": "string",
-				"description": "决策针对的功能障碍。reject_action 可取 duplicate（与已完成或已失败的动作做同一件事；只否决这一步，它跟进的线索带着否决理由重新待深挖）、direction_refuted（所在方向的主张已被判定不成立，或已被新结果覆盖）、off_goal（对象不在任务目标范围内）——后两类评判的是这条线本身，被否决的动作所跟进的线索随之关闭；request_replan 可取 stalled（动作不少却长时间没有新结果）、goal_satisfied（目标要求的成果已坐实，探索仍在继续）、diminishing_returns（动作大量累积而结果寥寥）、off_goal（用户指派的动作偏离目标，只能在重规划里指出）、leads_neglected（线索挂着没人跟进，动作都去了新的对象面）、narrowed（路线收窄：在办与最近结束的动作都压在一条路线上，持续较久，别的路线没人走）",
-				"enum": ["duplicate", "direction_refuted", "off_goal", "stalled", "goal_satisfied", "diminishing_returns", "leads_neglected", "narrowed"]
+				"description": "决策针对的功能障碍。reject_action 可取 duplicate（与已完成或已失败的动作做同一件事；只否决这一步，它跟进的线索带着否决理由重新待深挖）、direction_refuted（所在方向的主张已被判定不成立，或已被新结果覆盖）、off_goal（对象不在任务目标范围内）——这两类评判的是这条线本身，被否决的动作所跟进的线索随之关闭；violates_constraint（动作的做法违反了一条约束，须在 constraint 里写明是哪一条；只否决这一步）；request_replan 可取 stalled（动作不少却长时间没有新结果）、goal_satisfied（目标要求的成果已坐实，探索仍在继续）、diminishing_returns（动作大量累积而结果寥寥）、off_goal（用户指派的动作偏离目标，只能在重规划里指出）、leads_neglected（线索挂着没人跟进，动作都去了新的对象面）、narrowed（路线收窄：在办与最近结束的动作都压在一条路线上，持续较久，别的路线没人走）",
+				"enum": ["duplicate", "direction_refuted", "off_goal", "violates_constraint", "stalled", "goal_satisfied", "diminishing_returns", "leads_neglected", "narrowed"]
 			},
 			"evidence_ids": {
 				"type": "array",
@@ -470,6 +475,10 @@ func (t *DecisionPublishTool) Schema() json.RawMessage {
 			"action_id": {
 				"type": "string",
 				"description": "被否决动作的 ID（reject_action 必填）"
+			},
+			"constraint": {
+				"type": "string",
+				"description": "problem 为 violates_constraint 时必填：被违反的约束编号（约束清单里的 C 编号，或「批次约束」）"
 			},
 			"reason": {
 				"type": "string",
@@ -522,6 +531,12 @@ func (t *DecisionPublishTool) rejectAction(ctx context.Context, decision Decisio
 	if node.SourceType == explorationgraph.SourceUser {
 		return fmt.Sprintf("reject_action 拒绝：动作 %s 是用户指派的，只有用户能否决", decision.ActionID)
 	}
+	if node.State != nil && *node.State == explorationgraph.StateAwaitingApproval {
+		return fmt.Sprintf("reject_action 拒绝：动作 %s 正在等人批准，由人决定", decision.ActionID)
+	}
+	if node.Approved() {
+		return fmt.Sprintf("reject_action 拒绝：动作 %s 已经人批准，只有用户能否决", decision.ActionID)
+	}
 	// 否决不可逆（规划者不得重提等效动作，部分类别还关闭线索），只能依据仍然成立的目标：
 	// 读过态势之后目标被改写，按旧目标得出的判断作废。
 	basis, err := t.graph.GoalBasis(ctx, t.taskID)
@@ -572,6 +587,11 @@ func (t *DecisionPublishTool) validate(ctx context.Context, d Decision, seen *ex
 	if len(d.EvidenceIDs) == 0 {
 		return "evidence_ids 至少引用一个支撑判断的节点 ID"
 	}
+	if d.Problem == ProblemViolatesConstraint {
+		if msg := t.citeConstraint(ctx, d.Constraint); msg != "" {
+			return msg
+		}
+	}
 	for _, id := range d.EvidenceIDs {
 		node, err := t.graph.GetNode(ctx, id)
 		if err != nil || node.TaskID != t.taskID {
@@ -581,7 +601,27 @@ func (t *DecisionPublishTool) validate(ctx context.Context, d Decision, seen *ex
 	return ""
 }
 
-// statement 是决策交给规划者的完整说法：问题类别、理由与证据。
+// citeConstraint 核对「违反约束」引用的约束此刻生效，返回给模型的拒绝说明（空 = 成立）。
+func (t *DecisionPublishTool) citeConstraint(ctx context.Context, code string) string {
+	block := ""
+	if t.constraints != nil {
+		b, err := t.constraints(ctx)
+		if err != nil {
+			return fmt.Sprintf("读取约束失败，稍后再判：%v", err)
+		}
+		block = b
+	}
+	if !constraint.CitedIn(block, code) {
+		return fmt.Sprintf("constraint 必须是约束清单里的一条（C 编号或「%s」），%q 不是", constraint.BatchCode, code)
+	}
+	return ""
+}
+
+// statement 是决策交给规划者的完整说法：问题类别、理由（违反约束时带上约束编号）与证据。
 func (d Decision) statement() string {
-	return fmt.Sprintf("%s：%s（证据：%s）", problemLabels[d.Problem], d.Reason, strings.Join(d.EvidenceIDs, "、"))
+	reason := d.Reason
+	if d.Problem == ProblemViolatesConstraint && d.Constraint != "" {
+		reason = d.Constraint + "：" + reason
+	}
+	return fmt.Sprintf("%s：%s（证据：%s）", problemLabels[d.Problem], reason, strings.Join(d.EvidenceIDs, "、"))
 }

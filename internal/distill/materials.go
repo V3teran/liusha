@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/textx"
@@ -58,7 +59,8 @@ func (s *Service) collect(ctx context.Context, taskID string) ([]material, error
 		case c.Statement == "":
 		case n.IsFact():
 			facts = append(facts, "确认的事实："+c.Statement)
-		case n.HasVerificationStatus(explorationgraph.VerificationRefuted):
+		case n.HasVerificationStatus(explorationgraph.VerificationRefuted) && n.RefuteReason() != explorationgraph.RefuteNotApproved:
+			// 人驳回了复现配方的主张不是弯路：主张没有被检验，驳回是人的取舍，不是技术上走错了
 			detours = append(detours, refutedText(c.Statement, n.RefuteReason(), n.RefuteDetail()))
 		}
 	}
@@ -126,6 +128,11 @@ func (s *Service) actionMaterials(ctx context.Context, taskID string, obs []expl
 		case explorationgraph.StateFailed:
 			detours = append(detours, "失败的动作："+inst+reason)
 		case explorationgraph.StateRejected:
+			// 审批被驳回的动作不是弯路：那是人对一次操作的取舍，记进知识库会把一时的管理决定
+			// 当成跨任务的经验
+			if s.rejectedByApproval(ctx, a) {
+				continue
+			}
 			detours = append(detours, "被否决的动作："+inst+reason)
 		case explorationgraph.StateCompleted:
 			if n := produced[a.ID]; n == 0 {
@@ -201,4 +208,15 @@ func renderMaterials(ms []material) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// rejectedByApproval 报告动作是否因人驳回了它的审批而被否决（不是人用否决操作否掉的）。
+// 读不到审批时按普通否决处理。
+func (s *Service) rejectedByApproval(ctx context.Context, a explorationgraph.Node) bool {
+	id := a.ApprovalID()
+	if id == "" || a.RejectedBy() != explorationgraph.SourceUser {
+		return false
+	}
+	r, err := s.graph.Approval(ctx, id)
+	return err == nil && r.Status == approval.StatusRejected
 }

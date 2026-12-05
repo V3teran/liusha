@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 )
@@ -26,6 +27,7 @@ func (e *Engine) createObservationNode(
 	taskID string,
 	actionID string,
 	obs Observation,
+	ac *approvalContext,
 ) (*explorationgraph.Node, error) {
 	contentMap := map[string]interface{}{
 		"statement": obs.Statement,
@@ -42,6 +44,7 @@ func (e *Engine) createObservationNode(
 		UpdatedAt:  time.Now(),
 	}
 
+	var gate *approval.Draft
 	switch obs.Category {
 	case explorationgraph.CategoryHypothesis:
 		// hypothesis 必带 repro，并携带主张专属字段与待验证状态
@@ -56,8 +59,16 @@ func (e *Engine) createObservationNode(
 			contentMap["suggestion"] = obs.Suggestion
 		}
 		node.Priority = explorationgraph.NormalizePriority(obs.Priority)
-		pending := explorationgraph.VerificationPending
-		node.VerificationStatus = &pending
+		status := explorationgraph.VerificationPending
+		// 复现配方含有审批规则所指的操作：人批准后才待验证；本动作已批准过这条规则的随那次批准
+		draft, inherited := ac.claimGate(obs)
+		switch {
+		case draft != nil:
+			status, gate = explorationgraph.VerificationAwaitingApproval, draft
+		case inherited != "":
+			node.Metadata = explorationgraph.MustJSON(map[string]string{"approval_id": inherited})
+		}
+		node.VerificationStatus = &status
 
 	case explorationgraph.CategoryEntity, explorationgraph.CategoryAccess, explorationgraph.CategoryStructure, explorationgraph.CategoryBehavior, explorationgraph.CategoryNote:
 		// 事实只带 statement/category/reasoning —— 无 repro/impact/suggestion/priority/验证状态。
@@ -83,6 +94,18 @@ func (e *Engine) createObservationNode(
 		Rel:       explorationgraph.RelGenerates,
 		DstID:     node.ID,
 		CreatedAt: time.Now(),
+	}
+	if gate != nil {
+		req, err := e.graph.CreateClaimForApproval(ctx, node, []explorationgraph.Edge{edge}, actionID, e.agentRunID, *gate)
+		if err != nil {
+			return nil, fmt.Errorf("create observation: %w", err)
+		}
+		e.logger.Info().Str("action_id", actionID).Str("observation_id", node.ID).Str("rule", req.RuleCode).
+			Msg("假设的复现配方含审批规则所指的操作，等人批准后验证")
+		if e.onApproval != nil {
+			e.onApproval(context.WithoutCancel(ctx), req)
+		}
+		return &node, nil
 	}
 	if err := e.graph.CreateNodeWhileHeld(ctx, node, []explorationgraph.Edge{edge}, actionID, e.agentRunID); err != nil {
 		return nil, fmt.Errorf("create observation: %w", err)
@@ -154,4 +177,14 @@ type Observation struct {
 	// 换来什么。三样都写才是线索（见 leadSpec）；事实类写入即终态，线索让规划层把它单列
 	// 为待深挖的优先处理。假设不带（它本身就在复现门里推进）。
 	Lead *explorationgraph.LeadSpec `json:"lead,omitempty"`
+
+	// Approval 是 hypothesis 专属：复现配方含有审批规则所指的操作时，引用那条规则——复现验证
+	// 会原样重放配方，人批准后假设才进入待验证。
+	Approval *ClaimApproval `json:"approval,omitempty"`
+}
+
+// ClaimApproval 是假设对审批规则的引用：规则编号与理由。
+type ClaimApproval struct {
+	Rule   string `json:"rule"`
+	Reason string `json:"reason"`
 }

@@ -45,6 +45,8 @@ export interface StateMeta {
 export const STATE_META: Record<string, StateMeta> = {
   open: { label: '待处理', dotClass: 'bg-status-neutral' },
   running: { label: '执行中', dotClass: 'bg-status-info motion-safe:animate-pulse' },
+  // 执行者申请了人工批准，等人决定（不由任何运行持有）
+  awaiting_approval: { label: '待批准', dotClass: 'bg-status-warning' },
   completed: { label: '已完成', dotClass: 'bg-status-success' },
   // action：执行预算耗尽；派生目标：走到头（规划者关闭，或任务结束时仍未达成）——两者都是「已穷尽」
   exhausted: { label: '已穷尽', dotClass: 'bg-status-warning' },
@@ -81,6 +83,7 @@ export function stateOptions(byState: Record<string, number>, current: string): 
 /** 假设观察的验证状态（事实观察与结果没有验证状态） */
 export const VERIFICATION_META: Record<VerificationStatus, string> = {
   pending: '待验证',
+  awaiting_approval: '待批准',
   confirmed: '已坐实',
   refuted: '已证伪',
 }

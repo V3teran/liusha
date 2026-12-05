@@ -39,12 +39,21 @@ type DispatchedTask struct {
 	ConversationID string `json:"conversation_id"`
 }
 
+// Batch 是「新建任务」下发的一批：立即下发与定时模板共用。
+type Batch struct {
+	Title       string   // 批次名称（定时下发时即模板名）
+	Description string   // 定时模板的描述（立即下发不收）
+	Briefs      []string // 每个元素一个任务目标（已规整）
+	Scenario    *string  // 任务场景（语义同 ChatRequest.Scenario）
+	Constraints string   // 批次约束：这一批任务的范围与注意点（空 = 只遵守通用约束）
+}
+
 // TaskDispatchAPI 是「新建任务」的下发窄接口（*dispatch.Service 实现）。
 type TaskDispatchAPI interface {
 	// DispatchAssignment 立即下发：1 assignment(direct) → N task → N conversation。
-	DispatchAssignment(ctx context.Context, title string, briefs []string, scenario *string) (assignmentID string, items []DispatchedTask, err error)
+	DispatchAssignment(ctx context.Context, b Batch) (assignmentID string, items []DispatchedTask, err error)
 	// DispatchScheduled 建定时模板（不立即跑）；返回模板 id 与首次触发时间。
-	DispatchScheduled(ctx context.Context, title, description string, briefs []string, cronExpr string, scenario *string) (scheduleID string, nextRunAt time.Time, err error)
+	DispatchScheduled(ctx context.Context, b Batch, cronExpr string) (scheduleID string, nextRunAt time.Time, err error)
 }
 
 // 任务列表分页默认值/上限（对齐 traffic 口径）。
@@ -161,6 +170,7 @@ type taskCreateRequest struct {
 	Briefs      []string `json:"briefs"`      // 每行一个任务目标（已分行）
 	Cron        string   `json:"cron"`        // 可空 = 立即下发；非空 = 定时模板（5 段 cron）
 	Scenario    *string  `json:"scenario"`    // 任务场景（语义同 ChatRequest.Scenario）
+	Constraints string   `json:"constraints"` // 批次约束（可空）
 }
 
 // createTasksHandler 处理 POST /tasks。
@@ -187,8 +197,10 @@ func createTasksHandler(api TaskDispatchAPI) gin.HandlerFunc {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "cron 表达式非法: " + err.Error()})
 				return
 			}
-			scheduleID, nextRunAt, err := api.DispatchScheduled(c.Request.Context(),
-				strings.TrimSpace(req.Title), strings.TrimSpace(req.Description), briefs, cronExpr, req.Scenario)
+			scheduleID, nextRunAt, err := api.DispatchScheduled(c.Request.Context(), Batch{
+				Title: strings.TrimSpace(req.Title), Description: strings.TrimSpace(req.Description),
+				Briefs: briefs, Scenario: req.Scenario, Constraints: req.Constraints,
+			}, cronExpr)
 			if err != nil {
 				respondErr(c, http.StatusInternalServerError, err) // 目标超长、场景不可用、模型未配置由 respondErr 收敛为 400
 				return
@@ -207,8 +219,9 @@ func createTasksHandler(api TaskDispatchAPI) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "描述只用于定时下发的模板，立即下发请去掉描述"})
 			return
 		}
-		assignmentID, items, err := api.DispatchAssignment(c.Request.Context(),
-			strings.TrimSpace(req.Title), briefs, req.Scenario)
+		assignmentID, items, err := api.DispatchAssignment(c.Request.Context(), Batch{
+			Title: strings.TrimSpace(req.Title), Briefs: briefs, Scenario: req.Scenario, Constraints: req.Constraints,
+		})
 		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err) // 目标超长、场景不可用由 respondErr 收敛为 400
 			return
@@ -253,24 +266,26 @@ func taskSummaryJSON(sm task.Summary) gin.H {
 		bySeverity = map[string]int{}
 	}
 	return gin.H{
-		"id":               sm.ID,
-		"goal":             sm.Goal,
-		"target_host":      sm.TargetHost,
-		"status":           string(sm.Status),
-		"paused":           sm.Paused,
-		"assignment_id":    sm.AssignmentID,
-		"assignment_title": sm.AssignmentTitle,
-		"assignment_index": sm.AssignmentIndex,
-		"assignment_total": sm.AssignmentTotal,
-		"source":           sm.Source,
-		"scheduled":        sm.ScheduleID != "",
-		"schedule_id":      sm.ScheduleID,
-		"cron":             sm.CronExpr,
-		"conversation_id":  sm.ConversationID,
-		"scenario":         sm.ScenarioCode,
-		"scenario_name":    sm.ScenarioName,
-		"scenario_deleted": sm.ScenarioDeleted,
-		"finding_count":    sm.FindingCount,
+		"id":                sm.ID,
+		"goal":              sm.Goal,
+		"target_host":       sm.TargetHost,
+		"status":            string(sm.Status),
+		"paused":            sm.Paused,
+		"assignment_id":     sm.AssignmentID,
+		"assignment_title":  sm.AssignmentTitle,
+		"batch_constraints": sm.BatchConstraints,
+		"pending_approvals": sm.PendingApprovals,
+		"assignment_index":  sm.AssignmentIndex,
+		"assignment_total":  sm.AssignmentTotal,
+		"source":            sm.Source,
+		"scheduled":         sm.ScheduleID != "",
+		"schedule_id":       sm.ScheduleID,
+		"cron":              sm.CronExpr,
+		"conversation_id":   sm.ConversationID,
+		"scenario":          sm.ScenarioCode,
+		"scenario_name":     sm.ScenarioName,
+		"scenario_deleted":  sm.ScenarioDeleted,
+		"finding_count":     sm.FindingCount,
 		// 没有发现时给空表而不是 null：列表的发现列按档取数，不必再判空
 		"findings_by_severity": bySeverity,
 		"step_count":           sm.StepCount,

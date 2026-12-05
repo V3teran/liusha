@@ -146,6 +146,17 @@ func (h *Handler) executeTask(
 		return nil
 	}
 
+	// 停驻：图上只剩等人批准的事，本轮运行结束，任务保持进行中（不暂停）。恢复监控按同一判定
+	// 不重投（见 recoverStranded），人的决定（批准、驳回、调整目标……）再投递新 run 唤醒它。
+	// 会话身份不回收：续跑的 run 复用同一登录态。
+	if exit == runExitParked {
+		if runErr := h.AgentRuns.SetAborted(doneCtx, p.AgentRunID); runErr != nil {
+			taskLogger.Warn().Err(runErr).Str("agent_run_id", p.AgentRunID).Msg("停驻 run 终态回写失败（由僵尸 run 回收兜底）")
+		}
+		taskLogger.Info().Str("reason", report.StopReason).Msg("只剩等人批准的事：本轮运行停驻，任务保持进行中")
+		return nil
+	}
+
 	if exit != runExitPaused {
 		// 会话身份回收在收尾落定任务状态之后：任务确实已结束才回收（见 reclaimIfEnded）。
 		defer h.reclaimIfEnded(taskLogger, taskID, virtualHost)
@@ -379,6 +390,7 @@ const (
 	runExitReclaimed                  // 被回收：run 行已被恢复监控落定、后继 run 接手——run 行与任务行都不写
 	runExitPaused                     // 用户暂停：run aborted，task 保持 active+paused
 	runExitInterrupted                // 进程停机 / 租约丢失：run aborted，task 保持 active，由恢复监控续跑
+	runExitParked                     // 只剩等人批准的事：run aborted，task 保持 active，人的决定再唤醒
 	runExitFailed                     // 执行出错：failTask（run error，task aborted）
 )
 
@@ -396,6 +408,9 @@ func classifyRunExit(ctxErr, err error, stopReason string) runExit {
 	}
 	if err == nil && stopReason == cognition.StopReasonPaused {
 		return runExitPaused
+	}
+	if err == nil && stopReason == cognition.StopReasonAwaitingApproval && ctxErr == nil {
+		return runExitParked
 	}
 	if errors.Is(ctxErr, context.Canceled) {
 		return runExitInterrupted

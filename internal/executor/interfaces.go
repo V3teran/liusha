@@ -26,4 +26,7 @@ const (
 	// OutcomeFailed 执行者在终稿里自报没做成（输出契约 status=failed）：观察照常落图，
 	// 动作按失败结束——它与执行出错同属故障，不是「做完了却没有新东西」。
 	OutcomeFailed Outcome = "failed"
+	// OutcomeSuspended 执行者申请了人工批准，动作已转入待批准（落图在引擎里完成）：不结束动作，
+	// 等人决定。
+	OutcomeSuspended Outcome = "suspended"
 )

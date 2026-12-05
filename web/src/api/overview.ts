@@ -27,8 +27,8 @@ export interface OverviewTarget {
 export interface OverviewSnapshot {
   generated_at: string
   window: { days: number; since: string }
-  /** 进行中的任务：运行与暂停 */
-  tasks: { running: number; paused: number }
+  /** 进行中的任务：运行与暂停；pending_approvals 是等人处理的审批数 */
+  tasks: { running: number; paused: number; pending_approvals: number }
   findings: {
     open: SeverityCounts
     daily: { date: string; counts: SeverityCounts }[]

@@ -471,7 +471,7 @@ func (t *GraphReadTool) readOverview(ctx context.Context, taskID string, in grap
 	}
 	fmt.Fprintf(&b, "### 动作 (%d)\n", len(actions))
 	for _, st := range []explorationgraph.State{
-		explorationgraph.StateOpen, explorationgraph.StateRunning, explorationgraph.StateCompleted,
+		explorationgraph.StateOpen, explorationgraph.StateRunning, explorationgraph.StateAwaitingApproval, explorationgraph.StateCompleted,
 		explorationgraph.StateExhausted, explorationgraph.StateFailed, explorationgraph.StateRejected, explorationgraph.StateAborted,
 	} {
 		if n := stateCounts[st]; n > 0 {
@@ -500,7 +500,8 @@ func (t *GraphReadTool) readOverview(ctx context.Context, taskID string, in grap
 		switch {
 		case obs.IsFact():
 			facts = append(facts, obs)
-		case obs.HasVerificationStatus(explorationgraph.VerificationPending):
+		case obs.HasVerificationStatus(explorationgraph.VerificationPending),
+			obs.HasVerificationStatus(explorationgraph.VerificationAwaitingApproval):
 			pendingHyps = append(pendingHyps, obs)
 		case obs.HasVerificationStatus(explorationgraph.VerificationRefuted):
 			refutedHyps = append(refutedHyps, obs)

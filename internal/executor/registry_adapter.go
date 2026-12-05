@@ -38,6 +38,10 @@ func (r *Registry) WrappedTools() []registry.Tool {
 	return out
 }
 
+// Wrap 给一个不在注册表里的工具套上同一条拦截器链（审计、时间线）：执行者按次装配的工具
+// （approval_request）照样留痕。
+func (r *Registry) Wrap(t registry.Tool) registry.Tool { return r.inner.WrapTool(t) }
+
 // Register 注册工具
 func (r *Registry) Register(tool registry.Tool) {
 	r.inner.Register(tool)

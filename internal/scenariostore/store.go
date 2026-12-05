@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/builtin"
 	"github.com/V3teran/liusha/internal/builtinsync"
 )
@@ -97,8 +98,11 @@ func (s *Store) Update(ctx context.Context, code string, fn func(Record) (Conten
 	return updated, err
 }
 
-// Delete 删除场景：自建场景删行；内置场景记删除标记，出厂同步不再补回。被定时模板引用返回
-// ErrInUse；不存在（含已删除）返回 pgx.ErrNoRows。已建任务读自身快照，不受影响。
+// Delete 删除场景：自建场景删行；内置场景记删除标记，出厂同步不再补回。被定时模板或审批规则
+// 引用返回 ErrInUse；不存在（含已删除）返回 pgx.ErrNoRows。已建任务读自身快照，不受影响。
+//
+// 审批规则只拦删除、不拦停用：停用的场景仍有已建的任务在用，规则对它们照常适用。删除时若只是
+// 从规则里去掉这个场景，只点名了它的规则就成了「全部任务适用」——宁可拒绝。
 func (s *Store) Delete(ctx context.Context, code string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		cur, err := lockRow(ctx, tx, code)
@@ -107,6 +111,13 @@ func (s *Store) Delete(ctx context.Context, code string) error {
 		}
 		if err := ensureUnreferenced(ctx, tx, code, "删除"); err != nil {
 			return err
+		}
+		rules, err := approval.ReferencingRules(ctx, tx, code)
+		if err != nil {
+			return err
+		}
+		if len(rules) > 0 {
+			return fmt.Errorf("%w：审批规则「%s」点名了它，先修改或删除这些规则再删除", ErrInUse, strings.Join(rules, "」「"))
 		}
 		sql := "DELETE FROM scenario WHERE code=$1"
 		if cur.IsBuiltin {

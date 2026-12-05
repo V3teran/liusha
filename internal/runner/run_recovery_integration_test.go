@@ -5,18 +5,22 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/agentrun"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/dbtest"
+	"github.com/V3teran/liusha/internal/explorationgraph"
+	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/task"
 	"github.com/V3teran/liusha/internal/worker"
 )
@@ -297,5 +301,47 @@ func TestRunRecovery_ZombieIsRunWithoutHeartbeat(t *testing.T) {
 	}
 	if n := liveRuns(freshTask); n != 1 {
 		t.Fatalf("进行中的任务应重投一个新的 run，实际存活 run %d 个", n)
+	}
+}
+
+// 停驻的任务（图上只剩等人批准的事）不重投：新 run 只会立刻再停驻，人的决定会投递新 run。
+// 图上还有可做的事（待执行的动作）的照常重投。
+func TestRunRecovery_ParkedTaskIsNotRedispatched(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.NewPgPool(t)
+	mr := miniredis.RunT(t)
+	wc := worker.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = wc.Close() })
+	tasks := task.NewStore(pool)
+	runs := agentrun.NewStore(pool)
+	graph := explorationgraph.NewStore(pool)
+
+	newTask := func(goal string, state explorationgraph.State) string {
+		t.Helper()
+		tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: goal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := graph.CreateNode(ctx, explorationgraph.Node{ID: uuid.NewString(), TaskID: tk.ID, Kind: core.KindAction,
+			State: &state, SourceType: explorationgraph.SourcePlanner, Content: []byte(`{"instruction":"x"}`)}); err != nil {
+			t.Fatal(err)
+		}
+		return tk.ID
+	}
+	parked := newTask("扫描 http://parked.test", explorationgraph.StateAwaitingApproval)
+	stranded := newTask("扫描 http://stranded.test", explorationgraph.StateOpen)
+
+	m := &RunRecoveryMonitor{
+		pool: pool, wc: wc, agentRuns: runs, tasks: tasks, graph: graph, conversations: conversation.NewStore(pool),
+		publisher: &recordingPublisher{}, logger: zerolog.New(io.Discard), timeout: 6 * time.Minute, maxAttempts: 4,
+	}
+	if err := m.recoverOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if latest, err := runs.LatestByTask(ctx, parked); !errors.Is(err, agentrun.ErrNoRun) {
+		t.Fatalf("停驻的任务不应重投，得 %+v %v", latest, err)
+	}
+	if latest, err := runs.LatestByTask(ctx, stranded); err != nil || latest.Status != agentrun.StatusPending {
+		t.Fatalf("有可做的事的搁浅任务应重投，得 %+v %v", latest, err)
 	}
 }

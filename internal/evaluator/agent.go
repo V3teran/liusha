@@ -396,6 +396,11 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 		}
 		return
 	}
+	// 读不到约束与审批规则：验证没有开始，与具体假设无关，不计入失败上限
+	if errors.Is(cause, ErrContextUnavailable) {
+		a.logger.Warn().Str("observation_id", observationID).Err(cause).Msg("读不到约束与审批规则，验证将重试（不计入失败上限）")
+		return
+	}
 	// 目标侧判定必须先于下面两项豁免：它们按文本识别网络 / 超时，会把目标宕机、挂起
 	// 误当作 LLM provider 抖动无限豁免。任务停止导致的在途重放取消不算目标故障。
 	targetUnreachable := errors.Is(cause, ErrTargetUnreachable)

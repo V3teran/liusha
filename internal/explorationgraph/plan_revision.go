@@ -310,7 +310,7 @@ func (b *revisionBuilder) withdrawUnderClosed(ctx context.Context) error {
 			under[e.DstID] = e.SrcID
 		}
 	}
-	for _, from := range []State{StateOpen, StateRunning} {
+	for _, from := range unfinishedStates {
 		actions, err := b.store.ListActionsByState(ctx, b.taskID, from)
 		if err != nil {
 			return fmt.Errorf("读取%s动作: %w", from, err)

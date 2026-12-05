@@ -12,6 +12,8 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
@@ -25,23 +27,26 @@ import (
 // Engine 是基于 LLM + ReAct 的执行引擎
 type Engine struct {
 	router                *llm.Router
-	graph                 *explorationgraph.Store    // 探索图存储
-	registry              *Registry                  // 使用 executor 包的 Registry
-	functionTools         []string                   // function_tools 白名单（nil=拒绝，["*"]=全量）
-	toolsManifest         ToolsManifest              // 过滤后的 CLI 工具清单
-	skills                []*skill.Card              // Tier 1 skill 索引（agent.skills 声明，正文按需 skill_read)
-	charter               string                     // 角色章程（生效值：出厂叠加用户自定义）
-	scenario              string                     // 任务场景块（scenario.Render；空 = 无场景）
-	complexity            llm.Complexity             // LLM 档位（agent 生效配置的 complexity；唯一来源）
-	maxIt                 int                        // ReAct 迭代上限（agent.max_iterations；0=不设限）
-	contextRatio          float64                    // 上下文历史预算占 provider.context_window 的比例（0=压缩器内置兜底）
-	distiller             runtime.Distiller          // 上下文压缩纪要蒸馏器（nil=压缩降级纯截断）
-	compactionTimeouts    runtime.CompactionTimeouts // 压缩链的时间预算（由单步 LLM 上限推导）
-	toolOutputWindowBytes int                        // 单条工具结果进上下文的窗口字节（0=不设窗口，仅测试）
-	agentRunID            string                     // 本轮认知循环的 agent_run.id（模型调用归属）
-	thoughts              reasoning.Tap              // 思考流出口（nil=不流式）
-	activity              *ActivityTracker           // 动作进展记录（每完成一步推理记一次，供看门狗判停摆）
-	repro                 *repro.Registry            // 复现配方形状（配方落图时按形状归一化）
+	graph                 *explorationgraph.Store                 // 探索图存储
+	registry              *Registry                               // 使用 executor 包的 Registry
+	functionTools         []string                                // function_tools 白名单（nil=拒绝，["*"]=全量）
+	toolsManifest         ToolsManifest                           // 过滤后的 CLI 工具清单
+	skills                []*skill.Card                           // Tier 1 skill 索引（agent.skills 声明，正文按需 skill_read)
+	charter               string                                  // 角色章程（生效值：出厂叠加用户自定义）
+	scenario              string                                  // 任务场景块（scenario.Render；空 = 无场景）
+	complexity            llm.Complexity                          // LLM 档位（agent 生效配置的 complexity；唯一来源）
+	maxIt                 int                                     // ReAct 迭代上限（agent.max_iterations；0=不设限）
+	contextRatio          float64                                 // 上下文历史预算占 provider.context_window 的比例（0=压缩器内置兜底）
+	distiller             runtime.Distiller                       // 上下文压缩纪要蒸馏器（nil=压缩降级纯截断）
+	compactionTimeouts    runtime.CompactionTimeouts              // 压缩链的时间预算（由单步 LLM 上限推导）
+	toolOutputWindowBytes int                                     // 单条工具结果进上下文的窗口字节（0=不设窗口，仅测试）
+	agentRunID            string                                  // 本轮认知循环的 agent_run.id（模型调用归属）
+	thoughts              reasoning.Tap                           // 思考流出口（nil=不流式）
+	activity              *ActivityTracker                        // 动作进展记录（每完成一步推理记一次，供看门狗判停摆）
+	repro                 *repro.Registry                         // 复现配方形状（配方落图时按形状归一化）
+	constraints           constraint.Source                       // 约束块（每次执行开始时现取；nil = 无约束）
+	approvalRules         approval.RuleSource                     // 适用于本任务的审批规则（每次执行开始时现取；nil = 没有）
+	onApproval            func(context.Context, approval.Request) // 发起审批后的通知（时间线；nil = 不通知）
 	logger                zerolog.Logger
 }
 
@@ -72,8 +77,14 @@ type EngineConfig struct {
 	// Activity 是动作进展记录（与执行者 Agent 共用同一个；nil = 不记录）。
 	Activity *ActivityTracker
 	// Repro 是可用的复现配方形状（nil = 只有内置的 steps 形状）。
-	Repro  *repro.Registry
-	Logger zerolog.Logger
+	Repro *repro.Registry
+	// Constraints 是约束块的来源：每次执行开始时现取，拼在系统提示词末尾（nil = 无约束）。
+	Constraints constraint.Source
+	// ApprovalRules 是适用于本任务的审批规则的来源（nil = 没有审批规则，也就没有审批）。
+	ApprovalRules approval.RuleSource
+	// OnApproval 在执行者发起审批、落图之后调用（认知循环据此在时间线上放审批卡片）。
+	OnApproval func(context.Context, approval.Request)
+	Logger     zerolog.Logger
 }
 
 // NewEngine 创建执行引擎
@@ -97,6 +108,9 @@ func NewEngine(cfg EngineConfig) *Engine {
 		agentRunID:            cfg.AgentRunID,
 		activity:              cfg.Activity,
 		repro:                 reproOrSteps(cfg.Repro),
+		constraints:           cfg.Constraints,
+		approvalRules:         cfg.ApprovalRules,
+		onApproval:            cfg.OnApproval,
 		logger:                cfg.Logger.With().Str("component", "executor_engine").Logger(),
 	}
 }
@@ -157,8 +171,22 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 	ctx, own, stopOwnershipWatch := watchOwnership(ctx, e.graphReader(), action.ID, e.agentRunID, ownershipPollInterval, e.logger)
 	defer stopOwnershipWatch()
 
-	// 6. 构建 ReAct 配置
-	reactConfig, err := e.buildReActConfigWithMonitoring(ctx, action, actionContent, root.Goal(), reactTools, own)
+	// 6. 审批：本任务适用的规则（有规则才装配 approval_request）与本动作已批准过的规则；
+	//    批准后重新认领的动作，先原样执行被批准的调用，再从挂起处继续。
+	ac, resumption, err := e.prepareApproval(ctx, action)
+	if err != nil {
+		return OutcomeDone, err
+	}
+	if len(ac.rules) > 0 {
+		reactTools = append(reactTools, e.registry.Wrap(&approvalRequestTool{rules: ac.rules, tools: toolNames(reactTools)}))
+	}
+	var resumed string
+	if resumption != nil {
+		resumed = e.runApprovedCall(ctx, reactTools, resumption)
+	}
+
+	// 7. 构建 ReAct 配置
+	reactConfig, err := e.buildReActConfigWithMonitoring(ctx, action, actionContent, root.Goal(), reactTools, own, ac, resumption, resumed)
 	if err != nil {
 		return OutcomeDone, err
 	}
@@ -183,8 +211,16 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 		return OutcomeDone, err
 	}
 
-	// 10. 观察落图，再按终稿定产出档（见 outcomeOf）。
-	output, perr := e.processOutput(ctx, action, result)
+	// 10. 申请了批准：动作转入待批准，对话历史随审批存下，等人决定
+	if result.Status == runtime.ReActStatusSuspended {
+		if err := e.suspend(ctx, action, result); err != nil {
+			return OutcomeDone, err
+		}
+		return OutcomeSuspended, nil
+	}
+
+	// 11. 观察落图，再按终稿定产出档（见 outcomeOf）。
+	output, perr := e.processOutput(ctx, action, result, ac)
 	if perr != nil {
 		return OutcomeDone, perr
 	}

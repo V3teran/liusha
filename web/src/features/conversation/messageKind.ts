@@ -4,7 +4,8 @@ import type { Message } from '@/api/types'
 // 事件面（后端写者）：reasoning（agent 每轮终稿）、task_status（任务生命周期节点）、
 // steering（运行中引导的回执）、
 // tool_call/tool_result（工具过程事件，执行前后各一条）、
-// finding（坐实发现：晋升 result 的主张经 ClaimSink 落库即发，中性领域词）。
+// finding（坐实发现：晋升 result 的主张经 ClaimSink 落库即发，中性领域词）、
+// approval（执行者按审批规则发起的申请，卡片按审批 ID 现取状态）。
 export type MessageKindTag =
   | 'user'
   | 'assistant'
@@ -12,6 +13,7 @@ export type MessageKindTag =
   | 'task-status'
   | 'steering'
   | 'finding'
+  | 'approval'
   | 'tool-call'
   | 'tool-result'
 
@@ -23,6 +25,7 @@ export function classifyMessage(m: Message): MessageKindTag {
   if (ev.kind === 'task_status') return 'task-status'
   if (ev.kind === 'steering') return 'steering'
   if (ev.kind === 'finding') return 'finding'
+  if (ev.kind === 'approval') return 'approval'
   if (ev.kind === 'tool_call') return 'tool-call'
   if (ev.kind === 'tool_result') return 'tool-result'
   return 'assistant'

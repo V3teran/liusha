@@ -46,10 +46,11 @@ type Window struct {
 	Since time.Time `json:"since"`
 }
 
-// Tasks 是进行中的任务计数：运行与暂停。
+// Tasks 是进行中的任务计数：运行与暂停，以及等人处理的审批数（待处理）。
 type Tasks struct {
-	Running int `json:"running"`
-	Paused  int `json:"paused"`
+	Running          int `json:"running"`
+	Paused           int `json:"paused"`
+	PendingApprovals int `json:"pending_approvals"`
 }
 
 // SeverityCounts 是按严重级的计数（键取 Severities，缺的级别为 0）。

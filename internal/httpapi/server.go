@@ -129,6 +129,14 @@ type Deps struct {
 	SkillStore SkillAPI
 	// ScenarioStore 为 nil 时场景路由（/scenarios 系列）不注册；api 组件注入 *configstore.Store。
 	ScenarioStore ScenarioAPI
+	// Constraints 为 nil 时通用约束路由（/constraints 系列）不注册；api 组件注入 *configstore.Store。
+	Constraints ConstraintsAPI
+	// ApprovalRules 为 nil 时审批规则路由（/approval-rules 系列）不注册；api 组件注入 *configstore.Store。
+	ApprovalRules ApprovalRulesAPI
+	// Approvals 为 nil 时审批收件箱路由（/approvals 系列）不注册；api 组件注入 *approval.Store。
+	Approvals ApprovalsAPI
+	// Governance 为 nil 时审批决定与批次约束改写不注册；api 组件注入 *dispatch.Service。
+	Governance GovernanceAPI
 	// Corpus 为 nil（或 ScenarioStore 为 nil）时知识库路由（/corpus 系列）不注册；api 组件注入 *corpus.Service。
 	Corpus CorpusAPI
 	// RetrievalHealth 为 nil 时知识库状态不带运行降级信息（单测）；
@@ -257,6 +265,7 @@ func registerRouteGroups(r gin.IRouter, d Deps) {
 	registerAgentConfigRoutes(r, d)
 	registerSkillRoutes(r, d)
 	registerScenarioRoutes(r, d)
+	registerGovernanceRoutes(r, d)
 	registerCorpusRoutes(r, d)
 	registerExplorationGraphRoutes(r, d)
 	registerTasksRoutes(r, d)

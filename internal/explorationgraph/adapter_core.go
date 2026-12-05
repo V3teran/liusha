@@ -15,6 +15,8 @@ type Store struct {
 	pool       *pgxpool.Pool
 	// memVerifications 是内存后端（pool 为 nil，测试用）的验证审计链
 	memVerifications memVerificationLog
+	// memApprovals 是内存后端的审批记录
+	memApprovals memApprovalLog
 }
 
 // newStore 用 Framework GraphStore 组装 Store。公共入口是 factory.go 的

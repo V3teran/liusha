@@ -51,6 +51,10 @@ const (
 	// NodeStateRunning 执行中
 	NodeStateRunning NodeState = "running"
 
+	// NodeStateAwaitingApproval 待批准（action 专用）：执行者申请人批准下一步操作后挂起，
+	// 不由任何 run 持有；人批准后回到待执行、从断点继续，驳回即否决
+	NodeStateAwaitingApproval NodeState = "awaiting_approval"
+
 	// NodeStateCompleted 已完成
 	NodeStateCompleted NodeState = "completed"
 
@@ -83,6 +87,9 @@ type VerificationStatus string
 const (
 	// VerificationPending 待验证（假设写入时的状态）。
 	VerificationPending VerificationStatus = "pending"
+	// VerificationAwaitingApproval 待批准：复现配方含有审批规则所指的操作，人批准后才进入
+	// 待验证；评估者不领取。
+	VerificationAwaitingApproval VerificationStatus = "awaiting_approval"
 	// VerificationConfirmed 已坐实（晋升 result）。
 	VerificationConfirmed VerificationStatus = "confirmed"
 	// VerificationRefuted 已证伪（原因见节点的 refute_reason）。
@@ -106,7 +113,8 @@ const (
 	PriorityLow Priority = "low"
 )
 
-// IsTerminal 判断动作状态是否为终态
+// IsTerminal 判断动作状态是否为终态。非终态（待执行、执行中、待批准）都是还没做完的工作：
+// 阻止收敛，计入方向与线索的「在办」。
 func (s NodeState) IsTerminal() bool {
 	return s == NodeStateCompleted ||
 		s == NodeStateFailed ||

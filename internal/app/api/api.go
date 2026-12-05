@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/agentrun"
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/assignment"
 	"github.com/V3teran/liusha/internal/attachment"
 	"github.com/V3teran/liusha/internal/audit"
@@ -220,6 +221,10 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			ConfigStore:         cfgStore,
 			SkillStore:          cfgStore,
 			ScenarioStore:       cfgStore,
+			Constraints:         cfgStore,
+			ApprovalRules:       cfgStore,
+			Approvals:           approval.NewStore(pool),
+			Governance:          dispatchService,
 			Corpus:              kb,
 			ToolCatalog:         toolCatalog,
 			SandboxInventory:    sandbox.NewClient(cfg.Sandbox.URL, cfg.Sandbox.Token),

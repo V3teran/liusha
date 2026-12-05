@@ -49,7 +49,7 @@ func TestDecisionPublish_RequestReplanReachesPlannerWithSeenSurface(t *testing.T
 	graph := newGraphWithActions(t)
 	ctx := observedCtx(t, graph, "t1")
 	planner := &replanRecorder{}
-	tool := NewDecisionPublishTool(graph, planner, "t1")
+	tool := NewDecisionPublishTool(graph, planner, "t1", nil)
 
 	out, err := tool.Execute(ctx, decisionArgs(t, Decision{
 		Type: DecisionRequestReplan, Problem: ProblemStalled, EvidenceIDs: []string{"a-done", "a-running"},
@@ -72,7 +72,7 @@ func TestDecisionPublish_RequestReplanReachesPlannerWithSeenSurface(t *testing.T
 func TestDecisionPublish_RequiresObservedState(t *testing.T) {
 	graph := newGraphWithActions(t)
 	planner := &replanRecorder{}
-	tool := NewDecisionPublishTool(graph, planner, "t1")
+	tool := NewDecisionPublishTool(graph, planner, "t1", nil)
 
 	out, err := tool.Execute(withSeenSurface(context.Background()), decisionArgs(t, Decision{
 		Type: DecisionRequestReplan, Problem: ProblemStalled, EvidenceIDs: []string{"a-done"}, Reason: "停滞",
@@ -107,7 +107,7 @@ func TestDecisionPublish_RequiresProblemAndEvidence(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			planner := &replanRecorder{}
-			tool := NewDecisionPublishTool(graph, planner, "t1")
+			tool := NewDecisionPublishTool(graph, planner, "t1", nil)
 			out, err := tool.Execute(ctx, decisionArgs(t, c.decision))
 			require.NoError(t, err)
 			assert.Contains(t, out.Error, c.wantErr)
@@ -129,7 +129,7 @@ func TestDecisionPublish_RejectActionRefusesForeignOrNonAction(t *testing.T) {
 	}
 	foreign := mk("other-task", core.KindAction)
 	objective := mk("t1", core.KindObjective)
-	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1")
+	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1", nil)
 
 	for _, id := range []string{foreign, objective} {
 		res, err := tool.Execute(ctx, decisionArgs(t, Decision{

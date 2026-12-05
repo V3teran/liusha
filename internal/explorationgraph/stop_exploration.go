@@ -43,13 +43,13 @@ func (s *Store) StopExploration(ctx context.Context, taskID string, basis GoalBa
 	return nil, fmt.Errorf("停止探索: 动作状态持续变化，%d 次快照均未能提交: %w", stopRetries, core.ErrGraphStateConflict)
 }
 
-// stopChanges 基于当前快照构造收回变更集：规划者的待执行与执行中动作 → 已中止。
+// stopChanges 基于当前快照构造收回变更集：规划者还没做完的动作（待执行、执行中、待批准）→ 已中止。
 func (s *Store) stopChanges(ctx context.Context, taskID string, basis GoalBasis, reason string) ([]string, core.GraphChangeSet, error) {
 	changes := core.GraphChangeSet{
 		Preconditions: []core.GraphNodeVersion{{TaskID: taskID, NodeID: basis.ObjectiveID, Version: basis.Version}},
 	}
 	var withdrawn []string
-	for _, from := range []State{StateOpen, StateRunning} {
+	for _, from := range unfinishedStates {
 		actions, err := s.ListActionsByState(ctx, taskID, from)
 		if err != nil {
 			return nil, changes, fmt.Errorf("读取%s动作: %w", from, err)

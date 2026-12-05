@@ -48,8 +48,12 @@ func newSteeringFixture(t *testing.T) steeringFixture {
 	require.NoError(t, err)
 	conv, err := conversations.CreateConversation(ctx, "t", tk.ID)
 	require.NoError(t, err)
+	// 引导之后会唤醒没有在跑的任务（起新 run），入队依赖与生产同样装配
+	enq := worker.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = enq.Close() })
 	return steeringFixture{
-		svc:    &Service{DB: pool, Tasks: tasks, Conversations: conversations, Publisher: convstream.NewPublisher(rdb)},
+		svc: &Service{DB: pool, Tasks: tasks, Conversations: conversations, Publisher: convstream.NewPublisher(rdb),
+			AgentRuns: agentrun.NewStore(pool), Enq: enq},
 		graph:  explorationgraph.NewStore(pool),
 		taskID: tk.ID,
 		convID: conv.ID,
@@ -190,17 +194,6 @@ func TestRejectAction(t *testing.T) {
 	assert.ErrorIs(t, f.svc.RejectAction(ctx, f.taskID, pending, "x"), task.ErrNotActive)
 }
 
-// withRunner 给 fixture 装上入队依赖（重开任务要起新 run）。
-func (f steeringFixture) withRunner(t *testing.T) steeringFixture {
-	t.Helper()
-	mr := miniredis.RunT(t)
-	enq := worker.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = enq.Close() })
-	f.svc.Enq = enq
-	f.svc.AgentRuns = agentrun.NewStore(f.svc.DB)
-	return f
-}
-
 func (f steeringFixture) liveRuns(t *testing.T) int {
 	t.Helper()
 	var n int
@@ -215,7 +208,7 @@ func TestAppendRequirement(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("进行中原地追加", func(t *testing.T) {
-		f := newSteeringFixture(t).withRunner(t)
+		f := newSteeringFixture(t)
 		planned := f.action(t, explorationgraph.StateOpen, explorationgraph.SourcePlanner)
 		_, err := f.svc.Tasks.MarkPaused(ctx, f.taskID)
 		require.NoError(t, err)
@@ -235,7 +228,7 @@ func TestAppendRequirement(t *testing.T) {
 	})
 
 	t.Run("已结束则重开并起新 run", func(t *testing.T) {
-		f := newSteeringFixture(t).withRunner(t)
+		f := newSteeringFixture(t)
 		require.NoError(t, f.svc.Tasks.Complete(ctx, f.taskID))
 
 		require.NoError(t, f.svc.appendRequirement(ctx, f.taskID, "继续测越权", nil, 0))
@@ -252,7 +245,7 @@ func TestAppendRequirement(t *testing.T) {
 	})
 
 	t.Run("超长被拒且什么都不改", func(t *testing.T) {
-		f := newSteeringFixture(t).withRunner(t)
+		f := newSteeringFixture(t)
 		require.NoError(t, f.svc.Tasks.Complete(ctx, f.taskID))
 		err := f.svc.appendRequirement(ctx, f.taskID, strings.Repeat("测", task.MaxGoalRunes), nil, 0)
 		require.ErrorIs(t, err, errGoalTooLong)

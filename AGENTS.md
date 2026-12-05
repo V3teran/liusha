@@ -120,6 +120,7 @@ cd web && pnpm build && pnpm test                           # build = tsc -b（�
 | 用户停止（任务行已由停止方写成终态） | aborted | 不写任务行（停止后紧接着续接会重开任务，迟到的收尾不得再终止它） |
 | run 超时 | aborted | aborted |
 | 暂停 | aborted | 保持 active + paused |
+| 停驻：图上只剩等人批准的事（`cognition.StopReasonAwaitingApproval`） | aborted | 保持 active（不暂停）；恢复监控不重投，人的决定再唤醒（见「人工审批」） |
 | 进程停机 / asynq 租约丢失（handler ctx 被取消） | aborted | 保持 active，由恢复监控续跑 |
 | 本 run 被回收（run 行已被恢复监控落定，后继 run 已接手） | 不写 | 不写；沙盒任务资源只在任务没有存活的后继 run 时释放，且沙盒按 run 序号判定后继还没接手（run 栅栏不比本 run 新）才真正结束 |
 | 开始时沙盒暂不可达（连不上 / 5xx），退避重试 2 分钟仍不可达 | error | 保持 active，由恢复监控续跑（计入重投上限，持续不可达时落 aborted） |
@@ -193,6 +194,21 @@ cd web && pnpm build && pnpm test                           # build = tsc -b（�
 - 对话里被判定为「要执行」的消息以「补充要求：…（含附件清单）」追加到目标末尾（`appendRequirement`，同调整目标语义）：任务进行中（含暂停中）原地追加；已结束则在同一事务里重开任务并追加，提交后起新一轮 run。
 - 指派的动作来源 user：执行者按来源装配「按指令执行、不扩大范围」的指导，规划视野里标「用户指派」，派发时排在规划者排出的全部动作之前（见「并发模型 · 派发先后」），监察者不能否决它。
 
+### 人工审批（`internal/approval`、`explorationgraph/approval*.go`、`executor/approval.go`）
+
+- **没有规则就没有审批**：审批规则（「审批规则」页，表 `approval_rule`，永久编号 `H<seq>`，可按场景适用）由人写，写什么操作要先经人批准。执行者申请时必须引用一条适用于本任务的规则，由系统当场校验（`approval.Cite`）；没有适用的规则时 `approval_request` 工具不装配。规划者、监察者不发起审批；评估者不发起，只看规则约束配方之外的取证。
+- **只有执行者发起，在写下具体操作的那一刻**：执行前调用 `approval_request` 提交那一次工具调用（工具名 + 参数），本次推理被框架挂起（`registry.ToolResult.Suspend` → `ReActStatusSuspended`，不请模型收尾），动作 running → `awaiting_approval`，审批与挂起时的对话历史同一事务落库（`SuspendForApproval`）。上报假设时复现配方含规则所指的操作，假设以验证状态 `awaiting_approval` 写入（`CreateClaimForApproval`）；同一动作已批准过同一条规则的随那次批准直接待验证。
+- **批准的是那一次调用**：人批准后动作回到 open（`DecideApprovalTx`，dispatch 锁任务行、写回执、记审计），执行者重新认领时取走被批准的调用（`TakeApprovedCall`：记执行时刻、清对话历史——至多执行一次），由系统原样执行，结果作为 `approval_request` 的返回值补在挂起处，换上新组装的系统提示从断点继续。取走之后运行中断的，重新执行时输入里写明「已执行过的批准调用」，不重放。驳回：动作 → rejected（否决方 user，只否决这一步）；假设 → refuted（`not_approved`，规划者不得原方向重提）。
+- **审批与节点等批准是同一个事实**：节点经任何路径离开待批准（目标调整撤回、关闭方向、停止探索、任务结束），触发器 `trg_expl_node_withdraw_approval` 在同一事务里把审批落成已收回——不要在各收回路径里另写审批。
+- **不冻结运行**：待批准的动作不占资源，其余工作照常推进；图上只剩等人批准的事时（`TaskStats.OnlyAwaitingApproval`，规划者与恢复监控同一判定）规划者 `Park`，本轮运行停驻收尾。停驻的任务只由人的操作唤醒（`dispatch.wake`：批准、驳回、调整目标、指派、否决之后，任务进行中、没暂停、没有存活 run 即投递）。待批准算未完结的工作，阻止收敛；动作预算用尽时不等它们，随任务结束收回。不设超时。
+- 批准过的动作（`Node.Approved`）与用户指派同档派发；监察者不能否决待批准与已批准的动作。被驳回的审批不进经验沉淀的弯路材料（那是人的取舍，不是技术上走错了）。
+- 通知：时间线审批卡片（`kind=approval`，按审批 ID 现取状态，决定另写 steering 回执）、作业组「审批」收件箱与导航计数（轮询）、任务与对话列表的「待批准 N」、概览、探索图节点的待批准态与详情里的审批、可选的浏览器桌面通知。
+
+### 约束（`internal/constraint`）
+
+- 约束是工作必须守在什么边界内、要注意什么，两层：通用约束（「约束」页，表 `standing_constraint`，永久编号 `C<seq>`，全部任务生效）与批次约束（新建任务 / 定时模板填写，`assignment.constraints`，同一批共用、可在任务页修改）。「做之前要先问人」不是约束，是审批规则——两者给谁用、怎么起作用都不同，不要混在一处。
+- 四个智能体每次推理开始时现取（通用约束经三级缓存，批次约束直读），渲染成 `<constraints>` 块拼在场景块之后；读不到时这一步不开始（执行者交还动作、评估者不计失败），不在不知道约束的情况下做。监察者以「违反约束」（`violates_constraint`，须引用 C 编号或「批次约束」，只否决这一步）否决动作。
+
 ### MITM 代理（`internal/proxy`）
 
 - 只用标准库：外层监听只认绝对 URI 的 HTTP 请求与 CONNECT，其余回 400（指向代理自己的请求会形成回环）。CONNECT 隧道按客户端的首字节分流：TLS 握手用根证书即时签发的站点证书解密（ALPN 只给 http/1.1），大写字母按明文 HTTP 解析，其余原样双向转发、不采集；隧道里的请求一律连 CONNECT 目标，Host 头原样转发，过滤链也按实际目标判主机。
@@ -236,7 +252,7 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 - 场景 = 任务所处情境的说明（名称 + 说明 + 正文），领域内容（可交付主张的标准、类别词表、验证模式、领域工具要点、示例）都在这里。出厂 `pentest`（渗透测试）与 `ctf`（CTF）。
 - 归属任务：下发入口（`POST /tasks` 含定时、`POST /conversations`、对话跟进中纯聊天升级为任务）的请求字段 `scenario`（`*string`，区分不带与显式空串）——不带 → 缺省场景 `pentest`，它被停用或删除时即无场景（`configstore.DefaultScenario`，用户的操作决定，不另找兜底）；`""` → 无场景；点名的场景未知或已停用 → 400（`scenariostore.ErrUnavailable`），不悄悄换场景。代理捕获的任务同样取缺省场景；读缺省场景失败（库故障）时放弃本次下发、流量保持未消费。定时模板不指定场景时记下创建时的缺省场景。缺省在入口层落定，不靠数据库默认值。
 - 建任务时快照到任务行（`task.scenario` / `scenario_name` / `scenario_body`，同空同有），建后不改；每个 run（续跑、恢复重投）都读快照，runner 按快照渲染（`scenario.Render`），注入路径不查场景表。场景之后被改、停用、删除都不影响已建任务；任务摘要带 `scenario_deleted` 标注。
-- 注入：`<scenario name="…">正文</scenario>` 经 `cognition.Deps.Scenario`（与章程并列的独立输入）拼在四处系统提示词末尾（执行者、评估者、规划者、监察者）；无场景时什么都不加。渲染只陈述数据，不写指导语。
+- 注入：`<scenario name="…">正文</scenario>` 经 `cognition.Deps.Scenario`（与章程并列的独立输入）拼在四处系统提示词末尾（执行者、评估者、规划者、监察者）；无场景时什么都不加。渲染只陈述数据，不写指导语。约束块（`Deps.Constraints`，每次推理现取）拼在场景块之后，执行者与评估者再拼审批规则块（见「约束」「人工审批」）。
 - 定时模板引用活场景（`cron_schedule.scenario`，到点按当时内容快照），不变式：**模板只引用存在且启用的场景**。场景的修改（含停用）、删除、出厂同步与模板的新建都先锁场景行（`SELECT … FOR UPDATE`）再检查，彼此串行；被模板（含停用中的）引用时删除与停用都 409 并列出模板。
 - 删配置不停任务：停任务只经控制入口，删 / 停用场景对已建任务零影响。
 
@@ -275,12 +291,12 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 | 角色 | 可做的写操作 |
 |---|---|
 | planner | 建 action 与派生目标（方向）：动作挂在它所属的目标下（声明了方向的取那个进行中的方向——规划输入里的方向短号 `D1…`，或本次新提出的；引用失效的剔除、动作改挂根目标）；常规规划立新方向、排动作、安排线索的处置（认领：`pursues` 边；关闭：线索上的一次性批注，带类别与理由）、关闭方向（`reached` / `exhausted` / `abandoned` 落成目标的 `completed` / `exhausted` / `aborted`，理由记 `state_reason`，并收回它名下没做完的规划动作），全部经 `RevisePlan` 同一次修订落图；停止探索时收回自己排出、还没做完的动作（`StopExploration`：open / running → aborted，以规划依据为前置，用户指派的不动） |
-| executor | 建 observation（事实观察可带线索 `lead`：下一步、要弄清的结论、推进价值，三样齐备才成线索）；CAS 认领 / 终结 action；写 action 的阻塞原因 |
+| executor | 建 observation（事实观察可带线索 `lead`：下一步、要弄清的结论、推进价值，三样齐备才成线索）；CAS 认领 / 终结 action；申请人工批准时挂起所持有的 action（`SuspendForApproval`）、以待批准写入复现配方含规则所指操作的假设（`CreateClaimForApproval`） |
 | evaluator | 只经 `PromotionGate` 建 result；回写假设（observation）的验证状态 |
-| monitor | 否决 action（`RejectAction`，否决方 monitor、范围随问题类别：重复只否决这一步，偏离目标与方向作废连它跟进的线索一起关闭；用户指派的动作不可否决）；重规划请求经 `planner.Agent.RequestReplan` 直达规划者，不写图。决策须基于本轮经 `task_survey` 亲见的态势，指明针对的功能障碍类别并引用本任务的证据节点；重规划请求带上监察者所见的图面（`explorationgraph.Surface`），规划者处理时若目标已改写、出现新的派生目标或新结果即作废（新增动作不算——原地打转时动作照样增长） |
+| monitor | 否决 action（`RejectAction`，否决方 monitor、范围随问题类别：重复与违反约束只否决这一步，偏离目标与方向作废连它跟进的线索一起关闭；用户指派、待批准与已批准的动作不可否决）；重规划请求经 `planner.Agent.RequestReplan` 直达规划者，不写图。决策须基于本轮经 `task_survey` 亲见的态势，指明针对的功能障碍类别并引用本任务的证据节点；重规划请求带上监察者所见的图面（`explorationgraph.Surface`），规划者处理时若目标已改写、出现新的派生目标或新结果即作废（新增动作不算——原地打转时动作照样增长） |
 | 认知循环（cognition） | 新 run 开始时回收本任务上一 run 留下的在途动作（交还 open） |
 | 任务目标（`task.Store`） | 建根 objective（随任务创建，`Create` 同事务，每任务一个，唯一索引兜底）、改写目标（`SetGoal`：任务行与根目标描述同事务） |
-| 运行中引导（`dispatch` 的 `AdjustGoal` / `AssignAction` / `RejectAction`） | 调整目标时撤回规划者排好、尚未开始的动作（→ aborted）；指派 action（来源 user，挂根目标）；否决 action（否决方 user）。与任务行锁、时间线回执同事务 |
+| 运行中引导（`dispatch` 的 `AdjustGoal` / `AssignAction` / `RejectAction`） | 调整目标时撤回规划者排好、尚未开始或停在等批准的动作（→ aborted）；指派 action（来源 user，挂根目标）；否决 action（否决方 user）；落定审批决定（`DecideApprovalTx`：批准 → open / 待验证，驳回 → rejected / refuted）。与任务行锁、时间线回执同事务 |
 | 任务状态迁移（`task.Store`） | 与任务状态迁移同事务让图跟随（`explorationgraph.SyncWithTask`）：根目标跟随任务状态（active→open、completed、aborted）；任务结束时仍 open 的派生目标落 `exhausted`（完成）或 aborted（终止），未结束的动作落 aborted |
 
 - 动作的两种「没做完」不可混用：`aborted`（已中止）是没做完就被收回、不含对错判断（任务收口、目标调整撤回、规划者停止探索），规划者可按当前目标重提；`rejected`（已否决）是监察者或用户判定这一步不该做，附原因与否决方（`rejected_by`），规划者不得重提等效动作。执行方以「仍由本 run 持有」（running 且认领者是本 run）为执行前提，被收回即放弃结果（`executor/ownership.go`）。
@@ -383,7 +399,7 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 
 - 错误体统一为 `{"error": "<消息>"}`。面向操作者的消息用中文，可附额外字段（如 `task_active`）。
 - 路径 UUID 格式非法返回 400（路由组挂 `requireUUIDParam`）；资源不存在返回 404；唯一约束冲突返回 409；对终态任务做控制返回 409。
-- handler 透传 error 值时必须经 `respondErr`：它记结构化日志，并把客户端错误收敛为 4xx——`pgx.ErrNoRows` → 404，LLM 未配置 → 400，`override.ErrInvalid`（提交的配置不合法）→ 400，技能 / 场景标识冲突与对象类型不适用的操作（恢复自建的出厂内容、删除或停用被定时模板引用的场景，`scenariostore.IsConflict`）→ 409；点名的场景不可用（`scenariostore.ErrUnavailable`）→ 400。store 层必须用 `%w` 包装 `pgx.ErrNoRows`，否则 404 收敛失效。
+- handler 透传 error 值时必须经 `respondErr`：它记结构化日志，并把客户端错误收敛为 4xx——`pgx.ErrNoRows` → 404，LLM 未配置 → 400，`override.ErrInvalid`（提交的配置不合法）→ 400，技能 / 场景标识冲突与对象类型不适用的操作（恢复自建的出厂内容、删除或停用被定时模板引用的场景、删除被审批规则点名的场景，`scenariostore.IsConflict`）→ 409；点名的场景不可用（`scenariostore.ErrUnavailable`）→ 400；约束与审批规则内容不合法（`constraint.ErrInvalid` / `approval.ErrInvalid`）→ 400。store 层必须用 `%w` 包装 `pgx.ErrNoRows`，否则 404 收敛失效。
 - 用户输入在边界校验：消息类请求文本 TrimSpace 后为空且无附件即 400（空白消息会建空会话、白付一次 LLM 调用）；请求体用指针字段区分「缺失」与「零值」（如 `{"enabled": false}`）。
 - 新增路由在 `route_groups.go` 注册，依赖经 `Deps` 窄接口注入（nil 即不注册）；handler 测试用内存 fake 覆盖 400 / 404 / 成功路径。
 - 程序版本只有一个来源：`cmd/liusha` 的 `version`（构建注入，没注入是 `dev`），`liusha version` 打印它；api 组件经参数接到它（`Run(ctx, cfg, version)`）并经 `GET /version` 交给控制台侧栏显示。前端不自带版本号，取不到就不显示。

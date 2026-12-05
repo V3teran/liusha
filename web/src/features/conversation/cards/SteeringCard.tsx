@@ -1,4 +1,4 @@
-import { Ban, ListPlus, MessageSquarePlus, PencilLine, type LucideIcon } from 'lucide-react'
+import { Ban, Check, Fence, ListPlus, MessageSquarePlus, PencilLine, X, type LucideIcon } from 'lucide-react'
 import type { Message } from '@/api/types'
 
 interface SteeringCardProps {
@@ -22,6 +22,12 @@ function steeringShape(op: string): SteeringShape {
       return { icon: ListPlus, label: '已指派动作' }
     case 'action_rejected':
       return { icon: Ban, label: '已否决动作', lead: '原因：' }
+    case 'approval_approved':
+      return { icon: Check, label: '已批准审批' }
+    case 'approval_rejected':
+      return { icon: X, label: '已驳回审批', lead: '理由：' }
+    case 'constraints_updated':
+      return { icon: Fence, label: '批次约束已更新' }
     default:
       return { icon: PencilLine, label: op }
   }

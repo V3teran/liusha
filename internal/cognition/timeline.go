@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/convstream"
 	"github.com/V3teran/liusha/internal/reasoning"
@@ -155,6 +156,21 @@ func EmitTimelineEvent(ctx context.Context, w *conversation.Store, p *convstream
 		pub = p
 	}
 	newToolTimelineEvents(writer, pub, logger).Emit(ctx, conversationID, meta)
+}
+
+// approvalCard 返回执行者发起审批后在时间线上放审批卡片的通知（无会话时 nil）：卡片引用
+// 审批 ID，状态由前端现取；正文是给人看的一句话。
+func (d *Deps) approvalCard(conversationID string) func(context.Context, approval.Request) {
+	if conversationID == "" || d.Conversations == nil || d.EventPublisher == nil {
+		return nil
+	}
+	events := d.toolTimelineEvents()
+	return func(ctx context.Context, req approval.Request) {
+		var meta map[string]any
+		_ = json.Unmarshal(conversation.ApprovalMeta(req.ID, string(req.Subject), req.NodeID, req.RuleCode, req.RuleName), &meta)
+		meta["agent_name"] = "executor"
+		events.Emit(ctx, conversationID, meta)
+	}
 }
 
 // toolTimelineInterceptor 从 Deps 装配工具过程事件拦截器（依赖缺位时整体直通）。

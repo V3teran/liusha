@@ -21,6 +21,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
@@ -38,6 +39,7 @@ type GraphReader interface {
 	ListNodesByKind(ctx context.Context, taskID string, kind core.NodeKind) ([]explorationgraph.Node, error)
 	ListEdgesByTask(ctx context.Context, taskID string) ([]explorationgraph.Edge, error)
 	RootObjectiveOf(ctx context.Context, taskID string) (explorationgraph.Node, bool, error)
+	Approval(ctx context.Context, id string) (approval.Request, error)
 }
 
 // Service 是任务经验沉淀服务（runner 装配一次，任务自然收敛后由队列调用）。

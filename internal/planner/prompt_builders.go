@@ -244,7 +244,11 @@ func buildPendingActionsSection(ctx *PlanningContext) string {
 	var sb strings.Builder
 	sb.WriteString("## 进行中的工作\n")
 	for _, action := range ctx.PendingActions {
-		fmt.Fprintf(&sb, "- %s", actionTag("进行中", action))
+		state := "进行中"
+		if action.State != nil && *action.State == explorationgraph.StateAwaitingApproval {
+			state = "等人批准"
+		}
+		fmt.Fprintf(&sb, "- %s", actionTag(state, action))
 		fmt.Fprintf(&sb, " [ID: %s] %s\n", action.ID, actionInstruction(action))
 	}
 	sb.WriteString("\n")
@@ -654,6 +658,8 @@ func refuteReasonHint(reason string) string {
 		return "（claim_invalid：证据已取得，但不支持主张）"
 	case evaluator.RefuteJudgeUnavailable:
 		return "（judge_unavailable：评估环节未完成，主张未被检验）"
+	case explorationgraph.RefuteNotApproved:
+		return "（not_approved：人驳回了复现配方里的操作，主张未被检验）"
 	default:
 		return "（经复现门判定不成立）"
 	}

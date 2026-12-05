@@ -106,6 +106,11 @@ func (r *reactRuntime) Run(ctx context.Context, config *ReActConfig) (*ReActResu
 
 		// 4.4 检查是否应该停止
 		if shouldStop {
+			// 挂起不是结束：没有终稿可要，历史原样交还，等外部输入后继续
+			if result.Suspension != nil {
+				result.Status = ReActStatusSuspended
+				return result, nil
+			}
 			// 正常停止时强制输出结构化总结
 			r.handleNormalCompletion(ctx, config, result)
 			break

@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/framework/llm"
@@ -32,13 +33,14 @@ var ErrPlanOutputParse = errors.New("规划输出不可解析")
 
 // Engine 是基于 LLM 的智能规划器
 type Engine struct {
-	router     *llm.Router
-	logger     zerolog.Logger
-	charter    string         // 角色章程（生效值：出厂叠加用户自定义）
-	scenario   string         // 任务场景块（scenario.Render；空 = 无场景）
-	complexity llm.Complexity // LLM 档位（agent 生效配置的 complexity）
-	thoughts   reasoning.Tap  // 思考流出口（认知循环注入；nil=不流式）
-	maxIt      int            // ReAct 迭代上限（agent.max_iterations；0=不设限）
+	router      *llm.Router
+	logger      zerolog.Logger
+	charter     string            // 角色章程（生效值：出厂叠加用户自定义）
+	scenario    string            // 任务场景块（scenario.Render；空 = 无场景）
+	constraints constraint.Source // 约束块（每轮现取；nil = 无约束）
+	complexity  llm.Complexity    // LLM 档位（agent 生效配置的 complexity）
+	thoughts    reasoning.Tap     // 思考流出口（认知循环注入；nil=不流式）
+	maxIt       int               // ReAct 迭代上限（agent.max_iterations；0=不设限）
 	// contextRatio 是上下文历史预算占 provider.context_window 的比例（系统配置
 	// compaction 组，任务开始时快照；0=压缩器内置兜底预算）。
 	contextRatio          float64
@@ -99,6 +101,12 @@ func (e *Engine) WithCharter(charter string) *Engine {
 // WithScenario 注入任务场景块（scenario.Render；空 = 无场景），拼在规划系统提示词末尾。
 func (e *Engine) WithScenario(block string) *Engine {
 	e.scenario = block
+	return e
+}
+
+// WithConstraints 注入约束块的来源：每轮规划开始时现取，拼在系统提示词末尾（场景块之后）。
+func (e *Engine) WithConstraints(src constraint.Source) *Engine {
+	e.constraints = src
 	return e
 }
 
@@ -239,7 +247,7 @@ type PlanningContext struct {
 	Directions        []explorationgraph.Direction // 进行中的方向，创建序；第 i 个的短号是 D{i+1}，每轮逐条交代
 	ClosedDirections  []explorationgraph.Direction // 已关闭的方向（带着类别与理由），创建序
 	CompletedActions  []explorationgraph.Node      // 已完成的 Action
-	PendingActions    []explorationgraph.Node      // 在办（待执行或执行中）的 Action，创建序
+	PendingActions    []explorationgraph.Node      // 在办（待执行、执行中或待批准）的 Action，创建序
 	Results           []explorationgraph.Node      // 已确认的结果（经判定坐实的主张）
 	FailedActions     []explorationgraph.Node      // 失败的 Action
 	AbortedActions    []explorationgraph.Node      // 已中止的 Action（任务收口或目标调整时未执行完；无对错判断，相关的可重提）
@@ -444,7 +452,10 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	}
 	// 本轮的工具过程事件与终稿带同一个轮次标识（追问也算这一轮）
 	ctx = reasoning.BeginRound(ctx)
-	systemPrompt := e.buildPlannerSystemPrompt()
+	systemPrompt, err := e.buildPlannerSystemPrompt(ctx)
+	if err != nil {
+		return PlanOutcome{}, err
+	}
 	result, err := react.Run(ctx, &runtime.ReActConfig{
 		Objective:                  prompt,
 		SystemPrompt:               systemPrompt,
@@ -598,7 +609,7 @@ func (planCtx *PlanningContext) gatherActions(ctx context.Context, graph *explor
 		switch *action.State {
 		case explorationgraph.StateCompleted:
 			planCtx.CompletedActions = append(planCtx.CompletedActions, action)
-		case explorationgraph.StateOpen, explorationgraph.StateRunning:
+		case explorationgraph.StateOpen, explorationgraph.StateRunning, explorationgraph.StateAwaitingApproval:
 			planCtx.PendingActions = append(planCtx.PendingActions, action)
 		case explorationgraph.StateFailed:
 			planCtx.FailedActions = append(planCtx.FailedActions, action)
@@ -643,6 +654,9 @@ func (planCtx *PlanningContext) gatherEvidence(ctx context.Context, graph *explo
 			// 已上报、正在复现门里排队的主张：规划者看不见它们时会排动作重新取得，
 			// 造成重复执行与重复上报。
 			planCtx.PendingHypotheses = append(planCtx.PendingHypotheses, c.Statement)
+		case obs.HasVerificationStatus(explorationgraph.VerificationAwaitingApproval):
+			// 复现配方等人批准的主张：同样已上报，不必为它们再安排动作。
+			planCtx.PendingHypotheses = append(planCtx.PendingHypotheses, "（等人批准后验证）"+c.Statement)
 		case obs.HasVerificationStatus(explorationgraph.VerificationRefuted):
 			// 已证伪的假设——规划器对"哪条路已试死"的权威事实源，防同方向反复
 			// 重提（复读机）。原因一并带出：复现失败类可换配方重试，语义证伪类
@@ -822,14 +836,14 @@ func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 
 // buildPlannerSystemPrompt 组装规划 system prompt：章程（可自定义）+ 输出契约
 // （planner/contract，与 parsePlanningResponse 同改同测，不可自定义）+ 任务场景块（无场景时
-// 没有）。章程为空时返回空串，
+// 没有）+ 约束块（现取；没有约束时没有）。章程为空时返回空串，
 // 让 ReAct.Run 报错——自定义层在写入时已拒绝空章程，此处只是兜底。
-func (e *Engine) buildPlannerSystemPrompt() string {
+func (e *Engine) buildPlannerSystemPrompt(ctx context.Context) (string, error) {
 	charter := strings.TrimSpace(e.charter)
 	if charter == "" {
-		return ""
+		return "", nil
 	}
-	return scenario.Append(charter+"\n\n"+plannercontract.Text, e.scenario)
+	return constraint.Append(ctx, scenario.Append(charter+"\n\n"+plannercontract.Text, e.scenario), e.constraints)
 }
 
 // planningOutputCheck 是规划终稿的验收：终稿里取得到的 JSON 必须是带 should_continue 的规划

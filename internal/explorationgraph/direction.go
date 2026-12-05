@@ -195,7 +195,7 @@ func (d *Direction) situate(position int, actions, observations []Node, leads []
 			continue
 		}
 		switch {
-		case *a.State == StateOpen || *a.State == StateRunning:
+		case !a.State.IsTerminal():
 			d.InFlight++
 		case slices.Contains(endedStates, *a.State):
 			if d.LastProgress == nil || a.UpdatedAt.After(*d.LastProgress) {
@@ -288,7 +288,7 @@ func (s *Store) Breadth(ctx context.Context, taskID string, now time.Time) (Brea
 			continue
 		}
 		switch {
-		case *a.State == StateOpen || *a.State == StateRunning:
+		case !a.State.IsTerminal():
 			inFlight[line(a.ID)] = true
 		case slices.Contains(endedStates, *a.State):
 			ended = append(ended, a)

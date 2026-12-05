@@ -1,0 +1,154 @@
+package approval
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// RuleStore 读写审批规则（表 approval_rule）。运行期读取经三级缓存（configstore），不直连
+// 本 Store。
+type RuleStore struct {
+	pool *pgxpool.Pool
+}
+
+// NewRuleStore 构造 RuleStore。
+func NewRuleStore(pool *pgxpool.Pool) *RuleStore { return &RuleStore{pool: pool} }
+
+// 各查询的结果列都按 id, seq, name, condition, scenarios, enabled, created_at, updated_at 的
+// 顺序（scanRule 按这个顺序读）。
+//
+// 新建与修改点名的场景必须存在：同一条语句里先锁住这些场景行（FOR UPDATE）再写规则，与场景的
+// 删除串行——删除场景在锁住场景行之后核对没有规则引用它。点名的场景少了任何一个，语句不写入、
+// 不返回行。
+const (
+	sqlListRules = `
+		SELECT id, seq, name, condition, scenarios, enabled, created_at, updated_at
+		  FROM approval_rule ORDER BY seq`
+	sqlInsertRule = `
+		WITH named AS (
+			SELECT code FROM scenario WHERE code = ANY($3::text[]) AND deleted_at IS NULL FOR UPDATE
+		)
+		INSERT INTO approval_rule (name, condition, scenarios, enabled)
+		SELECT $1, $2, $3::text[], $4
+		 WHERE $3::text[] IS NULL OR (SELECT count(*) FROM named) = cardinality($3::text[])
+		RETURNING id, seq, name, condition, scenarios, enabled, created_at, updated_at`
+	sqlUpdateRule = `
+		WITH named AS (
+			SELECT code FROM scenario WHERE code = ANY($4::text[]) AND deleted_at IS NULL FOR UPDATE
+		)
+		UPDATE approval_rule SET name = $2, condition = $3, scenarios = $4::text[], enabled = $5, updated_at = now()
+		 WHERE id = $1
+		   AND ($4::text[] IS NULL OR (SELECT count(*) FROM named) = cardinality($4::text[]))
+		RETURNING id, seq, name, condition, scenarios, enabled, created_at, updated_at`
+	sqlRuleExists      = `SELECT EXISTS (SELECT 1 FROM approval_rule WHERE id = $1)`
+	sqlMissingScenario = `
+		SELECT c FROM unnest($1::text[]) AS c
+		 WHERE NOT EXISTS (SELECT 1 FROM scenario WHERE code = c AND deleted_at IS NULL)
+		 ORDER BY c`
+	sqlDeleteRule      = `DELETE FROM approval_rule WHERE id = $1`
+	sqlRulesOfScenario = `SELECT name FROM approval_rule WHERE $1 = ANY(scenarios) ORDER BY seq`
+)
+
+func scanRule(row pgx.Row) (Rule, error) {
+	var r Rule
+	var seq int64
+	if err := row.Scan(&r.ID, &seq, &r.Name, &r.Condition, &r.Scenarios, &r.Enabled, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		return Rule{}, err
+	}
+	r.Code = ruleCode(seq)
+	return r, nil
+}
+
+// List 按编号列出全部规则（含停用的）。
+func (s *RuleStore) List(ctx context.Context) ([]Rule, error) {
+	rows, err := s.pool.Query(ctx, sqlListRules)
+	if err != nil {
+		return nil, fmt.Errorf("列出审批规则: %w", err)
+	}
+	defer rows.Close()
+	out := []Rule{}
+	for rows.Next() {
+		r, err := scanRule(rows)
+		if err != nil {
+			return nil, fmt.Errorf("读取审批规则: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Create 新建一条规则（d 须已经 Normalize）。点名的场景不存在返回 ErrInvalid。
+func (s *RuleStore) Create(ctx context.Context, d RuleDraft) (Rule, error) {
+	r, err := scanRule(s.pool.QueryRow(ctx, sqlInsertRule, d.Name, d.Condition, d.Scenarios, d.Enabled))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Rule{}, s.missingScenarios(ctx, d.Scenarios)
+	}
+	if err != nil {
+		return Rule{}, fmt.Errorf("新建审批规则: %w", err)
+	}
+	return r, nil
+}
+
+// Update 修改一条规则；不存在返回 ErrRuleNotFound，点名的场景不存在返回 ErrInvalid。
+func (s *RuleStore) Update(ctx context.Context, id string, d RuleDraft) (Rule, error) {
+	r, err := scanRule(s.pool.QueryRow(ctx, sqlUpdateRule, id, d.Name, d.Condition, d.Scenarios, d.Enabled))
+	if errors.Is(err, pgx.ErrNoRows) {
+		var exists bool
+		if err := s.pool.QueryRow(ctx, sqlRuleExists, id).Scan(&exists); err != nil {
+			return Rule{}, fmt.Errorf("查询审批规则: %w", err)
+		}
+		if !exists {
+			return Rule{}, ErrRuleNotFound
+		}
+		return Rule{}, s.missingScenarios(ctx, d.Scenarios)
+	}
+	if err != nil {
+		return Rule{}, fmt.Errorf("修改审批规则: %w", err)
+	}
+	return r, nil
+}
+
+// missingScenarios 给「点名的场景不存在」写出是哪几个。
+func (s *RuleStore) missingScenarios(ctx context.Context, codes []string) error {
+	rows, err := s.pool.Query(ctx, sqlMissingScenario, codes)
+	if err != nil {
+		return fmt.Errorf("查询场景: %w", err)
+	}
+	missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("读取场景: %w", err)
+	}
+	return fmt.Errorf("%w：场景 %s 不存在", ErrInvalid, strings.Join(missing, "、"))
+}
+
+// Delete 删除一条规则；不存在返回 ErrRuleNotFound。已发起的审批保留申请时的规则原文快照。
+func (s *RuleStore) Delete(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, sqlDeleteRule, id)
+	if err != nil {
+		return fmt.Errorf("删除审批规则: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrRuleNotFound
+	}
+	return nil
+}
+
+// Querier 是 ReferencingRules 需要的查询能力（场景删除的事务）。
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// ReferencingRules 返回引用了场景 code 的规则名称（含停用的）——场景删除前、锁住场景行之后
+// 在同一事务里核对。
+func ReferencingRules(ctx context.Context, q Querier, code string) ([]string, error) {
+	rows, err := q.Query(ctx, sqlRulesOfScenario, code)
+	if err != nil {
+		return nil, fmt.Errorf("查询引用场景的审批规则: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}

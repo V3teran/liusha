@@ -1,6 +1,8 @@
 package planner
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -117,19 +119,40 @@ func TestActionSections_LabelUserAssigned(t *testing.T) {
 	}
 }
 
-// 场景块拼在规划系统提示词末尾；无场景时与原来逐字一致。
-func TestPlannerSystemPrompt_AppendScenario(t *testing.T) {
+// 场景块拼在规划系统提示词末尾，约束块在场景块之后；都没有时只有章程与输出契约。
+func TestPlannerSystemPrompt_AppendScenarioAndConstraints(t *testing.T) {
+	ctx := context.Background()
+	prompt := func(e *Engine) string {
+		t.Helper()
+		got, err := e.buildPlannerSystemPrompt(ctx)
+		if err != nil {
+			t.Fatalf("组装系统提示: %v", err)
+		}
+		return got
+	}
 	plain := NewEngine(nil, zerolog.Nop()).WithCharter("章程")
 	block := "<scenario name=\"渗透测试\">\n正文\n</scenario>"
 	withScenario := NewEngine(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block)
-	if got := withScenario.buildPlannerSystemPrompt(); got != plain.buildPlannerSystemPrompt()+"\n\n"+block {
+	if got := prompt(withScenario); got != prompt(plain)+"\n\n"+block {
 		t.Errorf("场景块应拼在末尾:\n%s", got)
 	}
-	if strings.Contains(plain.buildPlannerSystemPrompt(), "<scenario") {
+	if strings.Contains(prompt(plain), "<scenario") {
 		t.Errorf("无场景时不应有场景块")
 	}
-	if !strings.Contains(plain.buildPlannerSystemPrompt(), plannercontract.Text) {
+	if !strings.Contains(prompt(plain), plannercontract.Text) {
 		t.Errorf("系统提示应由章程与输出契约组成")
+	}
+
+	constraints := "<constraints>\n批次约束：\n只读\n</constraints>"
+	withBoth := NewEngine(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block).
+		WithConstraints(func(context.Context) (string, error) { return constraints, nil })
+	if got := prompt(withBoth); got != prompt(withScenario)+"\n\n"+constraints {
+		t.Errorf("约束块应拼在场景块之后:\n%s", got)
+	}
+	failing := NewEngine(nil, zerolog.Nop()).WithCharter("章程").
+		WithConstraints(func(context.Context) (string, error) { return "", errors.New("库不可用") })
+	if _, err := failing.buildPlannerSystemPrompt(ctx); err == nil {
+		t.Errorf("读不到约束时不应组装出系统提示（宁可这一轮不规划）")
 	}
 }
 

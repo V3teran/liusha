@@ -7,7 +7,7 @@ import { get } from './client'
 export type NodeKind = 'objective' | 'action' | 'observation' | 'result'
 
 /** 假设观察的验证状态：待验证 → 已坐实（晋升结果）/ 已证伪 */
-export type VerificationStatus = 'pending' | 'confirmed' | 'refuted'
+export type VerificationStatus = 'pending' | 'awaiting_approval' | 'confirmed' | 'refuted'
 
 /** 事实观察带的线索：这条路走得通、还没走到结论。三样缺一不成线索（写入时把关） */
 export interface LeadSpec {

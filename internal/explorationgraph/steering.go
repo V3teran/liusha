@@ -14,14 +14,15 @@ import (
 // ErrActionSettled 表示动作已结束（完成、失败、中止或已被否决），不能再否决。
 var ErrActionSettled = errors.New("动作已结束")
 
-// WithdrawPlannedActions 撤回规划者排好、还没开始的动作（open → aborted，记下原因），
-// 返回撤回数。目标调整时调用：这些动作按旧目标排出，没有对错判断，规划者可按新目标
-// 重提。用户指派的动作与执行中的动作不动（执行中的由监察者按新目标复核）。
+// WithdrawPlannedActions 撤回规划者排好、还没开始或停在等批准的动作（open / awaiting_approval
+// → aborted，记下原因），返回撤回数。目标调整时调用：这些动作按旧目标排出，没有对错判断，
+// 规划者可按新目标重提——人批准的依据同样是旧目标，等批准的一并撤回（审批随之收回）。用户
+// 指派的动作与执行中的动作不动（执行中的由监察者按新目标复核）。
 func WithdrawPlannedActions(ctx context.Context, db Execer, taskID, reason string) (int64, error) {
 	tag, err := db.Exec(ctx, `
 		UPDATE exploration_node
 		   SET state = 'aborted', metadata = metadata || jsonb_build_object('state_reason', $2::text)
-		 WHERE task_id = $1::uuid AND kind = 'action' AND state = 'open'
+		 WHERE task_id = $1::uuid AND kind = 'action' AND state IN ('open', 'awaiting_approval')
 		   AND metadata->>'source_type' = 'planner'`, taskID, reason)
 	if err != nil {
 		return 0, fmt.Errorf("撤回未开始的规划动作: %w", err)
