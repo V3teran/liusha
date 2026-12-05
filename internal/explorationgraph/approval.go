@@ -221,6 +221,7 @@ func (s *Store) TakeDecision(ctx context.Context, taskID, actionID, runID string
 // RejectedCalls 返回任务里人驳回过、至今仍然作数的执行前申请（按申请先后）：驳回的是那一次
 // 调用，动作照常做完，规划者据此知道哪些操作人不允许、不再安排需要它或等效操作的动作。
 // 人的最新决定作数：同一次调用后来又被批准（如用户指派的动作里再申请），先前的驳回不再列。
+// 先后按决定时刻（事务开始的时刻）比：决定逐个落下时它就是生效的先后。
 func (s *Store) RejectedCalls(ctx context.Context, taskID string) ([]approval.Request, error) {
 	if s.pool == nil {
 		s.memApprovals.mu.Lock()
@@ -377,6 +378,8 @@ type memApprovalLog struct {
 	mu          sync.Mutex
 	byID        map[string]approval.Request
 	checkpoints map[string]json.RawMessage
+	// lastDecided 是最近一次决定的时刻：下一次决定的时刻取严格更晚的值。
+	lastDecided *time.Time
 }
 
 func (l *memApprovalLog) put(r approval.Request, checkpoint json.RawMessage) {
@@ -397,12 +400,17 @@ func (l *memApprovalLog) get(id string) (approval.Request, bool) {
 	return r, ok
 }
 
-// decide 改内存审批的状态（测试模拟人的决定）。
+// decide 改内存审批的状态（测试模拟人的决定）。决定的时刻严格递增，与真实后端同一口径：先后
+// 以生效的先后为准——时钟粒度粗的平台（Windows）上连续两次取到的时刻可能相同。
 func (l *memApprovalLog) decide(id string, status approval.Status, note string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if r, ok := l.byID[id]; ok {
 		now := time.Now()
+		if l.lastDecided != nil && !now.After(*l.lastDecided) {
+			now = l.lastDecided.Add(time.Nanosecond)
+		}
+		l.lastDecided = &now
 		r.Status, r.Note, r.DecidedAt = status, note, &now
 		l.byID[id] = r
 	}

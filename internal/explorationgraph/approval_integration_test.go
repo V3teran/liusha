@@ -162,13 +162,7 @@ func TestApprovalPostgres(t *testing.T) {
 			require.NoError(t, err)
 			return req
 		}
-		// 决定的先后按决定时刻比：两次决定之间留出可分辨的间隔
-		decideLater := func(id string, d ApprovalDecision) {
-			t.Helper()
-			time.Sleep(5 * time.Millisecond)
-			_, err := decide(id, d)
-			require.NoError(t, err)
-		}
+		// 决定逐个落下：后一个事务在前一个提交之后才开始，决定时刻（事务开始的时刻）必然更晚
 		listed := func(r approval.Request) bool {
 			t.Helper()
 			rejected, err := store.RejectedCalls(ctx, taskID)
@@ -179,6 +173,12 @@ func TestApprovalPostgres(t *testing.T) {
 				}
 			}
 			return false
+		}
+		decideLater := func(id string, d ApprovalDecision) approval.Request {
+			t.Helper()
+			r, err := decide(id, d)
+			require.NoError(t, err)
+			return r
 		}
 
 		// 同一次调用（参数按 JSON 的意思相同，键的先后不算）：先驳回、后批准
