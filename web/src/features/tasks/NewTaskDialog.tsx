@@ -8,7 +8,7 @@ import { TASK_LIST_KEY } from './useTaskQueries'
 import { SCHEDULES_KEY } from './useScheduleQueries'
 import { cronHuman } from './cron'
 import { Button } from '@/components/ui/Button'
-import { FIELD_LABEL_CLASS, INPUT_CLASS } from '@/components/ui/control'
+import { FIELD_LABEL_CLASS, INPUT_CLASS, TEXTAREA_CLASS } from '@/components/ui/control'
 import { ScenarioSelect } from '@/features/scenarios/ScenarioSelect'
 import { DialogClose } from '@/components/ui/DialogClose'
 import { InlineError } from '@/components/ui/InlineError'
@@ -80,6 +80,7 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
   const [cronOn, setCronOn] = useState(false)
   const [cron, setCron] = useState('0 9 * * 1')
   const [scenario, setScenario] = useState<string | null>(null) // null = 未选，服务端落定缺省场景
+  const [constraints, setConstraints] = useState('')
   const [error, setError] = useState('')
 
   // 每次打开重置表单（上次草稿不跨会话）。
@@ -91,6 +92,7 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
       setCronOn(false)
       setCron('0 9 * * 1')
       setScenario(null)
+      setConstraints('')
       setError('')
     }
   }, [open])
@@ -107,6 +109,7 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
         briefs,
         ...(cronOn ? { cron: cron.trim(), description: description.trim() } : { cron: '' }),
         scenario: scenario ?? undefined,
+        constraints: constraints.trim(),
       }),
     onSuccess: (resp: TaskCreateResponse) => {
       qc.invalidateQueries({ queryKey: TASK_LIST_KEY })
@@ -170,6 +173,21 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
                     submit()
                   }
                 }}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="nt-constraints" className={cn(FIELD_LABEL_CLASS, 'mb-1.5 block')}>
+                约束
+              </label>
+              <textarea
+                id="nt-constraints"
+                className={TEXTAREA_CLASS}
+                rows={2}
+                maxLength={2000}
+                value={constraints}
+                onChange={(e) => setConstraints(e.target.value)}
+                placeholder="这一批任务的范围与注意点（可选），例如：只测上面列出的地址；不得改动业务数据"
               />
             </div>
 

@@ -11,6 +11,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/agentrun"
+	"github.com/V3teran/liusha/internal/assignment"
 	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/bus"
 	"github.com/V3teran/liusha/internal/config"
@@ -40,8 +41,10 @@ import (
 type Handler struct {
 	AgentRuns *agentrun.Store
 	Tasks     *task.Store
-	Findings  *finding.Store
-	Corpus    *corpus.Service
+	// Assignments 读任务所属批次的约束（智能体每次推理现取）。
+	Assignments *assignment.Store
+	Findings    *finding.Store
+	Corpus      *corpus.Service
 	// WebSearch 按「工具」页当下的接入配置装配网页检索链（每轮运行开始时取）；nil 或没有启用的
 	// 搜索服务时 web_search 不注册。
 	WebSearch *websearch.Source

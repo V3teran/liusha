@@ -283,7 +283,7 @@ func deriveLeads(observations, actions []Node, edges []Edge) []Lead {
 				continue
 			}
 			switch *action.State {
-			case StateOpen, StateRunning:
+			case StateOpen, StateRunning, StateAwaitingApproval:
 				lead.InFlight = true
 			case StateCompleted:
 				concluded, progressed := pursuitOutcome(produced[action.ID], obsByID, novel)
@@ -341,6 +341,10 @@ func compareCreation(a, b *Node) int {
 
 // endedStates 是有了结局的跟进动作所处的状态：被收回（aborted）不含对错判断，不在其列。
 var endedStates = []State{StateCompleted, StateExhausted, StateFailed, StateRejected}
+
+// unfinishedStates 是还没做完、可以被收回的动作状态（停止探索、关闭方向时收回规划者名下的
+// 这些动作）：待批准的动作同样没做完，收回时它的审批随之收回。
+var unfinishedStates = []State{StateOpen, StateRunning, StateAwaitingApproval}
 
 // truncationStreak 自最近一次已了结的跟进向前数连续没做完（迭代预算耗尽）的次数。
 func truncationStreak(pursuits []Node) int {

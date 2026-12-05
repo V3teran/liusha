@@ -96,14 +96,14 @@ export function authorOf(msg: Message): string {
 }
 
 /**
- * 时间线的骨架：人的指令、任务的生命周期节点、运行中引导的回执。它们不属于任何一个智能体，
- * 按智能体筛选时留着——读某一个智能体的一段工作时，靠它们知道这些工作是在哪条指令之后、
- * 任务走到了哪一步。
+ * 时间线的骨架：人的指令、任务的生命周期节点、运行中引导的回执、等人决定的审批。它们不属于
+ * 任何一个智能体，按智能体筛选时留着——读某一个智能体的一段工作时，靠它们知道这些工作是在哪条
+ * 指令之后、任务走到了哪一步；审批要人处理，筛掉了就会被漏看。
  */
 export function isSkeleton(row: ThreadRow): boolean {
   if (row.kind !== 'msg') return false
   const tag = classifyMessage(row.msg)
-  return tag === 'user' || tag === 'task-status' || tag === 'steering'
+  return tag === 'user' || tag === 'task-status' || tag === 'steering' || tag === 'approval'
 }
 
 /**

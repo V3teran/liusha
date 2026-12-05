@@ -18,6 +18,7 @@ type Schedule struct {
 	Title       string // 模板名，也是到点克隆出的批次名
 	Description string // 模板描述（可空）
 	Scenario    string // 到点建任务所用的场景 code（空 = 无场景）；只引用存在且启用的场景
+	Constraints string // 批次约束：每次触发复制进新批次（空 = 只遵守通用约束）
 	Enabled     bool
 	NextRunAt   *time.Time
 	LastRunAt   *time.Time
@@ -31,4 +32,5 @@ type NewParams struct {
 	Title       string
 	Description string
 	Scenario    string // 空 = 无场景；非空须存在且启用（建模板时锁住场景行核对）
+	Constraints string // 批次约束（已经 constraint.NormalizeBatch）
 }

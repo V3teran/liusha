@@ -37,6 +37,8 @@ function task(o: Partial<TaskSummary> = {}): TaskSummary {
     paused: false,
     assignment_id: 'a-1',
     assignment_title: '批次 A',
+    batch_constraints: '',
+    pending_approvals: 0,
     assignment_index: 1,
     assignment_total: 1,
     source: 'direct',
@@ -104,6 +106,22 @@ describe('TasksPage（任务模块）', () => {
     expect(await screen.findByText('DVWA 渗透测试')).toBeTruthy()
     expect(screen.getByText('BAC 越权检测')).toBeTruthy()
     expect(mList).toHaveBeenCalled()
+  })
+
+  // 待批准不替换运行状态：有事等人批准时其余工作照常推进，两枚徽章并列；已结束的任务不提示
+  it('有待批准的任务在状态下另挂「待批准 N」，运行状态照常显示', async () => {
+    mList.mockResolvedValue({
+      items: [task({ pending_approvals: 2 }), task({ id: 't-2', goal: '已结束', status: 'completed', pending_approvals: 1 })],
+      total: 2,
+      page: 1,
+      size: 20,
+    })
+    renderPage()
+    await screen.findByText('已结束')
+    const row = screen.getByText('DVWA 渗透测试').closest('tr')!
+    expect(within(row).getByText('运行中')).toBeTruthy()
+    expect(within(row).getByText('待批准 2')).toBeTruthy()
+    expect(screen.queryByText('待批准 1')).toBeNull()
   })
 
   // 发现列不显示总数，写成一串按 严重 / 高危 / 中危 / 低危 / 信息 排列的五个数（各档用它自己的颜色，

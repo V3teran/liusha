@@ -30,7 +30,7 @@ function snapshot(over: Partial<OverviewSnapshot> = {}): OverviewSnapshot {
   return {
     generated_at: '2026-11-21T12:00:00Z',
     window: { days: 14, since: '2026-11-08T00:00:00Z' },
-    tasks: { running: 1, paused: 0 },
+    tasks: { running: 1, paused: 0, pending_approvals: 0 },
     findings: {
       open: { critical: 0, high: 2, medium: 1, low: 0, info: 0 },
       daily: dates.map((date, i) => ({ date, counts: (i === 13 ? { high: 2, medium: 1 } : {}) as Record<string, number> })),
@@ -80,6 +80,8 @@ function task(over: Partial<TaskSummary> = {}): TaskSummary {
     paused: false,
     assignment_id: 'a1',
     assignment_title: '批次',
+    batch_constraints: '',
+    pending_approvals: 0,
     assignment_index: 0,
     assignment_total: 1,
     source: 'direct',
@@ -274,7 +276,7 @@ describe('OverviewPage', () => {
   it('没有数据时各块给出空态', async () => {
     mocked(getOverview).mockResolvedValue(
       snapshot({
-        tasks: { running: 0, paused: 0 },
+        tasks: { running: 0, paused: 0, pending_approvals: 0 },
         findings: { open: {}, daily: days(14).map((date) => ({ date, counts: {} })), classes: [] },
         targets: [],
       }),

@@ -6,8 +6,10 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/cognition"
 	"github.com/V3teran/liusha/internal/config"
+	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/evaluator"
 	"github.com/V3teran/liusha/internal/finding"
@@ -90,13 +92,15 @@ func (h *Handler) runCognition(
 	}
 
 	return cognition.Run(ctx, &cognition.Deps{
-		AgentRunID: agentRunID,
-		Scenario:   scenarioBlock(tk),
-		Graph:      h.Graph,
-		EventBus:   h.EventBus,
-		CfgStore:   h.CfgStore,
-		Router:     h.Router,
-		Logger:     taskLogger,
+		AgentRunID:    agentRunID,
+		Scenario:      scenarioBlock(tk),
+		Constraints:   h.constraintSource(tk),
+		ApprovalRules: h.approvalRuleSource(tk),
+		Graph:         h.Graph,
+		EventBus:      h.EventBus,
+		CfgStore:      h.CfgStore,
+		Router:        h.Router,
+		Logger:        taskLogger,
 
 		Skills:        h.Skills,
 		ToolsManifest: h.ToolsManifest,
@@ -152,6 +156,41 @@ func (h *Handler) webSearch(ctx context.Context, logger zerolog.Logger) tools.We
 		return nil
 	}
 	return chain
+}
+
+// constraintSource 是任务的约束块来源：通用约束（三级缓存）与任务所属批次的约束，每次推理
+// 开始时现取——改了从下一次推理起生效，不必等新任务。
+func (h *Handler) constraintSource(tk task.Task) constraint.Source {
+	return func(ctx context.Context) (string, error) {
+		standing, err := h.CfgStore.StandingConstraints(ctx)
+		if err != nil {
+			return "", err
+		}
+		var batch string
+		if h.Assignments != nil {
+			if batch, err = h.Assignments.Constraints(ctx, tk.AssignmentID); err != nil {
+				return "", err
+			}
+		}
+		return constraint.Render(standing, batch), nil
+	}
+}
+
+// approvalRuleSource 是适用于任务的审批规则来源：按任务的场景快照挑出适用的规则（三级缓存，
+// 每次执行开始时现取）。
+func (h *Handler) approvalRuleSource(tk task.Task) approval.RuleSource {
+	var scenarioCode *string
+	if tk.Scenario != nil {
+		code := tk.Scenario.Code
+		scenarioCode = &code
+	}
+	return func(ctx context.Context) ([]approval.Rule, error) {
+		rules, err := h.CfgStore.ApprovalRules(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return approval.Applicable(rules, scenarioCode), nil
+	}
 }
 
 // scenarioBlock 按任务行的场景快照渲染场景块（不查场景表：场景之后被改、删都不影响已建任务，

@@ -176,7 +176,7 @@ func TestTaskSurveyTool_ListsOpenLeads(t *testing.T) {
 func TestDecisionPublishTool_RejectAction_AppliesStateChange(t *testing.T) {
 	graph := newGraphWithActions(t)
 	ctx := observedCtx(t, graph, "t1")
-	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1")
+	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1", nil)
 
 	out, err := tool.Execute(ctx, decisionArgs(t, Decision{
 		Type: DecisionRejectAction, ActionID: "a-running", Problem: ProblemDuplicate,
@@ -209,7 +209,7 @@ func TestDecisionPublishTool_RejectAction_ScopeSettlesThePursuedLead(t *testing.
 		}, []explorationgraph.Edge{{TaskID: "t1", SrcID: id, Rel: explorationgraph.RelPursues, DstID: "lead-1"}}))
 	}
 	pursue("a-pursuit-1")
-	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1")
+	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1", nil)
 
 	out, err := tool.Execute(observedCtx(t, graph, "t1"), decisionArgs(t, Decision{
 		Type: DecisionRejectAction, ActionID: "a-pursuit-1", Problem: ProblemDuplicate,
@@ -253,7 +253,7 @@ func TestDecisionPublishTool_RejectAction_SparesUserAssigned(t *testing.T) {
 	})
 	require.NoError(t, err)
 	ctx := observedCtx(t, graph, "t1")
-	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1")
+	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1", nil)
 
 	out, err := tool.Execute(ctx, decisionArgs(t, Decision{
 		Type: DecisionRejectAction, ActionID: "a-user", Problem: ProblemOffGoal, EvidenceIDs: []string{"a-user"}, Reason: "偏离",
@@ -294,7 +294,7 @@ func TestDecisionPublishTool_RejectAction_StaleGoalRefused(t *testing.T) {
 	ctx := observedCtx(t, graph, "t1")
 	// 读过态势之后用户改写了目标（根目标版本推进）
 	require.NoError(t, graph.UpdateNodeContent(context.Background(), "obj-1", []byte(`{"description":"新目标"}`)))
-	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1")
+	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1", nil)
 
 	out, err := tool.Execute(ctx, decisionArgs(t, Decision{
 		Type: DecisionRejectAction, ActionID: "a-running", Problem: ProblemOffGoal,

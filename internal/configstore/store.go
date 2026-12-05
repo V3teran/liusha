@@ -1,9 +1,11 @@
-// Package configstore 编排 agent、技能与场景配置的读写，经三级缓存（进程内存 L1 → redis L2
-// → 数据库）供 api 与 runner 读取。
+// Package configstore 编排 agent、技能、场景、通用约束与审批规则配置的读写，经三级缓存（进程
+// 内存 L1 → redis L2 → 数据库）供 api 与 runner 读取。
 //
 //   - agent：出厂值（internal/builtin，编译进程序）叠加用户层（agent_override），只缓存用户层，
 //     生效值在读取时合成；
-//   - 技能、场景：一张表一行一个资源（内置的出厂内容是种子，迁移后由出厂同步写入），缓存整表。
+//   - 技能、场景：一张表一行一个资源（内置的出厂内容是种子，迁移后由出厂同步写入），缓存整表；
+//   - 通用约束、审批规则：没有出厂内容，一张表缓存整表。智能体每次推理开始时现取，改了从下一次
+//     推理起生效。
 //
 // 写路径写库后经 cachestore 广播失效，其它进程被动清本地缓存，下次读即最新。
 package configstore
@@ -19,9 +21,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/V3teran/liusha/internal/agent"
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/builtin"
 	"github.com/V3teran/liusha/internal/builtinsync"
 	"github.com/V3teran/liusha/internal/cachestore"
+	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/override"
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/scenariostore"
@@ -55,19 +59,22 @@ func ToolCatalogFrom(m *manifest.ToolManifest) ToolCatalog {
 	return tc
 }
 
-// Store 是 agent、技能与场景配置的读写入口。
+// Store 是 agent、技能、场景、通用约束与审批规则配置的读写入口。
 type Store struct {
-	agents    *agent.Store
-	skills    *skillstore.Store
-	scenarios *scenariostore.Store
-	cache     *cachestore.Cache
-	tools     ToolCatalog
+	agents      *agent.Store
+	skills      *skillstore.Store
+	scenarios   *scenariostore.Store
+	constraints *constraint.Store
+	rules       *approval.RuleStore
+	cache       *cachestore.Cache
+	tools       ToolCatalog
 }
 
 // New 构造 Store。cache 由进程唯一构造并已在后台 Subscribe。
 func New(pool *pgxpool.Pool, cache *cachestore.Cache, tools ToolCatalog) *Store {
 	return &Store{
 		agents: agent.NewStore(pool), skills: skillstore.New(pool), scenarios: scenariostore.New(pool),
+		constraints: constraint.NewStore(pool), rules: approval.NewRuleStore(pool),
 		cache: cache, tools: tools,
 	}
 }

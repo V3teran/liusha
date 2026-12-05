@@ -42,13 +42,13 @@ func TestObservationOwnership_ByGeneratesEdgeAtWriteTime(t *testing.T) {
 
 	// 各 action 走 Engine 写入路径：建观察节点 + 落「动作 → 观察」的推导边
 	nodeA, err := engine.createObservationNode(ctx, taskID, "act-A",
-		Observation{Statement: "A 的假设", Category: explorationgraph.CategoryHypothesis, Repro: envelope})
+		Observation{Statement: "A 的假设", Category: explorationgraph.CategoryHypothesis, Repro: envelope}, nil)
 	if err != nil {
 		t.Fatalf("创建 act-A 观察节点失败: %v", err)
 	}
 
 	nodeB, err := engine.createObservationNode(ctx, taskID, "act-B",
-		Observation{Statement: "B 的假设", Category: explorationgraph.CategoryHypothesis, Repro: envelope})
+		Observation{Statement: "B 的假设", Category: explorationgraph.CategoryHypothesis, Repro: envelope}, nil)
 	if err != nil {
 		t.Fatalf("创建 act-B 观察节点失败: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestProcessOutput_ReproNormalizedOnNode(t *testing.T) {
 			"\"repro\":" + string(rawRepro) + "}]}\n```",
 	}
 
-	if _, err := e.processOutput(context.Background(), action, result); err != nil {
+	if _, err := e.processOutput(context.Background(), action, result, nil); err != nil {
 		t.Fatalf("processOutput: %v", err)
 	}
 	hyps, err := graph.ListHypotheses(context.Background(), "t-norm", explorationgraph.VerificationPending, 0)
@@ -507,14 +507,14 @@ func TestProcessOutput_WriteFailureIsAnError(t *testing.T) {
 	// 动作节点不在图上：建观察的边必然失败（模拟存储故障）
 	action := explorationgraph.Node{ID: "act-missing", TaskID: "t-x", Kind: core.KindAction}
 	result := &runtime.ReActResult{FinalAnswer: `{"status":"completed","summary":"s","observations":[{"category":"note","statement":"事实"}]}`}
-	if _, err := e.processOutput(context.Background(), action, result); err == nil {
+	if _, err := e.processOutput(context.Background(), action, result, nil); err == nil {
 		t.Fatal("观察写入失败应报错")
 	}
 }
 
 // harvested 收割一条观察并只取落图的节点（写入失败为 nil）。
 func harvested(e *Engine, ctx context.Context, action explorationgraph.Node, obs Observation) *explorationgraph.Node {
-	node, _ := e.harvestObservation(ctx, action, obs)
+	node, _ := e.harvestObservation(ctx, action, obs, nil)
 	return node
 }
 
@@ -547,7 +547,7 @@ func TestProcessOutput_RevokedActionWritesNothing(t *testing.T) {
 		t.Fatalf("新 run 认领失败: %v", err)
 	}
 	result := &runtime.ReActResult{FinalAnswer: `{"status":"completed","summary":"s","observations":[{"category":"hypothesis","statement":"注入","repro":{"kind":"steps","recipe":{"steps":"x"},"assert":{"description":"y"}}}]}`}
-	_, err := e.processOutput(context.Background(), action, result)
+	_, err := e.processOutput(context.Background(), action, result, nil)
 	if !errors.Is(err, ErrActionRevoked) {
 		t.Fatalf("应报成收回，得 %v", err)
 	}

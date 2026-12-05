@@ -24,7 +24,7 @@ type Store struct {
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 // colsSelect 是所有 SELECT / RETURNING 路径的统一列序，与 scan() 字段一一对应。
-const colsSelect = "id, cron_expr, payload, title, description, COALESCE(scenario, ''), enabled, next_run_at, last_run_at, created_at"
+const colsSelect = "id, cron_expr, payload, title, description, COALESCE(scenario, ''), constraints, enabled, next_run_at, last_run_at, created_at"
 
 // NextRun 解析标准 5 段 cron 表达式，返回 from 之后的下一次触发时间。语法合法却永远不会
 // 匹配的表达式（如 2 月 31 日）没有下一次，同样报错：零时间写进 next_run_at 等于「每轮
@@ -72,10 +72,10 @@ func (s *Store) Create(ctx context.Context, p NewParams) (Schedule, error) {
 			scenario = p.Scenario
 		}
 		return scan(tx.QueryRow(ctx, `
-			INSERT INTO cron_schedule (cron_expr, payload, title, description, scenario, next_run_at)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			INSERT INTO cron_schedule (cron_expr, payload, title, description, scenario, constraints, next_run_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			RETURNING `+colsSelect,
-			p.CronExpr, payload, p.Title, p.Description, scenario, next), &c)
+			p.CronExpr, payload, p.Title, p.Description, scenario, p.Constraints, next), &c)
 	})
 	if errors.Is(err, scenariostore.ErrUnavailable) {
 		return Schedule{}, err // 原样交给接口层（400），消息面向操作者
@@ -203,7 +203,7 @@ func (s *Store) MarkFired(ctx context.Context, id string, firedAt, expectedNextR
 
 // scan 是 colsSelect 列序的统一反序列化点。
 func scan(r db.RowScanner, c *Schedule) error {
-	if err := r.Scan(&c.ID, &c.CronExpr, &c.Payload, &c.Title, &c.Description, &c.Scenario,
+	if err := r.Scan(&c.ID, &c.CronExpr, &c.Payload, &c.Title, &c.Description, &c.Scenario, &c.Constraints,
 		&c.Enabled, &c.NextRunAt, &c.LastRunAt, &c.CreatedAt); err != nil {
 		return err
 	}

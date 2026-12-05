@@ -13,11 +13,11 @@ import (
 // overlongDispatch 模拟服务层的目标长度校验失败。
 type overlongDispatch struct{}
 
-func (overlongDispatch) DispatchAssignment(context.Context, string, []string, *string) (string, []DispatchedTask, error) {
+func (overlongDispatch) DispatchAssignment(context.Context, Batch) (string, []DispatchedTask, error) {
 	return "", nil, fmt.Errorf("第 2 行: %w", task.ErrGoalTooLong)
 }
 
-func (overlongDispatch) DispatchScheduled(context.Context, string, string, []string, string, *string) (string, time.Time, error) {
+func (overlongDispatch) DispatchScheduled(context.Context, Batch, string) (string, time.Time, error) {
 	return "", time.Time{}, fmt.Errorf("第 1 行: %w", task.ErrGoalTooLong)
 }
 
@@ -40,7 +40,7 @@ func TestCreateTasks_OverlongGoalIs400(t *testing.T) {
 // scheduleStoreDown 模拟建定时模板时存储故障。
 type scheduleStoreDown struct{ overlongDispatch }
 
-func (scheduleStoreDown) DispatchScheduled(context.Context, string, string, []string, string, *string) (string, time.Time, error) {
+func (scheduleStoreDown) DispatchScheduled(context.Context, Batch, string) (string, time.Time, error) {
 	return "", time.Time{}, errors.New("insert cron_schedule: connection refused")
 }
 

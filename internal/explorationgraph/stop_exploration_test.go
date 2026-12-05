@@ -15,8 +15,8 @@ func actionNode(id string, source SourceType, state State) Node {
 		SourceType: source, Content: []byte(`{"instruction":"` + id + `"}`)}
 }
 
-// stopFixture: 根目标 root；规划者的 p-open（待执行）、p-running（执行中）、p-done（已完成）；
-// 用户指派的 u-running（执行中）。
+// stopFixture: 根目标 root；规划者的 p-open（待执行）、p-running（执行中）、p-done（已完成）、
+// p-reviewed（经人审过、正从断点续跑）；用户指派的 u-running（执行中）。
 func stopFixture(t *testing.T) *Store {
 	t.Helper()
 	store := NewMemoryStore()
@@ -24,12 +24,15 @@ func stopFixture(t *testing.T) *Store {
 	seedNode(t, store, actionNode("p-open", SourcePlanner, StateOpen))
 	seedNode(t, store, actionNode("p-running", SourcePlanner, StateRunning))
 	seedNode(t, store, actionNode("p-done", SourcePlanner, StateCompleted))
+	reviewed := actionNode("p-reviewed", SourcePlanner, StateRunning)
+	reviewed.Metadata = []byte(`{"approval_id":"ap-1"}`)
+	seedNode(t, store, reviewed)
 	seedNode(t, store, actionNode("u-running", SourceUser, StateRunning))
 	return store
 }
 
 // 规划者停止探索：自己排出、还没做完的动作（待执行与执行中）一并收回为已中止并记下原因；
-// 已结束的动作与用户指派的动作不动。
+// 已结束的动作、用户指派的与经人审过的动作不动——人介入过的工作不由规划者单方面丢掉。
 func TestStopExploration_WithdrawsPlannerUnfinishedActions(t *testing.T) {
 	store := stopFixture(t)
 	ctx := context.Background()
@@ -42,6 +45,7 @@ func TestStopExploration_WithdrawsPlannerUnfinishedActions(t *testing.T) {
 	assert.Equal(t, StateAborted, nodeState(t, store, "p-running"))
 	assert.Equal(t, StateCompleted, nodeState(t, store, "p-done"))
 	assert.Equal(t, StateRunning, nodeState(t, store, "u-running"), "用户指派的动作照常做完")
+	assert.Equal(t, StateRunning, nodeState(t, store, "p-reviewed"), "经人审过的动作照常做完")
 
 	n, err := store.GetNode(ctx, "p-running")
 	require.NoError(t, err)

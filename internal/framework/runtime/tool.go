@@ -104,16 +104,25 @@ func (r *reactRuntime) executeToolCalls(
 		var (
 			observation string
 			failed      bool
+			suspend     json.RawMessage
 			err         error
 		)
 		if toolless {
 			observation, failed = fmt.Sprintf("工具 %s 未执行：本次运行没有提供工具。", toolCall.Name), true
 		} else {
-			observation, failed, err = r.runToolCall(ctx, config, response, toolCall)
+			observation, failed, suspend, err = r.runToolCall(ctx, config, response, toolCall)
 		}
 		if err != nil {
 			observation = fmt.Sprintf("工具执行失败: %s", err.Error())
 			failed = true
+		}
+		// 挂起的调用不写结果（继续时由调用方补上）；同一步里只有第一个挂起生效，其余的如实告知。
+		if len(suspend) > 0 && err == nil {
+			if result.Suspension == nil {
+				result.Suspension = &Suspension{ToolCallID: toolCall.ID, ToolName: toolCall.Name, Payload: suspend}
+				continue
+			}
+			observation, failed = fmt.Sprintf("工具 %s 未生效：同一步里已经有一个调用挂起了本次运行，一次只能挂起一个。", toolCall.Name), true
 		}
 		batch = append(batch, executed{toolCall: toolCall, observation: observation, failed: failed})
 	}
@@ -153,7 +162,13 @@ func (r *reactRuntime) executeToolCalls(
 	}
 
 	if aborted {
+		result.Suspension = nil // 中止优先：不再等外部输入
 		result.AddUserMessage("（外部中止：本轮执行已被验证终止，跳过剩余工具调用）")
+		trace.Status = IterationStatusCompleted
+		trace.EndTime = time.Now().UnixMilli()
+		return true
+	}
+	if result.Suspension != nil {
 		trace.Status = IterationStatusCompleted
 		trace.EndTime = time.Now().UnixMilli()
 		return true
@@ -167,9 +182,9 @@ func (r *reactRuntime) executeToolCalls(
 }
 
 // runToolCall 执行一次工具调用。参数无法解析的调用不执行，把错误回给模型重新调用。
-func (r *reactRuntime) runToolCall(ctx context.Context, config *ReActConfig, response *llmResponse, toolCall llm.ToolCall) (observation string, failed bool, err error) {
+func (r *reactRuntime) runToolCall(ctx context.Context, config *ReActConfig, response *llmResponse, toolCall llm.ToolCall) (observation string, failed bool, suspend json.RawMessage, err error) {
 	if argErr, bad := response.MalformedArgs[toolCall.ID]; bad {
-		return fmt.Sprintf("工具 %s 未执行：参数不是合法 JSON（%v）。请重新调用并给出完整的 JSON 参数。", toolCall.Name, argErr), true, nil
+		return fmt.Sprintf("工具 %s 未执行：参数不是合法 JSON（%v）。请重新调用并给出完整的 JSON 参数。", toolCall.Name, argErr), true, nil, nil
 	}
 	return r.executeTool(ctx, config, toolCall)
 }
@@ -178,13 +193,13 @@ func (r *reactRuntime) runToolCall(ctx context.Context, config *ReActConfig, res
 // ToolResult.Error 传递、err 为 nil——连续失败止损的计数依据，此前只看 err
 // 导致生产链路永不计数、止损恒死）与成功。交出工具的完整输出，尺寸由这一步收齐后统一收
 // （见 fitStepOutputs）。
-func (r *reactRuntime) executeTool(ctx context.Context, config *ReActConfig, toolCall llm.ToolCall) (observation string, failed bool, err error) {
+func (r *reactRuntime) executeTool(ctx context.Context, config *ReActConfig, toolCall llm.ToolCall) (observation string, failed bool, suspend json.RawMessage, err error) {
 	r.mu.RLock()
 	tool, exists := r.tools[toolCall.Name]
 	r.mu.RUnlock()
 
 	if !exists {
-		return "", true, fmt.Errorf("工具 %s 未注册", toolCall.Name)
+		return "", true, nil, fmt.Errorf("工具 %s 未注册", toolCall.Name)
 	}
 
 	// 获取工具超时时间
@@ -215,17 +230,17 @@ func (r *reactRuntime) executeTool(ctx context.Context, config *ReActConfig, too
 	case result = <-resultCh:
 		// 成功获取结果
 	case err = <-errCh:
-		return "", true, err
+		return "", true, nil, err
 	case <-ctx.Done():
-		return "", true, fmt.Errorf("工具 %s 执行超时（%s）", toolCall.Name, timeout)
+		return "", true, nil, fmt.Errorf("工具 %s 执行超时（%s）", toolCall.Name, timeout)
 	}
 
 	// 结果性失败：错误文本即观察内容（链尾 ErrorMask 把错误装进结果字段）
 	if result.Error != "" {
-		return result.Error, true, nil
+		return result.Error, true, nil, nil
 	}
 	// 返回工具交出的完整输出（Output 字段已经是字符串）
-	return result.Output, false, nil
+	return result.Output, false, result.Suspend, nil
 }
 
 // omittedMarker 是工具结果被窗口省掉中间部分时留在省略处的说明：省掉了多少字节。
@@ -238,6 +253,13 @@ func outputWindow(config *ReActConfig) int {
 		return w
 	}
 	return MaxMessageBytes
+}
+
+// WindowToolOutput 把一条工具结果收进单条结果的窗口（window 字节；不大于 0 或超过单条消息的
+// 硬上限时取硬上限）——运行时之外补进历史的工具结果（如审批通过后原样执行的调用）也只过这
+// 一道窗口，与循环里的工具结果同一口径。
+func WindowToolOutput(out string, window int) string {
+	return windowToolOutput(out, outputWindow(&ReActConfig{ToolOutputWindowBytes: window}))
 }
 
 // windowToolOutput 把一条工具结果收进 window 字节：没超过就原样；超过了留开头与结尾各一半，

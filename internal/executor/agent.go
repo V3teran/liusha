@@ -220,10 +220,11 @@ func dispatchOrder(a, b explorationgraph.Node, claimants map[string]bool) bool {
 	return a.ID < b.ID
 }
 
-// dispatchRank 是派发先后的档位（小者先）：用户指派、加急、认领线索、其余。
+// dispatchRank 是派发先后的档位（小者先）：用户指派与经人审过的、加急、认领线索、其余。经人
+// 审过的动作带着断点在等人决定之后的续跑，与用户指派同是人的介入，不排在规划者的动作后面。
 func dispatchRank(action explorationgraph.Node, claimants map[string]bool) int {
 	switch {
-	case action.SourceType == explorationgraph.SourceUser:
+	case action.SourceType == explorationgraph.SourceUser, action.Reviewed():
 		return 0
 	case action.Urgent:
 		return 1
@@ -361,6 +362,21 @@ func (a *Agent) executeAction(
 	// 判停摆的动作（stall）是真·卡死，不在此列，仍按失败结束。调用层的短暂故障已由重试
 	// 装饰器与流式降级吸收，走到这里的是退避耗尽后仍未恢复的持续故障：交还而非记死，
 	// 让方向在 provider 恢复后仍可原路继续。
+	// 读不到约束与审批规则：这一步没有开始，交还待执行（不在不知道约束的情况下做，也不记失败）
+	if execErr != nil && stall == nil && errors.Is(execErr, ErrContextUnavailable) {
+		a.logger.Warn().Str("action_id", action.ID).Err(execErr).Msg("读不到约束与审批规则，交还动作待重试")
+		if _, err := a.graph.ReleaseAction(markCtx, a.taskID, action.ID, a.agentRunID); err != nil {
+			a.logger.Error().Err(err).Str("action_id", action.ID).Msg("交还动作失败")
+		}
+		return nil
+	}
+
+	// 申请了人工批准：动作已转入待批准（引擎落图），等人决定，不在这里结束
+	if execErr == nil && stall == nil && outcome == OutcomeSuspended {
+		a.logger.Info().Str("action_id", action.ID).Msg("动作待批准，等人决定")
+		return nil
+	}
+
 	if execErr != nil && stall == nil && llm.IsTransient(execErr) {
 		a.logger.Warn().Str("action_id", action.ID).Err(execErr).
 			Msg("执行期 provider 瞬时故障，交还动作待重试（不记失败）")

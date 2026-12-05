@@ -23,6 +23,7 @@ function row(over: Partial<ScheduleRow> = {}): ScheduleRow {
     title: '夜间复扫',
     description: '',
     cron: '0 4 * * *',
+    constraints: '',
     enabled: true,
     scenario: 'pentest',
     briefs: ['复扫 http://a', '复扫 http://b'],

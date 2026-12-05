@@ -207,7 +207,7 @@ func TestPromote_JudgeRefuteReason(t *testing.T) {
 		{"", RefuteClaimInvalid},
 		{"unknown_reason", RefuteClaimInvalid},
 		{RefuteInvalidRecipe, RefuteClaimInvalid},
-		{RefuteJudgeUnavailable, RefuteClaimInvalid},
+		{InconclusiveJudgeUnavailable, RefuteClaimInvalid},
 	}
 	for _, tc := range cases {
 		t.Run("given_"+tc.given, func(t *testing.T) {

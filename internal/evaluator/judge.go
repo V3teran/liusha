@@ -8,11 +8,14 @@ package evaluator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/V3teran/liusha/internal/allowlist"
+	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/constraint"
 	evaluatorcontract "github.com/V3teran/liusha/internal/evaluator/contract"
 
 	"github.com/rs/zerolog"
@@ -56,6 +59,8 @@ type RouterJudge struct {
 	skills             []*skill.Card                     // Tier 1 skill 索引（agent.skills 声明；与 executor 同口径渲染）
 	charter            string                            // 角色章程（生效值：出厂叠加用户自定义）
 	scenario           string                            // 任务场景块（scenario.Render；空 = 无场景）
+	constraints        constraint.Source                 // 约束块（每次判定现取；nil = 无约束）
+	approvalRules      approval.RuleSource               // 适用于本任务的审批规则（复现前核对配方；配方之外的取证不越过它们）
 	complexity         llm.Complexity                    // LLM 档位（agent 生效配置的 complexity）
 	maxIt              int                               // ReAct 迭代上限（agent.max_iterations；0=不设限）
 	contextRatio       float64                           // 上下文历史预算占 provider.context_window 的比例（0=压缩器内置兜底）
@@ -109,6 +114,19 @@ func (j *RouterJudge) WithCharter(charter string) *RouterJudge {
 // WithScenario 注入任务场景块（scenario.Render；空 = 无场景），拼在系统提示词末尾。
 func (j *RouterJudge) WithScenario(block string) *RouterJudge {
 	j.scenario = block
+	return j
+}
+
+// WithConstraints 注入约束块的来源：每次判定开始时现取，拼在场景块之后。
+func (j *RouterJudge) WithConstraints(src constraint.Source) *RouterJudge {
+	j.constraints = src
+	return j
+}
+
+// WithApprovalRules 注入适用于本任务的审批规则的来源：拼在约束块之后，约束配方之外的取证；
+// 复现之前也据它核对配方（见 ScreenRecipe）——配方含规则所指的操作而没经人批准的不复现。
+func (j *RouterJudge) WithApprovalRules(src approval.RuleSource) *RouterJudge {
+	j.approvalRules = src
 	return j
 }
 
@@ -224,9 +242,13 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		onThoughtDelta = j.thoughts.Delta
 		onThinkingDelta = j.thoughts.ThinkingDelta
 	}
+	systemPrompt, err := j.systemPrompt(ctx)
+	if err != nil {
+		return Verdict{}, err
+	}
 	result, err := react.Run(ctx, &runtime.ReActConfig{
 		Objective:                  j.buildObjective(in),
-		SystemPrompt:               j.systemPrompt(),
+		SystemPrompt:               systemPrompt,
 		LLMProvider:                provider,
 		MaxIterations:              j.maxIt, // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
 		MaxConsecutiveToolFailures: 12,      // 连续工具失败止损阈值（单机制：runtime 内置，评估链路容忍更高）
@@ -309,12 +331,14 @@ func (j *RouterJudge) buildObjective(in JudgeInput) string {
 //	+ skill 索引（有声明且 skill_read 在白名单时渲染）
 //	+ CLI 目录（有 CLI 白名单时渲染，供独立复核经 command_run 调用）
 //	+ 任务场景块（scenario.Render，任务建立时快照；无场景时没有）
+//	+ 约束块与审批规则块（现取；没有时没有）
 //
-// 章程为空时返回空串让 ReAct.Run 报错——自定义层在写入时已拒绝空章程，此处只是兜底。
-func (j *RouterJudge) systemPrompt() string {
+// 章程为空时返回空串让 ReAct.Run 报错——自定义层在写入时已拒绝空章程，此处只是兜底。读不到
+// 约束或规则返回 ErrContextUnavailable：不在不知道约束的情况下取证，这次验证不计入失败。
+func (j *RouterJudge) systemPrompt(ctx context.Context) (string, error) {
 	charter := strings.TrimSpace(j.charter)
 	if charter == "" {
-		return ""
+		return "", nil
 	}
 	var sb strings.Builder
 	sb.WriteString(charter)
@@ -333,8 +357,24 @@ func (j *RouterJudge) systemPrompt() string {
 			sb.WriteString("- " + t.Name + ": " + t.Description + "\n")
 		}
 	}
-	return scenario.Append(sb.String(), j.scenario)
+	prompt, err := constraint.Append(ctx, scenario.Append(sb.String(), j.scenario), j.constraints)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrContextUnavailable, err)
+	}
+	if j.approvalRules != nil {
+		rules, err := j.approvalRules(ctx)
+		if err != nil {
+			return "", fmt.Errorf("%w: 读取审批规则: %w", ErrContextUnavailable, err)
+		}
+		if block := approval.RenderRules(rules); block != "" {
+			prompt += "\n\n" + block
+		}
+	}
+	return prompt, nil
 }
+
+// ErrContextUnavailable 标记判定开始前读不到约束或审批规则：这次验证没有开始，不计入失败上限。
+var ErrContextUnavailable = errors.New("读不到判定所需的约束与审批规则")
 
 // verdictJSON 是判定契约的形状：verdict 的取值合法与否见 verdictOutputCheck；duplicate_of 是
 // 评估者写的既有结果短号，落定成结果节点 ID 见 settleDuplicate。

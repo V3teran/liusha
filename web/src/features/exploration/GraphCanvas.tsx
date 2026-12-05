@@ -229,6 +229,10 @@ function GraphCanvasInner({
             </svg>
             执行中
           </span>
+          <span className="flex items-center gap-1.5">
+            <span aria-hidden className="h-2.5 w-4 rounded-sm border-[1.5px] border-dashed border-status-warning" />
+            待批准
+          </span>
           <span className="mx-0.5 h-3 w-px bg-border" aria-hidden />
           {/* 图例只教一个词汇：脚印 = 线索标记。三态（橙 = 待深挖、青 = 跟进中、灰 = 已走过）
               不在图例里枚举——它们由图上节点的实际颜色即时呈现，完整颜色码在这条悬停说明里。

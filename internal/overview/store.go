@@ -94,8 +94,10 @@ func addCount(c SeverityCounts, severity string, n int) {
 func countTasks(ctx context.Context, tx pgx.Tx) (Tasks, error) {
 	var t Tasks
 	err := tx.QueryRow(ctx, `
-		SELECT count(*) FILTER (WHERE NOT paused), count(*) FILTER (WHERE paused)
-		FROM task WHERE status = 'active'`).Scan(&t.Running, &t.Paused)
+		SELECT count(*) FILTER (WHERE NOT paused), count(*) FILTER (WHERE paused),
+		       (SELECT count(*) FROM approval a JOIN task t2 ON t2.id = a.task_id
+		         WHERE a.status = 'pending' AND t2.status = 'active')
+		FROM task WHERE status = 'active'`).Scan(&t.Running, &t.Paused, &t.PendingApprovals)
 	if err != nil {
 		return Tasks{}, fmt.Errorf("概览：任务计数: %w", err)
 	}

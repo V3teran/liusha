@@ -15,6 +15,8 @@ import { taskStatusMeta } from '@/lib/taskStatus'
 import { sourceLabel } from '@/lib/source'
 import { goalHead } from './taskColumns'
 import { AdjustGoalDialog, AssignActionDialog } from './SteeringDialogs'
+import { BatchConstraintsDialog } from './BatchConstraintsDialog'
+import { Link } from 'react-router-dom'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { toast } from '@/components/ui/toast'
 
@@ -61,7 +63,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
   // 只有不可逆的停止过确认弹层（danger 形态）。
   const [confirmTerminate, setConfirmTerminate] = useState(false)
   // 运行中引导（调整目标 / 指派动作）：只对进行中（含暂停中）的任务开放。
-  const [steering, setSteering] = useState<'goal' | 'action' | null>(null)
+  const [steering, setSteering] = useState<'goal' | 'action' | 'constraints' | null>(null)
   const doControl = async (action: 'pause' | 'resume' | 'terminate') => {
     if (!task) return
     try {
@@ -160,6 +162,27 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                     {task.assignment_title}（第 {task.assignment_index} / {task.assignment_total} 个）
                   </span>
                 </Kv>
+                <Kv k="约束">
+                  <span className="flex min-w-0 items-start gap-2 text-xs">
+                    <span className={task.batch_constraints ? 'whitespace-pre-wrap' : 'text-text-tertiary'}>
+                      {task.batch_constraints || '无批次约束（只遵守通用约束）'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSteering('constraints')}
+                      className="flex-shrink-0 cursor-pointer text-text-tertiary underline-offset-2 transition-colors hover:text-accent hover:underline"
+                    >
+                      修改
+                    </button>
+                  </span>
+                </Kv>
+                {task.pending_approvals > 0 && (
+                  <Kv k="审批">
+                    <Link to="/approvals" className="text-xs text-status-warning underline-offset-2 hover:underline">
+                      待批准 {task.pending_approvals}
+                    </Link>
+                  </Kv>
+                )}
                 {/* 智能体调用情况：谁调了多少次模型、多少次工具、各花了多少 token（纯文字，一行一个智能体） */}
                 <Kv k="智能体调用">
                   {!usage ? (
@@ -287,6 +310,16 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
       )}
       {task && steering === 'action' && (
         <AssignActionDialog task={task} open onOpenChange={(o) => !o && setSteering(null)} />
+      )}
+      {task && steering === 'constraints' && (
+        <BatchConstraintsDialog
+          open
+          onOpenChange={(o) => !o && setSteering(null)}
+          assignmentId={task.assignment_id}
+          assignmentTitle={task.assignment_title}
+          assignmentTotal={task.assignment_total}
+          current={task.batch_constraints}
+        />
       )}
 
       {/* 停止确认：与对话页头部/表格操作列同一文案与语义。 */}

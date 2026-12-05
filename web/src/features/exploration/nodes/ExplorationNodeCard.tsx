@@ -49,6 +49,7 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
           'pl-3 shadow-xs transition-[background-color,border-color,box-shadow] duration-150',
           'hover:border-border-strong hover:shadow-md',
           node.state === 'running' && 'exp-card-running',
+          (node.state === 'awaiting_approval' || node.verification_status === 'awaiting_approval') && 'exp-card-awaiting',
           leadState === 'idle' && 'exp-card-lead',
           leadState === 'active' && 'exp-card-lead-active',
           leadState === 'walked' && 'exp-card-lead-followed',

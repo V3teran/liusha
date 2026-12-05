@@ -6,8 +6,8 @@ import { get } from './client'
 
 export type NodeKind = 'objective' | 'action' | 'observation' | 'result'
 
-/** 假设观察的验证状态：待验证 → 已坐实（晋升结果）/ 已证伪 */
-export type VerificationStatus = 'pending' | 'confirmed' | 'refuted'
+/** 假设观察的验证状态：待验证 → 已坐实（晋升结果）/ 已证伪（检验过、没成立）/ 无定论（没被检验：人不允许复现、评估环节没跑通） */
+export type VerificationStatus = 'pending' | 'awaiting_approval' | 'confirmed' | 'refuted' | 'inconclusive'
 
 /** 事实观察带的线索：这条路走得通、还没走到结论。三样缺一不成线索（写入时把关） */
 export interface LeadSpec {
@@ -79,7 +79,7 @@ export interface Verification {
   task_id: string
   node_id: string
   repro: unknown
-  outcome: 'confirmed' | 'refuted'
+  outcome: 'confirmed' | 'refuted' | 'inconclusive'
   evidence: unknown
   duration_ms: number
   created_at: string

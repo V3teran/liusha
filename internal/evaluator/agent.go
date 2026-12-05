@@ -15,6 +15,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/bus"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
@@ -59,6 +60,8 @@ type Agent struct {
 	gate          *PromotionGate // 使用具体类型
 	eventBus      bus.EventBus
 	graph         *explorationgraph.Store // 探索图存储
+	screen        RecipeScreen            // 复现之前的审批核对（nil = 不核对）
+	onApproval    func(ctx context.Context, req approval.Request)
 	logger        zerolog.Logger
 	maxConcurrent int
 	pollInterval  time.Duration // 轮询间隔
@@ -104,8 +107,8 @@ type priorVerdict struct {
 }
 
 // settled 报告这个结论能否沿用给同一「假设+配方」的再次验证：坐实，或证伪原因是对假设
-// 与配方本身的判断（主张不成立、断言无鉴别力、配方缺陷）。证据没拿到（not_reproducible）、
-// 评估者不可用以及读不到原因的证伪都不算定论——主张未被否定，规划者会安排重新取得后以
+// 与配方本身的判断（主张不成立、断言无鉴别力、配方缺陷）。证据没拿到（not_reproducible）
+// 与读不到原因的证伪都不算定论——主张未被否定，规划者会安排重新取得后以
 // 同一配方重报，届时必须重新复现，沿用会让一次限流或宕机永久判死真实的主张。
 func (p priorVerdict) settled() bool {
 	if p.status == explorationgraph.VerificationConfirmed {
@@ -131,6 +134,10 @@ type AgentConfig struct {
 	// VerifyTimeout 是单次验证的时间上限（<=0 取 defaultVerifyTimeout）；装配层按
 	// 2 × step_llm_timeout 推导，与规划者轮次预算、执行者看门狗同源。
 	VerifyTimeout time.Duration
+	// Screen 是复现之前的审批核对（nil = 不核对，测试用）。
+	Screen RecipeScreen
+	// OnApproval 在替假设补上审批之后通知人（对话时间线的审批卡片；nil = 不通知）。
+	OnApproval func(ctx context.Context, req approval.Request)
 }
 
 // NewAgent 创建 evaluator Agent。
@@ -153,6 +160,8 @@ func NewAgent(cfg AgentConfig) *Agent {
 		gate:          cfg.Gate,
 		eventBus:      cfg.EventBus,
 		graph:         cfg.Graph,
+		screen:        cfg.Screen,
+		onApproval:    cfg.OnApproval,
 		logger:        cfg.Logger.With().Str("agent", "evaluator").Logger(),
 		maxConcurrent: cfg.MaxConcurrent,
 		pollInterval:  cfg.PollInterval,
@@ -376,9 +385,9 @@ func (a *Agent) dispatchVerification(ctx context.Context, observationID string, 
 	return true
 }
 
-// recordVerifyFailure 记一次验证失败；达上限后把假设标记为证伪并出圈
-// （verification_status=refuted，refute_reason 记出圈原因），轮询不再圈定，
-// 审计链留档失败原因。
+// recordVerifyFailure 记一次验证失败；达上限后把假设出圈（证伪：verification_status=refuted、
+// refute_reason 记原因；评估环节没跑通的落无定论：inconclusive、inconclusive_reason），轮询不再
+// 圈定，审计链留档失败原因。
 //
 // 分流规则：
 //   - LLM 侧瞬时故障（provider 网络/限流/超时）不计入重试阶梯——与具体假设无关，重试有意义；
@@ -394,6 +403,11 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 		case a.fatal <- cause:
 		default:
 		}
+		return
+	}
+	// 读不到约束与审批规则：验证没有开始，与具体假设无关，不计入失败上限
+	if errors.Is(cause, ErrContextUnavailable) {
+		a.logger.Warn().Str("observation_id", observationID).Err(cause).Msg("读不到约束与审批规则，验证将重试（不计入失败上限）")
 		return
 	}
 	// 目标侧判定必须先于下面两项豁免：它们按文本识别网络 / 超时，会把目标宕机、挂起
@@ -444,34 +458,38 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 		return
 	}
 
-	// 耗尽出圈的 refute_reason 分流：复现通道认定的配方缺陷 → invalid_recipe
-	// （planner 视为换配方才有意义的方向）；评估者侧基础设施失败（LLM 调用/输出
-	// 解析反复失败）→ judge_unavailable——机器重放可能全过、主张可能为真，只是
-	// 评估环节没跑通，planner 可原方向重试。混标 invalid_recipe 会把可重试方向
-	// 误判成配方作废（实测真漏洞因此出圈）；其余（目标反复不可达、复放反复失败）
-	// → not_reproducible（可换配方 / 换时机重试）。
-	refuteReason := RefuteNotReproducible
+	// 耗尽出圈分流：评估者侧基础设施失败（LLM 调用/输出解析反复失败）→ 无定论
+	// （judge_unavailable）——机器重放可能全过、主张可能为真，只是评估环节没跑通，
+	// 主张没有被检验，planner 可原方向重试；混标证伪会把真实主张当成走错的路（实测真漏洞
+	// 因此出圈）。其余是证伪：复现通道认定的配方缺陷 → invalid_recipe（planner 视为换配方
+	// 才有意义的方向）；目标反复不可达、复放反复失败 → not_reproducible（可换配方 / 换时机重试）。
+	mark := hypothesisMark{status: explorationgraph.VerificationRefuted, reason: RefuteNotReproducible}
 	switch {
 	case errors.Is(cause, ErrJudgeUnavailable):
-		refuteReason = RefuteJudgeUnavailable
+		mark = hypothesisMark{status: explorationgraph.VerificationInconclusive, reason: InconclusiveJudgeUnavailable}
 	case errors.Is(cause, ErrInvalidRecipe):
-		refuteReason = RefuteInvalidRecipe
+		mark.reason = RefuteInvalidRecipe
 	}
 
 	a.logger.Warn().
 		Str("observation_id", observationID).
-		Str("refute_reason", refuteReason).
+		Str("status", string(mark.status)).
+		Str("reason", mark.reason).
 		Int("attempts", attempts).
-		Msg("验证反复失败达上限，标记验证失败出圈")
+		Msg("验证反复失败达上限，出圈")
 
 	// 审计与出圈标记一同落定：invalid_recipe / judge_unavailable 都是验证结论（前者是配方
-	// 无法被本门执行，后者是评估环节不可用），全链路可回放；只在落定之后才发布证伪事件。
+	// 无法被本门执行，后者是评估环节不可用），全链路可回放；只在落定之后才发布出圈事件。
 	audit := map[string]interface{}{
-		"refute_reason":   refuteReason,
 		"reason":          cause.Error(),
 		"verify_attempts": attempts,
 	}
-	if refuteReason == RefuteInvalidRecipe {
+	if mark.status == explorationgraph.VerificationInconclusive {
+		audit["inconclusive_reason"] = mark.reason
+	} else {
+		audit["refute_reason"] = mark.reason
+	}
+	if mark.reason == RefuteInvalidRecipe {
 		audit["invalid_recipe"] = true
 	}
 	err := a.graph.SettleHypothesis(ctx, explorationgraph.HypothesisSettlement{
@@ -480,11 +498,11 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 			TaskID:    a.taskID,
 			NodeID:    observationID,
 			Repro:     coalesceRepro(claim.Repro),
-			Outcome:   explorationgraph.VerificationRefuted,
+			Outcome:   mark.status,
 			Evidence:  mustJSON(audit),
 			CreatedAt: time.Now(),
 		},
-		Mark: hypothesisMark{status: explorationgraph.VerificationRefuted, refuteReason: refuteReason}.metadata(),
+		Mark: mark.metadata(),
 	})
 	switch {
 	case errors.Is(err, explorationgraph.ErrHypothesisSettled):
@@ -493,6 +511,10 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 	case err != nil:
 		// 没落定：假设仍待验证，下轮轮询会重新派发
 		a.logger.Error().Err(err).Str("observation_id", observationID).Msg("出圈结论落定失败")
+		return
+	}
+	if mark.status == explorationgraph.VerificationInconclusive {
+		a.eventBus.PublishVerificationInconclusive(a.taskID, observationID)
 		return
 	}
 	a.eventBus.PublishVerificationRefuted(a.taskID, observationID)
@@ -551,6 +573,8 @@ func (a *Agent) claimFromHypothesis(obs explorationgraph.Node) (Claim, error) {
 		Repro:    content.Repro,
 		Content:  attContent,
 		Priority: string(obs.Priority),
+		// 待验证的假设带着审批 ID，只能是人批准了它的复现配方（驳回的落无定论，不会回到待验证）
+		Approved: obs.ApprovalID() != "",
 	}, nil
 }
 
@@ -587,6 +611,17 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 
 	verifyCtx, cancel := context.WithTimeout(ctx, a.verifyTimeout)
 	defer cancel()
+
+	// 复现之前核对：配方含审批规则所指的操作、而这条假设没经人批准的，转给人决定，不复现
+	if a.screen != nil {
+		draft, err := a.screen.ScreenRecipe(verifyCtx, claim)
+		if err != nil {
+			return err
+		}
+		if draft != nil {
+			return a.holdForApproval(ctx, observationID, *draft)
+		}
+	}
 
 	// 调用 PromotionGate 验证
 	node, err := a.gate.Promote(verifyCtx, claim)
@@ -641,6 +676,25 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 	return nil
 }
 
+// holdForApproval 把待验证的假设转为待批准、建审批（申请方记为评估者），并通知人：人批准后
+// 它回到待验证，带着审批 ID 不再核对；驳回则落无定论。另一轮验证先落定了它时什么都不做。
+func (a *Agent) holdForApproval(ctx context.Context, observationID string, draft approval.Draft) error {
+	req, err := a.graph.HoldClaimForApproval(ctx, a.taskID, observationID, draft)
+	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，不再转人审")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("转给人审: %w", err)
+	}
+	a.logger.Info().Str("observation_id", observationID).Str("approval_id", req.ID).Str("rule", req.RuleCode).
+		Msg("复现配方含审批规则所指的操作、执行者没有申请：转给人决定，批准前不复现")
+	if a.onApproval != nil {
+		a.onApproval(context.WithoutCancel(ctx), req)
+	}
+	return nil
+}
+
 // adoptPriorVerdict 把既有验证结论落到当前假设节点上（验证键命中的同假设同配方假设）：
 // 标记与原结论同形，审计记下沿用了哪条假设的结论（坐实的还记下折叠到的结果），与标记一同
 // 落定——不重跑判定，但事后追溯得到依据。坐实事件指向那条结果。
@@ -669,7 +723,7 @@ func (a *Agent) adoptPriorVerdict(ctx context.Context, observationID string, cla
 			Evidence:  mustJSON(audit),
 			CreatedAt: time.Now(),
 		},
-		Mark: hypothesisMark{status: prev.status, refuteReason: prev.refuteReason, refuteDetail: prev.refuteDetail}.metadata(),
+		Mark: hypothesisMark{status: prev.status, reason: prev.refuteReason, detail: prev.refuteDetail}.metadata(),
 	})
 	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
 		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，不再沿用")

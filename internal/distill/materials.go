@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/textx"
@@ -59,6 +60,8 @@ func (s *Service) collect(ctx context.Context, taskID string) ([]material, error
 		case n.IsFact():
 			facts = append(facts, "确认的事实："+c.Statement)
 		case n.HasVerificationStatus(explorationgraph.VerificationRefuted):
+			// 只有检验过、没成立的主张是弯路；无定论的（人不允许复现、评估环节没跑通）主张没被
+			// 检验，不能当作走错了的路
 			detours = append(detours, refutedText(c.Statement, n.RefuteReason(), n.RefuteDetail()))
 		}
 	}
@@ -124,11 +127,19 @@ func (s *Service) actionMaterials(ctx context.Context, taskID string, obs []expl
 		}
 		switch *a.State {
 		case explorationgraph.StateFailed:
+			// 因人驳回了它申请的调用而没做成的动作不是弯路：那是人对一次操作的取舍，记进知识库
+			// 会把一时的管理决定当成跨任务的经验（没有产出的同理）
+			if s.deniedByHuman(ctx, a) {
+				continue
+			}
 			detours = append(detours, "失败的动作："+inst+reason)
 		case explorationgraph.StateRejected:
 			detours = append(detours, "被否决的动作："+inst+reason)
 		case explorationgraph.StateCompleted:
 			if n := produced[a.ID]; n == 0 {
+				if s.deniedByHuman(ctx, a) {
+					continue
+				}
 				detours = append(detours, "没有任何产出的动作："+inst)
 			} else {
 				yielded = append(yielded, fmt.Sprintf("有产出的动作（%d 条观察）：%s", n, inst))
@@ -136,6 +147,17 @@ func (s *Service) actionMaterials(ctx context.Context, taskID string, obs []expl
 		}
 	}
 	return detours, yielded, nil
+}
+
+// deniedByHuman 报告动作最近一次申请批准是否被人驳回：驳回的是那一次调用，动作带着理由做完
+// 其余部分，没做成多半因为这一步不被允许。读不到审批时按普通动作处理。
+func (s *Service) deniedByHuman(ctx context.Context, a explorationgraph.Node) bool {
+	id := a.ApprovalID()
+	if id == "" {
+		return false
+	}
+	r, err := s.graph.Approval(ctx, id)
+	return err == nil && r.Status == approval.StatusRejected
 }
 
 // assembleMaterials 按桶优先级组装并编号：弯路、结果、事实、有产出的动作。单条截断；预算

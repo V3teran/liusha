@@ -51,6 +51,10 @@ const (
 	// NodeStateRunning 执行中
 	NodeStateRunning NodeState = "running"
 
+	// NodeStateAwaitingApproval 待批准（action 专用）：执行者申请人批准下一步操作后挂起，
+	// 不由任何 run 持有；人决定（批准或驳回）后回到待执行、从断点继续
+	NodeStateAwaitingApproval NodeState = "awaiting_approval"
+
 	// NodeStateCompleted 已完成
 	NodeStateCompleted NodeState = "completed"
 
@@ -74,19 +78,26 @@ const (
 // 这里只有「假设」与「事实」，业务语义由任务的场景与交付管道
 // 承载，不进图本体。
 //
-// 只有假设（category=hypothesis）有验证状态：pending → confirmed/refuted，流转由
-// evaluator 的复现门独占；confirmed 的唯一产物是 result 节点。事实没有验证状态
-// （写入即终态，可信来自产出它的动作而非复现）；result 也没有（它就是坐实本身）。
-// 审计链（exploration_verification）的每条记录也以它记结论，只取 confirmed / refuted。
+// 只有假设（category=hypothesis）有验证状态：pending → confirmed / refuted / inconclusive，
+// 流转由 evaluator 的复现门独占（人驳回复现配方也落 inconclusive）；confirmed 的唯一产物是
+// result 节点。refuted 与 inconclusive 都是出圈，区别在主张有没有被检验：refuted 是检验过、
+// 没有成立，inconclusive 是没检验（人不允许复现、评估环节没跑通），既不是真也不是假。事实没有
+// 验证状态（写入即终态，可信来自产出它的动作而非复现）；result 也没有（它就是坐实本身）。
+// 审计链（exploration_verification）的每条记录也以它记结论，取 confirmed / refuted / inconclusive。
 type VerificationStatus string
 
 const (
 	// VerificationPending 待验证（假设写入时的状态）。
 	VerificationPending VerificationStatus = "pending"
+	// VerificationAwaitingApproval 待批准：复现配方含有审批规则所指的操作，人批准后才进入
+	// 待验证；评估者不领取。
+	VerificationAwaitingApproval VerificationStatus = "awaiting_approval"
 	// VerificationConfirmed 已坐实（晋升 result）。
 	VerificationConfirmed VerificationStatus = "confirmed"
-	// VerificationRefuted 已证伪（原因见节点的 refute_reason）。
+	// VerificationRefuted 已证伪：检验过、没有成立（原因见节点的 refute_reason）。
 	VerificationRefuted VerificationStatus = "refuted"
+	// VerificationInconclusive 无定论：主张没有被检验（原因见节点的 inconclusive_reason）。
+	VerificationInconclusive VerificationStatus = "inconclusive"
 )
 
 // Priority 是节点的优先级
@@ -106,7 +117,8 @@ const (
 	PriorityLow Priority = "low"
 )
 
-// IsTerminal 判断动作状态是否为终态
+// IsTerminal 判断动作状态是否为终态。非终态（待执行、执行中、待批准）都是还没做完的工作：
+// 阻止收敛，计入方向与线索的「在办」。
 func (s NodeState) IsTerminal() bool {
 	return s == NodeStateCompleted ||
 		s == NodeStateFailed ||

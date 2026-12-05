@@ -4,6 +4,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/V3teran/liusha/internal/framework/llm"
@@ -166,6 +167,18 @@ type ReActResult struct {
 	// InternalError 是运行时内部非致命错误的最近一次记录（nil=无）。
 	// 此类错误不中断 ReAct（如强制结构化输出失败），但不无声丢弃。
 	InternalError error
+
+	// Suspension 非 nil 表示本次运行被一个工具挂起（Status 为 ReActStatusSuspended）：没有终稿，
+	// MessageHistory 停在发起挂起的那条工具调用上、缺它的结果。调用方等到外部输入后，以这段
+	// 历史加上这个调用的结果作为 InitialHistory 继续。
+	Suspension *Suspension
+}
+
+// Suspension 是一次挂起：哪个工具调用要求挂起，交给调用方的内容。
+type Suspension struct {
+	ToolCallID string
+	ToolName   string
+	Payload    json.RawMessage
 }
 
 // ReActStatus 执行状态
@@ -183,6 +196,9 @@ const (
 
 	// ReActStatusCancelled 被取消
 	ReActStatusCancelled ReActStatus = "cancelled"
+
+	// ReActStatusSuspended 被工具挂起，等外部输入后继续（见 ReActResult.Suspension）
+	ReActStatusSuspended ReActStatus = "suspended"
 )
 
 // Action 是单次工具调用的行动

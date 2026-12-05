@@ -16,9 +16,11 @@ import (
 
 	"github.com/V3teran/liusha/internal/agent"
 	"github.com/V3teran/liusha/internal/allowlist"
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/bus"
 	configstore "github.com/V3teran/liusha/internal/configstore"
 	"github.com/V3teran/liusha/internal/constants"
+	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/convstream"
 	"github.com/V3teran/liusha/internal/evaluator"
@@ -54,11 +56,17 @@ type Deps struct {
 	// Scenario 是任务的场景块（scenario.Render，由调用方按任务行的场景快照渲染；空 = 无场景）：
 	// 四个 agent 的系统提示词末尾拼同一份。与章程并列的独立输入，不拼进章程。
 	Scenario string
-	Graph    *explorationgraph.Store
-	EventBus bus.EventBus
-	CfgStore *configstore.Store
-	Router   *fwllm.Router
-	Logger   zerolog.Logger
+	// Constraints 是约束块的来源（通用约束 + 本任务所属批次的约束，constraint.Render 的结果）：
+	// 四个 agent 每次推理开始时现取，拼在场景块之后（nil = 无约束）。
+	Constraints constraint.Source
+	// ApprovalRules 是适用于本任务的审批规则的来源：执行者据此申请人工批准，评估者据此约束
+	// 配方之外的取证（nil = 没有审批规则，也就没有审批）。
+	ApprovalRules approval.RuleSource
+	Graph         *explorationgraph.Store
+	EventBus      bus.EventBus
+	CfgStore      *configstore.Store
+	Router        *fwllm.Router
+	Logger        zerolog.Logger
 
 	Skills        *skill.StoreReader
 	ToolsManifest *manifest.ToolManifest
@@ -313,11 +321,12 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 
 	// executor：Engine（ReAct）→ Agent
 	executorAgent := d.buildExecutorAgent(ctx, taskID, agentRunID, cfgs.executor,
-		filteredManifest, executorSkillView, executor.NewRegistry(reg), reproReg, thoughts.TapFor("executor"), activity)
+		filteredManifest, executorSkillView, executor.NewRegistry(reg), reproReg, thoughts.TapFor("executor"), activity,
+		d.approvalCard(conversationID))
 
 	// evaluator：评估者（ReAct judge）→ 复现晋升门 → Agent
 	evaluatorAgent := d.buildEvaluatorAgent(ctx, taskID, agentRunID, cfgs.evaluator,
-		evaluatorSkillView, reg, reproReg, thoughts.TapFor("evaluator"))
+		evaluatorSkillView, reg, reproReg, thoughts.TapFor("evaluator"), d.approvalCard(conversationID))
 
 	// planner：白名单先与规划安全工具集求交——规划者不做执行面动作，白名单误配 "*" 不得把
 	// 执行工具武装给规划者，角色边界由代码守护。
@@ -332,6 +341,7 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 		WithRoundBudget(planningRoundBudget(d.stepLLMTimeout())).
 		WithCharter(cfgs.planner.Charter).
 		WithScenario(d.Scenario).
+		WithConstraints(d.Constraints).
 		WithComplexity(cfgs.planner.Complexity).
 		WithMaxIterations(cfgs.planner.MaxIterations).
 		WithAgentRoster([]planner.AgentBrief{
@@ -369,6 +379,7 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 		FunctionTools: cfgs.planner.FunctionTools,
 		ActionBudget:  d.MaxActionsPerTask,
 		OnConverged:   detector.Converge,
+		OnParked:      detector.Park,
 		Activity:      d.RunActivity,
 	})
 
@@ -384,6 +395,7 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 		FunctionTools:         cfgs.monitor.FunctionTools,
 		Charter:               cfgs.monitor.Charter,
 		Scenario:              d.Scenario,
+		Constraints:           d.Constraints,
 		MaxIterations:         cfgs.monitor.MaxIterations,
 		Graph:                 d.Graph,
 		Replanner:             plannerAgent, // 重规划请求直达规划者
@@ -455,6 +467,7 @@ func (d *Deps) buildExecutorAgent(
 	reproReg *repro.Registry,
 	thoughts reasoning.Tap,
 	activity *executor.ActivityTracker,
+	onApproval func(context.Context, approval.Request),
 ) *executor.Agent {
 	engine := executor.NewEngine(executor.EngineConfig{
 		Router:                d.Router,
@@ -475,6 +488,9 @@ func (d *Deps) buildExecutorAgent(
 		Thoughts:              thoughts,                           // 思考流（nil=不流式）
 		Activity:              activity,                           // 每完成一步推理记一次进展
 		Repro:                 reproReg,
+		Constraints:           d.Constraints,
+		ApprovalRules:         d.ApprovalRules,
+		OnApproval:            onApproval,
 		Logger:                d.Logger,
 	})
 
@@ -494,7 +510,8 @@ func (d *Deps) buildExecutorAgent(
 	})
 }
 
-// buildEvaluatorAgent 组装评估者（ReAct judge）→ 复现晋升门 → Evaluator Agent。
+// buildEvaluatorAgent 组装评估者（ReAct judge）→ 复现晋升门 → Evaluator Agent。judge 同时做
+// 复现之前的审批核对；onApproval 在替假设补上审批后通知人。
 func (d *Deps) buildEvaluatorAgent(
 	ctx context.Context,
 	taskID, agentRunID string,
@@ -503,6 +520,7 @@ func (d *Deps) buildEvaluatorAgent(
 	reg *registry.ToolRegistry,
 	reproReg *repro.Registry,
 	thoughts reasoning.Tap,
+	onApproval func(context.Context, approval.Request),
 ) *evaluator.Agent {
 	var evaluatorCLImanifest *manifest.ToolManifest
 	if d.ToolsManifest != nil && len(cfg.CliTools) > 0 {
@@ -522,6 +540,8 @@ func (d *Deps) buildEvaluatorAgent(
 		WithSkills(skillCards(ctx, skillsView, d.Logger, "evaluator")).
 		WithCharter(cfg.Charter).
 		WithScenario(d.Scenario).
+		WithConstraints(d.Constraints).
+		WithApprovalRules(d.ApprovalRules).
 		WithComplexity(cfg.Complexity).
 		WithMaxIterations(cfg.MaxIterations).
 		WithContextRatio(d.ContextRatios.Evaluator).
@@ -550,6 +570,8 @@ func (d *Deps) buildEvaluatorAgent(
 		MaxConcurrent: d.VerificationParallelism,
 		PollInterval:  5 * time.Second, // 每 5 秒轮询一次待验证假设
 		VerifyTimeout: 2 * d.stepLLMTimeout(),
+		Screen:        judge,
+		OnApproval:    onApproval,
 	})
 }
 

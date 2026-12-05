@@ -40,18 +40,20 @@ const (
 )
 
 // Assignment 是 assignment 表行的 Go 表示：一次下发的分组。下发的内容在各任务的目标里，
-// 批次只记来源、名称与定时模板来源。
+// 批次记来源、名称、批次约束与定时模板来源。
 type Assignment struct {
-	ID         string
-	Source     Source
-	Title      string
-	ScheduleID *string // 由哪个定时模板克隆而来（单次下发与代理捕获为 nil；模板删除后置空）
-	CreatedAt  time.Time
+	ID          string
+	Source      Source
+	Title       string
+	Constraints string  // 批次约束：这一批任务的范围与注意点（空 = 只遵守通用约束）
+	ScheduleID  *string // 由哪个定时模板克隆而来（单次下发与代理捕获为 nil；模板删除后置空）
+	CreatedAt   time.Time
 }
 
 // NewParams 是 Store.Create 的入参。
 type NewParams struct {
-	Source     Source
-	Title      string
-	ScheduleID *string // 定时克隆来源；单次人工下发传 nil
+	Source      Source
+	Title       string
+	Constraints string  // 批次约束（已经 constraint.NormalizeBatch）；代理捕获的批次为空
+	ScheduleID  *string // 定时克隆来源；单次人工下发传 nil
 }

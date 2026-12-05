@@ -53,6 +53,7 @@
 | `note` | 以上都不合适的杂项（最后手段） | 写入即终态 |
 
 - **hypothesis** 必须带 `statement`、`reasoning`、`priority`（`low` / `medium` / `high` / `critical`）与 `repro`；`impact`、`suggestion` 按任务场景填写，不适用时省略；没有配方的假设无从验证，会被降级为 note
+- hypothesis 的复现配方含有审批规则所指的操作时，另带 `approval`：`{"rule": "规则编号", "reason": "为什么属于这条规则"}`——人批准后才进入验证；规则编号必须是系统提示「审批规则」里的，没有审批规则时不写
 - `statement` 必须自包含：用一两句话写清得出了什么结论，以及经由什么关键入口或机制得出——不要只写一个孤立的值或代号
 - 事实类（entity / access / structure / behavior / note）带 `statement` 与 `reasoning`，可另带 `lead`；不带 repro、priority、impact、suggestion
 - `lead` 是线索，可选：这条事实揭示了一个意外发现的方向——值得认领动作沿它推进、有希望带来重大进展（什么样的发现配得上线索见章程）。`next` 是沿它再走一步具体做什么，`question` 是走完要弄清的结论，`potential` 是走通了能换来什么；三样都写才是线索，缺任何一样按普通事实写入。仅事实类可带，hypothesis 不带

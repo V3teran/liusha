@@ -4,6 +4,7 @@ import { useTheme } from '@/hooks/useTheme'
 import { PaneToggle } from '@/components/ui/PaneToggle'
 import { UserMenu } from '@/features/auth/UserMenu'
 import { cn } from '@/lib/utils'
+import { usePendingApprovalCount } from '@/features/governance/useGovernanceQueries'
 import { NAV_GROUPS, type NavItem } from './navigation'
 import { AppVersion, formatVersion } from './AppVersion'
 import { useVersion } from './useVersionQueries'
@@ -131,8 +132,29 @@ function SidebarLink({ item, rail, active, onNavigate }: { item: NavItem; rail: 
           : 'text-text-secondary hover:bg-surface-2 hover:text-text',
       )}
     >
-      <Icon className="h-4.5 w-4.5 flex-shrink-0" />
+      <span className="relative flex-shrink-0">
+        <Icon className="h-4.5 w-4.5" />
+        {rail && item.badge && <NavBadge kind={item.badge} rail />}
+      </span>
       {!rail && <span className="truncate">{item.label}</span>}
+      {!rail && item.badge && <NavBadge kind={item.badge} rail={false} />}
     </Link>
+  )
+}
+
+/** 导航条目上的计数角标：图标栏里是图标右上角的小圆点，展开时是标签右侧的数字。为 0 不显示。 */
+function NavBadge({ kind, rail }: { kind: NonNullable<NavItem['badge']>; rail: boolean }) {
+  const { data: count } = usePendingApprovalCount()
+  if (kind !== 'pendingApprovals' || !count) return null
+  if (rail) {
+    return <span aria-label={`待处理 ${count}`} className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-status-warning" />
+  }
+  return (
+    <span
+      aria-label={`待处理 ${count}`}
+      className="ml-auto rounded-full bg-status-warning px-1.5 text-xs font-semibold leading-5 tabular-nums text-white"
+    >
+      {count > 99 ? '99+' : count}
+    </span>
   )
 }

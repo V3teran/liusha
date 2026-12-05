@@ -84,6 +84,7 @@ export function OverviewPage() {
               <ActiveTasks
                 tasks={active.data?.items ?? []}
                 total={snap.tasks.running + snap.tasks.paused}
+                pendingApprovals={snap.tasks.pending_approvals ?? 0}
                 className="lg:col-span-12 xl:col-span-4"
               />
               <FindingsTrend daily={snap.findings.daily} days={days} onDaysChange={setDays} className="lg:col-span-6 xl:col-span-4" />

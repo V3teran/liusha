@@ -16,6 +16,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/framework/llm"
@@ -32,13 +34,14 @@ var ErrPlanOutputParse = errors.New("规划输出不可解析")
 
 // Engine 是基于 LLM 的智能规划器
 type Engine struct {
-	router     *llm.Router
-	logger     zerolog.Logger
-	charter    string         // 角色章程（生效值：出厂叠加用户自定义）
-	scenario   string         // 任务场景块（scenario.Render；空 = 无场景）
-	complexity llm.Complexity // LLM 档位（agent 生效配置的 complexity）
-	thoughts   reasoning.Tap  // 思考流出口（认知循环注入；nil=不流式）
-	maxIt      int            // ReAct 迭代上限（agent.max_iterations；0=不设限）
+	router      *llm.Router
+	logger      zerolog.Logger
+	charter     string            // 角色章程（生效值：出厂叠加用户自定义）
+	scenario    string            // 任务场景块（scenario.Render；空 = 无场景）
+	constraints constraint.Source // 约束块（每轮现取；nil = 无约束）
+	complexity  llm.Complexity    // LLM 档位（agent 生效配置的 complexity）
+	thoughts    reasoning.Tap     // 思考流出口（认知循环注入；nil=不流式）
+	maxIt       int               // ReAct 迭代上限（agent.max_iterations；0=不设限）
 	// contextRatio 是上下文历史预算占 provider.context_window 的比例（系统配置
 	// compaction 组，任务开始时快照；0=压缩器内置兜底预算）。
 	contextRatio          float64
@@ -99,6 +102,12 @@ func (e *Engine) WithCharter(charter string) *Engine {
 // WithScenario 注入任务场景块（scenario.Render；空 = 无场景），拼在规划系统提示词末尾。
 func (e *Engine) WithScenario(block string) *Engine {
 	e.scenario = block
+	return e
+}
+
+// WithConstraints 注入约束块的来源：每轮规划开始时现取，拼在系统提示词末尾（场景块之后）。
+func (e *Engine) WithConstraints(src constraint.Source) *Engine {
+	e.constraints = src
 	return e
 }
 
@@ -183,14 +192,21 @@ func (e *Engine) WithRoundBudget(d time.Duration) *Engine {
 	return e
 }
 
-// RefutedHypothesis 是被复现门出圈的假设：反驳原因区分"证据没拿到或构不成证据"
-// （not_reproducible/invalid_recipe/assert_not_discriminative——换配方或判据重试）、
-// "证据到了但主张不成立"（claim_invalid——方向作废）与"评估没跑完"
-// （judge_unavailable——主张未被检验，原方向重提），处置写在规划者章程里。
+// RefutedHypothesis 是被复现门证伪的假设：反驳原因区分"证据没拿到或构不成证据"
+// （not_reproducible/invalid_recipe/assert_not_discriminative——换配方或判据重试）与
+// "证据到了但主张不成立"（claim_invalid——方向作废），处置写在规划者章程里。
 type RefutedHypothesis struct {
 	Statement string
 	Reason    string
 	Detail    string // 评估者证伪时的理由（缺了什么证据、哪部分已被证明）；机器判出的证伪为空
+}
+
+// InconclusiveHypothesis 是没被检验就出圈的假设：评估环节没跑通（judge_unavailable——原方向
+// 重新报告）或人驳回了复现（not_approved——不得原方向重提），处置写在规划者章程里。
+type InconclusiveHypothesis struct {
+	Statement string
+	Reason    string
+	Detail    string // 人驳回复现时写的理由；评估环节没跑通的为空
 }
 
 // Fact 是已确认的世界状态断言（事实观察）：会话已建立、某机制由什么控制、
@@ -239,14 +255,17 @@ type PlanningContext struct {
 	Directions        []explorationgraph.Direction // 进行中的方向，创建序；第 i 个的短号是 D{i+1}，每轮逐条交代
 	ClosedDirections  []explorationgraph.Direction // 已关闭的方向（带着类别与理由），创建序
 	CompletedActions  []explorationgraph.Node      // 已完成的 Action
-	PendingActions    []explorationgraph.Node      // 在办（待执行或执行中）的 Action，创建序
+	PendingActions    []explorationgraph.Node      // 在办（待执行、执行中或待批准）的 Action，创建序
 	Results           []explorationgraph.Node      // 已确认的结果（经判定坐实的主张）
 	FailedActions     []explorationgraph.Node      // 失败的 Action
 	AbortedActions    []explorationgraph.Node      // 已中止的 Action（任务收口或目标调整时未执行完；无对错判断，相关的可重提）
 	RejectedActions   []explorationgraph.Node      // 已否决的 Action（监察者或用户判定不该做；含原因与否决方，禁止等效重提）
+	RejectedCalls     []approval.Request           // 人驳回的执行前申请（驳回的是那一次调用，动作照常做完；不再安排需要它或等效操作的动作）
 	RefutedHypotheses []RefutedHypothesis          // 已被复现门证伪的假设（含反驳原因，防止复读）
-	PendingHypotheses []string                     // 待验证的假设陈述（复现门验证中，不必为它们安排动作）
-	OpenLeads         []OpenLead                   // 待深挖的线索，创建序；第 i 个的短号是 L{i+1}
+	// InconclusiveHypotheses 是没被检验就出圈的假设（含原因，人不允许复现的不得原方向重提）
+	InconclusiveHypotheses []InconclusiveHypothesis
+	PendingHypotheses      []string   // 待验证的假设陈述（复现门验证中，不必为它们安排动作）
+	OpenLeads              []OpenLead // 待深挖的线索，创建序；第 i 个的短号是 L{i+1}
 	// lateLeads 是规划开始之后才补进 OpenLeads 的线索（见 refreshRound）：模型这一轮的输入里没有
 	// 它们，交代不要求它们——没提到就是留待下一轮。
 	lateLeads        map[string]bool
@@ -444,7 +463,10 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	}
 	// 本轮的工具过程事件与终稿带同一个轮次标识（追问也算这一轮）
 	ctx = reasoning.BeginRound(ctx)
-	systemPrompt := e.buildPlannerSystemPrompt()
+	systemPrompt, err := e.buildPlannerSystemPrompt(ctx)
+	if err != nil {
+		return PlanOutcome{}, err
+	}
 	result, err := react.Run(ctx, &runtime.ReActConfig{
 		Objective:                  prompt,
 		SystemPrompt:               systemPrompt,
@@ -598,7 +620,7 @@ func (planCtx *PlanningContext) gatherActions(ctx context.Context, graph *explor
 		switch *action.State {
 		case explorationgraph.StateCompleted:
 			planCtx.CompletedActions = append(planCtx.CompletedActions, action)
-		case explorationgraph.StateOpen, explorationgraph.StateRunning:
+		case explorationgraph.StateOpen, explorationgraph.StateRunning, explorationgraph.StateAwaitingApproval:
 			planCtx.PendingActions = append(planCtx.PendingActions, action)
 		case explorationgraph.StateFailed:
 			planCtx.FailedActions = append(planCtx.FailedActions, action)
@@ -610,6 +632,13 @@ func (planCtx *PlanningContext) gatherActions(ctx context.Context, graph *explor
 			planCtx.RejectedActions = append(planCtx.RejectedActions, action)
 		}
 	}
+	// 人驳回的调用同样必须进规划视野：动作照常做完、不留否决痕迹，不列出来规划者会再排出需要
+	// 同一操作的动作，人就要一次次驳回同一件事。
+	rejectedCalls, err := graph.RejectedCalls(ctx, taskID)
+	if err != nil {
+		return fmt.Errorf("获取人驳回的操作失败: %w", err)
+	}
+	planCtx.RejectedCalls = rejectedCalls
 	return planCtx.indexEdges(ctx, graph, taskID, allActions)
 }
 
@@ -643,6 +672,9 @@ func (planCtx *PlanningContext) gatherEvidence(ctx context.Context, graph *explo
 			// 已上报、正在复现门里排队的主张：规划者看不见它们时会排动作重新取得，
 			// 造成重复执行与重复上报。
 			planCtx.PendingHypotheses = append(planCtx.PendingHypotheses, c.Statement)
+		case obs.HasVerificationStatus(explorationgraph.VerificationAwaitingApproval):
+			// 复现配方等人批准的主张：同样已上报，不必为它们再安排动作。
+			planCtx.PendingHypotheses = append(planCtx.PendingHypotheses, "（等人批准后验证）"+c.Statement)
 		case obs.HasVerificationStatus(explorationgraph.VerificationRefuted):
 			// 已证伪的假设——规划器对"哪条路已试死"的权威事实源，防同方向反复
 			// 重提（复读机）。原因一并带出：复现失败类可换配方重试，语义证伪类
@@ -651,6 +683,14 @@ func (planCtx *PlanningContext) gatherEvidence(ctx context.Context, graph *explo
 				Statement: c.Statement,
 				Reason:    obs.RefuteReason(),
 				Detail:    obs.RefuteDetail(),
+			})
+		case obs.HasVerificationStatus(explorationgraph.VerificationInconclusive):
+			// 没被检验就出圈的假设：不是被证伪，但同样已经报过——看不见它们时规划者会原样重报，
+			// 人不允许复现的就又一次去问人。
+			planCtx.InconclusiveHypotheses = append(planCtx.InconclusiveHypotheses, InconclusiveHypothesis{
+				Statement: c.Statement,
+				Reason:    obs.InconclusiveReason(),
+				Detail:    obs.InconclusiveDetail(),
 			})
 		}
 	}
@@ -798,6 +838,7 @@ func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 		{name: "失败动作", text: buildFailedActionsSection(ctx.FailedActions)},
 		// 6.1 已否决的动作与已中止的动作
 		{name: "已否决动作", text: buildRejectedActionsSection(ctx.RejectedActions)},
+		{name: "人驳回的操作", text: buildRejectedCallsSection(ctx.RejectedCalls)},
 		{name: "已中止动作", text: buildAbortedActionsSection(ctx.AbortedActions)},
 		// 7. 已坐实的结果
 		{name: "已坐实的结果", text: buildResultsSection(ctx.Results)},
@@ -812,6 +853,7 @@ func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 		// 10. 待验证与已被证伪的假设
 		{text: buildPendingHypothesesSection(ctx.PendingHypotheses)},
 		{name: "已证伪的假设", text: buildRefutedHypothesesSection(ctx.RefutedHypotheses)},
+		{name: "无定论的假设", text: buildInconclusiveHypothesesSection(ctx.InconclusiveHypotheses)},
 		// 11. 本次运行已检索过的知识库查询
 		{name: "知识库查询", text: buildKnowledgeQueriesSection(ctx.KnowledgeQueries)},
 		// 12. 输出提醒（格式以 system prompt 的输出契约为唯一来源）
@@ -822,14 +864,14 @@ func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 
 // buildPlannerSystemPrompt 组装规划 system prompt：章程（可自定义）+ 输出契约
 // （planner/contract，与 parsePlanningResponse 同改同测，不可自定义）+ 任务场景块（无场景时
-// 没有）。章程为空时返回空串，
+// 没有）+ 约束块（现取；没有约束时没有）。章程为空时返回空串，
 // 让 ReAct.Run 报错——自定义层在写入时已拒绝空章程，此处只是兜底。
-func (e *Engine) buildPlannerSystemPrompt() string {
+func (e *Engine) buildPlannerSystemPrompt(ctx context.Context) (string, error) {
 	charter := strings.TrimSpace(e.charter)
 	if charter == "" {
-		return ""
+		return "", nil
 	}
-	return scenario.Append(charter+"\n\n"+plannercontract.Text, e.scenario)
+	return constraint.Append(ctx, scenario.Append(charter+"\n\n"+plannercontract.Text, e.scenario), e.constraints)
 }
 
 // planningOutputCheck 是规划终稿的验收：终稿里取得到的 JSON 必须是带 should_continue 的规划

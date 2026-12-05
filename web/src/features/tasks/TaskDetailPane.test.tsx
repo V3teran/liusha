@@ -44,6 +44,8 @@ function makeTask(overrides: Partial<TaskSummary> = {}): TaskSummary {
     paused: false,
     assignment_id: 'a-1',
     assignment_title: '批次',
+    batch_constraints: '',
+    pending_approvals: 0,
     assignment_index: 1,
     assignment_total: 1,
     source: 'direct',

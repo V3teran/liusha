@@ -12,6 +12,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/agentrun"
 	"github.com/V3teran/liusha/internal/conversation"
+	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/task"
 	"github.com/V3teran/liusha/internal/worker"
 )
@@ -57,6 +58,7 @@ type RunRecoveryMonitor struct {
 	wc            *worker.Client
 	agentRuns     *agentrun.Store
 	tasks         *task.Store
+	graph         *explorationgraph.Store // 判定停驻（只剩等人批准的事）的任务不重投；nil = 不判定（测试）
 	conversations *conversation.Store
 	publisher     messagePublisher
 	logger        zerolog.Logger
@@ -68,13 +70,14 @@ type RunRecoveryMonitor struct {
 // StartRunRecoveryMonitor 启动僵尸 run 回收循环（非阻塞）。interval、timeout、maxAttempts
 // 取自配置（runner.run_recovery_*），加载配置时已校验均 > 0。
 func StartRunRecoveryMonitor(ctx context.Context, pool *pgxpool.Pool, wc *worker.Client,
-	agentRuns *agentrun.Store, tasks *task.Store, conversations *conversation.Store, publisher messagePublisher,
-	logger zerolog.Logger, interval, timeout time.Duration, maxAttempts int) {
+	agentRuns *agentrun.Store, tasks *task.Store, graph *explorationgraph.Store, conversations *conversation.Store,
+	publisher messagePublisher, logger zerolog.Logger, interval, timeout time.Duration, maxAttempts int) {
 	m := &RunRecoveryMonitor{
 		pool:          pool,
 		wc:            wc,
 		agentRuns:     agentRuns,
 		tasks:         tasks,
+		graph:         graph,
 		conversations: conversations,
 		publisher:     publisher,
 		logger:        logger.With().Str("component", "run_recovery_monitor").Logger(),
@@ -276,6 +279,9 @@ func (m *RunRecoveryMonitor) recoverStranded(ctx context.Context) error {
 	}
 
 	for _, s := range list {
+		if m.parked(ctx, s.taskID) {
+			continue
+		}
 		m.logger.Warn().
 			Str("task_id", s.taskID).
 			Int("attempts", s.attempts).
@@ -289,6 +295,21 @@ func (m *RunRecoveryMonitor) recoverStranded(ctx context.Context) error {
 		m.redispatchPlanner(ctx, s.taskID, s.conversationID)
 	}
 	return nil
+}
+
+// parked 报告任务是否停驻：图上只剩等人批准的事（与规划者结束本轮运行同一判定，见
+// TaskStats.OnlyAwaitingApproval）。停驻的任务没有可做的事，重投只会让新 run 立刻再停驻；
+// 人的决定会投递新 run。判定失败按未停驻处理（照常重投，宁可多跑一轮）。
+func (m *RunRecoveryMonitor) parked(ctx context.Context, taskID string) bool {
+	if m.graph == nil {
+		return false
+	}
+	st, err := m.graph.Stats(ctx, taskID)
+	if err != nil {
+		m.logger.Warn().Err(err).Str("task_id", taskID).Msg("统计任务图失败，按未停驻处理")
+		return false
+	}
+	return st.OnlyAwaitingApproval()
 }
 
 // abortAfterRetries 中断次数达上限：任务落 aborted，并往对话时间线落终止节点（与用户停止、

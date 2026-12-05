@@ -29,14 +29,14 @@ type Querier interface {
 }
 
 // ConvergenceHolds 判定一次收敛的依据此刻是否仍然成立：规划者宣告收敛时依据的目标
-// 未被改写，且图上没有待执行或执行中的动作（收敛之后被指派的动作）。任务落 completed
+// 未被改写，且图上没有还没做完的动作（收敛之后被指派的动作）。任务落 completed
 // 的事务在锁住任务行之后调用它：引导写入同样先锁任务行，两者串行，判定不会过期。
 func ConvergenceHolds(ctx context.Context, db Querier, taskID string, basis GoalBasis) (bool, error) {
 	var holds bool
 	err := db.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM exploration_node WHERE id = $2 AND task_id = $1 AND version = $3)
 		   AND NOT EXISTS (SELECT 1 FROM exploration_node
-		                    WHERE task_id = $1 AND kind = 'action' AND state IN ('open', 'running'))`,
+		                    WHERE task_id = $1 AND kind = 'action' AND state IN ('open', 'running', 'awaiting_approval'))`,
 		taskID, basis.ObjectiveID, basis.Version).Scan(&holds)
 	if err != nil {
 		return false, fmt.Errorf("判定收敛依据: %w", err)
@@ -97,7 +97,7 @@ func SyncWithTask(ctx context.Context, db Execer, taskIDs []string, status TaskS
 		{"动作", `
 			UPDATE exploration_node
 			   SET state = 'aborted', metadata = metadata || jsonb_build_object('state_reason', $2::text)
-			 WHERE task_id = ANY($1::uuid[]) AND kind = 'action' AND state IN ('open', 'running')`,
+			 WHERE task_id = ANY($1::uuid[]) AND kind = 'action' AND state IN ('open', 'running', 'awaiting_approval')`,
 			[]any{taskIDs, reason}},
 	}
 	for _, st := range statements {

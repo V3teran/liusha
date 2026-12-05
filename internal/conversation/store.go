@@ -200,7 +200,9 @@ func (s *Store) ListConversations(ctx context.Context, f ListFilter) ([]Conversa
 			COALESCE(t.status, '') AS run_status,
 			COALESCE(t.paused AND t.status = 'active', false) AS run_paused,
 			COALESCE((SELECT count(*) FROM finding f WHERE f.task_id = c.task_id), 0) AS finding_count,
-			COALESCE(a.source, '') AS source
+			COALESCE(a.source, '') AS source,
+			COALESCE((SELECT count(*) FROM approval ap
+			           WHERE ap.task_id = c.task_id AND ap.status = 'pending' AND t.status = 'active'), 0) AS pending_approvals
 		FROM conversation c
 		LEFT JOIN task t ON t.id = c.task_id
 		LEFT JOIN assignment a ON a.id = t.assignment_id`+listWhere+`
@@ -316,6 +318,18 @@ func AppendMessageTx(ctx context.Context, tx pgx.Tx, conversationID string, role
 	return m, nil
 }
 
+// ActiveConversationsOfBatchTx 返回一个批次里进行中任务的会话 ID（批次约束改写的回执写到
+// 这些会话里）。
+func ActiveConversationsOfBatchTx(ctx context.Context, tx pgx.Tx, assignmentID string) ([]string, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT c.id::text FROM conversation c JOIN task t ON t.id = c.task_id
+		 WHERE t.assignment_id = $1 AND t.status = 'active' ORDER BY t.created_at`, assignmentID)
+	if err != nil {
+		return nil, fmt.Errorf("查询批次 %s 进行中任务的会话: %w", assignmentID, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // rowQuerier 是追加消息所需的最小查询能力（pgxpool.Pool / pgx.Tx 都满足）。
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -429,11 +443,11 @@ func scanConversation(r db.RowScanner, c *Conversation) error {
 	return r.Scan(&c.ID, &c.Title, &c.TaskID, &c.CreatedAt, &c.UpdatedAt)
 }
 
-// scanConversationWithRun 多扫 run_status + run_paused + finding_count + source
-// （派生态 + 暂停子态 + 漏洞数 + 下发来源，见 ListConversations）。
+// scanConversationWithRun 多扫 run_status + run_paused + finding_count + source + pending_approvals
+// （派生态 + 暂停子态 + 漏洞数 + 下发来源 + 待处理的审批数，见 ListConversations）。
 func scanConversationWithRun(r db.RowScanner, c *Conversation) error {
 	return r.Scan(&c.ID, &c.Title, &c.TaskID, &c.CreatedAt, &c.UpdatedAt,
-		&c.RunStatus, &c.RunPaused, &c.FindingCount, &c.Source)
+		&c.RunStatus, &c.RunPaused, &c.FindingCount, &c.Source, &c.PendingApprovals)
 }
 
 func scanMessage(r db.RowScanner, m *Message) error {

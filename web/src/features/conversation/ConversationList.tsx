@@ -361,6 +361,14 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
                         {c.finding_count}
                       </span>
                     )}
+                    {!!c.pending_approvals && (
+                      <span
+                        className="inline-flex items-center rounded-full px-1.5 py-0.5 text-xs font-semibold leading-none text-status-warning"
+                        style={{ background: 'color-mix(in srgb, var(--status-warning) 16%, var(--surface))' }}
+                      >
+                        待批准 {c.pending_approvals}
+                      </span>
+                    )}
                   </div>
                 </div>
                 <ConvMenu
