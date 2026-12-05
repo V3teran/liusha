@@ -369,10 +369,14 @@ func (t *GraphReadTool) readHypotheses(ctx context.Context, taskID string, in gr
 		}
 		_ = json.Unmarshal(h.Content, &c)
 		line := fmt.Sprintf("- [%s] [%s] %s", h.ID, *h.VerificationStatus, c.Statement)
-		if r := h.RefuteReason(); r != "" {
-			line += "（" + r
-			if d := h.RefuteDetail(); d != "" {
-				line += "：" + textx.TruncateRunes(d, reasonClampRunes, "…")
+		reason, detail := h.RefuteReason(), h.RefuteDetail()
+		if h.HasVerificationStatus(explorationgraph.VerificationInconclusive) {
+			reason, detail = h.InconclusiveReason(), h.InconclusiveDetail()
+		}
+		if reason != "" {
+			line += "（" + reason
+			if detail != "" {
+				line += "：" + textx.TruncateRunes(detail, reasonClampRunes, "…")
 			}
 			line += "）"
 		}
@@ -495,7 +499,7 @@ func (t *GraphReadTool) readOverview(ctx context.Context, taskID string, in grap
 		b.WriteByte('\n')
 	}
 
-	var facts, pendingHyps, refutedHyps []explorationgraph.Node
+	var facts, pendingHyps, refutedHyps, inconclusiveHyps []explorationgraph.Node
 	for _, obs := range observations {
 		switch {
 		case obs.IsFact():
@@ -505,10 +509,13 @@ func (t *GraphReadTool) readOverview(ctx context.Context, taskID string, in grap
 			pendingHyps = append(pendingHyps, obs)
 		case obs.HasVerificationStatus(explorationgraph.VerificationRefuted):
 			refutedHyps = append(refutedHyps, obs)
+		case obs.HasVerificationStatus(explorationgraph.VerificationInconclusive):
+			inconclusiveHyps = append(inconclusiveHyps, obs)
 		}
 	}
-	if len(pendingHyps) > 0 || len(refutedHyps) > 0 {
-		fmt.Fprintf(&b, "### 假设（待验证 %d，已证伪 %d；传 kind=\"hypothesis\" 查明细）\n\n", len(pendingHyps), len(refutedHyps))
+	if len(pendingHyps)+len(refutedHyps)+len(inconclusiveHyps) > 0 {
+		fmt.Fprintf(&b, "### 假设（待验证 %d，已证伪 %d，无定论 %d；传 kind=\"hypothesis\" 查明细）\n\n",
+			len(pendingHyps), len(refutedHyps), len(inconclusiveHyps))
 	}
 
 	if len(facts) > 0 {

@@ -16,6 +16,7 @@ function item(over: Partial<ApprovalItem> = {}): ApprovalItem {
     task_id: 't-1',
     node_id: 'n-1',
     subject: 'action',
+    requested_by: 'executor',
     rule_code: 'H1',
     rule_name: '改动数据',
     rule_condition: '改动目标数据之前',
@@ -87,10 +88,16 @@ describe('ApprovalPanel', () => {
     expect(screen.queryByRole('button', { name: '批准' })).toBeNull()
   })
 
-  it('假设的审批展示复现配方（验证时原样重放）', () => {
+  it('假设的审批展示复现配方（复现会执行其中的操作）', () => {
     renderPanel(item({ subject: 'claim', call: undefined, statement: '删除接口未鉴权', recipe: { kind: 'steps' } }))
-    expect(screen.getByText('复现配方（验证时原样重放）')).toBeInTheDocument()
+    expect(screen.getByText('复现配方（验证时按它执行其中的操作，可能不止一次）')).toBeInTheDocument()
     expect(screen.getByText('主张：删除接口未鉴权')).toBeInTheDocument()
     expect(screen.queryByText(/动作：/)).toBeNull()
+    expect(screen.queryByText(/评估者复现前补上/)).toBeNull()
+  })
+
+  it('评估者复现前替假设补上的审批写明来历', () => {
+    renderPanel(item({ subject: 'claim', requested_by: 'evaluator', call: undefined, statement: '删除接口未鉴权', recipe: {} }))
+    expect(screen.getByText(/假设的复现配方 · 评估者复现前补上/)).toBeInTheDocument()
   })
 })

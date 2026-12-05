@@ -59,8 +59,9 @@ func (s *Service) collect(ctx context.Context, taskID string) ([]material, error
 		case c.Statement == "":
 		case n.IsFact():
 			facts = append(facts, "确认的事实："+c.Statement)
-		case n.HasVerificationStatus(explorationgraph.VerificationRefuted) && n.RefuteReason() != explorationgraph.RefuteNotApproved:
-			// 人驳回了复现配方的主张不是弯路：主张没有被检验，驳回是人的取舍，不是技术上走错了
+		case n.HasVerificationStatus(explorationgraph.VerificationRefuted):
+			// 只有检验过、没成立的主张是弯路；无定论的（人不允许复现、评估环节没跑通）主张没被
+			// 检验，不能当作走错了的路
 			detours = append(detours, refutedText(c.Statement, n.RefuteReason(), n.RefuteDetail()))
 		}
 	}

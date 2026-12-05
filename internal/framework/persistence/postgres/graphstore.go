@@ -34,8 +34,8 @@ import (
 // - core.GraphNode.State → exploration_node.state（查询维度）
 // - core.GraphNode.CreatedAt/UpdatedAt/Version → 同名列
 //
-// 假设观察的验证状态（pending/confirmed/refuted）以枚举原文存 metadata["verification_status"]，
-// 由复现门独占写权流转。
+// 假设观察的验证状态（pending/awaiting_approval/confirmed/refuted/inconclusive）以枚举原文存
+// metadata["verification_status"]，由复现门独占写权流转（人对复现配方的决定经审批落定）。
 type GraphStore struct {
 	pool      *pgxpool.Pool
 	nodeTable string // 节点表名（默认 exploration_node）

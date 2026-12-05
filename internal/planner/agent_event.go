@@ -203,10 +203,10 @@ func (a *Agent) handleEvent(ctx context.Context, event bus.Event, plan func(cont
 			Msg("收到 VerificationPassed 事件，触发新规划")
 		return plan(ctx)
 
-	case bus.EventVerificationRefuted:
-		// 证伪，需要调整规划
-		a.logger.Info().
-			Msg("收到 VerificationRefuted 事件，触发调整规划")
+	case bus.EventVerificationRefuted, bus.EventVerificationInconclusive:
+		// 证伪或无定论出圈，需要调整规划
+		a.logger.Info().Str("event", string(event.Type)).
+			Msg("假设出圈（证伪或无定论），触发调整规划")
 		return plan(ctx)
 
 	default:

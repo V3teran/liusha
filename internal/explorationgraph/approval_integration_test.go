@@ -109,9 +109,6 @@ func TestApprovalPostgres(t *testing.T) {
 		again, err := store.TakeDecision(ctx, taskID, id, "run-next")
 		require.NoError(t, err)
 		assert.Nil(t, again, "被批准的调用至多执行一次")
-		approved, err := store.ApprovedRules(ctx, taskID, id)
-		require.NoError(t, err)
-		assert.Equal(t, map[string]string{rule.Code: req.ID}, approved)
 	})
 
 	t.Run("驳回的是这一次调用：动作回到待执行、断点保留，执行者带着理由续跑", func(t *testing.T) {
@@ -145,9 +142,6 @@ func TestApprovalPostgres(t *testing.T) {
 		again, err := store.TakeDecision(ctx, taskID, id, "run-next")
 		require.NoError(t, err)
 		assert.Nil(t, again, "每个决定至多续跑一次")
-		approved, err := store.ApprovedRules(ctx, taskID, id)
-		require.NoError(t, err)
-		assert.Empty(t, approved, "驳回的规则不算批准过")
 	})
 
 	t.Run("目标调整撤回等批准的规划动作，审批随之收回", func(t *testing.T) {
@@ -166,7 +160,7 @@ func TestApprovalPostgres(t *testing.T) {
 		assert.ErrorIs(t, err, approval.ErrSettled)
 	})
 
-	t.Run("假设：待批准写入，批准后待验证，驳回后以 not_approved 出圈", func(t *testing.T) {
+	t.Run("假设：待批准写入，批准后待验证，驳回后以 not_approved 落成无定论", func(t *testing.T) {
 		const id = "6c2f6a9e-2222-4222-8222-000000000004"
 		action(id, SourcePlanner)
 		claim := func(nodeID string) approval.Request {
@@ -199,9 +193,39 @@ func TestApprovalPostgres(t *testing.T) {
 		require.NoError(t, err)
 		n, err = store.GetNode(ctx, rejectedClaim)
 		require.NoError(t, err)
-		assert.True(t, n.HasVerificationStatus(VerificationRefuted))
-		assert.Equal(t, RefuteNotApproved, n.RefuteReason())
-		assert.Equal(t, "不允许", n.RefuteDetail())
+		assert.True(t, n.HasVerificationStatus(VerificationInconclusive), "人不允许复现：主张没被检验，不是被证伪")
+		assert.Equal(t, InconclusiveNotApproved, n.InconclusiveReason())
+		assert.Equal(t, "不允许", n.InconclusiveDetail())
+		assert.Empty(t, n.RefuteReason())
+		got, err := store.Approval(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, approval.RequestedByExecutor, got.RequestedBy)
+	})
+
+	t.Run("评估者复现前替没申请的假设补上审批：只能从待验证转入", func(t *testing.T) {
+		const claimID = "6c2f6a9e-2222-4222-8222-000000000008"
+		pending := VerificationPending
+		_, err := store.CreateNode(ctx, Node{ID: claimID, TaskID: taskID, Kind: core.KindObservation, SourceType: SourceExecutor,
+			VerificationStatus: &pending, Content: []byte(`{"category":"hypothesis","statement":"漏标的主张","repro":{}}`),
+			CreatedAt: time.Now()})
+		require.NoError(t, err)
+
+		req, err := store.HoldClaimForApproval(ctx, taskID, claimID, approval.Draft{Rule: rule, Reason: "配方第 2 步改数据"})
+		require.NoError(t, err)
+		n, err := store.GetNode(ctx, claimID)
+		require.NoError(t, err)
+		assert.True(t, n.HasVerificationStatus(VerificationAwaitingApproval))
+		assert.Equal(t, req.ID, n.ApprovalID())
+		got, err := store.Approval(ctx, req.ID)
+		require.NoError(t, err)
+		assert.Equal(t, approval.RequestedByEvaluator, got.RequestedBy)
+		assert.Equal(t, approval.SubjectClaim, got.Subject)
+
+		_, err = store.HoldClaimForApproval(ctx, taskID, claimID, approval.Draft{Rule: rule, Reason: "再来一次"})
+		assert.ErrorIs(t, err, ErrHypothesisSettled, "已不在待验证的假设不能再转")
+
+		_, err = decide(req.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		require.NoError(t, err)
 	})
 
 	t.Run("收件箱与计数只看进行中任务的待处理审批", func(t *testing.T) {

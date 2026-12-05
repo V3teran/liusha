@@ -76,19 +76,21 @@ func TestClaimFromHypothesis_OmitsEmptyOptionalFields(t *testing.T) {
 
 // TestRecordVerifyFailure_SplitsJudgeFromRecipe 锁定耗尽出圈的语义
 // 分流：评估者侧失败（ErrJudgeUnavailable——LLM 调用/输出解析反复
-// 失败）标 judge_unavailable，复现通道认定的配方缺陷（ErrInvalidRecipe）才标
-// invalid_recipe，其余复放失败标 not_reproducible。混标会把
-// 机器重放全过、主张为真的方向误判成配方作废（实测真漏洞因此出圈）。
+// 失败）落无定论（judge_unavailable：主张没被检验），复现通道认定的配方缺陷
+// （ErrInvalidRecipe）才证伪为 invalid_recipe，其余复放失败证伪为 not_reproducible。
+// 混标会把机器重放全过、主张为真的方向误判成配方作废（实测真漏洞因此出圈）。
 func TestRecordVerifyFailure_SplitsJudgeFromRecipe(t *testing.T) {
 	cases := []struct {
 		name       string
 		cause      error
+		wantStatus explorationgraph.VerificationStatus
 		wantReason string
 	}{
 		{
-			name:       "评估者不可用 → judge_unavailable",
+			name:       "评估者不可用 → 无定论 judge_unavailable",
 			cause:      fmt.Errorf("%w: verifier: LLM 判定失败: judge: 解析判定失败: unexpected end of JSON input", ErrJudgeUnavailable),
-			wantReason: RefuteJudgeUnavailable,
+			wantStatus: explorationgraph.VerificationInconclusive,
+			wantReason: InconclusiveJudgeUnavailable,
 		},
 		{
 			name:       "配方确定性缺陷 → invalid_recipe",
@@ -145,10 +147,16 @@ func TestRecordVerifyFailure_SplitsJudgeFromRecipe(t *testing.T) {
 			if err != nil {
 				t.Fatalf("读回节点失败: %v", err)
 			}
-			// 出圈即证伪：验证状态与其它证伪路径同为 refuted（规划器据此看到它），
-			// 出圈原因只在 refute_reason。
-			if !node.HasVerificationStatus(explorationgraph.VerificationRefuted) || node.RefuteReason() != tc.wantReason {
-				t.Fatalf("status=%v refute_reason=%q, 期望 refuted / %q", node.VerificationStatus, node.RefuteReason(), tc.wantReason)
+			want := tc.wantStatus
+			if want == "" {
+				want = explorationgraph.VerificationRefuted
+			}
+			reason := node.RefuteReason()
+			if want == explorationgraph.VerificationInconclusive {
+				reason = node.InconclusiveReason()
+			}
+			if !node.HasVerificationStatus(want) || reason != tc.wantReason {
+				t.Fatalf("status=%v reason=%q, 期望 %s / %q", *node.VerificationStatus, reason, want, tc.wantReason)
 			}
 		})
 	}

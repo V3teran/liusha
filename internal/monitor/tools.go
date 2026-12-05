@@ -273,6 +273,7 @@ func hypothesisViews(observations []explorationgraph.Node) []HypothesisView {
 			Statement:          textx.TruncateRunes(c.Statement, surveyStatementRunes, "…"),
 			VerificationStatus: *obs.VerificationStatus,
 			RefuteReason:       obs.RefuteReason(),
+			InconclusiveReason: obs.InconclusiveReason(),
 			CreatedAt:          obs.CreatedAt,
 		})
 	}

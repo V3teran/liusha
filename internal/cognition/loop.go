@@ -326,7 +326,7 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 
 	// evaluator：评估者（ReAct judge）→ 复现晋升门 → Agent
 	evaluatorAgent := d.buildEvaluatorAgent(ctx, taskID, agentRunID, cfgs.evaluator,
-		evaluatorSkillView, reg, reproReg, thoughts.TapFor("evaluator"))
+		evaluatorSkillView, reg, reproReg, thoughts.TapFor("evaluator"), d.approvalCard(conversationID))
 
 	// planner：白名单先与规划安全工具集求交——规划者不做执行面动作，白名单误配 "*" 不得把
 	// 执行工具武装给规划者，角色边界由代码守护。
@@ -510,7 +510,8 @@ func (d *Deps) buildExecutorAgent(
 	})
 }
 
-// buildEvaluatorAgent 组装评估者（ReAct judge）→ 复现晋升门 → Evaluator Agent。
+// buildEvaluatorAgent 组装评估者（ReAct judge）→ 复现晋升门 → Evaluator Agent。judge 同时做
+// 复现之前的审批核对；onApproval 在替假设补上审批后通知人。
 func (d *Deps) buildEvaluatorAgent(
 	ctx context.Context,
 	taskID, agentRunID string,
@@ -519,6 +520,7 @@ func (d *Deps) buildEvaluatorAgent(
 	reg *registry.ToolRegistry,
 	reproReg *repro.Registry,
 	thoughts reasoning.Tap,
+	onApproval func(context.Context, approval.Request),
 ) *evaluator.Agent {
 	var evaluatorCLImanifest *manifest.ToolManifest
 	if d.ToolsManifest != nil && len(cfg.CliTools) > 0 {
@@ -568,6 +570,8 @@ func (d *Deps) buildEvaluatorAgent(
 		MaxConcurrent: d.VerificationParallelism,
 		PollInterval:  5 * time.Second, // 每 5 秒轮询一次待验证假设
 		VerifyTimeout: 2 * d.stepLLMTimeout(),
+		Screen:        judge,
+		OnApproval:    onApproval,
 	})
 }
 

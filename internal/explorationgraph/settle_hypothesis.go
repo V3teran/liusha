@@ -28,7 +28,7 @@ func (e *ResultExistsError) Error() string { return "同一主张的结果已存
 type HypothesisSettlement struct {
 	// Verification 是这次验证的审计记录（NodeID 即被验证的假设）。
 	Verification Verification
-	// Mark 是写到假设节点上的结论键（verification_status 必有，证伪时另有原因）。
+	// Mark 是写到假设节点上的结论键（verification_status 必有，证伪与无定论时另有原因）。
 	Mark map[string]interface{}
 	// Result 是坐实新主张时建的结果节点；nil 表示不建（证伪、或折叠为既有结果的佐证）。
 	Result *Node

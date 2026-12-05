@@ -24,6 +24,7 @@ import {
   verificationMeta,
   COMPLEXITY_META,
   OBSERVATION_CATEGORY_META,
+  VERIFICATION_META,
 } from './kindTheme'
 import { RejectActionDialog } from './RejectActionDialog'
 import { LoadingState } from '@/components/ui/LoadingState'
@@ -142,7 +143,7 @@ export function NodeDetailPanel({
     ([k, v]) => v != null && v !== '' && String(v) !== title && !(hideRawRepro && k === 'repro'),
   )
   const hasRichSections = Boolean(showVerification || lead || direction || sourceHypothesis)
-  const outcomeLabel = verification?.outcome === 'confirmed' ? '已坐实' : '已证伪'
+  const outcomeLabel = verification ? VERIFICATION_META[verification.outcome] : ''
   // 待执行或执行中的动作可由用户否决（任务已结束时后端 409，弹层内如实提示）。
   const rejectable = node.kind === 'action' && (node.state === 'open' || node.state === 'running')
   // 动作或假设最近一次审批：等人批准时就地批准 / 驳回，处理过的留作记录
@@ -267,7 +268,9 @@ export function NodeDetailPanel({
                     'rounded px-1.5 py-0.5 text-2xs font-semibold',
                     verification.outcome === 'confirmed'
                       ? 'bg-status-success/15 text-status-success'
-                      : 'bg-status-error/15 text-status-error',
+                      : verification.outcome === 'inconclusive'
+                        ? 'bg-surface-2 text-text-secondary'
+                        : 'bg-status-error/15 text-status-error',
                   )}
                 >
                   {outcomeLabel}
@@ -420,7 +423,7 @@ export function NodeDetailPanel({
   )
 }
 
-/** 节点最近一次审批的 ID（执行者申请批准时写在节点上）。 */
+/** 节点最近一次审批的 ID（申请批准时写在节点上）。 */
 function approvalOf(node: GraphNode): string | undefined {
   const md = node.metadata as { approval_id?: unknown } | null | undefined
   return typeof md?.approval_id === 'string' && md.approval_id ? md.approval_id : undefined

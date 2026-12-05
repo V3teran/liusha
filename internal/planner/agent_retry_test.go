@@ -48,6 +48,8 @@ func (f *fakeEventBus) PublishVerificationPassed(_, _ string) {}
 
 func (f *fakeEventBus) PublishVerificationRefuted(_, _ string) {}
 
+func (f *fakeEventBus) PublishVerificationInconclusive(_, _ string) {}
+
 func TestGenerateNewActions_RetryOn429(t *testing.T) {
 	fake := &fakePlanner{
 		errors: []error{

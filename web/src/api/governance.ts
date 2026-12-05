@@ -40,6 +40,9 @@ export interface ApprovalRuleDraft {
 /** 审批审的东西：action 执行前的一次工具调用；claim 假设的复现配方。 */
 export type ApprovalSubject = 'action' | 'claim'
 
+/** 发起申请的智能体：executor 写下具体操作时申请；evaluator 复现之前核对配方，替执行者没申请的假设补上。 */
+export type ApprovalRequester = 'executor' | 'evaluator'
+
 /** 待批准 / 已批准 / 已驳回 / 已收回（节点已不在等批准：目标调整、方向关闭、任务结束……）。 */
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn'
 
@@ -49,6 +52,7 @@ export interface ApprovalItem {
   task_id: string
   node_id: string
   subject: ApprovalSubject
+  requested_by: ApprovalRequester
   rule_code: string
   rule_name: string
   rule_condition: string
@@ -71,7 +75,7 @@ export interface ApprovalItem {
   instruction?: string
   /** subject=claim：假设陈述（背景）。 */
   statement?: string
-  /** subject=claim：复现配方（复现验证会原样重放它）。 */
+  /** subject=claim：复现配方（复现验证会按它执行其中的操作，可能不止一次）。 */
   recipe?: unknown
 }
 

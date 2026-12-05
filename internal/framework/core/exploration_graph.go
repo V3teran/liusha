@@ -78,10 +78,12 @@ const (
 // 这里只有「假设」与「事实」，业务语义由任务的场景与交付管道
 // 承载，不进图本体。
 //
-// 只有假设（category=hypothesis）有验证状态：pending → confirmed/refuted，流转由
-// evaluator 的复现门独占；confirmed 的唯一产物是 result 节点。事实没有验证状态
-// （写入即终态，可信来自产出它的动作而非复现）；result 也没有（它就是坐实本身）。
-// 审计链（exploration_verification）的每条记录也以它记结论，只取 confirmed / refuted。
+// 只有假设（category=hypothesis）有验证状态：pending → confirmed / refuted / inconclusive，
+// 流转由 evaluator 的复现门独占（人驳回复现配方也落 inconclusive）；confirmed 的唯一产物是
+// result 节点。refuted 与 inconclusive 都是出圈，区别在主张有没有被检验：refuted 是检验过、
+// 没有成立，inconclusive 是没检验（人不允许复现、评估环节没跑通），既不是真也不是假。事实没有
+// 验证状态（写入即终态，可信来自产出它的动作而非复现）；result 也没有（它就是坐实本身）。
+// 审计链（exploration_verification）的每条记录也以它记结论，取 confirmed / refuted / inconclusive。
 type VerificationStatus string
 
 const (
@@ -92,8 +94,10 @@ const (
 	VerificationAwaitingApproval VerificationStatus = "awaiting_approval"
 	// VerificationConfirmed 已坐实（晋升 result）。
 	VerificationConfirmed VerificationStatus = "confirmed"
-	// VerificationRefuted 已证伪（原因见节点的 refute_reason）。
+	// VerificationRefuted 已证伪：检验过、没有成立（原因见节点的 refute_reason）。
 	VerificationRefuted VerificationStatus = "refuted"
+	// VerificationInconclusive 无定论：主张没有被检验（原因见节点的 inconclusive_reason）。
+	VerificationInconclusive VerificationStatus = "inconclusive"
 )
 
 // Priority 是节点的优先级

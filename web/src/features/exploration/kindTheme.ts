@@ -86,6 +86,7 @@ export const VERIFICATION_META: Record<VerificationStatus, string> = {
   awaiting_approval: '待批准',
   confirmed: '已坐实',
   refuted: '已证伪',
+  inconclusive: '无定论',
 }
 
 export function verificationMeta(status?: VerificationStatus): string | null {

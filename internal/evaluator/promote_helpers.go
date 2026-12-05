@@ -139,20 +139,25 @@ func aggregateEvidence(res Result, tier, verdict string, reasoning string, repla
 // 溯源细节（验证记录 ID/档位/时刻）以 exploration_verification 行为权威事实，
 // 节点 metadata 只留结论键——mark 里不重复落指针与时间戳。
 type hypothesisMark struct {
-	status       explorationgraph.VerificationStatus // confirmed / refuted
-	refuteReason string
-	refuteDetail string // 评估者证伪时的理由（机器判出的证伪没有）
+	status explorationgraph.VerificationStatus // confirmed / refuted / inconclusive
+	reason string                              // 证伪或无定论的原因
+	detail string                              // 评估者证伪时的理由（机器判出的证伪、无定论没有）
 }
 
-// metadata 是写到假设节点上的结论键：验证状态流转（pending → confirmed / refuted，轮询方
-// 以 pending 圈定待验证集合），证伪时附证伪原因与理由。
+// metadata 是写到假设节点上的结论键：验证状态流转（pending → confirmed / refuted / inconclusive，
+// 轮询方以 pending 圈定待验证集合）；证伪附证伪原因与理由，无定论附没被检验的原因——两者各用
+// 一对键，读的人从键名就知道主张检验过没有。
 func (m hypothesisMark) metadata() map[string]interface{} {
 	mark := map[string]interface{}{"verification_status": string(m.status)}
-	if m.refuteReason != "" {
-		mark["refute_reason"] = m.refuteReason
+	reasonKey, detailKey := "refute_reason", "refute_detail"
+	if m.status == explorationgraph.VerificationInconclusive {
+		reasonKey, detailKey = "inconclusive_reason", "inconclusive_detail"
 	}
-	if m.refuteDetail != "" {
-		mark["refute_detail"] = m.refuteDetail
+	if m.reason != "" {
+		mark[reasonKey] = m.reason
+	}
+	if m.detail != "" {
+		mark[detailKey] = m.detail
 	}
 	return mark
 }

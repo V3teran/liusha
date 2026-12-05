@@ -60,7 +60,7 @@ type RouterJudge struct {
 	charter            string                            // 角色章程（生效值：出厂叠加用户自定义）
 	scenario           string                            // 任务场景块（scenario.Render；空 = 无场景）
 	constraints        constraint.Source                 // 约束块（每次判定现取；nil = 无约束）
-	approvalRules      approval.RuleSource               // 适用于本任务的审批规则（评估者不发起审批，看规则只为配方之外的取证不越过它们）
+	approvalRules      approval.RuleSource               // 适用于本任务的审批规则（复现前核对配方；配方之外的取证不越过它们）
 	complexity         llm.Complexity                    // LLM 档位（agent 生效配置的 complexity）
 	maxIt              int                               // ReAct 迭代上限（agent.max_iterations；0=不设限）
 	contextRatio       float64                           // 上下文历史预算占 provider.context_window 的比例（0=压缩器内置兜底）
@@ -123,8 +123,8 @@ func (j *RouterJudge) WithConstraints(src constraint.Source) *RouterJudge {
 	return j
 }
 
-// WithApprovalRules 注入适用于本任务的审批规则的来源：拼在约束块之后。评估者不发起审批——
-// 它重放的是执行者写下的配方（含规则所指操作的配方先经人批准）；规则只用来约束配方之外的取证。
+// WithApprovalRules 注入适用于本任务的审批规则的来源：拼在约束块之后，约束配方之外的取证；
+// 复现之前也据它核对配方（见 ScreenRecipe）——配方含规则所指的操作而没经人批准的不复现。
 func (j *RouterJudge) WithApprovalRules(src approval.RuleSource) *RouterJudge {
 	j.approvalRules = src
 	return j

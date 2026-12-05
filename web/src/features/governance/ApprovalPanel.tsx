@@ -25,6 +25,9 @@ export const APPROVAL_STATUS: Record<ApprovalStatus, { label: string; color: str
 /** 审的东西：执行前的一次调用，或假设的复现配方。 */
 export const SUBJECT_LABEL = { action: '执行前申请', claim: '假设的复现配方' } as const
 
+/** 谁发起的申请：执行者写下操作时申请；评估者复现之前核对配方，替执行者没申请的假设补上。 */
+export const REQUESTER_LABEL = { executor: '执行者申请批准', evaluator: '评估者复现前发现需要批准' } as const
+
 /** 待处理 = 待批准且任务进行中（任务结束后挂着的申请不再需要人处理）。 */
 export function isActionable(a: ApprovalItem): boolean {
   return a.status === 'pending' && a.task_active
@@ -58,7 +61,10 @@ export function ApprovalPanel({
         <span className="font-medium text-text">
           {a.rule_code}「{a.rule_name}」
         </span>
-        <span className="text-xs text-text-tertiary">{SUBJECT_LABEL[a.subject]}</span>
+        <span className="text-xs text-text-tertiary">
+          {SUBJECT_LABEL[a.subject]}
+          {a.requested_by === 'evaluator' ? ' · 评估者复现前补上' : ''}
+        </span>
         <span className="ml-auto text-xs text-text-tertiary">{shortDateTime(a.created_at)}</span>
       </div>
       <p className="text-xs text-text-secondary">规则：{a.rule_condition}</p>
@@ -78,7 +84,7 @@ export function ApprovalPanel({
       {a.subject === 'claim' && a.statement && <p className="text-xs text-text-secondary">主张：{a.statement}</p>}
       <div>
         <p className="mb-1 text-xs font-medium text-text-secondary">
-          {a.subject === 'action' ? `要执行的调用：${a.call?.tool ?? ''}` : '复现配方（验证时原样重放）'}
+          {a.subject === 'action' ? `要执行的调用：${a.call?.tool ?? ''}` : '复现配方（验证时按它执行其中的操作，可能不止一次）'}
         </p>
         <pre tabIndex={0} className="max-h-64 overflow-auto rounded-md border border-border bg-surface-2 px-3 py-2 font-mono text-xs text-text">
           {pretty(a.subject === 'action' ? a.call?.arguments : a.recipe)}
@@ -137,10 +143,10 @@ export function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
           rejecting
             ? a.subject === 'action'
               ? '这一次调用不会执行。理由交还执行者，它跳过这一步、做完动作的其余部分；规划者也会看到，不再安排等效的操作。'
-              : '这条假设不再验证，理由交给规划者，它不会按原方向重提。'
+              : '这条假设不做复现，标为「无定论」；理由交给规划者，它不会按原方向重提。'
             : a.subject === 'action'
               ? '系统会按申请原样执行这一次调用，结果与批注交还执行者，从断点继续。'
-              : '假设进入验证，复现时会按配方原样重放。'
+              : '假设进入验证：复现会按配方执行其中的操作，可能不止一次。'
         }
         submitLabel={rejecting ? '确认驳回' : '确认批准'}
         danger={rejecting}

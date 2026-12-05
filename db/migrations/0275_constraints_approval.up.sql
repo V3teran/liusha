@@ -7,7 +7,8 @@
 --   规则发起审批，系统当场校验——没有规则就没有审批。
 -- 审批（approval）：一次具体的申请。动作的申请带着要执行的那一个工具调用与挂起时的对话历史，
 --   人决定后执行者从断点继续：批准则系统原样执行这一个调用，驳回则这一调用不执行、执行者带着
---   理由做完动作的其余部分（驳回的是这一次调用，不是动作）；假设的申请审的是它的复现配方。
+--   理由做完动作的其余部分（驳回的是这一次调用，不是动作）；假设的申请审的是它的复现配方——
+--   执行者上报时申请，执行者没申请的由评估者在复现之前核对、补上（人批准之前不复现）。
 --
 -- 约束与规则的编号（C1… / H1…）取自 identity 列：建立时分配、永不复用——运行中调整顺序或
 -- 删掉一条，已经写进提示词与申请里的编号也不会改指别的条目。
@@ -73,6 +74,7 @@ CREATE TABLE public.approval (
     task_id uuid NOT NULL,
     node_id uuid NOT NULL,
     subject text NOT NULL,
+    requested_by text NOT NULL,
     rule_id uuid,
     rule_code text NOT NULL,
     rule_name text NOT NULL,
@@ -91,6 +93,7 @@ CREATE TABLE public.approval (
     CONSTRAINT approval_node_id_fkey FOREIGN KEY (node_id) REFERENCES public.exploration_node(id) ON DELETE CASCADE,
     CONSTRAINT approval_rule_id_fkey FOREIGN KEY (rule_id) REFERENCES public.approval_rule(id) ON DELETE SET NULL,
     CONSTRAINT ck_approval_subject CHECK (subject IN ('action', 'claim')),
+    CONSTRAINT ck_approval_requested_by CHECK (requested_by = 'executor' OR (requested_by = 'evaluator' AND subject = 'claim')),
     CONSTRAINT ck_approval_status CHECK (status IN ('pending', 'approved', 'rejected', 'withdrawn')),
     CONSTRAINT ck_approval_call CHECK ((subject = 'action') = (call IS NOT NULL)),
     CONSTRAINT ck_approval_decided CHECK ((status = 'pending') = (decided_at IS NULL)),
@@ -102,7 +105,8 @@ CREATE INDEX approval_pending_idx ON public.approval USING btree (created_at) WH
 CREATE INDEX approval_task_idx ON public.approval USING btree (task_id, created_at);
 
 COMMENT ON TABLE public.approval IS '审批：执行者引用审批规则发起的一次申请；节点的「待批准」状态与本表的 pending 在同一事务里写入';
-COMMENT ON COLUMN public.approval.subject IS 'action：执行前申请，审的是 call；claim：假设的复现配方含规则所指的操作，审的是配方';
+COMMENT ON COLUMN public.approval.subject IS 'action：执行前申请，审的是 call；claim：假设的复现配方含规则所指的操作，审的是配方（复现会按它执行其中的操作，可能不止一次）';
+COMMENT ON COLUMN public.approval.requested_by IS 'executor：执行者写下具体操作时申请；evaluator：评估者复现前核对配方，替执行者没申请的假设补上（只审假设）';
 COMMENT ON COLUMN public.approval.rule_code IS '申请时引用的规则编号（H<seq>）；rule_name / rule_condition 是申请时的规则原文快照';
 COMMENT ON COLUMN public.approval.call IS 'action：申请执行的工具调用 {"tool": 名称, "arguments": 参数}，批准后系统原样执行';
 COMMENT ON COLUMN public.approval.checkpoint IS 'action：挂起时执行者的对话历史，人决定后执行者据此从断点继续；取走或收回后清空';

@@ -116,10 +116,9 @@ func TestSuspendApproveResume(t *testing.T) {
 	assert.Equal(t, 0, dispatchRank(*action, nil), "经人审过的动作带着断点在等，派发与用户指派同档")
 	holdAction(t, graph, taskID, "act-1")
 
-	ac, res, err := e.prepareApproval(ctx, *action)
+	_, res, err := e.prepareApproval(ctx, *action)
 	require.NoError(t, err)
 	require.NotNil(t, res, "批准后重新认领，取走被批准的调用")
-	assert.Equal(t, res.Approval.ID, ac.approved["H1"], "本动作批准过的规则，它上报的假设随这次批准待验证")
 	echo := &echoTool{}
 	observation := e.decisionResult(ctx, []registry.Tool{echo}, res)
 	require.Len(t, echo.calls, 1, "被批准的调用原样执行一次")
@@ -138,7 +137,7 @@ func TestSuspendApproveResume(t *testing.T) {
 	_, again, err := e.prepareApproval(ctx, *action)
 	require.NoError(t, err)
 	assert.Nil(t, again)
-	ac, _, err = e.prepareApproval(ctx, *action)
+	ac, _, err := e.prepareApproval(ctx, *action)
 	require.NoError(t, err)
 	require.NotNil(t, ac.interrupted)
 	assert.Contains(t, interruptedApprovalNote(*ac.interrupted), "不要再执行同一操作")
@@ -189,10 +188,9 @@ func TestSuspendRejectResume(t *testing.T) {
 	assert.Equal(t, "echo", rejected[0].Call.Tool)
 	holdAction(t, graph, taskID, "act-1")
 
-	ac, res, err := e.prepareApproval(ctx, *action)
+	_, res, err := e.prepareApproval(ctx, *action)
 	require.NoError(t, err)
 	require.NotNil(t, res, "驳回后重新认领，同样从断点继续")
-	assert.Empty(t, ac.approved, "驳回的规则不算批准过")
 	echo := &echoTool{}
 	observation := e.decisionResult(ctx, []registry.Tool{echo}, res)
 	assert.Empty(t, echo.calls, "驳回的调用不执行")
@@ -208,7 +206,7 @@ func TestSuspendRejectResume(t *testing.T) {
 	_, again, err := e.prepareApproval(ctx, *action)
 	require.NoError(t, err)
 	assert.Nil(t, again, "每个决定至多续跑一次")
-	ac, _, err = e.prepareApproval(ctx, *action)
+	ac, _, err := e.prepareApproval(ctx, *action)
 	require.NoError(t, err)
 	require.NotNil(t, ac.interrupted)
 	note := interruptedApprovalNote(*ac.interrupted)
@@ -216,8 +214,8 @@ func TestSuspendRejectResume(t *testing.T) {
 	assert.Contains(t, note, "不许再改")
 }
 
-// 假设的复现配方含规则所指的操作：以待批准写入并建审批；同一动作批准过这条规则的随那次批准
-// 直接待验证；引用不成立的（没有这条规则就没有审批）照常待验证。终稿验收同样拦下不成立的引用。
+// 假设的复现配方含规则所指的操作：以待批准写入并建审批——同一动作里批准过的调用不顶替，复现要
+// 人单独批准；引用不成立的（没有这条规则就没有审批）照常待验证。终稿验收同样拦下不成立的引用。
 func TestClaimGate(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
 	ctx := context.Background()
@@ -247,13 +245,13 @@ func TestClaimGate(t *testing.T) {
 	assert.Equal(t, approval.SubjectClaim, notified[0].Subject)
 	assert.Equal(t, gated.ID, notified[0].NodeID)
 
-	inherited := claim(&ClaimApproval{Rule: "H1", Reason: "复现会改数据"}, &approvalContext{rules: testRules, approved: map[string]string{"H1": "ap-1"}})
-	assert.True(t, inherited.HasVerificationStatus(explorationgraph.VerificationPending), "本动作批准过这条规则，随那次批准待验证")
-	assert.Equal(t, "ap-1", inherited.ApprovalID())
+	again := claim(&ClaimApproval{Rule: "H1", Reason: "复现会改数据"}, ac)
+	assert.True(t, again.HasVerificationStatus(explorationgraph.VerificationAwaitingApproval), "每条假设的复现各自要人批准")
+	require.Len(t, notified, 2)
 
 	plain := claim(&ClaimApproval{Rule: "H9", Reason: "r"}, ac)
 	assert.True(t, plain.HasVerificationStatus(explorationgraph.VerificationPending), "没有这条规则就没有审批")
-	assert.Len(t, notified, 1)
+	assert.Len(t, notified, 2)
 
 	check := outputCheckFor(ac)
 	assert.NoError(t, check(`{"status":"completed","observations":[{"category":"hypothesis","approval":{"rule":"H1","reason":"r"}}]}`))

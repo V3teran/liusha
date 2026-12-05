@@ -17,8 +17,19 @@ const (
 	// 执行者从断点继续。
 	SubjectAction Subject = "action"
 	// SubjectClaim：执行者上报的假设，复现配方含有规则所指的操作，审的是配方——复现验证会
-	// 原样重放它。
+	// 按它执行其中的操作，可能不止一次。
 	SubjectClaim Subject = "claim"
+)
+
+// Requester 是发起申请的智能体。
+type Requester string
+
+const (
+	// RequestedByExecutor：执行者在写下具体操作时申请（执行前的调用，或它上报的假设）。
+	RequestedByExecutor Requester = "executor"
+	// RequestedByEvaluator：评估者在复现之前核对配方，发现含规则所指的操作而执行者没有申请，
+	// 替这条假设补上申请——只审假设，人批准之前不复现。
+	RequestedByEvaluator Requester = "evaluator"
 )
 
 // Status 是审批的状态。
@@ -43,6 +54,7 @@ type Request struct {
 	TaskID        string     `json:"task_id"`
 	NodeID        string     `json:"node_id"`
 	Subject       Subject    `json:"subject"`
+	RequestedBy   Requester  `json:"requested_by"`
 	RuleCode      string     `json:"rule_code"`
 	RuleName      string     `json:"rule_name"`
 	RuleCondition string     `json:"rule_condition"`
@@ -56,7 +68,7 @@ type Request struct {
 	CreatedAt     time.Time  `json:"created_at"`
 }
 
-// Draft 是执行者发起的一次申请（规则已经校验）。
+// Draft 是智能体发起的一次申请（规则已经校验）。
 type Draft struct {
 	Rule   Rule
 	Reason string

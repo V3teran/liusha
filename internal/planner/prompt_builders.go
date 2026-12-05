@@ -674,18 +674,52 @@ func refuteReasonHint(reason string) string {
 	case evaluator.RefuteNotReproducible:
 		return "（not_reproducible：没取得主张成立的证据——复现不出、证据不足或受外部干扰，主张未被否定）"
 	case evaluator.RefuteInvalidRecipe:
-		return "（invalid_recipe：配方损坏——配方形状不对，主张未被检验）"
+		return "（invalid_recipe：配方损坏——配方形状不对，复现无从进行，主张连同配方没有成立）"
 	case evaluator.RefuteAssertNotDiscriminative:
 		return "（assert_not_discriminative：断言无鉴别力——它在正常情况下也会成立，配方构不成证据）"
 	case evaluator.RefuteClaimInvalid:
 		return "（claim_invalid：证据已取得，但不支持主张）"
-	case evaluator.RefuteJudgeUnavailable:
-		return "（judge_unavailable：评估环节未完成，主张未被检验）"
-	case explorationgraph.RefuteNotApproved:
-		return "（not_approved：人驳回了复现配方里的操作，主张未被检验）"
 	default:
 		return "（经复现门判定不成立）"
 	}
+}
+
+// inconclusiveReasonHint 陈述无定论的原因：主张没有被检验，既不是真也不是假——评估环节没跑通的
+// 可以原方向重新报告，人不允许复现的不行（处置写在章程里）。原因字面量与节点 metadata 的
+// inconclusive_reason 一致。
+func inconclusiveReasonHint(reason string) string {
+	switch reason {
+	case evaluator.InconclusiveJudgeUnavailable:
+		return "（judge_unavailable：评估环节没跑通）"
+	case explorationgraph.InconclusiveNotApproved:
+		return "（not_approved：人驳回了复现配方里的操作）"
+	default:
+		return "（没有被检验）"
+	}
+}
+
+// buildInconclusiveHypothesesSection 构建无定论假设部分：主张没被检验就出圈（含原因与人的理由）。
+func buildInconclusiveHypothesesSection(hypotheses []InconclusiveHypothesis) string {
+	if len(hypotheses) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("## 无定论的假设（主张没有被检验，既不是真也不是假）\n")
+	seen := make(map[string]bool, len(hypotheses))
+	for _, h := range hypotheses {
+		st := textx.TruncateRunes(h.Statement, historyClampRunes, "…（截断）")
+		if seen[st] {
+			continue
+		}
+		seen[st] = true
+		fmt.Fprintf(&sb, "- %s %s", st, inconclusiveReasonHint(h.Reason))
+		if detail := strings.TrimSpace(h.Detail); detail != "" {
+			sb.WriteString("；说明：" + textx.TruncateRunes(detail, historyClampRunes, "…（截断）"))
+		}
+		sb.WriteString("\n")
+	}
+	sb.WriteString("\n")
+	return sb.String()
 }
 
 // buildPendingHypothesesSection 构建待验证假设部分：已上报、正在复现门里验证的主张陈述

@@ -17,11 +17,11 @@ import (
 // 原文快照照常记下）。
 func insertApproval(ctx context.Context, tx pgx.Tx, req approval.Request, ruleID string, call, checkpoint []byte) error {
 	_, err := tx.Exec(ctx, `
-		INSERT INTO approval (id, task_id, node_id, subject, rule_id, rule_code, rule_name, rule_condition,
+		INSERT INTO approval (id, task_id, node_id, subject, requested_by, rule_id, rule_code, rule_name, rule_condition,
 		                      reason, call, checkpoint, created_at)
-		VALUES ($1, $2, $3, $4, (SELECT id FROM approval_rule WHERE id::text = $5), $6, $7, $8, $9, $10, $11, $12)`,
-		req.ID, req.TaskID, req.NodeID, string(req.Subject), ruleID, req.RuleCode, req.RuleName, req.RuleCondition,
-		req.Reason, call, checkpoint, req.CreatedAt)
+		VALUES ($1, $2, $3, $4, $5, (SELECT id FROM approval_rule WHERE id::text = $6), $7, $8, $9, $10, $11, $12, $13)`,
+		req.ID, req.TaskID, req.NodeID, string(req.Subject), string(req.RequestedBy), ruleID, req.RuleCode, req.RuleName,
+		req.RuleCondition, req.Reason, call, checkpoint, req.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("建审批: %w", err)
 	}
@@ -33,10 +33,10 @@ func lockApproval(ctx context.Context, tx pgx.Tx, taskID, approvalID string) (ap
 	var r approval.Request
 	var call []byte
 	err := tx.QueryRow(ctx, `
-		SELECT id, task_id, node_id, subject, rule_code, rule_name, rule_condition, reason, call,
+		SELECT id, task_id, node_id, subject, requested_by, rule_code, rule_name, rule_condition, reason, call,
 		       status, note, decided_by, decided_at, resumed_at, created_at
 		  FROM approval WHERE id::text = $1 AND task_id = $2 FOR UPDATE`, approvalID, taskID).
-		Scan(&r.ID, &r.TaskID, &r.NodeID, &r.Subject, &r.RuleCode, &r.RuleName, &r.RuleCondition, &r.Reason, &call,
+		Scan(&r.ID, &r.TaskID, &r.NodeID, &r.Subject, &r.RequestedBy, &r.RuleCode, &r.RuleName, &r.RuleCondition, &r.Reason, &call,
 			&r.Status, &r.Note, &r.DecidedBy, &r.DecidedAt, &r.ResumedAt, &r.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return approval.Request{}, approval.ErrNotFound
@@ -74,10 +74,10 @@ func markDecided(ctx context.Context, tx pgx.Tx, r approval.Request, status appr
 		UPDATE approval
 		   SET status = $2, note = $3, decided_by = $4, decided_at = now()
 		 WHERE id = $1
-		RETURNING id, task_id, node_id, subject, rule_code, rule_name, rule_condition, reason, call,
+		RETURNING id, task_id, node_id, subject, requested_by, rule_code, rule_name, rule_condition, reason, call,
 		          status, note, decided_by, decided_at, resumed_at, created_at`,
 		r.ID, string(status), d.Note, d.By).
-		Scan(&out.ID, &out.TaskID, &out.NodeID, &out.Subject, &out.RuleCode, &out.RuleName, &out.RuleCondition, &out.Reason, &call,
+		Scan(&out.ID, &out.TaskID, &out.NodeID, &out.Subject, &out.RequestedBy, &out.RuleCode, &out.RuleName, &out.RuleCondition, &out.Reason, &call,
 			&out.Status, &out.Note, &out.DecidedBy, &out.DecidedAt, &out.ResumedAt, &out.CreatedAt)
 	if err != nil {
 		return approval.Request{}, fmt.Errorf("记下审批 %s 的决定: %w", r.ID, err)
@@ -95,7 +95,7 @@ const (
 	sqlApproveClaim = `UPDATE exploration_node SET metadata = metadata || jsonb_build_object('verification_status', $2::text)
 		 WHERE id = $1 AND metadata->>'verification_status' = 'awaiting_approval'`
 	sqlRejectClaim = `UPDATE exploration_node SET metadata = metadata || jsonb_build_object(
-		       'verification_status', $2::text, 'refute_reason', $3::text, 'refute_detail', $4::text)
+		       'verification_status', $2::text, 'inconclusive_reason', $3::text, 'inconclusive_detail', $4::text)
 		 WHERE id = $1 AND metadata->>'verification_status' = 'awaiting_approval'`
 )
 
@@ -109,7 +109,7 @@ func applyDecisionToNode(ctx context.Context, tx pgx.Tx, r approval.Request, d A
 	case d.Approve:
 		sql, args = sqlApproveClaim, []any{r.NodeID, string(VerificationPending)}
 	default:
-		sql, args = sqlRejectClaim, []any{r.NodeID, string(VerificationRefuted), RefuteNotApproved, d.Note}
+		sql, args = sqlRejectClaim, []any{r.NodeID, string(VerificationInconclusive), InconclusiveNotApproved, d.Note}
 	}
 	tag, err := tx.Exec(ctx, sql, args...)
 	if err != nil {

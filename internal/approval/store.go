@@ -43,7 +43,7 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // sqlItems 读收件箱。待处理 = 待批准且任务进行中：任务结束后还挂着的申请（如假设）不再
 // 需要人处理；任务被续接时它们重新回到收件箱。
 const sqlItems = `
-	SELECT a.id, a.task_id, a.node_id, a.subject, a.rule_code, a.rule_name, a.rule_condition, a.reason, a.call,
+	SELECT a.id, a.task_id, a.node_id, a.subject, a.requested_by, a.rule_code, a.rule_name, a.rule_condition, a.reason, a.call,
 	       a.status, a.note, a.decided_by, a.decided_at, a.resumed_at, a.created_at,
 	       t.goal, t.status = 'active', (SELECT asg.source FROM assignment asg WHERE asg.id = t.assignment_id),
 	       COALESCE((SELECT c.id::text FROM conversation c WHERE c.task_id = t.id LIMIT 1), ''),
@@ -83,7 +83,7 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Item, int, error) {
 // Get 读一次审批的详情。不存在返回 ErrNotFound。
 func (s *Store) Get(ctx context.Context, id string) (Item, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT a.id, a.task_id, a.node_id, a.subject, a.rule_code, a.rule_name, a.rule_condition, a.reason, a.call,
+		SELECT a.id, a.task_id, a.node_id, a.subject, a.requested_by, a.rule_code, a.rule_name, a.rule_condition, a.reason, a.call,
 		       a.status, a.note, a.decided_by, a.decided_at, a.resumed_at, a.created_at,
 		       t.goal, t.status = 'active', (SELECT asg.source FROM assignment asg WHERE asg.id = t.assignment_id),
 		       COALESCE((SELECT c.id::text FROM conversation c WHERE c.task_id = t.id LIMIT 1), ''),
@@ -124,7 +124,7 @@ func scanItem(rows pgx.Rows) (Item, int, error) {
 	var call, recipe []byte
 	var total int
 	r := &it.Request
-	if err := rows.Scan(&r.ID, &r.TaskID, &r.NodeID, &r.Subject, &r.RuleCode, &r.RuleName, &r.RuleCondition, &r.Reason, &call,
+	if err := rows.Scan(&r.ID, &r.TaskID, &r.NodeID, &r.Subject, &r.RequestedBy, &r.RuleCode, &r.RuleName, &r.RuleCondition, &r.Reason, &call,
 		&r.Status, &r.Note, &r.DecidedBy, &r.DecidedAt, &r.ResumedAt, &r.CreatedAt,
 		&it.TaskGoal, &it.TaskActive, &it.TaskSource, &it.ConversationID, &it.Instruction, &it.Statement, &recipe, &total); err != nil {
 		return Item{}, 0, fmt.Errorf("读取审批: %w", err)

@@ -60,13 +60,9 @@ func (e *Engine) createObservationNode(
 		}
 		node.Priority = explorationgraph.NormalizePriority(obs.Priority)
 		status := explorationgraph.VerificationPending
-		// 复现配方含有审批规则所指的操作：人批准后才待验证；本动作已批准过这条规则的随那次批准
-		draft, inherited := ac.claimGate(obs)
-		switch {
-		case draft != nil:
+		// 复现配方含有审批规则所指的操作：人批准后才待验证
+		if draft := ac.claimGate(obs); draft != nil {
 			status, gate = explorationgraph.VerificationAwaitingApproval, draft
-		case inherited != "":
-			node.Metadata = explorationgraph.MustJSON(map[string]string{"approval_id": inherited})
 		}
 		node.VerificationStatus = &status
 

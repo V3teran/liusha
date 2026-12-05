@@ -192,14 +192,21 @@ func (e *Engine) WithRoundBudget(d time.Duration) *Engine {
 	return e
 }
 
-// RefutedHypothesis 是被复现门出圈的假设：反驳原因区分"证据没拿到或构不成证据"
-// （not_reproducible/invalid_recipe/assert_not_discriminative——换配方或判据重试）、
-// "证据到了但主张不成立"（claim_invalid——方向作废）与"评估没跑完"
-// （judge_unavailable——主张未被检验，原方向重提），处置写在规划者章程里。
+// RefutedHypothesis 是被复现门证伪的假设：反驳原因区分"证据没拿到或构不成证据"
+// （not_reproducible/invalid_recipe/assert_not_discriminative——换配方或判据重试）与
+// "证据到了但主张不成立"（claim_invalid——方向作废），处置写在规划者章程里。
 type RefutedHypothesis struct {
 	Statement string
 	Reason    string
 	Detail    string // 评估者证伪时的理由（缺了什么证据、哪部分已被证明）；机器判出的证伪为空
+}
+
+// InconclusiveHypothesis 是没被检验就出圈的假设：评估环节没跑通（judge_unavailable——原方向
+// 重新报告）或人驳回了复现（not_approved——不得原方向重提），处置写在规划者章程里。
+type InconclusiveHypothesis struct {
+	Statement string
+	Reason    string
+	Detail    string // 人驳回复现时写的理由；评估环节没跑通的为空
 }
 
 // Fact 是已确认的世界状态断言（事实观察）：会话已建立、某机制由什么控制、
@@ -255,8 +262,10 @@ type PlanningContext struct {
 	RejectedActions   []explorationgraph.Node      // 已否决的 Action（监察者或用户判定不该做；含原因与否决方，禁止等效重提）
 	RejectedCalls     []approval.Request           // 人驳回的执行前申请（驳回的是那一次调用，动作照常做完；不再安排需要它或等效操作的动作）
 	RefutedHypotheses []RefutedHypothesis          // 已被复现门证伪的假设（含反驳原因，防止复读）
-	PendingHypotheses []string                     // 待验证的假设陈述（复现门验证中，不必为它们安排动作）
-	OpenLeads         []OpenLead                   // 待深挖的线索，创建序；第 i 个的短号是 L{i+1}
+	// InconclusiveHypotheses 是没被检验就出圈的假设（含原因，人不允许复现的不得原方向重提）
+	InconclusiveHypotheses []InconclusiveHypothesis
+	PendingHypotheses      []string   // 待验证的假设陈述（复现门验证中，不必为它们安排动作）
+	OpenLeads              []OpenLead // 待深挖的线索，创建序；第 i 个的短号是 L{i+1}
 	// lateLeads 是规划开始之后才补进 OpenLeads 的线索（见 refreshRound）：模型这一轮的输入里没有
 	// 它们，交代不要求它们——没提到就是留待下一轮。
 	lateLeads        map[string]bool
@@ -675,6 +684,14 @@ func (planCtx *PlanningContext) gatherEvidence(ctx context.Context, graph *explo
 				Reason:    obs.RefuteReason(),
 				Detail:    obs.RefuteDetail(),
 			})
+		case obs.HasVerificationStatus(explorationgraph.VerificationInconclusive):
+			// 没被检验就出圈的假设：不是被证伪，但同样已经报过——看不见它们时规划者会原样重报，
+			// 人不允许复现的就又一次去问人。
+			planCtx.InconclusiveHypotheses = append(planCtx.InconclusiveHypotheses, InconclusiveHypothesis{
+				Statement: c.Statement,
+				Reason:    obs.InconclusiveReason(),
+				Detail:    obs.InconclusiveDetail(),
+			})
 		}
 	}
 	return nil
@@ -836,6 +853,7 @@ func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 		// 10. 待验证与已被证伪的假设
 		{text: buildPendingHypothesesSection(ctx.PendingHypotheses)},
 		{name: "已证伪的假设", text: buildRefutedHypothesesSection(ctx.RefutedHypotheses)},
+		{name: "无定论的假设", text: buildInconclusiveHypothesesSection(ctx.InconclusiveHypotheses)},
 		// 11. 本次运行已检索过的知识库查询
 		{name: "知识库查询", text: buildKnowledgeQueriesSection(ctx.KnowledgeQueries)},
 		// 12. 输出提醒（格式以 system prompt 的输出契约为唯一来源）

@@ -104,8 +104,7 @@ func (t *approvalRequestTool) Execute(_ context.Context, args json.RawMessage) (
 // 约束与规则的情况下做，动作交还待执行（与瞬时故障同类，不记失败）。
 var ErrContextUnavailable = errors.New("读不到执行所需的约束与审批规则")
 
-// prepareApproval 读本次执行的审批上下文：适用的规则、本动作已批准过的规则，以及人决定后待
-// 继续的那次挂起（取走即记为已续跑，见 TakeDecision）。没有待继续的挂起、而动作上一次的决定
+// prepareApproval 读本次执行的审批上下文：适用的规则，以及人决定后待继续的那次挂起（取走即记为已续跑，见 TakeDecision）。没有待继续的挂起、而动作上一次的决定
 // 已经续跑过（那次执行被中断）时，执行输入里如实说明：批准的调用不再执行，驳回的照旧不做。
 func (e *Engine) prepareApproval(ctx context.Context, action explorationgraph.Node) (*approvalContext, *explorationgraph.Resumption, error) {
 	ac := &approvalContext{}
@@ -119,11 +118,6 @@ func (e *Engine) prepareApproval(ctx context.Context, action explorationgraph.No
 	if action.ApprovalID() == "" {
 		return ac, nil, nil
 	}
-	approved, err := e.graph.ApprovedRules(ctx, action.TaskID, action.ID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
-	}
-	ac.approved = approved
 	res, err := e.graph.TakeDecision(ctx, action.TaskID, action.ID, e.agentRunID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
@@ -148,30 +142,25 @@ func toolNames(tools []registry.Tool) map[string]bool {
 	return names
 }
 
-// approvalContext 是一次执行里与审批有关的状态：开始时适用的规则，与本动作已经批准过的规则
-// （假设引用其中之一时随那次批准进入待验证）。
+// approvalContext 是一次执行里与审批有关的状态：开始时适用的规则。
 type approvalContext struct {
-	rules    []approval.Rule
-	approved map[string]string // 已批准的规则编号 → 审批 ID
+	rules []approval.Rule
 	// interrupted 是上一次已经续跑、但那次执行被中断的决定（重新执行时如实说明）。
 	interrupted *approval.Request
 }
 
 // claimGate 判定一条假设要不要等人批准：没引用规则、或引用不成立（没有这条适用的规则就没有
-// 审批）的照常待验证；引用的规则本动作已批准过的，随那次批准待验证（返回那次审批的 ID）；
-// 其余以待批准写入（返回要建的审批）。
-func (c *approvalContext) claimGate(obs Observation) (draft *approval.Draft, inheritedFrom string) {
+// 审批）的照常待验证；其余以待批准写入（返回要建的审批）。动作里批准过的调用不顶替：人批准
+// 的是那一次调用，复现会按配方再做其中的操作、可能不止一次，要人单独批准。
+func (c *approvalContext) claimGate(obs Observation) *approval.Draft {
 	if c == nil || obs.Approval == nil {
-		return nil, ""
+		return nil
 	}
 	rule, reason, err := approval.Cite(c.rules, obs.Approval.Rule, obs.Approval.Reason)
 	if err != nil {
-		return nil, ""
+		return nil
 	}
-	if id, ok := c.approved[rule.Code]; ok {
-		return nil, id
-	}
-	return &approval.Draft{Rule: rule, Reason: reason}, ""
+	return &approval.Draft{Rule: rule, Reason: reason}
 }
 
 // outputCheckFor 是带审批引用校验的终稿验收：输出 JSON 取得到之外，假设引用的审批规则须成立
