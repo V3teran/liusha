@@ -23,6 +23,7 @@ import { ExplorationNodeCard } from './nodes/ExplorationNodeCard'
 import { kindProfile } from './kindTheme'
 import { EDGE_LOOKS, EDGE_LOOK_LABELS, EDGE_LOOK_ORDER, NODE_HEIGHT, type ExplorationFlowNode } from './layout'
 import { LeadMark } from './LeadMark'
+import { ApprovalMarkApproved, ApprovalMarkPending, ApprovalMarkRejected } from './ApprovalMark'
 import { keyboardNodeId } from './nodeKeyboard'
 import { CHAIN_MARGIN, anyOutside, detailReserve, frameNodes } from './viewport'
 
@@ -194,7 +195,8 @@ function GraphCanvasInner({
       />
       {/* 图例放左上：Controls 默认在左下，避免遮挡。固定列出全部关系与标记：图例是这张图的
           词汇表，看图的人拿它对照线型，不随图上此刻有什么而增减。样本取自画法本身（EDGE_LOOKS）；
-          关系线型、活动状态、线索标记是三类语义，分组线隔开。窄屏放不下一行时折行，宽度不超过画布 */}
+          关系线型、活动状态、审批标记、线索标记是四类语义，分组线隔开。窄屏放不下一行时折行，
+          宽度不超过画布 */}
       <Panel position="top-left">
         <div className="flex max-w-[calc(100vw-3rem)] flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-surface/90 px-3 py-1.5 text-2xs text-text-secondary backdrop-blur-sm">
           {EDGE_LOOK_ORDER.map((look) => (
@@ -230,8 +232,29 @@ function GraphCanvasInner({
             执行中
           </span>
           <span className="flex items-center gap-1.5">
-            <span aria-hidden className="h-2.5 w-4 rounded-sm border-[1.5px] border-dashed border-status-warning" />
+            <span className="text-text-tertiary">审批</span>
+            <ApprovalMarkPending
+              aria-hidden
+              className="h-5 w-5"
+              title="待批准：这个节点在等人决定，点开它可批准或驳回。点选别的节点时这个标记也不退去"
+            />
             待批准
+          </span>
+          <span className="flex items-center gap-1.5">
+            <ApprovalMarkApproved
+              aria-hidden
+              className="h-5 w-5"
+              title="已批准：人批准过这个节点上的申请，留在节点上作留痕——人介入过的工作，智能体不能单方面否决或收回"
+            />
+            已批准
+          </span>
+          <span className="flex items-center gap-1.5">
+            <ApprovalMarkRejected
+              aria-hidden
+              className="h-5 w-5"
+              title="已驳回：人驳回了这个节点上的申请——动作的其余部分照做；假设不复现、落为无定论"
+            />
+            已驳回
           </span>
           <span className="mx-0.5 h-3 w-px bg-border" aria-hidden />
           {/* 图例只教一个词汇：脚印 = 线索标记。三态（橙 = 待深挖、青 = 跟进中、灰 = 已走过）

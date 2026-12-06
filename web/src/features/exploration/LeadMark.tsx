@@ -6,14 +6,15 @@ import { LEAD_ACCENT, PURSUES_ACCENT } from './kindTheme'
 /**
  * 线索标记：执行者踩通、还没走到结论的路径，是图上最该一眼认出的东西。
  *
- * 一串实心脚印，骑在卡片右上角上（卡片的描边见 exploration.css 的 .exp-card-lead）。
+ * 一串实心脚印，骑在卡片右上角上（卡片的描边见 exploration.css 的 .exp-card-lead，角标的
+ * 定位见那里的 .exp-card-mark）。
  * 右上角在线索卡上是空的：线索只会是事实观察，事实不带优先级。脚印与描边都取线索自己的
  * 颜色（LEAD_ACCENT）。不靠给卡片底色染色——观测本来就是淡蓝底，换一种淡底色远看仍像一张
  * 颜色略有不同的观测卡。图例里的样例就是卡片上的实物。
  */
 export function LeadMark({ title, className, ...rest }: HTMLAttributes<HTMLSpanElement>) {
   return (
-    <span {...rest} title={title} className={cn('exp-lead-mark inline-flex h-6 w-6 flex-shrink-0 items-center justify-center', className)}>
+    <span {...rest} title={title} className={cn('exp-card-mark inline-flex h-6 w-6 flex-shrink-0 items-center justify-center', className)}>
       <Footprints aria-hidden fill="currentColor" className="h-full w-full" strokeWidth={2} style={{ color: LEAD_ACCENT }} />
       <span className="sr-only">线索</span>
     </span>
@@ -26,7 +27,7 @@ export function LeadMark({ title, className, ...rest }: HTMLAttributes<HTMLSpanE
  */
 export function LeadMarkActive({ title, className, ...rest }: HTMLAttributes<HTMLSpanElement>) {
   return (
-    <span {...rest} title={title} className={cn('exp-lead-mark inline-flex h-6 w-6 flex-shrink-0 items-center justify-center', className)}>
+    <span {...rest} title={title} className={cn('exp-card-mark inline-flex h-6 w-6 flex-shrink-0 items-center justify-center', className)}>
       <Footprints aria-hidden fill="currentColor" className="h-full w-full" strokeWidth={2} style={{ color: PURSUES_ACCENT }} />
       <span className="sr-only">线索（跟进中）</span>
     </span>
@@ -44,7 +45,7 @@ export function LeadMarkFollowed({ title, className, ...rest }: HTMLAttributes<H
     <span
       {...rest}
       title={title}
-      className={cn('exp-lead-mark inline-flex h-6 w-6 flex-shrink-0 items-center justify-center text-text-secondary', className)}
+      className={cn('exp-card-mark inline-flex h-6 w-6 flex-shrink-0 items-center justify-center text-text-secondary', className)}
     >
       <Footprints aria-hidden fill="currentColor" className="h-full w-full" strokeWidth={2} />
       <span className="sr-only">线索（已走过）</span>

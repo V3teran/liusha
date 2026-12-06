@@ -3,6 +3,7 @@
  */
 
 import { get } from './client'
+import type { ApprovalRecord } from './governance'
 
 export type NodeKind = 'objective' | 'action' | 'observation' | 'result'
 
@@ -52,6 +53,8 @@ export interface GraphNode {
   state_reason?: string
   /** 领域扩展字段（refute_reason、rejected_by 等） */
   metadata?: unknown
+  /** 申请过审批的节点带上它最近一次的审批：等不等批准看上面的状态与验证状态，人决定过没有、决定是什么看这里 */
+  approval?: ApprovalRecord
   created_at: string
   updated_at: string
 }

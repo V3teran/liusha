@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/task"
@@ -33,6 +34,7 @@ type fakeExplorationGraph struct {
 	nodes         []explorationgraph.Node
 	edges         []explorationgraph.Edge
 	verifications []explorationgraph.Verification
+	approvals     map[string]approval.Request
 	gotTask       string
 	gotLimit      int
 }
@@ -49,6 +51,11 @@ func (m *fakeExplorationGraph) ListEdgesByTask(_ context.Context, _ string) ([]e
 func (m *fakeExplorationGraph) ListVerificationsByTask(_ context.Context, taskID string, limit int) ([]explorationgraph.Verification, error) {
 	m.gotTask, m.gotLimit = taskID, limit
 	return m.verifications, nil
+}
+
+func (m *fakeExplorationGraph) NodeApprovals(_ context.Context, taskID string) (map[string]approval.Request, error) {
+	m.gotTask = taskID
+	return m.approvals, nil
 }
 
 func newGraphServer(graph *fakeExplorationGraph) http.Handler {
@@ -130,6 +137,40 @@ func TestGetTaskGraph_ResultClassName(t *testing.T) {
 	}
 	if got["o-obs"] != nil {
 		t.Errorf("非结果节点不应带 class_name，got %v", got["o-obs"])
+	}
+}
+
+// 申请过审批的节点带出它最近一次的审批（状态、决定人与时刻、批注）；没申请过的不带 approval 字段。
+func TestGetTaskGraph_NodeApproval(t *testing.T) {
+	by := "user:admin"
+	graph := &fakeExplorationGraph{
+		nodes: []explorationgraph.Node{{ID: "a1", Kind: core.KindAction}, {ID: "a2", Kind: core.KindAction}},
+		approvals: map[string]approval.Request{
+			"a1": {ID: "ap-1", NodeID: "a1", Status: approval.StatusApproved, DecidedBy: &by, Note: "只改这一条"},
+		},
+	}
+	w := getAuthed(t, newGraphServer(graph), "/api/tasks/"+graphTaskID+"/exploration/graph")
+	if w.Code != http.StatusOK {
+		t.Fatalf("状态码 %d：%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Nodes []map[string]json.RawMessage `json:"nodes"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Nodes) != 2 {
+		t.Fatalf("应返回 2 个节点，得 %d", len(resp.Nodes))
+	}
+	var got approval.Request
+	if err := json.Unmarshal(resp.Nodes[0]["approval"], &got); err != nil {
+		t.Fatalf("a1 应带出审批：%v", err)
+	}
+	if got.ID != "ap-1" || got.Status != approval.StatusApproved || got.Note != "只改这一条" || got.DecidedBy == nil || *got.DecidedBy != by {
+		t.Errorf("a1 的审批读错了：%+v", got)
+	}
+	if _, ok := resp.Nodes[1]["approval"]; ok {
+		t.Errorf("没申请过审批的节点不应带 approval 字段")
 	}
 }
 

@@ -335,6 +335,51 @@ func (s *Store) Approval(ctx context.Context, id string) (approval.Request, erro
 	return r, nil
 }
 
+// NodeApprovals 返回任务里申请过审批的节点各自最近一次的那次审批（节点上记着的审批 ID 指向
+// 的），按节点 ID 索引。探索图接口据此在节点上带出审批：图上只看得见节点此刻等不等批准，人
+// 决定过没有、决定是什么，只在审批表里。
+func (s *Store) NodeApprovals(ctx context.Context, taskID string) (map[string]approval.Request, error) {
+	out := make(map[string]approval.Request)
+	if s.pool == nil {
+		nodes, err := s.ListNodesByTask(ctx, taskID, "")
+		if err != nil {
+			return nil, err
+		}
+		for i := range nodes {
+			if id := nodes[i].ApprovalID(); id != "" {
+				if r, ok := s.memApprovals.get(id); ok {
+					out[nodes[i].ID] = r
+				}
+			}
+		}
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT n.id, a.id, a.task_id, a.node_id, a.subject, a.requested_by, a.rule_code, a.rule_name, a.rule_condition, a.reason, a.call,
+		       a.status, a.note, a.decided_by, a.decided_at, a.resumed_at, a.created_at
+		  FROM approval a
+		  JOIN exploration_node n ON n.id = a.node_id AND n.metadata->>'approval_id' = a.id::text
+		 WHERE a.task_id = $1`, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("读取任务 %s 节点上的审批: %w", taskID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var nodeID string
+		var r approval.Request
+		var call []byte
+		if err := rows.Scan(&nodeID, &r.ID, &r.TaskID, &r.NodeID, &r.Subject, &r.RequestedBy, &r.RuleCode, &r.RuleName,
+			&r.RuleCondition, &r.Reason, &call, &r.Status, &r.Note, &r.DecidedBy, &r.DecidedAt, &r.ResumedAt, &r.CreatedAt); err != nil {
+			return nil, fmt.Errorf("读取任务 %s 节点上的审批: %w", taskID, err)
+		}
+		if err := decodeCall(call, &r); err != nil {
+			return nil, err
+		}
+		out[nodeID] = r
+	}
+	return out, rows.Err()
+}
+
 func decodeCall(raw []byte, r *approval.Request) error {
 	if len(raw) == 0 {
 		return nil

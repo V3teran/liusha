@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import type { NodeProps } from '@xyflow/react'
+import type { ApprovalRecord } from '@/api/governance'
 import type { GraphNode, LeadSpec } from '@/api/explorationgraph'
 import type { ExplorationFlowNode, ExplorationNodeData } from '../layout'
 import { LEAD_ACCENT } from '../kindTheme'
@@ -39,11 +40,11 @@ describe('ExplorationNodeCard 的线索标记', () => {
 
     expect(card.classList.contains('exp-card-lead')).toBe(true)
     expect(card.style.getPropertyValue('--exp-lead').trim()).toBe(LEAD_ACCENT)
-    const mark = container.querySelector('.exp-lead-mark') as HTMLElement
+    const mark = container.querySelector('.exp-card-mark') as HTMLElement
     expect(mark).not.toBeNull()
     expect(card.contains(mark)).toBe(false)
     expect(mark.previousElementSibling).toBe(card)
-    expect(mark.querySelector('.exp-lead-mark, .lucide-flag')).toBeNull()
+    expect(mark.querySelector('.exp-card-mark, .lucide-flag')).toBeNull()
     expect(card.firstElementChild?.className).toContain('pr-9')
     expect(screen.queryByText('线索已关闭')).toBeNull()
   })
@@ -64,7 +65,7 @@ describe('ExplorationNodeCard 的线索标记', () => {
     expect(card.classList.contains('exp-card-lead')).toBe(false)
     expect(card.classList.contains('exp-card-lead-followed')).toBe(true)
     expect(card.style.getPropertyValue('--exp-lead').trim()).toBe('var(--text)')
-    const mark = container.querySelector('.exp-lead-mark') as HTMLElement
+    const mark = container.querySelector('.exp-card-mark') as HTMLElement
     expect(mark).not.toBeNull()
     expect(card.contains(mark)).toBe(false)
     expect(mark.classList.contains('text-text-secondary')).toBe(true)
@@ -82,7 +83,7 @@ describe('ExplorationNodeCard 的线索标记', () => {
     )
 
     expect(card.classList.contains('exp-card-lead')).toBe(false)
-    expect(container.querySelector('.exp-lead-mark')).toBeNull()
+    expect(container.querySelector('.exp-card-mark')).toBeNull()
     expect(card.firstElementChild?.className).toContain('pr-3')
     expect(screen.queryByText('线索已关闭')).toBeNull()
   })
@@ -90,7 +91,7 @@ describe('ExplorationNodeCard 的线索标记', () => {
   it('不是线索的观测：什么标记都没有', () => {
     const { card, container } = renderCard(fact())
     expect(card.classList.contains('exp-card-lead')).toBe(false)
-    expect(container.querySelector('.exp-lead-mark')).toBeNull()
+    expect(container.querySelector('.exp-card-mark')).toBeNull()
     expect(screen.queryByText('线索已关闭')).toBeNull()
   })
 })
@@ -139,6 +140,124 @@ describe('ExplorationNodeCard 的结果类型标签', () => {
   it('没有类型的结果节点不占空徽章', () => {
     const { card } = renderCard(resultNode())
     expect(within(card).queryByText('Flag')).toBeNull()
+  })
+})
+
+// 审批标记：等人批准的卡片四边警示色粗虚线、右上角等人批准的圆牌；人决定之后粗虚线撤掉、换灰色的
+// 留痕；审批已收回的不留任何标记。
+describe('ExplorationNodeCard 的审批标记', () => {
+  const approval = (over: Partial<ApprovalRecord>): ApprovalRecord =>
+    ({
+      id: 'ap-1',
+      task_id: 't-1',
+      node_id: 'n-1',
+      subject: 'action',
+      requested_by: 'executor',
+      rule_code: 'H1',
+      rule_name: '写操作',
+      rule_condition: '改动目标数据之前',
+      reason: '要改一条数据',
+      status: 'pending',
+      note: '',
+      created_at: '2026-06-10T00:00:00Z',
+      ...over,
+    }) as ApprovalRecord
+  const action = (over: Partial<GraphNode>): GraphNode =>
+    ({ ...fact(), kind: 'action', state: 'open', source_type: 'planner', content: { instruction: '改一条数据' }, ...over }) as GraphNode
+  const hypothesis = (over: Partial<GraphNode>): GraphNode =>
+    ({
+      ...fact(),
+      content: { category: 'hypothesis', statement: '改数据不需要管理员', repro: { kind: 'http' } },
+      priority: 'high',
+      ...over,
+    }) as GraphNode
+  const markOf = (container: HTMLElement) => container.querySelector('.exp-card-mark') as HTMLElement | null
+
+  it('等人批准的动作：警示色粗虚线描边 + 右上角等人批准的标记（卡片外面），头部给它让位', () => {
+    const { card, container } = renderCard(action({ state: 'awaiting_approval', approval: approval({}) }))
+
+    expect(card.classList.contains('exp-card-awaiting')).toBe(true)
+    const mark = markOf(container)
+    expect(mark).not.toBeNull()
+    expect(card.contains(mark)).toBe(false)
+    expect(mark!.classList.contains('exp-card-mark-awaiting')).toBe(true)
+    expect(mark!.querySelector('.lucide-hand')).not.toBeNull()
+    // 读屏读到「审批（等人批准）」；卡片上的状态点是「待批准」
+    expect(screen.getByText('审批（等人批准）')).toBeTruthy()
+    expect(within(card).getByText('待批准')).toBeTruthy()
+    expect(card.firstElementChild?.className).toContain('pr-9')
+    const title = mark!.getAttribute('title') ?? ''
+    expect(title).toContain('等人决定')
+    expect(title).toContain('H1「写操作」')
+    expect(title).toContain('要改一条数据')
+  })
+
+  it('等批准的假设（验证状态是待批准）同样有粗虚线与标记，悬停说明说的是复现配方', () => {
+    const { card, container } = renderCard(
+      hypothesis({ verification_status: 'awaiting_approval', approval: approval({ subject: 'claim', requested_by: 'evaluator' }) }),
+    )
+
+    expect(card.classList.contains('exp-card-awaiting')).toBe(true)
+    expect(markOf(container)).not.toBeNull()
+    expect((markOf(container)!.getAttribute('title') ?? '')).toContain('这份复现配方')
+  })
+
+  it('人已批准：粗虚线撤掉，角上换成带勾的留痕；悬停说明写规则、谁在何时决定、批注（决定人不带 user: 前缀）', () => {
+    const { card, container } = renderCard(
+      action({
+        state: 'running',
+        approval: approval({ status: 'approved', decided_by: 'user:admin', decided_at: '2026-12-06T10:00:00Z', note: '只改这一条' }),
+      }),
+    )
+
+    expect(card.classList.contains('exp-card-awaiting')).toBe(false)
+    const mark = markOf(container)
+    expect(mark!.querySelector('.lucide-user-round-check')).not.toBeNull()
+    expect(mark!.classList.contains('exp-card-mark-awaiting')).toBe(false)
+    expect(screen.getByText('审批（人已批准）')).toBeTruthy()
+    const title = mark!.getAttribute('title') ?? ''
+    expect(title).toContain('人已批准')
+    expect(title).toContain('admin')
+    expect(title).not.toContain('user:')
+    expect(title).toContain('批注：只改这一条')
+  })
+
+  it('人已驳回：带叉的留痕；悬停说明写这一次调用不执行、动作的其余部分照做，与人的理由', () => {
+    const { card, container } = renderCard(
+      action({ state: 'open', approval: approval({ status: 'rejected', decided_by: 'user:admin', note: '不允许改生产数据' }) }),
+    )
+
+    expect(card.classList.contains('exp-card-awaiting')).toBe(false)
+    const mark = markOf(container)
+    expect(mark!.querySelector('.lucide-user-round-x')).not.toBeNull()
+    expect(screen.getByText('审批（人已驳回）')).toBeTruthy()
+    const title = mark!.getAttribute('title') ?? ''
+    expect(title).toContain('人已驳回——这次调用不执行')
+    expect(title).toContain('理由：不允许改生产数据')
+  })
+
+  it('人已驳回的假设：留痕写明不复现、假设落为无定论', () => {
+    const { container } = renderCard(
+      hypothesis({
+        verification_status: 'inconclusive',
+        approval: approval({ subject: 'claim', status: 'rejected', decided_by: 'user:admin', note: '不允许' }),
+      }),
+    )
+    expect((markOf(container)!.getAttribute('title') ?? '')).toContain('这份复现配方不复现，假设落为无定论')
+  })
+
+  it('审批已收回（目标调整、方向关闭、任务结束）：不留任何标记，也不占角上的位置', () => {
+    const { card, container } = renderCard(action({ state: 'aborted', approval: approval({ status: 'withdrawn' }) }))
+
+    expect(card.classList.contains('exp-card-awaiting')).toBe(false)
+    expect(markOf(container)).toBeNull()
+    expect(card.firstElementChild?.className).toContain('pr-3')
+  })
+
+  it('没申请过审批的节点：没有标记也没有粗虚线', () => {
+    const { card, container } = renderCard(action({ state: 'open' }))
+    expect(card.classList.contains('exp-card-awaiting')).toBe(false)
+    expect(markOf(container)).toBeNull()
   })
 })
 

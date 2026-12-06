@@ -46,8 +46,8 @@ export type ApprovalRequester = 'executor' | 'evaluator'
 /** 待批准 / 已批准 / 已驳回 / 已收回（节点已不在等批准：目标调整、方向关闭、任务结束……）。 */
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn'
 
-/** 收件箱里的一次审批（连同所属任务与它审的东西）。 */
-export interface ApprovalItem {
+/** 一次审批申请及其决定（审批本身）。收件箱里连同所属任务与它审的东西见 ApprovalItem；探索图按节点带出它最近一次的审批。 */
+export interface ApprovalRecord {
   id: string
   task_id: string
   node_id: string
@@ -63,9 +63,13 @@ export interface ApprovalItem {
   note: string
   decided_by?: string
   decided_at?: string
+  created_at: string
+}
+
+/** 收件箱里的一次审批（连同所属任务与它审的东西）。 */
+export interface ApprovalItem extends ApprovalRecord {
   /** subject=action：执行者取走决定、从断点继续的时刻（批准的调用此刻执行）。 */
   resumed_at?: string
-  created_at: string
   task_goal: string
   task_active: boolean
   /** 任务的下发来源（direct / proxy）：对话入口按它分栏。 */
@@ -77,6 +81,11 @@ export interface ApprovalItem {
   statement?: string
   /** subject=claim：复现配方（复现验证会按它执行其中的操作，可能不止一次）。 */
   recipe?: unknown
+}
+
+/** 决定人的展示名：审批记录里记的是 `user:<用户名>`，给人看时只留用户名。 */
+export function actorLabel(who?: string): string {
+  return (who ?? '').replace(/^user:/, '')
 }
 
 // ── 通用约束 ─────────────────────────────────────────────────────────

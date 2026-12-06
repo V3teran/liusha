@@ -383,6 +383,35 @@ func TestApprovalPostgres(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("节点带着它最近一次的审批", func(t *testing.T) {
+		const (
+			id   = "6c2f6a9e-2222-4222-8222-000000000010"
+			bare = "6c2f6a9e-2222-4222-8222-000000000020"
+		)
+		action(bare, SourcePlanner)
+		action(id, SourcePlanner)
+		first := suspend(id)
+		_, err := decide(first.ID, ApprovalDecision{By: "user:admin", Note: "先不做"})
+		require.NoError(t, err)
+		ok, err := store.ClaimAction(ctx, taskID, id, "run-next")
+		require.NoError(t, err)
+		require.True(t, ok)
+		second, err := store.SuspendForApproval(ctx, taskID, id, "run-next", approval.Draft{
+			Rule: rule, Reason: "换个做法再做一次", Call: &approval.Call{Tool: "echo", Arguments: json.RawMessage(`{"id":8}`)},
+		})
+		require.NoError(t, err)
+
+		byNode, err := store.NodeApprovals(ctx, taskID)
+		require.NoError(t, err)
+		require.Contains(t, byNode, id)
+		assert.Equal(t, second.ID, byNode[id].ID, "节点上记的是最近一次申请")
+		assert.Equal(t, approval.StatusPending, byNode[id].Status)
+		assert.Equal(t, "echo", byNode[id].Call.Tool)
+		assert.NotContains(t, byNode, bare, "没申请过审批的节点不在结果里")
+		_, err = decide(second.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		require.NoError(t, err)
+	})
+
 	t.Run("收件箱与计数只看进行中任务的待处理审批", func(t *testing.T) {
 		const id = "6c2f6a9e-2222-4222-8222-000000000007"
 		action(id, SourcePlanner)

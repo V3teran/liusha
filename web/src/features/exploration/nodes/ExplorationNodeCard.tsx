@@ -16,14 +16,29 @@
  * followed，色取 --text-secondary）；没被认领就关闭——无任何标记，不值得走的东西不留脚印。脚印渲染在卡片外面：卡片
  * 裁切溢出内容，脚印要探出角上。描边与脚印的颜色由卡片写入的 --exp-lead 决定。关闭的类别与
  * 理由在详情面板。
+ *
+ * 审批的标记骑在同一个角上（ApprovalMark）：等人批准时卡片四边一条警示色粗虚线（.exp-card-
+ * awaiting）+ 琥珀圆牌上的手掌，无关节点退到背景时它也不退；人决定之后粗虚线撤掉，角上换成
+ * 灰色的留痕（带勾 = 批准、带叉 = 驳回）。线索只落在事实观察上、审批只落在动作与假设上，两个
+ * 标记不会同时出现。
  */
 
 import { memo, type CSSProperties } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { cn } from '@/lib/utils'
-import { kindProfile, leadHint, nodeChips, nodeTitle, LEAD_ACCENT, PURSUES_ACCENT } from '../kindTheme'
+import {
+  approvalHint,
+  approvalMark,
+  kindProfile,
+  leadHint,
+  nodeChips,
+  nodeTitle,
+  LEAD_ACCENT,
+  PURSUES_ACCENT,
+} from '../kindTheme'
 import type { ExplorationFlowNode } from '../layout'
 import { LeadMarkActive, LeadMarkFollowed, LeadMark } from '../LeadMark'
+import { ApprovalMarkApproved, ApprovalMarkPending, ApprovalMarkRejected } from '../ApprovalMark'
 
 export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode>) => {
   const { node } = data
@@ -40,6 +55,10 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
       : data.leadActive
         ? 'active'
         : 'idle'
+  const approval = approvalMark(node)
+  const approvalTitle = approvalHint(node)
+  // 右上角被角标占着（线索的脚印或审批的标记）：头部右侧给它让出位置
+  const cornerMark = leadState !== 'none' || approval !== null
 
   return (
     <>
@@ -49,7 +68,7 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
           'pl-3 shadow-xs transition-[background-color,border-color,box-shadow] duration-150',
           'hover:border-border-strong hover:shadow-md',
           node.state === 'running' && 'exp-card-running',
-          (node.state === 'awaiting_approval' || node.verification_status === 'awaiting_approval') && 'exp-card-awaiting',
+          approval === 'pending' && 'exp-card-awaiting',
           leadState === 'idle' && 'exp-card-lead',
           leadState === 'active' && 'exp-card-lead-active',
           leadState === 'walked' && 'exp-card-lead-followed',
@@ -64,8 +83,8 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
           } as CSSProperties
         }
       >
-        {/* 脚印占着右上角：头部右侧给它让出位置 */}
-        <div className={cn('flex items-center gap-1.5 pt-2', leadState !== 'none' ? 'pr-9' : 'pr-3')}>
+        {/* 头部右侧给角标让位 */}
+        <div className={cn('flex items-center gap-1.5 pt-2', cornerMark ? 'pr-9' : 'pr-3')}>
           <Icon className="h-3.5 w-3.5 flex-shrink-0" style={{ color: profile.accent }} />
           <span className="text-2xs font-semibold tracking-wider text-text-secondary">{profile.label}</span>
           {chips.priority && (
@@ -121,6 +140,9 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
       {leadState === 'idle' && <LeadMark title={leadHint({ closed: false, detail: '', spec: chips.lead!.spec })} />}
       {leadState === 'active' && <LeadMarkActive title={leadHint({ closed: false, detail: '', spec: chips.lead!.spec })} />}
       {leadState === 'walked' && <LeadMarkFollowed title={`已走过的线索（${chips.lead!.detail}）`} />}
+      {approval === 'pending' && <ApprovalMarkPending title={approvalTitle} />}
+      {approval === 'approved' && <ApprovalMarkApproved title={approvalTitle} />}
+      {approval === 'rejected' && <ApprovalMarkRejected title={approvalTitle} />}
     </>
   )
 })

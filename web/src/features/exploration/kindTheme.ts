@@ -10,8 +10,10 @@
 
 import type { LucideIcon } from 'lucide-react'
 import { Crosshair, Zap, Eye, ShieldCheck, CircleHelp } from 'lucide-react'
-import { PRIORITY_META } from './priority'
+import { actorLabel, type ApprovalRecord } from '@/api/governance'
 import type { GraphNode, LeadClosure, LeadSpec, NodeKind, VerificationStatus } from '@/api/explorationgraph'
+import { shortDateTime } from '@/lib/format'
+import { PRIORITY_META } from './priority'
 
 export interface KindProfile {
   icon: LucideIcon
@@ -179,6 +181,61 @@ export function leadMeta(node: GraphNode): LeadMeta | null {
 export function rejectionScope(node: GraphNode): 'step' | 'lead' | null {
   if (node.state !== 'rejected') return null
   return metadataOf(node).rejected_scope === 'lead' ? 'lead' : 'step'
+}
+
+/* ========== 审批（动作与假设上的标记） ========== */
+
+/** 审批标记的状态：等人批准，或人已决定（批准 / 驳回）。 */
+export type ApprovalMarkState = 'pending' | 'approved' | 'rejected'
+
+/**
+ * 节点此刻是否在等人批准：动作看状态，假设看验证状态（复现配方要先经人批准）。图上凡是
+ * 「待批准」的节点都由它判定——卡片的标记、状态筛选的计数与过滤同一个口径。
+ */
+export function awaitingApproval(node: GraphNode): boolean {
+  return node.state === 'awaiting_approval' || node.verification_status === 'awaiting_approval'
+}
+
+/**
+ * 节点身上审批标记的状态（卡片上的标记见 ExplorationNodeCard）。等不等批准看节点自己
+ * （awaitingApproval）；人决定过没有、决定是什么看节点最近一次的审批（图接口带出）。
+ * 已收回的不留标记：节点经别的路径离开了待批准（目标调整、方向关闭、任务结束），人没有
+ * 看过它，谈不上审过。
+ */
+export function approvalMark(node: GraphNode): ApprovalMarkState | null {
+  if (awaitingApproval(node)) return 'pending'
+  const status = node.approval?.status
+  return status === 'approved' || status === 'rejected' ? status : null
+}
+
+/** 审批审的是什么：动作的申请审执行前的一次调用，假设的申请审复现配方。 */
+function approvalSubjectText(a?: ApprovalRecord): string {
+  return a?.subject === 'claim' ? '这份复现配方' : '这次调用'
+}
+
+/**
+ * 审批标记的悬停说明：等人批准的写审什么、规则与申请理由；人已决定的写谁在何时决定、规则与
+ * 批注或理由。
+ */
+export function approvalHint(node: GraphNode): string {
+  const mark = approvalMark(node)
+  if (!mark) return ''
+  const a = node.approval
+  const rule = a ? `规则：${a.rule_code}「${a.rule_name}」（${a.rule_condition}）` : ''
+  if (mark === 'pending') {
+    return [`审批：执行${approvalSubjectText(a)}之前要经人批准，等人决定`, rule, a?.reason ? `理由：${a.reason}` : '']
+      .filter(Boolean)
+      .join('\n')
+  }
+  const consequence = a?.subject === 'claim' ? '不复现，假设落为无定论' : '不执行，动作的其余部分照做'
+  const who = [actorLabel(a?.decided_by), shortDateTime(a?.decided_at ?? '')].filter(Boolean).join('，')
+  return [
+    `审批：${mark === 'approved' ? '人已批准' : `人已驳回——${approvalSubjectText(a)}${consequence}`}${who ? `（${who}）` : ''}`,
+    rule,
+    a?.note ? `${mark === 'approved' ? '批注' : '理由'}：${a.note}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
 }
 
 /* ========== 内容提取（content 按 kind 多态） ========== */

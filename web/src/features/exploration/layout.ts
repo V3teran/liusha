@@ -25,6 +25,7 @@
 import dagre from '@dagrejs/dagre'
 import { MarkerType, type BuiltInEdge, type Edge, type Node } from '@xyflow/react'
 import type { ExplorationGraph, GraphEdge, GraphNode, Verification } from '@/api/explorationgraph'
+import { awaitingApproval } from './kindTheme'
 
 export const NODE_WIDTH = 264
 export const NODE_HEIGHT = 104 // h-26
@@ -189,11 +190,18 @@ export function buildFlowGraph(
     byKind[n.kind] = (byKind[n.kind] ?? 0) + 1
     if (n.state) byState[n.state] = (byState[n.state] ?? 0) + 1
   }
+  // 「待批准」是图上标着待批准的节点：等批准的假设没有节点状态（它挂在验证状态上），一并计入
+  const awaiting = new Set(graph.nodes.filter(awaitingApproval).map((n) => n.id))
+  if (awaiting.size > 0) byState.awaiting_approval = awaiting.size
   const stats: GraphStats = { total: graph.nodes.length, edgeCount: graph.edges.length, byKind, byState }
 
   const visible = new Set(
     graph.nodes
-      .filter((n) => (filterKind === 'all' || n.kind === filterKind) && (filterState === 'all' || n.state === filterState))
+      .filter(
+        (n) =>
+          (filterKind === 'all' || n.kind === filterKind) &&
+          (filterState === 'all' || n.state === filterState || (filterState === 'awaiting_approval' && awaiting.has(n.id))),
+      )
       .map((n) => n.id),
   )
 

@@ -6,6 +6,7 @@
 
 import { useState } from 'react'
 import { ArrowUpRight, Ban, X } from 'lucide-react'
+import { errorText } from '@/api/client'
 import { Button } from '@/components/ui/Button'
 import { CopyButton } from '@/components/CopyButton'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
@@ -27,6 +28,7 @@ import {
   VERIFICATION_META,
 } from './kindTheme'
 import { RejectActionDialog } from './RejectActionDialog'
+import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { ApprovalPanel } from '@/features/governance/ApprovalPanel'
 import { useApproval } from '@/features/governance/useGovernanceQueries'
@@ -432,14 +434,14 @@ function approvalOf(node: GraphNode): string | undefined {
 function NodeApproval({ id }: { id: string }) {
   const q = useApproval(id)
   return (
-    <section aria-label="审批" className="rounded-lg border border-status-warning/40 px-3 py-2">
+    <section aria-label="审批" className="rounded-lg border border-border bg-background/50 px-3 py-2">
       <p className="mb-1.5 text-xs font-medium text-text-secondary">审批</p>
       {q.isLoading ? (
         <LoadingState className="py-3" />
-      ) : q.data ? (
-        <ApprovalPanel approval={q.data} />
+      ) : q.isError || !q.data ? (
+        <ErrorState className="py-6" message={errorText(q.error, '读取审批失败')} onRetry={() => void q.refetch()} />
       ) : (
-        <p className="text-xs text-text-tertiary">读取审批失败</p>
+        <ApprovalPanel approval={q.data} />
       )}
     </section>
   )

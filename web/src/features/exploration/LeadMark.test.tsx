@@ -19,7 +19,7 @@ describe('LeadMark', () => {
 
   it('脚印是实心的；底色透明；取线索自己的颜色', () => {
     const { container } = render(<LeadMark title="执行者已踩通、尚未推进到结论的路径" />)
-    const mark = container.querySelector('.exp-lead-mark') as HTMLElement
+    const mark = container.querySelector('.exp-card-mark') as HTMLElement
     expect(mark.style.background).toBe('')
     expect(mark.style.border).toBe('')
     const icon = mark.querySelector('svg') as SVGElement
@@ -46,7 +46,7 @@ describe('LeadMark', () => {
 describe('LeadMarkFollowed', () => {
   it('被跟进过且已关闭的线索保留脚印、换中性色：不再是线索自己的暖橙', () => {
     const { container } = render(<LeadMarkFollowed title="已走过的线索（已走到头：之前的动作已做过）" />)
-    const mark = container.querySelector('.exp-lead-mark') as HTMLElement
+    const mark = container.querySelector('.exp-card-mark') as HTMLElement
     expect(mark.querySelector('.lucide-footprints')).not.toBeNull()
     expect(mark.classList.contains('text-text-secondary')).toBe(true)
     const icon = mark.querySelector('svg') as SVGElement

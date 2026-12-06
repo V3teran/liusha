@@ -84,12 +84,20 @@
   opacity: 0;
 }
 
-/* 线索脚印在卡片外面（见下方 .exp-card-lead）：随卡片一起退去，悬停时一起回来 */
-.react-flow__node.exp-dimmed > .exp-lead-mark {
+/* 角标（线索的脚印、审批的留痕）在卡片外面（见下方 .exp-card-mark）：无关的节点退到背景时
+   随卡片一起退去，悬停时一起回来 */
+.react-flow__node.exp-dimmed > .exp-card-mark {
   display: none;
 }
 
-.react-flow__node.exp-dimmed .exp-card:hover ~ .exp-lead-mark {
+.react-flow__node.exp-dimmed .exp-card:hover ~ .exp-card-mark {
+  display: inline-flex;
+}
+
+/* 等人批准的审批标记例外：它是图上唯一一件请看图的人处理的事，不跟着卡片退去——点选了别的
+   节点，它还留在原处，看图的人知道图上还有一件事在等自己。点它即选中这个节点（详情里批准
+   或驳回）。规则与上一条同权重，靠先后取胜，须写在它后面 */
+.react-flow__node.exp-dimmed > .exp-card-mark-awaiting {
   display: inline-flex;
 }
 
@@ -154,9 +162,9 @@
   border-width: 1px;
 }
 
-/* 脚印骑在右上角上：中心落在角上，一半探出卡片。卡片裁切溢出内容，所以脚印是卡片的
-   兄弟节点，按节点的盒子定位 */
-.react-flow__node > .exp-lead-mark {
+/* 角标（线索的脚印、审批的标记）骑在右上角上：中心落在角上，一半探出卡片。卡片裁切溢出
+   内容，所以角标是卡片的兄弟节点，按节点的盒子定位 */
+.react-flow__node > .exp-card-mark {
   position: absolute;
   top: -12px;
   right: -12px;
@@ -183,9 +191,19 @@
   }
 }
 
-/* 待批准（执行者申请了人工批准，等人决定）：静止的警示色虚线边——在等人，不是在跑，不用动画 */
+/* 待批准（智能体申请了人工批准，等人决定）：四边一条警示色的粗虚线——在等人，不是在跑，不用
+   动画；虚线与线索的实线描边分得开，不靠颜色也认得出。选中、来路、无关三个状态自己描边，
+   粗虚线让位回到与别的卡片相同的 1px 实线（选中与来路用 !important 改颜色，这里只让宽度与
+   线型）；「要我处理」这件事由角上的审批标记（ApprovalMark）继续说，不随描边一起消失。 */
 .exp-card-awaiting {
-  border: 1.5px dashed var(--status-warning);
+  border-width: 3px;
+  border-style: dashed;
+  border-color: var(--status-warning);
+}
+
+.react-flow__node:is(.exp-path, .exp-selected, .exp-dimmed) .exp-card-awaiting {
+  border-width: 1px;
+  border-style: solid;
 }
 
 /* 图例"执行中"样本：与画布上执行中动作的出边同款流动虚线 */
