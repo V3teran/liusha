@@ -178,12 +178,25 @@ type Resumption struct {
 	Checkpoint json.RawMessage
 }
 
+// heldByRun 报告动作是否正由 runID 持有（running 且认领者是它）。内存后端取走决定的前置，与 PG
+// 上 TakeDecision 语句里的核对同一口径：只有持有动作的 run 取得到。
+func (s *Store) heldByRun(ctx context.Context, actionID, runID string) bool {
+	n, err := s.GetNode(ctx, actionID)
+	if err != nil || n.State == nil || *n.State != StateRunning {
+		return false
+	}
+	return metadataString(n.Metadata, metaClaimedBy) == runID
+}
+
 // TakeDecision 取走本 run 刚认领的动作上人已决定、还没续跑的审批：记下续跑时刻、清掉检查点，
 // 一并返回——每个决定至多续跑一次，被批准的调用至多执行一次，取走之后运行中断也不会
 // 重放。没有可取的（从未申请，或已经取走）返回 nil。动作须仍由本 run 持有。
 func (s *Store) TakeDecision(ctx context.Context, taskID, actionID, runID string) (*Resumption, error) {
 	if s.pool == nil {
-		return s.memApprovals.take(actionID), nil
+		if !s.heldByRun(ctx, actionID, runID) {
+			return nil, nil
+		}
+		return s.memApprovals.take(taskID, actionID), nil
 	}
 	var res Resumption
 	var checkpoint []byte
@@ -344,8 +357,13 @@ func decodeCall(raw []byte, r *approval.Request) error {
 //
 // 审批不存在或不属于该任务返回 approval.ErrNotFound；已决定、已收回或节点已不在等批准返回
 // approval.ErrSettled。
+//
+// 拿锁的顺序是先节点行、再审批行，与收回的路径一致：收回是「节点状态变化 → 触发器把审批落成
+// 已收回」，先拿节点行的锁、再去改审批行。规划者的停止探索与关闭方向不经过任务行锁，可以和人的
+// 决定并发；两边锁序相反时撞上就互相等死锁，数据库会中止其中一方。所以这里读审批时不加行锁
+// （readApproval），先锁节点（nodeAwaiting），审批行的锁留给落决定的那次更新（markDecided）。
 func DecideApprovalTx(ctx context.Context, tx pgx.Tx, taskID, approvalID string, d ApprovalDecision) (approval.Request, error) {
-	cur, err := lockApproval(ctx, tx, taskID, approvalID)
+	cur, err := readApproval(ctx, tx, taskID, approvalID)
 	if err != nil {
 		return approval.Request{}, err
 	}
@@ -416,12 +434,12 @@ func (l *memApprovalLog) decide(id string, status approval.Status, note string) 
 	}
 }
 
-func (l *memApprovalLog) take(nodeID string) *Resumption {
+func (l *memApprovalLog) take(taskID, nodeID string) *Resumption {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for id, r := range l.byID {
 		decided := r.Status == approval.StatusApproved || r.Status == approval.StatusRejected
-		if r.NodeID == nodeID && r.Subject == approval.SubjectAction && decided && r.ResumedAt == nil {
+		if r.TaskID == taskID && r.NodeID == nodeID && r.Subject == approval.SubjectAction && decided && r.ResumedAt == nil {
 			now := time.Now()
 			r.ResumedAt = &now
 			l.byID[id] = r

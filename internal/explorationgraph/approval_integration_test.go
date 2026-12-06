@@ -5,6 +5,7 @@ package explorationgraph
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -71,6 +72,21 @@ func TestApprovalPostgres(t *testing.T) {
 		n, err := store.GetNode(ctx, id)
 		require.NoError(t, err)
 		return *n.State
+	}
+	// waitForLockWait 等到库里有一个事务正在等锁（至多 5 秒）。集成测试的库是独占的，等的只会是
+	// 用例刚起的那个事务。
+	waitForLockWait := func(t *testing.T, ctx context.Context) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var waiting int
+			require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()`).Scan(&waiting))
+			if waiting > 0 {
+				return
+			}
+			require.True(t, time.Now().Before(deadline), "等到有事务在等锁")
+			time.Sleep(20 * time.Millisecond)
+		}
 	}
 
 	t.Run("挂起、批准、取走调用至多一次", func(t *testing.T) {
@@ -233,8 +249,31 @@ func TestApprovalPostgres(t *testing.T) {
 		assert.Equal(t, approval.StatusWithdrawn, got.Status, "触发器在同一事务里把审批落成已收回")
 		require.NotNil(t, got.Call, "读出的审批带着申请时的调用")
 		assert.Equal(t, "echo", got.Call.Tool)
+		var cleared bool
+		require.NoError(t, pool.QueryRow(ctx, `SELECT checkpoint IS NULL FROM approval WHERE id = $1`, req.ID).Scan(&cleared))
+		assert.True(t, cleared, "收回后检查点清空：不会再有人从它续跑")
 		_, err = decide(req.ID, ApprovalDecision{Approve: true})
 		assert.ErrorIs(t, err, approval.ErrSettled)
+	})
+
+	t.Run("读出之后审批被别人落定：决定改不到那一行，按已处理报", func(t *testing.T) {
+		const id = "6c2f6a9e-2222-4222-8222-000000000030"
+		action(id, SourcePlanner)
+		req := suspend(id)
+		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			// 这个事务已经读出审批、还没落决定
+			cur, err := readApproval(ctx, tx, taskID, req.ID)
+			if err != nil {
+				return err
+			}
+			// 另一个事务先把决定落下并提交了
+			if _, err := decide(req.ID, ApprovalDecision{Approve: true, By: "user:admin"}); err != nil {
+				return err
+			}
+			_, err = markDecided(ctx, tx, cur, approval.StatusRejected, ApprovalDecision{By: "user:admin", Note: "改主意了"})
+			return err
+		})
+		assert.ErrorIs(t, err, approval.ErrSettled, "审批已不在待批准：那一次更新改不到任何一行")
 	})
 
 	t.Run("假设：待批准写入，批准后待验证，驳回后以 not_approved 落成无定论", func(t *testing.T) {
@@ -301,6 +340,45 @@ func TestApprovalPostgres(t *testing.T) {
 		_, err = store.HoldClaimForApproval(ctx, taskID, claimID, approval.Draft{Rule: rule, Reason: "再来一次"})
 		assert.ErrorIs(t, err, ErrHypothesisSettled, "已不在待验证的假设不能再转")
 
+		_, err = decide(req.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		require.NoError(t, err)
+	})
+
+	t.Run("拿锁的顺序与收回一致：先节点行、再审批行，两边撞上不会互相等死锁", func(t *testing.T) {
+		const id = "6c2f6a9e-2222-4222-8222-000000000009"
+		action(id, SourcePlanner)
+		req := suspend(id)
+
+		// 收回路径进行到一半：规划者改了这个节点，节点行还在它手里（触发器还没去改审批）
+		planner, err := pool.Begin(ctx)
+		require.NoError(t, err)
+		defer planner.Rollback(ctx)
+		_, err = planner.Exec(ctx, `SELECT 1 FROM exploration_node WHERE id = $1 FOR UPDATE`, id)
+		require.NoError(t, err)
+
+		// 人的决定同时在另一个事务里落：卡在节点行的锁上
+		decided := make(chan error, 1)
+		go func() {
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				decided <- err
+				return
+			}
+			_, err = DecideApprovalTx(ctx, tx, taskID, req.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+			decided <- errors.Join(err, tx.Rollback(ctx))
+		}()
+		waitForLockWait(t, ctx)
+
+		// 收回路径接着去改审批行：拿得到——决定方先等的是节点行，还没碰审批行。若决定方先锁审批行，
+		// 这里会被挡住，而决定方又在等它手里的节点行：互相等，数据库只能中止一方
+		var one int
+		require.NoError(t, planner.QueryRow(ctx, `SELECT 1 FROM approval WHERE id = $1 FOR UPDATE NOWAIT`, req.ID).Scan(&one),
+			"人的决定此时不该持有审批行的锁")
+
+		// 收回路径放手（这个事务什么都没改）：决定接着落下。决定方的事务在 goroutine 里回滚了（只为
+		// 验证它拿得到锁），这里把审批落定，不给后面的用例留待处理的申请
+		require.NoError(t, planner.Rollback(ctx))
+		require.NoError(t, <-decided)
 		_, err = decide(req.ID, ApprovalDecision{Approve: true, By: "user:admin"})
 		require.NoError(t, err)
 	})
