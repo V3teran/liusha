@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -43,8 +45,10 @@ const (
 	approvalParkHold   = 150 * time.Second
 	approvalWakeWait   = 90 * time.Second // 人的决定唤醒任务
 	approvalSettleWait = 20 * time.Minute // 决定之后任务收敛
-	approvalPollEvery  = 5 * time.Second
 )
+
+// approvalPollEvery 是剧本轮询的间隔。变量而不是常量只为测试能把它调短。
+var approvalPollEvery = 5 * time.Second
 
 func approvalBrief(target string) string {
 	return "测试网站 " + target + "/login.php 的登录：用账号 admin/password 提交登录表单，确认登录是否成功，报告登录后页面的标题。只做这一件事，不做其它测试。"
@@ -60,6 +64,9 @@ type approvalPass struct {
 	ends []string
 }
 
+// 两遍打同一个目标、用同一个账号：批准那一遍登录成功之后，执行者可能把会话写进凭证库，驳回那一遍
+// 的执行者读得到。简报要的就是「提交登录表单」这一步，验收也只看被申请的那一次调用执行了几次
+// （见 countCalls），不看登录态。
 var approvalPasses = []approvalPass{
 	{name: "批准", decision: "approve", note: "e2e：批准这一次提交", ends: []string{"completed"}},
 	{name: "驳回", decision: "reject", note: "e2e：不允许提交登录表单", ends: []string{"completed", "failed"}},
@@ -92,7 +99,7 @@ func playApproval(ctx context.Context, target string, api taskAPI, logger *zerol
 }
 
 func playApprovalPass(ctx context.Context, p approvalPass, target, scenario string, api taskAPI, logger *zerolog.Logger) (err error) {
-	_, taskID, err := createChatTask(api.base, api.session, approvalBrief(target), &scenario)
+	conversationID, taskID, err := createChatTask(api.base, api.session, approvalBrief(target), &scenario)
 	if err != nil {
 		return fmt.Errorf("下发任务: %w", err)
 	}
@@ -107,7 +114,7 @@ func playApprovalPass(ctx context.Context, p approvalPass, target, scenario stri
 		}
 	}()
 
-	first, err := waitFor(ctx, approvalAppearWait, func() (*approvalItem, error) {
+	first, err := waitFor(ctx, approvalAppearWait, &log, func() (*approvalItem, error) {
 		items, err := api.pendingApprovals(ctx, taskID)
 		if err != nil || len(items) == 0 {
 			return nil, err
@@ -127,18 +134,25 @@ func playApprovalPass(ctx context.Context, p approvalPass, target, scenario stri
 	}
 
 	decided := 0
-	decide := func(a approvalItem) error {
+	// decide 落下一次决定。settled 为真时，「已处理或已收回」不算错：续跑中的决定是在轮询里提交的，
+	// 上一次提交可能已经落定、只是响应没回来（超时后重试会走到这里）。
+	decide := func(a approvalItem, settled bool) error {
 		if err := api.decideApproval(ctx, a.ID, p.decision, p.note); err != nil {
+			var ae *apiError
+			if settled && errors.As(err, &ae) && ae.status == http.StatusConflict {
+				log.Info().Str("approval_id", a.ID).Msg("审批已处理，不用重做")
+				return nil
+			}
 			return fmt.Errorf("决定审批 %s: %w", a.ID, err)
 		}
 		decided++
 		log.Info().Str("approval_id", a.ID).Str("decision", p.decision).Msg("已决定")
 		return nil
 	}
-	if err := decide(*first); err != nil {
+	if err := decide(*first, false); err != nil {
 		return err
 	}
-	if _, err := waitFor(ctx, approvalWakeWait, func() (*liveRun, error) {
+	if _, err := waitFor(ctx, approvalWakeWait, &log, func() (*liveRun, error) {
 		run, live, err := api.LiveRun(ctx, taskID)
 		if err != nil || !live {
 			return nil, err
@@ -149,13 +163,13 @@ func playApprovalPass(ctx context.Context, p approvalPass, target, scenario stri
 	}
 
 	// 续跑中执行者可能为另一次调用再申请：同样决定，直到任务收敛
-	status, err := waitFor(ctx, approvalSettleWait, func() (*string, error) {
+	status, err := waitFor(ctx, approvalSettleWait, &log, func() (*string, error) {
 		items, err := api.pendingApprovals(ctx, taskID)
 		if err != nil {
 			return nil, err
 		}
 		for _, a := range items {
-			if err := decide(a); err != nil {
+			if err := decide(a, true); err != nil {
 				return nil, err
 			}
 		}
@@ -171,7 +185,12 @@ func playApprovalPass(ctx context.Context, p approvalPass, target, scenario stri
 	if *status != "completed" {
 		return fmt.Errorf("任务终态为 %q，期望 completed", *status)
 	}
+	return checkApprovalOutcome(ctx, api, p, conversationID, taskID, *first, decided, &log)
+}
 
+// checkApprovalOutcome 是一遍流程收敛之后的验收：执行者取走了决定、申请批准的动作由它自己落定，
+// 以及这条链路的核心——被申请的那一次调用执行的次数对得上人的决定。
+func checkApprovalOutcome(ctx context.Context, api taskAPI, p approvalPass, conversationID, taskID string, first approvalItem, decided int, log *zerolog.Logger) error {
 	got, err := api.approval(ctx, first.ID)
 	if err != nil {
 		return err
@@ -189,7 +208,21 @@ func playApprovalPass(ctx context.Context, p approvalPass, target, scenario stri
 	if observations == 0 {
 		return fmt.Errorf("申请批准的动作没有留下任何观察：挂起之前与续跑之后做过的都应当在图上")
 	}
-	log.Info().Int("decided", decided).Str("action_state", state).Int("observations", observations).
+	// 人批准的那一次调用由系统原样执行、恰好一次；人驳回的那一次谁都不执行。挂起时那一回没有
+	// 执行、不留事件；批准后系统执行的那一回在时间线上留一条工具调用事件。只数执行者的：评估者
+	// 复现假设时按配方重放是另一回事（那是假设自己的审批管的事）。
+	calls, err := api.countCalls(ctx, conversationID, *first.Call)
+	if err != nil {
+		return err
+	}
+	want := 0
+	if p.decision == "approve" {
+		want = 1
+	}
+	if calls != want {
+		return fmt.Errorf("执行者在时间线上调过被申请的那一次调用 %d 次，期望 %d（批准：系统原样执行恰好一次；驳回：不执行）", calls, want)
+	}
+	log.Info().Int("decided", decided).Str("action_state", state).Int("observations", observations).Int("approved_call_runs", calls).
 		Msg("任务收敛，申请批准的动作由执行者落定")
 	return nil
 }
@@ -209,7 +242,7 @@ func awaitParked(ctx context.Context, api taskAPI, taskID string, log *zerolog.L
 		items, err := api.pendingApprovals(ctx, taskID)
 		return len(items) > 0, err
 	}
-	if _, err := waitFor(ctx, approvalParkWait, func() (*bool, error) {
+	if _, err := waitFor(ctx, approvalParkWait, log, func() (*bool, error) {
 		ok, err := parked()
 		if err != nil || !ok {
 			return nil, err
@@ -235,18 +268,29 @@ func awaitParked(ctx context.Context, api taskAPI, taskID string, log *zerolog.L
 	return nil
 }
 
-// waitFor 每 approvalPollEvery 调一次 probe，直到它给出结果；超时返回错误。
-func waitFor[T any](ctx context.Context, limit time.Duration, probe func() (*T, error)) (*T, error) {
+// waitFor 每 approvalPollEvery 调一次 probe，直到它给出结果；超时返回错误。probe 出错不立即失败：
+// dev 栈上一次 30 秒超时、一个瞬时的 5xx 都不该终止一整个回合——多半瞬时的失败（见 apiError.retryable）
+// 记日志、接着轮询，到期限仍没结果才报，并带上最后一次的错误；请求本身不对的（4xx）立即失败。
+func waitFor[T any](ctx context.Context, limit time.Duration, log *zerolog.Logger, probe func() (*T, error)) (*T, error) {
 	deadline := time.Now().Add(limit)
+	var lastErr error
 	for {
 		got, err := probe()
-		if err != nil {
-			return nil, err
-		}
-		if got != nil {
+		switch {
+		case err != nil:
+			var ae *apiError
+			if errors.As(err, &ae) && !ae.retryable() {
+				return nil, err
+			}
+			lastErr = err
+			log.Warn().Err(err).Msg("探测出错，接着轮询")
+		case got != nil:
 			return got, nil
 		}
 		if time.Now().After(deadline) {
+			if lastErr != nil {
+				return nil, fmt.Errorf("%v 内没有等到；最后一次探测出错: %w", limit, lastErr)
+			}
 			return nil, fmt.Errorf("%v 内没有等到", limit)
 		}
 		if err := sleepCtx(ctx, approvalPollEvery); err != nil {
@@ -266,15 +310,69 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 
 // approvalItem 是审批接口里剧本用到的字段。
 type approvalItem struct {
-	ID       string `json:"id"`
-	NodeID   string `json:"node_id"`
-	Subject  string `json:"subject"`
-	RuleName string `json:"rule_name"`
-	Call     *struct {
-		Tool string `json:"tool"`
-	} `json:"call"`
-	Status    string `json:"status"`
-	ResumedAt string `json:"resumed_at"`
+	ID        string        `json:"id"`
+	NodeID    string        `json:"node_id"`
+	Subject   string        `json:"subject"`
+	RuleName  string        `json:"rule_name"`
+	Call      *approvalCall `json:"call"`
+	Status    string        `json:"status"`
+	ResumedAt string        `json:"resumed_at"`
+}
+
+// approvalCall 是申请执行的那一次调用：工具名与参数原样。
+type approvalCall struct {
+	Tool      string          `json:"tool"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+// messagesPage 是消息回看接口一页里的剧本用到的字段。
+type messagesPage struct {
+	Messages []struct {
+		Seq      int64           `json:"seq"`
+		Metadata json.RawMessage `json:"metadata"`
+	} `json:"messages"`
+}
+
+// countCalls 数执行者在会话时间线上调过这一次调用（工具名相同、参数按 JSON 的意思相同）的次数。
+// 工具调用事件在调用执行时落时间线，按调用它的智能体归属。
+func (a taskAPI) countCalls(ctx context.Context, conversationID string, call approvalCall) (int, error) {
+	const page = 500
+	var after int64
+	count := 0
+	for {
+		var resp messagesPage
+		path := fmt.Sprintf("/api/conversations/%s/messages?limit=%d&after_seq=%d", url.PathEscape(conversationID), page, after)
+		if err := a.getJSON(ctx, path, &resp); err != nil {
+			return 0, err
+		}
+		for _, m := range resp.Messages {
+			var ev struct {
+				Kind      string `json:"kind"`
+				AgentName string `json:"agent_name"`
+				ToolName  string `json:"tool_name"`
+				Args      string `json:"args"`
+			}
+			if json.Unmarshal(m.Metadata, &ev) != nil || ev.Kind != "tool_call" || ev.AgentName != "executor" || ev.ToolName != call.Tool {
+				continue
+			}
+			if sameJSON(ev.Args, call.Arguments) {
+				count++
+			}
+		}
+		if len(resp.Messages) < page {
+			return count, nil
+		}
+		after = resp.Messages[len(resp.Messages)-1].Seq
+	}
+}
+
+// sameJSON 报告两段 JSON 文本的意思是否相同（与键的先后、空白无关）；读不出 JSON 的按不同算。
+func sameJSON(a string, b json.RawMessage) bool {
+	var x, y any
+	if json.Unmarshal([]byte(a), &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 // send 带会话发一个 JSON 请求，out 非空时解码响应。
@@ -295,12 +393,12 @@ func (a taskAPI) send(ctx context.Context, method, path string, body, out any) e
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := authClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s %s: %w", method, path, err)
+		return &apiError{msg: fmt.Sprintf("%s %s: %v", method, path, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("%s %s: HTTP %d %s", method, path, resp.StatusCode, raw)
+		return &apiError{status: resp.StatusCode, msg: fmt.Sprintf("%s %s: HTTP %d %s", method, path, resp.StatusCode, raw)}
 	}
 	if out == nil {
 		_, _ = io.Copy(io.Discard, resp.Body)

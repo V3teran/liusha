@@ -34,7 +34,8 @@ type profile struct {
 // - full: 综合开放性扫描
 // - approval: 人工审批（申请 → 停驻 → 决定唤醒 → 续跑收敛，批准与驳回各一遍）
 var profiles = map[string]profile{
-	"approval": {name: "approval", brief: approvalBrief, play: playApproval},
+	// approval 有自己的流程（见 profile.play），简报由它每一遍下发时自己生成。
+	"approval": {name: "approval", play: playApproval},
 
 	// full 综合扫描：开放性 brief，不剧透漏洞类型/路径。
 	// 压测 LLM 自主 recon 能力 + 多攻击面 spawn 决策。
