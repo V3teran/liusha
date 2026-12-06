@@ -11,6 +11,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
@@ -105,6 +106,20 @@ func TestToolTimelineInterceptor_ResultEventOutlivesToolDeadline(t *testing.T) {
 	}
 	if json.Unmarshal(w.metas[1], &last) != nil || last.Kind != "tool_result" || last.Err != "检索超时" {
 		t.Fatalf("结果事件应带着错误落库: %s", w.metas[1])
+	}
+}
+
+// 审批卡片记在发起申请的智能体名下：执行前的申请与执行者上报的假设归执行者，评估者复现前替
+// 假设补上的申请归评估者——时间线按智能体分道，归属写错了卡片就落到别人的道上。
+func TestApprovalEvent_FollowsRequester(t *testing.T) {
+	for requester, want := range map[approval.Requester]string{
+		approval.RequestedByExecutor:  "executor",
+		approval.RequestedByEvaluator: "evaluator",
+	} {
+		meta := approvalEvent(approval.Request{ID: "ap-1", NodeID: "n-1", Subject: approval.SubjectClaim, RequestedBy: requester, RuleCode: "H1", RuleName: "写操作"})
+		if meta["kind"] != "approval" || meta["approval_id"] != "ap-1" || meta["subject"] != "claim" || meta["agent_name"] != want {
+			t.Fatalf("申请方 %s 的审批卡片：%v", requester, meta)
+		}
 	}
 }
 

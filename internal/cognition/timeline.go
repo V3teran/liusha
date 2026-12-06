@@ -158,19 +158,26 @@ func EmitTimelineEvent(ctx context.Context, w *conversation.Store, p *convstream
 	newToolTimelineEvents(writer, pub, logger).Emit(ctx, conversationID, meta)
 }
 
-// approvalCard 返回执行者发起审批后在时间线上放审批卡片的通知（无会话时 nil）：卡片引用
-// 审批 ID，状态由前端现取；正文是给人看的一句话。
+// approvalCard 返回智能体发起审批后在时间线上放审批卡片的通知（无会话时 nil）：卡片引用审批 ID，
+// 状态由前端现取。卡片记在发起申请的智能体名下——执行者（执行前的申请、它上报的假设），或
+// 复现前替假设补上申请的评估者。
 func (d *Deps) approvalCard(conversationID string) func(context.Context, approval.Request) {
 	if conversationID == "" || d.Conversations == nil || d.EventPublisher == nil {
 		return nil
 	}
 	events := d.toolTimelineEvents()
 	return func(ctx context.Context, req approval.Request) {
-		var meta map[string]any
-		_ = json.Unmarshal(conversation.ApprovalMeta(req.ID, string(req.Subject), req.NodeID, req.RuleCode, req.RuleName), &meta)
-		meta["agent_name"] = "executor"
-		events.Emit(ctx, conversationID, meta)
+		events.Emit(ctx, conversationID, approvalEvent(req))
 	}
+}
+
+// approvalEvent 是审批卡片的元数据：引用审批，记在发起申请的智能体名下（agent_name 取申请方——
+// 执行者与评估者的取值同各自的角色名）。
+func approvalEvent(req approval.Request) map[string]any {
+	var meta map[string]any
+	_ = json.Unmarshal(conversation.ApprovalMeta(req.ID, string(req.Subject), req.NodeID, req.RuleCode, req.RuleName), &meta)
+	meta["agent_name"] = string(req.RequestedBy)
+	return meta
 }
 
 // toolTimelineInterceptor 从 Deps 装配工具过程事件拦截器（依赖缺位时整体直通）。

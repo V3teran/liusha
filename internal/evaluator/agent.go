@@ -600,6 +600,8 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 	startTime := time.Now()
 
 	// 去重：同一验证键（假设+配方）已验证过则沿用结论——不再烧 judge、不再重复写 finding。
+	// 沿用只是把既有结论落到这条假设上，不重放配方、不对目标做任何操作，所以排在复现前的
+	// 核对之前：没有要执行的操作，也就没有要人批准的。
 	hash := claimHash(claim)
 	if prev, seen := a.verdictLookup(hash); seen {
 		a.logger.Info().

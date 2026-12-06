@@ -252,12 +252,14 @@ func (e *Engine) decisionResult(ctx context.Context, rt runtime.ReActRuntime, a 
 }
 
 // interruptedApprovalNote 是动作重新执行时的说明：上一次的决定已经续跑过，但那次执行被中断、
-// 结果没有保留——被批准的调用至多执行一次，被驳回的照旧不做。
+// 结果没有保留——被批准的调用至多执行一次，被驳回的照旧不做。决定被取走之后运行才中断的，
+// 被批准的调用执行过没有无从确认（可能执行到了，也可能还没开始），说明里如实写「可能已经
+// 执行过」：宁可让执行者重新申请，也不让它把同一次操作做两遍。
 func interruptedApprovalNote(a approval.Request) string {
 	if a.Status == approval.StatusRejected {
 		return fmt.Sprintf("\n## 被驳回的申请\n此前申请的调用 %s（%s「%s」）被人驳回，理由：%s。"+
 			"不要执行它或等效的操作；不需要它的部分照常做完。\n", a.Call.Tool, a.RuleCode, a.RuleName, strings.TrimSpace(a.Note))
 	}
-	return fmt.Sprintf("\n## 已执行过的批准调用\n此前经批准（%s「%s」）的调用 %s 已经执行过一次，那次执行被中断，结果没有保留。"+
+	return fmt.Sprintf("\n## 上次续跑被中断的批准调用\n此前经批准（%s「%s」）的调用 %s：那次续跑被中断，执行结果没有保留，它可能已经执行过。"+
 		"不要再执行同一操作；确实需要重做时重新申请批准。\n", a.RuleCode, a.RuleName, a.Call.Tool)
 }
