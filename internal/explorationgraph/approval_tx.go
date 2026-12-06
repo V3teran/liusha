@@ -66,13 +66,16 @@ func nodeAwaiting(ctx context.Context, tx pgx.Tx, r approval.Request) (bool, err
 	return awaiting, nil
 }
 
-// markDecided 记下决定。检查点留着：无论批准还是驳回，执行者都从断点继续（见 TakeDecision）。
+// markDecided 记下决定。决定的时刻取写入时的时钟，不取事务开始的时刻：先后以生效的先后
+// 为准——RejectedCalls 据此判断一次驳回是否被后来的批准解除，而两个决定并发时事务开始的
+// 先后可能与生效的先后相反（它们在任务行锁上串行，写入有先后）。检查点留着：无论批准还是
+// 驳回，执行者都从断点继续（见 TakeDecision）。
 func markDecided(ctx context.Context, tx pgx.Tx, r approval.Request, status approval.Status, d ApprovalDecision) (approval.Request, error) {
 	var out approval.Request
 	var call []byte
 	err := tx.QueryRow(ctx, `
 		UPDATE approval
-		   SET status = $2, note = $3, decided_by = $4, decided_at = now()
+		   SET status = $2, note = $3, decided_by = $4, decided_at = clock_timestamp()
 		 WHERE id = $1
 		RETURNING id, task_id, node_id, subject, requested_by, rule_code, rule_name, rule_condition, reason, call,
 		          status, note, decided_by, decided_at, resumed_at, created_at`,

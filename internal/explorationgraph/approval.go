@@ -221,7 +221,7 @@ func (s *Store) TakeDecision(ctx context.Context, taskID, actionID, runID string
 // RejectedCalls 返回任务里人驳回过、至今仍然作数的执行前申请（按申请先后）：驳回的是那一次
 // 调用，动作照常做完，规划者据此知道哪些操作人不允许、不再安排需要它或等效操作的动作。
 // 人的最新决定作数：同一次调用后来又被批准（如用户指派的动作里再申请），先前的驳回不再列。
-// 先后按决定时刻（事务开始的时刻）比：决定逐个落下时它就是生效的先后。
+// 先后按决定时刻比，决定时刻取的是写入时的时钟（见 markDecided）：先后即生效的先后。
 func (s *Store) RejectedCalls(ctx context.Context, taskID string) ([]approval.Request, error) {
 	if s.pool == nil {
 		s.memApprovals.mu.Lock()

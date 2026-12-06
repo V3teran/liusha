@@ -162,7 +162,7 @@ func TestApprovalPostgres(t *testing.T) {
 			require.NoError(t, err)
 			return req
 		}
-		// 决定逐个落下：后一个事务在前一个提交之后才开始，决定时刻（事务开始的时刻）必然更晚
+		// 决定逐个落下：后一个决定在前一个生效之后才写入，决定时刻（写入时的时钟）必然更晚
 		listed := func(r approval.Request) bool {
 			t.Helper()
 			rejected, err := store.RejectedCalls(ctx, taskID)
@@ -203,6 +203,22 @@ func TestApprovalPostgres(t *testing.T) {
 		overruled := suspendCall(sixth, SourcePlanner, `{"id":83}`)
 		decideLater(overruled.ID, ApprovalDecision{By: "user:admin", Note: "改主意了"})
 		assert.True(t, listed(overruled), "后来的驳回作数")
+
+		// 两个决定并发：先后以生效的先后为准，不以事务开始的先后。先开始的事务迟迟不写，
+		// 后开始的事务先落下批准，它再落下驳回——这次驳回是人的最新决定，作数。
+		const (
+			seventh = "6c2f6a9e-2222-4222-8222-000000000017"
+			eighth  = "6c2f6a9e-2222-4222-8222-000000000018"
+		)
+		slowpoke := suspendCall(seventh, SourcePlanner, `{"id":84}`)
+		quick := suspendCall(eighth, SourceUser, `{"id":84}`)
+		held, err := pool.Begin(ctx)
+		require.NoError(t, err)
+		decideLater(quick.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		_, err = DecideApprovalTx(ctx, held, taskID, slowpoke.ID, ApprovalDecision{By: "user:admin", Note: "改主意了"})
+		require.NoError(t, err)
+		require.NoError(t, held.Commit(ctx))
+		assert.True(t, listed(slowpoke), "后生效的驳回是人的最新决定，作数")
 	})
 
 	t.Run("目标调整撤回等批准的规划动作，审批随之收回", func(t *testing.T) {
