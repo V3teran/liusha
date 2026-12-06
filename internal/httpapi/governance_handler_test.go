@@ -83,13 +83,13 @@ func TestDecideApprovalHandler(t *testing.T) {
 	}
 }
 
-// 收件箱缺省只列待处理的；status 只认 pending / all，task 须是合法的任务 ID。
+// 收件箱缺省只列要人批准的；status 只认 pending / all，task 须是合法的任务 ID。
 func TestListApprovalsHandler(t *testing.T) {
 	fake := &fakeApprovals{}
 	srv := newTestServer(t, Deps{Approvals: fake})
 	defer srv.Close()
 	if code, _ := doJSON(t, "GET", srv.URL+"/api/approvals", nil); code != http.StatusOK || !fake.filter.Pending {
-		t.Fatalf("缺省应只列待处理的: %d %+v", code, fake.filter)
+		t.Fatalf("缺省应只列要人批准的: %d %+v", code, fake.filter)
 	}
 	if code, _ := doJSON(t, "GET", srv.URL+"/api/approvals?status=all&task="+steerTask, nil); code != http.StatusOK || fake.filter.Pending || fake.filter.TaskID != steerTask {
 		t.Fatalf("status=all 应列全部并按任务筛: %d %+v", code, fake.filter)

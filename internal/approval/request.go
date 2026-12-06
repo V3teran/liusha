@@ -105,7 +105,7 @@ const (
 var (
 	// ErrNotFound 标记审批不存在（接口层映射为 404）。
 	ErrNotFound = errors.New("审批不存在")
-	// ErrSettled 标记审批已经不在待处理状态：已被决定，或节点已不在等批准（已收回）——接口层
+	// ErrSettled 标记审批已经不在待批准：已被决定，或节点已不在等批准（已收回）——接口层
 	// 映射为 409。
 	ErrSettled = errors.New("审批已处理或已收回")
 	// ErrNoteRequired 标记驳回没写理由：规划者据此避开等效的做法，理由不可省（接口层映射为 400）。

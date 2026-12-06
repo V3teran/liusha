@@ -24,7 +24,7 @@ type Item struct {
 
 // Filter 是收件箱的筛选。
 type Filter struct {
-	// Pending 为真只列待处理的（待批准且任务进行中）；否则按创建先后列全部。
+	// Pending 为真只列要人批准的（待批准且任务进行中）；否则按创建先后列全部。
 	Pending bool
 	TaskID  string // 只看这个任务（空 = 全部任务）
 	Limit   int
@@ -40,7 +40,7 @@ type Store struct {
 // NewStore 构造 Store。
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
-// sqlItems 读收件箱。待处理 = 待批准且任务进行中：任务结束后还挂着的申请（如假设）不再
+// sqlItems 读收件箱。要人批准的 = 待批准且任务进行中：任务结束后还挂着的申请（如假设）不再
 // 需要人处理；任务被续接时它们重新回到收件箱。
 const sqlItems = `
 	SELECT a.id, a.task_id, a.node_id, a.subject, a.requested_by, a.rule_code, a.rule_name, a.rule_condition, a.reason, a.call,
@@ -107,14 +107,14 @@ func (s *Store) Get(ctx context.Context, id string) (Item, error) {
 	return it, err
 }
 
-// CountPending 返回待处理的审批数（导航角标、概览）。
+// CountPending 返回要人批准的审批数（导航角标、概览）。
 func (s *Store) CountPending(ctx context.Context) (int, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `
 		SELECT count(*) FROM approval a JOIN task t ON t.id = a.task_id
 		 WHERE a.status = 'pending' AND t.status = 'active'`).Scan(&n)
 	if err != nil {
-		return 0, fmt.Errorf("统计待处理的审批: %w", err)
+		return 0, fmt.Errorf("统计要人批准的审批: %w", err)
 	}
 	return n, nil
 }

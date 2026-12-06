@@ -25,7 +25,7 @@ import (
 //	PUT/DELETE     /approval-rules/:id
 //	PUT            /assignments/:id/constraints  改写批次约束（同一批全部任务从下一次推理起生效）
 //	GET            /approvals                 收件箱（?status=pending|all&task=&limit=&offset=）
-//	GET            /approvals/count           待处理的审批数（导航角标）
+//	GET            /approvals/count          要人批准的审批数（导航角标）
 //	GET            /approvals/:id             一次审批的详情（时间线卡片、探索图详情按 ID 现取）
 //	POST           /approvals/:id/decision    人的决定 {decision: approve|reject, note}
 

@@ -13,7 +13,7 @@ import (
 // 审批的事务内读写。审批与节点状态同属一个事实，写在调用方的事务里（建审批随图变更一同提交；
 // 人的决定在锁住任务行的事务里先改审批、再改节点）。
 
-// insertApproval 建一次待处理的审批。规则在申请与写入之间被删除时不关联规则（申请时的规则
+// insertApproval 建一次待批准的审批。规则在申请与写入之间被删除时不关联规则（申请时的规则
 // 原文快照照常记下）。
 func insertApproval(ctx context.Context, tx pgx.Tx, req approval.Request, ruleID string, call, checkpoint []byte) error {
 	_, err := tx.Exec(ctx, `

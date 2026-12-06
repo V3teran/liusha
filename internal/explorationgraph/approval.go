@@ -134,7 +134,7 @@ func (s *Store) HoldClaimForApproval(ctx context.Context, taskID, claimID string
 	return req, nil
 }
 
-// applyWithApproval 在一个事务里应用图变更并建审批：节点进入等批准与审批待处理是同一个事实，
+// applyWithApproval 在一个事务里应用图变更并建审批：节点进入等批准与审批待批准是同一个事实，
 // 一同落定或都不落定。
 func (s *Store) applyWithApproval(ctx context.Context, changes core.GraphChangeSet, req approval.Request, ruleID string, checkpoint json.RawMessage) error {
 	if s.pool == nil {

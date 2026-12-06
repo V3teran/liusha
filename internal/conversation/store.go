@@ -444,7 +444,7 @@ func scanConversation(r db.RowScanner, c *Conversation) error {
 }
 
 // scanConversationWithRun 多扫 run_status + run_paused + finding_count + source + pending_approvals
-// （派生态 + 暂停子态 + 漏洞数 + 下发来源 + 待处理的审批数，见 ListConversations）。
+// （派生态 + 暂停子态 + 漏洞数 + 下发来源 + 要人批准的审批数，见 ListConversations）。
 func scanConversationWithRun(r db.RowScanner, c *Conversation) error {
 	return r.Scan(&c.ID, &c.Title, &c.TaskID, &c.CreatedAt, &c.UpdatedAt,
 		&c.RunStatus, &c.RunPaused, &c.FindingCount, &c.Source, &c.PendingApprovals)

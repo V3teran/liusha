@@ -376,7 +376,7 @@ func TestApprovalPostgres(t *testing.T) {
 			"人的决定此时不该持有审批行的锁")
 
 		// 收回路径放手（这个事务什么都没改）：决定接着落下。决定方的事务在 goroutine 里回滚了（只为
-		// 验证它拿得到锁），这里把审批落定，不给后面的用例留待处理的申请
+		// 验证它拿得到锁），这里把审批落定，不给后面的用例留待批准的申请
 		require.NoError(t, planner.Rollback(ctx))
 		require.NoError(t, <-decided)
 		_, err = decide(req.ID, ApprovalDecision{Approve: true, By: "user:admin"})
@@ -412,7 +412,7 @@ func TestApprovalPostgres(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("收件箱与计数只看进行中任务的待处理审批", func(t *testing.T) {
+	t.Run("收件箱与计数只列进行中任务里要人批准的审批", func(t *testing.T) {
 		const id = "6c2f6a9e-2222-4222-8222-000000000007"
 		action(id, SourcePlanner)
 		req := suspend(id)
