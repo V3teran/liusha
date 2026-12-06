@@ -26,7 +26,7 @@ const ACTION_LABEL: Record<string, string> = {
   'approval_rule.delete': '删除审批规则',
   'constraint.set': '保存通用约束',
   'constraint.delete': '删除通用约束',
-  'batch.constraints': '修改批次约束',
+  'batch_constraint.set': '修改批次约束',
 }
 
 /** 目标类型中文文案。 */

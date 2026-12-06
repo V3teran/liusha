@@ -65,6 +65,16 @@ func TestExecuteAction_TransientLLMFailureReleasesToOpen(t *testing.T) {
 	}
 }
 
+// 读不到约束与审批规则：这一步没有开始，动作交还 open 待重试、不记失败——不在不知道约束的情况下
+// 做；读不到也不是对动作的判决，记成失败会让规划者把可行的方向读作「此路不通」。
+func TestExecuteAction_ConstraintsUnavailableReleasesToOpen(t *testing.T) {
+	store := explorationgraph.NewMemoryStore()
+	newOpenAction(t, store, "a1")
+	n := runExecuteAction(t, store, fmt.Errorf("%w: %w", ErrContextUnavailable, errors.New("读取约束: 库不可用")))
+	assert.Equal(t, explorationgraph.StateOpen, *n.State, "读不到约束应交还 open 待重试，不记 failed")
+	assert.Nil(t, n.StateReason, "交还不写失败原因")
+}
+
 // 真·执行失败（环境问题、非瞬时）仍记 failed：规划者据此知道这一步此路不通。
 func TestExecuteAction_GenuineFailureMarksFailed(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()

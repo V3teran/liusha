@@ -60,3 +60,17 @@ func TestAppend(t *testing.T) {
 	_, err = Append(ctx, "章程", func(context.Context) (string, error) { return "", errors.New("库不可用") })
 	assert.Error(t, err)
 }
+
+// 每条有长度上限，合计也有：启用的通用约束堆多了会把系统提示词顶过单条消息的硬上限。停用的不占
+// 额度。
+func TestCheckStandingTotal(t *testing.T) {
+	half := strings.Repeat("约", MaxStandingTotalRunes/2)
+	others := []Standing{
+		{ID: "c1", Body: half, Enabled: true},
+		{ID: "c2", Body: strings.Repeat("长", MaxStandingRunes), Enabled: false},
+	}
+	assert.NoError(t, CheckStandingTotal(others, half, true), "正好到上限")
+	assert.ErrorIs(t, CheckStandingTotal(others, half+"多", true), ErrInvalid)
+	assert.NoError(t, CheckStandingTotal(others, strings.Repeat("长", MaxStandingRunes), false), "停用的不占额度")
+	assert.ErrorIs(t, CheckStandingTotal(nil, strings.Repeat("长", MaxStandingTotalRunes+1), true), ErrInvalid, "停用的那条不计入，只有这一条也超了")
+}

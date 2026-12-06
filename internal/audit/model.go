@@ -53,7 +53,7 @@ const (
 	ActionApprovalRuleDelete = "approval_rule.delete" // 删除审批规则
 	ActionConstraintSet      = "constraint.set"       // 新建或修改通用约束
 	ActionConstraintDelete   = "constraint.delete"    // 删除通用约束
-	ActionBatchConstraints   = "batch.constraints"    // 改写批次约束
+	ActionBatchConstraintSet = "batch_constraint.set" // 改写批次约束
 )
 
 // FacetActions 是动作词表全集（筛选下拉的固定选项，与 DB 实际出现过的动作可能不完全一致：
@@ -63,5 +63,5 @@ var FacetActions = []string{
 	ActionTaskCreate, ActionTaskPause, ActionTaskResume, ActionTaskAbort,
 	ActionCredentialSet, ActionCredentialDelete,
 	ActionApprovalApprove, ActionApprovalReject, ActionApprovalRuleSet, ActionApprovalRuleDelete,
-	ActionConstraintSet, ActionConstraintDelete, ActionBatchConstraints,
+	ActionConstraintSet, ActionConstraintDelete, ActionBatchConstraintSet,
 }

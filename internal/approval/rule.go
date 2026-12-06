@@ -19,13 +19,18 @@ import (
 	"unicode/utf8"
 )
 
-// CodePrefix 是审批规则编号的前缀。
-const CodePrefix = "H"
+// codePrefix 是审批规则编号的前缀。
+const codePrefix = "H"
 
-// 长度上限，与库表 CHECK 一致。
+// 长度上限。单条的与库表 CHECK 一致。
 const (
 	MaxRuleNameRunes      = 40
 	MaxRuleConditionRunes = 500
+
+	// MaxRulesTotalRunes 是启用的审批规则（名称加触发条件）合计的上限。条数不设限、只限单条的话，
+	// 堆多了规则块就把系统提示词顶过单条消息的硬上限——每一次推理都在发出去之前失败（理由同
+	// constraint.MaxStandingTotalRunes）。所以在写入时核对合计。
+	MaxRulesTotalRunes = 3000
 )
 
 // Rule 是一条审批规则。
@@ -86,7 +91,26 @@ func (d RuleDraft) Normalize() (RuleDraft, error) {
 	return d, nil
 }
 
-func ruleCode(seq int64) string { return CodePrefix + strconv.FormatInt(seq, 10) }
+func ruleCode(seq int64) string { return codePrefix + strconv.FormatInt(seq, 10) }
+
+// CheckRulesTotal 校验把一条规则计入之后，启用的审批规则合计仍不超过 MaxRulesTotalRunes。others
+// 是其余的规则（修改时不含被改的那一条）；这一条停用时不占额度。
+func CheckRulesTotal(others []Rule, d RuleDraft) error {
+	if !d.Enabled {
+		return nil
+	}
+	total := utf8.RuneCountInString(d.Name) + utf8.RuneCountInString(d.Condition)
+	for _, r := range others {
+		if r.Enabled {
+			total += utf8.RuneCountInString(r.Name) + utf8.RuneCountInString(r.Condition)
+		}
+	}
+	if total > MaxRulesTotalRunes {
+		return fmt.Errorf("%w：启用的审批规则合计至多 %d 字，计入这一条后是 %d 字（停用几条，或把几条并成更短的）",
+			ErrInvalid, MaxRulesTotalRunes, total)
+	}
+	return nil
+}
 
 // RuleSource 取适用于本任务的审批规则：执行者每次执行开始时调用，规则改了从下一次执行起生效。
 type RuleSource func(ctx context.Context) ([]Rule, error)

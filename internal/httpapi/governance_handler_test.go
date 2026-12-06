@@ -138,7 +138,45 @@ func TestConstraintHandlers(t *testing.T) {
 	if c := body["constraint"].(map[string]any); c["enabled"] != true || c["code"] != "C1" {
 		t.Fatalf("不给 enabled 时缺省启用: %v", c)
 	}
-	if code, _ := doJSON(t, "PUT", srv.URL+"/api/constraints/"+missingID, map[string]any{"body": "x"}); code != http.StatusNotFound {
+	if code, _ := doJSON(t, "PUT", srv.URL+"/api/constraints/"+missingID, map[string]any{"body": "x", "enabled": true}); code != http.StatusNotFound {
 		t.Fatalf("修改不存在的约束应 404，得 %d", code)
+	}
+}
+
+// fakeRules 是 ApprovalRulesAPI 的替身：记下最后一次写入的入参。
+type fakeRules struct{ last approval.RuleDraft }
+
+func (f *fakeRules) ApprovalRules(context.Context) ([]approval.Rule, error) { return nil, nil }
+
+func (f *fakeRules) CreateApprovalRule(_ context.Context, d approval.RuleDraft) (approval.Rule, error) {
+	f.last = d
+	return approval.Rule{ID: approvalID, Code: "H1"}, nil
+}
+
+func (f *fakeRules) UpdateApprovalRule(_ context.Context, id string, d approval.RuleDraft) (approval.Rule, error) {
+	if id == missingID {
+		return approval.Rule{}, approval.ErrRuleNotFound
+	}
+	f.last = d
+	return approval.Rule{ID: id, Code: "H1"}, nil
+}
+
+func (f *fakeRules) DeleteApprovalRule(context.Context, string) error { return nil }
+
+// 修改是整体替换：约束与规则的修改都必须带上 enabled——漏了若按缺省（启用）算，一次只改正文的
+// 修改会把一条停用的约束或规则悄悄重新启用，管控被无声地放宽。新建时不给才是缺省启用。
+func TestUpdateRequiresEnabled(t *testing.T) {
+	rules := &fakeRules{}
+	srv := newTestServer(t, Deps{Constraints: fakeConstraints{}, ApprovalRules: rules})
+	defer srv.Close()
+
+	for _, path := range []string{"/api/constraints/" + approvalID, "/api/approval-rules/" + approvalID} {
+		code, body := doJSON(t, "PUT", srv.URL+path, map[string]any{"body": "只改正文", "name": "写操作", "condition": "改数据之前"})
+		if code != http.StatusBadRequest {
+			t.Fatalf("修改不带 enabled 应 400：%s 得 %d %v", path, code, body)
+		}
+	}
+	if code, _ := doJSON(t, "PUT", srv.URL+"/api/approval-rules/"+approvalID, map[string]any{"name": "写操作", "condition": "改数据之前", "enabled": false}); code != http.StatusOK || rules.last.Enabled {
+		t.Fatalf("修改带上的 enabled 照它算: %d %+v", code, rules.last)
 	}
 }

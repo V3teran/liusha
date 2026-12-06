@@ -5,7 +5,9 @@ package configstore
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/constraint"
@@ -90,5 +92,43 @@ func TestApprovalRules_ScenarioReferences(t *testing.T) {
 	}
 	if _, err := s.UpdateApprovalRule(ctx, "00000000-0000-4000-8000-000000000000", approval.RuleDraft{Name: "n", Condition: "c"}); !errors.Is(err, approval.ErrRuleNotFound) {
 		t.Fatalf("修改不存在的规则应 ErrRuleNotFound: %v", err)
+	}
+}
+
+// 启用的通用约束与审批规则合计各有上限：条数不设限、只限单条的话，堆多了约束块（规则块）就把
+// 系统提示词顶过单条消息的硬上限，所有任务一起失败。正好到上限可以，超了按不合法拒绝；停用的
+// 不占额度；修改不把自己重复计入。
+func TestGovernance_TotalLimits(t *testing.T) {
+	s, ctx := newTestStore(t)
+
+	long := strings.Repeat("约", constraint.MaxStandingRunes)
+	var last constraint.Standing
+	for i := 0; i < constraint.MaxStandingTotalRunes/constraint.MaxStandingRunes; i++ {
+		var err error
+		if last, err = s.CreateStandingConstraint(ctx, long, true); err != nil {
+			t.Fatalf("第 %d 条通用约束（合计正好到上限）应能写入: %v", i+1, err)
+		}
+	}
+	if _, err := s.StandingConstraints(ctx); err != nil {
+		t.Fatal(err) // 预热缓存：之后的核对读的是缓存里的其余条目
+	}
+	if _, err := s.CreateStandingConstraint(ctx, "再多一条", true); !errors.Is(err, constraint.ErrInvalid) {
+		t.Fatalf("合计超上限应按不合法拒绝: %v", err)
+	}
+	if _, err := s.CreateStandingConstraint(ctx, long, false); err != nil {
+		t.Fatalf("停用的不占额度: %v", err)
+	}
+	if _, err := s.UpdateStandingConstraint(ctx, last.ID, "短", true); err != nil {
+		t.Fatalf("修改不把自己重复计入: %v", err)
+	}
+
+	each := approval.RuleDraft{Name: "写操作", Condition: strings.Repeat("约", approval.MaxRuleConditionRunes), Enabled: true}
+	for i := 0; i < approval.MaxRulesTotalRunes/(utf8.RuneCountInString(each.Name)+approval.MaxRuleConditionRunes); i++ {
+		if _, err := s.CreateApprovalRule(ctx, each); err != nil {
+			t.Fatalf("第 %d 条审批规则（合计未超上限）应能写入: %v", i+1, err)
+		}
+	}
+	if _, err := s.CreateApprovalRule(ctx, each); !errors.Is(err, approval.ErrInvalid) {
+		t.Fatalf("规则合计超上限应按不合法拒绝: %v", err)
 	}
 }

@@ -17,14 +17,19 @@ import (
 	"unicode/utf8"
 )
 
-// 长度上限：约束拼进四个智能体的系统提示词，过长会挤占推理的上下文。与库表 CHECK 一致。
+// 长度上限。单条的与库表 CHECK 一致：约束拼进四个智能体的系统提示词，过长会挤占推理的上下文。
 const (
 	MaxStandingRunes = 500
 	MaxBatchRunes    = 2000
+
+	// MaxStandingTotalRunes 是启用的通用约束正文合计的上限。条数不设限、只限单条的话，堆到一定
+	// 条数约束块就把系统提示词顶过单条消息的硬上限——每一次推理都在发出去之前失败，所有任务
+	// 一起失败，而人只是在约束页多加了几条。所以在写入时核对合计。
+	MaxStandingTotalRunes = 6000
 )
 
-// CodePrefix 是通用约束编号的前缀。
-const CodePrefix = "C"
+// codePrefix 是通用约束编号的前缀。
+const codePrefix = "C"
 
 // Standing 是一条通用约束。
 type Standing struct {
@@ -63,7 +68,27 @@ func NormalizeBatch(text string) (string, error) {
 	return text, nil
 }
 
-func codeOf(seq int64) string { return CodePrefix + strconv.FormatInt(seq, 10) }
+func codeOf(seq int64) string { return codePrefix + strconv.FormatInt(seq, 10) }
+
+// CheckStandingTotal 校验把一条通用约束（正文 body、启用状态 enabled）计入之后，启用的通用约束
+// 合计仍不超过 MaxStandingTotalRunes。others 是其余的通用约束（修改时不含被改的那一条）；这一条
+// 停用时不占额度。
+func CheckStandingTotal(others []Standing, body string, enabled bool) error {
+	if !enabled {
+		return nil
+	}
+	total := utf8.RuneCountInString(body)
+	for _, c := range others {
+		if c.Enabled {
+			total += utf8.RuneCountInString(c.Body)
+		}
+	}
+	if total > MaxStandingTotalRunes {
+		return fmt.Errorf("%w：启用的通用约束合计至多 %d 字，计入这一条后是 %d 字（停用几条，或把几条并成更短的）",
+			ErrInvalid, MaxStandingTotalRunes, total)
+	}
+	return nil
+}
 
 // Render 把生效的约束渲染成拼在系统提示词末尾的块；没有任何约束时返回空串。只陈述数据：
 // 遵守的要求写在各智能体的章程里。

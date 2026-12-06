@@ -70,3 +70,17 @@ func TestRenderRules(t *testing.T) {
 	assert.Equal(t, "<approval_rules>\n- H1「写操作」：改动目标数据之前\n</approval_rules>",
 		RenderRules([]Rule{{Code: "H1", Name: "写操作", Condition: "改动目标数据之前"}}))
 }
+
+// 一条规则的长度是名称加触发条件；启用的合计有上限（理由同通用约束），停用的不占额度。
+func TestCheckRulesTotal(t *testing.T) {
+	const each = 3 + MaxRuleConditionRunes // 「写操作」加一段顶格的触发条件
+	others := make([]Rule, MaxRulesTotalRunes/each)
+	for i := range others {
+		others[i] = Rule{Name: "写操作", Condition: strings.Repeat("约", MaxRuleConditionRunes), Enabled: true}
+	}
+	rest := MaxRulesTotalRunes - each*len(others)
+
+	assert.NoError(t, CheckRulesTotal(others, RuleDraft{Name: "甲", Condition: strings.Repeat("约", rest-1), Enabled: true}), "正好到上限")
+	assert.ErrorIs(t, CheckRulesTotal(others, RuleDraft{Name: "甲乙", Condition: strings.Repeat("约", rest-1), Enabled: true}), ErrInvalid)
+	assert.NoError(t, CheckRulesTotal(others, RuleDraft{Name: "写操作", Condition: strings.Repeat("约", MaxRuleConditionRunes)}), "停用的不占额度")
+}

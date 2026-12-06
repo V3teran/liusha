@@ -94,6 +94,15 @@ type constraintBody struct {
 
 func (b constraintBody) enabled() bool { return b.Enabled == nil || *b.Enabled }
 
+// requiredEnabled 是修改时启用状态的取值：PUT 是整体替换，enabled 必须给出。漏了它若按缺省
+// （启用）算，一次只改正文的修改会把一条停用的约束悄悄重新启用——管控被无声地放宽。
+func (b constraintBody) requiredEnabled() (bool, error) {
+	if b.Enabled == nil {
+		return false, errors.New("修改要带上 enabled（true 或 false）")
+	}
+	return *b.Enabled, nil
+}
+
 func listConstraintsHandler(api ConstraintsAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		list, err := api.StandingConstraints(c.Request.Context())
@@ -129,7 +138,12 @@ func updateConstraintHandler(api ConstraintsAPI, aud TaskAudit) gin.HandlerFunc 
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法: " + err.Error()})
 			return
 		}
-		updated, err := api.UpdateStandingConstraint(c.Request.Context(), c.Param("id"), b.Body, b.enabled())
+		enabled, err := b.requiredEnabled()
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		updated, err := api.UpdateStandingConstraint(c.Request.Context(), c.Param("id"), b.Body, enabled)
 		if errors.Is(err, constraint.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 			return
@@ -174,6 +188,14 @@ func (b approvalRuleBody) draft() approval.RuleDraft {
 	return approval.RuleDraft{Name: b.Name, Condition: b.Condition, Scenarios: b.Scenarios, Enabled: b.Enabled == nil || *b.Enabled}
 }
 
+// updateDraft 是修改一条规则的入参：enabled 必须给出（理由见 constraintBody.requiredEnabled）。
+func (b approvalRuleBody) updateDraft() (approval.RuleDraft, error) {
+	if b.Enabled == nil {
+		return approval.RuleDraft{}, errors.New("修改要带上 enabled（true 或 false）")
+	}
+	return approval.RuleDraft{Name: b.Name, Condition: b.Condition, Scenarios: b.Scenarios, Enabled: *b.Enabled}, nil
+}
+
 func listApprovalRulesHandler(api ApprovalRulesAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		list, err := api.ApprovalRules(c.Request.Context())
@@ -209,7 +231,12 @@ func updateApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerF
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法: " + err.Error()})
 			return
 		}
-		updated, err := api.UpdateApprovalRule(c.Request.Context(), c.Param("id"), b.draft())
+		d, err := b.updateDraft()
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		updated, err := api.UpdateApprovalRule(c.Request.Context(), c.Param("id"), d)
 		if errors.Is(err, approval.ErrRuleNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 			return
@@ -381,7 +408,7 @@ func updateBatchConstraintsHandler(gov GovernanceAPI, aud TaskAudit) gin.Handler
 			respondErr(c, http.StatusInternalServerError, err) // 不存在 404、过长 400 由 respondErr 收敛
 			return
 		}
-		appendOpAudit(c, aud, audit.ActionBatchConstraints, "assignment", id, gin.H{"constraints": strings.TrimSpace(b.Constraints)})
+		appendOpAudit(c, aud, audit.ActionBatchConstraintSet, "assignment", id, gin.H{"constraints": strings.TrimSpace(b.Constraints)})
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
 }
