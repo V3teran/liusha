@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { AppShell } from './AppShell'
 import { useTheme } from '@/hooks/useTheme'
 import { useAuthStore } from '@/stores/auth'
+import { countPendingApprovals } from '@/api/governance'
 
 vi.mock('@/hooks/useTheme')
 
@@ -23,7 +24,11 @@ vi.mock('@/api/auth', () => ({
 // 侧栏品牌行的版本号取自 GET /version：jsdom 无 fetch，给定一个固定版本
 vi.mock('@/api/version', () => ({ getVersion: vi.fn(async () => ({ version: '0.15.0' })) }))
 
+// 侧栏「审批」角标的数（待批准的审批）：缺省没有，有专门用例
+vi.mock('@/api/governance', () => ({ countPendingApprovals: vi.fn(async () => 0) }))
+
 const mockedUseTheme = useTheme as unknown as ReturnType<typeof vi.fn>
+const mPending = countPendingApprovals as unknown as ReturnType<typeof vi.fn>
 
 function LoginProbe() {
   return <div>LOGIN-PAGE {useLocation().search}</div>
@@ -104,6 +109,17 @@ describe('AppShell', () => {
     expect(screen.getByText('智能体')).toBeTruthy()
     // 左下角「设置」入口已删（/settings 路由同步移除）。
     expect(screen.queryByText('设置')).toBeNull()
+  })
+
+  it('「审批」的角标进链接的可访问名：读作「审批 待批准 3」（数字与词之间有间隔）', async () => {
+    mockedUseTheme.mockReturnValue({ theme: 'dark', toggle: vi.fn() })
+    mPending.mockResolvedValue(3)
+    try {
+      renderShell('/conversations/direct')
+      expect(await screen.findByRole('link', { name: /^审批\s*待批准 3$/ })).toBeTruthy()
+    } finally {
+      mPending.mockResolvedValue(0)
+    }
   })
 
   it('渲染子路由内容（Outlet）', () => {
@@ -218,12 +234,25 @@ describe('AppShell 响应式', () => {
     )
   }
 
-  it('平板宽度（768–1023）强制图标栏：导航项文字收起、靠 aria-label 命名', () => {
+  it('平板宽度（768–1023）强制图标栏：导航项文字收起、读屏仍按名字认得出', () => {
     stubViewport(900)
     renderShell('/conversations/direct')
-    expect(screen.queryByText('发现')).toBeNull()
+    expect(screen.queryByText('发现', { ignore: '.sr-only' })).toBeNull()
     expect(screen.getByRole('link', { name: '发现' })).toBeTruthy()
     expect(screen.queryByLabelText('收起侧边栏')).toBeNull()
+  })
+
+  it('图标栏里标签文字收起，「审批」的角标仍读得到：链接的名字由藏起来的标签与角标拼成', async () => {
+    stubViewport(900)
+    mPending.mockResolvedValue(3)
+    try {
+      renderShell('/conversations/direct')
+      expect(await screen.findByRole('link', { name: /^审批\s*待批准 3$/ })).toBeTruthy()
+      // 数字不显示，只有图标右上角的一个小圆点
+      expect(screen.queryByText('3', { ignore: '.sr-only' })).toBeNull()
+    } finally {
+      mPending.mockResolvedValue(0)
+    }
   })
 
   it('手机宽度（< 768）侧栏收入抽屉：菜单按钮打开，Esc 关闭', async () => {

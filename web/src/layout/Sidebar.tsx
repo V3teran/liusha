@@ -119,7 +119,6 @@ function SidebarLink({ item, rail, active, onNavigate }: { item: NavItem; rail: 
       to={item.to}
       onClick={onNavigate}
       title={rail ? item.label : undefined}
-      aria-label={rail ? item.label : undefined}
       // 用 Link 而非 NavLink：当前页由前缀匹配决定（/conversations/* 都算「对话」），
       // NavLink 只按自身 to 精确判定 aria-current，会漏掉聚合子路由。
       aria-current={active ? 'page' : undefined}
@@ -132,6 +131,9 @@ function SidebarLink({ item, rail, active, onNavigate }: { item: NavItem; rail: 
           : 'text-text-secondary hover:bg-surface-2 hover:text-text',
       )}
     >
+      {/* 图标栏里标签文字收起：给读屏的名字由藏起来的同一份文字给，连同角标一起读出来
+          （「审批 待批准 3」）。不用 aria-label 盖住内容——盖住了角标就读不到 */}
+      {rail && <span className="sr-only">{item.label}</span>}
       <span className="relative flex-shrink-0">
         <Icon className="h-4.5 w-4.5" />
         {rail && item.badge && <NavBadge kind={item.badge} rail />}
@@ -146,15 +148,13 @@ function SidebarLink({ item, rail, active, onNavigate }: { item: NavItem; rail: 
 function NavBadge({ kind, rail }: { kind: NonNullable<NavItem['badge']>; rail: boolean }) {
   const { data: count } = usePendingApprovalCount()
   if (kind !== 'pendingApprovals' || !count) return null
-  if (rail) {
-    return <span aria-label={`待处理 ${count}`} className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-status-warning" />
-  }
+  // 角标说的是「什么有多少」。给读屏的是一句完整的话（「待批准 3」，数字与词之间有间隔）；看得见的
+  // 数字对读屏藏起来，免得读成「待批准3」
+  const shown = count > 99 ? '99+' : count
   return (
-    <span
-      aria-label={`待处理 ${count}`}
-      className="ml-auto rounded-full bg-status-warning px-1.5 text-xs font-semibold leading-5 tabular-nums text-white"
-    >
-      {count > 99 ? '99+' : count}
+    <span className={rail ? 'absolute -right-1 -top-1 h-2 w-2 rounded-full bg-status-warning' : 'ml-auto rounded-full bg-status-warning px-1.5 text-xs font-semibold leading-5 tabular-nums text-white'}>
+      <span className="sr-only">待批准 {shown}</span>
+      {!rail && <span aria-hidden="true">{shown}</span>}
     </span>
   )
 }

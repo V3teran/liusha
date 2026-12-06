@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { errorText } from '@/api/client'
-import type { ApprovalItem, ApprovalStatus } from '@/api/governance'
+import { actorLabel, type ApprovalItem, type ApprovalStatus } from '@/api/governance'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { FormDialog } from '@/components/ui/FormDialog'
@@ -13,9 +13,9 @@ import { cn } from '@/lib/utils'
 import { useDecideApproval } from './useGovernanceQueries'
 
 // 一次审批的展示与决定：规则、审的东西（执行前的一次调用，或假设的复现配方）、理由与状态；
-// 待处理的可以批准（批注可空）或驳回（理由必填）。收件箱、对话时间线与探索图详情共用。
+// 待批准的可以批准（批注可空）或驳回（理由必填）。收件箱、对话时间线与探索图详情共用。
 
-export const APPROVAL_STATUS: Record<ApprovalStatus, { label: string; color: string }> = {
+const APPROVAL_STATUS: Record<ApprovalStatus, { label: string; color: string }> = {
   pending: { label: '待批准', color: 'var(--status-warning)' },
   approved: { label: '已批准', color: 'var(--status-success)' },
   rejected: { label: '已驳回', color: 'var(--status-error)' },
@@ -23,12 +23,9 @@ export const APPROVAL_STATUS: Record<ApprovalStatus, { label: string; color: str
 }
 
 /** 审的东西：执行前的一次调用，或假设的复现配方。 */
-export const SUBJECT_LABEL = { action: '执行前申请', claim: '假设的复现配方' } as const
+const SUBJECT_LABEL = { action: '执行前申请', claim: '假设的复现配方' } as const
 
-/** 谁发起的申请：执行者写下操作时申请；评估者复现之前核对配方，替执行者没申请的假设补上。 */
-export const REQUESTER_LABEL = { executor: '执行者申请批准', evaluator: '评估者复现前发现需要批准' } as const
-
-/** 待处理 = 待批准且任务进行中（任务结束后挂着的申请不再需要人处理）。 */
+/** 要人批准 = 待批准且任务进行中（任务结束后挂着的申请不再需要人处理）。 */
 export function isActionable(a: ApprovalItem): boolean {
   return a.status === 'pending' && a.task_active
 }
@@ -39,6 +36,14 @@ function pretty(v: unknown): string {
   } catch {
     return String(v)
   }
+}
+
+/** 决定的记录：谁批准或驳回、何时、批注或理由。收回没有决定人，只写收回的时刻。 */
+function decisionLine(a: ApprovalItem): string {
+  if (a.status === 'withdrawn') return a.decided_at ? `已收回 · ${shortDateTime(a.decided_at)}` : '已收回'
+  const head = `${actorLabel(a.decided_by)} ${a.status === 'approved' ? '批准' : '驳回'}`
+  const at = a.decided_at ? `于 ${shortDateTime(a.decided_at)}` : ''
+  return [head + at, a.note].filter(Boolean).join('：')
 }
 
 export function ApprovalPanel({
@@ -91,12 +96,8 @@ export function ApprovalPanel({
         </pre>
       </div>
       <p className="whitespace-pre-wrap text-sm text-text">理由：{a.reason}</p>
-      {a.status !== 'pending' && (a.note || a.decided_by) && (
-        <p className="text-xs text-text-secondary">
-          {a.decided_by ? `${a.decided_by.replace(/^user:/, '')} ` : ''}
-          {a.decided_at ? shortDateTime(a.decided_at) : ''}
-          {a.note ? `：${a.note}` : ''}
-        </p>
+      {a.status !== 'pending' && (a.note || a.decided_by || a.status === 'withdrawn') && (
+        <p className="whitespace-pre-wrap text-xs text-text-secondary">{decisionLine(a)}</p>
       )}
       {isActionable(a) && <DecisionButtons approval={a} />}
     </div>
@@ -104,18 +105,23 @@ export function ApprovalPanel({
 }
 
 /** 批准（批注可空）与驳回（理由必填）。 */
-export function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
+function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
   const decide = useDecideApproval()
   const [open, setOpen] = useState<'approve' | 'reject' | null>(null)
   const [note, setNote] = useState('')
+  // 关掉弹层即放弃写了一半的批注：驳回写的理由不能留到下一次批准里当批注提交
+  const close = () => {
+    setOpen(null)
+    setNote('')
+    decide.reset()
+  }
   const submit = () => {
     if (!open) return
     decide.mutate(
       { id: a.id, decision: open, note: note.trim() },
       {
         onSuccess: () => {
-          setOpen(null)
-          setNote('')
+          close()
           toast.success(open === 'approve' ? '已批准' : '已驳回')
         },
       },
@@ -132,12 +138,7 @@ export function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
       </Button>
       <FormDialog
         open={open !== null}
-        onOpenChange={(next) => {
-          if (!next) {
-            setOpen(null)
-            decide.reset()
-          }
-        }}
+        onOpenChange={(next) => !next && close()}
         title={rejecting ? `驳回 ${a.rule_code}「${a.rule_name}」` : `批准 ${a.rule_code}「${a.rule_name}」`}
         description={
           rejecting

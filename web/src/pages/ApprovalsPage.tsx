@@ -1,6 +1,8 @@
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { X } from 'lucide-react'
 import { errorText } from '@/api/client'
-import { decideApproval, type ApprovalItem } from '@/api/governance'
+import type { ApprovalItem } from '@/api/governance'
 import { PageHeader } from '@/components/PageHeader'
 import { FilterBar } from '@/components/FilterBar'
 import { Button } from '@/components/ui/Button'
@@ -13,19 +15,29 @@ import { Switch } from '@/components/ui/Switch'
 import { Select } from '@/components/ui/Select'
 import { TEXTAREA_CLASS } from '@/components/ui/control'
 import { toast } from '@/components/ui/toast'
-import { useQueryClient } from '@tanstack/react-query'
 import { ApprovalPanel, isActionable } from '@/features/governance/ApprovalPanel'
 import { useApprovalNotificationsEnabled } from '@/features/governance/approvalNotifications'
-import { APPROVALS_KEY, useApprovals } from '@/features/governance/useGovernanceQueries'
+import { useApprovals, useDecideApproval } from '@/features/governance/useGovernanceQueries'
+import { useTaskDetail } from '@/features/tasks/useTaskQueries'
 
-// 「审批」页（/approvals）：执行者按审批规则发起的申请汇总在这里，跨任务处理。待处理的可以
-// 逐条批准 / 驳回，也可以勾选后一并批准；「全部」按时间列出处理过的与已收回的。
+// 「审批」页（/approvals）：智能体按审批规则发起的申请汇总在这里，跨任务处理（从任务页的
+// 「待批准 N」进来时带 ?task=，只看那个任务的）。要人批准的可以逐条批准 / 驳回，也可以勾选后
+// 一并批准；「全部」按时间列出处理过的与已收回的。
+
+const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function ApprovalsPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  // 按任务限定（任务页「待批准 N」的落点）：地址栏是单一事实源，清掉参数即回到全部任务
+  const rawTask = searchParams.get('task') ?? ''
+  const taskId = TASK_ID.test(rawTask) ? rawTask : ''
+  const taskQ = useTaskDetail(taskId || null)
+  // 限定的那件事是任务：标签写它的目标。读不到时如实说读不到，不一直挂着「加载中」
+  const taskLabel = taskQ.data?.goal ?? (taskQ.isError ? '读取失败' : '加载中…')
   const [tab, setTab] = useState<'pending' | 'all'>('pending')
   const [page, setPage] = useState(1)
   const [size, setSize] = useState(50)
-  const q = useApprovals({ status: tab, limit: size, offset: (page - 1) * size })
+  const q = useApprovals({ status: tab, task: taskId || undefined, limit: size, offset: (page - 1) * size })
   const items = q.data?.approvals ?? []
   const total = q.data?.total ?? 0
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -33,6 +45,11 @@ export function ApprovalsPage() {
 
   const switchTab = (next: 'pending' | 'all') => {
     setTab(next)
+    setPage(1)
+    setSelected(new Set())
+  }
+  const clearTask = () => {
+    setSearchParams({}, { replace: true })
     setPage(1)
     setSelected(new Set())
   }
@@ -44,6 +61,7 @@ export function ApprovalsPage() {
       return next
     })
   const actionable = items.filter(isActionable)
+  const checked = [...selected].filter((id) => actionable.some((a) => a.id === id))
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -65,23 +83,27 @@ export function ApprovalsPage() {
       </PageHeader>
       <FilterBar
         label="审批筛选"
-        canReset={tab !== 'pending'}
-        onReset={() => switchTab('pending')}
+        canReset={tab !== 'pending' || taskId !== ''}
+        // 重置回到初始视图：页签与任务限定一起清掉
+        onReset={() => {
+          if (taskId) setSearchParams({}, { replace: true })
+          setTab('pending')
+          setPage(1)
+          setSelected(new Set())
+        }}
         trailing={
-          tab === 'all' && (
-            <PaginationToolbar
-              page={page}
-              pageSize={size}
-              total={total}
-              totalPages={Math.ceil(total / size)}
-              onPageChange={setPage}
-              onPageSizeChange={(s) => {
-                setSize(s)
-                setPage(1)
-              }}
-              loading={q.isFetching}
-            />
-          )
+          <PaginationToolbar
+            page={page}
+            pageSize={size}
+            total={total}
+            totalPages={Math.ceil(total / size)}
+            onPageChange={setPage}
+            onPageSizeChange={(s) => {
+              setSize(s)
+              setPage(1)
+            }}
+            loading={q.isFetching}
+          />
         }
       >
         <Select
@@ -90,11 +112,24 @@ export function ApprovalsPage() {
           value={tab}
           onChange={(e) => switchTab(e.target.value === 'all' ? 'all' : 'pending')}
         >
-          <option value="pending">待处理</option>
+          <option value="pending">待批准</option>
           <option value="all">全部</option>
         </Select>
+        {taskId && (
+          <span className="inline-flex min-w-0 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 text-xs text-text-secondary">
+            <span className="min-w-0 truncate">任务：{taskLabel}</span>
+            <button
+              type="button"
+              onClick={clearTask}
+              aria-label="看全部任务的审批"
+              className="flex-shrink-0 rounded p-0.5 transition-colors hover:text-text"
+            >
+              <X aria-hidden className="h-3 w-3" />
+            </button>
+          </span>
+        )}
         {tab === 'pending' && actionable.length > 0 && (
-          <BatchApprove ids={[...selected].filter((id) => actionable.some((a) => a.id === id))} onDone={() => setSelected(new Set())} />
+          <BatchApprove ids={checked} onDone={() => setSelected(new Set())} />
         )}
       </FilterBar>
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -106,11 +141,23 @@ export function ApprovalsPage() {
           ) : items.length === 0 ? (
             <EmptyState
               kind="empty"
-              noun={tab === 'pending' ? '待处理的审批' : '审批'}
-              hint="执行者遇到审批规则所指的操作时会在这里申请批准。规则在「审批规则」页定义。"
+              noun={tab === 'pending' ? '待批准的审批' : '审批'}
+              hint={
+                taskId
+                  ? '这个任务下没有符合条件的审批。'
+                  : '智能体遇到审批规则所指的操作、或评估者复现前发现假设的配方需要批准时，会在这里申请。规则在「审批规则」页定义。'
+              }
             />
           ) : (
-            items.map((a) => <ApprovalRow key={a.id} approval={a} checked={selected.has(a.id)} onCheck={(on) => toggle(a.id, on)} />)
+            items.map((a) => (
+              <ApprovalRow
+                key={a.id}
+                approval={a}
+                selectable={tab === 'pending'}
+                checked={selected.has(a.id)}
+                onCheck={(on) => toggle(a.id, on)}
+              />
+            ))
           )}
         </div>
       </div>
@@ -118,14 +165,26 @@ export function ApprovalsPage() {
   )
 }
 
-function ApprovalRow({ approval: a, checked, onCheck }: { approval: ApprovalItem; checked: boolean; onCheck: (on: boolean) => void }) {
+function ApprovalRow({
+  approval: a,
+  selectable,
+  checked,
+  onCheck,
+}: {
+  approval: ApprovalItem
+  // 勾选只为「批准所选」服务：只有列着要人批准的页签才有它（「全部」里勾了也没有去处）
+  selectable: boolean
+  checked: boolean
+  onCheck: (on: boolean) => void
+}) {
+  const pickable = selectable && isActionable(a)
   return (
     <article aria-label={`审批 ${a.rule_code}`} className="flex gap-3 rounded-lg border border-border bg-surface px-4 py-3">
-      {isActionable(a) && (
+      {pickable && (
         <input
           type="checkbox"
           className="mt-1 h-4 w-4 flex-shrink-0 accent-[var(--accent)]"
-          aria-label="选中这条审批"
+          aria-label={`选中审批 ${a.rule_code}：${a.instruction || a.statement || a.task_goal}`}
           checked={checked}
           onChange={(e) => onCheck(e.target.checked)}
         />
@@ -135,9 +194,9 @@ function ApprovalRow({ approval: a, checked, onCheck }: { approval: ApprovalItem
   )
 }
 
-/** 批准所选：逐条提交，同一条批注交给每一个执行者。 */
+/** 批准所选：逐条提交，同一条批注交给每一个执行者。没能批准的留下原因（多半是已被处理或已收回）。 */
 function BatchApprove({ ids, onDone }: { ids: string[]; onDone: () => void }) {
-  const qc = useQueryClient()
+  const decide = useDecideApproval()
   const [open, setOpen] = useState(false)
   const [note, setNote] = useState('')
   const [pending, setPending] = useState(false)
@@ -146,20 +205,22 @@ function BatchApprove({ ids, onDone }: { ids: string[]; onDone: () => void }) {
     setPending(true)
     setError(undefined)
     let failed = 0
+    let firstReason = ''
     for (const id of ids) {
       try {
-        await decideApproval(id, 'approve', note.trim())
-      } catch {
+        await decide.mutateAsync({ id, decision: 'approve', note: note.trim() })
+      } catch (e) {
         failed++
+        if (!firstReason) firstReason = errorText(e, '批准失败')
       }
     }
     setPending(false)
-    void qc.invalidateQueries({ queryKey: APPROVALS_KEY })
-    void qc.invalidateQueries({ queryKey: ['tasks'] })
-    void qc.invalidateQueries({ queryKey: ['conversations'] })
-    void qc.invalidateQueries({ queryKey: ['exploration'] })
     if (failed > 0) {
-      setError(`${failed} 条没能批准（可能已被处理或已收回），其余已批准`)
+      setError(
+        failed === ids.length
+          ? `${failed} 条都没能批准：${firstReason}`
+          : `${failed} 条没能批准，其余已批准。原因：${firstReason}`,
+      )
       return
     }
     toast.success(`已批准 ${ids.length} 条`)

@@ -7,7 +7,8 @@ import type { ApprovalItem } from '@/api/governance'
 import { decideApproval } from '@/api/governance'
 import { ApprovalPanel } from './ApprovalPanel'
 
-vi.mock('@/api/governance', () => ({ decideApproval: vi.fn() }))
+// 只替换提交决定的接口；给决定人去前缀等纯函数（actorLabel）照常用真的
+vi.mock('@/api/governance', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/api/governance')>()), decideApproval: vi.fn() }))
 const mDecide = decideApproval as unknown as ReturnType<typeof vi.fn>
 
 function item(over: Partial<ApprovalItem> = {}): ApprovalItem {
@@ -70,6 +71,37 @@ describe('ApprovalPanel', () => {
     await user.click(screen.getByRole('button', { name: '批准' }))
     await user.click(screen.getByRole('button', { name: '确认批准' }))
     await waitFor(() => expect(mDecide).toHaveBeenCalledWith('ap-1', 'approve', ''))
+  })
+
+  it('驳回写了一半的理由不串用：关掉弹层再点批准，批注是空的，也不能拿它顶替必填的驳回理由', async () => {
+    const user = userEvent.setup()
+    renderPanel(item())
+    await user.click(screen.getByRole('button', { name: '驳回' }))
+    await user.type(screen.getByRole('textbox'), '不允许改生产数据')
+    await user.keyboard('{Escape}')
+
+    await user.click(screen.getByRole('button', { name: '批准' }))
+    const approveNote = screen.getByRole('textbox')
+    expect(approveNote).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: '确认批准' }))
+    await waitFor(() => expect(mDecide).toHaveBeenCalledWith('ap-1', 'approve', ''))
+  })
+
+  it('决定的记录写明谁批准或驳回、何时、批注或理由（决定人不带 user: 前缀）；收回没有决定人，只写时刻', () => {
+    const { rerender } = renderPanel(
+      item({ status: 'rejected', note: '不允许改生产数据', decided_by: 'user:admin', decided_at: '2026-12-05T08:05:00Z' }),
+    )
+    expect(screen.getByText(/^admin 驳回于 .+：不允许改生产数据$/)).toBeInTheDocument()
+
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ApprovalPanel approval={item({ status: 'withdrawn', decided_at: '2026-12-05T08:06:00Z' })} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByText(/^已收回 · .+$/)).toBeInTheDocument()
+    expect(screen.getByText('已收回')).toBeInTheDocument()
   })
 
   it('已处理、已收回与任务已结束的审批不再给决定按钮', () => {

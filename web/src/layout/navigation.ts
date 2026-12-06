@@ -29,7 +29,7 @@ export interface NavItem {
   icon: ComponentType<{ className?: string }>
   /** 高亮判定前缀（子路由聚合），缺省用 to */
   match?: string
-  /** 条目上的计数角标（如待处理的审批数），缺省不显示 */
+  /** 条目上的计数角标（如待批准的审批数），缺省不显示 */
   badge?: 'pendingApprovals'
 }
 
@@ -54,7 +54,7 @@ export const NAV_GROUPS: NavGroup[] = [
       // 任务是对话的上游容器（批次 → 任务 → 对话），置于对话之上。
       { to: '/tasks', label: '任务', icon: ListChecks },
       { to: '/conversations/direct', label: '对话', icon: MessageSquare, match: '/conversations' },
-      // 审批：执行者按审批规则发起的申请，跨任务处理；角标是待处理数。
+      // 审批：智能体按审批规则发起的申请，跨任务处理；角标是待批准数。
       { to: '/approvals', label: '审批', icon: Stamp, badge: 'pendingApprovals' },
       { to: '/findings', label: '发现', icon: Bug },
       { to: '/traffic', label: '代理流量', icon: Activity },

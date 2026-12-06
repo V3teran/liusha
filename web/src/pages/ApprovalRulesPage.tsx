@@ -63,8 +63,8 @@ export function ApprovalRulesPage() {
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-4xl flex-col gap-3 px-6 py-6">
           <p className="text-xs text-text-secondary">
-            执行者在做符合规则的操作之前会停下来申请批准，批准后系统按申请原样执行。没有规则时智能体完全自主运行；
-            规则写得越具体，打扰越少。
+            执行者在做符合规则的操作之前会停下来申请批准，批准后系统按申请原样执行；评估者复现之前会核对假设的复现配方，含规则所指操作的同样先申请。
+            没有规则时智能体完全自主运行；规则写得越具体，打扰越少。
           </p>
           {editing === 'new' && <RuleEditor rule={null} onDone={() => setEditing(null)} />}
           {q.isLoading ? (

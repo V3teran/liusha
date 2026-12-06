@@ -1,8 +1,9 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { usePendingApprovalCount } from './useGovernanceQueries'
 
-// 审批的桌面通知：控制台标签页在后台时，有新的待处理审批就弹系统通知。默认关闭，由人在
-// 「审批」页打开（浏览器要先授权）。待处理数靠轮询（没有全局推送），数量变多才通知。
+// 审批的桌面通知：控制台标签页在后台时，有新的待批准审批就弹系统通知。默认关闭，由人在
+// 「审批」页打开（浏览器要先授权）。待批准数靠轮询（没有全局推送），数量变多才通知——所以
+// 那条查询在后台也照常轮询（见 usePendingApprovalCount），否则人在后台时拿不到新数、通知不弹。
 
 const STORAGE_KEY = 'liusha.approval-notifications'
 const listeners = new Set<() => void>()
@@ -36,7 +37,7 @@ export function useApprovalNotificationsEnabled(): { supported: boolean; enabled
   return { supported: supported(), enabled, set }
 }
 
-/** 挂在外壳上：待处理数变多、标签页在后台时弹一条系统通知。 */
+/** 挂在外壳上：待批准数变多、标签页在后台时弹一条系统通知。 */
 export function useApprovalNotifications() {
   const { data: count } = usePendingApprovalCount()
   const { enabled } = useApprovalNotificationsEnabled()
@@ -45,8 +46,9 @@ export function useApprovalNotifications() {
     if (count === undefined) return
     const previous = last.current
     last.current = count
+    // 第一次拿到的数只记下基线，不通知：打开控制台时已经压着的申请不算「新来的」
     if (!enabled || previous === undefined || count <= previous || !document.hidden) return
-    const n = new Notification('有新的审批待处理', { body: `待处理 ${count} 项`, tag: 'liusha-approvals' })
+    const n = new Notification('有新的审批待批准', { body: `待批准 ${count} 项`, tag: 'liusha-approvals' })
     n.onclick = () => {
       window.focus()
       window.location.assign('/approvals')

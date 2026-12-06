@@ -170,6 +170,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                     <button
                       type="button"
                       onClick={() => setSteering('constraints')}
+                      aria-label="修改批次约束"
                       className="flex-shrink-0 cursor-pointer text-text-tertiary underline-offset-2 transition-colors hover:text-accent hover:underline"
                     >
                       修改
@@ -178,7 +179,11 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                 </Kv>
                 {task.pending_approvals > 0 && (
                   <Kv k="审批">
-                    <Link to="/approvals" className="text-xs text-status-warning underline-offset-2 hover:underline">
+                    {/* 落点按任务限定：只看这个任务的审批（与从对话、漏洞出发的跳转同一规则） */}
+                    <Link
+                      to={`/approvals?task=${task.id}`}
+                      className="text-xs text-status-warning underline-offset-2 hover:underline"
+                    >
                       待批准 {task.pending_approvals}
                     </Link>
                   </Kv>

@@ -129,7 +129,7 @@ export function AppShell() {
   )
 }
 
-/** 审批的桌面通知（登录之后才挂：待处理数要鉴权才读得到）。 */
+/** 审批的桌面通知（登录之后才挂：待批准数要鉴权才读得到）。 */
 function ApprovalNotifier() {
   useApprovalNotifications()
   return null
