@@ -8,28 +8,38 @@ import (
 	"github.com/V3teran/liusha/internal/registry"
 )
 
-// 会作用到外部的工具（registry.Acting）各自说出一次调用要做的操作：审批规则按它匹配，「是不是
-// 同一个操作」按它比。超时、标签、分页这类不改变「做了什么」的参数不计入操作。
+// 工具的一次调用整理成操作：审批规则按它匹配，「是不是同一个操作」按它比。会作用到外部的工具
+// （registry.Acting）各自说出操作，超时、标签、分页这类不改变「做了什么」的参数不计入；其余工具
+// 的操作是参数原样（审批的门按 registry.ParamOperation 整理）。
 
-// actingTools 是会作用到外部的工具：参数 schema 与不计入操作的参数。规则页与规则校验据它知道
-// 能对哪些工具、哪些参数写规则。用哪个身份（identity）与会话头一样是会话材料、不计入操作：复现
-// 配方不带身份（重放按凭证库注入会话），执行者发请求时指定了身份的，照原样复现的那一次也必须是
-// 同一个操作（实测执行者以匿名身份登录、评估者照配方复现，因多了一个身份参数被当成另一个操作又问了一次人）。
-var actingTools = []struct {
+// catalogTools 是本包的全部工具（执行者与评估者能调用的工具，审批规则能写的也是这些）：参数
+// schema 与不计入操作的参数，按规则页下拉框的先后排（要先问人的几乎都是命令，排第一）。规则页与
+// 规则校验据它知道能对哪些工具、哪些参数写规则。用哪个身份（identity）与会话头一样是会话材料、
+// 不计入操作：复现配方不带身份（重放按凭证库注入会话），执行者发请求时指定了身份的，照原样复现的
+// 那一次也必须是同一个操作（实测执行者以匿名身份登录、评估者照配方复现，因多了一个身份参数被当成
+// 另一个操作又问了一次人）。
+var catalogTools = []struct {
 	name   string
 	schema json.RawMessage
 	omit   []string
 }{
-	{httpreplay.RequestTool, httpRequestSchema, []string{"timeout_seconds", "identity"}},
 	{"command_run", runCommandSchema, []string{"timeout_seconds", "tag"}},
-	{"browser_drive", browserDriveSchema, []string{"timeout_ms", "timeout_seconds", "identity"}},
+	{httpreplay.RequestTool, httpRequestSchema, []string{"timeout_seconds", "identity"}},
+	{BrowserDrive, browserDriveSchema, []string{"timeout_ms", "timeout_seconds", "identity"}},
 	{"web_fetch", webFetchSchema, []string{"offset"}},
+	{"web_search", webSearchSchema, nil},
+	{"credential_read", readCredentialsSchema, nil},
+	{"credential_write", writeCredentialSchema, nil},
+	{"traffic_list", listTrafficSchema, nil},
+	{"traffic_view", viewTrafficSchema, nil},
+	{"skill_read", readSkillSchema, nil},
+	{"corpus_search", searchCorpusSchema, nil},
 }
 
-// OperationCatalog 返回会作用到外部的工具与它们操作的参数（审批规则只能写这些）。
+// OperationCatalog 返回审批规则能写的工具与它们操作的参数。
 func OperationCatalog() []registry.OperationSpec {
-	out := make([]registry.OperationSpec, 0, len(actingTools))
-	for _, t := range actingTools {
+	out := make([]registry.OperationSpec, 0, len(catalogTools))
+	for _, t := range catalogTools {
 		spec, err := registry.ParamSpec(t.name, t.schema, t.omit...)
 		if err != nil {
 			panic(fmt.Sprintf("tools: %v", err)) // schema 是编译进程序的常量，测试保证可解析
@@ -40,7 +50,7 @@ func OperationCatalog() []registry.OperationSpec {
 }
 
 func omitted(tool string) []string {
-	for _, t := range actingTools {
+	for _, t := range catalogTools {
 		if t.name == tool {
 			return t.omit
 		}

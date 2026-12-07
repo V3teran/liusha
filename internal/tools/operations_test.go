@@ -12,26 +12,19 @@ import (
 	"github.com/V3teran/liusha/internal/registry"
 )
 
-// 会作用到外部的工具都实现了 registry.Acting，工具目录与它们一一对应。
+// 会作用到外部的工具都实现了 registry.Acting（按各自的统一写法说出操作）；只读工具不是，它们的
+// 操作是参数原样（工具目录与 BuildTools 的一致性见 TestFunctionToolCatalogSync）。
 func TestActingToolsImplementActing(t *testing.T) {
 	deps := Deps{StepToolTimeoutSeconds: 60, OutputWindowBytes: 65536}
-	acting := []registry.Tool{
+	for _, tl := range []registry.Tool{
 		newHTTPRequestTool(deps),
 		newCommandRunTool(deps, time.Minute),
 		newBrowserDriveTool(deps, time.Minute),
 		newWebFetchTool(deps, time.Minute),
-	}
-	var names []string
-	for _, tl := range acting {
+	} {
 		_, ok := tl.(registry.Acting)
 		assert.True(t, ok, "%s 是会作用到外部的工具", tl.Name())
-		names = append(names, tl.Name())
 	}
-	var catalog []string
-	for _, s := range OperationCatalog() {
-		catalog = append(catalog, s.Tool)
-	}
-	assert.ElementsMatch(t, names, catalog)
 
 	_, ok := any(newSkillReadTool(nil, time.Second)).(registry.Acting)
 	assert.False(t, ok, "只读工具不是会作用到外部的工具")
@@ -48,6 +41,7 @@ func TestOperationCatalog(t *testing.T) {
 			fields[s.Tool] = append(fields[s.Tool], f.Name)
 		}
 	}
+	assert.Equal(t, "command_run", OperationCatalog()[0].Tool, "规则页下拉框的第一个（新触发条件的缺省）")
 	assert.Equal(t, []string{"body", "headers", "method", "url"}, fields["http_request"])
 	assert.Equal(t, []string{"command"}, fields["command_run"])
 	assert.Equal(t, []string{"url"}, fields["web_fetch"])

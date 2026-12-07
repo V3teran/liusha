@@ -306,7 +306,7 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 	reproReg := d.reproRegistry()
 
 	// 工具注册表 + 拦截器链：遥测（tool_invocation 落库 + 活动打点）、时间线（工具过程事件进会话），
-	// 以及审批的门（会作用到外部的工具调用执行之前拿审批规则比对，排在最里层——遥测与时间线
+	// 以及审批的门（执行者与评估者的工具调用执行之前拿审批规则比对，排在最里层——遥测与时间线
 	// 看到的是它的结论）。
 	activity := executor.NewActivityTracker() // 动作进展：工具调用结束与推理步完成都记一次，看门狗据此判停摆
 	reg := registry.New()

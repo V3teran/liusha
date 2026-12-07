@@ -80,12 +80,37 @@ func TestApprovalGateInterceptor(t *testing.T) {
 	rejected := approval.Request{ID: "ap-2", Status: approval.StatusRejected, DecidedAt: &decidedAt, Operations: []registry.Operation{rmOp()},
 		RuleCode: "H1", RuleName: "删文件", Note: "别删"}
 
-	t.Run("只读工具直通，不看角色也不看规则", func(t *testing.T) {
-		res, runs := callThrough(t, approval.Gate{Rules: func(context.Context) ([]approval.Rule, error) {
-			return nil, errors.New("不该读规则")
-		}}, constants.AgentCodePlanner, echoTool{}, `{}`)
-		assert.Empty(t, res.Error)
-		assert.EqualValues(t, 1, runs)
+	t.Run("规划者与监察者的只读调用直通，不看规则", func(t *testing.T) {
+		for _, agent := range []string{constants.AgentCodePlanner, constants.AgentCodeMonitor} {
+			res, runs := callThrough(t, approval.Gate{Rules: func(context.Context) ([]approval.Rule, error) {
+				return nil, errors.New("不该读规则")
+			}}, agent, echoTool{}, `{}`)
+			assert.Empty(t, res.Error, agent)
+			assert.EqualValues(t, 1, runs, agent)
+		}
+	})
+
+	t.Run("执行者与评估者的只读调用也过门：操作是参数原样", func(t *testing.T) {
+		readRule := approval.Gate{
+			Rules: func(context.Context) ([]approval.Rule, error) {
+				return []approval.Rule{{ID: "r2", Code: "H2", Name: "读密钥", Enabled: true, Triggers: []approval.Trigger{{
+					Tool: echoTool{}.Name(), Conditions: []approval.Condition{{Field: "q", Match: approval.MatchContains, Values: []string{"secret"}}},
+				}}}}, nil
+			},
+			Approvals: func(context.Context) ([]approval.Request, error) { return nil, nil },
+		}
+		for _, agent := range []string{constants.AgentCodeExecutor, constants.AgentCodeEvaluator} {
+			res, runs := callThrough(t, readRule, agent, echoTool{}, `{"q":"secret","n":2}`)
+			assert.Zero(t, runs, agent)
+			require.NotEmpty(t, res.Suspend, agent)
+			var s approval.Suspension
+			require.NoError(t, json.Unmarshal(res.Suspend, &s))
+			assert.Equal(t, []registry.Operation{{Tool: echoTool{}.Name(), Fields: map[string]string{"q": "secret", "n": "2"}}}, s.Operations)
+
+			res, runs = callThrough(t, readRule, agent, echoTool{}, `{"q":"public"}`)
+			assert.Empty(t, res.Suspend, agent)
+			assert.EqualValues(t, 1, runs, agent)
+		}
 	})
 
 	t.Run("规划者与监察者不能做会作用到外部的调用", func(t *testing.T) {

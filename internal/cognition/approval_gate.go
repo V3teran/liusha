@@ -1,5 +1,6 @@
-// approval_gate.go 审批规则在工具链上的执行点。会作用到外部的工具（registry.Acting）每次调用执行
-// 之前，系统把调用整理成操作、过审批的门（approval.Gate）：
+// approval_gate.go 审批规则在工具链上的执行点。执行者与评估者的每次工具调用执行之前，系统把调用
+// 整理成操作（会作用到外部的工具 registry.Acting 按各自的统一写法，其余工具按参数原样，见
+// registry.ParamOperation）、过审批的门（approval.Gate）：
 //
 //   - 照常做：没有比中任何规则，或比中规则的操作人在本任务里批准过；
 //   - 停下来问人：有比中规则、人还没决定过的操作——挂起本次运行（registry.ToolResult.Suspend），
@@ -37,15 +38,24 @@ func newApprovalGate(gate approval.Gate, logger zerolog.Logger) *approvalGate {
 // interceptor 返回接进工具链的拦截器。
 func (g *approvalGate) interceptor() registry.Interceptor {
 	return func(ctx context.Context, tool registry.Tool, args []byte, next registry.ExecuteFunc) (registry.ToolResult, error) {
-		acting, ok := tool.(registry.Acting)
-		if !ok {
-			return next(ctx, tool, args)
-		}
+		acting, isActing := tool.(registry.Acting)
 		agent := AgentFromContext(ctx)
 		if agent != constants.AgentCodeExecutor && agent != constants.AgentCodeEvaluator {
-			return registry.ToolResult{Error: fmt.Sprintf("这次调用没有执行：%s 会作用到外部，只有执行者与评估者的运行可以做这类调用。", tool.Name())}, nil
+			// 规划者与监察者停不下来等人批准，审批规则不管它们；会作用到外部的调用它们本就不能做
+			if isActing {
+				return registry.ToolResult{Error: fmt.Sprintf("这次调用没有执行：%s 会作用到外部，只有执行者与评估者的运行可以做这类调用。", tool.Name())}, nil
+			}
+			return next(ctx, tool, args)
 		}
-		ops, err := acting.Operations(args)
+		var ops []registry.Operation
+		var err error
+		if isActing {
+			ops, err = acting.Operations(args)
+		} else {
+			var op registry.Operation
+			op, err = registry.ParamOperation(tool.Name(), args)
+			ops = []registry.Operation{op}
+		}
 		if err != nil {
 			// 参数取不出来，工具自己也执行不了：交给它按自己的写法报错
 			return next(ctx, tool, args)
