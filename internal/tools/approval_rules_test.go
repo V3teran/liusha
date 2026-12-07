@@ -18,16 +18,20 @@ func TestBuiltinApprovalRulesNormalize(t *testing.T) {
 	rules := builtin.ApprovalRules()
 	require.NotEmpty(t, rules)
 	for _, r := range rules {
-		d, err := approval.RuleDraft{Name: r.Name, Description: r.Description, Triggers: r.Triggers, Enabled: r.Enabled}.
+		d, err := approval.RuleDraft{Name: r.Name, Description: r.Description, Triggers: r.Triggers, Enabled: true}.
 			Normalize(OperationCatalog())
 		require.NoError(t, err, r.Code)
 		assert.Equal(t, r.Triggers, d.Triggers, "%s：出厂内容已是归一后的写法（同步按原文比哈希）", r.Code)
 	}
 	var total []approval.Rule
 	for _, r := range rules {
-		total = append(total, approval.Rule{Name: r.Name, Description: r.Description, Enabled: r.Enabled})
+		total = append(total, approval.Rule{Name: r.Name, Description: r.Description, Enabled: true})
 	}
-	assert.NoError(t, approval.CheckRulesTotal(total, approval.RuleDraft{}), "启用的出厂规则合计不超上限")
+	assert.NoError(t, approval.CheckRulesTotal(total, approval.RuleDraft{}), "出厂规则合计不超上限")
+}
+
+func seedRule(r builtin.ApprovalRule) approval.Rule {
+	return approval.Rule{Code: r.Code, Name: r.Name, Triggers: r.Triggers, Enabled: true}
 }
 
 // builtinRule 按 code 取出厂规则（不存在即失败）。
@@ -35,7 +39,7 @@ func builtinRule(t *testing.T, code string) approval.Rule {
 	t.Helper()
 	for _, r := range builtin.ApprovalRules() {
 		if r.Code == code {
-			return approval.Rule{Code: r.Code, Name: r.Name, Triggers: r.Triggers, Enabled: r.Enabled}
+			return seedRule(r)
 		}
 	}
 	t.Fatalf("没有出厂规则 %s", code)
@@ -124,7 +128,6 @@ func TestBuiltinApprovalRulesMatch(t *testing.T) {
 	}
 	for _, tc := range cases {
 		r := builtinRule(t, tc.code)
-		assert.True(t, r.Enabled, "%s 出厂启用", tc.code)
 		for _, cmd := range tc.match {
 			assert.True(t, matchesAny(r, commandOps(t, cmd)), "%s 应拦下：%s", tc.code, cmd)
 		}
@@ -133,26 +136,12 @@ func TestBuiltinApprovalRulesMatch(t *testing.T) {
 		}
 	}
 
-	// 删库删表对任意工具、任意参数都作数：请求正文里编码过的写法解开之后照样拦下
-	destroy := builtinRule(t, "destroy-data")
-	assert.True(t, matchesAny(destroy, httpOps(t, map[string]any{
-		"url": "http://127.0.0.1/q", "method": "POST", "body": "q=1;DROP%20TABLE%20users",
-	})), "请求正文里的 DROP TABLE")
-	assert.True(t, matchesAny(destroy, httpOps(t, map[string]any{
-		"url": "http://127.0.0.1/q?x=1%253BTRUNCATE%2520TABLE%2520logs",
-	})), "网址里编码了两遍的 TRUNCATE TABLE")
-	assert.False(t, matchesAny(destroy, httpOps(t, map[string]any{
-		"url": "http://127.0.0.1/q?id=1%27%20OR%201%3D1--",
-	})), "普通注入探测不拦")
 }
 
-// 出厂即停用的规则：删除类请求。启用之后拦 DELETE 方法与删除类接口，不拦普通读取。
-func TestBuiltinApprovalRuleDeleteRequests(t *testing.T) {
-	r := builtinRule(t, "delete-requests")
-	assert.False(t, r.Enabled, "出厂停用")
-	assert.True(t, matchesAny(r, httpOps(t, map[string]any{"url": "http://127.0.0.1/api/users/1", "method": "delete"})))
-	assert.True(t, matchesAny(r, httpOps(t, map[string]any{"url": "http://127.0.0.1/user/delete?id=1", "method": "POST"})))
-	assert.True(t, matchesAny(r, httpOps(t, map[string]any{"url": "http://127.0.0.1/api/remove-user/1"})))
-	assert.False(t, matchesAny(r, httpOps(t, map[string]any{"url": "http://127.0.0.1/api/users/1"})))
-	assert.False(t, matchesAny(r, httpOps(t, map[string]any{"url": "http://127.0.0.1/api/users", "method": "POST"})))
+// 出厂规则只拦 command_run：发请求不拦，哪怕请求里写着 DROP TABLE、方法是 DELETE。
+func TestBuiltinApprovalRulesSkipRequests(t *testing.T) {
+	ops := httpOps(t, map[string]any{"url": "http://127.0.0.1/api/users/1", "method": "DELETE", "body": "q=1;DROP TABLE users"})
+	for _, r := range builtin.ApprovalRules() {
+		assert.False(t, matchesAny(seedRule(r), ops), "%s 不应拦请求", r.Code)
+	}
 }

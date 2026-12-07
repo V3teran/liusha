@@ -1,22 +1,24 @@
 import { Plus, X } from 'lucide-react'
-import type { OperationField, OperationSpec, RuleMatch, RuleTrigger } from '@/api/governance'
+import type { OperationSpec, RuleMatch, RuleTrigger } from '@/api/governance'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
-import { ToggleChip } from '@/components/ui/ToggleChip'
-import { TEXTAREA_CLASS } from '@/components/ui/control'
+import { TEXTAREA_CLASS, controlClass } from '@/components/ui/control'
 import { cn } from '@/lib/utils'
-import { MATCH_LABEL, toolOptionLabel } from './approvalText'
+import { MATCH_LABEL } from './approvalText'
 
-// 审批规则的触发条件编辑器：满足任意一条触发条件即拦；一条触发条件 = 工具（可任意）+ 参数条件
-// （全部满足；不加 = 这个工具的每一次操作）；一个参数条件 = 参数（可任意）+ 匹配方式 + 若干个值
-// （任一个相符即满足）。参数有固定取值且匹配方式是「是」时从取值里点选，其余每行写一个值。
-// 上限与后端 approval.RuleDraft.Normalize 一致；值的写法（正则写得对不对、取值合不合法）由后端
-// 校验，报错原样显示在表单下方。
+// 审批规则的触发条件编辑器：满足任意一条触发条件即拦；一条触发条件 = 工具（空 = 任意工具）+ 参数
+// 条件（全部满足；不加 = 这个工具的每一次操作）；一个参数条件 = 参数（空 = 任意参数）+ 匹配方式 +
+// 若干个值（每行一个，任一个相符即满足）。工具与参数由人照工具名、参数名填写；填的名字对照工具
+// 目录即时检查，值的写法（正则、取值）由后端 approval.RuleDraft.Normalize 校验，报错显示在表单下方。
 
 export const MAX_TRIGGERS = 10
 export const MAX_CONDITIONS = 10
 export const MAX_VALUES = 30
 export const MAX_VALUE_RUNES = 500
+
+/** 新触发条件的缺省写法：要先问人的几乎都是命令。 */
+const DEFAULT_TOOL = 'command_run'
+const DEFAULT_FIELD = 'command'
 
 export interface ConditionDraft {
   key: string
@@ -37,12 +39,18 @@ export interface TriggerDraft {
 let seq = 0
 const nextKey = () => `d${++seq}`
 
-export function newCondition(): ConditionDraft {
-  return { key: nextKey(), field: '', match: 'contains', text: '' }
+function newCondition(field = ''): ConditionDraft {
+  return { key: nextKey(), field, match: 'contains', text: '' }
+}
+
+/** 只有一个参数的工具，新参数条件直接写那个参数（command_run 即 command）。 */
+function onlyField(catalog: OperationSpec[], tool: string): string {
+  const fields = catalog.find((s) => s.tool === tool)?.fields ?? []
+  return fields.length === 1 ? fields[0].name : ''
 }
 
 export function newTrigger(): TriggerDraft {
-  return { key: nextKey(), tool: '', conditions: [newCondition()] }
+  return { key: nextKey(), tool: DEFAULT_TOOL, conditions: [newCondition(DEFAULT_FIELD)] }
 }
 
 /** 一个参数条件的值：每行一个，空行不算；除正则外去掉首尾空白（与后端归一同一口径）。 */
@@ -66,10 +74,11 @@ export function toDrafts(triggers: RuleTrigger[]): TriggerDraft[] {
 export function fromDrafts(drafts: TriggerDraft[]): RuleTrigger[] {
   return drafts.map((t) => {
     const trigger: RuleTrigger = {}
-    if (t.tool) trigger.tool = t.tool
+    const tool = t.tool.trim()
+    if (tool) trigger.tool = tool
     if (t.conditions.length > 0) {
       trigger.conditions = t.conditions.map((c) => ({
-        ...(c.field ? { field: c.field } : {}),
+        ...(c.field.trim() ? { field: c.field.trim() } : {}),
         match: c.match,
         values: conditionValues(c),
       }))
@@ -78,37 +87,28 @@ export function fromDrafts(drafts: TriggerDraft[]): RuleTrigger[] {
   })
 }
 
-/** 写到能提交的程度：至少一条触发条件，每个参数条件都有值、值的个数与长度在上限内。 */
-export function triggersProblem(drafts: TriggerDraft[]): string | null {
+/**
+ * 写到能提交的程度：至少一条触发条件；工具与参数是工具目录里有的（目录还没取到时不查）；每个参数
+ * 条件都有值、值的个数与长度在上限内。
+ */
+export function triggersProblem(drafts: TriggerDraft[], catalog: OperationSpec[]): string | null {
   if (drafts.length === 0) return '至少一条触发条件'
   for (const [i, t] of drafts.entries()) {
+    const tool = t.tool.trim()
+    const spec = catalog.find((s) => s.tool === tool)
+    if (tool && catalog.length > 0 && !spec) return `触发条件 ${i + 1}：没有工具 ${tool}`
     for (const [j, c] of t.conditions.entries()) {
-      const values = conditionValues(c)
       const where = `触发条件 ${i + 1} 的参数条件 ${j + 1}`
+      const field = c.field.trim()
+      if (field && !tool) return `${where}：任意工具只能写任意参数`
+      if (field && spec && !spec.fields.some((f) => f.name === field)) return `${where}：${tool} 没有参数 ${field}`
+      const values = conditionValues(c)
       if (values.length === 0) return `${where} 缺少值`
       if (values.length > MAX_VALUES) return `${where} 至多 ${MAX_VALUES} 个值`
       if (values.some((v) => [...v].length > MAX_VALUE_RUNES)) return `${where} 有值超过 ${MAX_VALUE_RUNES} 字`
     }
   }
   return null
-}
-
-function fieldOf(catalog: OperationSpec[], tool: string, field: string): OperationField | undefined {
-  return catalog.find((s) => s.tool === tool)?.fields.find((f) => f.name === field)
-}
-
-/** 点选模式：参数有固定取值，且匹配方式是「是」。 */
-function pickable(f: OperationField | undefined, match: RuleMatch): f is OperationField & { values: string[] } {
-  return match === 'is' && !!f?.values && f.values.length > 0
-}
-
-/** 进入点选模式时只留取值里有的值（换成取值的写法），其余模式原样保留。 */
-function settle(c: ConditionDraft, f: OperationField | undefined): ConditionDraft {
-  if (!pickable(f, c.match)) return c
-  const kept = conditionValues(c)
-    .map((v) => f.values.find((x) => x.toLowerCase() === v.toLowerCase()))
-    .filter((v): v is string => !!v)
-  return { ...c, text: [...new Set(kept)].join('\n') }
 }
 
 const VALUE_HINT: Record<RuleMatch, string> = {
@@ -126,8 +126,7 @@ export function TriggersEditor({
   value: TriggerDraft[]
   onChange: (next: TriggerDraft[]) => void
 }) {
-  const setTrigger = (key: string, patch: (t: TriggerDraft) => TriggerDraft) =>
-    onChange(value.map((t) => (t.key === key ? patch(t) : t)))
+  const setTrigger = (key: string, next: TriggerDraft) => onChange(value.map((t) => (t.key === key ? next : t)))
 
   return (
     <div className="flex flex-col gap-2">
@@ -139,7 +138,7 @@ export function TriggersEditor({
             catalog={catalog}
             trigger={t}
             removable={value.length > 1}
-            onChange={(next) => setTrigger(t.key, () => next)}
+            onChange={(next) => setTrigger(t.key, next)}
             onRemove={() => onChange(value.filter((x) => x.key !== t.key))}
           />
         </div>
@@ -170,37 +169,22 @@ function TriggerBlock({
   onRemove: () => void
 }) {
   const n = index + 1
-  const spec = catalog.find((s) => s.tool === t.tool)
-  // 换工具：新工具没有的参数退回任意参数，再按新参数整理一遍值
-  const setTool = (tool: string) => {
-    const nextSpec = catalog.find((s) => s.tool === tool)
-    onChange({
-      ...t,
-      tool,
-      conditions: t.conditions.map((c) => {
-        const field = nextSpec?.fields.some((f) => f.name === c.field) ? c.field : ''
-        return settle({ ...c, field }, fieldOf(catalog, tool, field))
-      }),
-    })
-  }
+  const spec = catalog.find((s) => s.tool === t.tool.trim())
   const setCondition = (key: string, patch: Partial<ConditionDraft>) =>
-    onChange({
-      ...t,
-      conditions: t.conditions.map((c) => (c.key === key ? settle({ ...c, ...patch }, fieldOf(catalog, t.tool, patch.field ?? c.field)) : c)),
-    })
+    onChange({ ...t, conditions: t.conditions.map((c) => (c.key === key ? { ...c, ...patch } : c)) })
 
   return (
     <div role="group" aria-label={`触发条件 ${n}`} className="flex flex-col gap-2 rounded-lg border border-border bg-surface-2/50 p-3">
       <div className="flex items-center gap-2">
         <span className="text-xs text-text-secondary">工具</span>
-        <Select size="sm" aria-label={`触发条件 ${n} 的工具`} className="w-56" value={t.tool} onChange={(e) => setTool(e.target.value)}>
-          <option value="">任意工具</option>
-          {catalog.map((s) => (
-            <option key={s.tool} value={s.tool}>
-              {toolOptionLabel(s.tool)}
-            </option>
-          ))}
-        </Select>
+        <input
+          aria-label={`触发条件 ${n} 的工具`}
+          className={controlClass('sm', 'w-56 font-mono')}
+          value={t.tool}
+          spellCheck={false}
+          placeholder="任意工具"
+          onChange={(e) => onChange({ ...t, tool: e.target.value })}
+        />
         {removable && (
           <Button size="xs" variant="ghost" className="ml-auto" aria-label={`删掉触发条件 ${n}`} onClick={onRemove}>
             <X />
@@ -221,14 +205,14 @@ function TriggerBlock({
       ))}
 
       {t.conditions.length === 0 && (
-        <p className="text-xs text-status-warning">{t.tool || '任意工具'} 的每次操作都会被拦</p>
+        <p className="text-xs text-status-warning">{t.tool.trim() || '任意工具'} 的每次操作都会被拦</p>
       )}
       {t.conditions.length < MAX_CONDITIONS && (
         <Button
           size="xs"
           variant="ghost"
           className="self-start"
-          onClick={() => onChange({ ...t, conditions: [...t.conditions, newCondition()] })}
+          onClick={() => onChange({ ...t, conditions: [...t.conditions, newCondition(onlyField(catalog, t.tool.trim()))] })}
         >
           <Plus />
           加参数条件
@@ -248,39 +232,27 @@ function ConditionRow({
 }: {
   label: string
   first: boolean
-  /** 选中的工具；任意工具时没有，只能写任意参数 */
+  /** 填的工具在目录里时有：参数的说明取自它 */
   spec?: OperationSpec
   condition: ConditionDraft
   onChange: (patch: Partial<ConditionDraft>) => void
   onRemove: () => void
 }) {
-  const field = spec?.fields.find((f) => f.name === c.field)
-  const picked = conditionValues(c)
-  const togglePick = (v: string) => {
-    const on = picked.some((p) => p.toLowerCase() === v.toLowerCase())
-    const next = on ? picked.filter((p) => p.toLowerCase() !== v.toLowerCase()) : [...picked, v]
-    onChange({ text: next.join('\n') })
-  }
+  const field = spec?.fields.find((f) => f.name === c.field.trim())
+  const values = conditionValues(c)
   return (
     <div role="group" aria-label={label} className="flex flex-col gap-1.5 rounded-md border border-border bg-surface p-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <span className="w-4 text-xs text-text-tertiary">{first ? '当' : '且'}</span>
-        <Select
-          size="sm"
+        <input
           aria-label="参数"
-          className="w-44"
+          className={controlClass('sm', 'w-44 font-mono')}
           value={c.field}
-          disabled={!spec}
-          title={spec ? field?.description : '任意工具只能选任意参数'}
+          spellCheck={false}
+          placeholder="任意参数"
+          title={field?.description}
           onChange={(e) => onChange({ field: e.target.value })}
-        >
-          <option value="">任意参数</option>
-          {spec?.fields.map((f) => (
-            <option key={f.name} value={f.name}>
-              {f.name}
-            </option>
-          ))}
-        </Select>
+        />
         <Select size="sm" aria-label="匹配方式" className="w-28" value={c.match} onChange={(e) => onChange({ match: e.target.value as RuleMatch })}>
           {(['is', 'contains', 'regex'] as const).map((m) => (
             <option key={m} value={m}>
@@ -292,28 +264,16 @@ function ConditionRow({
           <X />
         </Button>
       </div>
-      {pickable(field, c.match) ? (
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="值">
-          {field.values.map((v) => (
-            <ToggleChip key={v} mono pressed={picked.some((p) => p.toLowerCase() === v.toLowerCase())} onClick={() => togglePick(v)}>
-              {v}
-            </ToggleChip>
-          ))}
-        </div>
-      ) : (
-        <>
-          <textarea
-            aria-label="值"
-            className={cn(TEXTAREA_CLASS, 'font-mono text-xs')}
-            rows={Math.min(Math.max(picked.length, 1) + 1, 6)}
-            value={c.text}
-            spellCheck={false}
-            placeholder={c.match === 'regex' ? '如：\\brm\\s+-rf\\s+/' : c.match === 'contains' ? '如：DROP TABLE' : '如：DELETE'}
-            onChange={(e) => onChange({ text: e.target.value })}
-          />
-          <p className="text-xs text-text-tertiary">{VALUE_HINT[c.match]}</p>
-        </>
-      )}
+      <textarea
+        aria-label="值"
+        className={cn(TEXTAREA_CLASS, 'font-mono text-xs')}
+        rows={Math.min(Math.max(values.length, 1) + 1, 6)}
+        value={c.text}
+        spellCheck={false}
+        placeholder={c.match === 'regex' ? '如：\\brm\\s+-rf\\s+/' : c.match === 'contains' ? '如：DROP TABLE' : '如：reboot'}
+        onChange={(e) => onChange({ text: e.target.value })}
+      />
+      <p className="text-xs text-text-tertiary">{VALUE_HINT[c.match]}</p>
     </div>
   )
 }

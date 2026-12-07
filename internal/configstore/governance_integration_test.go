@@ -130,7 +130,7 @@ func TestApprovalRules_TriggersValidatedAgainstCatalog(t *testing.T) {
 	}
 }
 
-// 出厂规则同步进表：全部写入、出厂即停用的写成停用；再同步不重复写、不改回用户的启停。改过的
+// 出厂规则同步进表：全部写入、都启用；再同步不重复写、不改回用户的启停。改过的
 // 标为改过、同步不覆盖；删除的留标记（不生效、同步不补回），可恢复成出厂内容。自建规则没有
 // 标识（code 为空），同步不碰它。
 func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
@@ -175,20 +175,17 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	for _, seed := range seeds {
 		seedDescription[seed.Code] = seed.Description
 		r, ok := got[seed.Code]
-		if !ok || !r.Builtin || r.Modified || r.Deleted || r.Name != seed.Name || r.Enabled != seed.Enabled {
+		if !ok || !r.Builtin || r.Modified || r.Deleted || r.Name != seed.Name || !r.Enabled {
 			t.Fatalf("出厂规则 %s 写入不符: %+v", seed.Code, r)
 		}
-	}
-	if got["delete-requests"].Enabled {
-		t.Fatal("出厂即停用的规则写成停用")
 	}
 	if c := got["custom"]; c.ID != custom.ID || c.Builtin || c.Name != "自建" {
 		t.Fatalf("自建规则不受同步影响: %+v", c)
 	}
 
-	// 用户启用出厂即停用的规则：内容没改，不算改过；再同步不改回停用、不重复写入
-	dr := got["delete-requests"]
-	if _, err := s.UpdateApprovalRule(ctx, dr.ID, approval.RuleDraft{Name: dr.Name, Description: dr.Description, Triggers: dr.Triggers, Enabled: true}); err != nil {
+	// 用户停用一条出厂规则：内容没改，不算改过；再同步不改回启用、不重复写入
+	pw := got["power-off"]
+	if _, err := s.UpdateApprovalRule(ctx, pw.ID, approval.RuleDraft{Name: pw.Name, Description: pw.Description, Triggers: pw.Triggers, Enabled: false}); err != nil {
 		t.Fatal(err)
 	}
 	// 改过一条出厂规则的说明：标为改过，同步不覆盖
@@ -201,7 +198,7 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	if len(got) != len(seeds)+1 {
 		t.Fatalf("再同步不重复写入: %d 条", len(got))
 	}
-	if r := got["delete-requests"]; !r.Enabled || r.Modified {
+	if r := got["power-off"]; r.Enabled || r.Modified {
 		t.Fatalf("用户的启停不被同步改回，只改启停不算改过: %+v", r)
 	}
 	if r := got["flood"]; !r.Modified || r.Description != "改过的说明" {

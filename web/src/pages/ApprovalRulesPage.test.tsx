@@ -117,7 +117,7 @@ describe('ApprovalRulesPage', () => {
     await waitFor(() => expect(mRestore).toHaveBeenCalledWith('r-4'))
   })
 
-  it('新建：选工具、参数与匹配方式，逐行写值；有固定取值的参数选「是」时点选；保存提交结构化的触发条件', async () => {
+  it('新建：工具与参数自己填（缺省 command_run 的 command），逐行写值；保存提交结构化的触发条件', async () => {
     const user = userEvent.setup()
     mList.mockResolvedValue([])
     renderPage()
@@ -126,26 +126,27 @@ describe('ApprovalRulesPage', () => {
     await user.type(screen.getByLabelText('名称'), '格式化磁盘')
     await user.type(screen.getByLabelText(/^说明/), '整块盘的数据会被抹掉')
 
-    // 第一条：command_run 的 command 匹配正则 mkfs 或 wipefs
+    // 第一条：缺省就是 command_run 的 command，参数的说明在悬停提示里
     const t1 = await screen.findByRole('group', { name: '触发条件 1' })
-    await user.selectOptions(within(t1).getByLabelText('触发条件 1 的工具'), 'command_run')
-    await user.selectOptions(within(t1).getByLabelText('参数'), 'command')
+    expect(within(t1).getByLabelText('触发条件 1 的工具')).toHaveValue('command_run')
+    expect(within(t1).getByLabelText('参数')).toHaveValue('command')
     expect(within(t1).getByLabelText('参数')).toHaveAttribute('title', '要执行的命令')
     await user.selectOptions(within(t1).getByLabelText('匹配方式'), 'regex')
     await user.type(within(t1).getByLabelText('值'), 'mkfs{Enter}wipefs')
 
-    // 第二条：http_request 的 method 是 DELETE（固定取值，点选）
+    // 第二条：自己填另一个工具与参数
     await user.click(screen.getByRole('button', { name: '加触发条件' }))
     const t2 = screen.getByRole('group', { name: '触发条件 2' })
-    await user.selectOptions(within(t2).getByLabelText('触发条件 2 的工具'), 'http_request')
-    await user.selectOptions(within(t2).getByLabelText('参数'), 'method')
+    const tool2 = within(t2).getByLabelText('触发条件 2 的工具')
+    await user.clear(tool2)
+    await user.type(tool2, 'http_request')
+    const field2 = within(t2).getByLabelText('参数')
+    await user.clear(field2)
+    await user.type(field2, 'method')
     await user.selectOptions(within(t2).getByLabelText('匹配方式'), 'is')
-    expect(within(t2).queryByRole('textbox', { name: '值' })).toBeNull()
-    const save = screen.getByRole('button', { name: '保存' })
-    expect(save).toBeDisabled()
-    await user.click(within(t2).getByRole('button', { name: 'DELETE' }))
+    await user.type(within(t2).getByLabelText('值'), 'DELETE')
 
-    await user.click(save)
+    await user.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() =>
       expect(mCreate).toHaveBeenCalledWith({
         name: '格式化磁盘',
@@ -160,15 +161,34 @@ describe('ApprovalRulesPage', () => {
     )
   })
 
-  it('任意工具只能写任意参数；去掉全部参数条件时提示这个工具的每一次操作都会拦', async () => {
+  it('填的工具或参数不在工具目录里、任意工具配了参数时不能保存；去掉全部参数条件时提示每次操作都会拦', async () => {
     const user = userEvent.setup()
     mList.mockResolvedValue([])
     renderPage()
     await user.click(await screen.findByRole('button', { name: '新建' }))
+    await user.type(screen.getByLabelText('名称'), '测试')
+    await user.type(screen.getByLabelText(/^说明/), '测试')
     const t1 = await screen.findByRole('group', { name: '触发条件 1' })
-    expect(within(t1).getByLabelText('参数')).toBeDisabled()
+    await user.type(within(t1).getByLabelText('值'), 'reboot')
+    const save = screen.getByRole('button', { name: '保存' })
+    expect(save).toBeEnabled()
+
+    const tool = within(t1).getByLabelText('触发条件 1 的工具')
+    await user.type(tool, 'x')
+    expect(screen.getByText('触发条件 1：没有工具 command_runx')).toBeInTheDocument()
+    expect(save).toBeDisabled()
+
+    await user.clear(tool)
+    expect(screen.getByText('触发条件 1 的参数条件 1：任意工具只能写任意参数')).toBeInTheDocument()
+
+    await user.type(tool, 'command_run')
+    const field = within(t1).getByLabelText('参数')
+    await user.type(field, 's')
+    expect(screen.getByText('触发条件 1 的参数条件 1：command_run 没有参数 commands')).toBeInTheDocument()
+
     await user.click(within(t1).getByRole('button', { name: '删掉触发条件 1 的参数条件 1' }))
-    expect(within(t1).getByText('任意工具 的每次操作都会被拦')).toBeInTheDocument()
+    expect(within(t1).getByText('command_run 的每次操作都会被拦')).toBeInTheDocument()
+    expect(save).toBeEnabled()
   })
 
   it('编辑：带着原来的触发条件与启用状态整体提交', async () => {

@@ -43,12 +43,11 @@ var scenarioFS embed.FS
 //go:embed approval_rules.yaml
 var approvalRulesYAML []byte
 
-// ApprovalRule 是一条出厂审批规则。Code 是同步用的标识（定了不改）；适用于全部任务。
+// ApprovalRule 是一条出厂审批规则。Code 是同步用的标识（定了不改）；出厂启用、适用于全部任务。
 type ApprovalRule struct {
 	Code        string             `yaml:"code"`
 	Name        string             `yaml:"name"`
 	Description string             `yaml:"description"`
-	Enabled     bool               `yaml:"enabled"`
 	Triggers    []approval.Trigger `yaml:"triggers"`
 }
 

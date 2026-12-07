@@ -195,7 +195,7 @@ function RuleEditor({ rule, onDone }: { rule: ApprovalRule | null; onDone: () =>
   const togglePick = (code: string) =>
     setPicked((cur) => ((cur ?? []).includes(code) ? (cur ?? []).filter((c) => c !== code) : [...(cur ?? []), code]))
   const scoped = picked !== null
-  const problem = triggersProblem(triggers)
+  const problem = triggersProblem(triggers, catalog.data ?? [])
   const canSubmit = name.trim() !== '' && description.trim() !== '' && problem === null && (!scoped || picked.length > 0)
   const submit = () =>
     save.mutate(
@@ -239,13 +239,7 @@ function RuleEditor({ rule, onDone }: { rule: ApprovalRule | null; onDone: () =>
       </label>
       <fieldset className="flex flex-col gap-1.5">
         <legend className={`mb-1.5 ${FIELD_LABEL_CLASS}`}>触发条件（满足任一即拦）</legend>
-        {catalog.isLoading ? (
-          <LoadingState className="py-4" />
-        ) : catalog.isError ? (
-          <ErrorState className="py-4" message={errorText(catalog.error, '读取工具清单失败')} onRetry={() => void catalog.refetch()} />
-        ) : (
-          <TriggersEditor catalog={catalog.data ?? []} value={triggers} onChange={setTriggers} />
-        )}
+        <TriggersEditor catalog={catalog.data ?? []} value={triggers} onChange={setTriggers} />
       </fieldset>
       <fieldset className="flex flex-col gap-1.5">
         <legend className={FIELD_LABEL_CLASS}>适用范围</legend>

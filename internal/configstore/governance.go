@@ -181,7 +181,7 @@ func BuiltinApprovalRules() []approval.RuleSeed {
 	src := builtin.ApprovalRules()
 	out := make([]approval.RuleSeed, len(src))
 	for i, r := range src {
-		out[i] = approval.RuleSeed{Code: r.Code, Name: r.Name, Description: r.Description, Enabled: r.Enabled, Triggers: r.Triggers}
+		out[i] = approval.RuleSeed{Code: r.Code, Name: r.Name, Description: r.Description, Triggers: r.Triggers}
 	}
 	return out
 }

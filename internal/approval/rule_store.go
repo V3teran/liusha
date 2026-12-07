@@ -182,7 +182,6 @@ type RuleSeed struct {
 	Code        string
 	Name        string
 	Description string
-	Enabled     bool
 	Triggers    []Trigger
 }
 
@@ -218,47 +217,17 @@ func (s *RuleStore) Restore(ctx context.Context, r Rule, seeds []RuleSeed) error
 }
 
 // SyncBuiltins 把出厂规则同步进表（见 internal/builtinsync）：用户没改过的跟随新版，改过的不动，
-// 删除的不补回。出厂即停用的规则在第一次写入之后停用，之后启停由用户决定。
+// 删除的不补回。出厂规则写入时启用，之后启停由用户决定。
 func (s *RuleStore) SyncBuiltins(ctx context.Context, seeds []RuleSeed) ([]builtinsync.Action, error) {
 	rows := make([]builtinsync.SeedRow, len(seeds))
-	disabled := map[string]bool{}
 	for i, seed := range seeds {
 		row, err := seed.row()
 		if err != nil {
 			return nil, err
 		}
 		rows[i] = row
-		if !seed.Enabled {
-			disabled[seed.Code] = true
-		}
 	}
-	done, err := builtinsync.Sync(ctx, s.pool, ruleTable, rows, nil)
-	if err != nil {
-		return nil, err
-	}
-	inserted := map[string]bool{}
-	for _, a := range done {
-		if a.Op == builtinsync.OpInsert && disabled[a.Code] {
-			inserted[a.Code] = true
-		}
-	}
-	if len(inserted) == 0 {
-		return done, nil
-	}
-	all, err := s.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range all {
-		if r.SeedCode == nil || !inserted[*r.SeedCode] {
-			continue
-		}
-		d := RuleDraft{Name: r.Name, Description: r.Description, Triggers: r.Triggers, Scenarios: r.Scenarios}
-		if _, err := s.Update(ctx, r.ID, d); err != nil {
-			return nil, fmt.Errorf("停用出厂即停用的审批规则 %s: %w", *r.SeedCode, err)
-		}
-	}
-	return done, nil
+	return builtinsync.Sync(ctx, s.pool, ruleTable, rows, nil)
 }
 
 // Querier 是 ReferencingRules 需要的查询能力（场景删除的事务）。

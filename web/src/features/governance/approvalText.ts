@@ -9,19 +9,6 @@ export const REQUESTER_LABEL: Record<ApprovalRequester, string> = { executor: '�
 
 export const MATCH_LABEL: Record<RuleMatch, string> = { is: '是', contains: '包含', regex: '匹配正则' }
 
-/** 会作用到外部的工具做的是什么事（选择框里跟在工具名后面，给不熟悉工具名的人看）。 */
-const TOOL_HINT: Record<string, string> = {
-  http_request: '发请求',
-  command_run: '跑命令',
-  browser_drive: '开浏览器',
-  web_fetch: '抓网页',
-}
-
-/** 工具在选择框里的写法：「command_run（跑命令）」；不认识的工具只写名字。 */
-export function toolOptionLabel(tool: string): string {
-  return TOOL_HINT[tool] ? `${tool}（${TOOL_HINT[tool]}）` : tool
-}
-
 /** 一条触发条件读成一句：「command_run 的 command 匹配正则 a 或 b，且 …」。 */
 export function describeTrigger(t: RuleTrigger): string {
   const tool = t.tool || '任意工具'
