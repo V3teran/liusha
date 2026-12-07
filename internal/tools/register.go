@@ -44,6 +44,10 @@ func BuildTools(deps Deps, names []string) []registry.Tool {
 	if deps.WebFetch != nil {
 		add(newWebFetchTool(deps, constants.ToolTimeoutLong))
 	}
+	// 工具调用记录：读别的智能体已经取回的完整内容，只读本任务的记录
+	if deps.Invocations != nil {
+		add(newInvocationReadTool(deps, constants.ToolTimeoutQuick))
+	}
 
 	// traffic（读取可能较慢，replay 更慢且不安全）
 	if deps.ProxyStore != nil || deps.AgentStore != nil {

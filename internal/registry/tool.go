@@ -15,8 +15,13 @@ import (
 
 // ToolResult 是工具执行的返回值。Error 非空时 Output 通常为空。
 type ToolResult struct {
+	// Output 是交给模型的文本：模型只看得到它。
 	Output string
 	Error  string // 工具错误的人类可读文本（非 Go error，不中断 ReAct 循环）
+	// Full 是这次调用不分段、不截短时会交给模型的完整输出：工具只把其中一段交给模型时填（长网页
+	// 只交一段：Full 是带说明行的整页）。它不进模型的上下文，只进工具调用记录——智能体按那次调用的
+	// 编号读它（invocation_read），别人已经取回的内容不必重新去取。没填时记录里存的就是 Output。
+	Full string
 	// Suspend 非空表示工具要求挂起本次运行、等外部输入后再接着跑：运行时执行完同一步的其余
 	// 调用后结束循环（不请模型收尾），这个调用的结果不写进历史。内容原样交给调用方
 	// （ReActResult.Suspension.Payload），说明它在等什么；Output 只是给审计与时间线看的说明。

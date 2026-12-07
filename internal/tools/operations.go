@@ -33,6 +33,7 @@ var catalogTools = []struct {
 	{"credential_write", writeCredentialSchema, nil},
 	{"traffic_list", listTrafficSchema, nil},
 	{"traffic_view", viewTrafficSchema, nil},
+	{InvocationRead, invocationReadSchema, []string{"offset", "limit", "query"}},
 	{"skill_read", readSkillSchema, nil},
 	{"corpus_search", searchCorpusSchema, nil},
 }

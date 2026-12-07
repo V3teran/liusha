@@ -65,6 +65,7 @@ func (h *Handler) runCognition(
 			WebSearch:              webSearch,
 			CodeSearch:             codeSearch,
 			WebFetch:               h.WebFetch,
+			Invocations:            h.ToolCalls,
 			ProxyStore:             h.ProxyStore,
 			AgentStore:             h.AgentStore,
 			Creds:                  h.Creds,

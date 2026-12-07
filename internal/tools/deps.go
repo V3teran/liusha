@@ -2,7 +2,7 @@
 // 角色专属工具（planner 的 graph_read、monitor 的 decision_publish、evaluator 的
 // repro_replay 等）在各角色包内自建。
 //
-// 工具按功能域分文件：credentials / corpus / websearch / codesearch / webfetch / traffic / sandbox / skill。
+// 工具按功能域分文件：credentials / corpus / websearch / codesearch / webfetch / traffic / sandbox / skill / invocation。
 // register.go 提供 RegisterAll 一次性注入所有工具到 registry.ToolRegistry。
 package tools
 
@@ -41,12 +41,14 @@ type Deps struct {
 	WebSearch  Searcher
 	CodeSearch Searcher
 	// WebFetch 取回公开网页的正文（只取公开网络）；nil 时 web_fetch 不注册。
-	WebFetch   WebFetcher
-	ProxyStore *traffic.ProxyStore
-	AgentStore *traffic.AgentStore
-	Creds      credential.Provider
-	Sandbox    CommandRunner // 沙盒命令执行（command_run / browser_drive）；nil 时这两个工具不注册
-	Skills     skill.Reader  // skill 渐进式加载（按 agent.skills 建的白名单视图；nil 不注册 skill_read）
+	WebFetch WebFetcher
+	// Invocations 是工具调用记录的读取面：invocation_read 据它读某一次调用留下的完整输出；nil 时不注册。
+	Invocations InvocationReader
+	ProxyStore  *traffic.ProxyStore
+	AgentStore  *traffic.AgentStore
+	Creds       credential.Provider
+	Sandbox     CommandRunner // 沙盒命令执行（command_run / browser_drive）；nil 时这两个工具不注册
+	Skills      skill.Reader  // skill 渐进式加载（按 agent.skills 建的白名单视图；nil 不注册 skill_read）
 
 	// StepToolTimeoutSeconds 是 command_run 的超时钳制上限秒（runtime.step_tool_timeout_seconds：
 	// 配置里的出厂值或页面上的热改值，任务开始时快照）。注册表级超时与 LLM 自传 timeout_seconds

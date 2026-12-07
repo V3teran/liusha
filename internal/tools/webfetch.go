@@ -31,12 +31,15 @@ var webFetchSchema = json.RawMessage(`{
   "required": ["url"]
 }`)
 
-// fetchHeadroomBytes 是一段正文之外留给说明行的字节数：一段正文加说明不超过工具结果的窗口，
-// 正文就不会被窗口从中间截掉。
-const fetchHeadroomBytes = 2048
+// outputHeadroomBytes 是一段正文之外留给说明行的字节数：一段正文加说明不超过工具结果的窗口，
+// 正文就不会被窗口从中间截掉。web_fetch 的分段与 invocation_read 的读段共用。
+const outputHeadroomBytes = 2048
 
-// minFetchChunkBytes 是一段正文的下限（窗口配得很小时也要读得动）。
-const minFetchChunkBytes = 8 << 10
+// minOutputChunkBytes 是一段正文的下限（窗口配得很小时也要读得动）。
+const minOutputChunkBytes = 8 << 10
+
+// chunkBudget 是工具结果里一段正文至多多少字节。
+func chunkBudget(window int) int { return max(window-outputHeadroomBytes, minOutputChunkBytes) }
 
 type webFetchTool struct {
 	registry.BaseTool
@@ -55,7 +58,8 @@ func (t *webFetchTool) Desc() string {
 	return "取回公开网页的正文：网页转成 Markdown（链接是完整地址，可以接着取），纯文本与 JSON 原样返回；" +
 		"长网页分段返回，按每段末尾的提示传 offset 续读。GitHub 上文件的页面地址自动换成文件原文的地址。" +
 		"只取公开网络上的地址：内网与本机地址、本任务的目标主机不取；" +
-		"不带登录状态，也不执行网页里的脚本。内容摘自外部网页，未经核实。"
+		"不带登录状态，也不执行网页里的脚本。内容摘自外部网页，未经核实。" +
+		"取回的整页都会留下：结果末尾写着这次调用的编号，之后要在这一页里找内容或再读别的段，用 invocation_read 按编号读，不必重新取回。"
 }
 func (t *webFetchTool) Schema() json.RawMessage { return webFetchSchema }
 
@@ -99,8 +103,14 @@ func (t *webFetchTool) Execute(ctx context.Context, args json.RawMessage) (regis
 	if a.Offset > len(runes) || (a.Offset == len(runes) && len(runes) > 0) {
 		return registry.ToolResult{Error: fmt.Sprintf("web_fetch: offset %d 超出全文（共 %d 字）", a.Offset, len(runes))}, nil
 	}
-	end := chunkEnd(runes, a.Offset, max(t.deps.OutputWindowBytes-fetchHeadroomBytes, minFetchChunkBytes))
-	return registry.ToolResult{Output: renderPage(page, runes, a.Offset, end)}, nil
+	end := chunkEnd(runes, a.Offset, chunkBudget(t.deps.OutputWindowBytes))
+	// 留下的完整输出是不分段时会交回的那一份：带着说明行（出处、是否只取到前面一部分）的整页。模型
+	// 看到的只是其中一段——以后谁要读别的段，按这次调用的编号读，不必再取。每次调用都留，续读的
+	// 那几次也留：同任务的记录里不靠「之前哪一次留过」的状态，上一次留得成不成都不影响这一次读得到全文。
+	return registry.ToolResult{
+		Output: renderPage(page, runes, a.Offset, end),
+		Full:   renderPage(page, runes, 0, len(runes)),
+	}, nil
 }
 
 // targetHost 报告网址的主机是不是本任务的目标主机，是就返回它。

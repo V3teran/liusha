@@ -1,13 +1,11 @@
 package toolinvocation
 
 import (
-	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // 截断落在多字节字符中间时退回到字符边界，不能留下半个字符。
@@ -21,31 +19,82 @@ func TestTruncateUTF8_KeepsRuneBoundary(t *testing.T) {
 	}
 }
 
-// 预览超过上限时留开头与结尾、中间写明省略多少字节：结尾是命令结果里退出码、完整输出路径所在。
-// 合法 UTF-8 清洗后原样保留，不能被误当成其它编码转写成乱码。
-func TestPreview_KeepsHeadAndTailWithOmissionNote(t *testing.T) {
-	out := "## [1] 诱饵 flag 常自带标记词，勿当战利品提交\n" + strings.Repeat("页面注释中出现的串", 600)
+// 输出没超过留存上限时一字不改地留下——结尾的退出码、文件路径都在。
+func TestKeepOutput_UnderLimitKeepsEverything(t *testing.T) {
+	out := "## [1] 开头\n" + strings.Repeat("页面注释中出现的串", 2000) + "\n[exit 0] 完整输出: /out/a.txt"
 
-	got := preview(out)
+	got, truncated := keepOutput(out)
 
-	assert.True(t, utf8.ValidString(got))
-	assert.LessOrEqual(t, len(got), previewMax)
-	i := strings.Index(got, "…（中间省略 ")
-	require.Greater(t, i, 0, "中间应有省略说明: %q", got[:80])
-	j := strings.Index(got[i:], " 字节）…")
-	require.GreaterOrEqual(t, j, 0)
-	j += i + len(" 字节）…")
-	head, note, tail := got[:i], got[i:j], got[j:]
-	assert.True(t, strings.HasPrefix(out, head), "说明之前应是原文的前缀")
-	assert.True(t, strings.HasSuffix(out, tail), "说明之后应是原文的结尾")
-	omitted, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(note, "…（中间省略 "), " 字节）…"))
-	require.NoError(t, err)
-	assert.Equal(t, len(out)-len(head)-len(tail), omitted, "说明里的省略量对得上")
+	assert.Equal(t, out, got)
+	assert.Zero(t, truncated)
 }
 
 // 真正不合法的字节只替换掉坏字节，其余内容保留。
-func TestPreview_InvalidBytesReplaced(t *testing.T) {
-	got := preview("前缀\xff\xfe后缀")
+func TestKeepOutput_InvalidBytesReplaced(t *testing.T) {
+	got, _ := keepOutput("前缀\xff\xfe后缀")
 
 	assert.Equal(t, "前缀�后缀", got)
+}
+
+// 超过留存上限时留下开头，没存的字节数如实报出；截断落在多字节字符中间时退回到字符边界。
+func TestKeepOutput_OverLimitTruncatesAndReports(t *testing.T) {
+	old := maxOutputBytes
+	maxOutputBytes = 10
+	t.Cleanup(func() { maxOutputBytes = old })
+
+	out := strings.Repeat("诱", 8) + " 尾巴"
+	got, truncated := keepOutput(out)
+
+	assert.True(t, utf8.ValidString(got), "不能留下半个字符")
+	assert.True(t, strings.HasPrefix(out, got), "留下的应是原文的开头")
+	assert.Equal(t, int64(len(out)-len(got)), truncated, "没存的字节数对得上")
+	assert.Positive(t, truncated)
+}
+
+// 参数摘要取值、按书写顺序、不带键名；续读与分页的参数不进摘要，同一份内容的前后几次调用才认得出是同一份。
+// 超过上限的截到上限（落在字符边界上）并以省略号收尾。
+func TestArgsBrief(t *testing.T) {
+	long := strings.Repeat("echo a; ", 60) // 480 字节，超过上限
+	cases := []struct {
+		name, args, want string
+	}{
+		{"按书写顺序取值", `{"url":"https://a.example/x","offset":100}`, "https://a.example/x"},
+		{"分页参数不计入", `{"query":"tomcat cve","page":2}`, "tomcat cve"},
+		{"数字与布尔原样", `{"top_k":5,"debug":true}`, "5 true"},
+		{"长的截到上限", `{"command":"` + long + `"}`, long[:argsBriefMaxBytes] + "…"},
+		{"不是对象时原样截短", `[1,2,3]`, "[1,2,3]"},
+		{"空值不占位", `{"url":"https://a.example","tag":""}`, "https://a.example"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ArgsBrief([]byte(tc.args)))
+		})
+	}
+}
+
+// 摘要截到上限时落在字符边界上。
+func TestArgsBrief_TruncatesOnRuneBoundary(t *testing.T) {
+	got := ArgsBrief([]byte(`{"command":"` + strings.Repeat("中", 300) + `"}`))
+
+	assert.Len(t, []rune(strings.TrimSuffix(got, "…")), argsBriefMaxBytes/3)
+	assert.True(t, utf8.ValidString(got))
+}
+
+// 完全解析不出参数的值时摘要为空：清单里那一行只有工具名与字数，照样认得出。
+func TestArgsBrief_NothingToShowIsEmpty(t *testing.T) {
+	assert.Empty(t, ArgsBrief([]byte(`{"url":`)))
+}
+
+// 清洗坏字节会让内容变长：没超上限的原文清洗后可能超了，留下的一样不超上限。
+func TestKeepOutput_CleaningCanPushOverLimit(t *testing.T) {
+	old := maxOutputBytes
+	maxOutputBytes = 10
+	t.Cleanup(func() { maxOutputBytes = old })
+
+	out := strings.Repeat("a", 9) + "\xff" // 10 字节；坏字节换成 3 字节的替换字符后是 12 字节
+	got, truncated := keepOutput(out)
+
+	assert.LessOrEqual(t, len(got), 10)
+	assert.True(t, utf8.ValidString(got))
+	assert.Positive(t, truncated)
 }

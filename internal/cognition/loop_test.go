@@ -18,7 +18,7 @@ func TestIntersectPlannerSafeTools(t *testing.T) {
 		{"nil 默认拒绝", nil, []string{}},
 		{"空名单为空集", []string{}, []string{}},
 		{"全部 = 安全集全部", []string{"*"},
-			[]string{"progress_evaluate", "graph_read", "corpus_search", "web_search", "web_fetch", "code_search"}},
+			[]string{"progress_evaluate", "graph_read", "corpus_search", "web_search", "web_fetch", "code_search", "invocation_read"}},
 		{"执行面工具被挡下", []string{"corpus_search", "command_run", "http_request", "credential_read", "traffic_list"},
 			[]string{"corpus_search"}},
 		{"公开资料工具放行", []string{"web_search", "web_fetch", "browser_drive"}, []string{"web_search", "web_fetch"}},

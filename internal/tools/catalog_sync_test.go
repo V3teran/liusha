@@ -15,6 +15,7 @@ import (
 	"github.com/V3teran/liusha/internal/search"
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/task"
+	"github.com/V3teran/liusha/internal/toolinvocation"
 	"github.com/V3teran/liusha/internal/traffic"
 	"github.com/V3teran/liusha/internal/webfetch"
 )
@@ -55,6 +56,18 @@ func (noOpWebFetch) Fetch(context.Context, string) (webfetch.Page, error) {
 	return webfetch.Page{}, nil
 }
 
+type noOpInvocations struct{}
+
+func (noOpInvocations) Read(context.Context, string, int64, int, int) (toolinvocation.OutputSlice, error) {
+	return toolinvocation.OutputSlice{}, nil
+}
+func (noOpInvocations) Search(context.Context, string, int64, string, int) (toolinvocation.OutputSearch, error) {
+	return toolinvocation.OutputSearch{}, nil
+}
+func (noOpInvocations) ListByTool(context.Context, string, string, int) ([]toolinvocation.Summary, error) {
+	return nil, nil
+}
+
 // TestFunctionToolCatalogSync 防漂移：registry.FunctionToolCatalog（前端工具目录
 // 事实源，经 toolstore.Reconcile 入库）与 BuildTools 实际构造集严格双向一致。
 // evaluator 包本地注册的 repro_replay 以白名单追加比对。
@@ -71,6 +84,7 @@ func TestFunctionToolCatalogSync(t *testing.T) {
 		WebSearch:              noOpSearcher{},
 		CodeSearch:             noOpSearcher{},
 		WebFetch:               noOpWebFetch{},
+		Invocations:            noOpInvocations{},
 		Sandbox:                noOpSandbox{},
 		StepToolTimeoutSeconds: 1800,
 		OutputWindowBytes:      65536,

@@ -9,6 +9,7 @@ const (
 	CatCorpus      FunctionToolCategory = "corpus"
 	CatWeb         FunctionToolCategory = "web"
 	CatTraffic     FunctionToolCategory = "traffic"
+	CatInvocations FunctionToolCategory = "invocations"
 	CatSandbox     FunctionToolCategory = "sandbox"
 	CatSkill       FunctionToolCategory = "skill"
 	CatExplore     FunctionToolCategory = "explore"
@@ -26,6 +27,8 @@ func (c FunctionToolCategory) Name() string {
 		return "公开资料"
 	case CatTraffic:
 		return "流量分析"
+	case CatInvocations:
+		return "调用记录"
 	case CatSandbox:
 		return "沙箱执行"
 	case CatSkill:
@@ -57,6 +60,7 @@ var FunctionToolCatalog = []FunctionToolMeta{
 	{"web_fetch", CatWeb, "取回公开网页的正文：网页转成 Markdown、长网页分段读。只取公开网络，不取内网与本机地址，也不取任务的目标主机。"},
 	{"traffic_list", CatTraffic, "列出本次任务范围内的历史 HTTP 流量摘要，可按 method/path/status 等过滤。"},
 	{"traffic_view", CatTraffic, "取单条历史流量的完整 raw HTTP 请求+响应（headers/body 全量）。"},
+	{"invocation_read", CatInvocations, "读本任务里某一次工具调用的完整输出（如一整个网页）：别的智能体已经取回的资料按调用编号读、按词定位，不必重新去取。"},
 	{"http_request", CatTraffic, "发完整 HTTP 请求（自动注入凭证库身份、保留会话 cookie、抓流落库），漏洞复现配方的采集前端。"},
 	{"command_run", CatSandbox, "在沙箱内执行完整 shell 命令（管道/重定向/环境变量），跑外部 CLI 工具。"},
 	{"browser_drive", CatSandbox, "用真实 chromium 浏览器操作目标页面（登录/点击/读 DOM/跑 JS），复用登录态。"},

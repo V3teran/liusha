@@ -35,7 +35,6 @@ import (
 	"github.com/V3teran/liusha/internal/repro"
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/task"
-	"github.com/V3teran/liusha/internal/toolinvocation"
 	"github.com/V3teran/liusha/internal/tools/manifest"
 )
 
@@ -85,7 +84,7 @@ type Deps struct {
 	ClaimSink         evaluator.ClaimSink
 
 	// 遥测与任务控制面后端
-	ToolCalls *toolinvocation.Store
+	ToolCalls ToolCallRecorder
 	Tasks     *task.Store
 	// Runs 是 agent_run 的行面：任务行监视据此发现本 run 已被恢复监控回收（nil = 不监视，只供
 	// 不经 runner 的调用方测试使用）。
@@ -428,11 +427,12 @@ func (d *Deps) reproRegistry() *repro.Registry {
 	return repro.NewRegistry()
 }
 
-// plannerSafeTools 是规划者可持有的 function 工具上界：读图面、查知识库、检索与读取公开资料——
-// 都不作用到任务目标（web_fetch 不取目标主机）。对目标发请求、跑命令、读写凭证与流量这类执行面的
-// 工具不在其中：规划者决定做什么，执行者去做。上界不等于出厂装配，出厂装配哪些见规划者的配置。
+// plannerSafeTools 是规划者可持有的 function 工具上界：读图面、查知识库、检索与读取公开资料、读本任务
+// 的调用记录——都不作用到任务目标（web_fetch 不取目标主机）。对目标发请求、跑命令、读写凭证与流量
+// 这类执行面的工具不在其中：规划者决定做什么，执行者去做。上界不等于出厂装配，出厂装配哪些见规划者
+// 的配置。
 // 新增规划安全工具必须在此显式登记——这是角色边界的代码化。
-var plannerSafeTools = []string{"progress_evaluate", "graph_read", "corpus_search", "web_search", "web_fetch", "code_search"}
+var plannerSafeTools = []string{"progress_evaluate", "graph_read", "corpus_search", "web_search", "web_fetch", "code_search", "invocation_read"}
 
 // intersectPlannerSafeTools 把声明白名单约束到规划安全工具集内（求交，判定同 allowlist.Allows）：
 // 「全部」= 安全集全部，执行面工具无论怎么配都进不来。图读工具（graph_read /
