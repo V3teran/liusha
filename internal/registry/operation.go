@@ -26,8 +26,8 @@ func (o Operation) Equal(other Operation) bool {
 func (o Operation) Field(name string) string { return o.Fields[name] }
 
 // Acting 是会作用到外部的工具：调用它会对外面的对象或它的环境做出改动、发出请求，而不只是
-// 取回资料。这类工具按各自的统一写法说出操作（其余工具的操作是参数原样，见 ParamOperation），
-// 也只有执行者与评估者的运行可以调用。
+// 读取本地的资料。这类工具按各自的统一写法说出操作（其余工具的操作是参数原样，见 ParamOperation）；
+// 哪些角色能调用、调用之前要过什么门，由使用方决定。
 type Acting interface {
 	Tool
 	// Operations 说出一次调用要对外做的操作。一次调用通常做一件事；也可能做几件（重放一份复现

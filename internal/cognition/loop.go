@@ -306,8 +306,8 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 	reproReg := d.reproRegistry()
 
 	// 工具注册表 + 拦截器链：遥测（tool_invocation 落库 + 活动打点）、时间线（工具过程事件进会话），
-	// 以及审批的门（执行者与评估者的工具调用执行之前拿审批规则比对，排在最里层——遥测与时间线
-	// 看到的是它的结论）。
+	// 以及审批的门（执行者、评估者与规划者的工具调用执行之前拿审批规则比对，排在最里层——遥测与
+	// 时间线看到的是它的结论）。
 	activity := executor.NewActivityTracker() // 动作进展：工具调用结束与推理步完成都记一次，看门狗据此判停摆
 	reg := registry.New()
 	reg.AddInterceptor(d.toolRecordInterceptor(agentRunID, taskID, activity))
@@ -428,9 +428,11 @@ func (d *Deps) reproRegistry() *repro.Registry {
 	return repro.NewRegistry()
 }
 
-// plannerSafeTools 是规划者可持有的 function 工具上界（只读/检索面）。
+// plannerSafeTools 是规划者可持有的 function 工具上界：读图面、查知识库、检索与读取公开资料——
+// 都不作用到任务目标（web_fetch 不取目标主机）。对目标发请求、跑命令、读写凭证与流量这类执行面的
+// 工具不在其中：规划者决定做什么，执行者去做。上界不等于出厂装配，出厂装配哪些见规划者的配置。
 // 新增规划安全工具必须在此显式登记——这是角色边界的代码化。
-var plannerSafeTools = []string{"progress_evaluate", "graph_read", "corpus_search"}
+var plannerSafeTools = []string{"progress_evaluate", "graph_read", "corpus_search", "web_search", "web_fetch", "code_search"}
 
 // intersectPlannerSafeTools 把声明白名单约束到规划安全工具集内（求交，判定同 allowlist.Allows）：
 // 「全部」= 安全集全部，执行面工具无论怎么配都进不来。图读工具（graph_read /
@@ -515,8 +517,8 @@ func (d *Deps) buildExecutorAgent(
 	})
 }
 
-// approvalGate 构造本任务的审批门：规则取适用于本任务的，人的决定取本任务的审批。执行者与评估者
-// 的调用（工具链上）与评估者复现之前的机器预跑都经它。
+// approvalGate 构造本任务的审批门：规则取适用于本任务的，人的决定取本任务的审批。执行者、评估者与
+// 规划者的调用（工具链上）与评估者复现之前的机器预跑都经它。
 func (d *Deps) approvalGate(taskID string) approval.Gate {
 	gate := approval.Gate{Rules: d.ApprovalRules}
 	if d.Graph != nil {
