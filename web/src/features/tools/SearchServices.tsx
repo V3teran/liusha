@@ -99,7 +99,9 @@ export function SearchServices({ target }: { target: SearchTarget }) {
   }
 
   return (
-    <section aria-label="搜索服务" className="overflow-hidden rounded-xl border border-border bg-surface">
+    // shrink-0：详情面板是纵向弹性布局、内容超出时自己滚动；带 overflow-hidden 的子元素会被压扁
+    // （裁掉下半截、面板也滚不到底），卡片要按内容的高度排开
+    <section aria-label="搜索服务" className="shrink-0 overflow-hidden rounded-xl border border-border bg-surface">
       <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
         <div className="min-w-0">
           <h3 className="text-sm font-semibold text-text">搜索服务</h3>
