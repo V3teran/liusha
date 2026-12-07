@@ -125,3 +125,31 @@ func TestSubscribe_ResubscribeDropsL1AndFiresHooks(t *testing.T) {
 		t.Fatal("重连后 L1 应清空")
 	}
 }
+
+// 订阅生效之前的失效广播同样收不到（进程刚启动时订阅还在建立）：首次订阅生效也清掉本进程 L1 里的
+// 条目并交给失效回调，不能只在重连之后才同步。
+func TestSubscribe_FirstSubscriptionDropsL1AndFiresHooks(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	c := New(rdb, 0)
+	fired := make(chan []string, 4)
+	c.OnInvalidate(func(_ context.Context, keys []string) { fired <- keys })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.Fill(ctx, "v", []string{staleKey}) // 订阅建立之前就回填了
+
+	go func() { _ = c.Subscribe(ctx) }()
+	select {
+	case keys := <-fired:
+		if len(keys) != 1 || keys[0] != staleKey {
+			t.Fatalf("订阅生效后应把 L1 里的键交给回调，得 %v", keys)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("订阅生效后未触发失效回调")
+	}
+	if c.L1Has(staleKey) {
+		t.Fatal("订阅生效后 L1 应清空")
+	}
+}

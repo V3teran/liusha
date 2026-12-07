@@ -27,47 +27,42 @@ func newTestCache(t *testing.T) *Cache {
 func TestOnInvalidate_HookFiredWithKeys(t *testing.T) {
 	c := newTestCache(t)
 
-	var (
-		mu      sync.Mutex
-		gotKeys []string
-		fired   = make(chan struct{}, 1)
-	)
-	c.OnInvalidate(func(_ context.Context, keys []string) {
-		mu.Lock()
-		gotKeys = append([]string(nil), keys...)
-		mu.Unlock()
-		select {
-		case fired <- struct{}{}:
-		default:
-		}
-	})
+	fired := make(chan []string, 4)
+	c.OnInvalidate(func(_ context.Context, keys []string) { fired <- keys })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// 订阅生效时的同步会清掉订阅之前回填的条目：先放一个哨兵键，等它被清掉——此后预热的条目
+	// 只会被失效消息清掉。
+	const sentinel = "settingstore:sentinel"
+	c.Fill(ctx, "v", []string{sentinel})
 	go func() { _ = c.Subscribe(ctx) }()
+	select {
+	case keys := <-fired:
+		if len(keys) != 1 || keys[0] != sentinel {
+			t.Fatalf("订阅生效时应清掉哨兵键，得 %v", keys)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("订阅生效后未同步 L1")
+	}
 
-	// 预热 L1，验证失效后被清。
+	// 订阅已生效：预热 L1，验证失效后被清。
 	c.Fill(ctx, "v", []string{"settingstore:proxy_filter"})
 	if !c.L1Has("settingstore:proxy_filter") {
 		t.Fatal("Fill 后 L1 应命中")
 	}
 
-	// 等订阅就绪后广播失效。
-	waitSubscribed(t, c)
 	if err := c.Invalidate(ctx, "settingstore:proxy_filter"); err != nil {
 		t.Fatalf("Invalidate: %v", err)
 	}
 
 	select {
-	case <-fired:
+	case keys := <-fired:
+		if len(keys) != 1 || keys[0] != "settingstore:proxy_filter" {
+			t.Fatalf("回调收到的键列表错: %#v", keys)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("2s 内未触发 OnInvalidate 回调")
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(gotKeys) != 1 || gotKeys[0] != "settingstore:proxy_filter" {
-		t.Fatalf("回调收到的键列表错: %#v", gotKeys)
 	}
 	if c.L1Has("settingstore:proxy_filter") {
 		t.Fatal("失效后 L1 仍命中——evict 未生效")
