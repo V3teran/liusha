@@ -52,8 +52,8 @@ describe('ApprovalPanel', () => {
     renderPanel(item(), true)
     expect(screen.getByText('H1「删除类请求」')).toBeInTheDocument()
     expect(screen.getByText('拦下了执行者')).toBeInTheDocument()
-    expect(screen.getByText('在做的动作：验证删除接口的鉴权')).toBeInTheDocument()
-    expect(screen.getByText('为什么停下：比中 H1「删除类请求」：http_request 的 method 是 DELETE')).toBeInTheDocument()
+    expect(screen.getByText('动作：验证删除接口的鉴权')).toBeInTheDocument()
+    expect(screen.getByText('原因：比中 H1「删除类请求」：http_request 的 method 是 DELETE')).toBeInTheDocument()
     // 操作按参数逐行列出，空值的参数不占行
     expect(screen.getByText('要做的操作')).toBeInTheDocument()
     expect(screen.getByText('DELETE')).toBeInTheDocument()
@@ -68,10 +68,10 @@ describe('ApprovalPanel', () => {
     const user = userEvent.setup()
     renderPanel(item())
     await user.click(screen.getByRole('button', { name: '批准' }))
-    expect(screen.getByText(/批准后系统先执行这一次调用，再让智能体从停下的地方接着做/)).toBeInTheDocument()
+    expect(screen.getByText(/系统执行这次调用，智能体接着做/)).toBeInTheDocument()
     await user.keyboard('{Escape}')
     await user.click(screen.getByRole('button', { name: '驳回' }))
-    expect(screen.getByText(/驳回后这次调用不执行.*评估者被驳回时，这条发现记为无定论/)).toBeInTheDocument()
+    expect(screen.getByText(/这次调用不执行.*评估者被驳回时，这条发现记为无定论/)).toBeInTheDocument()
   })
 
   it('批准可以不写批注；驳回必须写理由', async () => {
@@ -147,8 +147,8 @@ describe('ApprovalPanel', () => {
       }),
     )
     expect(screen.getByText('拦下了评估者')).toBeInTheDocument()
-    expect(screen.getByText('在验证的发现：删除接口未鉴权')).toBeInTheDocument()
-    expect(screen.queryByText(/在做的动作/)).toBeNull()
+    expect(screen.getByText('验证：删除接口未鉴权')).toBeInTheDocument()
+    expect(screen.queryByText(/^动作：/)).toBeNull()
     expect(screen.getByText('command')).toBeInTheDocument()
     expect(screen.getByText('mysql -e "DROP TABLE users"')).toBeInTheDocument()
     expect(screen.queryByText(/配方/)).toBeNull()

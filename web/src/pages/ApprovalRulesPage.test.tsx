@@ -130,12 +130,12 @@ describe('ApprovalRulesPage', () => {
     const t1 = await screen.findByRole('group', { name: '触发条件 1' })
     await user.selectOptions(within(t1).getByLabelText('触发条件 1 的工具'), 'command_run')
     await user.selectOptions(within(t1).getByLabelText('参数'), 'command')
-    expect(within(t1).getByText('command：要执行的命令')).toBeInTheDocument()
+    expect(within(t1).getByLabelText('参数')).toHaveAttribute('title', '要执行的命令')
     await user.selectOptions(within(t1).getByLabelText('匹配方式'), 'regex')
     await user.type(within(t1).getByLabelText('值'), 'mkfs{Enter}wipefs')
 
     // 第二条：http_request 的 method 是 DELETE（固定取值，点选）
-    await user.click(screen.getByRole('button', { name: '再加一条触发条件' }))
+    await user.click(screen.getByRole('button', { name: '加触发条件' }))
     const t2 = screen.getByRole('group', { name: '触发条件 2' })
     await user.selectOptions(within(t2).getByLabelText('触发条件 2 的工具'), 'http_request')
     await user.selectOptions(within(t2).getByLabelText('参数'), 'method')
@@ -168,7 +168,7 @@ describe('ApprovalRulesPage', () => {
     const t1 = await screen.findByRole('group', { name: '触发条件 1' })
     expect(within(t1).getByLabelText('参数')).toBeDisabled()
     await user.click(within(t1).getByRole('button', { name: '删掉触发条件 1 的参数条件 1' }))
-    expect(within(t1).getByText(/任意工具的每一次操作都要先问你/)).toBeInTheDocument()
+    expect(within(t1).getByText('任意工具 的每次操作都会被拦')).toBeInTheDocument()
   })
 
   it('编辑：带着原来的触发条件与启用状态整体提交', async () => {

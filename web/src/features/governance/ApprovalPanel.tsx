@@ -26,8 +26,8 @@ const APPROVAL_STATUS: Record<ApprovalStatus, { label: string; color: string }> 
 }
 
 /** 批准与驳回各自会发生什么（执行者与评估者同一套说法；评估者被驳回的后果另写一句）。 */
-const APPROVE_TEXT = '批准后系统先执行这一次调用，再让智能体从停下的地方接着做；本任务里之后一模一样的操作不再问你。你写的批注会交给智能体参考，不写也行。'
-const REJECT_TEXT = '驳回后这次调用不执行，理由会交给智能体；本任务里同样的操作不再做，也不再问你。评估者被驳回时，这条发现记为无定论。'
+const APPROVE_TEXT = '系统执行这次调用，智能体接着做。本任务里同样的操作不再问。'
+const REJECT_TEXT = '这次调用不执行，理由交给智能体。本任务里同样的操作不再做。评估者被驳回时，这条发现记为无定论。'
 
 /** 要人批准 = 待批准且任务进行中（任务结束后挂着的审批不再需要人处理）。 */
 export function isActionable(a: ApprovalItem): boolean {
@@ -85,9 +85,9 @@ export function ApprovalPanel({
           )}
         </p>
       )}
-      {a.instruction && <p className="text-xs text-text-secondary">在做的动作：{a.instruction}</p>}
-      {a.statement && <p className="text-xs text-text-secondary">在验证的发现：{a.statement}</p>}
-      {a.reason && <p className="whitespace-pre-wrap break-words text-sm text-text">为什么停下：{a.reason}</p>}
+      {a.instruction && <p className="text-xs text-text-secondary">动作：{a.instruction}</p>}
+      {a.statement && <p className="text-xs text-text-secondary">验证：{a.statement}</p>}
+      {a.reason && <p className="whitespace-pre-wrap break-words text-sm text-text">原因：{a.reason}</p>}
       {(a.operations?.length ?? 0) > 0 && <OperationList operations={a.operations!} />}
       {a.call && (
         <details className="rounded-md border border-border px-3 py-1.5">
@@ -174,14 +174,14 @@ function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
         onSubmit={submit}
       >
         <label className="flex flex-col gap-1.5 text-xs font-medium text-text-secondary">
-          {rejecting ? '驳回理由（必填）' : '批注（可不填：你的意见会交给智能体参考）'}
+          {rejecting ? '驳回理由（必填）' : '批注（可选）'}
           <textarea
             className={TEXTAREA_CLASS}
             rows={3}
             value={note}
             maxLength={1000}
             onChange={(e) => setNote(e.target.value)}
-            placeholder={rejecting ? '为什么不允许，智能体据此换一种做法' : '例如：只做这一次，做完先停下汇报'}
+            placeholder={rejecting ? '为什么不允许' : '如：只做这一次，做完先汇报'}
           />
         </label>
       </FormDialog>

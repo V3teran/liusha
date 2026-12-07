@@ -53,17 +53,14 @@ export function ApprovalRulesPage() {
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-4xl flex-col gap-3 px-6 py-6">
-          <p className="text-xs leading-relaxed text-text-secondary">
-            系统在执行者、评估者每次对外做事（发请求、跑命令、开浏览器、抓网页）之前，拿这些规则逐条比，比中了就停下来问你；不调模型，只认规则里写明的。
-            你对一个操作的决定在本任务里一直作数，同样的操作不再问第二遍。出厂带几条拦破坏性操作的规则（如删系统目录、格式化磁盘、关机），可停用、修改。
-          </p>
+          <p className="text-xs text-text-secondary">执行者、评估者对外操作前逐条比对，比中即暂停、等你批准。同一任务里，同样的操作只问一次。</p>
           {editing === 'new' && <RuleEditor rule={null} onDone={() => setEditing(null)} />}
           {q.isLoading ? (
             <LoadingState className="py-12" />
           ) : q.isError ? (
             <ErrorState message={errorText(q.error, '读取审批规则失败')} onRetry={() => void q.refetch()} />
           ) : rules.length === 0 && editing !== 'new' ? (
-            <EmptyState kind="empty" noun="审批规则" hint="点「新建」添加一条：写清哪个工具、参数满足什么条件时要先问你。" />
+            <EmptyState kind="empty" noun="审批规则" hint="点「新建」添加。" />
           ) : (
             rules.map((r) =>
               editing === r.id ? (
@@ -85,6 +82,7 @@ function RuleRow({ rule: r, onEdit }: { rule: ApprovalRule; onEdit: () => void }
   const remove = useDeleteApprovalRule()
   const scenarios = useScenarioOptions()
   const scenarioName = (code: string) => scenarios.data?.find((s) => s.code === code)?.name ?? code
+  const triggers = describeTriggers(r.triggers)
 
   const toggle = (enabled: boolean) =>
     save.mutate(
@@ -98,9 +96,7 @@ function RuleRow({ rule: r, onEdit }: { rule: ApprovalRule; onEdit: () => void }
   const onDelete = async () => {
     const ok = await confirmAction({
       title: `删除审批规则 ${r.code}「${r.name}」？`,
-      message: r.builtin
-        ? '删除后它不再生效，可以在下方「已删除的出厂规则」里恢复。已经发起的审批不受影响。'
-        : '删除后这类操作不再需要你批准；已经发起的审批不受影响。编号不会被复用。',
+      message: r.builtin ? '可在「已删除的出厂规则」中恢复。' : '删除后不可恢复。',
       confirmLabel: '确认删除',
       danger: true,
     })
@@ -131,11 +127,10 @@ function RuleRow({ rule: r, onEdit }: { rule: ApprovalRule; onEdit: () => void }
           )}
         </div>
         <p className="mt-0.5 whitespace-pre-wrap text-sm text-text-secondary">{r.description}</p>
-        <p className="mt-1 break-all text-xs text-text-secondary">
-          <span className="text-text-tertiary">拦：</span>
-          {describeTriggers(r.triggers)}
+        <p className="mt-1 truncate font-mono text-xs text-text-tertiary" title={triggers}>
+          {triggers}
         </p>
-        <p className="mt-1 text-xs text-text-tertiary">适用：{r.scenarios ? r.scenarios.map(scenarioName).join('、') : '全部任务'}</p>
+        {r.scenarios && <p className="mt-1 text-xs text-text-tertiary">仅限：{r.scenarios.map(scenarioName).join('、')}</p>}
       </div>
       <div className="flex flex-shrink-0 items-center gap-1">
         <Switch checked={r.enabled} disabled={save.isPending} aria-label={`${r.enabled ? '停用' : '启用'} ${r.code}`} onCheckedChange={toggle} />
@@ -229,21 +224,21 @@ function RuleEditor({ rule, onDone }: { rule: ApprovalRule | null; onDone: () =>
     >
       <label className={`flex flex-col gap-1.5 ${FIELD_LABEL_CLASS}`}>
         名称
-        <input className={INPUT_CLASS} maxLength={MAX_NAME} value={name} autoFocus placeholder="例如：删库删表" onChange={(e) => setName(e.target.value)} />
+        <input className={INPUT_CLASS} maxLength={MAX_NAME} value={name} autoFocus placeholder="如：删库删表" onChange={(e) => setName(e.target.value)} />
       </label>
       <label className={`flex flex-col gap-1.5 ${FIELD_LABEL_CLASS}`}>
-        说明：为什么这类操作要先问你（智能体也看得到）
+        说明
         <textarea
           className={TEXTAREA_CLASS}
           rows={2}
           maxLength={MAX_DESCRIPTION}
           value={description}
-          placeholder="例如：DROP TABLE、TRUNCATE 这类操作会把数据一次删光，找不回来"
+          placeholder="为什么要先问你，如：DROP TABLE 会删光数据，无法恢复"
           onChange={(e) => setDescription(e.target.value)}
         />
       </label>
       <fieldset className="flex flex-col gap-1.5">
-        <legend className={`mb-1.5 ${FIELD_LABEL_CLASS}`}>什么样的操作要先问你（满足任意一条即停下）</legend>
+        <legend className={`mb-1.5 ${FIELD_LABEL_CLASS}`}>触发条件（满足任一即拦）</legend>
         {catalog.isLoading ? (
           <LoadingState className="py-4" />
         ) : catalog.isError ? (
@@ -253,10 +248,10 @@ function RuleEditor({ rule, onDone }: { rule: ApprovalRule | null; onDone: () =>
         )}
       </fieldset>
       <fieldset className="flex flex-col gap-1.5">
-        <legend className={FIELD_LABEL_CLASS}>适用</legend>
+        <legend className={FIELD_LABEL_CLASS}>适用范围</legend>
         <label className="flex items-center gap-2 text-sm text-text">
-          <Switch checked={!scoped} aria-label="对全部任务生效" onCheckedChange={(all) => setPicked(all ? null : [])} />
-          对全部任务生效
+          <Switch checked={!scoped} aria-label="全部任务" onCheckedChange={(all) => setPicked(all ? null : [])} />
+          全部任务
         </label>
         {scoped && (
           <div className="flex flex-wrap gap-1.5">

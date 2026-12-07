@@ -80,14 +80,14 @@ export function fromDrafts(drafts: TriggerDraft[]): RuleTrigger[] {
 
 /** 写到能提交的程度：至少一条触发条件，每个参数条件都有值、值的个数与长度在上限内。 */
 export function triggersProblem(drafts: TriggerDraft[]): string | null {
-  if (drafts.length === 0) return '至少写一条触发条件'
+  if (drafts.length === 0) return '至少一条触发条件'
   for (const [i, t] of drafts.entries()) {
     for (const [j, c] of t.conditions.entries()) {
       const values = conditionValues(c)
-      const where = `第 ${i + 1} 条触发条件的第 ${j + 1} 个参数条件`
-      if (values.length === 0) return `${where}还没有值`
-      if (values.length > MAX_VALUES) return `${where}的值至多 ${MAX_VALUES} 个`
-      if (values.some((v) => [...v].length > MAX_VALUE_RUNES)) return `${where}有值超过 ${MAX_VALUE_RUNES} 字`
+      const where = `触发条件 ${i + 1} 的参数条件 ${j + 1}`
+      if (values.length === 0) return `${where} 缺少值`
+      if (values.length > MAX_VALUES) return `${where} 至多 ${MAX_VALUES} 个值`
+      if (values.some((v) => [...v].length > MAX_VALUE_RUNES)) return `${where} 有值超过 ${MAX_VALUE_RUNES} 字`
     }
   }
   return null
@@ -112,9 +112,9 @@ function settle(c: ConditionDraft, f: OperationField | undefined): ConditionDraf
 }
 
 const VALUE_HINT: Record<RuleMatch, string> = {
-  is: '每行一个值，不分大小写；写几个就是其中任一个',
-  contains: '每行一段文字，不分大小写；写几段就是含有其中任一段',
-  regex: '每行一个正则，区分大小写（开头写 (?i) 即不分）；写几个就是匹配其中任一个',
+  is: '每行一个，任一相符即可，不分大小写',
+  contains: '每行一段，含任一段即可，不分大小写',
+  regex: '每行一个，任一匹配即可，区分大小写（(?i) 忽略）',
 }
 
 export function TriggersEditor({
@@ -147,7 +147,7 @@ export function TriggersEditor({
       {value.length < MAX_TRIGGERS && (
         <Button size="xs" variant="ghost" className="self-start" onClick={() => onChange([...value, newTrigger()])}>
           <Plus />
-          再加一条触发条件
+          加触发条件
         </Button>
       )}
     </div>
@@ -221,7 +221,7 @@ function TriggerBlock({
       ))}
 
       {t.conditions.length === 0 && (
-        <p className="text-xs text-status-warning">没有参数条件：{t.tool || '任意工具'}的每一次操作都要先问你。</p>
+        <p className="text-xs text-status-warning">{t.tool || '任意工具'} 的每次操作都会被拦</p>
       )}
       {t.conditions.length < MAX_CONDITIONS && (
         <Button
@@ -231,7 +231,7 @@ function TriggerBlock({
           onClick={() => onChange({ ...t, conditions: [...t.conditions, newCondition()] })}
         >
           <Plus />
-          加一个参数条件
+          加参数条件
         </Button>
       )}
     </div>
@@ -271,7 +271,7 @@ function ConditionRow({
           className="w-44"
           value={c.field}
           disabled={!spec}
-          title={spec ? undefined : '任意工具只能对任意参数写条件'}
+          title={spec ? field?.description : '任意工具只能选任意参数'}
           onChange={(e) => onChange({ field: e.target.value })}
         >
           <option value="">任意参数</option>
@@ -292,7 +292,6 @@ function ConditionRow({
           <X />
         </Button>
       </div>
-      {field?.description && <p className="text-xs text-text-tertiary">{field.name}：{field.description}</p>}
       {pickable(field, c.match) ? (
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="值">
           {field.values.map((v) => (
@@ -309,7 +308,7 @@ function ConditionRow({
             rows={Math.min(Math.max(picked.length, 1) + 1, 6)}
             value={c.text}
             spellCheck={false}
-            placeholder={c.match === 'regex' ? '例如：\\brm\\s+-rf\\s+/' : c.match === 'contains' ? '例如：DROP TABLE' : '例如：DELETE'}
+            placeholder={c.match === 'regex' ? '如：\\brm\\s+-rf\\s+/' : c.match === 'contains' ? '如：DROP TABLE' : '如：DELETE'}
             onChange={(e) => onChange({ text: e.target.value })}
           />
           <p className="text-xs text-text-tertiary">{VALUE_HINT[c.match]}</p>

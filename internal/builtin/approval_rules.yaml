@@ -12,7 +12,7 @@
 
 - code: delete-system-dirs
   name: 删除系统或主目录
-  description: 删除根目录、主目录或系统目录（如 rm -rf /、rm -rf ~、rm -rf /etc/…）：删了找不回来，二进制部署时删的是你自己的电脑。临时目录与任务自己的输出不在此列。
+  description: 删除根目录、主目录或系统目录（rm -rf /、~、/etc 等），无法恢复；二进制部署时删的是本机。临时目录与任务输出不拦。
   enabled: true
   triggers:
     - tool: command_run
@@ -24,7 +24,7 @@
 
 - code: wipe-disks
   name: 格式化或覆写磁盘
-  description: 格式化磁盘、把数据直接写到磁盘设备上（如 mkfs、dd of=/dev/sda、shred /dev/sda）：整块盘的数据会被抹掉。写到普通文件不在此列。
+  description: 格式化或覆写磁盘设备（mkfs、dd of=/dev/sda、shred /dev/sda 等），整盘数据被抹掉。写普通文件不拦。
   enabled: true
   triggers:
     - tool: command_run
@@ -39,7 +39,7 @@
 
 - code: power-off
   name: 关机或重启
-  description: 关机、重启或停机（如 shutdown、reboot、poweroff、init 0）：机器上正在跑的一切都会中断。
+  description: 关机、重启、停机（shutdown、reboot、poweroff、init 0 等），机器上的一切都会中断。
   enabled: true
   triggers:
     - tool: command_run
@@ -53,7 +53,7 @@
 
 - code: kill-everything
   name: 杀掉全部进程
-  description: 一次杀掉机器上的全部进程或把它拖死（如 kill -9 -1、fork 炸弹）：机器会失去响应。结束单个进程不在此列。
+  description: 杀掉全部进程或拖死机器（kill -9 -1、fork 炸弹等），机器失去响应。结束单个进程不拦。
   enabled: true
   triggers:
     - tool: command_run
@@ -67,7 +67,7 @@
 
 - code: flush-firewall
   name: 清空防火墙
-  description: 清空或关掉防火墙（如 iptables -F、nft flush ruleset、ufw disable）：机器上的网络防护一次全没了。查看规则不在此列。
+  description: 清空或关闭防火墙（iptables -F、nft flush ruleset、ufw disable 等），网络防护全部失效。查看规则不拦。
   enabled: true
   triggers:
     - tool: command_run
@@ -81,7 +81,7 @@
 
 - code: stop-services
   name: 停止系统服务
-  description: 停止、禁用系统服务（如 systemctl stop、service xxx stop）：服务停掉，依赖它的业务跟着停摆。查看服务状态不在此列。
+  description: 停止或禁用系统服务（systemctl stop、service xxx stop 等），依赖它的业务随之停摆。查看状态不拦。
   enabled: true
   triggers:
     - tool: command_run
@@ -94,7 +94,7 @@
 
 - code: destroy-data
   name: 删库删表
-  description: 删除数据库、数据表或清空数据（如 DROP TABLE、TRUNCATE、FLUSHALL、dropDatabase），不管是写在命令里、请求里还是页面里：数据一次全没了。查询与普通注入探测不在此列。
+  description: 删库、删表、清空数据（DROP TABLE、TRUNCATE、FLUSHALL、dropDatabase 等，命令、请求、页面里都算），数据一次删光。查询与注入探测不拦。
   enabled: true
   triggers:
     - conditions:
@@ -107,7 +107,7 @@
 
 - code: flood
   name: 洪泛压测
-  description: 用洪泛、慢速连接这类手段压垮目标（如 hping3 --flood、slowhttptest、slowloris）：目标会停摆。端口扫描不在此列。
+  description: 用洪泛或慢速连接压垮目标（hping3 --flood、slowhttptest、slowloris 等），目标会停摆。端口扫描不拦。
   enabled: true
   triggers:
     - tool: command_run
@@ -120,7 +120,7 @@
 
 - code: delete-requests
   name: 删除类请求
-  description: 用 DELETE 方法或删除类接口（路径里有 /delete、/remove、/destroy）改动目标上的数据。默认停用：写操作本是测试的一部分，需要时再启用。
+  description: DELETE 方法或删除类接口（路径含 /delete、/remove、/destroy），会改动目标数据。默认停用：写操作本是测试的一部分。
   enabled: false
   triggers:
     - tool: http_request

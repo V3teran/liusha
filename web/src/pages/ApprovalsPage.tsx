@@ -145,7 +145,7 @@ export function ApprovalsPage() {
               hint={
                 taskId
                   ? '这个任务下没有符合条件的审批。'
-                  : '执行者、评估者要做的事比中审批规则时，系统会停在那一步之前，在这里问你。规则在「审批规则」页定义。'
+                  : '比中审批规则的操作会停下，在这里等你批准。'
               }
             />
           ) : (
@@ -237,7 +237,7 @@ function BatchApprove({ ids, onDone }: { ids: string[]; onDone: () => void }) {
         open={open}
         onOpenChange={(next) => !next && setOpen(false)}
         title={`批准 ${ids.length} 条审批`}
-        description="每一条都先由系统执行被拦下的那次调用，再让智能体从停下的地方接着做；本任务里之后一模一样的操作不再问你。批注会交给每一个智能体参考，不写也行。"
+        description="系统逐条执行被拦下的调用，智能体接着做。本任务里同样的操作不再问。"
         submitLabel="确认批准"
         canSubmit={ids.length > 0}
         pending={pending}
@@ -245,7 +245,7 @@ function BatchApprove({ ids, onDone }: { ids: string[]; onDone: () => void }) {
         onSubmit={() => void submit()}
       >
         <label className="flex flex-col gap-1.5 text-xs font-medium text-text-secondary">
-          批注（可不填：你的意见会交给智能体参考）
+          批注（可选）
           <textarea className={TEXTAREA_CLASS} rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} />
         </label>
       </FormDialog>
