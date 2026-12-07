@@ -27,7 +27,8 @@ var catalogTools = []struct {
 	{httpreplay.RequestTool, httpRequestSchema, []string{"timeout_seconds", "identity"}},
 	{BrowserDrive, browserDriveSchema, []string{"timeout_ms", "timeout_seconds", "identity"}},
 	{"web_fetch", webFetchSchema, []string{"offset"}},
-	{"web_search", webSearchSchema, nil},
+	{"web_search", webSearchSchema, []string{"page"}},
+	{CodeSearch, codeSearchSchema, []string{"page"}},
 	{"credential_read", readCredentialsSchema, nil},
 	{"credential_write", writeCredentialSchema, nil},
 	{"traffic_list", listTrafficSchema, nil},
@@ -81,6 +82,16 @@ func (t *browserDriveTool) Operations(args json.RawMessage) ([]registry.Operatio
 
 // Operations 实现 registry.Acting：取一个网页是一个操作（分段续读是同一个操作）。
 func (t *webFetchTool) Operations(args json.RawMessage) ([]registry.Operation, error) {
+	return paramOperations(t.Name(), args)
+}
+
+// Operations 实现 registry.Acting：向搜索服务发一次查询是一个操作（翻页是同一个操作）。
+func (t *webSearchTool) Operations(args json.RawMessage) ([]registry.Operation, error) {
+	return paramOperations(t.Name(), args)
+}
+
+// Operations 实现 registry.Acting：向代码托管平台发一次查询是一个操作（翻页是同一个操作）。
+func (t *codeSearchTool) Operations(args json.RawMessage) ([]registry.Operation, error) {
 	return paramOperations(t.Name(), args)
 }
 

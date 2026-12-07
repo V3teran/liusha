@@ -2,7 +2,7 @@
 // 角色专属工具（planner 的 graph_read、monitor 的 decision_publish、evaluator 的
 // repro_replay 等）在各角色包内自建。
 //
-// 工具按功能域分文件：credentials / corpus / websearch / traffic / sandbox / skill。
+// 工具按功能域分文件：credentials / corpus / websearch / codesearch / webfetch / traffic / sandbox / skill。
 // register.go 提供 RegisterAll 一次性注入所有工具到 registry.ToolRegistry。
 package tools
 
@@ -36,9 +36,10 @@ type Deps struct {
 	Tasks       *task.Store
 	Corpus      *corpus.Service
 	CorpusScope corpus.Scope // corpus_search 的可见范围
-	// WebSearch 是公开网页的检索（部署方在「工具」页按顺序接入的搜索服务）；没有接入任何服务时
-	// 为 nil，web_search 不注册。
-	WebSearch WebSearcher
+	// WebSearch 是公开网页的检索、CodeSearch 是代码托管平台上的代码检索（部署方在「工具」页按顺序
+	// 接入的搜索服务）；没有接入对应的服务时为 nil，web_search / code_search 不注册。
+	WebSearch  Searcher
+	CodeSearch Searcher
 	// WebFetch 取回公开网页的正文（只取公开网络）；nil 时 web_fetch 不注册。
 	WebFetch   WebFetcher
 	ProxyStore *traffic.ProxyStore

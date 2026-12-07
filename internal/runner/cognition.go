@@ -18,6 +18,7 @@ import (
 	"github.com/V3teran/liusha/internal/repro"
 	"github.com/V3teran/liusha/internal/sandbox"
 	"github.com/V3teran/liusha/internal/scenario"
+	"github.com/V3teran/liusha/internal/search"
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/task"
 	"github.com/V3teran/liusha/internal/tools"
@@ -42,7 +43,14 @@ func (h *Handler) runCognition(
 ) (cognition.Report, error) {
 	limits := h.runLimits(ctx, taskLogger)
 	comp, rt := limits.Compaction, limits.Runtime
-	webSearch := h.webSearch(ctx, taskLogger)
+	webSearch := h.searcher(ctx, taskLogger, search.TargetWeb)
+	codeSearch := h.searcher(ctx, taskLogger, search.TargetCode)
+	searchConnected := func(t search.Target) bool {
+		if t == search.TargetCode {
+			return codeSearch != nil
+		}
+		return webSearch != nil
+	}
 
 	buildTools := func(skillsView skill.Reader, names []string) []registry.Tool {
 		return tools.BuildTools(tools.Deps{
@@ -55,6 +63,7 @@ func (h *Handler) runCognition(
 			Corpus:                 h.Corpus,
 			CorpusScope:            corpusScope(tk),
 			WebSearch:              webSearch,
+			CodeSearch:             codeSearch,
 			WebFetch:               h.WebFetch,
 			ProxyStore:             h.ProxyStore,
 			AgentStore:             h.AgentStore,
@@ -106,7 +115,7 @@ func (h *Handler) runCognition(
 		ToolsManifest: h.ToolsManifest,
 		BuildTools:    buildTools,
 		FunctionAvailable: func(name string) bool {
-			return tools.FunctionAvailability(installed, webSearch != nil, name) == tools.Available
+			return tools.FunctionAvailability(installed, searchConnected, name) == tools.Available
 		},
 		CLIAvailable: func(name string) bool { return tools.CLIAvailability(installed, name) == tools.Available },
 		Repro:        repro.NewRegistry(httprepro.Kind{}),
@@ -142,15 +151,15 @@ func (h *Handler) runCognition(
 	}, tk.ID, conversationID)
 }
 
-// webSearch 按「工具」页当下的接入配置装配本轮的网页检索链。没有启用的搜索服务（或读配置失败）
-// 时返回 nil：web_search 本轮不注册，任务照常进行。
-func (h *Handler) webSearch(ctx context.Context, logger zerolog.Logger) tools.WebSearcher {
-	if h.WebSearch == nil {
+// searcher 按「工具」页当下的接入配置装配本轮检索 t 的检索链。没有启用的服务（或读配置失败）时
+// 返回 nil：对应的工具本轮不注册，任务照常进行。
+func (h *Handler) searcher(ctx context.Context, logger zerolog.Logger, t search.Target) tools.Searcher {
+	if h.Search == nil {
 		return nil
 	}
-	chain, err := h.WebSearch.Chain(ctx)
+	chain, err := h.Search.Chain(ctx, t)
 	if err != nil {
-		logger.Warn().Err(err).Msg("读取搜索服务的接入配置出错，出错的服务本轮不可用")
+		logger.Warn().Err(err).Str("target", string(t)).Msg("读取搜索服务的接入配置出错，出错的服务本轮不可用")
 	}
 	if chain == nil {
 		return nil

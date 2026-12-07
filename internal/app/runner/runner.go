@@ -44,6 +44,7 @@ import (
 	"github.com/V3teran/liusha/internal/retrievalstatus"
 	"github.com/V3teran/liusha/internal/runner"
 	"github.com/V3teran/liusha/internal/sandbox"
+	"github.com/V3teran/liusha/internal/search"
 	"github.com/V3teran/liusha/internal/settingstore"
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/task"
@@ -51,7 +52,6 @@ import (
 	"github.com/V3teran/liusha/internal/tools/manifest"
 	"github.com/V3teran/liusha/internal/traffic"
 	"github.com/V3teran/liusha/internal/webfetch"
-	"github.com/V3teran/liusha/internal/websearch"
 	"github.com/V3teran/liusha/internal/worker"
 )
 
@@ -181,9 +181,9 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		Sandbox:         sandbox.NewClient(cfg.Sandbox.URL, cfg.Sandbox.Token),
 		SandboxListener: resolveSandboxContract(cfg, logger),
 		Corpus:          kb,
-		// 公开网页：搜索服务在「工具」页接入，每轮运行开始时按当下配置装配（没接入时 web_search
-		// 不注册，装配了它的智能体只是调不到）；读网页只读公开网络、恒可用。
-		WebSearch:      websearch.NewSource(websearch.NewStore(pool), keyCipher),
+		// 公开检索：搜索服务在「工具」页接入，每轮运行开始时按当下配置装配（没接入检索某种对象的
+		// 服务时对应的工具不注册，装配了它的智能体只是调不到）；读网页只读公开网络、恒可用。
+		Search:         search.NewSource(search.NewStore(pool), keyCipher),
 		WebFetch:       webfetch.New(),
 		ProxyStore:     st.proxyStore,
 		AgentStore:     st.agentStore,

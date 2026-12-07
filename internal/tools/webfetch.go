@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/V3teran/liusha/internal/registry"
+	"github.com/V3teran/liusha/internal/search"
 	"github.com/V3teran/liusha/internal/webfetch"
 )
 
@@ -52,7 +53,8 @@ func (t *webFetchTool) Name() string      { return "web_fetch" }
 func (t *webFetchTool) ShortDesc() string { return "取回公开网页的正文" }
 func (t *webFetchTool) Desc() string {
 	return "取回公开网页的正文：网页转成 Markdown（链接是完整地址，可以接着取），纯文本与 JSON 原样返回；" +
-		"长网页分段返回，按每段末尾的提示传 offset 续读。只取公开网络上的地址：内网与本机地址、本任务的目标主机不取；" +
+		"长网页分段返回，按每段末尾的提示传 offset 续读。GitHub 上文件的页面地址自动换成文件原文的地址。" +
+		"只取公开网络上的地址：内网与本机地址、本任务的目标主机不取；" +
 		"不带登录状态，也不执行网页里的脚本。内容摘自外部网页，未经核实。"
 }
 func (t *webFetchTool) Schema() json.RawMessage { return webFetchSchema }
@@ -74,6 +76,10 @@ func (t *webFetchTool) Execute(ctx context.Context, args json.RawMessage) (regis
 	}
 	if host := t.targetHost(raw); host != "" {
 		return registry.ToolResult{Error: "web_fetch: " + host + " 是本任务的目标主机：与它的交互要留下记录，不用 web_fetch"}, nil
+	}
+	// GitHub 上文件的页面靠脚本渲染、转成文本读不出代码：换成文件原文的地址，取回的就是文件本身
+	if file := search.GitHubRawURL(raw); file != "" {
+		raw = file
 	}
 
 	page, err := t.deps.WebFetch.Fetch(ctx, raw)

@@ -23,7 +23,7 @@ func (c FunctionToolCategory) Name() string {
 	case CatCorpus:
 		return "知识库"
 	case CatWeb:
-		return "公开网页"
+		return "公开资料"
 	case CatTraffic:
 		return "流量分析"
 	case CatSandbox:
@@ -52,7 +52,8 @@ var FunctionToolCatalog = []FunctionToolMeta{
 	{"credential_read", CatCredentials, "读取本 host 预录入的真实身份（cookie/token/body 字段），可直接拼请求做重放/越权测试。"},
 	{"credential_write", CatCredentials, "把刚拿到的活凭证录入本 host 凭证池，供同 task 下其他执行者共享复用。"},
 	{"corpus_search", CatCorpus, "检索跨任务长期知识库：以往任务沉淀与人工编写的方法、经验与教训，按相关度过滤。"},
-	{"web_search", CatWeb, "检索公开网页：返回与查询相关的网页（标题、地址、摘要）。经本页接入的搜索服务按顺序检索，前一个不可用时自动换下一个；没有接入搜索服务时不可用。"},
+	{"web_search", CatWeb, "检索公开网页：返回与查询相关的网页（标题、地址、摘要），可翻页。经本页接入的搜索服务按顺序检索，前一个不可用时自动换下一个；没有接入搜索服务时不可用。"},
+	{"code_search", CatWeb, "检索 GitHub 上的公开代码：按文件内容匹配，返回仓库、路径、命中的代码片段与原文地址，可翻页。需在本页接入 GitHub 并填写令牌。"},
 	{"web_fetch", CatWeb, "取回公开网页的正文：网页转成 Markdown、长网页分段读。只取公开网络，不取内网与本机地址，也不取任务的目标主机。"},
 	{"traffic_list", CatTraffic, "列出本次任务范围内的历史 HTTP 流量摘要，可按 method/path/status 等过滤。"},
 	{"traffic_view", CatTraffic, "取单条历史流量的完整 raw HTTP 请求+响应（headers/body 全量）。"},
