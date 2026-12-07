@@ -188,9 +188,11 @@ func TestCheckRulesTotal(t *testing.T) {
 	rest := MaxRulesTotalRunes - each*len(others)
 	deleted := Rule{Name: "删", Description: strings.Repeat("约", MaxRuleDescriptionRunes), Enabled: true, Deleted: true}
 
-	assert.NoError(t, CheckRulesTotal(others, RuleDraft{Name: "甲", Description: strings.Repeat("约", rest-1), Enabled: true}), "正好到上限")
-	assert.ErrorIs(t, CheckRulesTotal(others, RuleDraft{Name: "甲乙", Description: strings.Repeat("约", rest-1), Enabled: true}), ErrInvalid)
-	assert.NoError(t, CheckRulesTotal(others, RuleDraft{Name: "写操作", Description: strings.Repeat("约", MaxRuleDescriptionRunes)}), "停用的不占额度")
-	assert.NoError(t, CheckRulesTotal(append(others, deleted), RuleDraft{Name: "甲", Description: strings.Repeat("约", rest-1), Enabled: true}),
+	with := func(extra ...Rule) []Rule { return append(append([]Rule(nil), others...), extra...) }
+
+	assert.NoError(t, CheckRulesTotal(with(Rule{Name: "甲", Description: strings.Repeat("约", rest-1), Enabled: true})), "正好到上限")
+	assert.ErrorIs(t, CheckRulesTotal(with(Rule{Name: "甲乙", Description: strings.Repeat("约", rest-1), Enabled: true})), ErrInvalid)
+	assert.NoError(t, CheckRulesTotal(with(Rule{Name: "写操作", Description: strings.Repeat("约", MaxRuleDescriptionRunes)})), "停用的不占额度")
+	assert.NoError(t, CheckRulesTotal(with(deleted, Rule{Name: "甲", Description: strings.Repeat("约", rest-1), Enabled: true})),
 		"被删除的出厂规则不占额度")
 }

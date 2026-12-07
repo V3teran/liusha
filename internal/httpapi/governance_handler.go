@@ -23,7 +23,8 @@ import (
 //	GET/POST       /constraints               通用约束（全部任务、四个智能体都遵守）
 //	PUT/DELETE     /constraints/:id
 //	GET/POST       /approval-rules            审批规则（哪些操作做之前要先经人批准）
-//	GET            /approval-rules/catalog    能写规则的工具与参数（会作用到外部的工具）
+//	GET            /approval-rules/catalog    能写规则的工具与参数（执行者与评估者能调用的工具）
+//	POST           /approval-rules/batch      一次启用、停用或删除多条 {ids, action: enable|disable|delete}
 //	PUT/DELETE     /approval-rules/:id        （出厂规则删除留标记）
 //	POST           /approval-rules/:id/restore  恢复被删除的出厂规则
 //	PUT            /assignments/:id/constraints  改写批次约束（同一批全部任务从下一次推理起生效）
@@ -48,6 +49,8 @@ type ApprovalRulesAPI interface {
 	UpdateApprovalRule(ctx context.Context, id string, d approval.RuleDraft) (approval.Rule, error)
 	DeleteApprovalRule(ctx context.Context, id string) error
 	RestoreApprovalRule(ctx context.Context, id string) error
+	SetApprovalRulesEnabled(ctx context.Context, ids []string, enabled bool) (int, error)
+	DeleteApprovalRules(ctx context.Context, ids []string) (int, error)
 }
 
 // ApprovalsAPI 读审批（*approval.Store 满足）。
@@ -75,6 +78,7 @@ func registerGovernanceRoutes(r gin.IRouter, d Deps) {
 		r.GET("/approval-rules", listApprovalRulesHandler(d.ApprovalRules))
 		r.GET("/approval-rules/catalog", approvalCatalogHandler(d.ApprovalRules))
 		r.POST("/approval-rules", createApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
+		r.POST("/approval-rules/batch", batchApprovalRulesHandler(d.ApprovalRules, d.TaskAudit))
 		r.PUT("/approval-rules/:id", uuidID, updateApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
 		r.DELETE("/approval-rules/:id", uuidID, deleteApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
 		r.POST("/approval-rules/:id/restore", uuidID, restoreApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
@@ -207,7 +211,7 @@ func (b approvalRuleBody) updateDraft() (approval.RuleDraft, error) {
 	return d, nil
 }
 
-// approvalCatalogHandler 返回能写规则的工具与参数：会作用到外部的工具，各自操作的参数与固定取值。
+// approvalCatalogHandler 返回能写规则的工具与参数：执行者与评估者能调用的工具，各自操作的参数与固定取值。
 func approvalCatalogHandler(api ApprovalRulesAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"tools": api.OperationCatalog()})
@@ -297,6 +301,60 @@ func deleteApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerF
 		}
 		appendOpAudit(c, aud, audit.ActionApprovalRuleDelete, "approval_rule", id, nil)
 		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}
+
+// maxBatchRules 是一次批量操作至多点名的规则数。
+const maxBatchRules = 200
+
+// batchApprovalRulesHandler 一次启用、停用或删除多条规则：一条语句做完，要么都成、要么都不成；
+// 启用时按改完之后的样子核对合计上限（超了 400，一条都不改）。返回实际改动的条数。
+func batchApprovalRulesHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var b struct {
+			IDs    []string `json:"ids"`
+			Action string   `json:"action"`
+		}
+		if err := c.ShouldBindJSON(&b); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法: " + err.Error()})
+			return
+		}
+		if len(b.IDs) == 0 || len(b.IDs) > maxBatchRules {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "ids 要列出 1 到 " + strconv.Itoa(maxBatchRules) + " 条规则"})
+			return
+		}
+		for _, id := range b.IDs {
+			if _, err := uuid.Parse(id); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "ids 里有不合法的规则 ID：" + id})
+				return
+			}
+		}
+		ctx := c.Request.Context()
+		var (
+			n      int
+			err    error
+			action = audit.ActionApprovalRuleSet
+			meta   gin.H
+		)
+		switch b.Action {
+		case "enable", "disable":
+			n, err = api.SetApprovalRulesEnabled(ctx, b.IDs, b.Action == "enable")
+			meta = gin.H{"enabled": b.Action == "enable", "batch": true}
+		case "delete":
+			n, err = api.DeleteApprovalRules(ctx, b.IDs)
+			action, meta = audit.ActionApprovalRuleDelete, gin.H{"batch": true}
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "action 只能是 enable、disable 或 delete"})
+			return
+		}
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		for _, id := range b.IDs {
+			appendOpAudit(c, aud, action, "approval_rule", id, meta)
+		}
+		c.JSON(http.StatusOK, gin.H{"affected": n})
 	}
 }
 

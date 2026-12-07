@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ApprovalRulesPage } from './ApprovalRulesPage'
 import {
+  batchApprovalRules,
   createApprovalRule,
   getApprovalCatalog,
   listApprovalRules,
@@ -21,14 +22,17 @@ vi.mock('@/api/governance', async (importOriginal) => ({
   updateApprovalRule: vi.fn(),
   deleteApprovalRule: vi.fn(),
   restoreApprovalRule: vi.fn(),
+  batchApprovalRules: vi.fn(),
 }))
 vi.mock('@/api/config', () => ({ listScenarios: vi.fn(async () => []) }))
+vi.mock('@/components/ui/confirm', () => ({ confirmAction: vi.fn().mockResolvedValue(true) }))
 
 const mList = listApprovalRules as unknown as ReturnType<typeof vi.fn>
 const mCatalog = getApprovalCatalog as unknown as ReturnType<typeof vi.fn>
 const mCreate = createApprovalRule as unknown as ReturnType<typeof vi.fn>
 const mUpdate = updateApprovalRule as unknown as ReturnType<typeof vi.fn>
 const mRestore = restoreApprovalRule as unknown as ReturnType<typeof vi.fn>
+const mBatch = batchApprovalRules as unknown as ReturnType<typeof vi.fn>
 
 const CATALOG: OperationSpec[] = [
   {
@@ -76,6 +80,38 @@ describe('ApprovalRulesPage', () => {
     mCreate.mockReset().mockResolvedValue(rule({ id: 'r-new', code: 'H9', builtin: false }))
     mUpdate.mockReset().mockResolvedValue(rule())
     mRestore.mockReset().mockResolvedValue(undefined)
+    mBatch.mockReset().mockResolvedValue(2)
+  })
+
+  it('批量：勾了几条才出现操作栏；全选勾上全部未删除的规则，再点一次取消；启用、删除各一次请求带上所选的 ID', async () => {
+    const user = userEvent.setup()
+    mList.mockResolvedValue([
+      rule({ enabled: false }),
+      rule({ id: 'r-2', code: 'H2', name: '清空防火墙', enabled: false }),
+      rule({ id: 'r-3', code: 'H3', name: '自建', builtin: false }),
+      rule({ id: 'r-4', code: 'H4', name: '删掉的', deleted: true }),
+    ])
+    renderPage()
+    await screen.findByRole('article', { name: '审批规则 H1' })
+    expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull()
+    const bar = () => screen.getByRole('toolbar', { name: '批量操作' })
+
+    const selectAll = screen.getByRole('checkbox', { name: '全选' })
+    await user.click(selectAll)
+    expect(screen.getByText('已选 3 条')).toBeInTheDocument()
+    await user.click(selectAll)
+    expect(screen.queryByText(/已选/)).toBeNull()
+
+    await user.click(screen.getByRole('checkbox', { name: '选中 H1' }))
+    await user.click(screen.getByRole('checkbox', { name: '选中 H2' }))
+    expect(selectAll).toHaveProperty('indeterminate', true)
+    await user.click(within(bar()).getByRole('button', { name: '启用' }))
+    await waitFor(() => expect(mBatch).toHaveBeenCalledWith(['r-1', 'r-2'], 'enable'))
+    await waitFor(() => expect(screen.queryByText(/已选/)).toBeNull())
+
+    await user.click(selectAll)
+    await user.click(within(bar()).getByRole('button', { name: '删除' }))
+    await waitFor(() => expect(mBatch).toHaveBeenLastCalledWith(['r-1', 'r-2', 'r-3'], 'delete'))
   })
 
   it('列表：出厂规则标「出厂」，改过的再标「已改」；触发条件读成一行；删除的出厂规则单列，可恢复', async () => {

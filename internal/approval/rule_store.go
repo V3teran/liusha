@@ -54,11 +54,15 @@ const (
 		 WHERE NOT EXISTS (SELECT 1 FROM scenario WHERE code = c AND deleted_at IS NULL)
 		 ORDER BY c`
 	// 自建的规则直接删除，出厂的留删除标记（同步据它不补回）；结果行数即删掉的条数
-	sqlDeleteRule = `
-		WITH gone AS (DELETE FROM approval_rule WHERE id = $1 AND NOT is_builtin RETURNING id),
+	sqlDeleteRules = `
+		WITH gone AS (DELETE FROM approval_rule WHERE id = ANY($1::uuid[]) AND NOT is_builtin RETURNING id),
 		     marked AS (UPDATE approval_rule SET deleted_at = now(), updated_at = now()
-		                 WHERE id = $1 AND is_builtin AND deleted_at IS NULL RETURNING id)
+		                 WHERE id = ANY($1::uuid[]) AND is_builtin AND deleted_at IS NULL RETURNING id)
 		SELECT id FROM gone UNION ALL SELECT id FROM marked`
+	// 只改启停与要设的不同的行（被删除的不改）：结果行数即实际改动的条数
+	sqlSetRulesEnabled = `
+		UPDATE approval_rule SET enabled = $2, updated_at = now()
+		 WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL AND enabled <> $2`
 	sqlRulesOfScenario = `SELECT name FROM approval_rule WHERE $1 = ANY(scenarios) AND deleted_at IS NULL ORDER BY seq`
 )
 
@@ -164,17 +168,38 @@ func (s *RuleStore) missingScenarios(ctx context.Context, codes []string) error 
 // Delete 删除一条规则：自建的直接删除，出厂的留删除标记（同步不补回，可恢复）。不存在或已被
 // 删除返回 ErrRuleNotFound。已发起的审批保留申请时的规则名称快照。
 func (s *RuleStore) Delete(ctx context.Context, id string) error {
-	tag, err := s.pool.Exec(ctx, sqlDeleteRule, id)
+	n, err := s.DeleteMany(ctx, []string{id})
 	if err != nil {
-		return fmt.Errorf("删除审批规则: %w", err)
+		return err
 	}
-	if tag.RowsAffected() == 0 {
+	if n == 0 {
 		return ErrRuleNotFound
 	}
 	return nil
 }
 
-// ruleTable 是出厂规则同步的表描述：触发条件存在 body 列（JSON 文本，见 triggersBody）。
+// DeleteMany 一次删除多条规则（一条语句），口径同 Delete；返回实际删掉的条数（不存在或已被删除的
+// 不计）。
+func (s *RuleStore) DeleteMany(ctx context.Context, ids []string) (int, error) {
+	tag, err := s.pool.Exec(ctx, sqlDeleteRules, ids)
+	if err != nil {
+		return 0, fmt.Errorf("删除审批规则: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// SetEnabled 一次启用或停用多条规则（一条语句）；返回实际改动的条数（被删除的、已经是这个状态的
+// 不计）。合计上限由调用方按改完之后的样子先核对。
+func (s *RuleStore) SetEnabled(ctx context.Context, ids []string, enabled bool) (int, error) {
+	tag, err := s.pool.Exec(ctx, sqlSetRulesEnabled, ids, enabled)
+	if err != nil {
+		return 0, fmt.Errorf("改审批规则的启停: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// ruleTable 是出厂规则同步的表描述：触发条件存在 body 列（JSON 文本，见 triggersBody）。出厂规则
+// 写入时停用（approval_rule.enabled 缺省 false）：哪些操作要先问人是部署方的取舍，出厂只给出可选的规则。
 var ruleTable = builtinsync.Table{Name: "approval_rule"}
 
 // RuleSeed 是一条出厂规则（种子见 internal/builtin）。
@@ -193,7 +218,7 @@ func (s RuleSeed) row() (builtinsync.SeedRow, error) {
 	return builtinsync.SeedRow{Code: s.Code, Name: s.Name, Description: s.Description, Body: body}, nil
 }
 
-// Restore 把被删除的出厂规则 r 恢复成当前出厂内容（启用）。r 不是被删除的出厂规则、或出厂已不再
+// Restore 把被删除的出厂规则 r 恢复成当前出厂内容（与出厂写入时一样停用）。r 不是被删除的出厂规则、或出厂已不再
 // 提供它时返回 ErrRuleNotFound。
 func (s *RuleStore) Restore(ctx context.Context, r Rule, seeds []RuleSeed) error {
 	if !r.Builtin || !r.Deleted || r.SeedCode == nil {
@@ -217,7 +242,7 @@ func (s *RuleStore) Restore(ctx context.Context, r Rule, seeds []RuleSeed) error
 }
 
 // SyncBuiltins 把出厂规则同步进表（见 internal/builtinsync）：用户没改过的跟随新版，改过的不动，
-// 删除的不补回。出厂规则写入时启用，之后启停由用户决定。
+// 删除的不补回。出厂规则写入时停用，之后启停由用户决定。
 func (s *RuleStore) SyncBuiltins(ctx context.Context, seeds []RuleSeed) ([]builtinsync.Action, error) {
 	rows := make([]builtinsync.SeedRow, len(seeds))
 	for i, seed := range seeds {

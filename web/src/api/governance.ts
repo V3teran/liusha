@@ -172,7 +172,18 @@ export async function restoreApprovalRule(id: string): Promise<void> {
   await post<{ ok: boolean }>(`/approval-rules/${encodeURIComponent(id)}/restore`, {})
 }
 
-/** 规则能写的工具与参数（会作用到外部的工具）。 */
+/** 批量操作的种类。 */
+export type RuleBatchAction = 'enable' | 'disable' | 'delete'
+
+/**
+ * 一次启用、停用或删除多条规则：后端一条语句做完，要么都成、要么都不成（启用超出合计上限时一条
+ * 都不改）。返回实际改动的条数（已经是这个状态的、已删除的不计）。
+ */
+export async function batchApprovalRules(ids: string[], action: RuleBatchAction): Promise<number> {
+  return (await post<{ affected: number }>('/approval-rules/batch', { ids, action })).affected
+}
+
+/** 规则能写的工具与参数（执行者与评估者能调用的工具）。 */
 export async function getApprovalCatalog(): Promise<OperationSpec[]> {
   return (await get<{ tools: OperationSpec[] }>('/approval-rules/catalog')).tools
 }
