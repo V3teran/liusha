@@ -1,18 +1,19 @@
 -- 0275 约束与人工审批。
 --
--- 约束：工作必须守在什么边界内、要注意什么。四个智能体都遵守，监察者否决违反约束的动作。
---   通用约束（standing_constraint）对全部任务生效，按条目管理；批次约束是新建任务时为这一批
---   写的一段文字（assignment.constraints），定时模板带一份、每次触发复制进新批次。
--- 审批规则（approval_rule）：做哪类操作之前要先经人批准。执行者只能引用一条适用于本任务的
---   规则发起审批，系统当场校验——没有规则就没有审批。
--- 审批（approval）：一次具体的申请。动作的申请带着要执行的那一个工具调用与挂起时的检查点
---   （接着跑所需的对话，由运行时交出），
---   人决定后执行者从断点继续：批准则系统原样执行这一个调用，驳回则这一调用不执行、执行者带着
---   理由做完动作的其余部分（驳回的是这一次调用，不是动作）；假设的申请审的是它的复现配方——
---   执行者上报时申请，执行者没申请的由评估者在复现之前核对、补上（人批准之前不复现）。
+-- 约束：探索要守在什么范围里（不碰什么）。拼进四个智能体的系统提示词，由它们自己守，监察者
+--   另以违反约束否决动作。通用约束（standing_constraint）对全部任务生效，按条目管理；批次约束是
+--   新建任务时为这一批写的一段文字（assignment.constraints），定时模板带一份、每次触发复制进新批次。
+-- 审批规则（approval_rule）：哪些操作做之前要先经人批准——哪个工具、参数满足什么条件。执行者与
+--   评估者会作用到外部的调用执行之前，系统拿规则逐条比（不调用模型），比中的停下来问人。出厂带
+--   几条（种子编译在程序里，迁移后同步进表：没改过的随新版更新，改过的不动，删除的留标记、
+--   不补回、可恢复）。
+-- 审批（approval）：一次调用被拦下，等人决定。记着被拦下的调用、其中比中规则的操作与挂起时的
+--   检查点（接着跑所需的对话，由运行时交出）。人决定后从断点继续：批准则系统原样执行这一个调用，
+--   驳回则不执行——执行者带着理由做完动作的其余部分，评估者的验证落为无定论（验证要的正是这一步）。
+--   人对一个操作的决定在本任务里作数：之后同样的操作，批准过的直接做，驳回过的不做，都不再问。
 --
 -- 约束与规则的编号（C1… / H1…）取自 identity 列：建立时分配、永不复用——运行中调整顺序或
--- 删掉一条，已经写进提示词与申请里的编号也不会改指别的条目。
+-- 删掉一条，已经写进提示词与审批里的编号也不会改指别的条目。
 
 CREATE TABLE public.standing_constraint (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
@@ -32,21 +33,34 @@ COMMENT ON COLUMN public.standing_constraint.seq IS '永久编号的数字部分
 CREATE TABLE public.approval_rule (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     seq bigint GENERATED ALWAYS AS IDENTITY,
+    code text,
     name text NOT NULL,
-    condition text NOT NULL,
+    description text NOT NULL,
+    body text NOT NULL,
     scenarios text[],
     enabled boolean DEFAULT true NOT NULL,
+    is_builtin boolean DEFAULT false NOT NULL,
+    seed_hash text,
+    deleted_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT approval_rule_pkey PRIMARY KEY (id),
     CONSTRAINT approval_rule_seq_key UNIQUE (seq),
+    CONSTRAINT approval_rule_code_key UNIQUE (code),
     CONSTRAINT ck_approval_rule_name CHECK (btrim(name) <> '' AND char_length(name) <= 40),
-    CONSTRAINT ck_approval_rule_condition CHECK (btrim(condition) <> '' AND char_length(condition) <= 500),
-    CONSTRAINT ck_approval_rule_scenarios CHECK (scenarios IS NULL OR cardinality(scenarios) > 0)
+    CONSTRAINT ck_approval_rule_description CHECK (btrim(description) <> '' AND char_length(description) <= 300),
+    CONSTRAINT ck_approval_rule_body CHECK (jsonb_typeof(body::jsonb) = 'array' AND jsonb_array_length(body::jsonb) > 0),
+    CONSTRAINT ck_approval_rule_scenarios CHECK (scenarios IS NULL OR cardinality(scenarios) > 0),
+    CONSTRAINT ck_approval_rule_builtin CHECK (NOT is_builtin OR code IS NOT NULL),
+    CONSTRAINT ck_approval_rule_deleted CHECK (deleted_at IS NULL OR is_builtin)
 );
 
-COMMENT ON TABLE public.approval_rule IS '审批规则：哪类操作执行前要先经人批准；编号 H<seq>';
-COMMENT ON COLUMN public.approval_rule.condition IS '触发条件：什么样的操作要先申请批准';
+COMMENT ON TABLE public.approval_rule IS '审批规则：哪些操作做之前要先经人批准；编号 H<seq>。出厂规则（is_builtin）与技能、场景同一套同步：没改过的随新版更新，改过的不动，删除留标记、不补回、可恢复';
+COMMENT ON COLUMN public.approval_rule.code IS '出厂规则的标识（种子文件里的 code，同步按它对应）；自建规则为 NULL';
+COMMENT ON COLUMN public.approval_rule.description IS '为什么这类操作要先问人：拼进执行者与评估者的系统提示词，也写在规则页上';
+COMMENT ON COLUMN public.approval_rule.body IS '触发条件（JSON 数组，按 approval.Trigger 写）：[{tool, conditions: [{field, match, values}]}]——tool 空 = 任意工具，field 空 = 任意参数，match 为 is / contains / regex；满足任意一条即拦';
+COMMENT ON COLUMN public.approval_rule.seed_hash IS '出厂规则最近一次写入的出厂内容的哈希：与当前内容的哈希相同即用户没改过，升级时随新版更新';
+COMMENT ON COLUMN public.approval_rule.deleted_at IS '出厂规则被用户删除的时刻：留标记，同步不补回，可恢复';
 COMMENT ON COLUMN public.approval_rule.scenarios IS '适用场景的 code；NULL = 全部任务（含无场景的任务）。被引用的场景不能删除';
 
 ALTER TABLE public.assignment ADD COLUMN constraints text DEFAULT ''::text NOT NULL;
@@ -60,7 +74,7 @@ COMMENT ON COLUMN public.cron_schedule.constraints IS '每次触发复制进新�
 ALTER TABLE public.exploration_node DROP CONSTRAINT ck_exploration_node_state;
 ALTER TABLE public.exploration_node
     ADD CONSTRAINT ck_exploration_node_state CHECK ((state IS NULL) OR (state = ANY (ARRAY['open'::text, 'running'::text, 'awaiting_approval'::text, 'completed'::text, 'failed'::text, 'exhausted'::text, 'aborted'::text, 'rejected'::text])));
-COMMENT ON COLUMN public.exploration_node.state IS 'action/objective 的状态：open/running/awaiting_approval（action 专用：执行者申请批准后挂起，等人决定）/completed/failed/exhausted/aborted（没做完即被收回，不含对错判断）/rejected（action 专用：被监察者或用户否决，见 metadata.rejected_by）';
+COMMENT ON COLUMN public.exploration_node.state IS 'action/objective 的状态：open/running/awaiting_approval（action 专用：调用须人批准、运行挂起，等人决定）/completed/failed/exhausted/aborted（没做完即被收回，不含对错判断）/rejected（action 专用：被监察者或用户否决，见 metadata.rejected_by）';
 
 ALTER TABLE public.exploration_node DROP CONSTRAINT ck_exploration_node_verification_status;
 ALTER TABLE public.exploration_node
@@ -74,14 +88,13 @@ CREATE TABLE public.approval (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     task_id uuid NOT NULL,
     node_id uuid NOT NULL,
-    subject text NOT NULL,
     requested_by text NOT NULL,
     rule_id uuid,
     rule_code text NOT NULL,
     rule_name text NOT NULL,
-    rule_condition text NOT NULL,
     reason text NOT NULL,
-    call jsonb,
+    call jsonb NOT NULL,
+    operations jsonb NOT NULL,
     checkpoint jsonb,
     status text DEFAULT 'pending'::text NOT NULL,
     note text DEFAULT ''::text NOT NULL,
@@ -93,26 +106,25 @@ CREATE TABLE public.approval (
     CONSTRAINT approval_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.task(id) ON DELETE CASCADE,
     CONSTRAINT approval_node_id_fkey FOREIGN KEY (node_id) REFERENCES public.exploration_node(id) ON DELETE CASCADE,
     CONSTRAINT approval_rule_id_fkey FOREIGN KEY (rule_id) REFERENCES public.approval_rule(id) ON DELETE SET NULL,
-    CONSTRAINT ck_approval_subject CHECK (subject IN ('action', 'claim')),
-    CONSTRAINT ck_approval_requested_by CHECK (requested_by = 'executor' OR (requested_by = 'evaluator' AND subject = 'claim')),
+    CONSTRAINT ck_approval_requested_by CHECK (requested_by IN ('executor', 'evaluator')),
     CONSTRAINT ck_approval_status CHECK (status IN ('pending', 'approved', 'rejected', 'withdrawn')),
-    CONSTRAINT ck_approval_call CHECK ((subject = 'action') = (call IS NOT NULL)),
+    CONSTRAINT ck_approval_operations CHECK (jsonb_typeof(operations) = 'array' AND jsonb_array_length(operations) > 0),
     CONSTRAINT ck_approval_decided CHECK ((status = 'pending') = (decided_at IS NULL)),
-    CONSTRAINT ck_approval_resumed CHECK (resumed_at IS NULL OR (subject = 'action' AND status IN ('approved', 'rejected')))
+    CONSTRAINT ck_approval_resumed CHECK (resumed_at IS NULL OR status IN ('approved', 'rejected'))
 );
 
 CREATE UNIQUE INDEX approval_one_pending_per_node ON public.approval USING btree (node_id) WHERE (status = 'pending');
 CREATE INDEX approval_pending_idx ON public.approval USING btree (created_at) WHERE (status = 'pending');
 CREATE INDEX approval_task_idx ON public.approval USING btree (task_id, created_at);
 
-COMMENT ON TABLE public.approval IS '审批：执行者引用审批规则发起的一次申请；节点的「待批准」状态与本表的 pending 在同一事务里写入';
-COMMENT ON COLUMN public.approval.subject IS 'action：执行前申请，审的是 call；claim：假设的复现配方含规则所指的操作，审的是配方（复现会按它执行其中的操作，可能不止一次）';
-COMMENT ON COLUMN public.approval.requested_by IS 'executor：执行者写下具体操作时申请；evaluator：评估者复现前核对配方，替执行者没申请的假设补上（只审假设）';
-COMMENT ON COLUMN public.approval.rule_code IS '申请时引用的规则编号（H<seq>）；rule_name / rule_condition 是申请时的规则原文快照';
-COMMENT ON COLUMN public.approval.call IS 'action：申请执行的工具调用 {"tool": 名称, "arguments": 参数}，批准后系统原样执行';
-COMMENT ON COLUMN public.approval.checkpoint IS 'action：挂起时运行时交出的检查点（接着跑所需的对话，不含系统提示），人决定后执行者据此从断点继续；取走或收回后清空';
+COMMENT ON TABLE public.approval IS '审批：一次调用比中审批规则被拦下，等人决定；节点的「待批准」状态与本表的 pending 在同一事务里写入';
+COMMENT ON COLUMN public.approval.requested_by IS '被拦下的一方，也决定审批建在哪种节点上：executor（执行者，建在它正在做的动作上）/ evaluator（评估者，建在它正在验证的假设上）';
+COMMENT ON COLUMN public.approval.rule_code IS '拦下它的规则编号（H<seq>）；rule_name 是当时的规则名称快照，reason 写明比中了哪条触发条件';
+COMMENT ON COLUMN public.approval.call IS '被拦下的工具调用 {"tool": 名称, "arguments": 参数}，批准后系统原样执行';
+COMMENT ON COLUMN public.approval.operations IS '调用里比中规则的操作 [{"tool", "fields"}]：人决定的就是它们，决定在本任务里对同样的操作作数（批准过的不再问，驳回过的不再做）';
+COMMENT ON COLUMN public.approval.checkpoint IS '挂起时运行时交出的检查点（接着跑所需的对话，不含系统提示），人决定后据此从断点继续；还没开始运行就被拦下的（评估者复现之前的机器预跑）为空，批准后从头开始；取走或收回后清空';
 COMMENT ON COLUMN public.approval.status IS 'pending 待批准 / approved 已批准 / rejected 已驳回 / withdrawn 已收回（目标调整、方向关闭、任务结束等）';
-COMMENT ON COLUMN public.approval.resumed_at IS 'action：执行者取走决定、从断点继续的时刻（批准的调用此刻开始执行）——每个决定至多续跑一次，运行中断后不重放';
+COMMENT ON COLUMN public.approval.resumed_at IS '被拦下的一方取走决定、从断点继续的时刻——每个决定至多续跑一次';
 
 -- 「待处理的审批」与「节点在等批准」是同一个事实：节点离开待批准状态而审批还没有决定（目标调整
 -- 撤回、方向关闭、停止探索、任务结束……），审批即为已收回。收回的路径分散在各处，由触发器在

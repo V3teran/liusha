@@ -38,7 +38,7 @@ type State = core.NodeState
 const (
 	StateOpen    = core.NodeStateOpen
 	StateRunning = core.NodeStateRunning
-	// StateAwaitingApproval 待批准：执行者申请批准后挂起，等人决定
+	// StateAwaitingApproval 待批准：调用须人批准、运行挂起，等人决定
 	StateAwaitingApproval = core.NodeStateAwaitingApproval
 	StateCompleted        = core.NodeStateCompleted
 	StateFailed           = core.NodeStateFailed

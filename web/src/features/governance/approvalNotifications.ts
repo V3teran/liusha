@@ -46,7 +46,7 @@ export function useApprovalNotifications() {
     if (count === undefined) return
     const previous = last.current
     last.current = count
-    // 第一次拿到的数只记下基线，不通知：打开控制台时已经压着的申请不算「新来的」
+    // 第一次拿到的数只记下基线，不通知：打开控制台时已经压着的审批不算「新来的」
     if (!enabled || previous === undefined || count <= previous || !document.hidden) return
     const n = new Notification('有新的审批待批准', { body: `待批准 ${count} 项`, tag: 'liusha-approvals' })
     n.onclick = () => {

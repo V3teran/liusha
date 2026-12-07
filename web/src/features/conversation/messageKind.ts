@@ -5,7 +5,7 @@ import type { Message } from '@/api/types'
 // steering（运行中引导的回执）、
 // tool_call/tool_result（工具过程事件，执行前后各一条）、
 // finding（坐实发现：晋升 result 的主张经 ClaimSink 落库即发，中性领域词）、
-// approval（执行者按审批规则发起的申请，卡片按审批 ID 现取状态）。
+// approval（审批卡片：执行者或评估者要做的调用比中审批规则，系统停在它之前问人；卡片按审批 ID 现取状态）。
 export type MessageKindTag =
   | 'user'
   | 'assistant'

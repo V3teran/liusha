@@ -59,8 +59,8 @@ type Deps struct {
 	// Constraints 是约束块的来源（通用约束 + 本任务所属批次的约束，constraint.Render 的结果）：
 	// 四个 agent 每次推理开始时现取，拼在场景块之后（nil = 无约束）。
 	Constraints constraint.Source
-	// ApprovalRules 是适用于本任务的审批规则的来源：执行者据此申请人工批准，评估者据此约束
-	// 配方之外的取证（nil = 没有审批规则，也就没有审批）。
+	// ApprovalRules 是适用于本任务的审批规则的来源：拼进执行者与评估者的系统提示词，会作用到
+	// 外部的调用执行之前拿它比对（nil = 没有审批规则，也就没有审批）。
 	ApprovalRules approval.RuleSource
 	Graph         *explorationgraph.Store
 	EventBus      bus.EventBus
@@ -305,11 +305,15 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 	agentRunID := d.AgentRunID
 	reproReg := d.reproRegistry()
 
-	// 工具注册表 + 拦截器链：遥测（tool_invocation 落库 + 活动打点）与时间线（工具过程事件进会话）。
+	// 工具注册表 + 拦截器链：遥测（tool_invocation 落库 + 活动打点）、时间线（工具过程事件进会话），
+	// 以及审批的门（会作用到外部的工具调用执行之前拿审批规则比对，排在最里层——遥测与时间线
+	// 看到的是它的结论）。
 	activity := executor.NewActivityTracker() // 动作进展：工具调用结束与推理步完成都记一次，看门狗据此判停摆
 	reg := registry.New()
 	reg.AddInterceptor(d.toolRecordInterceptor(agentRunID, taskID, activity))
 	reg.AddInterceptor(d.toolTimelineInterceptor(conversationID))
+	gate := d.approvalGate(taskID)
+	reg.AddInterceptor(newApprovalGate(gate, d.Logger).interceptor())
 	if d.BuildTools != nil {
 		for _, t := range d.BuildTools(executorSkillView, []string{allowlist.Wildcard}) {
 			reg.Register(t)
@@ -326,7 +330,8 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 
 	// evaluator：评估者（ReAct judge）→ 复现晋升门 → Agent
 	evaluatorAgent := d.buildEvaluatorAgent(ctx, taskID, agentRunID, cfgs.evaluator,
-		evaluatorSkillView, reg, reproReg, thoughts.TapFor("evaluator"), d.approvalCard(conversationID))
+		evaluatorSkillView, reg, reproReg, thoughts.TapFor("evaluator"), d.approvalCard(conversationID),
+		gate)
 
 	// planner：白名单先与规划安全工具集求交——规划者不做执行面动作，白名单误配 "*" 不得把
 	// 执行工具武装给规划者，角色边界由代码守护。
@@ -510,8 +515,18 @@ func (d *Deps) buildExecutorAgent(
 	})
 }
 
-// buildEvaluatorAgent 组装评估者（ReAct judge）→ 复现晋升门 → Evaluator Agent。judge 同时做
-// 复现之前的审批核对；onApproval 在替假设补上审批后通知人。
+// approvalGate 构造本任务的审批门：规则取适用于本任务的，人的决定取本任务的审批。执行者与评估者
+// 的调用（工具链上）与评估者复现之前的机器预跑都经它。
+func (d *Deps) approvalGate(taskID string) approval.Gate {
+	gate := approval.Gate{Rules: d.ApprovalRules}
+	if d.Graph != nil {
+		gate.Approvals = func(ctx context.Context) ([]approval.Request, error) { return d.Graph.TaskApprovals(ctx, taskID) }
+	}
+	return gate
+}
+
+// buildEvaluatorAgent 组装评估者（ReAct judge）→ 复现晋升门 → Evaluator Agent。gate 在复现之前对
+// 机器预跑要发的请求过审批的门；onApproval 在把假设转给人批准之后通知人；thoughts 是评估者的输出流。
 func (d *Deps) buildEvaluatorAgent(
 	ctx context.Context,
 	taskID, agentRunID string,
@@ -521,6 +536,7 @@ func (d *Deps) buildEvaluatorAgent(
 	reproReg *repro.Registry,
 	thoughts reasoning.Tap,
 	onApproval func(context.Context, approval.Request),
+	gate approval.Gate,
 ) *evaluator.Agent {
 	var evaluatorCLImanifest *manifest.ToolManifest
 	if d.ToolsManifest != nil && len(cfg.CliTools) > 0 {
@@ -570,8 +586,9 @@ func (d *Deps) buildEvaluatorAgent(
 		MaxConcurrent: d.VerificationParallelism,
 		PollInterval:  5 * time.Second, // 每 5 秒轮询一次待验证假设
 		VerifyTimeout: 2 * d.stepLLMTimeout(),
-		Screen:        judge,
+		Approvals:     gate,
 		OnApproval:    onApproval,
+		Thoughts:      thoughts,
 	})
 }
 

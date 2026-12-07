@@ -95,7 +95,7 @@ func (e *Engine) prepareReActTools() []registry.Tool {
 
 // buildReActConfigWithMonitoring 构建带监控回调的 ReAct 配置。人已决定了这个动作的审批时
 // （ac.decision）这次运行从断点继续：不给目标——它已在挂起时的对话里，由引擎在配置就绪后接上
-// （见 resume）。
+// （见 resume）。ac 为 nil 时按没有规则、没有决定配（只在没有审批来源的测试里出现）。
 func (e *Engine) buildReActConfigWithMonitoring(
 	ctx context.Context,
 	action explorationgraph.Node,
@@ -106,7 +106,7 @@ func (e *Engine) buildReActConfigWithMonitoring(
 	ac *approvalContext,
 ) (*runtime.ReActConfig, error) {
 	objective := ""
-	if ac.decision == nil {
+	if ac == nil || ac.decision == nil {
 		// 读不到认领的线索时照常执行，只是不带这一节：把读失败上抛会让这个动作按执行故障收场，
 		// 白跑一趟——线索虽然会重新回到待深挖，这一轮的执行却浪费了。run 被打断的情形原样交还。
 		leads, err := e.pursuedLeadLines(ctx, action)
@@ -117,16 +117,21 @@ func (e *Engine) buildReActConfigWithMonitoring(
 			e.logger.Warn().Err(err).Str("action_id", action.ID).Msg("读取认领的线索失败，本动作不带线索执行")
 		}
 		objective = actionObjective(action, actionContent, goal, leads)
-		if ac.interrupted != nil {
+		if ac != nil && ac.interrupted != nil {
 			objective += interruptedApprovalNote(*ac.interrupted)
+		}
+		if ac != nil {
+			objective += rejectedOperationsNote(ac.rejected)
 		}
 	}
 	systemPrompt, err := constraint.Append(ctx, e.buildSystemPrompt(tools), e.constraints)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
 	}
-	if block := approval.RenderRules(ac.rules); block != "" && systemPrompt != "" {
-		systemPrompt += "\n\n" + block
+	if ac != nil {
+		if block := approval.RenderRules(ac.rules); block != "" && systemPrompt != "" {
+			systemPrompt += "\n\n" + block
+		}
 	}
 
 	// 获取 LLM Provider
@@ -163,7 +168,7 @@ func (e *Engine) buildReActConfigWithMonitoring(
 		// Executor 的结构化输出格式
 		OutputFormatPrompt: "你刚才完成了动作的执行，现在需要按输出契约输出终稿。",
 		OutputFormatSchema: executorcontract.Render(e.repro), // 收尾时重申输出契约（含已注册配方形状）
-		OutputCheck:        outputCheckFor(ac),               // 终稿按执行输出解析器验收：说明文字 + JSON 照常交付；假设引用的审批规则须成立
+		OutputCheck:        outputCheck,                      // 终稿按执行输出解析器验收：说明文字 + JSON 照常交付
 		// 收回止血：在途步骤由 action 级 context 取消即刻中断；以下两道闸门让
 		// 已排队的后续步骤（下一轮迭代 / 同一轮剩余工具）不再启动。
 		EarlyStopCondition: func(string) bool { return own.Lost() },
@@ -245,7 +250,7 @@ func (e *Engine) executeReActRuntime(
 	}
 	if e.thoughts != nil && result.Status == runtime.ReActStatusSuspended {
 		round := reasoning.RoundOf(result)
-		round.Summary = "已申请人工批准，等人决定"
+		round.Summary = "这次调用须人批准，运行停在这里等人决定"
 		e.thoughts.Done(ctx, round)
 	} else if e.thoughts != nil {
 		// 终态叙述在解析边界完成：执行协议转人读摘要（谁解析谁叙述，原文由
@@ -274,7 +279,6 @@ func (e *Engine) processOutput(
 	ctx context.Context,
 	action explorationgraph.Node,
 	result *runtime.ReActResult,
-	ac *approvalContext,
 ) (*Output, error) {
 	output := ParseOutput(result)
 	e.logger.Info().
@@ -287,7 +291,7 @@ func (e *Engine) processOutput(
 	anyObserved := false
 	var writeErr error
 	for _, obs := range output.Observations {
-		if _, err := e.harvestObservation(ctx, action, obs, ac); err != nil {
+		if _, err := e.harvestObservation(ctx, action, obs); err != nil {
 			if errors.Is(err, explorationgraph.ErrActionNotHeld) {
 				// 写入途中被收回：外部决定已落图，其余观察同样不该写（也写不进去）
 				return output, fmt.Errorf("%w: %w", ErrActionRevoked, err)
@@ -327,7 +331,7 @@ func (e *Engine) ensureSummaryObservation(ctx context.Context, action exploratio
 		Category:  explorationgraph.CategoryNote,
 		Statement: "执行总结：" + summary,
 	}
-	if _, err := e.harvestObservation(ctx, action, obs, nil); err != nil {
+	if _, err := e.harvestObservation(ctx, action, obs); err != nil {
 		return err
 	}
 	e.logger.Info().
@@ -342,7 +346,6 @@ func (e *Engine) harvestObservation(
 	ctx context.Context,
 	action explorationgraph.Node,
 	obs Observation,
-	ac *approvalContext,
 ) (*explorationgraph.Node, error) {
 	// 类别边界归一化：模型输出是外部输入，三种失真三种处置——
 	//   漏写（空值）：按形状推断，有配方即主张（配方是主张意图的最强证据），
@@ -396,7 +399,7 @@ func (e *Engine) harvestObservation(
 		}
 	}
 
-	node, err := e.createObservationNode(ctx, action.TaskID, action.ID, obs, ac)
+	node, err := e.createObservationNode(ctx, action.TaskID, action.ID, obs)
 	if err != nil {
 		logx.ErrorUnlessCanceled(e.logger, err).
 			Err(err).

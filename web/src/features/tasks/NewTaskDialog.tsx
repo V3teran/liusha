@@ -187,7 +187,7 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
                 maxLength={2000}
                 value={constraints}
                 onChange={(e) => setConstraints(e.target.value)}
-                placeholder="这一批任务的范围与注意点（可选），例如：只测上面列出的地址；不得改动业务数据"
+                placeholder="这一批任务要守住的边界（可选），例如：只测上面列出的地址；不得改动业务数据"
               />
             </div>
 

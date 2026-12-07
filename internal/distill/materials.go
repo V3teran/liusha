@@ -92,7 +92,8 @@ func refutedText(st, reason, detail string) string {
 }
 
 // actionMaterials 按动作的结局分类：失败、被否决、做完却没有产出任何观察的是弯路；有产出的
-// 是正路（附产出数）。被中止与尚未结束的动作不入材料。obs 是任务的全部观察节点。
+// 是正路（附产出数）。被中止与尚未结束的动作不入材料；因人的决定而没做成的不算弯路（见
+// deniedByHuman，被人否决的同理）。obs 是任务的全部观察节点。
 func (s *Service) actionMaterials(ctx context.Context, taskID string, obs []explorationgraph.Node) (detours, yielded []string, err error) {
 	actions, err := s.graph.ListNodesByKind(ctx, taskID, core.KindAction)
 	if err != nil {
@@ -127,13 +128,16 @@ func (s *Service) actionMaterials(ctx context.Context, taskID string, obs []expl
 		}
 		switch *a.State {
 		case explorationgraph.StateFailed:
-			// 因人驳回了它申请的调用而没做成的动作不是弯路：那是人对一次操作的取舍，记进知识库
-			// 会把一时的管理决定当成跨任务的经验（没有产出的同理）
+			// 因人的决定而没做成的动作不是弯路：那是人对一次操作的取舍，记进知识库会把一时的管理
+			// 决定当成跨任务的经验（没有产出的同理）
 			if s.deniedByHuman(ctx, a) {
 				continue
 			}
 			detours = append(detours, "失败的动作："+inst+reason)
 		case explorationgraph.StateRejected:
+			if s.deniedByHuman(ctx, a) {
+				continue
+			}
 			detours = append(detours, "被否决的动作："+inst+reason)
 		case explorationgraph.StateCompleted:
 			if n := produced[a.ID]; n == 0 {
@@ -149,9 +153,16 @@ func (s *Service) actionMaterials(ctx context.Context, taskID string, obs []expl
 	return detours, yielded, nil
 }
 
-// deniedByHuman 报告动作最近一次申请批准是否被人驳回：驳回的是那一次调用，动作带着理由做完
-// 其余部分，没做成多半因为这一步不被允许。读不到审批时按普通动作处理。
+// deniedByHuman 报告动作没做成或被否决是不是出于人的决定，两种来路：
+//   - 最近一次要先经人批准的调用被人驳回：驳回的是那一次调用，动作带着理由做完其余部分，没做成
+//     多半因为这一步不被允许；
+//   - 动作被人否决（否决方 user）。监察者否决的不算——那是智能体自己走错了（重复、偏离目标）。
+//
+// 读不到审批时按普通动作处理。
 func (s *Service) deniedByHuman(ctx context.Context, a explorationgraph.Node) bool {
+	if a.RejectedBy() == explorationgraph.SourceUser {
+		return true
+	}
 	id := a.ApprovalID()
 	if id == "" {
 		return false

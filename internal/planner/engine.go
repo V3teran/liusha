@@ -202,11 +202,11 @@ type RefutedHypothesis struct {
 }
 
 // InconclusiveHypothesis 是没被检验就出圈的假设：评估环节没跑通（judge_unavailable——原方向
-// 重新报告）或人驳回了复现（not_approved——不得原方向重提），处置写在规划者章程里。
+// 重新报告）、验证要做的一步被人驳回（not_approved——不得原方向重提），处置写在规划者章程里。
 type InconclusiveHypothesis struct {
 	Statement string
 	Reason    string
-	Detail    string // 人驳回复现时写的理由；评估环节没跑通的为空
+	Detail    string // 人驳回时写的理由；评估环节没跑通的为空
 }
 
 // Fact 是已确认的世界状态断言（事实观察）：会话已建立、某机制由什么控制、
@@ -260,7 +260,7 @@ type PlanningContext struct {
 	FailedActions     []explorationgraph.Node      // 失败的 Action
 	AbortedActions    []explorationgraph.Node      // 已中止的 Action（任务收口或目标调整时未执行完；无对错判断，相关的可重提）
 	RejectedActions   []explorationgraph.Node      // 已否决的 Action（监察者或用户判定不该做；含原因与否决方，禁止等效重提）
-	RejectedCalls     []approval.Request           // 人驳回的执行前申请（驳回的是那一次调用，动作照常做完；不再安排需要它或等效操作的动作）
+	RejectedCalls     []approval.Request           // 人驳回的调用（比中审批规则、被驳回且仍然作数的；动作照常做完，不再安排需要它或等效操作的动作）
 	RefutedHypotheses []RefutedHypothesis          // 已被复现门证伪的假设（含反驳原因，防止复读）
 	// InconclusiveHypotheses 是没被检验就出圈的假设（含原因，人不允许复现的不得原方向重提）
 	InconclusiveHypotheses []InconclusiveHypothesis
@@ -632,13 +632,13 @@ func (planCtx *PlanningContext) gatherActions(ctx context.Context, graph *explor
 			planCtx.RejectedActions = append(planCtx.RejectedActions, action)
 		}
 	}
-	// 人驳回的调用同样必须进规划视野：动作照常做完、不留否决痕迹，不列出来规划者会再排出需要
-	// 同一操作的动作，人就要一次次驳回同一件事。
-	rejectedCalls, err := graph.RejectedCalls(ctx, taskID)
+	// 人驳回的操作同样必须进规划视野：动作照常做完、不留否决痕迹，不列出来规划者会再排出需要
+	// 同一操作的动作。人的最新决定作数：同一个操作后来又被批准的，先前的驳回不再列。
+	approvals, err := graph.TaskApprovals(ctx, taskID)
 	if err != nil {
 		return fmt.Errorf("获取人驳回的操作失败: %w", err)
 	}
-	planCtx.RejectedCalls = rejectedCalls
+	planCtx.RejectedCalls = approval.RejectedInForce(approvals)
 	return planCtx.indexEdges(ctx, graph, taskID, allActions)
 }
 

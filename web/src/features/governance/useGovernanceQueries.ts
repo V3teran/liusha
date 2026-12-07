@@ -7,9 +7,11 @@ import {
   deleteApprovalRule,
   deleteConstraint,
   getApproval,
+  getApprovalCatalog,
   listApprovalRules,
   listApprovals,
   listConstraints,
+  restoreApprovalRule,
   updateApprovalRule,
   updateBatchConstraints,
   updateConstraint,
@@ -33,6 +35,11 @@ export function useConstraints() {
 
 export function useApprovalRules() {
   return useQuery({ queryKey: APPROVAL_RULES_KEY, queryFn: listApprovalRules })
+}
+
+/** 规则能写的工具与参数：随程序固定，取一次即可。 */
+export function useApprovalCatalog() {
+  return useQuery({ queryKey: [...APPROVAL_RULES_KEY, 'catalog'], queryFn: getApprovalCatalog, staleTime: Infinity })
 }
 
 // keepPreviousData 让翻页与切换页签时旧数据先留屏，不必整列闪骨架。
@@ -96,6 +103,14 @@ export function useDeleteApprovalRule() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: string) => deleteApprovalRule(id),
+    onSettled: () => qc.invalidateQueries({ queryKey: APPROVAL_RULES_KEY }),
+  })
+}
+
+export function useRestoreApprovalRule() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => restoreApprovalRule(id),
     onSettled: () => qc.invalidateQueries({ queryKey: APPROVAL_RULES_KEY }),
   })
 }

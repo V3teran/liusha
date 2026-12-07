@@ -43,9 +43,13 @@ var ErrCustomSkill = errors.New("自建技能没有出厂内容可恢复")
 type ToolCatalog struct {
 	FunctionTools []string // 内置函数工具（registry.FunctionToolCatalog）
 	CliTools      []string // 沙箱 CLI 工具（工具清单）
+	// Operations 是会作用到外部的工具与它们操作的参数：审批规则只能写这些。由装配处注入
+	// （tools.OperationCatalog）——本包不引用工具实现，核心包经它读配置时也就不依赖领域工具。
+	Operations []registry.OperationSpec
 }
 
 // ToolCatalogFrom 由函数工具目录与 CLI 工具清单组装工具全集；m 为 nil 时不含 CLI 工具（测试只关心函数工具时用）。
+// 操作目录由调用方另行填入 Operations。
 func ToolCatalogFrom(m *manifest.ToolManifest) ToolCatalog {
 	var tc ToolCatalog
 	for _, meta := range registry.FunctionToolCatalog {

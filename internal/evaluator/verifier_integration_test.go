@@ -11,6 +11,7 @@ import (
 	"github.com/V3teran/liusha/internal/evaluator"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
+	"github.com/V3teran/liusha/internal/registry"
 	"github.com/google/uuid"
 )
 
@@ -24,6 +25,10 @@ type stubReplayer struct{ res evaluator.Result }
 
 func (s stubReplayer) Replay(context.Context, json.RawMessage) (evaluator.Result, error) {
 	return s.res, nil
+}
+
+func (s stubReplayer) Operations(json.RawMessage) ([]registry.Operation, error) {
+	return []registry.Operation{{Tool: "http_request", Fields: map[string]string{"url": "http://t.local/"}}}, nil
 }
 
 // verdictJudge 固定判定（集成测试只测 store 咬合，语义判定由单测覆盖）。

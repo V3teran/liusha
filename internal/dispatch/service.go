@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/V3teran/liusha/internal/agentrun"
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/assignment"
 	"github.com/V3teran/liusha/internal/attachment"
 	"github.com/V3teran/liusha/internal/audit"
@@ -109,6 +110,15 @@ type Service struct {
 	// 永挂 active。api 组件以 Router.For(simple) 适配（simple 是全部档位的降级
 	// 兜底：它可解析 ⟺ 任意档位可解析）。
 	LLM LLMReadiness
+
+	// Approvals 读任务的审批（*explorationgraph.Store 满足；nil = 人的决定只落定那一次审批）：
+	// 人决定一次审批时，本任务里同一个操作的别的申请一并落定，不再问第二遍。
+	Approvals TaskApprovalReader
+}
+
+// TaskApprovalReader 读任务的全部审批（*explorationgraph.Store 满足）。
+type TaskApprovalReader interface {
+	TaskApprovals(ctx context.Context, taskID string) ([]approval.Request, error)
 }
 
 // ScenarioResolver 解析建任务所用的场景（*configstore.Store 满足）。

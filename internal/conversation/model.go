@@ -125,12 +125,12 @@ const (
 	SteeringConstraintsUpdated = "constraints_updated"
 )
 
-// ApprovalMeta 构造审批卡片的 metadata：{kind:"approval", approval_id, subject, node_id, rule_code,
-// rule_name}。卡片只引用审批，状态（待批准 / 已批准 / 已驳回 / 已收回）由前端按审批 ID 现取——
-// 时间线消息写入后不改，决定另以回执记下。
-func ApprovalMeta(approvalID, subject, nodeID, ruleCode, ruleName string) json.RawMessage {
+// ApprovalMeta 构造审批卡片的 metadata：{kind:"approval", approval_id, requested_by, node_id,
+// rule_code, rule_name}。卡片只引用审批，状态（待批准 / 已批准 / 已驳回 / 已收回）由前端按审批 ID
+// 现取——时间线消息写入后不改，决定另以回执记下。
+func ApprovalMeta(approvalID, requestedBy, nodeID, ruleCode, ruleName string) json.RawMessage {
 	b, _ := json.Marshal(map[string]any{
-		"kind": "approval", "approval_id": approvalID, "subject": subject, "node_id": nodeID,
+		"kind": "approval", "approval_id": approvalID, "requested_by": requestedBy, "node_id": nodeID,
 		"rule_code": ruleCode, "rule_name": ruleName,
 	})
 	return b

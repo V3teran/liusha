@@ -4,32 +4,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/V3teran/liusha/internal/registry"
 )
 
-// Subject 是审批审的东西。
-type Subject string
-
-const (
-	// SubjectAction：执行前申请，审的是执行者要执行的那一个工具调用；批准后系统原样执行它，
-	// 执行者从断点继续。
-	SubjectAction Subject = "action"
-	// SubjectClaim：假设的复现配方含有规则所指的操作，审的是配方——复现验证会按它执行其中的
-	// 操作，可能不止一次。执行者上报时申请，执行者没申请的由评估者在复现之前补上。
-	SubjectClaim Subject = "claim"
-)
-
-// Requester 是发起申请的智能体。
+// Requester 是审批的申请方：谁的调用被拦下，审批就记在谁名下，也建在谁的节点上——执行者的
+// 建在它正在做的动作上，评估者的建在它正在验证的假设上。两者被拦下的方式完全相同（见 Assess）。
 type Requester string
 
 const (
-	// RequestedByExecutor：执行者在写下具体操作时申请（执行前的调用，或它上报的假设）。
-	RequestedByExecutor Requester = "executor"
-	// RequestedByEvaluator：评估者在复现之前核对配方，发现含规则所指的操作而执行者没有申请，
-	// 替这条假设补上申请——只审假设，人批准之前不复现。
+	RequestedByExecutor  Requester = "executor"
 	RequestedByEvaluator Requester = "evaluator"
 )
 
@@ -43,63 +30,68 @@ const (
 	StatusWithdrawn Status = "withdrawn" // 已收回：节点不再等批准（目标调整、方向关闭、任务结束……）
 )
 
-// Call 是一个工具调用：工具名与参数原样。批准的就是它，批准后系统执行的也是它。
+// Call 是一个工具调用：工具名与参数原样。被拦下的是它，批准后系统原样执行的也是它。
 type Call struct {
 	Tool      string          `json:"tool"`
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-// Equal 报告两个调用是不是同一次调用：工具名相同，参数按 JSON 的意思相同（与键的先后、空白
-// 无关；参数不是合法 JSON 时按原文比）。
-func (c *Call) Equal(other *Call) bool {
-	if c == nil || other == nil {
-		return false
-	}
-	if c.Tool != other.Tool {
-		return false
-	}
-	var a, b any
-	if json.Unmarshal(c.Arguments, &a) != nil || json.Unmarshal(other.Arguments, &b) != nil {
-		return string(c.Arguments) == string(other.Arguments)
-	}
-	return reflect.DeepEqual(a, b)
-}
-
-// Request 是一次审批申请。
+// Request 是一次审批：一次调用被拦下，等人决定。
 type Request struct {
-	ID            string     `json:"id"`
-	TaskID        string     `json:"task_id"`
-	NodeID        string     `json:"node_id"`
-	Subject       Subject    `json:"subject"`
-	RequestedBy   Requester  `json:"requested_by"`
-	RuleCode      string     `json:"rule_code"`
-	RuleName      string     `json:"rule_name"`
-	RuleCondition string     `json:"rule_condition"`
-	Reason        string     `json:"reason"`
-	Call          *Call      `json:"call,omitempty"`
-	Status        Status     `json:"status"`
-	Note          string     `json:"note"`
-	DecidedBy     *string    `json:"decided_by,omitempty"`
-	DecidedAt     *time.Time `json:"decided_at,omitempty"`
-	ResumedAt     *time.Time `json:"resumed_at,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
+	ID          string    `json:"id"`
+	TaskID      string    `json:"task_id"`
+	NodeID      string    `json:"node_id"`
+	RequestedBy Requester `json:"requested_by"`
+	RuleCode    string    `json:"rule_code"`
+	RuleName    string    `json:"rule_name"`
+	// Reason 写明是哪条规则的哪条触发条件拦下的（系统生成）。
+	Reason string `json:"reason"`
+	// Call 是被拦下的调用：批准后系统原样执行它。
+	Call Call `json:"call"`
+	// Operations 是这次调用里比中规则的操作：人决定的就是它们，决定在本任务里对同样的操作作数。
+	Operations []registry.Operation `json:"operations"`
+	Status     Status               `json:"status"`
+	Note       string               `json:"note"`
+	DecidedBy  *string              `json:"decided_by,omitempty"`
+	DecidedAt  *time.Time           `json:"decided_at,omitempty"`
+	// ResumedAt 是被拦下的运行取走决定、从断点继续的时刻：每个决定至多续跑一次。
+	ResumedAt *time.Time `json:"resumed_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
-// Draft 是智能体发起的一次申请（规则已经校验）。
+// Decided 报告审批是否已由人决定（批准或驳回）。
+func (r Request) Decided() bool {
+	return r.Status == StatusApproved || r.Status == StatusRejected
+}
+
+// Covers 报告这次审批决定的操作里有没有 op。
+func (r Request) Covers(op registry.Operation) bool {
+	for _, o := range r.Operations {
+		if o.Equal(op) {
+			return true
+		}
+	}
+	return false
+}
+
+// Suspension 是一次调用被拦下时，工具链上的拦截交给被拦下的一方的内容：比中的规则、理由、
+// 调用本身与比中规则的操作。它据此建审批、存下检查点。
+type Suspension struct {
+	Rule       Rule                 `json:"rule"`
+	Reason     string               `json:"reason"`
+	Call       Call                 `json:"call"`
+	Operations []registry.Operation `json:"operations"`
+}
+
+// Draft 是一次申请：被拦下的内容，连同挂起时运行时交出的检查点（批准后据它从断点继续；还没开始
+// 运行就被拦下的没有检查点，批准后从头开始）。
 type Draft struct {
-	Rule   Rule
-	Reason string
-	// Call 与 Checkpoint 只属于执行前的申请（SubjectAction）：要执行的调用，与挂起时运行时
-	// 交出的检查点（批准后执行者据此从断点继续）。
-	Call       *Call
+	Suspension
 	Checkpoint json.RawMessage
 }
 
-// 长度上限：申请理由与人的批注都是给人看的短文。
-const (
-	MaxReasonRunes = 1000
-	MaxNoteRunes   = 1000
-)
+// 长度上限：人的批注是给人与智能体看的短文。
+const MaxNoteRunes = 1000
 
 // 审批的错误。
 var (
@@ -108,37 +100,9 @@ var (
 	// ErrSettled 标记审批已经不在待批准：已被决定，或节点已不在等批准（已收回）——接口层
 	// 映射为 409。
 	ErrSettled = errors.New("审批已处理或已收回")
-	// ErrNoteRequired 标记驳回没写理由：规划者据此避开等效的做法，理由不可省（接口层映射为 400）。
+	// ErrNoteRequired 标记驳回没写理由：智能体据此避开等效的做法，理由不可省（接口层映射为 400）。
 	ErrNoteRequired = errors.New("驳回要写明理由")
-	// ErrRequest 标记一次申请不成立（规则不存在、不适用、调用不合法……）：原因交还给发起的
-	// 智能体，由它改正或不再申请。
-	ErrRequest = errors.New("申请不成立")
 )
-
-// Cite 按规则编号在适用的规则里找到被引用的那条，并校验申请理由。规则不存在、已停用或不
-// 适用于本任务时返回 ErrRequest，原因里列出能引用的规则——没有规则就没有审批。
-func Cite(applicable []Rule, code, reason string) (Rule, string, error) {
-	reason = strings.TrimSpace(reason)
-	r, ok := Find(applicable, code)
-	if !ok {
-		if len(applicable) == 0 {
-			return Rule{}, "", fmt.Errorf("%w：本任务没有审批规则，不需要申请批准，直接执行", ErrRequest)
-		}
-		codes := make([]string, 0, len(applicable))
-		for _, a := range applicable {
-			codes = append(codes, a.Code)
-		}
-		return Rule{}, "", fmt.Errorf("%w：%q 不是本任务的审批规则（可引用的：%s）；不属于任何规则的操作不需要申请，直接执行",
-			ErrRequest, strings.TrimSpace(code), strings.Join(codes, "、"))
-	}
-	switch {
-	case reason == "":
-		return Rule{}, "", fmt.Errorf("%w：要写明为什么这一步属于规则 %s、为什么要做", ErrRequest, r.Code)
-	case utf8.RuneCountInString(reason) > MaxReasonRunes:
-		return Rule{}, "", fmt.Errorf("%w：理由至多 %d 字", ErrRequest, MaxReasonRunes)
-	}
-	return r, reason, nil
-}
 
 // NormalizeNote 校验人的批注（可空）。
 func NormalizeNote(note string) (string, error) {

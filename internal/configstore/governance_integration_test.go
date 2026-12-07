@@ -61,13 +61,13 @@ func TestStandingConstraints_LifecycleAndStableCodes(t *testing.T) {
 // 任务适用），但可以停用。
 func TestApprovalRules_ScenarioReferences(t *testing.T) {
 	s, ctx := newTestStore(t)
-	if _, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "n", Condition: "c", Scenarios: []string{"nope"}, Enabled: true}); !errors.Is(err, approval.ErrInvalid) {
+	if _, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "n", Description: "c", Triggers: cmdTrigger, Scenarios: []string{"nope"}, Enabled: true}); !errors.Is(err, approval.ErrInvalid) {
 		t.Fatalf("点名不存在的场景应按不合法拒绝: %v", err)
 	}
 	if _, err := s.CreateScenario(ctx, scenariostore.Scenario{Code: "audit", Name: "代码审计", Body: "要点", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	rule, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "运行脚本", Condition: "运行项目自带脚本之前", Scenarios: []string{"audit"}, Enabled: true})
+	rule, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "运行脚本", Description: "运行项目自带脚本之前", Triggers: cmdTrigger, Scenarios: []string{"audit"}, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestApprovalRules_ScenarioReferences(t *testing.T) {
 	if _, err := s.PatchScenario(ctx, "audit", override.Document{"enabled": json.RawMessage("false")}); err != nil {
 		t.Fatalf("被规则点名的场景可以停用: %v", err)
 	}
-	if _, err := s.UpdateApprovalRule(ctx, rule.ID, approval.RuleDraft{Name: "运行脚本", Condition: "运行项目自带脚本之前", Enabled: true}); err != nil {
+	if _, err := s.UpdateApprovalRule(ctx, rule.ID, approval.RuleDraft{Name: "运行脚本", Description: "运行项目自带脚本之前", Triggers: cmdTrigger, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteScenario(ctx, "audit"); err != nil {
@@ -90,8 +90,157 @@ func TestApprovalRules_ScenarioReferences(t *testing.T) {
 	if len(rules) != 1 || rules[0].Scenarios != nil {
 		t.Fatalf("改成全部任务适用后应读到最新: %+v", rules)
 	}
-	if _, err := s.UpdateApprovalRule(ctx, "00000000-0000-4000-8000-000000000000", approval.RuleDraft{Name: "n", Condition: "c"}); !errors.Is(err, approval.ErrRuleNotFound) {
+	if _, err := s.UpdateApprovalRule(ctx, "00000000-0000-4000-8000-000000000000", approval.RuleDraft{Name: "n", Description: "c", Triggers: cmdTrigger}); !errors.Is(err, approval.ErrRuleNotFound) {
 		t.Fatalf("修改不存在的规则应 ErrRuleNotFound: %v", err)
+	}
+}
+
+// cmdTrigger 是 command_run 每一次操作的触发条件。
+var cmdTrigger = []approval.Trigger{{Tool: "command_run"}}
+
+// 规则内容按工具目录校验：工具与参数须在目录里，正则写得对；归一之后落库，读回的就是归一后的。
+func TestApprovalRules_TriggersValidatedAgainstCatalog(t *testing.T) {
+	s, ctx := newTestStore(t)
+	for name, ts := range map[string][]approval.Trigger{
+		"未知工具": {{Tool: "file_read"}},
+		"未知参数": {{Tool: "http_request", Conditions: []approval.Condition{{Field: "cookie", Match: approval.MatchContains, Values: []string{"x"}}}}},
+		"正则写错": {{Tool: "command_run", Conditions: []approval.Condition{{Field: "command", Match: approval.MatchRegex, Values: []string{"a("}}}}},
+	} {
+		if _, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "n", Description: "c", Triggers: ts, Enabled: true}); !errors.Is(err, approval.ErrInvalid) {
+			t.Fatalf("%s 应按不合法拒绝: %v", name, err)
+		}
+	}
+	r, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: " 删除请求 ", Description: "改数据之前", Enabled: true,
+		Triggers: []approval.Trigger{{Tool: "http_request", Conditions: []approval.Condition{
+			{Field: "method", Match: approval.MatchIs, Values: []string{"delete"}},
+		}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := s.ApprovalRules(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rules) != 1 || rules[0].ID != r.ID || rules[0].Name != "删除请求" || rules[0].Builtin ||
+		rules[0].Triggers[0].Conditions[0].Values[0] != "DELETE" {
+		t.Fatalf("读回的应是归一后的规则: %+v", rules)
+	}
+	if len(s.OperationCatalog()) == 0 {
+		t.Fatal("规则页据工具目录让人选工具与参数")
+	}
+}
+
+// 出厂规则同步进表：全部写入、出厂即停用的写成停用；再同步不重复写、不改回用户的启停。改过的
+// 标为改过、同步不覆盖；删除的留标记（不生效、同步不补回），可恢复成出厂内容。自建规则没有
+// 标识（code 为空），同步不碰它。
+func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
+	s, ctx := newTestStore(t)
+	custom, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "自建", Description: "自己写的", Triggers: cmdTrigger, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeds := BuiltinApprovalRules()
+	resync := func() {
+		t.Helper()
+		if _, err := s.rules.SyncBuiltins(ctx, seeds); err != nil {
+			t.Fatalf("同步出厂规则: %v", err)
+		}
+		if err := s.cache.Invalidate(ctx, keyApprovalRules); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bySeed := func() map[string]approval.Rule {
+		t.Helper()
+		rules, err := s.ApprovalRules(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]approval.Rule{}
+		for _, r := range rules {
+			key := "custom"
+			if r.SeedCode != nil {
+				key = *r.SeedCode
+			}
+			out[key] = r
+		}
+		return out
+	}
+
+	resync()
+	got := bySeed()
+	if len(got) != len(seeds)+1 {
+		t.Fatalf("出厂规则应全部写入（另有一条自建）: %d 条", len(got))
+	}
+	seedDescription := map[string]string{}
+	for _, seed := range seeds {
+		seedDescription[seed.Code] = seed.Description
+		r, ok := got[seed.Code]
+		if !ok || !r.Builtin || r.Modified || r.Deleted || r.Name != seed.Name || r.Enabled != seed.Enabled {
+			t.Fatalf("出厂规则 %s 写入不符: %+v", seed.Code, r)
+		}
+	}
+	if got["delete-requests"].Enabled {
+		t.Fatal("出厂即停用的规则写成停用")
+	}
+	if c := got["custom"]; c.ID != custom.ID || c.Builtin || c.Name != "自建" {
+		t.Fatalf("自建规则不受同步影响: %+v", c)
+	}
+
+	// 用户启用出厂即停用的规则：内容没改，不算改过；再同步不改回停用、不重复写入
+	dr := got["delete-requests"]
+	if _, err := s.UpdateApprovalRule(ctx, dr.ID, approval.RuleDraft{Name: dr.Name, Description: dr.Description, Triggers: dr.Triggers, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	// 改过一条出厂规则的说明：标为改过，同步不覆盖
+	flood := got["flood"]
+	if _, err := s.UpdateApprovalRule(ctx, flood.ID, approval.RuleDraft{Name: flood.Name, Description: "改过的说明", Triggers: flood.Triggers, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	resync()
+	got = bySeed()
+	if len(got) != len(seeds)+1 {
+		t.Fatalf("再同步不重复写入: %d 条", len(got))
+	}
+	if r := got["delete-requests"]; !r.Enabled || r.Modified {
+		t.Fatalf("用户的启停不被同步改回，只改启停不算改过: %+v", r)
+	}
+	if r := got["flood"]; !r.Modified || r.Description != "改过的说明" {
+		t.Fatalf("改过的出厂规则标为改过、同步不覆盖: %+v", r)
+	}
+
+	// 删除出厂规则：留标记、不生效；同步不补回；恢复成出厂内容
+	if err := s.RestoreApprovalRule(ctx, flood.ID); !errors.Is(err, approval.ErrRuleNotFound) {
+		t.Fatalf("没被删除的规则不能恢复: %v", err)
+	}
+	if err := s.DeleteApprovalRule(ctx, flood.ID); err != nil {
+		t.Fatal(err)
+	}
+	resync()
+	if r := bySeed()["flood"]; !r.Deleted || r.AppliesTo(nil) {
+		t.Fatalf("删除的出厂规则留标记、不生效、同步不补回: %+v", r)
+	}
+	if err := s.DeleteApprovalRule(ctx, flood.ID); !errors.Is(err, approval.ErrRuleNotFound) {
+		t.Fatalf("已删除的不能再删: %v", err)
+	}
+	if _, err := s.UpdateApprovalRule(ctx, flood.ID, approval.RuleDraft{Name: "n", Description: "c", Triggers: cmdTrigger}); !errors.Is(err, approval.ErrRuleNotFound) {
+		t.Fatalf("已删除的不能修改: %v", err)
+	}
+	if err := s.RestoreApprovalRule(ctx, flood.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := bySeed()["flood"]; r.Deleted || !r.Enabled || r.Modified || r.Description != seedDescription["flood"] || r.ID != flood.ID {
+		t.Fatalf("恢复成出厂内容（启用、没改过、编号不变）: %+v", r)
+	}
+
+	// 自建规则直接删除
+	if err := s.DeleteApprovalRule(ctx, custom.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bySeed()["custom"]; ok {
+		t.Fatal("自建规则直接删除")
+	}
+	if err := s.RestoreApprovalRule(ctx, custom.ID); !errors.Is(err, approval.ErrRuleNotFound) {
+		t.Fatalf("删掉的自建规则无从恢复: %v", err)
 	}
 }
 
@@ -122,8 +271,8 @@ func TestGovernance_TotalLimits(t *testing.T) {
 		t.Fatalf("修改不把自己重复计入: %v", err)
 	}
 
-	each := approval.RuleDraft{Name: "写操作", Condition: strings.Repeat("约", approval.MaxRuleConditionRunes), Enabled: true}
-	for i := 0; i < approval.MaxRulesTotalRunes/(utf8.RuneCountInString(each.Name)+approval.MaxRuleConditionRunes); i++ {
+	each := approval.RuleDraft{Name: "写操作", Description: strings.Repeat("约", approval.MaxRuleDescriptionRunes), Triggers: cmdTrigger, Enabled: true}
+	for i := 0; i < approval.MaxRulesTotalRunes/(utf8.RuneCountInString(each.Name)+approval.MaxRuleDescriptionRunes); i++ {
 		if _, err := s.CreateApprovalRule(ctx, each); err != nil {
 			t.Fatalf("第 %d 条审批规则（合计未超上限）应能写入: %v", i+1, err)
 		}

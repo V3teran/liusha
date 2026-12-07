@@ -46,7 +46,7 @@ type Engine struct {
 	repro                 *repro.Registry                         // 复现配方形状（配方落图时按形状归一化）
 	constraints           constraint.Source                       // 约束块（每次执行开始时现取；nil = 无约束）
 	approvalRules         approval.RuleSource                     // 适用于本任务的审批规则（每次执行开始时现取；nil = 没有）
-	onApproval            func(context.Context, approval.Request) // 发起审批后的通知（时间线；nil = 不通知）
+	onApproval            func(context.Context, approval.Request) // 审批落图后的通知（时间线；nil = 不通知）
 	logger                zerolog.Logger
 }
 
@@ -82,7 +82,7 @@ type EngineConfig struct {
 	Constraints constraint.Source
 	// ApprovalRules 是适用于本任务的审批规则的来源（nil = 没有审批规则，也就没有审批）。
 	ApprovalRules approval.RuleSource
-	// OnApproval 在执行者发起审批、落图之后调用（认知循环据此在时间线上放审批卡片）。
+	// OnApproval 在须人批准的调用挂起了运行、审批落图之后调用（认知循环据此在时间线上放审批卡片）。
 	OnApproval func(context.Context, approval.Request)
 	Logger     zerolog.Logger
 }
@@ -155,7 +155,8 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 		Role:       "executor",
 	})
 
-	// 3. 设置 action 上下文（供工具与遥测拦截器使用）
+	// 3. 设置 action 上下文（供工具与遥测拦截器使用）。工具链上的审批门拦下比中规则的调用时
+	//    挂起本次运行（见 suspend）
 	ctx = registry.WithActionID(ctx, action.ID)
 	// 一轮 = 一个动作：本轮的工具过程事件与终稿带同一个轮次标识（执行者并行跑多个动作）
 	ctx = reasoning.BeginRound(ctx)
@@ -171,14 +172,10 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 	ctx, own, stopOwnershipWatch := watchOwnership(ctx, e.graphReader(), action.ID, e.agentRunID, ownershipPollInterval, e.logger)
 	defer stopOwnershipWatch()
 
-	// 6. 审批：本任务适用的规则（有规则才装配 approval_request），以及这个动作上人已决定的审批
-	//    （见下面的 resume）
+	// 6. 审批：本任务适用的规则（拼进系统提示词），以及这个动作上人已决定的审批（见下面的 resume）
 	ac, err := e.prepareApproval(ctx, action)
 	if err != nil {
 		return OutcomeDone, err
-	}
-	if len(ac.rules) > 0 {
-		reactTools = append(reactTools, e.registry.Wrap(&approvalRequestTool{rules: ac.rules, tools: toolNames(reactTools)}))
 	}
 
 	// 7. 创建 ReAct Runtime、注册工具、构建配置
@@ -190,7 +187,7 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 	if err != nil {
 		return OutcomeDone, err
 	}
-	// 人已决定这个动作申请过的审批：这次运行从断点继续。取走决定与执行被批准的调用都在一切
+	// 人已决定了这个动作上的审批：这次运行从断点继续。取走决定与执行被批准的调用都在一切
 	// 就绪之后——约束、线索读不到时动作交还待执行，决定还挂在原处
 	if ac.decision != nil {
 		if err := e.resume(ctx, reactRuntime, action, reactConfig); err != nil {
@@ -212,7 +209,7 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 		return OutcomeDone, err
 	}
 
-	// 10. 申请了批准：动作转入待批准，检查点随审批存下，等人决定
+	// 10. 有调用须人批准、运行被挂起：动作转入待批准，检查点随审批存下，等人决定
 	if result.Status == runtime.ReActStatusSuspended {
 		if err := e.suspend(ctx, action, result); err != nil {
 			return OutcomeDone, err
@@ -221,7 +218,7 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 	}
 
 	// 11. 观察落图，再按终稿定产出档（见 outcomeOf）。
-	output, perr := e.processOutput(ctx, action, result, ac)
+	output, perr := e.processOutput(ctx, action, result)
 	if perr != nil {
 		return OutcomeDone, perr
 	}

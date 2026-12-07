@@ -66,7 +66,7 @@ export const router = createBrowserRouter([
               { path: 'overview', element: withSuspense(<OverviewPage />) },
               // 任务：批次（assignment）→ 任务（task）列表与下发，位于对话上游。
               { path: 'tasks', element: withSuspense(<TasksPage />) },
-              // 审批：执行者按审批规则发起的申请（收件箱），跨任务处理。
+              // 审批：比中审批规则被拦下、等人决定的调用（收件箱），跨任务处理。
               { path: 'approvals', element: withSuspense(<ApprovalsPage />) },
               {
                 path: 'conversations',

@@ -14,6 +14,7 @@ import (
 	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/constraint"
+	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/task"
 )
 
@@ -21,8 +22,10 @@ import (
 //
 //	GET/POST       /constraints               通用约束（全部任务、四个智能体都遵守）
 //	PUT/DELETE     /constraints/:id
-//	GET/POST       /approval-rules            审批规则（哪类操作执行前要先经人批准）
-//	PUT/DELETE     /approval-rules/:id
+//	GET/POST       /approval-rules            审批规则（哪些操作做之前要先经人批准）
+//	GET            /approval-rules/catalog    能写规则的工具与参数（会作用到外部的工具）
+//	PUT/DELETE     /approval-rules/:id        （出厂规则删除留标记）
+//	POST           /approval-rules/:id/restore  恢复被删除的出厂规则
 //	PUT            /assignments/:id/constraints  改写批次约束（同一批全部任务从下一次推理起生效）
 //	GET            /approvals                 收件箱（?status=pending|all&task=&limit=&offset=）
 //	GET            /approvals/count          要人批准的审批数（导航角标）
@@ -40,9 +43,11 @@ type ConstraintsAPI interface {
 // ApprovalRulesAPI 读写审批规则（*configstore.Store 满足）。
 type ApprovalRulesAPI interface {
 	ApprovalRules(ctx context.Context) ([]approval.Rule, error)
+	OperationCatalog() []registry.OperationSpec
 	CreateApprovalRule(ctx context.Context, d approval.RuleDraft) (approval.Rule, error)
 	UpdateApprovalRule(ctx context.Context, id string, d approval.RuleDraft) (approval.Rule, error)
 	DeleteApprovalRule(ctx context.Context, id string) error
+	RestoreApprovalRule(ctx context.Context, id string) error
 }
 
 // ApprovalsAPI 读审批（*approval.Store 满足）。
@@ -68,9 +73,11 @@ func registerGovernanceRoutes(r gin.IRouter, d Deps) {
 	}
 	if d.ApprovalRules != nil {
 		r.GET("/approval-rules", listApprovalRulesHandler(d.ApprovalRules))
+		r.GET("/approval-rules/catalog", approvalCatalogHandler(d.ApprovalRules))
 		r.POST("/approval-rules", createApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
 		r.PUT("/approval-rules/:id", uuidID, updateApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
 		r.DELETE("/approval-rules/:id", uuidID, deleteApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
+		r.POST("/approval-rules/:id/restore", uuidID, restoreApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
 	}
 	if d.Approvals != nil {
 		r.GET("/approvals", listApprovalsHandler(d.Approvals))
@@ -175,17 +182,19 @@ func deleteConstraintHandler(api ConstraintsAPI, aud TaskAudit) gin.HandlerFunc 
 
 // ── 审批规则 ─────────────────────────────────────────────────────────
 
-// approvalRuleBody 是新建 / 修改一条审批规则的请求体。scenarios 为 null = 全部任务适用；
-// 点名场景时至少一个。
+// approvalRuleBody 是新建 / 修改一条审批规则的请求体。triggers 是触发条件（见 approval.Trigger）；
+// scenarios 为 null = 全部任务适用，点名场景时至少一个。
 type approvalRuleBody struct {
-	Name      string   `json:"name"`
-	Condition string   `json:"condition"`
-	Scenarios []string `json:"scenarios"`
-	Enabled   *bool    `json:"enabled"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Triggers    []approval.Trigger `json:"triggers"`
+	Scenarios   []string           `json:"scenarios"`
+	Enabled     *bool              `json:"enabled"`
 }
 
 func (b approvalRuleBody) draft() approval.RuleDraft {
-	return approval.RuleDraft{Name: b.Name, Condition: b.Condition, Scenarios: b.Scenarios, Enabled: b.Enabled == nil || *b.Enabled}
+	return approval.RuleDraft{Name: b.Name, Description: b.Description, Triggers: b.Triggers, Scenarios: b.Scenarios,
+		Enabled: b.Enabled == nil || *b.Enabled}
 }
 
 // updateDraft 是修改一条规则的入参：enabled 必须给出（理由见 constraintBody.requiredEnabled）。
@@ -193,7 +202,32 @@ func (b approvalRuleBody) updateDraft() (approval.RuleDraft, error) {
 	if b.Enabled == nil {
 		return approval.RuleDraft{}, errors.New("修改要带上 enabled（true 或 false）")
 	}
-	return approval.RuleDraft{Name: b.Name, Condition: b.Condition, Scenarios: b.Scenarios, Enabled: *b.Enabled}, nil
+	d := b.draft()
+	d.Enabled = *b.Enabled
+	return d, nil
+}
+
+// approvalCatalogHandler 返回能写规则的工具与参数：会作用到外部的工具，各自操作的参数与固定取值。
+func approvalCatalogHandler(api ApprovalRulesAPI) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"tools": api.OperationCatalog()})
+	}
+}
+
+func restoreApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.Param("id")
+		if err := api.RestoreApprovalRule(c.Request.Context(), id); err != nil {
+			if errors.Is(err, approval.ErrRuleNotFound) {
+				c.JSON(http.StatusNotFound, gin.H{"error": "不是被删除的出厂规则"})
+				return
+			}
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		appendOpAudit(c, aud, audit.ActionApprovalRuleSet, "approval_rule", id, gin.H{"restored": true})
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
 }
 
 func listApprovalRulesHandler(api ApprovalRulesAPI) gin.HandlerFunc {
@@ -267,7 +301,7 @@ func deleteApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerF
 }
 
 func ruleAuditMeta(r approval.Rule) gin.H {
-	return gin.H{"code": r.Code, "name": r.Name, "condition": r.Condition, "scenarios": r.Scenarios, "enabled": r.Enabled}
+	return gin.H{"code": r.Code, "name": r.Name, "description": r.Description, "triggers": r.Triggers, "scenarios": r.Scenarios, "enabled": r.Enabled}
 }
 
 // ── 审批 ─────────────────────────────────────────────────────────────
@@ -386,7 +420,7 @@ func decideApprovalHandler(api ApprovalsAPI, gov GovernanceAPI, aud TaskAudit) g
 			action = audit.ActionApprovalApprove
 		}
 		appendOpAudit(c, aud, action, "approval", decided.ID, gin.H{
-			"task_id": decided.TaskID, "rule_code": decided.RuleCode, "subject": decided.Subject, "note": decided.Note,
+			"task_id": decided.TaskID, "rule_code": decided.RuleCode, "requested_by": decided.RequestedBy, "note": decided.Note,
 		})
 		c.JSON(http.StatusOK, gin.H{"approval": decided})
 	}

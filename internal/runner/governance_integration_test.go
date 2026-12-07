@@ -31,10 +31,12 @@ func TestApprovalRuleSource_AppliesByTaskScenarioSnapshot(t *testing.T) {
 	if _, err := cfg.CreateScenario(ctx, scenariostore.Scenario{Code: "audit", Name: "代码审计", Body: "要点", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	// 任意工具、任意参数的触发条件不依赖工具目录
+	anyField := []approval.Trigger{{Conditions: []approval.Condition{{Match: approval.MatchContains, Values: []string{"x"}}}}}
 	for _, d := range []approval.RuleDraft{
-		{Name: "写操作", Condition: "改动目标数据之前", Enabled: true},
-		{Name: "跑脚本", Condition: "运行项目自带脚本之前", Scenarios: []string{"audit"}, Enabled: true},
-		{Name: "停用的", Condition: "不会生效", Enabled: false},
+		{Name: "写操作", Description: "改动目标数据之前", Triggers: anyField, Enabled: true},
+		{Name: "跑脚本", Description: "运行项目自带脚本之前", Triggers: anyField, Scenarios: []string{"audit"}, Enabled: true},
+		{Name: "停用的", Description: "不会生效", Triggers: anyField, Enabled: false},
 	} {
 		if _, err := cfg.CreateApprovalRule(ctx, d); err != nil {
 			t.Fatalf("建规则 %s: %v", d.Name, err)

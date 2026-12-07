@@ -15,9 +15,9 @@ import { TEXTAREA_CLASS } from '@/components/ui/control'
 import { toast } from '@/components/ui/toast'
 import { useConstraints, useDeleteConstraint, useSaveConstraint } from '@/features/governance/useGovernanceQueries'
 
-// 「约束」页（/constraints）：通用约束——全部任务、四个智能体都要遵守的边界与注意点，逐条
-// 管理。每条有永久编号（C1…），监察者否决违反约束的动作时引用它。这一批任务另有的约束在
-// 新建任务时填写（批次约束）。改了从下一次推理起生效。
+// 「约束」页（/constraints）：通用约束——全部任务都要守住的边界，逐条管理。每条有永久编号
+// （C1…）：四个智能体每次推理都看得到它、自己守，监察者否决违反约束的动作时引用它。这一批
+// 任务另有的约束在新建任务时填写（批次约束）。改了从下一次推理起生效。
 
 const MAX_BODY = 500
 
@@ -55,8 +55,8 @@ export function ConstraintsPage() {
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-4xl flex-col gap-3 px-6 py-6">
           <p className="text-xs text-text-secondary">
-            全部任务、四个智能体都要遵守的边界与注意点，改了从下一次推理起生效。只对某一批任务成立的写在新建任务的「约束」里；
-            做之前要先经人批准的操作写在「审批规则」里。
+            全部任务都要守的探索范围：四个智能体都看得到、自己守，监察者会否决越界的动作。写「不碰什么」最管用，例如某个环境、某类地址、某类操作。改了从下一次推理起生效。
+            只对某一批任务成立的写在新建任务的「约束」里；要做之前先经人批准的操作，写在「审批规则」里。
           </p>
           {editing === 'new' && <ConstraintEditor constraint={null} onDone={() => setEditing(null)} />}
           {q.isLoading ? (

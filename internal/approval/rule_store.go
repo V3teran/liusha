@@ -2,12 +2,15 @@ package approval
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/V3teran/liusha/internal/builtinsync"
 )
 
 // RuleStore 读写审批规则（表 approval_rule）。运行期读取经三级缓存（configstore），不直连
@@ -19,52 +22,76 @@ type RuleStore struct {
 // NewRuleStore 构造 RuleStore。
 func NewRuleStore(pool *pgxpool.Pool) *RuleStore { return &RuleStore{pool: pool} }
 
-// 各查询的结果列都按 id, seq, name, condition, scenarios, enabled, created_at, updated_at 的
-// 顺序（scanRule 按这个顺序读）。
+// 各查询的结果列都按 id, seq, code, name, description, body, scenarios, enabled, is_builtin,
+// seed_hash, 是否已删除, created_at, updated_at 的顺序（scanRule 按这个顺序读）。
 //
 // 新建与修改点名的场景必须存在：同一条语句里先锁住这些场景行（FOR UPDATE）再写规则，与场景的
 // 删除串行——删除场景在锁住场景行之后核对没有规则引用它。点名的场景少了任何一个，语句不写入、
 // 不返回行。
 const (
 	sqlListRules = `
-		SELECT id, seq, name, condition, scenarios, enabled, created_at, updated_at
+		SELECT id, seq, code, name, description, body, scenarios, enabled, is_builtin, seed_hash, deleted_at IS NOT NULL, created_at, updated_at
 		  FROM approval_rule ORDER BY seq`
 	sqlInsertRule = `
 		WITH named AS (
-			SELECT code FROM scenario WHERE code = ANY($3::text[]) AND deleted_at IS NULL FOR UPDATE
-		)
-		INSERT INTO approval_rule (name, condition, scenarios, enabled)
-		SELECT $1, $2, $3::text[], $4
-		 WHERE $3::text[] IS NULL OR (SELECT count(*) FROM named) = cardinality($3::text[])
-		RETURNING id, seq, name, condition, scenarios, enabled, created_at, updated_at`
-	sqlUpdateRule = `
-		WITH named AS (
 			SELECT code FROM scenario WHERE code = ANY($4::text[]) AND deleted_at IS NULL FOR UPDATE
 		)
-		UPDATE approval_rule SET name = $2, condition = $3, scenarios = $4::text[], enabled = $5, updated_at = now()
-		 WHERE id = $1
-		   AND ($4::text[] IS NULL OR (SELECT count(*) FROM named) = cardinality($4::text[]))
-		RETURNING id, seq, name, condition, scenarios, enabled, created_at, updated_at`
-	sqlRuleExists      = `SELECT EXISTS (SELECT 1 FROM approval_rule WHERE id = $1)`
+		INSERT INTO approval_rule (name, description, body, scenarios, enabled)
+		SELECT $1, $2, $3, $4::text[], $5
+		 WHERE $4::text[] IS NULL OR (SELECT count(*) FROM named) = cardinality($4::text[])
+		RETURNING id, seq, code, name, description, body, scenarios, enabled, is_builtin, seed_hash, deleted_at IS NOT NULL, created_at, updated_at`
+	sqlUpdateRule = `
+		WITH named AS (
+			SELECT code FROM scenario WHERE code = ANY($5::text[]) AND deleted_at IS NULL FOR UPDATE
+		)
+		UPDATE approval_rule SET name = $2, description = $3, body = $4, scenarios = $5::text[], enabled = $6, updated_at = now()
+		 WHERE id = $1 AND deleted_at IS NULL
+		   AND ($5::text[] IS NULL OR (SELECT count(*) FROM named) = cardinality($5::text[]))
+		RETURNING id, seq, code, name, description, body, scenarios, enabled, is_builtin, seed_hash, deleted_at IS NOT NULL, created_at, updated_at`
+	sqlRuleExists      = `SELECT EXISTS (SELECT 1 FROM approval_rule WHERE id = $1 AND deleted_at IS NULL)`
 	sqlMissingScenario = `
 		SELECT c FROM unnest($1::text[]) AS c
 		 WHERE NOT EXISTS (SELECT 1 FROM scenario WHERE code = c AND deleted_at IS NULL)
 		 ORDER BY c`
-	sqlDeleteRule      = `DELETE FROM approval_rule WHERE id = $1`
-	sqlRulesOfScenario = `SELECT name FROM approval_rule WHERE $1 = ANY(scenarios) ORDER BY seq`
+	// 自建的规则直接删除，出厂的留删除标记（同步据它不补回）；结果行数即删掉的条数
+	sqlDeleteRule = `
+		WITH gone AS (DELETE FROM approval_rule WHERE id = $1 AND NOT is_builtin RETURNING id),
+		     marked AS (UPDATE approval_rule SET deleted_at = now(), updated_at = now()
+		                 WHERE id = $1 AND is_builtin AND deleted_at IS NULL RETURNING id)
+		SELECT id FROM gone UNION ALL SELECT id FROM marked`
+	sqlRulesOfScenario = `SELECT name FROM approval_rule WHERE $1 = ANY(scenarios) AND deleted_at IS NULL ORDER BY seq`
 )
 
 func scanRule(row pgx.Row) (Rule, error) {
 	var r Rule
 	var seq int64
-	if err := row.Scan(&r.ID, &seq, &r.Name, &r.Condition, &r.Scenarios, &r.Enabled, &r.CreatedAt, &r.UpdatedAt); err != nil {
+	var body string
+	var seedHash *string
+	if err := row.Scan(&r.ID, &seq, &r.SeedCode, &r.Name, &r.Description, &body, &r.Scenarios, &r.Enabled, &r.Builtin, &seedHash,
+		&r.Deleted, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return Rule{}, err
 	}
+	if err := json.Unmarshal([]byte(body), &r.Triggers); err != nil {
+		return Rule{}, fmt.Errorf("规则 %s 的触发条件无法解析: %w", ruleCode(seq), err)
+	}
 	r.Code = ruleCode(seq)
+	if r.Builtin {
+		r.Modified = seedHash == nil || *seedHash != builtinsync.Hash(r.Name, r.Description, body)
+	}
 	return r, nil
 }
 
-// List 按编号列出全部规则（含停用的）。
+// triggersBody 把触发条件写成存进 body 列的 JSON 文本。出厂种子与用户的修改都经它写：同样的
+// 触发条件写出同样的文本，出厂同步才能据哈希分辨「没改过」。
+func triggersBody(ts []Trigger) (string, error) {
+	b, err := json.Marshal(ts)
+	if err != nil {
+		return "", fmt.Errorf("编码触发条件: %w", err)
+	}
+	return string(b), nil
+}
+
+// List 按编号列出全部规则（含停用的与被删除的出厂规则——后者可恢复，运行时不生效）。
 func (s *RuleStore) List(ctx context.Context) ([]Rule, error) {
 	rows, err := s.pool.Query(ctx, sqlListRules)
 	if err != nil {
@@ -84,7 +111,11 @@ func (s *RuleStore) List(ctx context.Context) ([]Rule, error) {
 
 // Create 新建一条规则（d 须已经 Normalize）。点名的场景不存在返回 ErrInvalid。
 func (s *RuleStore) Create(ctx context.Context, d RuleDraft) (Rule, error) {
-	r, err := scanRule(s.pool.QueryRow(ctx, sqlInsertRule, d.Name, d.Condition, d.Scenarios, d.Enabled))
+	body, err := triggersBody(d.Triggers)
+	if err != nil {
+		return Rule{}, err
+	}
+	r, err := scanRule(s.pool.QueryRow(ctx, sqlInsertRule, d.Name, d.Description, body, d.Scenarios, d.Enabled))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Rule{}, s.missingScenarios(ctx, d.Scenarios)
 	}
@@ -96,7 +127,11 @@ func (s *RuleStore) Create(ctx context.Context, d RuleDraft) (Rule, error) {
 
 // Update 修改一条规则；不存在返回 ErrRuleNotFound，点名的场景不存在返回 ErrInvalid。
 func (s *RuleStore) Update(ctx context.Context, id string, d RuleDraft) (Rule, error) {
-	r, err := scanRule(s.pool.QueryRow(ctx, sqlUpdateRule, id, d.Name, d.Condition, d.Scenarios, d.Enabled))
+	body, err := triggersBody(d.Triggers)
+	if err != nil {
+		return Rule{}, err
+	}
+	r, err := scanRule(s.pool.QueryRow(ctx, sqlUpdateRule, id, d.Name, d.Description, body, d.Scenarios, d.Enabled))
 	if errors.Is(err, pgx.ErrNoRows) {
 		var exists bool
 		if err := s.pool.QueryRow(ctx, sqlRuleExists, id).Scan(&exists); err != nil {
@@ -126,7 +161,8 @@ func (s *RuleStore) missingScenarios(ctx context.Context, codes []string) error 
 	return fmt.Errorf("%w：场景 %s 不存在", ErrInvalid, strings.Join(missing, "、"))
 }
 
-// Delete 删除一条规则；不存在返回 ErrRuleNotFound。已发起的审批保留申请时的规则原文快照。
+// Delete 删除一条规则：自建的直接删除，出厂的留删除标记（同步不补回，可恢复）。不存在或已被
+// 删除返回 ErrRuleNotFound。已发起的审批保留申请时的规则名称快照。
 func (s *RuleStore) Delete(ctx context.Context, id string) error {
 	tag, err := s.pool.Exec(ctx, sqlDeleteRule, id)
 	if err != nil {
@@ -136,6 +172,93 @@ func (s *RuleStore) Delete(ctx context.Context, id string) error {
 		return ErrRuleNotFound
 	}
 	return nil
+}
+
+// ruleTable 是出厂规则同步的表描述：触发条件存在 body 列（JSON 文本，见 triggersBody）。
+var ruleTable = builtinsync.Table{Name: "approval_rule"}
+
+// RuleSeed 是一条出厂规则（种子见 internal/builtin）。
+type RuleSeed struct {
+	Code        string
+	Name        string
+	Description string
+	Enabled     bool
+	Triggers    []Trigger
+}
+
+func (s RuleSeed) row() (builtinsync.SeedRow, error) {
+	body, err := triggersBody(s.Triggers)
+	if err != nil {
+		return builtinsync.SeedRow{}, err
+	}
+	return builtinsync.SeedRow{Code: s.Code, Name: s.Name, Description: s.Description, Body: body}, nil
+}
+
+// Restore 把被删除的出厂规则 r 恢复成当前出厂内容（启用）。r 不是被删除的出厂规则、或出厂已不再
+// 提供它时返回 ErrRuleNotFound。
+func (s *RuleStore) Restore(ctx context.Context, r Rule, seeds []RuleSeed) error {
+	if !r.Builtin || !r.Deleted || r.SeedCode == nil {
+		return ErrRuleNotFound
+	}
+	for _, seed := range seeds {
+		if seed.Code != *r.SeedCode {
+			continue
+		}
+		row, err := seed.row()
+		if err != nil {
+			return err
+		}
+		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return ruleTable.Restore(ctx, tx, row) })
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrRuleNotFound
+		}
+		return err
+	}
+	return ErrRuleNotFound
+}
+
+// SyncBuiltins 把出厂规则同步进表（见 internal/builtinsync）：用户没改过的跟随新版，改过的不动，
+// 删除的不补回。出厂即停用的规则在第一次写入之后停用，之后启停由用户决定。
+func (s *RuleStore) SyncBuiltins(ctx context.Context, seeds []RuleSeed) ([]builtinsync.Action, error) {
+	rows := make([]builtinsync.SeedRow, len(seeds))
+	disabled := map[string]bool{}
+	for i, seed := range seeds {
+		row, err := seed.row()
+		if err != nil {
+			return nil, err
+		}
+		rows[i] = row
+		if !seed.Enabled {
+			disabled[seed.Code] = true
+		}
+	}
+	done, err := builtinsync.Sync(ctx, s.pool, ruleTable, rows, nil)
+	if err != nil {
+		return nil, err
+	}
+	inserted := map[string]bool{}
+	for _, a := range done {
+		if a.Op == builtinsync.OpInsert && disabled[a.Code] {
+			inserted[a.Code] = true
+		}
+	}
+	if len(inserted) == 0 {
+		return done, nil
+	}
+	all, err := s.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range all {
+		if r.SeedCode == nil || !inserted[*r.SeedCode] {
+			continue
+		}
+		d := RuleDraft{Name: r.Name, Description: r.Description, Triggers: r.Triggers, Scenarios: r.Scenarios}
+		if _, err := s.Update(ctx, r.ID, d); err != nil {
+			return nil, fmt.Errorf("停用出厂即停用的审批规则 %s: %w", *r.SeedCode, err)
+		}
+	}
+	return done, nil
 }
 
 // Querier 是 ReferencingRules 需要的查询能力（场景删除的事务）。

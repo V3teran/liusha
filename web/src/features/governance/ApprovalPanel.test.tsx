@@ -16,13 +16,12 @@ function item(over: Partial<ApprovalItem> = {}): ApprovalItem {
     id: 'ap-1',
     task_id: 't-1',
     node_id: 'n-1',
-    subject: 'action',
     requested_by: 'executor',
     rule_code: 'H1',
-    rule_name: '改动数据',
-    rule_condition: '改动目标数据之前',
-    reason: '要改一条测试数据',
+    rule_name: '删除类请求',
+    reason: '比中 H1「删除类请求」：http_request 的 method 是 DELETE',
     call: { tool: 'http_request', arguments: { method: 'DELETE', url: 'http://target.local/item/7' } },
+    operations: [{ tool: 'http_request', fields: { method: 'DELETE', url: 'http://target.local/item/7', body: '' } }],
     status: 'pending',
     note: '',
     created_at: '2026-12-05T08:00:00Z',
@@ -49,13 +48,30 @@ function renderPanel(a: ApprovalItem, showTask = false) {
 describe('ApprovalPanel', () => {
   beforeEach(() => mDecide.mockReset().mockResolvedValue(undefined))
 
-  it('执行前的申请展示规则、要执行的调用与理由，任务入口指向对话', () => {
+  it('写明拦下了谁、比中的规则、原因与要做的操作，原始调用收在折叠里；任务入口指向对话', () => {
     renderPanel(item(), true)
-    expect(screen.getByText('H1「改动数据」')).toBeInTheDocument()
-    expect(screen.getByText('要执行的调用：http_request')).toBeInTheDocument()
+    expect(screen.getByText('H1「删除类请求」')).toBeInTheDocument()
+    expect(screen.getByText('拦下了执行者')).toBeInTheDocument()
+    expect(screen.getByText('在做的动作：验证删除接口的鉴权')).toBeInTheDocument()
+    expect(screen.getByText('为什么停下：比中 H1「删除类请求」：http_request 的 method 是 DELETE')).toBeInTheDocument()
+    // 操作按参数逐行列出，空值的参数不占行
+    expect(screen.getByText('要做的操作')).toBeInTheDocument()
+    expect(screen.getByText('DELETE')).toBeInTheDocument()
+    expect(screen.getByText('http://target.local/item/7')).toBeInTheDocument()
+    expect(screen.queryByText('body')).toBeNull()
+    expect(screen.getByText('原始调用：http_request')).toBeInTheDocument()
     expect(screen.getByText(/"method": "DELETE"/)).toBeInTheDocument()
-    expect(screen.getByText('理由：要改一条测试数据')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '测试本地靶机' })).toHaveAttribute('href', '/conversations/direct?conversation=c-1')
+  })
+
+  it('批准与驳回的说明：批准后系统先执行这一次调用、同样的操作不再问；驳回后不执行、评估者被驳回时记为无定论', async () => {
+    const user = userEvent.setup()
+    renderPanel(item())
+    await user.click(screen.getByRole('button', { name: '批准' }))
+    expect(screen.getByText(/批准后系统先执行这一次调用，再让智能体从停下的地方接着做/)).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: '驳回' }))
+    expect(screen.getByText(/驳回后这次调用不执行.*评估者被驳回时，这条发现记为无定论/)).toBeInTheDocument()
   })
 
   it('批准可以不写批注；驳回必须写理由', async () => {
@@ -120,16 +136,21 @@ describe('ApprovalPanel', () => {
     expect(screen.queryByRole('button', { name: '批准' })).toBeNull()
   })
 
-  it('假设的审批展示复现配方（复现会执行其中的操作）', () => {
-    renderPanel(item({ subject: 'claim', call: undefined, statement: '删除接口未鉴权', recipe: { kind: 'steps' } }))
-    expect(screen.getByText('复现配方（验证时按它执行其中的操作，可能不止一次）')).toBeInTheDocument()
-    expect(screen.getByText('主张：删除接口未鉴权')).toBeInTheDocument()
-    expect(screen.queryByText(/动作：/)).toBeNull()
-    expect(screen.queryByText(/评估者复现前补上/)).toBeNull()
-  })
-
-  it('评估者复现前替假设补上的审批写明来历', () => {
-    renderPanel(item({ subject: 'claim', requested_by: 'evaluator', call: undefined, statement: '删除接口未鉴权', recipe: {} }))
-    expect(screen.getByText(/假设的复现配方 · 评估者复现前补上/)).toBeInTheDocument()
+  it('评估者被拦下：与执行者同一种写法，背景是它在验证的发现', () => {
+    renderPanel(
+      item({
+        requested_by: 'evaluator',
+        instruction: undefined,
+        statement: '删除接口未鉴权',
+        call: { tool: 'command_run', arguments: { command: 'mysql -e "DROP TABLE users"' } },
+        operations: [{ tool: 'command_run', fields: { command: 'mysql -e "DROP TABLE users"' } }],
+      }),
+    )
+    expect(screen.getByText('拦下了评估者')).toBeInTheDocument()
+    expect(screen.getByText('在验证的发现：删除接口未鉴权')).toBeInTheDocument()
+    expect(screen.queryByText(/在做的动作/)).toBeNull()
+    expect(screen.getByText('command')).toBeInTheDocument()
+    expect(screen.getByText('mysql -e "DROP TABLE users"')).toBeInTheDocument()
+    expect(screen.queryByText(/配方/)).toBeNull()
   })
 })

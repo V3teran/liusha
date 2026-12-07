@@ -33,7 +33,7 @@ func TestJudgeSystemPrompt_AppendsScenarioConstraintsAndRules(t *testing.T) {
 	}
 
 	constraints := "<constraints>\n批次约束：\n只读\n</constraints>"
-	rules := []approval.Rule{{Code: "H1", Name: "写操作", Condition: "改动目标数据之前", Enabled: true}}
+	rules := []approval.Rule{{Code: "H1", Name: "写操作", Description: "改动目标数据之前", Enabled: true}}
 	full := prompt(NewRouterJudge(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block).
 		WithConstraints(func(context.Context) (string, error) { return constraints, nil }).
 		WithApprovalRules(func(context.Context) ([]approval.Rule, error) { return rules, nil }))

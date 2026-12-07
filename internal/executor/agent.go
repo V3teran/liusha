@@ -371,7 +371,7 @@ func (a *Agent) executeAction(
 		return nil
 	}
 
-	// 申请了人工批准：动作已转入待批准（引擎落图），等人决定，不在这里结束
+	// 有调用须人批准：动作已转入待批准（引擎落图），等人决定，不在这里结束
 	if execErr == nil && stall == nil && outcome == OutcomeSuspended {
 		a.logger.Info().Str("action_id", action.ID).Msg("动作待批准，等人决定")
 		return nil

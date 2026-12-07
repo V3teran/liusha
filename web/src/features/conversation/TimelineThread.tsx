@@ -194,7 +194,7 @@ export function TimelineThread({
             return <SteeringCard key={r.key} msg={r.msg} />
           }
           if (tag === 'approval') {
-            // 申请批准（执行者申请，或评估者复现前补上）→ 系统节点，就地可批准 / 驳回（状态按审批 ID 现取）
+            // 要人批准的审批（执行者或评估者要做的调用比中审批规则被拦下）→ 系统节点，就地可批准 / 驳回（状态按审批 ID 现取）
             return <ApprovalCard key={r.key} msg={r.msg} />
           }
           if (tag === 'finding') {

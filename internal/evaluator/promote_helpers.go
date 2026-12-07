@@ -3,12 +3,15 @@ package evaluator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
+	"github.com/V3teran/liusha/internal/registry"
+	"github.com/V3teran/liusha/internal/repro"
 )
 
 // validateClaim 验证 Claim 的必填字段
@@ -108,19 +111,42 @@ func (g *PromotionGate) executeLLMJudge(
 	replay func(context.Context, string) (Result, error),
 	confirmed []ConfirmedResult,
 ) (Verdict, error) {
+	ops, err := g.ReplayOperations(a.Repro)
+	if err != nil {
+		return Verdict{}, err
+	}
 	verdict, err := g.judge.Judge(ctx, JudgeInput{
 		Hypothesis: hyp,
 		Recipe:     a.Repro,
 		Evidence:   res.Evidence,
 		Replay:     func(rctx context.Context) (Result, error) { return replay(rctx, "judge") },
+		ReplayOps:  ops,
 		Confirmed:  confirmed,
-		Approval:   a.Approval,
+		Resume:     a.Resume,
 	})
+	var suspended *SuspendedError
+	if errors.As(err, &suspended) {
+		return Verdict{}, err // 停在要先经人批准的一步上：不是判定失败，原样交回
+	}
 	if err != nil {
 		return Verdict{}, fmt.Errorf("%w: verifier: LLM 判定失败（本次未出结论，不回退机器）: %w",
 			ErrJudgeUnavailable, err)
 	}
 	return verdict, nil
+}
+
+// ReplayOperations 说出按这份配方做一次机器复现会对外做哪些操作：有机器复现通道的形状由通道说出，
+// 没有通道的（评估者自己逐步取证）不经机器，返回空。
+func (g *PromotionGate) ReplayOperations(envelope json.RawMessage) ([]registry.Operation, error) {
+	var env repro.Envelope
+	if err := json.Unmarshal(envelope, &env); err != nil {
+		return nil, fmt.Errorf("%w: 解析配方信封失败: %w", ErrInvalidRecipe, err)
+	}
+	r, ok := g.replayers[env.Kind]
+	if !ok {
+		return nil, nil
+	}
+	return r.Operations(envelope)
 }
 
 // aggregateEvidence 聚合证据：最后一次成功重放的证据为主体（验证档位随审计

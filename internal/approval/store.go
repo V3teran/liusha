@@ -4,22 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Item 是收件箱里的一次审批：审批本身，连同它所属的任务、对话与审的东西（动作的指令，或假设
-// 的陈述与复现配方）。
+// Item 是收件箱里的一次审批：审批本身，连同它所属的任务、对话与被拦下的一方当时在做的事（执行者：
+// 动作的指令；评估者：要验证的假设的陈述）。
 type Item struct {
 	Request
-	TaskGoal       string          `json:"task_goal"`
-	TaskActive     bool            `json:"task_active"`
-	TaskSource     string          `json:"task_source"` // 任务的下发来源（direct / proxy），对话入口按它分栏
-	ConversationID string          `json:"conversation_id,omitempty"`
-	Instruction    string          `json:"instruction,omitempty"` // subject=action：动作指令
-	Statement      string          `json:"statement,omitempty"`   // subject=claim：假设陈述
-	Recipe         json.RawMessage `json:"recipe,omitempty"`      // subject=claim：复现配方（复现会按它执行其中的操作，可能不止一次）
+	TaskGoal       string `json:"task_goal"`
+	TaskActive     bool   `json:"task_active"`
+	TaskSource     string `json:"task_source"` // 任务的下发来源（direct / proxy），对话入口按它分栏
+	ConversationID string `json:"conversation_id,omitempty"`
+	Instruction    string `json:"instruction,omitempty"` // 执行者的审批：动作指令
+	Statement      string `json:"statement,omitempty"`   // 评估者的审批：假设陈述
 }
 
 // Filter 是收件箱的筛选。
@@ -40,14 +40,13 @@ type Store struct {
 // NewStore 构造 Store。
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
-// sqlItems 读收件箱。要人批准的 = 待批准且任务进行中：任务结束后还挂着的申请（如假设）不再
+// sqlItems 读收件箱。要人批准的 = 待批准且任务进行中：任务结束后还挂着的审批（如假设）不再
 // 需要人处理；任务被续接时它们重新回到收件箱。
-const sqlItems = `
-	SELECT a.id, a.task_id, a.node_id, a.subject, a.requested_by, a.rule_code, a.rule_name, a.rule_condition, a.reason, a.call,
-	       a.status, a.note, a.decided_by, a.decided_at, a.resumed_at, a.created_at,
+var sqlItems = `
+	SELECT ` + Columns("a") + `,
 	       t.goal, t.status = 'active', (SELECT asg.source FROM assignment asg WHERE asg.id = t.assignment_id),
 	       COALESCE((SELECT c.id::text FROM conversation c WHERE c.task_id = t.id LIMIT 1), ''),
-	       COALESCE(n.content->>'instruction', ''), COALESCE(n.content->>'statement', ''), n.content->'repro',
+	       COALESCE(n.content->>'instruction', ''), COALESCE(n.content->>'statement', ''),
 	       count(*) OVER ()
 	  FROM approval a
 	  JOIN task t ON t.id = a.task_id
@@ -83,11 +82,10 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Item, int, error) {
 // Get 读一次审批的详情。不存在返回 ErrNotFound。
 func (s *Store) Get(ctx context.Context, id string) (Item, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT a.id, a.task_id, a.node_id, a.subject, a.requested_by, a.rule_code, a.rule_name, a.rule_condition, a.reason, a.call,
-		       a.status, a.note, a.decided_by, a.decided_at, a.resumed_at, a.created_at,
+		SELECT `+Columns("a")+`,
 		       t.goal, t.status = 'active', (SELECT asg.source FROM assignment asg WHERE asg.id = t.assignment_id),
 		       COALESCE((SELECT c.id::text FROM conversation c WHERE c.task_id = t.id LIMIT 1), ''),
-		       COALESCE(n.content->>'instruction', ''), COALESCE(n.content->>'statement', ''), n.content->'repro',
+		       COALESCE(n.content->>'instruction', ''), COALESCE(n.content->>'statement', ''),
 		       1
 		  FROM approval a
 		  JOIN task t ON t.id = a.task_id
@@ -121,26 +119,52 @@ func (s *Store) CountPending(ctx context.Context) (int, error) {
 
 func scanItem(rows pgx.Rows) (Item, int, error) {
 	var it Item
-	var call, recipe []byte
 	var total int
-	r := &it.Request
-	if err := rows.Scan(&r.ID, &r.TaskID, &r.NodeID, &r.Subject, &r.RequestedBy, &r.RuleCode, &r.RuleName, &r.RuleCondition, &r.Reason, &call,
-		&r.Status, &r.Note, &r.DecidedBy, &r.DecidedAt, &r.ResumedAt, &r.CreatedAt,
-		&it.TaskGoal, &it.TaskActive, &it.TaskSource, &it.ConversationID, &it.Instruction, &it.Statement, &recipe, &total); err != nil {
+	dest, decode := ScanInto(&it.Request)
+	dest = append(dest, &it.TaskGoal, &it.TaskActive, &it.TaskSource, &it.ConversationID, &it.Instruction, &it.Statement, &total)
+	if err := rows.Scan(dest...); err != nil {
 		return Item{}, 0, fmt.Errorf("读取审批: %w", err)
 	}
-	if len(call) > 0 {
-		r.Call = &Call{}
-		if err := json.Unmarshal(call, r.Call); err != nil {
-			return Item{}, 0, fmt.Errorf("审批 %s 的调用无法解析: %w", r.ID, err)
-		}
+	if err := decode(); err != nil {
+		return Item{}, 0, err
 	}
-	// 动作审的是调用（指令作背景），假设审的是复现配方（陈述作背景）
-	switch it.Subject {
-	case SubjectAction:
+	// 被拦下时它在做的事：执行者的是动作指令，评估者的是要验证的假设
+	switch it.RequestedBy {
+	case RequestedByExecutor:
 		it.Statement = ""
-	case SubjectClaim:
-		it.Instruction, it.Recipe = "", recipe
+	case RequestedByEvaluator:
+		it.Instruction = ""
 	}
 	return it, total, nil
+}
+
+// Columns 是读一次审批的列（按 ScanInto 的顺序）；alias 是表的别名（空 = 不加）。
+func Columns(alias string) string {
+	p := ""
+	if alias != "" {
+		p = alias + "."
+	}
+	cols := []string{"id", "task_id", "node_id", "requested_by", "rule_code", "rule_name", "reason", "call", "operations",
+		"status", "note", "decided_by", "decided_at", "resumed_at", "created_at"}
+	for i, c := range cols {
+		cols[i] = p + c
+	}
+	return strings.Join(cols, ", ")
+}
+
+// ScanInto 给出读 Columns 列的扫描目标（调用方可在其后接自己的列）；扫描之后调 decode 解出调用
+// 与操作。
+func ScanInto(r *Request) (dest []any, decode func() error) {
+	var call, ops []byte
+	dest = []any{&r.ID, &r.TaskID, &r.NodeID, &r.RequestedBy, &r.RuleCode, &r.RuleName, &r.Reason, &call, &ops,
+		&r.Status, &r.Note, &r.DecidedBy, &r.DecidedAt, &r.ResumedAt, &r.CreatedAt}
+	return dest, func() error {
+		if err := json.Unmarshal(call, &r.Call); err != nil {
+			return fmt.Errorf("审批 %s 的调用无法解析: %w", r.ID, err)
+		}
+		if err := json.Unmarshal(ops, &r.Operations); err != nil {
+			return fmt.Errorf("审批 %s 的操作无法解析: %w", r.ID, err)
+		}
+		return nil
+	}
 }

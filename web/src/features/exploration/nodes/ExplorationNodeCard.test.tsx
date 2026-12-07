@@ -151,12 +151,11 @@ describe('ExplorationNodeCard 的审批标记', () => {
       id: 'ap-1',
       task_id: 't-1',
       node_id: 'n-1',
-      subject: 'action',
       requested_by: 'executor',
       rule_code: 'H1',
-      rule_name: '写操作',
-      rule_condition: '改动目标数据之前',
-      reason: '要改一条数据',
+      rule_name: '删库删表',
+      reason: '比中 H1「删库删表」：任意工具的 任意参数 匹配正则 (?i)\\bdrop\\s+table\\b',
+      operations: [{ tool: 'command_run', fields: { command: 'mysql -e "DROP TABLE users"' } }],
       status: 'pending',
       note: '',
       created_at: '2026-06-10T00:00:00Z',
@@ -194,20 +193,21 @@ describe('ExplorationNodeCard 的审批标记', () => {
     expect(within(card).getByText('待批准')).toBeTruthy()
     expect(card.firstElementChild?.className).toContain('pr-9')
     const title = mark!.getAttribute('title') ?? ''
-    expect(title).toContain('等人决定')
-    expect(title).toContain('H1「写操作」')
-    expect(title).toContain('要改一条数据')
+    expect(title).toContain('执行者要做的这次调用比中规则，停下来等人决定')
+    expect(title).toContain('规则：H1「删库删表」')
+    expect(title).toContain('原因：比中 H1「删库删表」')
+    expect(title).toContain('操作：command_run（command：mysql -e "DROP TABLE users"）')
   })
 
-  it('等批准的假设（验证状态是待批准）同样有粗虚线与标记，悬停说明说的是复现配方', () => {
+  it('等批准的假设（验证状态是待批准）同样有粗虚线与标记，悬停说明写拦下的是评估者', () => {
     const { card, container } = renderCard(
-      hypothesis({ verification_status: 'awaiting_approval', approval: approval({ subject: 'claim', requested_by: 'evaluator' }) }),
+      hypothesis({ verification_status: 'awaiting_approval', approval: approval({ requested_by: 'evaluator' }) }),
     )
 
     expect(card.classList.contains('exp-card-approval')).toBe(true)
     expect(accentOf(card)).toBe(APPROVAL_ACCENT.pending)
     expect(markOf(container)).not.toBeNull()
-    expect((markOf(container)!.getAttribute('title') ?? '')).toContain('这份复现配方')
+    expect((markOf(container)!.getAttribute('title') ?? '')).toContain('评估者要做的这次调用比中规则')
   })
 
   it('人已批准：还是那只手掌与那条粗虚线，换成绿色；悬停说明写规则、谁在何时决定、批注（决定人不带 user: 前缀）', () => {
@@ -228,7 +228,7 @@ describe('ExplorationNodeCard 的审批标记', () => {
     expect(mark!.classList.contains('exp-card-mark-awaiting')).toBe(false)
     expect(screen.getByText('审批（人已批准）')).toBeTruthy()
     const title = mark!.getAttribute('title') ?? ''
-    expect(title).toContain('人已批准')
+    expect(title).toContain('人已批准——系统先执行这次调用')
     expect(title).toContain('admin')
     expect(title).not.toContain('user:')
     expect(title).toContain('批注：只改这一条')
@@ -248,18 +248,18 @@ describe('ExplorationNodeCard 的审批标记', () => {
     expect(mark!.classList.contains('exp-card-mark-awaiting')).toBe(false)
     expect(screen.getByText('审批（人已驳回）')).toBeTruthy()
     const title = mark!.getAttribute('title') ?? ''
-    expect(title).toContain('人已驳回——这次调用不执行')
+    expect(title).toContain('人已驳回——这次调用不执行，动作的其余部分照做')
     expect(title).toContain('理由：不允许改生产数据')
   })
 
-  it('人已驳回的假设：悬停说明写明不复现、假设落为无定论', () => {
+  it('评估者被驳回的假设：悬停说明写明这次调用不执行、这条发现记为无定论', () => {
     const { container } = renderCard(
       hypothesis({
         verification_status: 'inconclusive',
-        approval: approval({ subject: 'claim', status: 'rejected', decided_by: 'user:admin', note: '不允许' }),
+        approval: approval({ requested_by: 'evaluator', status: 'rejected', decided_by: 'user:admin', note: '不允许' }),
       }),
     )
-    expect((markOf(container)!.getAttribute('title') ?? '')).toContain('这份复现配方不复现，假设落为无定论')
+    expect((markOf(container)!.getAttribute('title') ?? '')).toContain('人已驳回——这次调用不执行，这条发现记为无定论')
   })
 
   it('审批已收回（目标调整、方向关闭、任务结束）：不留任何标记，也不占角上的位置', () => {

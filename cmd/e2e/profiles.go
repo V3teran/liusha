@@ -32,7 +32,7 @@ type profile struct {
 //
 // - xss: 单一漏洞类型专项扫描
 // - full: 综合开放性扫描
-// - approval: 人工审批（申请 → 停驻 → 决定唤醒 → 续跑收敛，批准与驳回各一遍）
+// - approval: 人工审批（拦下 → 停驻 → 决定唤醒 → 续跑收敛，批准与驳回各一遍）
 var profiles = map[string]profile{
 	// approval 有自己的流程（见 profile.play），简报由它每一遍下发时自己生成。
 	"approval": {name: "approval", play: playApproval},

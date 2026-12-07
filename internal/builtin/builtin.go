@@ -1,13 +1,15 @@
-// Package builtin 承载随程序发布的出厂内容：四个 agent 的出厂配置、内置技能与内置场景。
+// Package builtin 承载随程序发布的出厂内容：四个 agent 的出厂配置、内置技能、内置场景与出厂
+// 审批规则。
 //
 // 内容编译进程序（go:embed）。agent 的出厂值在读取时叠加用户自定义层（见 internal/override）；
-// 技能与场景的出厂内容是种子，由 internal/builtinsync 在迁移后同步进 skill / scenario 表
-// （用户没改过的跟随新版，改过的不动）。
+// 技能、场景与审批规则的出厂内容是种子，由 internal/builtinsync 在迁移后同步进 skill / scenario /
+// approval_rule 表（用户没改过的跟随新版，改过的不动）。
 //
 // 目录约定：
 //   - agents/<code>.md            ：frontmatter（出厂配置）+ 正文（章程）
 //   - skills/<category>/<code>/SKILL.md：frontmatter（名称/描述）+ 正文
 //   - scenarios/<code>.md         ：frontmatter（名称/描述）+ 正文（场景内容）
+//   - approval_rules.yaml         ：出厂审批规则（字段见文件开头）
 //
 // 章程只承载可自定义的角色指导；程序解析所依赖的输出契约随解析代码放在各
 // agent 包内（planner/executor/evaluator 的 contract.md），不在这里。
@@ -25,6 +27,8 @@ import (
 	"sync"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/V3teran/liusha/internal/approval"
 )
 
 //go:embed agents/*.md
@@ -35,6 +39,40 @@ var skillFS embed.FS
 
 //go:embed scenarios/*.md
 var scenarioFS embed.FS
+
+//go:embed approval_rules.yaml
+var approvalRulesYAML []byte
+
+// ApprovalRule 是一条出厂审批规则。Code 是同步用的标识（定了不改）；适用于全部任务。
+type ApprovalRule struct {
+	Code        string             `yaml:"code"`
+	Name        string             `yaml:"name"`
+	Description string             `yaml:"description"`
+	Enabled     bool               `yaml:"enabled"`
+	Triggers    []approval.Trigger `yaml:"triggers"`
+}
+
+// ParseApprovalRules 解析出厂审批规则：code 不能重复，名称、说明与触发条件不能为空（规则内容
+// 本身的校验见 approval.RuleDraft.Normalize，由测试对照工具目录守住）。
+func ParseApprovalRules(data []byte) ([]ApprovalRule, error) {
+	var rules []ApprovalRule
+	if err := yaml.Unmarshal(data, &rules); err != nil {
+		return nil, fmt.Errorf("解析出厂审批规则: %w", err)
+	}
+	seen := map[string]bool{}
+	for _, r := range rules {
+		switch {
+		case strings.TrimSpace(r.Code) == "":
+			return nil, errors.New("出厂审批规则缺 code")
+		case seen[r.Code]:
+			return nil, fmt.Errorf("出厂审批规则 code 重复: %s", r.Code)
+		case strings.TrimSpace(r.Name) == "" || strings.TrimSpace(r.Description) == "" || len(r.Triggers) == 0:
+			return nil, fmt.Errorf("出厂审批规则 %s 缺名称、说明或触发条件", r.Code)
+		}
+		seen[r.Code] = true
+	}
+	return rules, nil
+}
 
 // Agent 是一个 agent 角色的出厂配置。
 type Agent struct {
@@ -84,9 +122,10 @@ type skillFront struct {
 }
 
 type catalog struct {
-	agents    []Agent
-	skills    []Skill
-	scenarios []Scenario
+	agents        []Agent
+	skills        []Skill
+	scenarios     []Scenario
+	approvalRules []ApprovalRule
 }
 
 // load 解析全部出厂内容。内容随编译固定，解析失败是构建产物缺陷——
@@ -104,8 +143,17 @@ var load = sync.OnceValue(func() catalog {
 	if err != nil {
 		panic(fmt.Sprintf("builtin: 解析内置场景失败: %v", err))
 	}
-	return catalog{agents: agents, skills: skills, scenarios: scenarios}
+	approvalRules, err := ParseApprovalRules(approvalRulesYAML)
+	if err != nil {
+		panic(fmt.Sprintf("builtin: %v", err))
+	}
+	return catalog{agents: agents, skills: skills, scenarios: scenarios, approvalRules: approvalRules}
 })
+
+// ApprovalRules 返回全部出厂审批规则（按文件里的顺序，返回副本）。
+func ApprovalRules() []ApprovalRule {
+	return slices.Clone(load().approvalRules)
+}
 
 // Agents 返回全部出厂 agent（按工作流顺序，返回副本）。
 func Agents() []Agent {

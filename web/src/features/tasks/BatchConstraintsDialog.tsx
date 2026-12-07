@@ -56,7 +56,7 @@ export function BatchConstraintsDialog({
         maxLength={MAX_RUNES}
         value={text}
         onChange={(e) => setText(e.target.value)}
-        placeholder="这一批任务的范围与注意点；清空即只遵守通用约束"
+        placeholder="这一批任务要守住的边界；清空即只遵守通用约束"
       />
     </FormDialog>
   )

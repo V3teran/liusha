@@ -1,0 +1,76 @@
+// approval_gate.go 审批规则在工具链上的执行点。会作用到外部的工具（registry.Acting）每次调用执行
+// 之前，系统把调用整理成操作、过审批的门（approval.Gate）：
+//
+//   - 照常做：没有比中任何规则，或比中规则的操作人在本任务里批准过；
+//   - 停下来问人：有比中规则、人还没决定过的操作——挂起本次运行（registry.ToolResult.Suspend），
+//     挂起的内容（approval.Suspension）由被拦下的一方落成审批；执行者与评估者完全一样；
+//   - 不做：比中规则的操作人在本任务里驳回过——把人的理由交还模型，不再问第二遍。
+//
+// 判断不调用模型，只认规则里写明的。读不到规则或人的决定时这次调用不做（不知道该不该问人）。没有
+// 执行的调用按工具执行失败的写法交还：审计里如实记作失败，连着撞驳回的调用受运行时原有的连续失败
+// 止损约束。被拦下的调用在时间线与工具调用记录里照常留痕：本拦截器排在它们的里层，它们看到的是
+// 拦截的结论。
+package cognition
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/rs/zerolog"
+
+	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/constants"
+	"github.com/V3teran/liusha/internal/registry"
+)
+
+// approvalGate 把审批的门接进工具链。
+type approvalGate struct {
+	gate   approval.Gate
+	logger zerolog.Logger
+}
+
+func newApprovalGate(gate approval.Gate, logger zerolog.Logger) *approvalGate {
+	return &approvalGate{gate: gate, logger: logger.With().Str("component", "approval_gate").Logger()}
+}
+
+// interceptor 返回接进工具链的拦截器。
+func (g *approvalGate) interceptor() registry.Interceptor {
+	return func(ctx context.Context, tool registry.Tool, args []byte, next registry.ExecuteFunc) (registry.ToolResult, error) {
+		acting, ok := tool.(registry.Acting)
+		if !ok {
+			return next(ctx, tool, args)
+		}
+		agent := AgentFromContext(ctx)
+		if agent != constants.AgentCodeExecutor && agent != constants.AgentCodeEvaluator {
+			return registry.ToolResult{Error: fmt.Sprintf("这次调用没有执行：%s 会作用到外部，只有执行者与评估者的运行可以做这类调用。", tool.Name())}, nil
+		}
+		ops, err := acting.Operations(args)
+		if err != nil {
+			// 参数取不出来，工具自己也执行不了：交给它按自己的写法报错
+			return next(ctx, tool, args)
+		}
+		a, err := g.gate.Assess(ctx, ops)
+		if err != nil {
+			g.logger.Warn().Err(err).Str("agent", agent).Str("tool", tool.Name()).Msg("读不到审批规则或人的决定，这次调用不做")
+			return registry.ToolResult{Error: fmt.Sprintf("这次调用没有执行：%v。", err)}, nil
+		}
+		switch a.Outcome {
+		case approval.Clear:
+			return next(ctx, tool, args)
+		case approval.Denied:
+			g.logger.Info().Str("agent", agent).Str("tool", tool.Name()).Str("approval", a.Decision.ID).
+				Msg("人驳回过这个操作，这次调用不做")
+			return registry.ToolResult{Error: approval.DeniedNote(a)}, nil
+		}
+		payload, err := json.Marshal(approval.Suspension{
+			Rule: a.Rule, Reason: a.Reason, Call: approval.Call{Tool: tool.Name(), Arguments: args}, Operations: a.Operations,
+		})
+		if err != nil {
+			return registry.ToolResult{}, fmt.Errorf("编码挂起的内容: %w", err)
+		}
+		g.logger.Info().Str("agent", agent).Str("tool", tool.Name()).Str("rule", a.Rule.Code).
+			Msg("这次调用比中审批规则，运行停在这次调用上等人决定")
+		return registry.ToolResult{Output: approval.AskNote(a), Suspend: payload}, nil
+	}
+}

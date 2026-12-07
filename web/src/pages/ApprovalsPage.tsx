@@ -20,8 +20,8 @@ import { useApprovalNotificationsEnabled } from '@/features/governance/approvalN
 import { useApprovals, useDecideApproval } from '@/features/governance/useGovernanceQueries'
 import { useTaskDetail } from '@/features/tasks/useTaskQueries'
 
-// 「审批」页（/approvals）：智能体按审批规则发起的申请汇总在这里，跨任务处理（从任务页的
-// 「待批准 N」进来时带 ?task=，只看那个任务的）。要人批准的可以逐条批准 / 驳回，也可以勾选后
+// 「审批」页（/approvals）：执行者、评估者对外做事时比中审批规则被拦下的调用汇总在这里，跨任务
+// 处理（从任务页的「待批准 N」进来时带 ?task=，只看那个任务的）。要人批准的可以逐条批准 / 驳回，也可以勾选后
 // 一并批准；「全部」按时间列出处理过的与已收回的。
 
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -145,7 +145,7 @@ export function ApprovalsPage() {
               hint={
                 taskId
                   ? '这个任务下没有符合条件的审批。'
-                  : '智能体遇到审批规则所指的操作、或评估者复现前发现假设的配方需要批准时，会在这里申请。规则在「审批规则」页定义。'
+                  : '执行者、评估者要做的事比中审批规则时，系统会停在那一步之前，在这里问你。规则在「审批规则」页定义。'
               }
             />
           ) : (
@@ -194,7 +194,7 @@ function ApprovalRow({
   )
 }
 
-/** 批准所选：逐条提交，同一条批注交给每一个执行者。没能批准的留下原因（多半是已被处理或已收回）。 */
+/** 批准所选：逐条提交，同一条批注交给每一个被拦下的智能体。没能批准的留下原因（多半是已被处理或已收回）。 */
 function BatchApprove({ ids, onDone }: { ids: string[]; onDone: () => void }) {
   const decide = useDecideApproval()
   const [open, setOpen] = useState(false)
@@ -237,7 +237,7 @@ function BatchApprove({ ids, onDone }: { ids: string[]; onDone: () => void }) {
         open={open}
         onOpenChange={(next) => !next && setOpen(false)}
         title={`批准 ${ids.length} 条审批`}
-        description="每一条都按申请原样执行或进入验证；批注交给每一个执行者。"
+        description="每一条都先由系统执行被拦下的那次调用，再让智能体从停下的地方接着做；本任务里之后一模一样的操作不再问你。批注会交给每一个智能体参考，不写也行。"
         submitLabel="确认批准"
         canSubmit={ids.length > 0}
         pending={pending}
@@ -245,7 +245,7 @@ function BatchApprove({ ids, onDone }: { ids: string[]; onDone: () => void }) {
         onSubmit={() => void submit()}
       >
         <label className="flex flex-col gap-1.5 text-xs font-medium text-text-secondary">
-          批注（可空）
+          批注（可不填：你的意见会交给智能体参考）
           <textarea className={TEXTAREA_CLASS} rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} />
         </label>
       </FormDialog>

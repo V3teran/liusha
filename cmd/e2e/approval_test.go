@@ -88,25 +88,42 @@ func TestSameJSON(t *testing.T) {
 	}
 }
 
-// 数的是执行者调这一次调用的次数：按工具名与参数的意思比，别的智能体的同名调用、别的工具、
-// 不是调用的事件都不算；消息按页回看，翻到最后一页为止。
+// 数的是执行者执行这一次调用的次数：按工具名与参数的意思比，别的智能体的同名调用、别的工具、
+// 不是调用的事件都不算；被拦下挂起的（结果带 suspended）与执行出错的（结果带 err）那一回没有
+// 执行，不算；消息按页回看，翻到最后一页为止。
 func TestCountCalls(t *testing.T) {
 	const pageSize = 500
-	event := func(seq int, kind, agent, tool, args string) string {
-		meta, _ := json.Marshal(map[string]string{"kind": kind, "agent_name": agent, "tool_name": tool, "args": args})
+	const login = `{"method":"POST","url":"http://t/login.php","body":"a=1"}`
+	event := func(seq int, callID, kind, agent, tool, args string, extra ...string) string {
+		fields := map[string]any{"kind": kind, "call_id": callID, "agent_name": agent, "tool_name": tool, "args": args}
+		for _, e := range extra {
+			k, v, _ := strings.Cut(e, "=")
+			var raw json.RawMessage
+			raw = append(raw, v...)
+			fields[k] = raw // 额外字段按 JSON 原文给：布尔就是布尔，字符串带引号
+		}
+		meta, _ := json.Marshal(fields)
 		return fmt.Sprintf(`{"seq":%d,"metadata":%s}`, seq, meta)
 	}
 	var page1 []string
 	for i := 0; i < pageSize; i++ {
-		page1 = append(page1, event(i+1, "tool_result", "executor", "http_request", `{}`))
+		page1 = append(page1, event(i+1, fmt.Sprintf("noise-%d", i), "tool_result", "executor", "http_request", `{}`))
 	}
 	page2 := []string{
-		event(pageSize+1, "tool_call", "executor", "http_request", `{"method":"POST","url":"http://t/login.php","body":"a=1"}`),
-		event(pageSize+2, "tool_call", "executor", "http_request", `{"body":"a=1","url":"http://t/login.php","method":"POST"}`),
-		event(pageSize+3, "tool_call", "evaluator", "http_request", `{"method":"POST","url":"http://t/login.php","body":"a=1"}`),
-		event(pageSize+4, "tool_call", "executor", "command_run", `{"method":"POST","url":"http://t/login.php","body":"a=1"}`),
-		event(pageSize+5, "tool_call", "executor", "http_request", `{"method":"GET","url":"http://t/login.php"}`),
-		event(pageSize+6, "approval", "executor", "", ``),
+		event(pageSize+1, "c1", "tool_call", "executor", "http_request", login),
+		event(pageSize+2, "c1", "tool_result", "executor", "http_request", login),
+		event(pageSize+3, "c2", "tool_call", "executor", "http_request", `{"body":"a=1","url":"http://t/login.php","method":"POST"}`),
+		event(pageSize+4, "c2", "tool_result", "executor", "http_request", ""),
+		event(pageSize+5, "c3", "tool_call", "evaluator", "http_request", login),
+		event(pageSize+6, "c4", "tool_call", "executor", "command_run", login),
+		event(pageSize+7, "c5", "tool_call", "executor", "http_request", `{"method":"GET","url":"http://t/login.php"}`),
+		// 被判定拦下、运行挂起的那一回：调用发生了，没有执行
+		event(pageSize+8, "c6", "tool_call", "executor", "http_request", login),
+		event(pageSize+9, "c6", "tool_result", "executor", "http_request", "", "suspended=true"),
+		// 执行出错的那一回
+		event(pageSize+10, "c7", "tool_call", "executor", "http_request", login),
+		event(pageSize+11, "c7", "tool_result", "executor", "http_request", "", `err="工具执行失败"`),
+		event(pageSize+12, "", "approval", "executor", "", ``),
 	}
 	var offsets []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +144,7 @@ func TestCountCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got != 2 {
-		t.Fatalf("执行者调了 2 次（参数意思相同的两次），得 %d", got)
+		t.Fatalf("执行者执行了 2 次（挂起的那一回与出错的那一回不算），得 %d", got)
 	}
 	if len(offsets) != 2 || offsets[1] != strconv.Itoa(pageSize) {
 		t.Fatalf("第一页满了应接着翻，从上一页末尾的序号往下取，得 %v", offsets)

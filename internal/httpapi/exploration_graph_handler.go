@@ -22,7 +22,7 @@ type ExplorationGraphAPI interface {
 	ListEdgesByTask(ctx context.Context, taskID string) ([]explorationgraph.Edge, error)
 	// ListVerificationsByTask 读验证审计链（时间倒序；每条的 node_id 指向被验证的假设节点）。
 	ListVerificationsByTask(ctx context.Context, taskID string, limit int) ([]explorationgraph.Verification, error)
-	// NodeApprovals 读任务里申请过审批的节点各自最近一次的审批，按节点 ID 索引。
+	// NodeApprovals 读任务里有过审批的节点各自最近一次的审批，按节点 ID 索引。
 	NodeApprovals(ctx context.Context, taskID string) (map[string]approval.Request, error)
 }
 
@@ -34,7 +34,7 @@ type TaskReader interface {
 
 // GraphNodeResponse 是探索图接口返回的单节点视图：保留探索图节点全部字段，
 // 并在结果节点带主张类别时附上词表展示名（词表唯一出处在 finding，前端不另存映射）；
-// 申请过审批的节点带上它最近一次的审批（节点上只记着审批 ID，等不等批准之外的事——人决定
+// 有过审批的节点带上它最近一次的审批（节点上只记着审批 ID，等不等批准之外的事——人决定
 // 过没有、决定是什么——在审批表里）。
 type GraphNodeResponse struct {
 	explorationgraph.Node

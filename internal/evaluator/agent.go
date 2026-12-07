@@ -20,6 +20,7 @@ import (
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/logx"
+	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/google/uuid"
 )
 
@@ -60,8 +61,9 @@ type Agent struct {
 	gate          *PromotionGate // 使用具体类型
 	eventBus      bus.EventBus
 	graph         *explorationgraph.Store // 探索图存储
-	screen        RecipeScreen            // 复现之前的审批核对（nil = 不核对）
+	approvals     approval.Gate           // 审批的门：机器预跑之前对配方里的请求把关（零值 = 没有规则）
 	onApproval    func(ctx context.Context, req approval.Request)
+	thoughts      reasoning.Tap // 输出流出口：没有复现就落定的那一轮由这里收尾（nil = 不流式）
 	logger        zerolog.Logger
 	maxConcurrent int
 	pollInterval  time.Duration // 轮询间隔
@@ -134,10 +136,13 @@ type AgentConfig struct {
 	// VerifyTimeout 是单次验证的时间上限（<=0 取 defaultVerifyTimeout）；装配层按
 	// 2 × step_llm_timeout 推导，与规划者轮次预算、执行者看门狗同源。
 	VerifyTimeout time.Duration
-	// Screen 是复现之前的审批核对（nil = 不核对，测试用）。
-	Screen RecipeScreen
-	// OnApproval 在替假设补上审批之后通知人（对话时间线的审批卡片；nil = 不通知）。
+	// Approvals 是本任务的审批门：机器预跑之前对配方里的请求把关（见 screenPrerun；零值 = 没有
+	// 规则）。评估者自己发起的调用（含重放）在工具链上过同一道门。
+	Approvals approval.Gate
+	// OnApproval 在验证要做的一步被拦下、假设转给人之后通知人（对话时间线的审批卡片；nil = 不通知）。
 	OnApproval func(ctx context.Context, req approval.Request)
+	// Thoughts 是评估者的输出流出口：没有复现就落定的那一轮在这里收尾（nil = 不流式）。
+	Thoughts reasoning.Tap
 }
 
 // NewAgent 创建 evaluator Agent。
@@ -160,8 +165,9 @@ func NewAgent(cfg AgentConfig) *Agent {
 		gate:          cfg.Gate,
 		eventBus:      cfg.EventBus,
 		graph:         cfg.Graph,
-		screen:        cfg.Screen,
+		approvals:     cfg.Approvals,
 		onApproval:    cfg.OnApproval,
+		thoughts:      cfg.Thoughts,
 		logger:        cfg.Logger.With().Str("agent", "evaluator").Logger(),
 		maxConcurrent: cfg.MaxConcurrent,
 		pollInterval:  cfg.PollInterval,
@@ -593,11 +599,13 @@ func (a *Agent) clearTimeouts(observationID string) {
 	delete(a.verifyTimeouts, observationID)
 }
 
-// verifyObservation 验证单个 observation。
-// 判定落定（坐实/证伪）后假设节点的验证状态随之流转，轮询不再圈定；
-// 门本身出错则保持待验证，下轮轮询自然重试。
+// verifyObservation 验证单个 observation：机器预跑之前先过审批的门（见 screenPrerun），放行才过
+// 复现门；判定途中被拦下的一步让假设转给人（见 suspend），人批准后从断点继续。判定落定（坐实/证伪/
+// 无定论）后假设节点的验证状态随之流转，轮询不再圈定；门本身出错则保持待验证，下轮轮询自然重试。
 func (a *Agent) verifyObservation(ctx context.Context, observationID string, claim Claim) error {
 	startTime := time.Now()
+	// 一轮 = 一条假设的验证：没有复现就落定的那一轮，终稿由 closeRound 写
+	ctx = reasoning.BeginRound(ctx)
 
 	// 去重：同一验证键（假设+配方）已验证过则沿用结论——不再烧 judge、不再重复写 finding。
 	// 沿用只是把既有结论落到这条假设上，不重放配方、不对目标做任何操作，所以排在复现前的
@@ -614,29 +622,29 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 	verifyCtx, cancel := context.WithTimeout(ctx, a.verifyTimeout)
 	defer cancel()
 
-	// 复现之前核对：配方含审批规则所指的操作、而这条假设没经人批准的，转给人决定，不复现。
-	// 经人批准的不再核对：读出那次审批，判定输入据它写明人批准的范围
-	switch {
-	case claim.ApprovalID != "":
-		if a.graph != nil {
-			req, err := a.graph.Approval(verifyCtx, claim.ApprovalID)
-			if err != nil {
-				return fmt.Errorf("%w: 读取审批 %s: %w", ErrContextUnavailable, claim.ApprovalID, err)
-			}
-			claim.Approval = &req
-		}
-	case a.screen != nil:
-		draft, err := a.screen.ScreenRecipe(verifyCtx, claim)
+	// 上一次验证被拦下、人批准之后回到待验证的：取走决定（每个决定至多续跑一次）。判定被拦下的
+	// 带着断点，从断点继续；机器预跑之前就被拦下的没有断点，从头验证——人批准过的请求门放行
+	if claim.ApprovalID != "" && a.graph != nil {
+		res, err := a.graph.TakeDecision(verifyCtx, a.taskID, observationID, a.agentRunID)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: 取走人对审批的决定: %w", ErrContextUnavailable, err)
 		}
-		if draft != nil {
-			return a.holdForApproval(ctx, observationID, *draft)
+		if res != nil && len(res.Checkpoint) > 0 {
+			claim.Resume = res
 		}
+	}
+	proceed, err := a.screenPrerun(verifyCtx, observationID, claim)
+	if err != nil || !proceed {
+		return err
 	}
 
 	// 调用 PromotionGate 验证
 	node, err := a.gate.Promote(verifyCtx, claim)
+	var suspended *SuspendedError
+	if errors.As(err, &suspended) {
+		// 判定要做的一步比中审批规则：这次验证停在那里，假设转给人
+		return a.suspend(ctx, observationID, approval.Draft{Suspension: suspended.Suspension, Checkpoint: suspended.Checkpoint})
+	}
 	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
 		// 另一轮验证（新旧 run 重叠、验证锁被强制释放后的重复派发）先落定了它：本轮作废，
 		// 不发事件、不计失败
@@ -688,19 +696,88 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 	return nil
 }
 
-// holdForApproval 把待验证的假设转为待批准、建审批（申请方记为评估者），并通知人：人批准后
-// 它回到待验证，带着审批 ID 不再核对；驳回则落无定论。另一轮验证先落定了它时什么都不做。
-func (a *Agent) holdForApproval(ctx context.Context, observationID string, draft approval.Draft) error {
-	req, err := a.graph.HoldClaimForApproval(ctx, a.taskID, observationID, draft)
+// replayTool 是评估者重放复现配方的工具名：机器预跑被拦下时，审批上记的就是这次重放。
+const replayTool = "repro_replay"
+
+// screenPrerun 在机器预跑之前对配方里要发的请求过审批的门（与工具链上同一道门），返回能不能接着
+// 验证。机器预跑是系统替评估者先重放一遍配方，比中规则、人还没决定过的，假设转给人（这时判定
+// 还没开始，没有断点，批准后从头验证）；人驳回过同样操作的，验证要的正是这一步，假设落为无定论。
+// 没有机器复现通道的配方不经机器预跑，评估者逐步取证时每一步在工具链上过门。读不到规则或人的
+// 决定时这一轮不开始，不计入失败。
+func (a *Agent) screenPrerun(ctx context.Context, observationID string, claim Claim) (bool, error) {
+	ops, err := a.gate.ReplayOperations(claim.Repro)
+	if err != nil || len(ops) == 0 {
+		return true, nil //nolint:nilerr // 配方取不出来的交给复现门按配方缺陷处理；没有机器复现通道的不经预跑
+	}
+	as, err := a.approvals.Assess(ctx, ops)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
+	}
+	switch as.Outcome {
+	case approval.Clear:
+		return true, nil
+	case approval.Denied:
+		return false, a.settleNotApproved(ctx, observationID, claim, approval.DeniedNote(as))
+	}
+	return false, a.suspend(ctx, observationID, approval.Draft{Suspension: approval.Suspension{
+		Rule: as.Rule, Reason: as.Reason, Call: approval.Call{Tool: replayTool, Arguments: json.RawMessage(`{}`)}, Operations: as.Operations,
+	}})
+}
+
+// settleNotApproved 把验证要做的一步被人驳回过的假设落为无定论（not_approved）：主张没有被检验，
+// 既不是真也不是假。另一轮验证先落定了它时什么都不做。
+func (a *Agent) settleNotApproved(ctx context.Context, observationID string, claim Claim, detail string) error {
+	audit := map[string]interface{}{"inconclusive_reason": explorationgraph.InconclusiveNotApproved, "phase": "prerun"}
+	err := a.graph.SettleHypothesis(ctx, explorationgraph.HypothesisSettlement{
+		Verification: explorationgraph.Verification{
+			ID:        uuid.New().String(),
+			TaskID:    a.taskID,
+			NodeID:    observationID,
+			Repro:     coalesceRepro(claim.Repro),
+			Outcome:   explorationgraph.VerificationInconclusive,
+			Evidence:  mustJSON(audit),
+			CreatedAt: time.Now(),
+		},
+		Mark: hypothesisMark{status: explorationgraph.VerificationInconclusive, reason: explorationgraph.InconclusiveNotApproved, detail: detail}.metadata(),
+	})
+	switch {
+	case errors.Is(err, explorationgraph.ErrHypothesisSettled):
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，不再落无定论")
+		return nil
+	case err != nil:
+		return fmt.Errorf("落定无定论失败: %w", err)
+	}
+	a.logger.Info().Str("observation_id", observationID).Msg("验证要做的一步人驳回过，没有复现，假设落为无定论")
+	a.eventBus.PublishVerificationInconclusive(a.taskID, observationID)
+	a.closeRound(ctx, "没有复现，假设落为无定论：验证要做的一步人驳回过。")
+	return nil
+}
+
+// closeRound 给没有复现就落定的那一轮写终稿：时间线上评估者这一轮做了什么、结论是什么。
+func (a *Agent) closeRound(ctx context.Context, summary string) {
+	if a.thoughts == nil {
+		return
+	}
+	a.thoughts.Done(ctx, reasoning.Round{Summary: summary})
+}
+
+// suspend 把验证要做的一步被拦下的假设转给人：假设转为待批准、建审批（申请方记为评估者，带着被
+// 拦下的调用、比中规则的操作与断点），并通知人。人批准后假设回到待验证，评估者领取后从断点继续；
+// 驳回则落为无定论。另一轮验证先落定了它时什么都不做。
+func (a *Agent) suspend(ctx context.Context, observationID string, draft approval.Draft) error {
+	req, err := a.graph.SuspendVerification(ctx, a.taskID, observationID, draft)
 	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
-		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，不再转人审")
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，不再转给人")
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("转给人审: %w", err)
+		return fmt.Errorf("转给人决定: %w", err)
 	}
 	a.logger.Info().Str("observation_id", observationID).Str("approval_id", req.ID).Str("rule", req.RuleCode).
-		Msg("复现配方含审批规则所指的操作、执行者没有申请：转给人决定，批准前不复现")
+		Str("tool", req.Call.Tool).Msg("验证要做的一步要先经人批准：转给人决定")
+	if len(draft.Checkpoint) == 0 {
+		a.closeRound(ctx, "机器预跑要发的请求要先经人批准，验证还没开始，转给人决定。")
+	}
 	if a.onApproval != nil {
 		a.onApproval(context.WithoutCancel(ctx), req)
 	}

@@ -49,6 +49,7 @@ import (
 	"github.com/V3teran/liusha/internal/settingstore"
 	"github.com/V3teran/liusha/internal/task"
 	"github.com/V3teran/liusha/internal/toolinvocation"
+	actingtools "github.com/V3teran/liusha/internal/tools"
 	"github.com/V3teran/liusha/internal/tools/manifest"
 	"github.com/V3teran/liusha/internal/toolstore"
 	"github.com/V3teran/liusha/internal/traffic"
@@ -120,7 +121,10 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 	tools := manifest.Default()
 	// agent、技能与场景配置经三级缓存读写（agent 为出厂值叠加用户层，技能与场景为整表）；
 	// 写后广播失效，runner 被动清缓存，下个任务即用新配置。
-	cfgStore := configstore.New(pool, cache, configstore.ToolCatalogFrom(tools))
+	// 审批规则只能写会作用到外部的工具与它们操作的参数：校验与规则页的选项都取这份目录
+	toolSet := configstore.ToolCatalogFrom(tools)
+	toolSet.Operations = actingtools.OperationCatalog()
+	cfgStore := configstore.New(pool, cache, toolSet)
 	llmStore := llmstore.New(pool, cache)
 	// 系统设置：出厂默认 = 代码 + 部署配置，用户层经三级缓存读写；写后广播失效。
 	settingStore := settingstore.New(pool, cache, settingstore.DefaultsFrom(cfg))
@@ -177,6 +181,7 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 		Publisher:     publisher,
 		Attachments:   attachmentStore,
 		Scenarios:     cfgStore,
+		Approvals:     explorationGraphStore,
 	}
 
 	// 定时调度器：轮询到点模板 → 克隆 assignment → 展开 task。随 ctx 取消立即退出，无在途状态要收尾。

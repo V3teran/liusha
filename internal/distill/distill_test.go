@@ -15,6 +15,7 @@ import (
 	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
+	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/task"
 )
 
@@ -119,31 +120,54 @@ func TestCollect_ClassifiesTrajectory(t *testing.T) {
 	}
 }
 
-// 人驳回了动作申请的调用：动作带着理由做完其余部分，没做成（失败或没有产出）不是弯路——那是人
-// 对一次操作的取舍，不是技术上走错了。
+// 动作没做成是因为人不允许其中的操作：最近一次要先经人批准的调用被人驳回；被人否决的动作同理。
+// 这些都不是弯路——那是人对一次操作的取舍，不是技术上走错了；人批准过却仍没做成的、监察者否决的
+// 与没人驳回的失败动作照常算弯路。
 func TestCollect_DeniedByHumanIsNoDetour(t *testing.T) {
 	ctx := context.Background()
 	g := explorationgraph.NewMemoryStore()
 	open := explorationgraph.StateOpen
-	for _, id := range []string{"a-denied", "a-plain"} {
+	for _, id := range []string{"a-denied", "a-denied-empty", "a-approved", "a-plain", "a-vetoed", "a-monitor-rejected"} {
 		_, err := g.CreateNode(ctx, explorationgraph.Node{ID: id, TaskID: "t", Kind: core.KindAction, State: &open,
 			Content: json.RawMessage(`{"instruction":"` + id + `"}`)})
 		require.NoError(t, err)
+	}
+	ok, err := g.RejectAction(ctx, "t", "a-vetoed", explorationgraph.SourceUser, explorationgraph.RejectStep, "这一步不用做")
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = g.RejectAction(ctx, "t", "a-monitor-rejected", explorationgraph.SourceMonitor, explorationgraph.RejectStep, "与另一个动作重复")
+	require.NoError(t, err)
+	require.True(t, ok)
+	for _, id := range []string{"a-denied", "a-denied-empty", "a-approved", "a-plain"} {
 		ok, err := g.ClaimAction(ctx, "t", id, "run-1")
 		require.NoError(t, err)
 		require.True(t, ok)
 	}
-	req, err := g.SuspendForApproval(ctx, "t", "a-denied", "run-1", approval.Draft{
-		Rule: approval.Rule{Code: "H1", Name: "写操作"}, Reason: "要提交表单",
-		Call: &approval.Call{Tool: "echo", Arguments: json.RawMessage(`{}`)},
-	})
-	require.NoError(t, err)
-	require.NoError(t, g.DecideApprovalInMemory(ctx, req.ID, explorationgraph.ApprovalDecision{Note: "不允许"}))
-	ok, err := g.ClaimAction(ctx, "t", "a-denied", "run-2")
-	require.NoError(t, err)
-	require.True(t, ok)
-	for id, run := range map[string]string{"a-denied": "run-2", "a-plain": "run-1"} {
-		ok, err := g.FinishAction(ctx, "t", id, run, explorationgraph.StateFailed, "执行者报告未能完成")
+	// 三个动作各有一次调用被拦下：两次被驳回、一次被批准，之后由 run-2 重新认领、带着决定做完
+	for id, approve := range map[string]bool{"a-denied": false, "a-denied-empty": false, "a-approved": true} {
+		req, err := g.SuspendAction(ctx, "t", id, "run-1", approval.Draft{Suspension: approval.Suspension{
+			Rule: approval.Rule{Code: "H1", Name: "写操作"}, Reason: "要提交表单",
+			Call:       approval.Call{Tool: "echo", Arguments: json.RawMessage(`{"id":"` + id + `"}`)},
+			Operations: []registry.Operation{{Tool: "echo", Fields: map[string]string{"id": id}}},
+		}})
+		require.NoError(t, err)
+		require.NoError(t, g.DecideApprovalInMemory(ctx, req.ID, explorationgraph.ApprovalDecision{Approve: approve, Note: "人的批注"}))
+		ok, err = g.ClaimAction(ctx, "t", id, "run-2")
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+
+	finishes := []struct {
+		id, run string
+		to      explorationgraph.State
+	}{
+		{id: "a-denied", run: "run-2", to: explorationgraph.StateFailed},
+		{id: "a-denied-empty", run: "run-2", to: explorationgraph.StateCompleted},
+		{id: "a-approved", run: "run-2", to: explorationgraph.StateFailed},
+		{id: "a-plain", run: "run-1", to: explorationgraph.StateFailed},
+	}
+	for _, f := range finishes {
+		ok, err := g.FinishAction(ctx, "t", f.id, f.run, f.to, "执行者报告未能完成")
 		require.NoError(t, err)
 		require.True(t, ok)
 	}
@@ -153,7 +177,12 @@ func TestCollect_DeniedByHumanIsNoDetour(t *testing.T) {
 	require.NoError(t, err)
 	got := strings.Join(texts(ms), "\n")
 	assert.Contains(t, got, "失败的动作：a-plain")
-	assert.NotContains(t, got, "a-denied")
+	assert.Contains(t, got, "失败的动作：a-approved", "人批准过的调用之后仍没做成，是技术上的弯路")
+	assert.Contains(t, got, "被否决的动作：a-monitor-rejected", "监察者否决的是智能体自己走错了，照常算弯路")
+	for _, id := range []string{"a-denied", "a-denied-empty", "a-vetoed"} {
+		assert.NotContains(t, got, id+"\n")
+		assert.NotContains(t, got, "："+id)
+	}
 }
 
 func TestAdmit_EvidenceGate(t *testing.T) {

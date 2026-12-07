@@ -20,6 +20,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	"github.com/V3teran/liusha/internal/reasoning"
@@ -34,15 +35,29 @@ import (
 type ReplayFunc func(ctx context.Context) (Result, error)
 
 // JudgeInput 是一次判定的输入：被验证的假设、它的复现配方、机器预跑证据、评估者可调用的重放，
-// 本任务已坐实的结果——评估者据它判断本次坐实是不是其中某一条的再次确认——以及人对这份配方
-// 复现的批准。
+// 本任务已坐实的结果——评估者据它判断本次坐实是不是其中某一条的再次确认。上一次判定被拦下、
+// 人已决定的，从断点继续（Resume）。
 type JudgeInput struct {
 	Hypothesis string          // 被验证的假设陈述
 	Recipe     json.RawMessage // 复现配方（信封）
 	Evidence   json.RawMessage // 机器预跑证据
 	Replay     ReplayFunc      // 评估者可调用的机器重放（nil = 没有通道）
-	Confirmed  []ConfirmedResult
-	Approval   *approval.Request // 人批准这份配方复现的那次审批（nil = 没经人批准）
+	// ReplayOps 是一次重放会对外做的操作（重放工具据它过审批的门）。
+	ReplayOps []registry.Operation
+	Confirmed []ConfirmedResult
+	// Resume 是上一次判定被拦下时存下的断点与人的决定（nil = 从头判定）。
+	Resume *explorationgraph.Resumption
+}
+
+// SuspendedError 标记这次判定停在一次被拦下的调用上：调用比中审批规则、人还没决定过。带着
+// 挂起的内容与检查点，评估者据它把假设转给人（见 Agent.suspend），人决定后从断点继续。
+type SuspendedError struct {
+	Suspension approval.Suspension
+	Checkpoint json.RawMessage
+}
+
+func (e *SuspendedError) Error() string {
+	return fmt.Sprintf("判定停在一次要先经人批准的调用上（%s「%s」）", e.Suspension.Rule.Code, e.Suspension.Rule.Name)
 }
 
 // LLMJudge 是晋升门的语义判定器接口（ReAct 实现 + 测试 stub）。
@@ -62,7 +77,7 @@ type RouterJudge struct {
 	charter            string                            // 角色章程（生效值：出厂叠加用户自定义）
 	scenario           string                            // 任务场景块（scenario.Render；空 = 无场景）
 	constraints        constraint.Source                 // 约束块（每次判定现取；nil = 无约束）
-	approvalRules      approval.RuleSource               // 适用于本任务的审批规则（复现前核对配方；配方之外的取证不越过它们）
+	approvalRules      approval.RuleSource               // 适用于本任务的审批规则（拼进系统提示词；配方之外的取证不越过它们）
 	complexity         llm.Complexity                    // LLM 档位（agent 生效配置的 complexity）
 	maxIt              int                               // ReAct 迭代上限（agent.max_iterations；0=不设限）
 	contextRatio       float64                           // 上下文历史预算占 provider.context_window 的比例（0=压缩器内置兜底）
@@ -125,8 +140,9 @@ func (j *RouterJudge) WithConstraints(src constraint.Source) *RouterJudge {
 	return j
 }
 
-// WithApprovalRules 注入适用于本任务的审批规则的来源：拼在约束块之后，约束配方之外的取证；
-// 复现之前也据它核对配方（见 ScreenRecipe）——配方含规则所指的操作而没经人批准的不复现。
+// WithApprovalRules 注入适用于本任务的审批规则的来源：拼在约束块之后，约束配方之外的取证。
+// 复现之前的判定由评估者 Agent 做（见 verifyObservation 的 decideRecipe），判定运行里评估者
+// 自己发起的调用由工具链上的判定逐个拦（见 Judge）。
 func (j *RouterJudge) WithApprovalRules(src approval.RuleSource) *RouterJudge {
 	j.approvalRules = src
 	return j
@@ -204,6 +220,10 @@ func (j *RouterJudge) WithExtraTools(ts []registry.Tool) *RouterJudge {
 }
 
 // Judge 实现 LLMJudge：ReAct 循环内 LLM 自主调重放工具采证，FinalAnswer 为判定 JSON。
+//
+// 评估者会作用到外部的调用（含重放）与执行者的一样过工具链上的审批门：比中规则、人还没决定过
+// 的调用让这次运行停在那里，以 SuspendedError 交回；人决定后从断点继续（in.Resume）——批准则
+// 系统先执行被拦下的调用、把结果交回，驳回的不会走到这里（验证要的正是那一步，假设落为无定论）。
 func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error) {
 	// 一轮 = 一条假设的验证：本轮的工具过程事件与终稿带同一个轮次标识（评估者并行验证多条假设）
 	ctx = reasoning.BeginRound(ctx)
@@ -214,7 +234,7 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 
 	react := runtime.NewReActRuntime()
 	if in.Replay != nil && allowlist.Allows(j.functionTools, "repro_replay") {
-		reproReplayTool := registry.Tool(newReproReplayTool(in.Replay))
+		reproReplayTool := registry.Tool(newReproReplayTool(in.Replay, in.ReplayOps))
 		if j.toolWrap != nil {
 			reproReplayTool = j.toolWrap(reproReplayTool)
 		}
@@ -248,8 +268,7 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 	if err != nil {
 		return Verdict{}, err
 	}
-	result, err := react.Run(ctx, &runtime.ReActConfig{
-		Objective:                  j.buildObjective(in),
+	config := &runtime.ReActConfig{
 		SystemPrompt:               systemPrompt,
 		LLMProvider:                provider,
 		MaxIterations:              j.maxIt, // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
@@ -267,9 +286,28 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		OutputFormatPrompt: "你是评估者，已完成取证，现在需要输出最终结论。",
 		OutputFormatSchema: evaluatorcontract.Render(j.repro), // 收尾时重申输出契约（含已注册配方形状）
 		OutputCheck:        verdictOutputCheck,
-	})
+	}
+	if in.Resume != nil {
+		// 从断点继续：人的决定作为被拦下的那次调用的结果交回（目标已在挂起时的对话里）
+		config.Resume = &runtime.Resume{Checkpoint: in.Resume.Checkpoint, Result: decisionResult(ctx, react, in.Resume.Approval)}
+	} else {
+		config.Objective = j.buildObjective(in)
+	}
+	result, err := react.Run(ctx, config)
 	if err != nil {
 		return Verdict{}, fmt.Errorf("judge: ReAct 失败: %w", err)
+	}
+	if result.Status == runtime.ReActStatusSuspended && result.Suspension != nil {
+		var s approval.Suspension
+		if err := json.Unmarshal(result.Suspension.Payload, &s); err != nil {
+			return Verdict{}, fmt.Errorf("judge: 解析挂起的内容: %w", err)
+		}
+		if j.thoughts != nil {
+			round := reasoning.RoundOf(result)
+			round.Summary = "验证要做的一步要先经人批准，停在这里等人决定"
+			j.thoughts.Done(ctx, round)
+		}
+		return Verdict{}, &SuspendedError{Suspension: s, Checkpoint: result.Suspension.Checkpoint}
 	}
 	// 终态叙述在解析边界完成：判定协议转人读摘要作正文（谁解析谁叙述，
 	// 前端不解释协议；协议原文由审计面保存）；解析失败时正文回退原文，终态帧照落。
@@ -305,8 +343,21 @@ func verdictNarrative(v Verdict) string {
 	return head + "\n\n理由：" + v.Reasoning
 }
 
-// buildObjective 组装判定输入：只陈述被验证的事实——假设陈述、复现配方、机器预跑证据、人对
-// 这份配方复现的批准，以及本任务已坐实的结果。怎样取证、证据怎样读、怎样判由章程与判定契约说明。
+// decisionResult 是人的决定作为被拦下的那次调用的结果：批准则经运行时原样执行被拦下的调用（它照样
+// 过审批的门，人批准过这个操作，门放行），交还它的输出；驳回则交还人的理由。
+func decisionResult(ctx context.Context, rt runtime.ReActRuntime, a approval.Request) string {
+	if a.Status == approval.StatusRejected {
+		return approval.DecisionResult(a, "")
+	}
+	output, err := rt.ExecuteTool(ctx, llm.ToolCall{Name: a.Call.Tool, Arguments: a.Call.Arguments})
+	if err != nil {
+		output = fmt.Sprintf("被批准的调用没有执行：%v。", err)
+	}
+	return approval.DecisionResult(a, output)
+}
+
+// buildObjective 组装判定输入：只陈述被验证的事实——假设陈述、复现配方、机器预跑证据，以及本任务
+// 已坐实的结果。怎样取证、证据怎样读、怎样判由章程与判定契约说明。
 func (j *RouterJudge) buildObjective(in JudgeInput) string {
 	var sb strings.Builder
 	sb.WriteString("## 待验证的假设\n")
@@ -319,26 +370,11 @@ func (j *RouterJudge) buildObjective(in JudgeInput) string {
 	sb.WriteString(stringOrEmpty(in.Recipe))
 	sb.WriteString("\n\n## 机器预跑证据\n")
 	sb.WriteString(stringOrEmpty(in.Evidence))
-	if in.Approval != nil {
-		sb.WriteString("\n\n")
-		sb.WriteString(renderApproval(*in.Approval))
-	}
 	if confirmed := renderConfirmedResults(in.Confirmed); confirmed != "" {
 		sb.WriteString("\n\n")
 		sb.WriteString(confirmed)
 	}
 	return sb.String()
-}
-
-// renderApproval 陈述人对这份配方复现的批准：依据哪条审批规则、批准的对象、人的附言。
-func renderApproval(r approval.Request) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "## 人的批准\n依据审批规则 %s「%s」（%s），人批准了按上面的复现配方复现：批准的是这份配方。",
-		r.RuleCode, r.RuleName, r.RuleCondition)
-	if note := strings.TrimSpace(r.Note); note != "" {
-		b.WriteString("\n附言：" + note)
-	}
-	return b.String()
 }
 
 // systemPrompt 组装评估者 system prompt：
@@ -442,15 +478,24 @@ func stringOrEmpty(b json.RawMessage) string {
 // ─── repro_replay 工具 ────────────────────────────────────────────
 
 // reproReplayTool 把 ReplayFunc 包成 registry.Tool（绑定本 Claim 的配方，LLM 可多次调用取证）。
+// 重放会对外发出配方里的请求，所以它是会作用到外部的工具（registry.Acting）：每次重放之前与别的
+// 调用一样过审批的门。
 type reproReplayTool struct {
 	registry.BaseTool
 	replay ReplayFunc
+	ops    []registry.Operation
 }
 
-func newReproReplayTool(replay ReplayFunc) *reproReplayTool {
-	t := &reproReplayTool{replay: replay}
+func newReproReplayTool(replay ReplayFunc, ops []registry.Operation) *reproReplayTool {
+	t := &reproReplayTool{replay: replay, ops: ops}
 	t.WithTimeout(60 * time.Second)
 	return t
+}
+
+// Operations 实现 registry.Acting：一次重放做的就是配方里的那几件事（复现通道说出来的，见
+// Replayer.Operations），与参数无关。
+func (t *reproReplayTool) Operations(json.RawMessage) ([]registry.Operation, error) {
+	return t.ops, nil
 }
 
 func (t *reproReplayTool) Name() string      { return "repro_replay" }

@@ -51,10 +51,11 @@ func newSteeringFixture(t *testing.T) steeringFixture {
 	// 引导之后会唤醒没有在跑的任务（起新 run），入队依赖与生产同样装配
 	enq := worker.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = enq.Close() })
+	graph := explorationgraph.NewStore(pool)
 	return steeringFixture{
 		svc: &Service{DB: pool, Tasks: tasks, Conversations: conversations, Publisher: convstream.NewPublisher(rdb),
-			AgentRuns: agentrun.NewStore(pool), Enq: enq},
-		graph:  explorationgraph.NewStore(pool),
+			AgentRuns: agentrun.NewStore(pool), Enq: enq, Approvals: graph},
+		graph:  graph,
 		taskID: tk.ID,
 		convID: conv.ID,
 	}

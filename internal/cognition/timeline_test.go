@@ -109,17 +109,51 @@ func TestToolTimelineInterceptor_ResultEventOutlivesToolDeadline(t *testing.T) {
 	}
 }
 
-// 审批卡片记在发起申请的智能体名下：执行前的申请与执行者上报的假设归执行者，评估者复现前替
-// 假设补上的申请归评估者——时间线按智能体分道，归属写错了卡片就落到别人的道上。
+// 审批卡片记在审批的申请方名下：执行者的调用被拦下的审批归执行者，评估者验证要做的调用被拦下
+// 的审批归评估者——时间线按智能体分道，归属写错了卡片就落到别人的道上。
 func TestApprovalEvent_FollowsRequester(t *testing.T) {
 	for requester, want := range map[approval.Requester]string{
 		approval.RequestedByExecutor:  "executor",
 		approval.RequestedByEvaluator: "evaluator",
 	} {
-		meta := approvalEvent(approval.Request{ID: "ap-1", NodeID: "n-1", Subject: approval.SubjectClaim, RequestedBy: requester, RuleCode: "H1", RuleName: "写操作"})
-		if meta["kind"] != "approval" || meta["approval_id"] != "ap-1" || meta["subject"] != "claim" || meta["agent_name"] != want {
+		meta := approvalEvent(approval.Request{ID: "ap-1", NodeID: "n-1", RequestedBy: requester, RuleCode: "H1", RuleName: "写操作"})
+		if meta["kind"] != "approval" || meta["approval_id"] != "ap-1" || meta["requested_by"] != want || meta["agent_name"] != want ||
+			meta["node_id"] != "n-1" || meta["rule_code"] != "H1" || meta["rule_name"] != "写操作" {
 			t.Fatalf("申请方 %s 的审批卡片：%v", requester, meta)
 		}
+	}
+}
+
+// 让运行挂起的调用（须人批准）没有执行：结果事件带上 suspended，与真正执行过的调用分得开。
+func TestToolTimelineInterceptor_MarksSuspended(t *testing.T) {
+	w, pub := &fakeTimelineWriter{}, &fakeTimelinePub{}
+	interceptor := newToolTimelineEvents(w, pub, zerolog.Nop()).interceptor("conv-1")
+	ctx := WithAgent(context.Background(), "executor")
+
+	suspend := registry.ExecuteFunc(func(_ context.Context, _ registry.Tool, _ []byte) (registry.ToolResult, error) {
+		return registry.ToolResult{Output: "等人决定", Suspend: json.RawMessage(`{"rule":{}}`)}, nil
+	})
+	if _, err := interceptor(ctx, echoTool{}, []byte(`{}`), suspend); err != nil {
+		t.Fatal(err)
+	}
+	plain := registry.ExecuteFunc(func(_ context.Context, _ registry.Tool, _ []byte) (registry.ToolResult, error) {
+		return registry.ToolResult{Output: "ok"}, nil
+	})
+	if _, err := interceptor(ctx, echoTool{}, []byte(`{}`), plain); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.metas) != 4 {
+		t.Fatalf("两次调用各两条事件, got %d", len(w.metas))
+	}
+	var suspended, executed struct {
+		Kind      string `json:"kind"`
+		Suspended bool   `json:"suspended"`
+	}
+	if json.Unmarshal(w.metas[1], &suspended) != nil || suspended.Kind != "tool_result" || !suspended.Suspended {
+		t.Fatalf("挂起的调用结果事件应带 suspended: %s", w.metas[1])
+	}
+	if json.Unmarshal(w.metas[3], &executed) != nil || executed.Suspended {
+		t.Fatalf("执行过的调用不带 suspended: %s", w.metas[3])
 	}
 }
 

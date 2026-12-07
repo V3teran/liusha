@@ -96,7 +96,7 @@ func TestBuildRejectedCallsSection_ShowsCallAndReason(t *testing.T) {
 	}
 	section := buildRejectedCallsSection([]approval.Request{{
 		RuleCode: "H1", RuleName: "提交表单", Note: "一次成功登录已足够",
-		Call: &approval.Call{Tool: "http_request", Arguments: []byte(`{"method":"POST","url":"/login"}`)},
+		Call: approval.Call{Tool: "http_request", Arguments: []byte(`{"method":"POST","url":"/login"}`)},
 	}})
 	for _, want := range []string{"人驳回的操作", "H1「提交表单」", "http_request", `"method":"POST"`, "一次成功登录已足够"} {
 		if !strings.Contains(section, want) {

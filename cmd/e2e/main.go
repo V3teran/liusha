@@ -5,7 +5,7 @@
 //	go run ./cmd/e2e            # 全部剧本（字典序）
 //	go run ./cmd/e2e full       # 综合开放性扫描（压测 LLM 自主 recon + 多攻击面扩展）
 //	go run ./cmd/e2e xss        # XSS 专项扫描
-//	go run ./cmd/e2e approval   # 人工审批：申请 → 停驻 → 决定唤醒 → 续跑收敛（批准、驳回各一遍）
+//	go run ./cmd/e2e approval   # 人工审批：拦下 → 停驻 → 决定唤醒 → 续跑收敛（批准、驳回各一遍）
 //
 // 流程（按选中顺序串行跑）：
 //  1. POST /chat body={"brief":"<自然语言任务简报>"} → 拿 (conversation_id, task_id)

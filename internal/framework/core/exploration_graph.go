@@ -51,7 +51,7 @@ const (
 	// NodeStateRunning 执行中
 	NodeStateRunning NodeState = "running"
 
-	// NodeStateAwaitingApproval 待批准（action 专用）：执行者申请人批准下一步操作后挂起，
+	// NodeStateAwaitingApproval 待批准（action 专用）：执行者要执行的调用须人批准，运行挂起，
 	// 不由任何 run 持有；人决定（批准或驳回）后回到待执行、从断点继续
 	NodeStateAwaitingApproval NodeState = "awaiting_approval"
 

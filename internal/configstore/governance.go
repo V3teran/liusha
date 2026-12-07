@@ -5,8 +5,10 @@ import (
 	"fmt"
 
 	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/builtin"
 	"github.com/V3teran/liusha/internal/cachestore"
 	"github.com/V3teran/liusha/internal/constraint"
+	"github.com/V3teran/liusha/internal/registry"
 )
 
 const (
@@ -92,9 +94,12 @@ func (s *Store) ApprovalRules(ctx context.Context) ([]approval.Rule, error) {
 		s.rules.List)
 }
 
+// OperationCatalog 返回会作用到外部的工具与它们操作的参数（规则页据它让人选工具与参数）。
+func (s *Store) OperationCatalog() []registry.OperationSpec { return s.tools.Operations }
+
 // CreateApprovalRule 新建一条审批规则。
 func (s *Store) CreateApprovalRule(ctx context.Context, d approval.RuleDraft) (approval.Rule, error) {
-	d, err := d.Normalize()
+	d, err := d.Normalize(s.tools.Operations)
 	if err != nil {
 		return approval.Rule{}, err
 	}
@@ -108,9 +113,9 @@ func (s *Store) CreateApprovalRule(ctx context.Context, d approval.RuleDraft) (a
 	return r, s.cache.Invalidate(ctx, keyApprovalRules)
 }
 
-// UpdateApprovalRule 修改一条审批规则。
+// UpdateApprovalRule 修改一条审批规则（含出厂规则：改过的不再随新版更新）。
 func (s *Store) UpdateApprovalRule(ctx context.Context, id string, d approval.RuleDraft) (approval.Rule, error) {
-	d, err := d.Normalize()
+	d, err := d.Normalize(s.tools.Operations)
 	if err != nil {
 		return approval.Rule{}, err
 	}
@@ -143,10 +148,40 @@ func (s *Store) checkRulesTotal(ctx context.Context, id string, d approval.RuleD
 	return approval.CheckRulesTotal(others, d)
 }
 
-// DeleteApprovalRule 删除一条审批规则。
+// DeleteApprovalRule 删除一条审批规则（出厂规则留删除标记、可恢复）。
 func (s *Store) DeleteApprovalRule(ctx context.Context, id string) error {
 	if err := s.rules.Delete(ctx, id); err != nil {
 		return err
 	}
 	return s.cache.Invalidate(ctx, keyApprovalRules)
+}
+
+// RestoreApprovalRule 把被删除的出厂规则恢复成当前出厂内容（启用）。不是被删除的出厂规则返回
+// approval.ErrRuleNotFound。规则直接读库、不经缓存：恢复按种子标识（Rule.SeedCode）找出厂内容，
+// 而它不进 JSON，经缓存读回的规则上没有它。
+func (s *Store) RestoreApprovalRule(ctx context.Context, id string) error {
+	all, err := s.rules.List(ctx)
+	if err != nil {
+		return fmt.Errorf("读取审批规则: %w", err)
+	}
+	for _, r := range all {
+		if r.ID != id {
+			continue
+		}
+		if err := s.rules.Restore(ctx, r, BuiltinApprovalRules()); err != nil {
+			return err
+		}
+		return s.cache.Invalidate(ctx, keyApprovalRules)
+	}
+	return approval.ErrRuleNotFound
+}
+
+// BuiltinApprovalRules 返回出厂审批规则（种子见 internal/builtin）。
+func BuiltinApprovalRules() []approval.RuleSeed {
+	src := builtin.ApprovalRules()
+	out := make([]approval.RuleSeed, len(src))
+	for i, r := range src {
+		out[i] = approval.RuleSeed{Code: r.Code, Name: r.Name, Description: r.Description, Enabled: r.Enabled, Triggers: r.Triggers}
+	}
+	return out
 }

@@ -1,7 +1,7 @@
 -- 0276 假设的「无定论」：没被检验就出圈的主张单独成一个验证状态，不再混在「已证伪」里。
 --
 -- 已证伪（refuted）是主张连同它的配方经检验没有成立；无定论（inconclusive）是主张没有被检验——
--- 人驳回了复现配方（not_approved）、评估环节没跑通（judge_unavailable）——既不是真也不是假。
+-- 验证要做的一步被人驳回（not_approved）、评估环节没跑通（judge_unavailable）——既不是真也不是假。
 -- 此前两者同为 refuted，靠 refute_reason 区分：界面把人不允许复现的主张标成「已证伪」，经验
 -- 沉淀把一次评估超时当作走错了的弯路学进知识库。无定论的原因与说明记在 inconclusive_reason /
 -- inconclusive_detail，与证伪的 refute_reason / refute_detail 分开：读的人从键名就知道主张检验过没有。

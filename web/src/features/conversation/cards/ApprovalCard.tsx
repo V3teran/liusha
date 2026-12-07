@@ -6,9 +6,10 @@ import { LoadingState } from '@/components/ui/LoadingState'
 import { ApprovalPanel } from '@/features/governance/ApprovalPanel'
 import { useApproval } from '@/features/governance/useGovernanceQueries'
 
-// ApprovalCard 是智能体发起的一次审批（kind=approval；执行者申请，或评估者复现前替假设补上）：时间线消息只引用审批 ID，状态（待批准 /
-// 已批准 / 已驳回 / 已收回）按 ID 现取——消息写入后不改，人的决定另以回执记下。待批准时就地批准或
-// 驳回，与「审批」页是同一个操作。谁申请的、审的是什么由 ApprovalPanel 写明，这里只有卡片的名字。
+// ApprovalCard 是一次审批（kind=approval：执行者或评估者要做的调用比中审批规则，系统停在它之前
+// 问人）：时间线消息只引用审批 ID，状态（待批准 / 已批准 / 已驳回 / 已收回）按 ID 现取——消息写入后
+// 不改，人的决定另以回执记下。待批准时就地批准或驳回，与「审批」页是同一个操作。拦下了谁、比中
+// 哪条规则、要做什么操作由 ApprovalPanel 写明，这里只有卡片的名字。
 export function ApprovalCard({ msg }: { msg: Message }) {
   const id = typeof msg.metadata?.approval_id === 'string' ? msg.metadata.approval_id : undefined
   const q = useApproval(id)

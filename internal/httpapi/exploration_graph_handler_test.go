@@ -140,7 +140,7 @@ func TestGetTaskGraph_ResultClassName(t *testing.T) {
 	}
 }
 
-// 申请过审批的节点带出它最近一次的审批（状态、决定人与时刻、批注）；没申请过的不带 approval 字段。
+// 有过审批的节点带出它最近一次的审批（状态、决定人与时刻、批注）；没有审批的不带 approval 字段。
 func TestGetTaskGraph_NodeApproval(t *testing.T) {
 	by := "user:admin"
 	graph := &fakeExplorationGraph{
@@ -170,7 +170,7 @@ func TestGetTaskGraph_NodeApproval(t *testing.T) {
 		t.Errorf("a1 的审批读错了：%+v", got)
 	}
 	if _, ok := resp.Nodes[1]["approval"]; ok {
-		t.Errorf("没申请过审批的节点不应带 approval 字段")
+		t.Errorf("没有审批的节点不应带 approval 字段")
 	}
 }
 

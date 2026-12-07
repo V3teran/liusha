@@ -833,7 +833,7 @@ export interface TaskCreateRequest {
   briefs: string[] // 每行一个任务目标
   cron: string // 空 = 立即下发；非空 = 定时模板（5 段 cron）
   scenario?: string // 场景 code；空串 = 无场景；不带 = 服务端缺省场景
-  constraints?: string // 批次约束：这一批任务的范围与注意点（空 = 只遵守通用约束）
+  constraints?: string // 批次约束：这一批任务要守住的边界（空 = 只遵守通用约束）
 }
 
 // TaskCreateResponse 两种形态按 scheduled 分流。

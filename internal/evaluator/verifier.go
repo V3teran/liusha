@@ -33,9 +33,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
-	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
+	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/repro"
 )
 
@@ -80,6 +80,9 @@ type ClaimSink interface {
 // 目标不可达分别包装成 ErrInvalidRecipe / ErrTargetUnreachable。
 type Replayer interface {
 	Replay(ctx context.Context, repro json.RawMessage) (Result, error)
+	// Operations 说出一次重放会对外做哪些操作（配方里的每个请求一件）：机器预跑与评估者的重放
+	// 之前据它过审批的门。配方取不出来时返回 ErrInvalidRecipe。
+	Operations(repro json.RawMessage) ([]registry.Operation, error)
 }
 
 // Result 是一次复现采集的客观证据（机器不判定坐实——语义判定权全在 LLMJudge）。
@@ -96,11 +99,10 @@ type Claim struct {
 	Repro    json.RawMessage // 复现配方（信封）
 	Content  json.RawMessage // 坐实后写入结果节点的载荷（statement/impact/suggestion，与假设同名）
 	Priority string          // 优先级（取假设节点的）
-	// ApprovalID 是人批准这份配方复现的那次审批（带着审批 ID 回到待验证的假设）：复现前不再核对。
-	// 空 = 没经人批准。
+	// ApprovalID 是假设上最近一次审批：验证要做的一步被拦下、人批准之后回到待验证的假设带着它。
 	ApprovalID string
-	// Approval 是那次审批，验证开始时按 ApprovalID 读出：判定输入据它写明人批准了什么、依据哪条规则。
-	Approval *approval.Request
+	// Resume 是取走的那次决定与判定被拦下时存下的断点：判定从断点继续（nil = 从头判定）。
+	Resume *explorationgraph.Resumption
 }
 
 // Verdict 是 LLM 判定的两态结论字面量。
@@ -146,10 +148,13 @@ const (
 	RefuteInvalidRecipe           = "invalid_recipe"            // 确定性配方缺陷：重放必然同样失败，快速终局出圈
 )
 
-// InconclusiveJudgeUnavailable 是假设无定论的一种原因（inconclusive_reason）：评估者不可用耗尽
-// （LLM 调用 / 输出解析反复失败）——判定这一环没跑通，主张没有被检验，既不是真也不是假，
-// 方向可重试。另一种无定论原因是人驳回了复现（explorationgraph.InconclusiveNotApproved）。
-const InconclusiveJudgeUnavailable = "judge_unavailable"
+// 无定论的原因（inconclusive_reason）：主张没有被检验，既不是真也不是假。
+const (
+	// InconclusiveJudgeUnavailable：评估者不可用耗尽（LLM 调用 / 输出解析反复失败）——判定这一环
+	// 没跑通，方向可重试。另一种无定论原因：验证要做的一步被人驳回
+	// （explorationgraph.InconclusiveNotApproved）。
+	InconclusiveJudgeUnavailable = "judge_unavailable"
+)
 
 // judgeRefuteReason 把评估者给出的反驳原因归一为落标值：只接受判定层面的三种原因；缺失或
 // 越权时按 claim_invalid 落标并记日志（判定契约要求必填，缺失属于输出不合规）。

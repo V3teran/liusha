@@ -54,7 +54,7 @@ export const NAV_GROUPS: NavGroup[] = [
       // 任务是对话的上游容器（批次 → 任务 → 对话），置于对话之上。
       { to: '/tasks', label: '任务', icon: ListChecks },
       { to: '/conversations/direct', label: '对话', icon: MessageSquare, match: '/conversations' },
-      // 审批：智能体按审批规则发起的申请，跨任务处理；角标是待批准数。
+      // 审批：比中审批规则被拦下、等人决定的调用，跨任务处理；角标是待批准数。
       { to: '/approvals', label: '审批', icon: Stamp, badge: 'pendingApprovals' },
       { to: '/findings', label: '发现', icon: Bug },
       { to: '/traffic', label: '代理流量', icon: Activity },
