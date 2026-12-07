@@ -17,6 +17,9 @@ const AuditPage = lazy(() => import('@/pages/AuditPage').then((m) => ({ default:
 const AgentsPage = lazy(() => import('@/pages/AgentsPage').then((m) => ({ default: m.AgentsPage })))
 const ToolsPage = lazy(() => import('@/pages/ToolsPage').then((m) => ({ default: m.ToolsPage })))
 const ScenariosPage = lazy(() => import('@/pages/ScenariosPage').then((m) => ({ default: m.ScenariosPage })))
+const ConstraintsPage = lazy(() => import('@/pages/ConstraintsPage').then((m) => ({ default: m.ConstraintsPage })))
+const ApprovalRulesPage = lazy(() => import('@/pages/ApprovalRulesPage').then((m) => ({ default: m.ApprovalRulesPage })))
+const ApprovalsPage = lazy(() => import('@/pages/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage })))
 const SkillsPage = lazy(() => import('@/pages/SkillsPage').then((m) => ({ default: m.SkillsPage })))
 const TrafficPage = lazy(() => import('@/pages/TrafficPage').then((m) => ({ default: m.TrafficPage })))
 const ModelPage = lazy(() => import('@/pages/ModelPage').then((m) => ({ default: m.ModelPage })))
@@ -63,6 +66,8 @@ export const router = createBrowserRouter([
               { path: 'overview', element: withSuspense(<OverviewPage />) },
               // 任务：批次（assignment）→ 任务（task）列表与下发，位于对话上游。
               { path: 'tasks', element: withSuspense(<TasksPage />) },
+              // 审批：比中审批规则被拦下、等人决定的调用（收件箱），跨任务处理。
+              { path: 'approvals', element: withSuspense(<ApprovalsPage />) },
               {
                 path: 'conversations',
                 children: [
@@ -79,6 +84,8 @@ export const router = createBrowserRouter([
               { path: 'workspace', element: withSuspense(<WorkspacePage />) },
               { path: 'agents', element: withSuspense(<AgentsPage />) },
               { path: 'scenarios', element: withSuspense(<ScenariosPage />) },
+              { path: 'constraints', element: withSuspense(<ConstraintsPage />) },
+              { path: 'approval-rules', element: withSuspense(<ApprovalRulesPage />) },
               { path: 'tools', element: withSuspense(<ToolsPage />) },
               { path: 'skills', element: withSuspense(<SkillsPage />) },
               { path: 'models', element: withSuspense(<ModelPage />) },

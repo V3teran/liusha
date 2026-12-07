@@ -55,6 +55,9 @@ type Conversation struct {
 	// Source 是派生的下发来源（关联 assignment 的 source：direct 人工下发 / proxy 代理捕获；
 	// 纯聊天/无 task 为空串，列表归人工下发 tab）。仅 ListConversations 填充，供前端「人工下发 / 代理捕获」双 tab 分流。
 	Source string `json:"source,omitempty"`
+	// PendingApprovals 是关联任务等人处理的审批数（任务进行中才有）。仅 ListConversations 填充，
+	// 列表行据此显示「待批准 N」。
+	PendingApprovals int `json:"pending_approvals,omitempty"`
 }
 
 // Message 是 message 表行的 Go 表示。json tag 是 API 契约：messages 端点、SSE 补历史
@@ -110,6 +113,26 @@ func SteeringMeta(op string, fields map[string]any) json.RawMessage {
 		}
 	}
 	b, _ := json.Marshal(m)
+	return b
+}
+
+// 审批的决定回执（metadata.kind = steering）：人批准或驳回了一次审批。正文是批注或驳回理由。
+const (
+	SteeringApprovalApproved = "approval_approved" // 批准审批（approval_id）
+	SteeringApprovalRejected = "approval_rejected" // 驳回审批（approval_id）
+
+	// SteeringConstraintsUpdated 是批次约束被改写的回执（正文是新的批次约束）。
+	SteeringConstraintsUpdated = "constraints_updated"
+)
+
+// ApprovalMeta 构造审批卡片的 metadata：{kind:"approval", approval_id, requested_by, node_id,
+// rule_code, rule_name}。卡片只引用审批，状态（待批准 / 已批准 / 已驳回 / 已收回）由前端按审批 ID
+// 现取——时间线消息写入后不改，决定另以回执记下。
+func ApprovalMeta(approvalID, requestedBy, nodeID, ruleCode, ruleName string) json.RawMessage {
+	b, _ := json.Marshal(map[string]any{
+		"kind": "approval", "approval_id": approvalID, "requested_by": requestedBy, "node_id": nodeID,
+		"rule_code": ruleCode, "rule_name": ruleName,
+	})
 	return b
 }
 

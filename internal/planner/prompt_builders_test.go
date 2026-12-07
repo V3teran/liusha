@@ -1,6 +1,8 @@
 package planner
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -8,15 +10,15 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/evaluator"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	plannercontract "github.com/V3teran/liusha/internal/planner/contract"
 )
 
-// TestRefuteReasonHint_EveryReasonHasExplicitMeaning：evaluator 产出的每个反驳原因都要有
-// 专属的含义说明，且带上原因字面量（章程按字面量写处置）。落到兜底文案会抹掉原因的语义——
-// judge_unavailable 的定义是「评估环节没跑通、主张未被检验」，曾因缺分支被当成已证伪。
+// TestRefuteReasonHint_EveryReasonHasExplicitMeaning：每个证伪原因与无定论原因都要有专属的
+// 含义说明，且带上原因字面量（章程按字面量写处置）。落到兜底文案会抹掉原因的语义。
 func TestRefuteReasonHint_EveryReasonHasExplicitMeaning(t *testing.T) {
 	fallback := refuteReasonHint("__unknown__")
 	for _, reason := range []string{
@@ -24,15 +26,34 @@ func TestRefuteReasonHint_EveryReasonHasExplicitMeaning(t *testing.T) {
 		evaluator.RefuteClaimInvalid,
 		evaluator.RefuteAssertNotDiscriminative,
 		evaluator.RefuteInvalidRecipe,
-		evaluator.RefuteJudgeUnavailable,
 	} {
 		got := refuteReasonHint(reason)
 		if got == fallback || !strings.Contains(got, reason) {
 			t.Errorf("反驳原因 %q 应有带字面量的专属说明，得 %q", reason, got)
 		}
 	}
-	if hint := refuteReasonHint(evaluator.RefuteJudgeUnavailable); !strings.Contains(hint, "未被检验") {
-		t.Errorf("judge_unavailable 应说明主张未被检验，得 %q", hint)
+	inconclusiveFallback := inconclusiveReasonHint("__unknown__")
+	for _, reason := range []string{evaluator.InconclusiveJudgeUnavailable, explorationgraph.InconclusiveNotApproved} {
+		got := inconclusiveReasonHint(reason)
+		if got == inconclusiveFallback || !strings.Contains(got, reason) {
+			t.Errorf("无定论原因 %q 应有带字面量的专属说明，得 %q", reason, got)
+		}
+	}
+}
+
+// 无定论的假设单列成段（主张没被检验，不和证伪混在一起），带原因与人的理由。
+func TestBuildInconclusiveHypothesesSection(t *testing.T) {
+	section := buildInconclusiveHypothesesSection([]InconclusiveHypothesis{
+		{Statement: "删除接口未鉴权", Reason: explorationgraph.InconclusiveNotApproved, Detail: "不允许复现删除"},
+		{Statement: "登录可绕过", Reason: evaluator.InconclusiveJudgeUnavailable},
+	})
+	for _, want := range []string{"无定论的假设", "既不是真也不是假", "删除接口未鉴权", "not_approved", "不允许复现删除", "judge_unavailable"} {
+		if !strings.Contains(section, want) {
+			t.Fatalf("缺少 %q:\n%s", want, section)
+		}
+	}
+	if buildRefutedHypothesesSection(nil) != "" || buildInconclusiveHypothesesSection(nil) != "" {
+		t.Fatal("没有条目时不渲染")
 	}
 }
 
@@ -62,6 +83,22 @@ func TestBuildRejectedActionsSection_NamesRejecterAndMeaning(t *testing.T) {
 		Content: []byte(`{"instruction":"扫描 C 段"}`), Metadata: []byte(`{"rejected_by":"user"}`),
 	}})
 	for _, want := range []string{"不该做", "扫描 C 段", reason, "用户"} {
+		if !strings.Contains(section, want) {
+			t.Fatalf("缺少 %q:\n%s", want, section)
+		}
+	}
+}
+
+// 人驳回的操作：规划者看到规则、被驳回的那一次调用与人的理由（不得再安排等效操作的纪律在章程）。
+func TestBuildRejectedCallsSection_ShowsCallAndReason(t *testing.T) {
+	if buildRejectedCallsSection(nil) != "" {
+		t.Fatal("没有驳回时不渲染")
+	}
+	section := buildRejectedCallsSection([]approval.Request{{
+		RuleCode: "H1", RuleName: "提交表单", Note: "一次成功登录已足够",
+		Call: approval.Call{Tool: "http_request", Arguments: []byte(`{"method":"POST","url":"/login"}`)},
+	}})
+	for _, want := range []string{"人驳回的操作", "H1「提交表单」", "http_request", `"method":"POST"`, "一次成功登录已足够"} {
 		if !strings.Contains(section, want) {
 			t.Fatalf("缺少 %q:\n%s", want, section)
 		}
@@ -117,19 +154,40 @@ func TestActionSections_LabelUserAssigned(t *testing.T) {
 	}
 }
 
-// 场景块拼在规划系统提示词末尾；无场景时与原来逐字一致。
-func TestPlannerSystemPrompt_AppendScenario(t *testing.T) {
+// 场景块拼在规划系统提示词末尾，约束块在场景块之后；都没有时只有章程与输出契约。
+func TestPlannerSystemPrompt_AppendScenarioAndConstraints(t *testing.T) {
+	ctx := context.Background()
+	prompt := func(e *Engine) string {
+		t.Helper()
+		got, err := e.buildPlannerSystemPrompt(ctx)
+		if err != nil {
+			t.Fatalf("组装系统提示: %v", err)
+		}
+		return got
+	}
 	plain := NewEngine(nil, zerolog.Nop()).WithCharter("章程")
 	block := "<scenario name=\"渗透测试\">\n正文\n</scenario>"
 	withScenario := NewEngine(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block)
-	if got := withScenario.buildPlannerSystemPrompt(); got != plain.buildPlannerSystemPrompt()+"\n\n"+block {
+	if got := prompt(withScenario); got != prompt(plain)+"\n\n"+block {
 		t.Errorf("场景块应拼在末尾:\n%s", got)
 	}
-	if strings.Contains(plain.buildPlannerSystemPrompt(), "<scenario") {
+	if strings.Contains(prompt(plain), "<scenario") {
 		t.Errorf("无场景时不应有场景块")
 	}
-	if !strings.Contains(plain.buildPlannerSystemPrompt(), plannercontract.Text) {
+	if !strings.Contains(prompt(plain), plannercontract.Text) {
 		t.Errorf("系统提示应由章程与输出契约组成")
+	}
+
+	constraints := "<constraints>\n批次约束：\n只读\n</constraints>"
+	withBoth := NewEngine(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block).
+		WithConstraints(func(context.Context) (string, error) { return constraints, nil })
+	if got := prompt(withBoth); got != prompt(withScenario)+"\n\n"+constraints {
+		t.Errorf("约束块应拼在场景块之后:\n%s", got)
+	}
+	failing := NewEngine(nil, zerolog.Nop()).WithCharter("章程").
+		WithConstraints(func(context.Context) (string, error) { return "", errors.New("库不可用") })
+	if _, err := failing.buildPlannerSystemPrompt(ctx); err == nil {
+		t.Errorf("读不到约束时不应组装出系统提示（宁可这一轮不规划）")
 	}
 }
 

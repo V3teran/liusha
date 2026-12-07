@@ -6,6 +6,7 @@
 
 import { useState } from 'react'
 import { ArrowUpRight, Ban, X } from 'lucide-react'
+import { errorText } from '@/api/client'
 import { Button } from '@/components/ui/Button'
 import { CopyButton } from '@/components/CopyButton'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
@@ -21,11 +22,17 @@ import {
   rejectionScope,
   resultClassLabel,
   stateMeta,
-  verificationMeta,
+  inconclusiveDetail,
+  verificationLabel,
   COMPLEXITY_META,
   OBSERVATION_CATEGORY_META,
+  VERIFICATION_META,
 } from './kindTheme'
 import { RejectActionDialog } from './RejectActionDialog'
+import { ErrorState } from '@/components/ui/ErrorState'
+import { LoadingState } from '@/components/ui/LoadingState'
+import { ApprovalPanel } from '@/features/governance/ApprovalPanel'
+import { useApproval } from '@/features/governance/useGovernanceQueries'
 
 const SOURCE_LABELS: Record<string, string> = {
   user: '用户',
@@ -98,6 +105,17 @@ function contentRepro(node: GraphNode | undefined): unknown {
   return (node.content as Record<string, unknown>).repro
 }
 
+/**
+ * 这条验证记录是不是没有复现就落定的无定论：机器预跑之前发现验证要做的一步人驳回过（记录的
+ * phase 是 prerun、带着无定论的原因）。那时没有发出任何请求，配方里的请求不是机器证据。
+ */
+function settledBeforeReplay(v?: Verification): boolean {
+  const e = v?.evidence
+  if (!e || typeof e !== 'object') return false
+  const r = e as Record<string, unknown>
+  return r.phase === 'prerun' && typeof r.inconclusive_reason === 'string' && r.inconclusive_reason !== ''
+}
+
 export function NodeDetailPanel({
   node,
   verification,
@@ -123,7 +141,7 @@ export function NodeDetailPanel({
   const Icon = profile.icon
   const title = nodeTitle(node)
   const state = stateMeta(node.state)
-  const verificationLabel = verificationMeta(node.verification_status)
+  const verificationText = verificationLabel(node)
   const claimClass = resultClassLabel(node)
   const lead = leadMeta(node)
   const content = (node.content ?? {}) as Record<string, unknown>
@@ -133,15 +151,20 @@ export function NodeDetailPanel({
   const hasStructuredEv = hasEvidenceContent(ev)
   const showVerification = Boolean(verification || (node.kind === 'result' && hasStructuredEv))
   const hideRawRepro = showVerification && ev.reproText !== null
+  // 没有复现就落定的验证没有机器证据：配方里的请求没有发出，不按「机器证据」列出来，也没有验证
+  // 时刻；原因已经写在上面那个说明框里，不再重复一遍
+  const beforeReplay = settledBeforeReplay(verification)
 
   // 主文本已置顶展示，k/v 里跳过同值字段避免重复；已以结构化步骤/命令展示的 repro 不再平铺原始 JSON
   const contentEntries = Object.entries(content).filter(
     ([k, v]) => v != null && v !== '' && String(v) !== title && !(hideRawRepro && k === 'repro'),
   )
   const hasRichSections = Boolean(showVerification || lead || direction || sourceHypothesis)
-  const outcomeLabel = verification?.outcome === 'confirmed' ? '已坐实' : '已证伪'
+  const outcomeLabel = verification ? VERIFICATION_META[verification.outcome] : ''
   // 待执行或执行中的动作可由用户否决（任务已结束时后端 409，弹层内如实提示）。
   const rejectable = node.kind === 'action' && (node.state === 'open' || node.state === 'running')
+  // 动作或假设最近一次审批：等人批准时就地批准 / 驳回，处理过的留作记录
+  const approvalId = approvalOf(node)
   const [rejecting, setRejecting] = useState(false)
   const { copiedKey, copy } = useCopyToClipboard()
 
@@ -182,7 +205,7 @@ export function NodeDetailPanel({
           {node.complexity && COMPLEXITY_META[node.complexity] && (
             <MetaChip label="复杂度" value={COMPLEXITY_META[node.complexity]} />
           )}
-          {verificationLabel && <MetaChip label="验证" value={verificationLabel} />}
+          {verificationText && <MetaChip label="验证" value={verificationText} />}
           {ev.tier && <MetaChip label="档位" value={tierLabel(ev.tier)} />}
           {corroborationCount > 0 && <MetaChip label="佐证" value={`另有 ${corroborationCount} 次确认`} />}
           {lead && <MetaChip label="线索" value={lead.closed ? '已关闭' : '待跟进'} />}
@@ -196,6 +219,8 @@ export function NodeDetailPanel({
             否决动作
           </Button>
         )}
+
+        {approvalId && <NodeApproval id={approvalId} />}
 
         {(node.kind === 'action' || node.kind === 'objective') && node.state_reason && (
           <section className="rounded-lg border border-border bg-background/50 px-3 py-2 text-xs text-text-secondary">
@@ -260,7 +285,9 @@ export function NodeDetailPanel({
                     'rounded px-1.5 py-0.5 text-2xs font-semibold',
                     verification.outcome === 'confirmed'
                       ? 'bg-status-success/15 text-status-success'
-                      : 'bg-status-error/15 text-status-error',
+                      : verification.outcome === 'inconclusive'
+                        ? 'bg-surface-2 text-text-secondary'
+                        : 'bg-status-error/15 text-status-error',
                   )}
                 >
                   {outcomeLabel}
@@ -307,7 +334,19 @@ export function NodeDetailPanel({
               </div>
             )}
 
-            {ev.judgeReasoning && (
+            {/* 没有结论的验证写明为什么：人驳回了验证要做的一步、评估环节没跑通（标题旁的徽章是无定论） */}
+            {node.verification_status === 'inconclusive' && (
+              <div className="rounded-lg border border-border bg-surface-2 p-3">
+                <span className="mb-1 block text-xs font-medium text-text">{verificationText}</span>
+                {inconclusiveDetail(node) && (
+                  <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-text-secondary">
+                    {inconclusiveDetail(node)}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {ev.judgeReasoning && !beforeReplay && (
               <div className="rounded-lg border border-border bg-surface-2 p-3">
                 <span className="mb-1 block text-xs font-medium text-text">评估理由</span>
                 <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-text-secondary">
@@ -316,7 +355,7 @@ export function NodeDetailPanel({
               </div>
             )}
 
-            {(ev.request || ev.assertReasons.length > 0) && (
+            {!beforeReplay && (ev.request || ev.assertReasons.length > 0) && (
               <div className="rounded-lg border border-border bg-surface-2 p-3">
                 <span className="mb-1.5 block text-xs font-medium text-text">机器证据</span>
                 {ev.request && (
@@ -349,7 +388,7 @@ export function NodeDetailPanel({
               </div>
             )}
 
-            {verification && (
+            {verification && !beforeReplay && (
               <div className="space-y-1 text-xs text-text-secondary">
                 <div>
                   验证时刻：<span className="font-mono">{new Date(verification.created_at).toLocaleString()}</span>
@@ -410,5 +449,27 @@ export function NodeDetailPanel({
       </div>
       {rejecting && <RejectActionDialog action={node} onOpenChange={(o) => !o && setRejecting(false)} />}
     </div>
+  )
+}
+
+/** 节点最近一次审批的 ID（发起审批时写在节点上）。 */
+function approvalOf(node: GraphNode): string | undefined {
+  const md = node.metadata as { approval_id?: unknown } | null | undefined
+  return typeof md?.approval_id === 'string' && md.approval_id ? md.approval_id : undefined
+}
+
+function NodeApproval({ id }: { id: string }) {
+  const q = useApproval(id)
+  return (
+    <section aria-label="审批" className="rounded-lg border border-border bg-background/50 px-3 py-2">
+      <p className="mb-1.5 text-xs font-medium text-text-secondary">审批</p>
+      {q.isLoading ? (
+        <LoadingState className="py-3" />
+      ) : q.isError || !q.data ? (
+        <ErrorState className="py-6" message={errorText(q.error, '读取审批失败')} onRetry={() => void q.refetch()} />
+      ) : (
+        <ApprovalPanel approval={q.data} />
+      )}
+    </section>
   )
 }

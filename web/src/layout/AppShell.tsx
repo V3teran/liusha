@@ -7,6 +7,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useAuthStore } from '@/stores/auth'
 import { cn } from '@/lib/utils'
 import { BrandMark, Sidebar } from './Sidebar'
+import { useApprovalNotifications } from '@/features/governance/approvalNotifications'
 
 const RAIL_STORAGE_KEY = 'liusha-sidebar-collapsed'
 
@@ -122,7 +123,14 @@ export function AppShell() {
           外壳上移，底下露出画布。裁剪容器必须同时是其后代的包含块。 */}
       <main id="main-content" tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
         <Outlet />
+        <ApprovalNotifier />
       </main>
     </div>
   )
+}
+
+/** 审批的桌面通知（登录之后才挂：待批准数要鉴权才读得到）。 */
+function ApprovalNotifier() {
+  useApprovalNotifications()
+  return null
 }

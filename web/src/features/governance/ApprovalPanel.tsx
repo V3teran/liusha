@@ -1,0 +1,190 @@
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { errorText } from '@/api/client'
+import { actorLabel, type ApprovalItem, type ApprovalStatus, type Operation } from '@/api/governance'
+import { Badge } from '@/components/ui/Badge'
+import { Button } from '@/components/ui/Button'
+import { FormDialog } from '@/components/ui/FormDialog'
+import { TEXTAREA_CLASS } from '@/components/ui/control'
+import { toast } from '@/components/ui/toast'
+import { shortDateTime } from '@/lib/format'
+import { conversationPath } from '@/lib/source'
+import { cn } from '@/lib/utils'
+import { operationFields, REQUESTER_LABEL } from './approvalText'
+import { useDecideApproval } from './useGovernanceQueries'
+
+// 一次审批的展示与决定：谁被拦下（执行者 / 评估者）、比中的规则与原因、要做的操作、状态；待批准
+// 的可以批准（批注可空）或驳回（理由必填）。收件箱、对话时间线与探索图详情共用。执行者与评估者
+// 拦法一样：系统停在要做的那次调用之前问人，批准后系统先执行这一次调用，智能体再从停下的地方
+// 接着做。人对一个操作的决定在本任务里一直作数，同样的操作不再问第二遍。
+
+const APPROVAL_STATUS: Record<ApprovalStatus, { label: string; color: string }> = {
+  pending: { label: '待批准', color: 'var(--status-warning)' },
+  approved: { label: '已批准', color: 'var(--status-success)' },
+  rejected: { label: '已驳回', color: 'var(--status-error)' },
+  withdrawn: { label: '已收回', color: 'var(--status-neutral)' },
+}
+
+/** 批准与驳回各自会发生什么（执行者与评估者同一套说法；评估者被驳回的后果另写一句）。 */
+const APPROVE_TEXT = '系统执行这次调用，智能体接着做。本任务里同样的操作不再问。'
+const REJECT_TEXT = '这次调用不执行，理由交给智能体。本任务里同样的操作不再做。评估者被驳回时，这条发现记为无定论。'
+
+/** 要人批准 = 待批准且任务进行中（任务结束后挂着的审批不再需要人处理）。 */
+export function isActionable(a: ApprovalItem): boolean {
+  return a.status === 'pending' && a.task_active
+}
+
+function pretty(v: unknown): string {
+  try {
+    return JSON.stringify(v, null, 2)
+  } catch {
+    return String(v)
+  }
+}
+
+/** 决定的记录：谁批准或驳回、何时、批注或理由。收回没有决定人，只写收回的时刻。 */
+function decisionLine(a: ApprovalItem): string {
+  if (a.status === 'withdrawn') return a.decided_at ? `已收回 · ${shortDateTime(a.decided_at)}` : '已收回'
+  const head = `${actorLabel(a.decided_by)} ${a.status === 'approved' ? '批准' : '驳回'}`
+  const at = a.decided_at ? `于 ${shortDateTime(a.decided_at)}` : ''
+  return [head + at, a.note].filter(Boolean).join('：')
+}
+
+export function ApprovalPanel({
+  approval: a,
+  showTask = false,
+  className,
+}: {
+  approval: ApprovalItem
+  /** 收件箱跨任务列出：带上所属任务与对话入口。 */
+  showTask?: boolean
+  className?: string
+}) {
+  const status = a.status === 'pending' && !a.task_active ? APPROVAL_STATUS.withdrawn : APPROVAL_STATUS[a.status]
+  return (
+    <div className={cn('flex flex-col gap-2 text-sm', className)}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge size="sm" color={status.color}>
+          {a.status === 'pending' && !a.task_active ? '任务已结束' : status.label}
+        </Badge>
+        <span className="font-medium text-text">
+          {a.rule_code}「{a.rule_name}」
+        </span>
+        <span className="text-xs text-text-tertiary">拦下了{REQUESTER_LABEL[a.requested_by] ?? a.requested_by}</span>
+        <span className="ml-auto text-xs text-text-tertiary">{shortDateTime(a.created_at)}</span>
+      </div>
+      {showTask && (
+        <p className="truncate text-xs text-text-secondary" title={a.task_goal}>
+          任务：
+          {a.conversation_id ? (
+            <Link className="text-text underline-offset-2 hover:underline" to={conversationPath(a.task_source, a.conversation_id)}>
+              {a.task_goal}
+            </Link>
+          ) : (
+            a.task_goal
+          )}
+        </p>
+      )}
+      {a.instruction && <p className="text-xs text-text-secondary">动作：{a.instruction}</p>}
+      {a.statement && <p className="text-xs text-text-secondary">验证：{a.statement}</p>}
+      {a.reason && <p className="whitespace-pre-wrap break-words text-sm text-text">原因：{a.reason}</p>}
+      {(a.operations?.length ?? 0) > 0 && <OperationList operations={a.operations!} />}
+      {a.call && (
+        <details className="rounded-md border border-border px-3 py-1.5">
+          <summary className="cursor-pointer select-none text-xs text-text-tertiary hover:text-text">原始调用：{a.call.tool}</summary>
+          <pre tabIndex={0} className="mt-1.5 max-h-64 overflow-auto rounded-md bg-surface-2 px-3 py-2 font-mono text-xs text-text">
+            {pretty(a.call.arguments)}
+          </pre>
+        </details>
+      )}
+      {a.status !== 'pending' && (a.note || a.decided_by || a.status === 'withdrawn') && (
+        <p className="whitespace-pre-wrap text-xs text-text-secondary">{decisionLine(a)}</p>
+      )}
+      {isActionable(a) && <DecisionButtons approval={a} />}
+    </div>
+  )
+}
+
+/** 要做的操作：工具与它整理过的参数——人决定的就是这些，「同样的操作」也按它们认。 */
+function OperationList({ operations }: { operations: Operation[] }) {
+  return (
+    <div>
+      <p className="mb-1 text-xs font-medium text-text-secondary">要做的操作</p>
+      <ul className="flex flex-col gap-1.5">
+        {operations.map((op, i) => (
+          <li key={i} className="rounded-md border border-border bg-surface-2 px-3 py-2">
+            <p className="font-mono text-xs font-semibold text-text">{op.tool}</p>
+            <dl className="mt-1 grid max-h-48 grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 overflow-auto font-mono text-xs" tabIndex={0}>
+              {operationFields(op).map(([k, v]) => (
+                <div key={k} className="contents">
+                  <dt className="text-text-tertiary">{k}</dt>
+                  <dd className="whitespace-pre-wrap break-all text-text">{v}</dd>
+                </div>
+              ))}
+            </dl>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** 批准（批注可空）与驳回（理由必填）。 */
+function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
+  const decide = useDecideApproval()
+  const [open, setOpen] = useState<'approve' | 'reject' | null>(null)
+  const [note, setNote] = useState('')
+  // 关掉弹层即放弃写了一半的批注：驳回写的理由不能留到下一次批准里当批注提交
+  const close = () => {
+    setOpen(null)
+    setNote('')
+    decide.reset()
+  }
+  const submit = () => {
+    if (!open) return
+    decide.mutate(
+      { id: a.id, decision: open, note: note.trim() },
+      {
+        onSuccess: () => {
+          close()
+          toast.success(open === 'approve' ? '已批准' : '已驳回')
+        },
+      },
+    )
+  }
+  const rejecting = open === 'reject'
+  return (
+    <div className="flex justify-end gap-2">
+      <Button size="sm" variant="ghost" onClick={() => setOpen('reject')}>
+        驳回
+      </Button>
+      <Button size="sm" onClick={() => setOpen('approve')}>
+        批准
+      </Button>
+      <FormDialog
+        open={open !== null}
+        onOpenChange={(next) => !next && close()}
+        title={rejecting ? `驳回 ${a.rule_code}「${a.rule_name}」` : `批准 ${a.rule_code}「${a.rule_name}」`}
+        description={rejecting ? REJECT_TEXT : APPROVE_TEXT}
+        submitLabel={rejecting ? '确认驳回' : '确认批准'}
+        danger={rejecting}
+        canSubmit={!rejecting || note.trim() !== ''}
+        pending={decide.isPending}
+        error={decide.error ? errorText(decide.error, rejecting ? '驳回失败' : '批准失败') : undefined}
+        onSubmit={submit}
+      >
+        <label className="flex flex-col gap-1.5 text-xs font-medium text-text-secondary">
+          {rejecting ? '驳回理由（必填）' : '批注（可选）'}
+          <textarea
+            className={TEXTAREA_CLASS}
+            rows={3}
+            value={note}
+            maxLength={1000}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder={rejecting ? '为什么不允许' : '如：只做这一次，做完先汇报'}
+          />
+        </label>
+      </FormDialog>
+    </div>
+  )
+}

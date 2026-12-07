@@ -26,6 +26,7 @@ type EventBus interface {
 	PublishActionProposed(taskID, actionID string)
 	PublishVerificationPassed(taskID, nodeID string)
 	PublishVerificationRefuted(taskID, actionID string)
+	PublishVerificationInconclusive(taskID, nodeID string)
 }
 
 // TaskSubscription 是 Task 级订阅句柄：持有独立的广播 channel。
@@ -219,6 +220,17 @@ func (b *MemoryBus) PublishActionProposed(taskID, actionID string) {
 func (b *MemoryBus) PublishVerificationPassed(taskID, nodeID string) {
 	b.Publish(Event{
 		Type:   EventVerificationPassed,
+		TaskID: taskID,
+		Payload: map[string]interface{}{
+			"node_id": nodeID,
+		},
+	})
+}
+
+// PublishVerificationInconclusive 发布主张无定论出圈事件（planner 调整方向依据）。
+func (b *MemoryBus) PublishVerificationInconclusive(taskID, nodeID string) {
+	b.Publish(Event{
+		Type:   EventVerificationInconclusive,
 		TaskID: taskID,
 		Payload: map[string]interface{}{
 			"node_id": nodeID,

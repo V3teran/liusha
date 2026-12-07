@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/V3teran/liusha/internal/explorationgraph"
-	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/framework/llm"
+	"github.com/V3teran/liusha/internal/logx"
 )
 
 // hasOpenActions 判断图上是否还有待执行的动作：有则本轮不规划，等执行者消化。
@@ -112,13 +112,27 @@ func isRetriableError(err error) bool {
 // "本轮无新计划" ≠ "任务收敛"：图上还有未完结工作（见 pendingWork）时，
 // planner 返回空只是对在途工作的等待——发布收敛会终止整个认知循环、掐断在途
 // 执行、判定与分析。只有图上再无任何未完结工作且 planner 也没有新方向，才是
-// 真正的收敛。
+// 真正的收敛。未完结的工作只剩等人批准的事时，智能体无事可做：本轮运行停驻
+// （onParked），任务保持进行中，人的决定再唤醒它——在运行里空等只会被恢复监控
+// 当成停摆反复重投。
 //
 // 「没有新方向」是针对 basis 那个目标得出的：目标在规划期间被改写时返回
 // ErrGoalChanged，由调用方按新目标重新规划，不能据此收敛（会把新目标直接结束）。
 // 收敛带上 basis，任务落 completed 时以它为前置再核一次（见 task.Store.CompleteConverged）。
 func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.GoalBasis, trigger string) error {
-	if pending := a.pendingWork(ctx); pending != "" {
+	st, err := a.graph.Stats(ctx, a.taskID)
+	if err != nil {
+		// 判定失败保守不收敛（宁可多等一轮，不误终止任务）
+		logx.WarnUnlessCanceled(a.logger, err).Err(err).Msg("统计任务图失败，本轮不收敛")
+		return nil
+	}
+	if st.OnlyAwaitingApproval() && a.onParked != nil {
+		a.logger.Info().Str("trigger", trigger).Int("awaiting_actions", st.AwaitingActions).
+			Int("awaiting_claims", st.AwaitingClaims).Msg("Planner 暂无新 Action，图上只剩等人批准的事——本轮运行停驻")
+		a.onParked(fmt.Sprintf("等人批准：动作 %d 个、假设 %d 条", st.AwaitingActions, st.AwaitingClaims))
+		return nil
+	}
+	if pending := pendingWork(st); pending != "" {
 		a.logger.Info().Str("trigger", trigger).Str("pending", pending).
 			Msg("Planner 暂无新 Action，但图上仍有未完结工作——等其落定，不收敛")
 		return nil
@@ -126,7 +140,7 @@ func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.Goal
 	current, err := a.graph.GoalBasis(ctx, a.taskID)
 	if err != nil {
 		// 判定失败保守不收敛（与 pendingWork 同一取向），下一轮再判
-		a.logger.Warn().Err(err).Msg("读取目标依据失败，本轮不收敛")
+		logx.WarnUnlessCanceled(a.logger, err).Err(err).Msg("读取目标依据失败，本轮不收敛")
 		return nil
 	}
 	if current != basis {
@@ -139,50 +153,17 @@ func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.Goal
 }
 
 // pendingWork 返回阻止任务收敛的未完结工作（空串 = 可以收敛）：
-//   - 非终态动作：在途执行会产出新观察；
-//   - 待验证假设：带着积压收敛会留下永久悬空的假设。
+//   - 非终态动作（待执行、执行中、待批准）：在途执行会产出新观察，待批准的等人决定；
+//   - 待验证与待批准的假设：带着积压收敛会留下永久悬空的假设（实测任务完成时遗留
+//     1 条待验证假设，无任何路径补验证）。
 //
 // 坐实的结果不是未完结工作：规划者每轮都看得到全部结果，立不立新方向在那一轮决定。
-// 各项判定失败都保守视为未完结（宁可多等一轮，不误终止任务）。
-func (a *Agent) pendingWork(ctx context.Context) string {
+func pendingWork(st explorationgraph.TaskStats) string {
 	switch {
-	case a.hasUnsettledWork(ctx):
-		return "在途/待执行动作"
-	case a.hasPendingHypotheses(ctx):
-		return "待验证假设"
+	case st.OpenActions+st.RunningActions+st.AwaitingActions > 0:
+		return "在途/待执行/待批准的动作"
+	case st.PendingHypotheses+st.AwaitingClaims > 0:
+		return "待验证/待批准的假设"
 	}
 	return ""
-}
-
-// hasPendingHypotheses 判断图上是否还有待验证的假设（verification_status=pending）。
-// 收敛必须等验证清零：带着积压收敛会留下永久悬空的假设（实测任务完成时
-// 遗留 1 条待验证假设，无任何路径补验证）。判定失败保守返回 true。
-func (a *Agent) hasPendingHypotheses(ctx context.Context) bool {
-	observations, err := a.graph.ListNodesByKind(ctx, a.taskID, core.KindObservation)
-	if err != nil {
-		a.logger.Warn().Err(err).Msg("读取 Observation 失败，保守视为有待验证假设")
-		return true
-	}
-	for _, obs := range observations {
-		if obs.HasVerificationStatus(explorationgraph.VerificationPending) {
-			return true
-		}
-	}
-	return false
-}
-
-// hasUnsettledWork 判断图上是否还有非终态 action（open / running）。
-// 判定失败保守返回 true（宁可多跑，不误终止任务）。
-func (a *Agent) hasUnsettledWork(ctx context.Context) bool {
-	states, err := a.graph.ListActionStates(ctx, a.taskID)
-	if err != nil {
-		a.logger.Warn().Err(err).Msg("读取 action 状态失败，保守视为仍有未完结工作")
-		return true
-	}
-	for _, state := range states {
-		if !state.IsTerminal() {
-			return true
-		}
-	}
-	return false
 }

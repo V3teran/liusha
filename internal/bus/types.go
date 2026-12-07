@@ -20,10 +20,12 @@ const (
 	// EventActionProposed 是 planner 提议新动作（唤醒执行者）。
 	EventActionProposed EventType = "action.proposed"
 
-	// EventVerificationPassed 是复现坐实；EventVerificationRefuted 是复现证伪。
+	// EventVerificationPassed 是复现坐实；EventVerificationRefuted 是复现证伪；
+	// EventVerificationInconclusive 是主张没被检验就出圈（人不允许复现、评估环节没跑通）。
 	// 均为 planner 重规划的触发依据。
-	EventVerificationPassed  EventType = "verification.passed"
-	EventVerificationRefuted EventType = "verification.refuted"
+	EventVerificationPassed       EventType = "verification.passed"
+	EventVerificationRefuted      EventType = "verification.refuted"
+	EventVerificationInconclusive EventType = "verification.inconclusive"
 )
 
 // Event 统一事件结构

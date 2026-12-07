@@ -14,6 +14,7 @@ import (
 	"github.com/V3teran/liusha/internal/credential"
 	"github.com/V3teran/liusha/internal/evaluator"
 	"github.com/V3teran/liusha/internal/httpreplay"
+	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/repro"
 )
 
@@ -263,6 +264,32 @@ type replayEvidence struct {
 }
 
 const evidenceBodySnip = 2048 // 证据里响应体截断长度
+
+// Operations 实现 evaluator.Replayer：一次重放发出对照请求（有的话）与配方请求，各是一件操作，
+// 按发请求工具的统一写法整理（httpreplay.OperationFields）——与执行者用发请求工具发出的同一个
+// 请求是同一个操作，人对它的决定两边都作数。会话刷新只换会话头，不是另一件操作。
+func (r *Replayer) Operations(envelope json.RawMessage) ([]registry.Operation, error) {
+	var env repro.Envelope
+	if err := json.Unmarshal(envelope, &env); err != nil {
+		return nil, invalidRecipe("解析配方信封失败: %v", err)
+	}
+	var core struct {
+		Request  SelfContainedRequest  `json:"request"`
+		Baseline *SelfContainedRequest `json:"baseline"`
+	}
+	if err := json.Unmarshal(env.Recipe, &core); err != nil {
+		return nil, invalidRecipe("解析 recipe 失败: %v", err)
+	}
+	reqs := []SelfContainedRequest{core.Request}
+	if core.Baseline != nil {
+		reqs = append([]SelfContainedRequest{*core.Baseline}, reqs...)
+	}
+	ops := make([]registry.Operation, len(reqs))
+	for i, q := range reqs {
+		ops[i] = registry.Operation{Tool: httpreplay.RequestTool, Fields: httpreplay.OperationFields(q.Method, q.URL, q.Headers, q.Body)}
+	}
+	return ops, nil
+}
 
 // Replay 实现 evaluator.Replayer：重放 http 配方并采证。目标侧不可达（没拿到
 // 响应）包装成 evaluator.ErrTargetUnreachable，复现门据此计入重试阶梯。

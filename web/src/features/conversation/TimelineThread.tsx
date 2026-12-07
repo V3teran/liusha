@@ -25,6 +25,7 @@ import { ReasoningCard, RoundHeader } from './cards/ReasoningCard'
 import { FindingCard } from './cards/FindingCard'
 import { TaskStatusCard } from './cards/TaskStatusCard'
 import { SteeringCard } from './cards/SteeringCard'
+import { ApprovalCard } from './cards/ApprovalCard'
 
 const ROW_DEPS = { dayKey, dayLabel }
 
@@ -191,6 +192,10 @@ export function TimelineThread({
           if (tag === 'steering') {
             // 运行中引导的回执 → 同为居中系统窄条（人的操作，不归属任何 agent）
             return <SteeringCard key={r.key} msg={r.msg} />
+          }
+          if (tag === 'approval') {
+            // 要人批准的审批（执行者或评估者要做的调用比中审批规则被拦下）→ 系统节点，就地可批准 / 驳回（状态按审批 ID 现取）
+            return <ApprovalCard key={r.key} msg={r.msg} />
           }
           if (tag === 'finding') {
             // 坐实的发现 → 系统节点，按严重度着色。它带着评估者的 agent_name 只因为经评估者坐实：

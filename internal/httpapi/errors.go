@@ -6,7 +6,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/configstore"
+	"github.com/V3teran/liusha/internal/constraint"
 	fwllm "github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/llmconfig"
 	"github.com/V3teran/liusha/internal/logx"
@@ -51,11 +53,13 @@ func respondErr(c *gin.Context, status int, err error) {
 		return
 	}
 	// 配置类的客户端错误同样不是服务端故障：提交不合法 → 400；标识冲突、
-	// 操作不适用于该类对象（恢复自建的出厂内容、删除或停用被定时模板引用的场景）→ 409。
+	// 操作不适用于该类对象（恢复自建的出厂内容、删除或停用被定时模板引用的场景、删除被审批规则
+	// 点名的场景）→ 409。
 	if status >= http.StatusInternalServerError {
 		switch {
 		case errors.Is(err, override.ErrInvalid), errors.Is(err, llmconfig.ErrInvalid),
-			errors.Is(err, scenariostore.ErrUnavailable), errors.Is(err, task.ErrGoalTooLong):
+			errors.Is(err, scenariostore.ErrUnavailable), errors.Is(err, task.ErrGoalTooLong),
+			errors.Is(err, constraint.ErrInvalid), errors.Is(err, approval.ErrInvalid):
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		case errors.Is(err, skillstore.ErrConflict), errors.Is(err, llmconfig.ErrConflict),

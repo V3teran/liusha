@@ -18,6 +18,17 @@ func TestErrorKindOf_InflightBusyIsRateLimited(t *testing.T) {
 	}
 }
 
+// 调用方主动取消（任务停止、收敛、停驻时在途的调用）单列为 canceled，不记成其它错误；失败的
+// 口径排除它。
+func TestErrorKindOf_CanceledIsNotAFailure(t *testing.T) {
+	if got := ErrorKindOf(llm.Classify(fmt.Errorf("stream abandoned: %w", context.Canceled))); got != ErrorKindCanceled {
+		t.Fatalf("调用方取消应记为 canceled，实际 %q", got)
+	}
+	if p := FailedPredicate("li."); p != "li.error_message <> '' AND li.error_kind <> 'canceled'" {
+		t.Fatalf("失败口径 %q", p)
+	}
+}
+
 // 错误类别取记录携带的分类，而不是在这里拿错误文本重判：哨兵错误只存在于错误链上，
 // 文本「账户在途名额已满…」重判出来是「其它错误」。
 func TestRecordUsage_TakesErrorKindFromRecord(t *testing.T) {

@@ -1,0 +1,489 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+
+	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/audit"
+	"github.com/V3teran/liusha/internal/constraint"
+	"github.com/V3teran/liusha/internal/registry"
+	"github.com/V3teran/liusha/internal/task"
+)
+
+// 约束与人工审批的接口：
+//
+//	GET/POST       /constraints               通用约束（全部任务、四个智能体都遵守）
+//	PUT/DELETE     /constraints/:id
+//	GET/POST       /approval-rules            审批规则（哪些操作做之前要先经人批准）
+//	GET            /approval-rules/catalog    能写规则的工具与参数（会作用到外部的工具）
+//	PUT/DELETE     /approval-rules/:id        （出厂规则删除留标记）
+//	POST           /approval-rules/:id/restore  恢复被删除的出厂规则
+//	PUT            /assignments/:id/constraints  改写批次约束（同一批全部任务从下一次推理起生效）
+//	GET            /approvals                 收件箱（?status=pending|all&task=&limit=&offset=）
+//	GET            /approvals/count          要人批准的审批数（导航角标）
+//	GET            /approvals/:id             一次审批的详情（时间线卡片、探索图详情按 ID 现取）
+//	POST           /approvals/:id/decision    人的决定 {decision: approve|reject, note}
+
+// ConstraintsAPI 读写通用约束（*configstore.Store 满足，写经三级缓存的失效广播）。
+type ConstraintsAPI interface {
+	StandingConstraints(ctx context.Context) ([]constraint.Standing, error)
+	CreateStandingConstraint(ctx context.Context, body string, enabled bool) (constraint.Standing, error)
+	UpdateStandingConstraint(ctx context.Context, id, body string, enabled bool) (constraint.Standing, error)
+	DeleteStandingConstraint(ctx context.Context, id string) error
+}
+
+// ApprovalRulesAPI 读写审批规则（*configstore.Store 满足）。
+type ApprovalRulesAPI interface {
+	ApprovalRules(ctx context.Context) ([]approval.Rule, error)
+	OperationCatalog() []registry.OperationSpec
+	CreateApprovalRule(ctx context.Context, d approval.RuleDraft) (approval.Rule, error)
+	UpdateApprovalRule(ctx context.Context, id string, d approval.RuleDraft) (approval.Rule, error)
+	DeleteApprovalRule(ctx context.Context, id string) error
+	RestoreApprovalRule(ctx context.Context, id string) error
+}
+
+// ApprovalsAPI 读审批（*approval.Store 满足）。
+type ApprovalsAPI interface {
+	List(ctx context.Context, f approval.Filter) ([]approval.Item, int, error)
+	Get(ctx context.Context, id string) (approval.Item, error)
+	CountPending(ctx context.Context) (int, error)
+}
+
+// GovernanceAPI 落定人对审批的决定、改写批次约束（*dispatch.Service 满足）：与运行中引导同一
+// 写法——锁任务行、连同时间线回执一个事务，提交后唤醒没有在跑的任务。
+type GovernanceAPI interface {
+	DecideApproval(ctx context.Context, taskID, approvalID string, approve bool, by, note string) (approval.Request, error)
+	UpdateBatchConstraints(ctx context.Context, assignmentID, text string) error
+}
+
+func registerGovernanceRoutes(r gin.IRouter, d Deps) {
+	if d.Constraints != nil {
+		r.GET("/constraints", listConstraintsHandler(d.Constraints))
+		r.POST("/constraints", createConstraintHandler(d.Constraints, d.TaskAudit))
+		r.PUT("/constraints/:id", uuidID, updateConstraintHandler(d.Constraints, d.TaskAudit))
+		r.DELETE("/constraints/:id", uuidID, deleteConstraintHandler(d.Constraints, d.TaskAudit))
+	}
+	if d.ApprovalRules != nil {
+		r.GET("/approval-rules", listApprovalRulesHandler(d.ApprovalRules))
+		r.GET("/approval-rules/catalog", approvalCatalogHandler(d.ApprovalRules))
+		r.POST("/approval-rules", createApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
+		r.PUT("/approval-rules/:id", uuidID, updateApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
+		r.DELETE("/approval-rules/:id", uuidID, deleteApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
+		r.POST("/approval-rules/:id/restore", uuidID, restoreApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
+	}
+	if d.Approvals != nil {
+		r.GET("/approvals", listApprovalsHandler(d.Approvals))
+		r.GET("/approvals/count", countApprovalsHandler(d.Approvals))
+		r.GET("/approvals/:id", uuidID, getApprovalHandler(d.Approvals))
+		if d.Governance != nil {
+			r.POST("/approvals/:id/decision", uuidID, decideApprovalHandler(d.Approvals, d.Governance, d.TaskAudit))
+		}
+	}
+	if d.Governance != nil {
+		r.PUT("/assignments/:id/constraints", uuidID, updateBatchConstraintsHandler(d.Governance, d.TaskAudit))
+	}
+}
+
+// ── 通用约束 ─────────────────────────────────────────────────────────
+
+type constraintBody struct {
+	Body    string `json:"body"`
+	Enabled *bool  `json:"enabled"`
+}
+
+func (b constraintBody) enabled() bool { return b.Enabled == nil || *b.Enabled }
+
+// requiredEnabled 是修改时启用状态的取值：PUT 是整体替换，enabled 必须给出。漏了它若按缺省
+// （启用）算，一次只改正文的修改会把一条停用的约束悄悄重新启用——管控被无声地放宽。
+func (b constraintBody) requiredEnabled() (bool, error) {
+	if b.Enabled == nil {
+		return false, errors.New("修改要带上 enabled（true 或 false）")
+	}
+	return *b.Enabled, nil
+}
+
+func listConstraintsHandler(api ConstraintsAPI) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		list, err := api.StandingConstraints(c.Request.Context())
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"constraints": list})
+	}
+}
+
+func createConstraintHandler(api ConstraintsAPI, aud TaskAudit) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var b constraintBody
+		if err := c.ShouldBindJSON(&b); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法: " + err.Error()})
+			return
+		}
+		created, err := api.CreateStandingConstraint(c.Request.Context(), b.Body, b.enabled())
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		appendOpAudit(c, aud, audit.ActionConstraintSet, "constraint", created.ID, gin.H{"code": created.Code, "body": created.Body, "enabled": created.Enabled})
+		c.JSON(http.StatusCreated, gin.H{"constraint": created})
+	}
+}
+
+func updateConstraintHandler(api ConstraintsAPI, aud TaskAudit) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var b constraintBody
+		if err := c.ShouldBindJSON(&b); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法: " + err.Error()})
+			return
+		}
+		enabled, err := b.requiredEnabled()
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		updated, err := api.UpdateStandingConstraint(c.Request.Context(), c.Param("id"), b.Body, enabled)
+		if errors.Is(err, constraint.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		}
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		appendOpAudit(c, aud, audit.ActionConstraintSet, "constraint", updated.ID, gin.H{"code": updated.Code, "body": updated.Body, "enabled": updated.Enabled})
+		c.JSON(http.StatusOK, gin.H{"constraint": updated})
+	}
+}
+
+func deleteConstraintHandler(api ConstraintsAPI, aud TaskAudit) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.Param("id")
+		if err := api.DeleteStandingConstraint(c.Request.Context(), id); err != nil {
+			if errors.Is(err, constraint.ErrNotFound) {
+				c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+				return
+			}
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		appendOpAudit(c, aud, audit.ActionConstraintDelete, "constraint", id, nil)
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}
+
+// ── 审批规则 ─────────────────────────────────────────────────────────
+
+// approvalRuleBody 是新建 / 修改一条审批规则的请求体。triggers 是触发条件（见 approval.Trigger）；
+// scenarios 为 null = 全部任务适用，点名场景时至少一个。
+type approvalRuleBody struct {
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Triggers    []approval.Trigger `json:"triggers"`
+	Scenarios   []string           `json:"scenarios"`
+	Enabled     *bool              `json:"enabled"`
+}
+
+func (b approvalRuleBody) draft() approval.RuleDraft {
+	return approval.RuleDraft{Name: b.Name, Description: b.Description, Triggers: b.Triggers, Scenarios: b.Scenarios,
+		Enabled: b.Enabled == nil || *b.Enabled}
+}
+
+// updateDraft 是修改一条规则的入参：enabled 必须给出（理由见 constraintBody.requiredEnabled）。
+func (b approvalRuleBody) updateDraft() (approval.RuleDraft, error) {
+	if b.Enabled == nil {
+		return approval.RuleDraft{}, errors.New("修改要带上 enabled（true 或 false）")
+	}
+	d := b.draft()
+	d.Enabled = *b.Enabled
+	return d, nil
+}
+
+// approvalCatalogHandler 返回能写规则的工具与参数：会作用到外部的工具，各自操作的参数与固定取值。
+func approvalCatalogHandler(api ApprovalRulesAPI) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"tools": api.OperationCatalog()})
+	}
+}
+
+func restoreApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.Param("id")
+		if err := api.RestoreApprovalRule(c.Request.Context(), id); err != nil {
+			if errors.Is(err, approval.ErrRuleNotFound) {
+				c.JSON(http.StatusNotFound, gin.H{"error": "不是被删除的出厂规则"})
+				return
+			}
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		appendOpAudit(c, aud, audit.ActionApprovalRuleSet, "approval_rule", id, gin.H{"restored": true})
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}
+
+func listApprovalRulesHandler(api ApprovalRulesAPI) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		list, err := api.ApprovalRules(c.Request.Context())
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"rules": list})
+	}
+}
+
+func createApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var b approvalRuleBody
+		if err := c.ShouldBindJSON(&b); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法: " + err.Error()})
+			return
+		}
+		created, err := api.CreateApprovalRule(c.Request.Context(), b.draft())
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		appendOpAudit(c, aud, audit.ActionApprovalRuleSet, "approval_rule", created.ID, ruleAuditMeta(created))
+		c.JSON(http.StatusCreated, gin.H{"rule": created})
+	}
+}
+
+func updateApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var b approvalRuleBody
+		if err := c.ShouldBindJSON(&b); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法: " + err.Error()})
+			return
+		}
+		d, err := b.updateDraft()
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		updated, err := api.UpdateApprovalRule(c.Request.Context(), c.Param("id"), d)
+		if errors.Is(err, approval.ErrRuleNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		}
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		appendOpAudit(c, aud, audit.ActionApprovalRuleSet, "approval_rule", updated.ID, ruleAuditMeta(updated))
+		c.JSON(http.StatusOK, gin.H{"rule": updated})
+	}
+}
+
+func deleteApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.Param("id")
+		if err := api.DeleteApprovalRule(c.Request.Context(), id); err != nil {
+			if errors.Is(err, approval.ErrRuleNotFound) {
+				c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+				return
+			}
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		appendOpAudit(c, aud, audit.ActionApprovalRuleDelete, "approval_rule", id, nil)
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}
+
+func ruleAuditMeta(r approval.Rule) gin.H {
+	return gin.H{"code": r.Code, "name": r.Name, "description": r.Description, "triggers": r.Triggers, "scenarios": r.Scenarios, "enabled": r.Enabled}
+}
+
+// ── 审批 ─────────────────────────────────────────────────────────────
+
+func listApprovalsHandler(api ApprovalsAPI) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		f := approval.Filter{TaskID: c.Query("task")}
+		switch c.DefaultQuery("status", "pending") {
+		case "pending":
+			f.Pending = true
+		case "all":
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "status 只能是 pending 或 all"})
+			return
+		}
+		if _, perr := uuid.Parse(f.TaskID); f.TaskID != "" && perr != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "task 不是合法的任务 ID"})
+			return
+		}
+		var err error
+		if f.Limit, err = boundedQueryInt(c, "limit", 50, 1, 200); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if f.Offset, err = boundedQueryInt(c, "offset", 0, 0, 1<<30); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		items, total, err := api.List(c.Request.Context(), f)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"approvals": items, "total": total})
+	}
+}
+
+func countApprovalsHandler(api ApprovalsAPI) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		n, err := api.CountPending(c.Request.Context())
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"pending": n})
+	}
+}
+
+func getApprovalHandler(api ApprovalsAPI) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		it, err := api.Get(c.Request.Context(), c.Param("id"))
+		if errors.Is(err, approval.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		}
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"approval": it})
+	}
+}
+
+// decisionBody 是人对一次审批的决定：approve 批准（批注可空），reject 驳回（理由必填）。
+type decisionBody struct {
+	Decision string `json:"decision"`
+	Note     string `json:"note"`
+}
+
+func decideApprovalHandler(api ApprovalsAPI, gov GovernanceAPI, aud TaskAudit) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var b decisionBody
+		if err := c.ShouldBindJSON(&b); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法: " + err.Error()})
+			return
+		}
+		var approve bool
+		switch b.Decision {
+		case "approve":
+			approve = true
+		case "reject":
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "decision 只能是 approve 或 reject"})
+			return
+		}
+		ctx := c.Request.Context()
+		it, err := api.Get(ctx, c.Param("id"))
+		if errors.Is(err, approval.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		}
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		decided, err := gov.DecideApproval(ctx, it.TaskID, it.ID, approve, actorName(c), b.Note)
+		switch {
+		case errors.Is(err, approval.ErrNoteRequired), errors.Is(err, approval.ErrInvalid):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		case errors.Is(err, approval.ErrNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		case errors.Is(err, approval.ErrSettled):
+			c.JSON(http.StatusConflict, gin.H{"error": "这次审批已处理或已收回"})
+			return
+		case errors.Is(err, task.ErrNotActive):
+			c.JSON(http.StatusConflict, gin.H{"error": "任务已结束，审批随之收回"})
+			return
+		case err != nil:
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		action := audit.ActionApprovalReject
+		if approve {
+			action = audit.ActionApprovalApprove
+		}
+		appendOpAudit(c, aud, action, "approval", decided.ID, gin.H{
+			"task_id": decided.TaskID, "rule_code": decided.RuleCode, "requested_by": decided.RequestedBy, "note": decided.Note,
+		})
+		c.JSON(http.StatusOK, gin.H{"approval": decided})
+	}
+}
+
+// ── 批次约束 ─────────────────────────────────────────────────────────
+
+func updateBatchConstraintsHandler(gov GovernanceAPI, aud TaskAudit) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var b struct {
+			Constraints string `json:"constraints"`
+		}
+		if err := c.ShouldBindJSON(&b); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法: " + err.Error()})
+			return
+		}
+		id := c.Param("id")
+		if err := gov.UpdateBatchConstraints(c.Request.Context(), id, b.Constraints); err != nil {
+			respondErr(c, http.StatusInternalServerError, err) // 不存在 404、过长 400 由 respondErr 收敛
+			return
+		}
+		appendOpAudit(c, aud, audit.ActionBatchConstraintSet, "assignment", id, gin.H{"constraints": strings.TrimSpace(b.Constraints)})
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}
+
+// ── 公共 ─────────────────────────────────────────────────────────────
+
+// actorName 是当前操作者在审计与审批记录里的写法。
+func actorName(c *gin.Context) string {
+	if name := c.GetString(ctxAccountName); name != "" {
+		return authActorPrefix + name
+	}
+	return authActorAnon
+}
+
+// appendOpAudit 落一条操作审计（写入失败只记日志，不阻塞操作本身）。
+func appendOpAudit(c *gin.Context, aud TaskAudit, action, kind, id string, meta gin.H) {
+	if aud == nil {
+		return
+	}
+	var raw json.RawMessage
+	if meta != nil {
+		if b, err := json.Marshal(meta); err == nil {
+			raw = b
+		}
+	}
+	if _, err := aud.Append(c.Request.Context(), audit.Event{
+		Actor: actorName(c), Action: action, TargetKind: kind, TargetID: id, Metadata: raw,
+	}); err != nil {
+		apiLog.Error().Err(err).Str("action", action).Str("target", id).Msg("操作审计写入失败")
+	}
+}
+
+// boundedQueryInt 读一个有上下界的整数查询参数（缺省 def）。
+func boundedQueryInt(c *gin.Context, key string, def, lo, hi int) (int, error) {
+	raw := c.Query(key)
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < lo || n > hi {
+		return 0, errors.New(key + " 取值非法")
+	}
+	return n, nil
+}

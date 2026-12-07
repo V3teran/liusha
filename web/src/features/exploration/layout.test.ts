@@ -118,6 +118,33 @@ describe('layout（LR 布局 + 边关系 + 来路高亮）', () => {
     expect(edges).toEqual([])
     expect(stats.byKind.action).toBe(2) // 统计保持全量
   })
+
+  it('buildFlowGraph：状态筛选「待批准」把等批准的动作与假设都算进来', () => {
+    const graph: ExplorationGraph = {
+      nodes: [
+        node(),
+        node({ id: 'a-hold', kind: 'action', state: 'awaiting_approval', content: { instruction: '改一条数据' } }),
+        node({ id: 'a-run', kind: 'action', state: 'running', content: { instruction: '端口发现' } }),
+        node({
+          id: 'h-hold',
+          kind: 'observation',
+          verification_status: 'awaiting_approval',
+          content: { statement: '改数据不需要管理员', category: 'hypothesis' },
+        }),
+      ],
+      edges: [edge('n-obj', 'a-hold', 'generates'), edge('n-obj', 'a-run', 'generates'), edge('a-run', 'h-hold', 'generates')],
+    }
+    const all = buildFlowGraph(graph, 'all', 'all', new Map())
+    expect(all.stats.byState).toEqual({ awaiting_approval: 2, running: 1 })
+
+    const held = buildFlowGraph(graph, 'all', 'awaiting_approval', new Map())
+    expect(held.nodes.map((n) => n.id).sort()).toEqual(['a-hold', 'h-hold'])
+    // 目标不在筛选结果里：连着它的边两端不齐，剔除
+    expect(held.edges).toEqual([])
+
+    // 别的状态不混进假设：假设没有节点状态
+    expect(buildFlowGraph(graph, 'all', 'running', new Map()).nodes.map((n) => n.id)).toEqual(['a-run'])
+  })
 })
 
 // 图例与线型同源：一种关系一种线，图例里列出的每一种都画得出来。

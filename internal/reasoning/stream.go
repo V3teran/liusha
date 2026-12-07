@@ -23,6 +23,7 @@ import (
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/convstream"
 	"github.com/V3teran/liusha/internal/framework/runtime"
+	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/textx"
 )
 
@@ -222,15 +223,16 @@ func (s *Stream) flush() {
 }
 
 // publishLane 发布一个 agent 桶的双通道增量（thinking 先、text 后）。
+// 本轮运行收尾时 ctx 已取消，最后一帧发不出去是正常的，不告警。
 func (s *Stream) publishLane(agent string, buf *laneBuffer) {
 	if buf.thinking != "" {
 		if err := s.pub.PublishDelta(s.ctx, s.conversationID, agent, convstream.ChannelThinking, buf.thinking); err != nil {
-			s.logger.Warn().Err(err).Str("agent", agent).Msg("思考增量广播失败（丢帧无害）")
+			logx.WarnUnlessCanceled(s.logger, err).Err(err).Str("agent", agent).Msg("思考增量广播失败（丢帧无害）")
 		}
 	}
 	if buf.text != "" {
 		if err := s.pub.PublishDelta(s.ctx, s.conversationID, agent, convstream.ChannelText, buf.text); err != nil {
-			s.logger.Warn().Err(err).Str("agent", agent).Msg("正文增量广播失败（丢帧无害）")
+			logx.WarnUnlessCanceled(s.logger, err).Err(err).Str("agent", agent).Msg("正文增量广播失败（丢帧无害）")
 		}
 	}
 }

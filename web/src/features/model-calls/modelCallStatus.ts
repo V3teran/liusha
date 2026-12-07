@@ -19,6 +19,10 @@ type StatusInput = Pick<ModelCallSummary, 'latency_ms' | 'error_message' | 'erro
 /** 返回 null 表示正常完成，调用方不渲染状态徽章。 */
 export function modelCallStatus(v: StatusInput): ModelCallStatus | null {
   if (v.error_message) {
+    // 调用方主动取消（任务停止、收敛、停驻时在途的调用）不是故障：不计入失败，只标明它没跑完
+    if (v.error_kind === 'canceled') {
+      return { level: 'warn', label: '已取消', detail: '调用方放弃了这次调用（任务停止、收敛或停驻时在途），不是模型服务的故障' }
+    }
     // error_kind 是后端写入时按框架错误分类判定的结论；error_kind 缺失的
     // 历史行按错误文本兜底识别限流（429 是唯一需要与普通失败区分开对待的
     // 类别——它不是系统故障，是账号配额节奏问题）。

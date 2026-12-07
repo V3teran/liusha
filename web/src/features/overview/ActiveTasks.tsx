@@ -9,10 +9,13 @@ import { Panel, PanelEmpty, PanelLink } from './Panel'
 export function ActiveTasks({
   tasks,
   total,
+  pendingApprovals,
   className,
 }: {
   tasks: TaskSummary[]
   total: number
+  /** 等人处理的审批数：任务停在等人，要处理的事，摆在区块右上角 */
+  pendingApprovals: number
   className?: string
 }) {
   return (
@@ -20,7 +23,15 @@ export function ActiveTasks({
       title="进行中的任务"
       meta={String(total)}
       className={className}
-      action={total > tasks.length ? <PanelLink to="/tasks?status=active">全部</PanelLink> : undefined}
+      // 两个去处并列：「待批准」是此刻要人处理的事，「全部」进任务列表——有待批准的事不该把后一个入口顶掉
+      action={
+        (pendingApprovals > 0 || total > tasks.length) && (
+          <span className="inline-flex items-center gap-3">
+            {pendingApprovals > 0 && <PanelLink to="/approvals">待批准 {pendingApprovals}</PanelLink>}
+            {total > tasks.length && <PanelLink to="/tasks?status=active">全部</PanelLink>}
+          </span>
+        )
+      }
     >
       {tasks.length === 0 ? (
         <PanelEmpty>暂无进行中的任务，可在「任务」或「对话」里下发。</PanelEmpty>

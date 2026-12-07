@@ -20,7 +20,8 @@ import (
 // 每个操作一个事务：锁住任务行、要求任务进行中（暂停中也可以，且保持暂停），写任务行
 // 与探索图，连同时间线回执一起提交；提交后才推送回执。智能体只靠读图感知变化（图与
 // 任务行是唯一事实源）；运行中的循环另由任务行监视在进程内通知规划者与监察者，让变化
-// 更快生效（见 cognition 的 taskWatcher）。
+// 更快生效（见 cognition 的 taskWatcher）。没有在跑的任务（停驻在等人批准、或刚结束一轮）
+// 由 wake 投递新 run——停驻的任务只由人的操作唤醒。
 
 // withdrawReason 是目标调整时撤回未开始的规划动作所记的原因。
 const withdrawReason = "目标已调整，撤回未执行的规划"
@@ -29,6 +30,7 @@ const withdrawReason = "目标已调整，撤回未执行的规划"
 // 但还没开始的动作撤回为已中止——它们按旧目标排出；用户指派的动作与执行中的动作不动
 // （执行中的由监察者按新目标复核）。内容不变什么都不做。任务已结束返回 task.ErrNotActive。
 func (s *Service) AdjustGoal(ctx context.Context, taskID, goal string) error {
+	defer s.wake(ctx, taskID)
 	return s.steer(ctx, taskID, func(tx pgx.Tx, convID string) (*conversation.Message, error) {
 		changed, err := task.SetGoalTx(ctx, tx, taskID, goal)
 		if err != nil || !changed {
@@ -45,6 +47,7 @@ func (s *Service) AdjustGoal(ctx context.Context, taskID, goal string) error {
 // AssignAction 在进行中任务的根目标下指派一个动作（来源 user，内容只有指令），返回动作 ID。
 // 用户指派的动作先于规划者排出的动作被认领；监察者不能否决它。任务已结束返回 task.ErrNotActive。
 func (s *Service) AssignAction(ctx context.Context, taskID, instruction string) (string, error) {
+	defer s.wake(ctx, taskID)
 	var actionID string
 	err := s.steer(ctx, taskID, func(tx pgx.Tx, convID string) (*conversation.Message, error) {
 		if _, err := task.LockActive(ctx, tx, taskID); err != nil {
@@ -65,6 +68,7 @@ func (s *Service) AssignAction(ctx context.Context, taskID, instruction string) 
 // 动作已结束返回 explorationgraph.ErrActionSettled；不是本任务的动作返回
 // explorationgraph.ErrActionNotFound。
 func (s *Service) RejectAction(ctx context.Context, taskID, actionID, reason string) error {
+	defer s.wake(ctx, taskID)
 	return s.steer(ctx, taskID, func(tx pgx.Tx, convID string) (*conversation.Message, error) {
 		if _, err := task.LockActive(ctx, tx, taskID); err != nil {
 			return nil, err

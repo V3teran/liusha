@@ -226,16 +226,20 @@ type Summary struct {
 	Status          Status
 	AssignmentID    string
 	AssignmentTitle string // 批次名（assignment.title，写入时确定、不为空）
-	AssignmentIndex int    // 批内序号（1-based，按 created_at 排）
-	AssignmentTotal int    // 批内任务总数
-	Source          string // direct|proxy（assignment.source 原值；定时克隆批次落 direct）
-	ScheduleID      string // 来源定时模板 id（assignment.schedule_id；非定时、或模板已删除为空）
-	CronExpr        string // 来源模板的 cron 表达式（非定时为空）
-	ConversationID  string
-	ScenarioCode    string // 建任务时选定的场景（空 = 无场景）
-	ScenarioName    string // 场景名称快照
-	ScenarioDeleted bool   // 场景此后已被删除（任务照常读自身快照）
-	FindingCount    int
+	// BatchConstraints 是批次约束（assignment.constraints；空 = 只遵守通用约束）。
+	BatchConstraints string
+	AssignmentIndex  int    // 批内序号（1-based，按 created_at 排）
+	AssignmentTotal  int    // 批内任务总数
+	Source           string // direct|proxy（assignment.source 原值；定时克隆批次落 direct）
+	ScheduleID       string // 来源定时模板 id（assignment.schedule_id；非定时、或模板已删除为空）
+	CronExpr         string // 来源模板的 cron 表达式（非定时为空）
+	ConversationID   string
+	ScenarioCode     string // 建任务时选定的场景（空 = 无场景）
+	ScenarioName     string // 场景名称快照
+	ScenarioDeleted  bool   // 场景此后已被删除（任务照常读自身快照）
+	FindingCount     int
+	// PendingApprovals 是等人处理的审批数（待批准的动作与假设；任务进行中才有）。
+	PendingApprovals int
 	// FindingsBySeverity 是发现数按严重度的分布，只有不为 0 的档；FindingCount 是它各档之和。
 	FindingsBySeverity map[string]int
 	// StepCount 是认知循环推理步数（reasoning 终态数，最近一次 dispatched 之后）——
@@ -271,6 +275,8 @@ const summarySelect = `
 	t.id, t.goal, COALESCE(t.target_host,''), t.status::text, t.paused,
 	t.assignment_id::text,
 	a.title AS assignment_title,
+	a.constraints,
+	(SELECT count(*) FROM approval ap WHERE ap.task_id = t.id AND ap.status = 'pending' AND t.status = 'active'),
 	(SELECT count(*) FROM task t2
 	  WHERE t2.assignment_id = t.assignment_id AND (t2.created_at, t2.id) <= (t.created_at, t.id)),
 	(SELECT count(*) FROM task t3 WHERE t3.assignment_id = t.assignment_id),
@@ -330,7 +336,7 @@ func scanSummary(r db.RowScanner, s *Summary) error {
 	var status, source string
 	var findings []byte
 	if err := r.Scan(&s.ID, &s.Goal, &s.TargetHost, &status, &s.Paused,
-		&s.AssignmentID, &s.AssignmentTitle, &s.AssignmentIndex, &s.AssignmentTotal, &source, &s.ScheduleID,
+		&s.AssignmentID, &s.AssignmentTitle, &s.BatchConstraints, &s.PendingApprovals, &s.AssignmentIndex, &s.AssignmentTotal, &source, &s.ScheduleID,
 		&s.CronExpr, &s.ConversationID, &s.ScenarioCode, &s.ScenarioName, &s.ScenarioDeleted, &findings, &s.StepCount,
 		&s.TokensIn, &s.TokensOut, &s.CreatedAt, &s.EndedAt, &s.AbortReason); err != nil {
 		return err

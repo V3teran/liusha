@@ -19,6 +19,7 @@ type Surface struct {
 	Observations int
 	Leads        int // 线索总数（只增不减：规划期间出现新线索时据此拦住过早停探）
 	Refuted      int // 已证伪的假设
+	Inconclusive int // 没被检验就出圈的假设
 }
 
 // Surface 读取任务图面。目标版本取自 basis 而不是另读一次：调用方据 basis 得出的结论
@@ -46,6 +47,9 @@ func (s *Store) Surface(ctx context.Context, taskID string, basis GoalBasis) (Su
 			}
 			if n.HasVerificationStatus(VerificationRefuted) {
 				v.Refuted++
+			}
+			if n.HasVerificationStatus(VerificationInconclusive) {
+				v.Inconclusive++
 			}
 		case n.Kind == core.KindObjective:
 			v.Objectives++

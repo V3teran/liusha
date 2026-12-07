@@ -18,10 +18,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/V3teran/liusha/internal/agentrun"
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/assignment"
 	"github.com/V3teran/liusha/internal/attachment"
 	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/chat"
+	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/convstream"
 	"github.com/V3teran/liusha/internal/cronschedule"
@@ -108,6 +110,15 @@ type Service struct {
 	// 永挂 active。api 组件以 Router.For(simple) 适配（simple 是全部档位的降级
 	// 兜底：它可解析 ⟺ 任意档位可解析）。
 	LLM LLMReadiness
+
+	// Approvals 读任务的审批（*explorationgraph.Store 满足；nil = 人的决定只落定那一次审批）：
+	// 人决定一次审批时，本任务里同一个操作的别的申请一并落定，不再问第二遍。
+	Approvals TaskApprovalReader
+}
+
+// TaskApprovalReader 读任务的全部审批（*explorationgraph.Store 满足）。
+type TaskApprovalReader interface {
+	TaskApprovals(ctx context.Context, taskID string) ([]approval.Request, error)
 }
 
 // ScenarioResolver 解析建任务所用的场景（*configstore.Store 满足）。
@@ -206,17 +217,23 @@ func (s *Service) createTask(ctx context.Context, brief, conversationID string, 
 // 1 assignment(direct) → N task → N conversation（1:1）：对每个 brief
 // 复用 StartChatTask 的会话语义（建会话 + 落用户 brief + dispatched 时间线节点 +
 // 异步生成标题），展开走同一份 expandItem——批次内任务互不串扰，各绑独立对话。
-func (s *Service) DispatchAssignment(ctx context.Context, title string, briefs []string, scenario *string) (string, []httpapi.DispatchedTask, error) {
+func (s *Service) DispatchAssignment(ctx context.Context, b httpapi.Batch) (string, []httpapi.DispatchedTask, error) {
+	briefs := b.Briefs
 	if err := validateBriefs(briefs); err != nil {
 		return "", nil, err
 	}
-	sc, err := s.resolveScenario(ctx, scenario)
+	constraints, err := constraint.NormalizeBatch(b.Constraints)
+	if err != nil {
+		return "", nil, err
+	}
+	sc, err := s.resolveScenario(ctx, b.Scenario)
 	if err != nil {
 		return "", nil, err
 	}
 	asg, err := s.Assignments.Create(ctx, assignment.NewParams{
-		Source: assignment.SourceDirect,
-		Title:  batchTitle(title, briefs),
+		Source:      assignment.SourceDirect,
+		Title:       batchTitle(b.Title, briefs),
+		Constraints: constraints,
 	})
 	if err != nil {
 		return "", nil, fmt.Errorf("create assignment: %w", err)
@@ -225,20 +242,20 @@ func (s *Service) DispatchAssignment(ctx context.Context, title string, briefs [
 		Msg("任务批次下发开始")
 
 	out := make([]httpapi.DispatchedTask, 0, len(briefs))
-	for _, b := range briefs {
-		created, err := s.Conversations.CreateConversation(ctx, BriefTitle(b), "")
+	for _, brief := range briefs {
+		created, err := s.Conversations.CreateConversation(ctx, BriefTitle(brief), "")
 		if err != nil {
 			return "", out, fmt.Errorf("create conversation: %w", err)
 		}
-		if _, err := s.Conversations.AppendMessage(ctx, created.ID, conversation.RoleUser, conversation.KindMessage, b, nil); err != nil {
+		if _, err := s.Conversations.AppendMessage(ctx, created.ID, conversation.RoleUser, conversation.KindMessage, brief, nil); err != nil {
 			return asg.ID, out, fmt.Errorf("append user message: %w", err)
 		}
-		taskID, _, err := s.expandItem(ctx, asg.ID, b, created.ID, nil, 0, sc)
+		taskID, _, err := s.expandItem(ctx, asg.ID, brief, created.ID, nil, 0, sc)
 		if err != nil {
 			return asg.ID, out, err
 		}
 		s.appendTaskStatus(ctx, created.ID, conversation.TaskStatusDispatched, "任务已下发，智能体启动中…", nil)
-		go s.genTitle(created.ID, b) //nolint:gosec // G118：标题生成独立生命周期
+		go s.genTitle(created.ID, brief) //nolint:gosec // G118：标题生成独立生命周期
 		out = append(out, httpapi.DispatchedTask{TaskID: taskID, ConversationID: created.ID})
 		dispatchLog.Info().
 			Str("assignment_id", asg.ID).
@@ -252,8 +269,13 @@ func (s *Service) DispatchAssignment(ctx context.Context, title string, briefs [
 // DispatchScheduled 满足 httpapi.TaskDispatchAPI：定时下发——建 cron_schedule 模板
 // （含批次名/描述与目标清单），不立即执行；到点由 Scheduler 克隆 assignment 展开
 // （见 Scheduler.fireOne）。cron 表达式当场校验（cronschedule.NextRun）。
-func (s *Service) DispatchScheduled(ctx context.Context, title, description string, briefs []string, cronExpr string, scenario *string) (string, time.Time, error) {
+func (s *Service) DispatchScheduled(ctx context.Context, b httpapi.Batch, cronExpr string) (string, time.Time, error) {
+	briefs := b.Briefs
 	if err := validateBriefs(briefs); err != nil {
+		return "", time.Time{}, err
+	}
+	constraints, err := constraint.NormalizeBatch(b.Constraints)
+	if err != nil {
 		return "", time.Time{}, err
 	}
 	// 模板创建时就校验：不许创建到点必败的模板（LLM 未配置时每次触发都失败）。
@@ -261,20 +283,21 @@ func (s *Service) DispatchScheduled(ctx context.Context, title, description stri
 		return "", time.Time{}, err
 	}
 	// 模板引用活场景：没指定就记下此刻的缺省场景（缺省不可用即无场景），到点按它当时的内容快照。
-	scenarioCode, err := s.resolveScenarioCode(ctx, scenario)
+	scenarioCode, err := s.resolveScenarioCode(ctx, b.Scenario)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	items := make([]cronschedule.Item, 0, len(briefs))
-	for _, b := range briefs {
-		items = append(items, cronschedule.Item{Brief: b})
+	for _, brief := range briefs {
+		items = append(items, cronschedule.Item{Brief: brief})
 	}
 	sched, err := s.Schedules.Create(ctx, cronschedule.NewParams{
 		CronExpr:    cronExpr,
 		Items:       items,
-		Title:       batchTitle(title, briefs),
-		Description: description,
+		Title:       batchTitle(b.Title, briefs),
+		Description: b.Description,
 		Scenario:    scenarioCode,
+		Constraints: constraints,
 	})
 	if err != nil {
 		return "", time.Time{}, err

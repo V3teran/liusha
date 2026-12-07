@@ -14,9 +14,11 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/allowlist"
+	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
+	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/monitor/metrics"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
@@ -35,9 +37,10 @@ type Agent struct {
 	interval     time.Duration
 	logger       zerolog.Logger
 
-	charter  string // 角色章程（生效值；空=ReAct.Run 报错）
-	scenario string // 任务场景块（scenario.Render；空 = 无场景）
-	maxIt    int    // ReAct 迭代上限（0=不设限）
+	charter     string            // 角色章程（生效值；空=ReAct.Run 报错）
+	scenario    string            // 任务场景块（scenario.Render；空 = 无场景）
+	constraints constraint.Source // 约束块（每次评估现取）
+	maxIt       int               // ReAct 迭代上限（0=不设限）
 	// contextRatio 是上下文历史预算占 provider.context_window 的比例（0=压缩器内置兜底）。
 	contextRatio          float64
 	distiller             runtime.Distiller          // 上下文压缩纪要蒸馏器（nil=压缩降级纯截断）
@@ -107,10 +110,11 @@ type Config struct {
 	// nil=不包装（独立部署/测试）。
 	WrapTool func(registry.Tool) registry.Tool
 
-	Charter       string        // 角色章程（出厂值叠加用户自定义后的生效值）
-	Scenario      string        // 任务场景块（scenario.Render；空 = 无场景），拼在系统提示词末尾
-	MaxIterations int           // ReAct 迭代上限（agent.max_iterations；0=不设限）
-	Thoughts      reasoning.Tap // 思考流出口（认知循环注入；nil=不流式）
+	Charter       string            // 角色章程（出厂值叠加用户自定义后的生效值）
+	Scenario      string            // 任务场景块（scenario.Render；空 = 无场景），拼在系统提示词末尾
+	Constraints   constraint.Source // 约束块（每次评估现取，拼在场景块之后；否决违反约束的动作时据此核对引用）
+	MaxIterations int               // ReAct 迭代上限（agent.max_iterations；0=不设限）
+	Thoughts      reasoning.Tap     // 思考流出口（认知循环注入；nil=不流式）
 }
 
 // New 创建 Monitor Agent 实例。
@@ -129,7 +133,7 @@ func New(cfg Config) *Agent {
 		registryTools = append(registryTools, NewTaskSurveyTool(cfg.Graph, cfg.TaskID, metricsCollector))
 	}
 	if allowlist.Allows(cfg.FunctionTools, "decision_publish") {
-		registryTools = append(registryTools, NewDecisionPublishTool(cfg.Graph, cfg.Replanner, cfg.TaskID))
+		registryTools = append(registryTools, NewDecisionPublishTool(cfg.Graph, cfg.Replanner, cfg.TaskID, cfg.Constraints))
 	}
 	for _, tool := range registryTools {
 		if cfg.WrapTool != nil {
@@ -151,6 +155,7 @@ func New(cfg Config) *Agent {
 		logger:                cfg.Logger,
 		charter:               cfg.Charter,
 		scenario:              cfg.Scenario,
+		constraints:           cfg.Constraints,
 		maxIt:                 cfg.MaxIterations,
 		contextRatio:          cfg.ContextRatio,
 		distiller:             cfg.Distiller,
@@ -254,7 +259,8 @@ func (a *Agent) evaluationFailure(err error, phase string) error {
 		a.logger.Error().Err(err).Str("phase", phase).Msg("模型配置错误，监察无法继续")
 		return err
 	}
-	a.logger.Error().Err(err).Str("phase", phase).Msg("评估失败（继续运行）")
+	// 本轮运行收尾（收敛、停驻、停止）时在途的评估被取消，不是失败
+	logx.ErrorUnlessCanceled(a.logger, err).Err(err).Str("phase", phase).Msg("评估失败（继续运行）")
 	return nil
 }
 
@@ -267,7 +273,10 @@ func (a *Agent) evaluate(ctx context.Context, reviewReasons []string) error {
 	objective := a.buildEvaluationObjective(reviewReasons)
 
 	// 构建系统提示
-	systemPrompt := a.buildSystemPrompt()
+	systemPrompt, err := a.buildSystemPrompt(ctx)
+	if err != nil {
+		return err
+	}
 
 	// provider 每次评估现取：agent.complexity 档位经 Router 解析，配置/密钥
 	// 变更经 30s TTL 对运行中任务生效（与 planner/executor/evaluator 同口径）。
@@ -337,16 +346,16 @@ func (a *Agent) buildEvaluationObjective(reviewReasons []string) string {
 	return b.String()
 }
 
-// buildSystemPrompt 组装监察 system prompt：章程 + 任务场景块（无场景时没有）。监察的决策经
-// decision_publish 工具调用发布，形状由工具 schema 约束，最终文本不被解析，
-// 因此没有需要随代码固定的输出契约。章程为空时返回空串让 ReAct.Run 报错
+// buildSystemPrompt 组装监察 system prompt：章程 + 任务场景块（无场景时没有）+ 约束块（现取；
+// 没有约束时没有）。监察的决策经 decision_publish 工具调用发布，形状由工具 schema 约束，最终
+// 文本不被解析，因此没有需要随代码固定的输出契约。章程为空时返回空串让 ReAct.Run 报错
 // （自定义层在写入时已拒绝空章程，此处只是兜底）。
-func (a *Agent) buildSystemPrompt() string {
+func (a *Agent) buildSystemPrompt(ctx context.Context) (string, error) {
 	charter := strings.TrimSpace(a.charter)
 	if charter == "" {
-		return ""
+		return "", nil
 	}
-	return scenario.Append(charter, a.scenario)
+	return constraint.Append(ctx, scenario.Append(charter, a.scenario), a.constraints)
 }
 
 // ============================================
@@ -417,8 +426,9 @@ type ObjectiveView struct {
 type HypothesisView struct {
 	ID                 string                              `json:"id"`
 	Statement          string                              `json:"statement"`
-	VerificationStatus explorationgraph.VerificationStatus `json:"verification_status"` // pending / confirmed / refuted
+	VerificationStatus explorationgraph.VerificationStatus `json:"verification_status"` // pending / awaiting_approval / confirmed / refuted / inconclusive
 	RefuteReason       string                              `json:"refute_reason,omitempty"`
+	InconclusiveReason string                              `json:"inconclusive_reason,omitempty"`
 	CreatedAt          time.Time                           `json:"created_at"`
 }
 
@@ -476,9 +486,10 @@ type BreadthView struct {
 
 // Decision 是监察决策。
 type Decision struct {
-	Type        string   `json:"type"`                // DecisionRejectAction | DecisionRequestReplan
-	Problem     string   `json:"problem"`             // 针对的功能障碍（Problem*）
-	EvidenceIDs []string `json:"evidence_ids"`        // 支撑判断的节点
-	ActionID    string   `json:"action_id,omitempty"` // 否决时必填
-	Reason      string   `json:"reason"`              // 决策理由
+	Type        string   `json:"type"`                 // DecisionRejectAction | DecisionRequestReplan
+	Problem     string   `json:"problem"`              // 针对的功能障碍（Problem*）
+	EvidenceIDs []string `json:"evidence_ids"`         // 支撑判断的节点
+	ActionID    string   `json:"action_id,omitempty"`  // 否决时必填
+	Constraint  string   `json:"constraint,omitempty"` // 违反约束时必填：被违反的约束编号（C 编号或「批次约束」）
+	Reason      string   `json:"reason"`               // 决策理由
 }

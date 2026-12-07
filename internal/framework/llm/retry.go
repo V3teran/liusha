@@ -55,14 +55,19 @@ const (
 	// 意味着「到此为止」（名额已经等过一轮，再进队列只是重排）；对调用方它与限流
 	// 同类——不是对这次动作的判决，稍后重来即可。
 	ClassBusy
+	// ClassCanceled 是调用方主动放弃了这次调用（任务停止、收敛、停驻时在途的调用）：
+	// 不是故障，不重试，也不算瞬时故障；审计照常留档（中途取消的生成照样计费），但不计入
+	// 失败——否则每次正常收尾都会多出几条假失败，把真故障淹没。
+	ClassCanceled
 )
 
 // Classify 按优先级解析 error：
-//  1. 本地的在途名额节流（ErrInflightBusy）
-//  2. *HTTPError 显式类型直接读 Code
-//  3. net.Error.Timeout()
-//  4. EOF / connection reset / i/o timeout / DNS 解析失败等网络词
-//  5. err.Error() 启发式包含状态码（部分 provider 不在 error 结构里暴露 code）
+//  1. 调用方的取消（context.Canceled）：调用方放弃了，其余信号都不再说明什么
+//  2. 本地的在途名额节流（ErrInflightBusy）
+//  3. *HTTPError 显式类型直接读 Code
+//  4. net.Error.Timeout()
+//  5. EOF / connection reset / i/o timeout / DNS 解析失败等网络词
+//  6. err.Error() 启发式包含状态码（部分 provider 不在 error 结构里暴露 code）
 //
 // 不能识别的一律 ClassOther（不重试）。
 //
@@ -72,6 +77,9 @@ const (
 func Classify(err error) ErrorClass {
 	if err == nil {
 		return ClassOther
+	}
+	if errors.Is(err, context.Canceled) {
+		return ClassCanceled
 	}
 	if errors.Is(err, ErrInflightBusy) {
 		return ClassBusy
@@ -93,12 +101,8 @@ func Classify(err error) ErrorClass {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return ClassNet
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		// 取消不是瞬时故障（调用方主动放弃），重试无意义；
-		// 超时是瞬时故障（预算耗尽），换一次机会有意义。
-		if errors.Is(err, context.Canceled) {
-			return ClassOther
-		}
+	if errors.Is(err, context.DeadlineExceeded) {
+		// 超时是瞬时故障（预算耗尽），换一次机会有意义
 		return ClassNet
 	}
 	msg := err.Error()
@@ -139,7 +143,11 @@ func Classify(err error) ErrorClass {
 // 重试有意义。业务侧（planner 重试、evaluator 止损豁免）统一经此判定，
 // 不再各自维护关键词表。
 func IsTransient(err error) bool {
-	return Classify(err) != ClassOther
+	switch Classify(err) {
+	case ClassOther, ClassCanceled:
+		return false
+	}
+	return true
 }
 
 // ErrNotConfigured 标记「provider / 密钥 / 路由未配置」类错误：与部署使用无关、
@@ -243,7 +251,7 @@ func (r *retryProvider) Complete(ctx context.Context, req Request) (Response, er
 		return resp, nil
 	}
 	switch Classify(err) {
-	case ClassOther:
+	case ClassOther, ClassCanceled:
 		return Response{}, err
 	case ClassBusy:
 		// 还没有发出任何请求：与被额度窗口挡下同样处理，审计不留提示词。
@@ -314,7 +322,7 @@ func releasedWhenStreamEnds(ctx context.Context, ch <-chan StreamEvent, release 
 // 400 参数错误），或本地已放弃排队——名额已经等过一轮，再进队列只是重排。
 func terminal(err error) bool {
 	switch Classify(err) {
-	case ClassOther, ClassBusy:
+	case ClassOther, ClassBusy, ClassCanceled:
 		return true
 	}
 	return false
@@ -465,7 +473,7 @@ func (r *retryProvider) Stream(ctx context.Context, req Request) (<-chan StreamE
 		return ch, nil
 	}
 	switch Classify(err) {
-	case ClassOther:
+	case ClassOther, ClassCanceled:
 		return nil, err
 	case ClassBusy:
 		return nil, &heldError{err: err}

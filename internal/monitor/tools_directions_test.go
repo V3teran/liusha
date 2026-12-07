@@ -128,7 +128,7 @@ func TestDecisionPublish_NarrowedLinesRequestReplan(t *testing.T) {
 	graph := directionGraph(t)
 	ctx := observedCtx(t, graph, "t1")
 	planner := &replanRecorder{}
-	tool := NewDecisionPublishTool(graph, planner, "t1")
+	tool := NewDecisionPublishTool(graph, planner, "t1", nil)
 
 	out, err := tool.Execute(ctx, decisionArgs(t, Decision{
 		Type: DecisionRequestReplan, Problem: ProblemNarrowed, EvidenceIDs: []string{"a-running", "a-root"},

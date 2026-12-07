@@ -294,3 +294,86 @@ describe('NodeDetailPanel 结果节点的复现与验证视图', () => {
     expect(screen.getByText(/body 含 "admin"/)).toBeTruthy()
   })
 })
+
+describe('NodeDetailPanel 无定论的假设', () => {
+  const hypothesis = (metadata?: unknown): GraphNode => ({
+    id: 'h-inconclusive',
+    task_id: 't1',
+    kind: 'observation',
+    source_type: 'executor',
+    content: { category: 'hypothesis', statement: '改名接口可以改别人的数据' },
+    verification_status: 'inconclusive',
+    metadata,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  })
+  // 人驳回过验证要做的一步：机器预跑之前就落定的那条审计记录（phase = prerun，带着无定论的原因），
+  // 一个请求都没有发出
+  const verification = {
+    id: 'v-inconclusive',
+    task_id: 't1',
+    node_id: 'h-inconclusive',
+    repro: { kind: 'http', recipe: { request: { method: 'GET', url: 'http://t/delete.php?id=1' } } },
+    outcome: 'inconclusive' as const,
+    evidence: { inconclusive_reason: 'not_approved', phase: 'prerun' },
+    duration_ms: 0,
+    created_at: '2026-12-01T00:00:05Z',
+  }
+
+  // 没有结论的验证写明为什么：人驳回的，看图的人一眼知道是自己（或同事）挡下的、理由是什么
+  it('人驳回了验证要做的一步：验证写「人驳回」，复现与验证里写明人的理由', () => {
+    const detail = '验证要做的一步人驳回过：不允许删数据'
+    render(
+      <NodeDetailPanel
+        node={hypothesis({ inconclusive_reason: 'not_approved', inconclusive_detail: detail })}
+        verification={verification}
+        onClose={vi.fn()}
+      />,
+    )
+    expect(screen.getByText('无定论')).toBeTruthy()
+    expect(screen.getAllByText('人驳回')).toHaveLength(2)
+    expect(screen.getByText(detail)).toBeTruthy()
+  })
+
+  // 没有复现就没有机器证据：配方里的请求没有发出，不列成「机器证据」，也没有验证时刻
+  it('人驳回了验证要做的一步：不把没有发出的请求列成机器证据', () => {
+    render(
+      <NodeDetailPanel
+        node={hypothesis({ inconclusive_reason: 'not_approved', inconclusive_detail: '没有复现' })}
+        verification={verification}
+        onClose={vi.fn()}
+      />,
+    )
+    expect(screen.getByText('复现命令')).toBeTruthy()
+    expect(screen.queryByText('机器证据')).toBeNull()
+    expect(screen.queryByText('http://t/delete.php?id=1')).toBeNull()
+    expect(screen.queryByText('评估理由')).toBeNull()
+    expect(screen.queryByText(/^验证时刻/)).toBeNull()
+  })
+
+  it('评估环节没跑通的：写原因，没有说明时不留空的说明块', () => {
+    render(
+      <NodeDetailPanel
+        node={hypothesis({ inconclusive_reason: 'judge_unavailable' })}
+        verification={{
+          ...verification,
+          evidence: {
+            inconclusive_reason: 'judge_unavailable',
+            verification_tier: 'full_gate',
+            reasoning: '评估环节没跑通',
+            url: 'http://t/login.php',
+            method: 'GET',
+            status_code: 200,
+          },
+        }}
+        onClose={vi.fn()}
+      />,
+    )
+    expect(screen.getAllByText('评估没跑通')).toHaveLength(2)
+    expect(screen.queryByText('人驳回')).toBeNull()
+    // 机器复放跑过了才没有结论：复放的证据与评估理由照常列出
+    expect(screen.getByText('机器证据')).toBeTruthy()
+    expect(screen.getByText('评估理由')).toBeTruthy()
+    expect(screen.getByText(/^验证时刻/)).toBeTruthy()
+  })
+})

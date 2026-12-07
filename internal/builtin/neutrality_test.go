@@ -14,6 +14,7 @@ import (
 	"github.com/V3teran/liusha/internal/evaluator"
 	evaluatorcontract "github.com/V3teran/liusha/internal/evaluator/contract"
 	executorcontract "github.com/V3teran/liusha/internal/executor/contract"
+	"github.com/V3teran/liusha/internal/explorationgraph"
 	plannercontract "github.com/V3teran/liusha/internal/planner/contract"
 )
 
@@ -72,7 +73,7 @@ var coreSources = []string{
 	"planner", "executor", "evaluator", "monitor", "cognition", "framework",
 	"explorationgraph", "reasoning", "repro", "distill", "skill",
 	"websearch", "webfetch", "tools/websearch.go", "tools/webfetch.go", "tools/corpus.go", "tools/skill.go",
-	"tools/command.go", "scenario",
+	"tools/command.go", "scenario", "constraint", "approval",
 }
 
 // isLogCall 判断字符串字面量是否位于日志调用里（日志不进 LLM）。
@@ -133,8 +134,8 @@ func TestCoreSourcesAreDomainNeutral(t *testing.T) {
 	}
 }
 
-// 规划者对已证伪假设的处置写在章程里（代码只陈述反驳原因的含义）：每个反驳原因都要有处置，
-// 新增原因时章程与 evaluator 的常量同步。
+// 规划者对已证伪与无定论假设的处置写在章程里（代码只陈述原因的含义）：每个证伪原因、每个
+// 无定论原因都要有处置，新增原因时章程与 evaluator / explorationgraph 的常量同步。
 func TestPlannerCharterCoversRefuteReasons(t *testing.T) {
 	var charter string
 	for _, a := range builtin.Agents() {
@@ -144,10 +145,10 @@ func TestPlannerCharterCoversRefuteReasons(t *testing.T) {
 	}
 	for _, reason := range []string{
 		evaluator.RefuteNotReproducible, evaluator.RefuteInvalidRecipe, evaluator.RefuteAssertNotDiscriminative,
-		evaluator.RefuteClaimInvalid, evaluator.RefuteJudgeUnavailable,
+		evaluator.RefuteClaimInvalid, evaluator.InconclusiveJudgeUnavailable, explorationgraph.InconclusiveNotApproved,
 	} {
 		if !strings.Contains(charter, "`"+reason+"`") {
-			t.Errorf("规划者章程缺少反驳原因 %s 的处置", reason)
+			t.Errorf("规划者章程缺少原因 %s 的处置", reason)
 		}
 	}
 }
@@ -160,6 +161,7 @@ func TestCorePackagesDoNotImportDomainPackages(t *testing.T) {
 	corePackages := []string{
 		"planner", "executor", "evaluator", "monitor", "cognition",
 		"explorationgraph", "framework", "repro", "distill", "scenario", "websearch", "webfetch",
+		"constraint", "approval",
 	}
 	forbiddenExact := map[string]bool{
 		"tools": true, // 具体工具实现包（含 Web/凭证/流量工具）；tools/manifest 仅为配置清单，不在此列

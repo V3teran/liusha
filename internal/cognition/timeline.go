@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/convstream"
 	"github.com/V3teran/liusha/internal/reasoning"
@@ -84,7 +85,7 @@ func (e *toolTimelineEvents) interceptor(conversationID string) registry.Interce
 		} else if err != nil {
 			errMsg = err.Error()
 		}
-		e.emit(ctx, conversationID, withRoundID(map[string]any{
+		event := withRoundID(map[string]any{
 			"kind":        "tool_result",
 			"call_id":     callID,
 			"agent_name":  agent,
@@ -92,7 +93,13 @@ func (e *toolTimelineEvents) interceptor(conversationID string) registry.Interce
 			"result":      windowEventRunes(res.Output),
 			"duration_ms": time.Since(start).Milliseconds(),
 			"err":         windowEventRunes(errMsg),
-		}, roundID))
+		}, roundID)
+		// 让运行挂起的调用（须人批准）没有执行：结果事件带上 suspended，数「执行过几次」的一方
+		// （剧本断言）据此把它排除
+		if len(res.Suspend) > 0 {
+			event["suspended"] = true
+		}
+		e.emit(ctx, conversationID, event)
 		return res, err
 	}
 }
@@ -155,6 +162,27 @@ func EmitTimelineEvent(ctx context.Context, w *conversation.Store, p *convstream
 		pub = p
 	}
 	newToolTimelineEvents(writer, pub, logger).Emit(ctx, conversationID, meta)
+}
+
+// approvalCard 返回系统发起审批之后在时间线上放审批卡片的通知（无会话时 nil）：卡片引用审批
+// ID，状态由前端现取。卡片记在被拦下的一方名下——执行者或评估者（它们被拦下的方式相同）。
+func (d *Deps) approvalCard(conversationID string) func(context.Context, approval.Request) {
+	if conversationID == "" || d.Conversations == nil || d.EventPublisher == nil {
+		return nil
+	}
+	events := d.toolTimelineEvents()
+	return func(ctx context.Context, req approval.Request) {
+		events.Emit(ctx, conversationID, approvalEvent(req))
+	}
+}
+
+// approvalEvent 是审批卡片的元数据：引用审批，记在审批的申请方名下（agent_name 取申请方——
+// 执行者与评估者的取值同各自的角色名）。
+func approvalEvent(req approval.Request) map[string]any {
+	var meta map[string]any
+	_ = json.Unmarshal(conversation.ApprovalMeta(req.ID, string(req.RequestedBy), req.NodeID, req.RuleCode, req.RuleName), &meta)
+	meta["agent_name"] = string(req.RequestedBy)
+	return meta
 }
 
 // toolTimelineInterceptor 从 Deps 装配工具过程事件拦截器（依赖缺位时整体直通）。

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/V3teran/liusha/internal/finding"
+	"github.com/V3teran/liusha/internal/llminvocation"
 )
 
 // Store 读概览快照。
@@ -94,8 +95,10 @@ func addCount(c SeverityCounts, severity string, n int) {
 func countTasks(ctx context.Context, tx pgx.Tx) (Tasks, error) {
 	var t Tasks
 	err := tx.QueryRow(ctx, `
-		SELECT count(*) FILTER (WHERE NOT paused), count(*) FILTER (WHERE paused)
-		FROM task WHERE status = 'active'`).Scan(&t.Running, &t.Paused)
+		SELECT count(*) FILTER (WHERE NOT paused), count(*) FILTER (WHERE paused),
+		       (SELECT count(*) FROM approval a JOIN task t2 ON t2.id = a.task_id
+		         WHERE a.status = 'pending' AND t2.status = 'active')
+		FROM task WHERE status = 'active'`).Scan(&t.Running, &t.Paused, &t.PendingApprovals)
 	if err != nil {
 		return Tasks{}, fmt.Errorf("概览：任务计数: %w", err)
 	}
@@ -183,7 +186,7 @@ func findingClasses(ctx context.Context, tx pgx.Tx) ([]ClassCount, error) {
 	return out, nil
 }
 
-const usageColumns = `count(*), count(*) FILTER (WHERE error_message <> ''),
+var usageColumns = `count(*), count(*) FILTER (WHERE ` + llminvocation.FailedPredicate("") + `),
 	coalesce(sum(in_tokens), 0), coalesce(sum(out_tokens), 0), coalesce(sum(cached_tokens), 0)`
 
 func dailyUsage(ctx context.Context, tx pgx.Tx, since time.Time, loc *time.Location, window int) ([]DailyUsage, error) {

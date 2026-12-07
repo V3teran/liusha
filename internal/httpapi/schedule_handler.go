@@ -87,6 +87,7 @@ func scheduleJSON(s cronschedule.Schedule) gin.H {
 		"cron":        s.CronExpr,
 		"enabled":     s.Enabled,
 		"scenario":    s.Scenario,
+		"constraints": s.Constraints,
 		"briefs":      briefs,
 		"next_run_at": s.NextRunAt,
 		"last_run_at": s.LastRunAt,

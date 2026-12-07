@@ -16,20 +16,27 @@ func initializeResult() *ReActResult {
 	}
 }
 
-// initializeNewExecution 初始化新执行的消息历史
-func (r *reactRuntime) initializeNewExecution(config *ReActConfig, result *ReActResult) {
-	// 加载初始历史（可选，用于多轮对话）
-	if len(config.InitialHistory) > 0 {
-		result.MessageHistory = append(result.MessageHistory, config.InitialHistory...)
+// initializeNewExecution 为这次运行铺出开头的消息历史。从头开始：系统提示、沿用的对话、目标；
+// 从挂起处接着跑：由检查点与外部输入接出（见 resumeHistory）。
+func (r *reactRuntime) initializeNewExecution(config *ReActConfig, result *ReActResult) error {
+	if config.Resume != nil {
+		cp, err := decodeCheckpoint(config.Resume.Checkpoint)
+		if err != nil {
+			return fmt.Errorf("接着跑: %w", err)
+		}
+		result.MessageHistory = resumeHistory(cp, config.SystemPrompt, config.Resume.Result, outputWindow(config))
+		return nil
 	}
-
-	// 添加系统提示
 	if config.SystemPrompt != "" {
 		result.AddSystemMessage(config.SystemPrompt)
 	}
-
-	// 添加用户目标
+	for _, m := range config.InitialHistory {
+		if m.Role != llm.RoleSystem {
+			result.MessageHistory = append(result.MessageHistory, m)
+		}
+	}
 	result.AddUserMessage(config.Objective)
+	return nil
 }
 
 // whyIterationLimit 是迭代达到上限时请模型收尾的说法。

@@ -12,7 +12,8 @@ import (
 // reactRuntime 是 ReActRuntime 的默认实现。
 // 一次 Run 是一次自包含执行：消息历史经 ReActConfig.InitialHistory 传入、
 // 经 ReActResult.MessageHistory 传出，运行时自身不跨 Run 保存对话状态——
-// 复用同一运行时的多次 Run 互不串扰，跨执行的延续由检查点机制承担。
+// 复用同一运行时的多次 Run 互不串扰，跨执行的延续只有两条路：沿用一段对话
+// （InitialHistory，接一句新的用户消息），或从挂起处接着跑（Resume）。
 type reactRuntime struct {
 	mu sync.RWMutex
 
@@ -75,7 +76,11 @@ func (r *reactRuntime) Run(ctx context.Context, config *ReActConfig) (*ReActResu
 	r.consecutiveToolFailures = 0
 	r.consecutiveEmptyResponses = 0
 	r.lastOutput = outputState{}
-	r.initializeNewExecution(config, result)
+	if err := r.initializeNewExecution(config, result); err != nil {
+		result.Status = ReActStatusError
+		result.Error = err
+		return result, err
+	}
 
 	// 4. ReAct 循环
 	unbounded := config.MaxIterations <= 0
@@ -106,6 +111,18 @@ func (r *reactRuntime) Run(ctx context.Context, config *ReActConfig) (*ReActResu
 
 		// 4.4 检查是否应该停止
 		if shouldStop {
+			// 挂起不是结束：没有终稿可要，检查点随挂起交出，等外部输入后接着跑
+			if result.Suspension != nil {
+				cp, err := newCheckpoint(result.MessageHistory, result.Suspension.ToolCallID)
+				if err != nil {
+					result.Status = ReActStatusError
+					result.Error = err
+					return result, err
+				}
+				result.Suspension.Checkpoint = cp
+				result.Status = ReActStatusSuspended
+				return result, nil
+			}
 			// 正常停止时强制输出结构化总结
 			r.handleNormalCompletion(ctx, config, result)
 			break

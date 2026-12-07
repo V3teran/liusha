@@ -174,6 +174,10 @@ function ScheduleCard({ row, focused, busy, onToggle, onDelete }: ScheduleCardPr
         <dd className="text-text-secondary">
           <ScenarioName code={row.scenario} />
         </dd>
+        <dt className="text-text-tertiary">约束</dt>
+        <dd className={row.constraints ? 'whitespace-pre-wrap text-text-secondary' : 'text-text-tertiary'}>
+          {row.constraints || '无批次约束'}
+        </dd>
         <dt className="text-text-tertiary">下次</dt>
         <dd className={row.enabled ? 'text-text' : 'text-text-tertiary'}>
           {row.enabled ? (row.next_run_at ? fullTime(row.next_run_at) : '—') : '已停用，不会触发'}

@@ -33,14 +33,15 @@ func verification(s explorationgraph.VerificationStatus) *explorationgraph.Verif
 	return &s
 }
 
-// 已证伪的假设无论因何出圈（评估者证伪、机器护栏、验证重试耗尽、评估者不可用）都进规划
-// 视野，并带上原因：规划器据原因决定换配方、原方向重提还是放弃。待验证与已坐实的假设不在其列。
+// 已证伪的假设无论因何出圈（评估者证伪、机器护栏、验证重试耗尽）都进规划视野，并带上原因：
+// 规划器据原因决定换配方还是放弃。没被检验就出圈的进「无定论」，不混进证伪。待验证与已坐实的
+// 假设不在其列。
 func TestGatherContext_RefutedHypothesesCarryEveryReason(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
 	refuted := verification(explorationgraph.VerificationRefuted)
 	reasons := []string{
 		evaluator.RefuteClaimInvalid, evaluator.RefuteNotReproducible, evaluator.RefuteAssertNotDiscriminative,
-		evaluator.RefuteInvalidRecipe, evaluator.RefuteJudgeUnavailable,
+		evaluator.RefuteInvalidRecipe,
 	}
 	nodes := []explorationgraph.Node{
 		revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0),
@@ -50,6 +51,9 @@ func TestGatherContext_RefutedHypothesesCarryEveryReason(t *testing.T) {
 	for i, r := range reasons {
 		nodes = append(nodes, contextObservation("h-"+r, "hypothesis", "假设-"+r, refuted, r, time.Duration(i+2)*time.Second))
 	}
+	inconclusive := contextObservation("u", "hypothesis", "没检验的", verification(explorationgraph.VerificationInconclusive), "", 9*time.Second)
+	inconclusive.Metadata, _ = json.Marshal(map[string]string{"inconclusive_reason": explorationgraph.InconclusiveNotApproved, "inconclusive_detail": "不允许"})
+	nodes = append(nodes, inconclusive)
 	for _, n := range nodes {
 		_, err := store.CreateNode(context.Background(), n)
 		require.NoError(t, err)
@@ -67,6 +71,8 @@ func TestGatherContext_RefutedHypothesesCarryEveryReason(t *testing.T) {
 		want["假设-"+r] = r
 	}
 	assert.Equal(t, want, got)
+	assert.Equal(t, []InconclusiveHypothesis{{Statement: "没检验的", Reason: explorationgraph.InconclusiveNotApproved, Detail: "不允许"}},
+		planCtx.InconclusiveHypotheses)
 	assert.Empty(t, planCtx.Facts, "假设不是事实")
 }
 

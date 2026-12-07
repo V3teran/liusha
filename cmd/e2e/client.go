@@ -17,6 +17,19 @@ type taskAPI struct {
 	session *http.Cookie
 }
 
+// apiError 是一次接口调用的失败：status 是响应码，0 表示没拿到响应（超时、连接断开）。
+// waitFor 据此区分值不值得再试（见 retryable）。
+type apiError struct {
+	status int
+	msg    string
+}
+
+func (e *apiError) Error() string { return e.msg }
+
+// retryable 报告这次失败是不是多半瞬时的：没拿到响应与 5xx 是；4xx 是请求本身不对（任务不存在、
+// 参数非法、该做的已被别人做掉），等下去也不会变好。
+func (e *apiError) retryable() bool { return e.status == 0 || e.status >= 500 }
+
 // getJSON 带会话 GET base+path 并解码 JSON 响应。
 func (a taskAPI) getJSON(ctx context.Context, path string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
@@ -26,12 +39,12 @@ func (a taskAPI) getJSON(ctx context.Context, path string, out any) error {
 	req.AddCookie(a.session)
 	resp, err := authClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("GET %s: %w", path, err)
+		return &apiError{msg: fmt.Sprintf("GET %s: %v", path, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("GET %s: HTTP %d %s", path, resp.StatusCode, body)
+		return &apiError{status: resp.StatusCode, msg: fmt.Sprintf("GET %s: HTTP %d %s", path, resp.StatusCode, body)}
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return fmt.Errorf("解析 %s 响应: %w", path, err)

@@ -10,9 +10,10 @@ import (
 )
 
 // Table 描述一张「出厂种子 + 用户数据」的单表。表与列名来自代码常量，不接受外部输入。
-// 公共列：code、name、description、body、enabled、is_builtin、seed_hash、updated_at。
+// 公共列：code、name、description、body、enabled、is_builtin、seed_hash、deleted_at、updated_at。
+// code 为空的行（不需要标识的自建条目，如自建的审批规则）不参与同步。
 type Table struct {
-	Name  string   // 表名：skill / scenario
+	Name  string   // 表名：skill / scenario / approval_rule
 	Extra []string // 随出厂内容、用户不可编辑的附加列（如技能的 category），按 Seed.Extra 的顺序
 }
 
@@ -72,10 +73,15 @@ func readRows(ctx context.Context, tx pgx.Tx, table string) ([]Row, error) {
 	var out []Row
 	for rs.Next() {
 		var r Row
+		var code *string
 		var name, desc, body string
-		if err := rs.Scan(&r.Code, &name, &desc, &body, &r.IsBuiltin, &r.Deleted, &r.SeedHash); err != nil {
+		if err := rs.Scan(&code, &name, &desc, &body, &r.IsBuiltin, &r.Deleted, &r.SeedHash); err != nil {
 			return nil, fmt.Errorf("读 %s: %w", table, err)
 		}
+		if code == nil {
+			continue // 没有标识的自建条目：与任何出厂种子都对不上
+		}
+		r.Code = *code
 		r.Hash = Hash(name, desc, body)
 		out = append(out, r)
 	}

@@ -1,6 +1,6 @@
 // Package migrate 是 `liusha migrate` 的装配（serve 启动前同样执行）：先把数据库结构迁移到
-// 最新版本，再把出厂的技能与场景同步进表（internal/builtinsync：用户没改过的跟随新版，改过的
-// 不动）。所有部署形态都先跑它，业务组件起来时表里已有出厂内容。
+// 最新版本，再把出厂的技能、场景与审批规则同步进表（internal/builtinsync：用户没改过的跟随新版，
+// 改过的不动）。所有部署形态都先跑它，业务组件起来时表里已有出厂内容。
 package migrate
 
 import (
@@ -9,8 +9,10 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/builtinsync"
 	"github.com/V3teran/liusha/internal/config"
+	"github.com/V3teran/liusha/internal/configstore"
 	"github.com/V3teran/liusha/internal/db"
 	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/scenariostore"
@@ -34,6 +36,9 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 	}{
 		{"技能", skillstore.New(pool).SyncBuiltins},
 		{"场景", scenariostore.New(pool).SyncBuiltins},
+		{"审批规则", func(ctx context.Context) ([]builtinsync.Action, error) {
+			return approval.NewRuleStore(pool).SyncBuiltins(ctx, configstore.BuiltinApprovalRules())
+		}},
 	} {
 		done, err := step.sync(ctx)
 		if err != nil {

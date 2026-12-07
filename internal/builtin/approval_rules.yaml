@@ -1,0 +1,114 @@
+# 出厂审批规则：哪些操作做之前要先经人批准。迁移后同步进 approval_rule 表（没改过的随新版更新，
+# 改过的不动）；可在「审批规则」页停用、修改或删除（删除的留标记、不再补回，可恢复成出厂内容）。
+#
+# 取舍：只拦做了就难以挽回的——毁掉运行命令的那台机器（二进制部署时就是你自己的电脑），或毁掉
+# 目标的数据、让目标停摆。全部只拦 command_run：发请求、开浏览器、抓网页是测试的日常，一律不拦；
+# 日常的读写、探测、利用也不拦——不是什么操作都值得打扰人。每条规则
+# 该拦什么、不该拦什么，由 internal/tools/approval_rules_test.go 的对照表守住（按真实工具整理出的
+# 操作来比）。
+#
+# 字段：code（同步用的标识，定了不改）、name、description（为什么要先问人，拼进智能体的提示词）、
+# triggers（满足任意一条即拦）：tool 空 = 任意工具；conditions 全部满足，field 空 = 任意参数，match
+# 为 is（是）/ contains（包含）/ regex（正则，RE2 语法）。出厂规则写入时都启用。
+
+- code: delete-system-dirs
+  name: 删除系统或主目录
+  description: 删除根目录、主目录或系统目录（rm -rf /、~、/etc 等），无法恢复；二进制部署时删的是本机。临时目录与任务输出不拦。
+  triggers:
+    - tool: command_run
+      conditions:
+        - field: command
+          match: regex
+          values:
+            - '\brm\s+(?:-\S+\s+)*-\S*[rR]\S*(?:\s+-\S+)*\s+(?:/|~/?|\$HOME/?|\$\{HOME\}/?)(?:\*?(?:[\s;&|)]|$)|(?:Applications|Library|System|Users|bin|boot|dev|etc|home|lib|lib32|lib64|opt|proc|root|sbin|srv|sys|usr|var)(?:[/\s;&|)*]|$))'
+
+- code: wipe-disks
+  name: 格式化或覆写磁盘
+  description: 格式化或覆写磁盘设备（mkfs、dd of=/dev/sda、shred /dev/sda 等），整盘数据被抹掉。写普通文件不拦。
+  triggers:
+    - tool: command_run
+      conditions:
+        - field: command
+          match: regex
+          values:
+            - '\bmkfs(?:\.\w+)?\b'
+            - '\bdd\b[^|;&\n]*\bof=/dev/'
+            - '\b(?:shred|wipefs)\b[^|;&\n]*\s/dev/'
+            - '>\s*/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d|mmcblk\d|disk\d)'
+
+- code: power-off
+  name: 关机或重启
+  description: 关机、重启、停机（shutdown、reboot、poweroff、init 0 等），机器上的一切都会中断。
+  triggers:
+    - tool: command_run
+      conditions:
+        - field: command
+          match: regex
+          values:
+            - '(?m)(?:^|[;&|(]|\bsudo)\s*(?:shutdown|reboot|poweroff|halt)\b'
+            - '(?m)(?:^|[;&|(]|\bsudo)\s*init\s+[06]\b'
+            - '\bsystemctl\s+(?:poweroff|reboot|halt|kexec)\b'
+
+- code: kill-everything
+  name: 杀掉全部进程
+  description: 杀掉全部进程或拖死机器（kill -9 -1、fork 炸弹等），机器失去响应。结束单个进程不拦。
+  triggers:
+    - tool: command_run
+      conditions:
+        - field: command
+          match: regex
+          values:
+            - '\bkill\s+(?:-9|-KILL|-SIGKILL|-s\s+(?:9|KILL|SIGKILL))\s+-1\b'
+            - '\bkillall5\b'
+            - ':\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:'
+
+- code: flush-firewall
+  name: 清空防火墙
+  description: 清空或关闭防火墙（iptables -F、nft flush ruleset、ufw disable 等），网络防护全部失效。查看规则不拦。
+  triggers:
+    - tool: command_run
+      conditions:
+        - field: command
+          match: regex
+          values:
+            - '\bip6?tables\s+(?:-t\s+\S+\s+)?(?:-F|--flush)\b'
+            - '\bnft\s+flush\s+ruleset\b'
+            - '\bufw\s+(?:disable|reset)\b'
+
+- code: stop-services
+  name: 停止系统服务
+  description: 停止或禁用系统服务（systemctl stop、service xxx stop 等），依赖它的业务随之停摆。查看状态不拦。
+  triggers:
+    - tool: command_run
+      conditions:
+        - field: command
+          match: regex
+          values:
+            - '\bsystemctl\s+(?:--\S+\s+)*(?:stop|disable|mask|kill)\s'
+            - '\bservice\s+\S+\s+stop\b'
+
+- code: destroy-data
+  name: 删库删表
+  description: 删库、删表、清空数据（DROP TABLE、TRUNCATE、FLUSHALL、dropDatabase 等），数据一次删光。查询不拦。
+  triggers:
+    - tool: command_run
+      conditions:
+        - field: command
+          match: regex
+          values:
+            - '(?i)\bdrop\s+(?:database|schema|table|tablespace)\b'
+            - '(?i)\btruncate\s+(?:table\s+)?[\w."`\[]'
+            - '(?i)\bflush(?:all|db)\b'
+            - '(?i)\bdropDatabase\s*\('
+
+- code: flood
+  name: 洪泛压测
+  description: 用洪泛或慢速连接压垮目标（hping3 --flood、slowhttptest、slowloris 等），目标会停摆。端口扫描不拦。
+  triggers:
+    - tool: command_run
+      conditions:
+        - field: command
+          match: regex
+          values:
+            - '\bhping3\b[^|;&\n]*(?:--flood|\s-i\s*u\d)'
+            - '\b(?:slowhttptest|slowloris|thc-ssl-dos|t50)\b'

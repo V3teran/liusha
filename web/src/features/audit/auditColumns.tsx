@@ -20,6 +20,13 @@ const ACTION_LABEL: Record<string, string> = {
   'task.abort': '中止任务',
   'credential.set': '写入凭证',
   'credential.delete': '删除凭证',
+  'approval.approve': '批准审批',
+  'approval.reject': '驳回审批',
+  'approval_rule.set': '保存审批规则',
+  'approval_rule.delete': '删除审批规则',
+  'constraint.set': '保存通用约束',
+  'constraint.delete': '删除通用约束',
+  'batch_constraint.set': '修改批次约束',
 }
 
 /** 目标类型中文文案。 */
@@ -27,6 +34,10 @@ const TARGET_LABEL: Record<string, string> = {
   auth: '账号',
   task: '任务',
   credential: '凭证',
+  approval: '审批',
+  approval_rule: '审批规则',
+  constraint: '通用约束',
+  assignment: '批次',
 }
 
 export function actionLabel(action: string): string {

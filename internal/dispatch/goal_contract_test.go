@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/V3teran/liusha/internal/httpapi"
 	"github.com/V3teran/liusha/internal/task"
 )
 
@@ -16,10 +17,10 @@ func TestDispatchEntriesRejectOverlongGoalBeforeCreatingAnything(t *testing.T) {
 	long := strings.Repeat("x", task.MaxGoalRunes+1)
 	ctx := context.Background()
 
-	if _, _, err := s.DispatchAssignment(ctx, "t", []string{"正常目标", long}, nil); !errors.Is(err, task.ErrGoalTooLong) {
+	if _, _, err := s.DispatchAssignment(ctx, httpapi.Batch{Title: "t", Briefs: []string{"正常目标", long}}); !errors.Is(err, task.ErrGoalTooLong) {
 		t.Errorf("批量下发：应返回 ErrGoalTooLong，得 %v", err)
 	}
-	if _, _, err := s.DispatchScheduled(ctx, "t", "", []string{long}, "0 3 * * *", nil); !errors.Is(err, task.ErrGoalTooLong) {
+	if _, _, err := s.DispatchScheduled(ctx, httpapi.Batch{Title: "t", Briefs: []string{long}}, "0 3 * * *"); !errors.Is(err, task.ErrGoalTooLong) {
 		t.Errorf("定时模板：应返回 ErrGoalTooLong，得 %v", err)
 	}
 	if _, _, err := s.StartChatTask(ctx, long, nil, nil); !errors.Is(err, task.ErrGoalTooLong) {

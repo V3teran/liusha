@@ -42,9 +42,11 @@ export interface TimelineEventMeta {
   in_tokens: number // reasoning：本轮 LLM 输入 token 累计
   out_tokens: number // reasoning：本轮 LLM 输出 token 累计
   latency_ms: number // reasoning：本轮墙钟耗时(ms)
-  op: string // steering：引导操作（goal_adjusted/goal_appended/action_assigned/action_rejected），正文是实际写入的内容
+  op: string // steering：引导操作（goal_adjusted/goal_appended/action_assigned/action_rejected/approval_approved/approval_rejected/constraints_updated），正文是实际写入的内容
   withdrawn: number // steering/goal_*：撤回的未开始规划动作数
   action_id: string // steering/action_*：被指派或否决的动作
+  approval_id: string // approval：审批 ID（状态按它现取）；steering/approval_*：被决定的审批
+  rule_code: string // approval / steering/approval_*：引用的审批规则编号
 }
 
 /**
@@ -82,6 +84,7 @@ export interface Conversation {
   run_status?: string // 派生的真实运行态（active/completed/aborted；纯聊天无此键）——列表显示用此
   run_paused?: boolean // active 的暂停子态——侧栏呼吸点据此停闪（暂停不在烧 token）
   finding_count?: number // 本会话关联 task 已挖到的发现数——会话列表行尾的发现数徽标
+  pending_approvals?: number // 关联任务等人处理的审批数——会话列表行的「待批准 N」
   source?: string // 派生的下发来源（direct 人工下发 / proxy 代理捕获；纯聊天归 direct）——双 tab 分流
   created_at: string
   updated_at: string
@@ -765,6 +768,8 @@ export interface TaskSummary {
   paused: boolean // 暂停中（仅 active 有意义）
   assignment_id: string
   assignment_title: string // 批次名（写入时确定，不为空）
+  batch_constraints: string // 批次约束（空 = 只遵守通用约束）
+  pending_approvals: number // 等人处理的审批数（任务进行中才有）
   assignment_index: number
   assignment_total: number
   source: Source
@@ -814,6 +819,7 @@ export interface ScheduleRow {
   cron: string // 5 段 cron
   enabled: boolean
   scenario: string // 到点建任务所用的场景 code（空 = 无场景）
+  constraints: string // 每次触发复制进新批次的批次约束（空 = 只遵守通用约束）
   briefs: string[]
   next_run_at: string | null
   last_run_at: string | null
@@ -827,6 +833,7 @@ export interface TaskCreateRequest {
   briefs: string[] // 每行一个任务目标
   cron: string // 空 = 立即下发；非空 = 定时模板（5 段 cron）
   scenario?: string // 场景 code；空串 = 无场景；不带 = 服务端缺省场景
+  constraints?: string // 批次约束：这一批任务要守住的边界（空 = 只遵守通用约束）
 }
 
 // TaskCreateResponse 两种形态按 scheduled 分流。

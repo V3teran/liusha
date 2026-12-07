@@ -38,6 +38,9 @@ func TestClassifyRunExit(t *testing.T) {
 		{"run 超时且循环带出截止错误", context.DeadlineExceeded, fmt.Errorf("初始化: %w", context.DeadlineExceeded), "", runExitTimedOut},
 		// 用户停止之后恰逢 run 到期：任务行已由停止方写定，仍按停止处理（不再终止一次）
 		{"用户停止且恰逢 run 到期", context.DeadlineExceeded, nil, cognition.StopReasonTerminated, runExitTerminated},
+		// 只剩等人批准的事：本轮运行停驻，任务保持进行中，人的决定再唤醒
+		{"停驻（只剩等人批准的事）", nil, nil, cognition.StopReasonAwaitingApproval, runExitParked},
+		{"停驻恰逢停机：按中断", context.Canceled, nil, cognition.StopReasonAwaitingApproval, runExitInterrupted},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

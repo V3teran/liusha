@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/V3teran/liusha/internal/allowlist"
+	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/constraint"
 	executorcontract "github.com/V3teran/liusha/internal/executor/contract"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/runtime"
@@ -91,7 +93,9 @@ func (e *Engine) prepareReActTools() []registry.Tool {
 	return tools
 }
 
-// buildReActConfigWithMonitoring 构建带监控回调的 ReAct 配置
+// buildReActConfigWithMonitoring 构建带监控回调的 ReAct 配置。人已决定了这个动作的审批时
+// （ac.decision）这次运行从断点继续：不给目标——它已在挂起时的对话里，由引擎在配置就绪后接上
+// （见 resume）。ac 为 nil 时按没有规则、没有决定配（只在没有审批来源的测试里出现）。
 func (e *Engine) buildReActConfigWithMonitoring(
 	ctx context.Context,
 	action explorationgraph.Node,
@@ -99,18 +103,36 @@ func (e *Engine) buildReActConfigWithMonitoring(
 	goal string,
 	tools []registry.Tool,
 	own *ownership,
+	ac *approvalContext,
 ) (*runtime.ReActConfig, error) {
-	// 读不到认领的线索时照常执行，只是不带这一节：把读失败上抛会让这个动作按执行故障收场，
-	// 白跑一趟——线索虽然会重新回到待深挖，这一轮的执行却浪费了。run 被打断的情形原样交还。
-	leads, err := e.pursuedLeadLines(ctx, action)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, err
+	objective := ""
+	if ac == nil || ac.decision == nil {
+		// 读不到认领的线索时照常执行，只是不带这一节：把读失败上抛会让这个动作按执行故障收场，
+		// 白跑一趟——线索虽然会重新回到待深挖，这一轮的执行却浪费了。run 被打断的情形原样交还。
+		leads, err := e.pursuedLeadLines(ctx, action)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			e.logger.Warn().Err(err).Str("action_id", action.ID).Msg("读取认领的线索失败，本动作不带线索执行")
 		}
-		e.logger.Warn().Err(err).Str("action_id", action.ID).Msg("读取认领的线索失败，本动作不带线索执行")
+		objective = actionObjective(action, actionContent, goal, leads)
+		if ac != nil && ac.interrupted != nil {
+			objective += interruptedApprovalNote(*ac.interrupted)
+		}
+		if ac != nil {
+			objective += rejectedOperationsNote(ac.rejected)
+		}
 	}
-	objective := actionObjective(action, actionContent, goal, leads)
-	systemPrompt := e.buildSystemPrompt(tools)
+	systemPrompt, err := constraint.Append(ctx, e.buildSystemPrompt(tools), e.constraints)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
+	}
+	if ac != nil {
+		if block := approval.RenderRules(ac.rules); block != "" && systemPrompt != "" {
+			systemPrompt += "\n\n" + block
+		}
+	}
 
 	// 获取 LLM Provider
 	provider, err := e.router.For(ctx, e.complexity)
@@ -226,7 +248,11 @@ func (e *Engine) executeReActRuntime(
 	if err != nil {
 		return nil, fmt.Errorf("ReAct 执行失败: %w", err)
 	}
-	if e.thoughts != nil {
+	if e.thoughts != nil && result.Status == runtime.ReActStatusSuspended {
+		round := reasoning.RoundOf(result)
+		round.Summary = "这次调用须人批准，运行停在这里等人决定"
+		e.thoughts.Done(ctx, round)
+	} else if e.thoughts != nil {
 		// 终态叙述在解析边界完成：执行协议转人读摘要（谁解析谁叙述，原文由
 		// 审计面保存）。终稿里取得到输出 JSON 就按协议叙述——模型在 JSON 前写的
 		// 说明留在原文里；取不到的散文终稿原样留着，不被兜底摘要覆盖。

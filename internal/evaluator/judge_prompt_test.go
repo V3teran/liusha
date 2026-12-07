@@ -1,22 +1,50 @@
 package evaluator
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
+
+	"github.com/V3teran/liusha/internal/approval"
 )
 
-// 场景块拼在评估者系统提示词末尾；无场景时不加。
-func TestJudgeSystemPrompt_AppendsScenario(t *testing.T) {
-	plain := NewRouterJudge(nil, zerolog.Nop()).WithCharter("章程").systemPrompt()
+// 场景块拼在评估者系统提示词末尾，约束块与审批规则块依次在后；都没有时不加。
+func TestJudgeSystemPrompt_AppendsScenarioConstraintsAndRules(t *testing.T) {
+	ctx := context.Background()
+	prompt := func(j *RouterJudge) string {
+		t.Helper()
+		got, err := j.systemPrompt(ctx)
+		if err != nil {
+			t.Fatalf("组装系统提示: %v", err)
+		}
+		return got
+	}
+	plain := prompt(NewRouterJudge(nil, zerolog.Nop()).WithCharter("章程"))
 	if strings.Contains(plain, "<scenario") {
 		t.Fatalf("无场景时不应有场景块:\n%s", plain)
 	}
 	block := "<scenario name=\"渗透测试\">\n正文\n</scenario>"
-	got := NewRouterJudge(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block).systemPrompt()
-	if got != plain+"\n\n"+block {
-		t.Fatalf("场景块应拼在末尾:\n%s", got)
+	withScenario := prompt(NewRouterJudge(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block))
+	if withScenario != plain+"\n\n"+block {
+		t.Fatalf("场景块应拼在末尾:\n%s", withScenario)
+	}
+
+	constraints := "<constraints>\n批次约束：\n只读\n</constraints>"
+	rules := []approval.Rule{{Code: "H1", Name: "写操作", Description: "改动目标数据之前", Enabled: true}}
+	full := prompt(NewRouterJudge(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block).
+		WithConstraints(func(context.Context) (string, error) { return constraints, nil }).
+		WithApprovalRules(func(context.Context) ([]approval.Rule, error) { return rules, nil }))
+	if want := withScenario + "\n\n" + constraints + "\n\n" + approval.RenderRules(rules); full != want {
+		t.Fatalf("约束块与审批规则块应依次拼在场景块之后:\n%s", full)
+	}
+
+	_, err := NewRouterJudge(nil, zerolog.Nop()).WithCharter("章程").
+		WithConstraints(func(context.Context) (string, error) { return "", errors.New("库不可用") }).systemPrompt(ctx)
+	if !errors.Is(err, ErrContextUnavailable) {
+		t.Fatalf("读不到约束应返回 ErrContextUnavailable，得 %v", err)
 	}
 }
 

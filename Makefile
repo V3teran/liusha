@@ -1,4 +1,4 @@
-.PHONY: dev-up dev-down logs migrate up down publish single-build single-run build image run-api run-runner run-web build-sandbox web-install web-build web-test test test-unit test-integration lint fmt tidy vet e2e e2e-xss e2e-full
+.PHONY: dev-up dev-down logs migrate up down publish single-build single-run build image run-api run-runner run-web build-sandbox web-install web-build web-test test test-unit test-integration lint fmt tidy vet e2e e2e-xss e2e-full e2e-approval
 
 COMPOSE = docker compose
 
@@ -129,6 +129,7 @@ tidy:
 # LIUSHA_E2E_TARGET=http://192.168.1.5:34280 make e2e-xss）：
 #   make e2e-xss          # XSS 专项（自然语言 brief 喂 agent LLM）
 #   make e2e-full         # 综合扫描（全类型漏洞挖掘，验收 1 目标/10 动作/3 结果）
+#   make e2e-approval     # 人工审批（临时场景 + 只作用于它的规则：拦下 → 停驻 → 批准/驳回唤醒 → 续跑收敛，跑完删除）
 #   ./scripts/dev/e2e.sh full   # 全套（清库→重启→触发→轮询）
 e2e: e2e-xss
 
@@ -137,3 +138,6 @@ e2e-xss:
 
 e2e-full:
 	bash -c '. scripts/dev/env.sh && go run ./cmd/e2e full'
+
+e2e-approval:
+	bash -c '. scripts/dev/env.sh && go run ./cmd/e2e approval'

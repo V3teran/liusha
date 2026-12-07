@@ -1,9 +1,11 @@
-// Package configstore 编排 agent、技能与场景配置的读写，经三级缓存（进程内存 L1 → redis L2
-// → 数据库）供 api 与 runner 读取。
+// Package configstore 编排 agent、技能、场景、通用约束与审批规则配置的读写，经三级缓存（进程
+// 内存 L1 → redis L2 → 数据库）供 api 与 runner 读取。
 //
 //   - agent：出厂值（internal/builtin，编译进程序）叠加用户层（agent_override），只缓存用户层，
 //     生效值在读取时合成；
-//   - 技能、场景：一张表一行一个资源（内置的出厂内容是种子，迁移后由出厂同步写入），缓存整表。
+//   - 技能、场景：一张表一行一个资源（内置的出厂内容是种子，迁移后由出厂同步写入），缓存整表；
+//   - 通用约束、审批规则：没有出厂内容，一张表缓存整表。智能体每次推理开始时现取，改了从下一次
+//     推理起生效。
 //
 // 写路径写库后经 cachestore 广播失效，其它进程被动清本地缓存，下次读即最新。
 package configstore
@@ -19,9 +21,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/V3teran/liusha/internal/agent"
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/builtin"
 	"github.com/V3teran/liusha/internal/builtinsync"
 	"github.com/V3teran/liusha/internal/cachestore"
+	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/override"
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/scenariostore"
@@ -39,9 +43,13 @@ var ErrCustomSkill = errors.New("自建技能没有出厂内容可恢复")
 type ToolCatalog struct {
 	FunctionTools []string // 内置函数工具（registry.FunctionToolCatalog）
 	CliTools      []string // 沙箱 CLI 工具（工具清单）
+	// Operations 是会作用到外部的工具与它们操作的参数：审批规则只能写这些。由装配处注入
+	// （tools.OperationCatalog）——本包不引用工具实现，核心包经它读配置时也就不依赖领域工具。
+	Operations []registry.OperationSpec
 }
 
 // ToolCatalogFrom 由函数工具目录与 CLI 工具清单组装工具全集；m 为 nil 时不含 CLI 工具（测试只关心函数工具时用）。
+// 操作目录由调用方另行填入 Operations。
 func ToolCatalogFrom(m *manifest.ToolManifest) ToolCatalog {
 	var tc ToolCatalog
 	for _, meta := range registry.FunctionToolCatalog {
@@ -55,19 +63,22 @@ func ToolCatalogFrom(m *manifest.ToolManifest) ToolCatalog {
 	return tc
 }
 
-// Store 是 agent、技能与场景配置的读写入口。
+// Store 是 agent、技能、场景、通用约束与审批规则配置的读写入口。
 type Store struct {
-	agents    *agent.Store
-	skills    *skillstore.Store
-	scenarios *scenariostore.Store
-	cache     *cachestore.Cache
-	tools     ToolCatalog
+	agents      *agent.Store
+	skills      *skillstore.Store
+	scenarios   *scenariostore.Store
+	constraints *constraint.Store
+	rules       *approval.RuleStore
+	cache       *cachestore.Cache
+	tools       ToolCatalog
 }
 
 // New 构造 Store。cache 由进程唯一构造并已在后台 Subscribe。
 func New(pool *pgxpool.Pool, cache *cachestore.Cache, tools ToolCatalog) *Store {
 	return &Store{
 		agents: agent.NewStore(pool), skills: skillstore.New(pool), scenarios: scenariostore.New(pool),
+		constraints: constraint.NewStore(pool), rules: approval.NewRuleStore(pool),
 		cache: cache, tools: tools,
 	}
 }

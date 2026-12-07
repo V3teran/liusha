@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/credential"
 	"github.com/V3teran/liusha/internal/registry"
@@ -75,8 +77,18 @@ func TestFunctionToolCatalogSync(t *testing.T) {
 	}
 
 	registered := make(map[string]bool)
+	var built []string
 	for _, tl := range BuildTools(deps, []string{"*"}) { // "*" = 全量（nil 现语义为默认拒绝）
 		registered[tl.Name()] = true
+		built = append(built, tl.Name())
+	}
+	// 审批规则能写的工具就是本包构造的全部工具（执行者与评估者调用的都经审批的门）
+	var gated []string
+	for _, s := range OperationCatalog() {
+		gated = append(gated, s.Tool)
+	}
+	if !assert.ElementsMatch(t, built, gated, "审批规则的工具目录与 BuildTools 构造集一致") {
+		return
 	}
 	registered["repro_replay"] = true // evaluator judge 本地注册
 	// planner/monitor 包内本地注册的图工具（不经 tools.BuildTools）

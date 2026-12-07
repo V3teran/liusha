@@ -36,13 +36,15 @@ type State = core.NodeState
 
 // 状态常量：实体定义在 core，经类型别名提升为本包 API
 const (
-	StateOpen      = core.NodeStateOpen
-	StateRunning   = core.NodeStateRunning
-	StateCompleted = core.NodeStateCompleted
-	StateFailed    = core.NodeStateFailed
-	StateExhausted = core.NodeStateExhausted
-	StateAborted   = core.NodeStateAborted
-	StateRejected  = core.NodeStateRejected
+	StateOpen    = core.NodeStateOpen
+	StateRunning = core.NodeStateRunning
+	// StateAwaitingApproval 待批准：调用须人批准、运行挂起，等人决定
+	StateAwaitingApproval = core.NodeStateAwaitingApproval
+	StateCompleted        = core.NodeStateCompleted
+	StateFailed           = core.NodeStateFailed
+	StateExhausted        = core.NodeStateExhausted
+	StateAborted          = core.NodeStateAborted
+	StateRejected         = core.NodeStateRejected
 )
 
 // Complexity 是 action 的复杂度（planner 提案 → executor 提示词的可读分档；
@@ -62,9 +64,13 @@ type VerificationStatus = core.VerificationStatus
 
 // 验证状态常量：实体定义在 core，经别名提升为本包 API
 const (
-	VerificationPending   = core.VerificationPending
-	VerificationConfirmed = core.VerificationConfirmed
-	VerificationRefuted   = core.VerificationRefuted
+	VerificationPending = core.VerificationPending
+	// VerificationAwaitingApproval 待批准：复现配方含审批规则所指的操作，人批准后才待验证
+	VerificationAwaitingApproval = core.VerificationAwaitingApproval
+	VerificationConfirmed        = core.VerificationConfirmed
+	VerificationRefuted          = core.VerificationRefuted
+	// VerificationInconclusive 无定论：主张没有被检验就出圈，既不是真也不是假
+	VerificationInconclusive = core.VerificationInconclusive
 )
 
 // ObservationCategory 是观察的信息类别：一类主张加五类事实，决定观察的生命周期，规划时
@@ -322,24 +328,39 @@ func (n *Node) HasVerificationStatus(status VerificationStatus) bool {
 
 // RefuteReason 返回已证伪假设的证伪原因（节点 metadata 的 refute_reason；没有则为空）。
 func (n *Node) RefuteReason() string {
-	return n.refuteMark().RefuteReason
+	return n.verdictMark().RefuteReason
 }
 
 // RefuteDetail 返回评估者证伪时给出的理由（节点 metadata 的 refute_detail；机器判出的证伪
 // 没有理由，返回空）。原因是类别，理由说明缺了什么证据、哪部分已被证明。
 func (n *Node) RefuteDetail() string {
-	return n.refuteMark().RefuteDetail
+	return n.verdictMark().RefuteDetail
 }
 
-type refuteMark struct {
-	RefuteReason string `json:"refute_reason"`
-	RefuteDetail string `json:"refute_detail"`
+// InconclusiveReason 返回无定论假设没被检验的原因（节点 metadata 的 inconclusive_reason；没有则
+// 为空）。
+func (n *Node) InconclusiveReason() string {
+	return n.verdictMark().InconclusiveReason
 }
 
-func (n *Node) refuteMark() refuteMark {
-	var m refuteMark
+// InconclusiveDetail 返回无定论的说明（如人驳回复现时写的理由；没有则为空）。
+func (n *Node) InconclusiveDetail() string {
+	return n.verdictMark().InconclusiveDetail
+}
+
+// verdictMark 是假设出圈时落在 metadata 上的原因与说明：证伪与无定论各用一对键，读的人从键名
+// 就知道主张检验过没有。
+type verdictMark struct {
+	RefuteReason       string `json:"refute_reason"`
+	RefuteDetail       string `json:"refute_detail"`
+	InconclusiveReason string `json:"inconclusive_reason"`
+	InconclusiveDetail string `json:"inconclusive_detail"`
+}
+
+func (n *Node) verdictMark() verdictMark {
+	var m verdictMark
 	if len(n.Metadata) == 0 || json.Unmarshal(n.Metadata, &m) != nil {
-		return refuteMark{}
+		return verdictMark{}
 	}
 	return m
 }

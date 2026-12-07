@@ -82,9 +82,14 @@ func controlTask(base string, session *http.Cookie, taskID, action string) error
 // createChatTask 调 POST /chat 发起【会话式】扫描，返回 (conversationID, taskID)。
 // /chat 建 conversation + 发 SSE 过程事件，前端能实时看到会话——e2e 走此入口使扫描
 // 在前端可观察（区别于纯后台无会话的 POST /scan）。taskID 即响应的 task_id，
-// brief 是用户自然语言任务简报，后端通过 intent 自动分类决定是否创建任务。
-func createChatTask(base string, session *http.Cookie, brief string) (conversationID, taskID string, err error) {
-	body, _ := json.Marshal(map[string]string{"brief": brief})
+// brief 是用户自然语言任务简报，后端通过 intent 自动分类决定是否创建任务。scenario 为 nil 时
+// 取缺省场景（与前端不选场景同一路径），非空时任务在该场景下发。
+func createChatTask(base string, session *http.Cookie, brief string, scenario *string) (conversationID, taskID string, err error) {
+	payload := map[string]any{"brief": brief}
+	if scenario != nil {
+		payload["scenario"] = *scenario
+	}
+	body, _ := json.Marshal(payload)
 
 	// 带重试的专用客户端：/chat 是同步端点（内部跑 intent 分类 LLM 调用），
 	// 上游 429（资源包限额）时服务端需等外部分类完成，裸 DefaultClient 无超时

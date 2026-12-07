@@ -56,20 +56,38 @@ func optionalID(id string) *string {
 	return &id
 }
 
-// ErrorKinds 是失败调用的错误类别（成功为空串）：审计页按它区分限流、服务端、网络与其它错误。
-// 与库里的约束 llm_invocation_error_kind_check 一致（集成测试守住）。
-var ErrorKinds = []string{"rate_limited", "server", "network", "error"}
+// ErrorKinds 是没有正常完成的调用的类别（成功为空串）：审计页按它区分限流、服务端、网络、
+// 其它错误，以及调用方主动取消（canceled：任务停止、收敛、停驻时在途的调用——不是故障，
+// 不计入失败）。与库里的约束 llm_invocation_error_kind_check 一致（集成测试守住）。
+var ErrorKinds = []string{ErrorKindRateLimited, ErrorKindServer, ErrorKindNetwork, ErrorKindError, ErrorKindCanceled}
+
+// 调用类别的取值（见 ErrorKinds）。
+const (
+	ErrorKindRateLimited = "rate_limited"
+	ErrorKindServer      = "server"
+	ErrorKindNetwork     = "network"
+	ErrorKindError       = "error"
+	ErrorKindCanceled    = "canceled"
+)
+
+// FailedPredicate 是「失败的调用」的 SQL 条件（column 前缀如 "li."，无别名时传空串）：有错误、
+// 且不是调用方主动取消的。概览的失败数与审计页的「只看失败」共用这一个口径。
+func FailedPredicate(prefix string) string {
+	return prefix + "error_message <> '' AND " + prefix + "error_kind <> '" + ErrorKindCanceled + "'"
+}
 
 // ErrorKindOf 把框架的错误分类映射为错误类别。
 func ErrorKindOf(c llm.ErrorClass) string {
 	switch c {
 	case llm.Class429, llm.ClassBusy: // 排不到在途名额是本地为账户限流做的节流，与限流同列
-		return "rate_limited"
+		return ErrorKindRateLimited
 	case llm.Class529, llm.Class5xx:
-		return "server"
+		return ErrorKindServer
 	case llm.ClassNet:
-		return "network"
+		return ErrorKindNetwork
+	case llm.ClassCanceled:
+		return ErrorKindCanceled
 	default:
-		return "error"
+		return ErrorKindError
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/V3teran/liusha/internal/dbtest"
 	"github.com/V3teran/liusha/internal/override"
 	"github.com/V3teran/liusha/internal/skillstore"
+	"github.com/V3teran/liusha/internal/tools"
 )
 
 func newTestStore(t *testing.T) (*Store, context.Context) {
@@ -33,7 +34,10 @@ func newTestStoreWithPool(t *testing.T) (*Store, *pgxpool.Pool) {
 	pool := dbtest.NewPgPool(t)
 	mr := miniredis.RunT(t)
 	cache := cachestore.New(redis.NewClient(&redis.Options{Addr: mr.Addr()}), 0)
-	s := New(pool, cache, ToolCatalogFrom(nil))
+	// 操作目录由装配处注入（configstore 不依赖具体工具）：与生产同样取真实工具的目录
+	catalog := ToolCatalogFrom(nil)
+	catalog.Operations = tools.OperationCatalog()
+	s := New(pool, cache, catalog)
 	syncBuiltins(t, s)
 	return s, pool
 }

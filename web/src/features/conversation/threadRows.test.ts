@@ -238,6 +238,17 @@ describe('按智能体筛选', () => {
     expect(filterByAgent(rows, [])).toBe(rows)
   })
 
+  it('等人决定的审批是骨架：只看某个智能体时也留着，免得漏看要处理的事', () => {
+    const rows = buildThreadRows(
+      [
+        { ...base, seq: 1, role: 'assistant', kind: 'event', content: '规划', metadata: { kind: 'reasoning', agent_name: 'planner' }, created_at: 'd1' } as Message,
+        { ...base, seq: 2, role: 'assistant', kind: 'event', content: '', metadata: { kind: 'approval', approval_id: 'ap-1', agent_name: 'executor' }, created_at: 'd1' } as Message,
+      ],
+      deps,
+    ) as ThreadRowLike[]
+    expect(outline(filterByAgent(rows, ['planner']))).toEqual(['divider:d1', 'msg:reasoning', 'msg:approval'])
+  })
+
   it('智能体清单：登记过的身份在前，其余按首现；条目数一轮算一条，工具调用数是它各轮的和', () => {
     const rows = buildThreadRows(
       [

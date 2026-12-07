@@ -10,8 +10,11 @@
 
 import type { LucideIcon } from 'lucide-react'
 import { Crosshair, Zap, Eye, ShieldCheck, CircleHelp } from 'lucide-react'
-import { PRIORITY_META } from './priority'
+import { actorLabel, type ApprovalRecord } from '@/api/governance'
 import type { GraphNode, LeadClosure, LeadSpec, NodeKind, VerificationStatus } from '@/api/explorationgraph'
+import { operationLine, REQUESTER_LABEL } from '@/features/governance/approvalText'
+import { shortDateTime } from '@/lib/format'
+import { PRIORITY_META } from './priority'
 
 export interface KindProfile {
   icon: LucideIcon
@@ -45,6 +48,8 @@ export interface StateMeta {
 export const STATE_META: Record<string, StateMeta> = {
   open: { label: '待处理', dotClass: 'bg-status-neutral' },
   running: { label: '执行中', dotClass: 'bg-status-info motion-safe:animate-pulse' },
+  // 要做的调用比中审批规则，停下来等人决定（不由任何运行持有）
+  awaiting_approval: { label: '待批准', dotClass: 'bg-status-warning' },
   completed: { label: '已完成', dotClass: 'bg-status-success' },
   // action：执行预算耗尽；派生目标：走到头（规划者关闭，或任务结束时仍未达成）——两者都是「已穷尽」
   exhausted: { label: '已穷尽', dotClass: 'bg-status-warning' },
@@ -81,14 +86,48 @@ export function stateOptions(byState: Record<string, number>, current: string): 
 /** 假设观察的验证状态（事实观察与结果没有验证状态） */
 export const VERIFICATION_META: Record<VerificationStatus, string> = {
   pending: '待验证',
+  awaiting_approval: '待批准',
   confirmed: '已坐实',
   refuted: '已证伪',
+  inconclusive: '无定论',
 }
 
 export function verificationMeta(status?: VerificationStatus): string | null {
   if (!status) return null
   return VERIFICATION_META[status] ?? status
 }
+
+/**
+ * 无定论的原因（假设节点 metadata 的 inconclusive_reason，与后端 evaluator /
+ * explorationgraph 的原因字面量同一词表）。两种原因互斥，各有各的处置，所以卡片的状态位
+ * 直接写原因：「无定论」只说明没有结论，为什么没有结论才是看图的人要知道的。人驳回了验证
+ * 要做的一步（not_approved），或评估环节没跑通（judge_unavailable）。没记原因的（原因字段
+ * 落库之前的假设）与词表之外的仍写「无定论」。
+ */
+export const INCONCLUSIVE_REASON_LABEL: Record<string, string> = {
+  not_approved: '人驳回',
+  judge_unavailable: '评估没跑通',
+}
+
+function inconclusiveReason(node: GraphNode): string {
+  if (node.verification_status !== 'inconclusive') return ''
+  const reason = metadataOf(node).inconclusive_reason
+  return typeof reason === 'string' ? reason : ''
+}
+
+/** 无定论的说明（metadata 的 inconclusive_detail：人驳回时的理由……）；没有为空。 */
+export function inconclusiveDetail(node: GraphNode): string {
+  const detail = metadataOf(node).inconclusive_detail
+  return typeof detail === 'string' ? detail.trim() : ''
+}
+
+/** 假设的验证状态在卡片与详情里的叫法：无定论写原因（见 INCONCLUSIVE_REASON_LABEL）。 */
+export function verificationLabel(node: GraphNode): string | null {
+  const reason = inconclusiveReason(node)
+  if (reason) return INCONCLUSIVE_REASON_LABEL[reason] ?? verificationMeta('inconclusive')
+  return verificationMeta(node.verification_status)
+}
+
 
 export const COMPLEXITY_META: Record<string, string> = {
   simple: '简单',
@@ -177,6 +216,77 @@ export function rejectionScope(node: GraphNode): 'step' | 'lead' | null {
   return metadataOf(node).rejected_scope === 'lead' ? 'lead' : 'step'
 }
 
+/* ========== 审批（动作与假设上的标记） ========== */
+
+/** 审批标记的状态：等人批准，或人已决定（批准 / 驳回）。 */
+export type ApprovalMarkState = 'pending' | 'approved' | 'rejected'
+
+/**
+ * 审批三态的颜色：角上的标记（圆牌的环与手掌）与卡片的描边都取它，同态同色——黄 = 等人批准，
+ * 绿 = 人已批准，红 = 人已驳回。图上只认这一种标记（一只手掌），是哪一态看颜色；走语义 token，
+ * 随主题。
+ */
+export const APPROVAL_ACCENT: Record<ApprovalMarkState, string> = {
+  pending: 'var(--status-warning)',
+  approved: 'var(--status-success)',
+  rejected: 'var(--status-error)',
+}
+
+/**
+ * 节点此刻是否在等人批准：动作看状态（执行者被拦下），假设看验证状态（评估者被拦下）。图上凡是
+ * 「待批准」的节点都由它判定——卡片的标记、状态筛选的计数与过滤同一个口径。
+ */
+export function awaitingApproval(node: GraphNode): boolean {
+  return node.state === 'awaiting_approval' || node.verification_status === 'awaiting_approval'
+}
+
+/**
+ * 节点身上审批标记的状态（卡片上的标记见 ApprovalMark）。等不等批准看节点自己
+ * （awaitingApproval）；人决定过没有、决定是什么看节点最近一次的审批（图接口带出）。
+ * 已收回的不留标记：节点经别的路径离开了待批准（目标调整、方向关闭、任务结束），人没有
+ * 看过它，谈不上审过。颜色见 APPROVAL_ACCENT。
+ */
+export function approvalMark(node: GraphNode): ApprovalMarkState | null {
+  if (awaitingApproval(node)) return 'pending'
+  const status = node.approval?.status
+  return status === 'approved' || status === 'rejected' ? status : null
+}
+
+/** 人驳回之后这次调用的去向：执行者跳过它、做完动作的其余部分；评估者少了验证要的一步，发现记为无定论。 */
+function rejectedConsequence(a?: ApprovalRecord): string {
+  return a?.requested_by === 'evaluator' ? '这次调用不执行，这条发现记为无定论' : '这次调用不执行，动作的其余部分照做'
+}
+
+/**
+ * 审批标记的悬停说明：等人批准的写拦下了谁、规则、原因与要做的操作；人已决定的写决定的结果、
+ * 谁在何时决定、规则与批注或理由。
+ */
+export function approvalHint(node: GraphNode): string {
+  const mark = approvalMark(node)
+  if (!mark) return ''
+  const a = node.approval
+  const rule = a ? `规则：${a.rule_code}「${a.rule_name}」` : ''
+  if (mark === 'pending') {
+    const who = a ? (REQUESTER_LABEL[a.requested_by] ?? a.requested_by) : '智能体'
+    return [
+      `审批：${who}要做的这次调用比中规则，停下来等人决定`,
+      rule,
+      a?.reason ? `原因：${a.reason}` : '',
+      ...(a?.operations ?? []).map((op) => `操作：${operationLine(op)}`),
+    ]
+      .filter(Boolean)
+      .join('\n')
+  }
+  const who = [actorLabel(a?.decided_by), shortDateTime(a?.decided_at ?? '')].filter(Boolean).join('，')
+  return [
+    `审批：${mark === 'approved' ? '人已批准——系统先执行这次调用，再接着做' : `人已驳回——${rejectedConsequence(a)}`}${who ? `（${who}）` : ''}`,
+    rule,
+    a?.note ? `${mark === 'approved' ? '批注' : '理由'}：${a.note}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
 /* ========== 内容提取（content 按 kind 多态） ========== */
 
 function contentOf(node: GraphNode): Record<string, unknown> {
@@ -235,7 +345,7 @@ export function nodeChips(node: GraphNode): NodeChips {
   if (node.kind === 'observation') {
     const cat = typeof c.category === 'string' ? c.category : ''
     chips.category = OBSERVATION_CATEGORY_META[cat] ?? (cat || undefined)
-    chips.verification = verificationMeta(node.verification_status) ?? undefined
+    chips.verification = verificationLabel(node) ?? undefined
   }
 
   if (node.kind === 'result') {

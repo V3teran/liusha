@@ -17,6 +17,7 @@ import (
 	"github.com/V3teran/liusha/internal/bus"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
+	"github.com/V3teran/liusha/internal/registry"
 )
 
 // fakeGraphStore 记录 Evaluator 对探索图的写入，供断言"门的副作用"。
@@ -103,8 +104,16 @@ func (f *fakeGraphStore) ListResults(_ context.Context, _ string) ([]exploration
 	return results, nil
 }
 
+// recipeOps 给测试用的复现通道说出一次重放做的操作：一个按配方原文记下的操作。
+type recipeOps struct{}
+
+func (recipeOps) Operations(envelope json.RawMessage) ([]registry.Operation, error) {
+	return []registry.Operation{{Tool: "http_request", Fields: map[string]string{"recipe": string(envelope)}}}, nil
+}
+
 // fakeReplayer 按预设结论回应复现。
 type fakeReplayer struct {
+	recipeOps
 	res Result
 	err error
 }
@@ -207,7 +216,7 @@ func TestPromote_JudgeRefuteReason(t *testing.T) {
 		{"", RefuteClaimInvalid},
 		{"unknown_reason", RefuteClaimInvalid},
 		{RefuteInvalidRecipe, RefuteClaimInvalid},
-		{RefuteJudgeUnavailable, RefuteClaimInvalid},
+		{InconclusiveJudgeUnavailable, RefuteClaimInvalid},
 	}
 	for _, tc := range cases {
 		t.Run("given_"+tc.given, func(t *testing.T) {
@@ -277,6 +286,7 @@ func TestAgent_AdoptedRefutationCarriesDetail(t *testing.T) {
 
 // flakyReplayer 前 failures 次复现断言未命中，之后命中：模拟目标限流 / 维护后恢复。
 type flakyReplayer struct {
+	recipeOps
 	mu       sync.Mutex
 	calls    int
 	failures int
@@ -768,6 +778,7 @@ func TestAgent_VerifyConcurrencyDoesNotBlockEventLoop(t *testing.T) {
 
 // 慢速 replayer：模拟真实复放耗时。
 type slowReplayer struct {
+	recipeOps
 	d   time.Duration
 	res Result
 }
@@ -1258,6 +1269,7 @@ func (j *lateReplayJudge) Judge(_ context.Context, in JudgeInput) (Verdict, erro
 
 // gatedReplayer 第一次（预跑）立即返回，之后的复放等 release 才返回。
 type gatedReplayer struct {
+	recipeOps
 	calls   atomic.Int32
 	release chan struct{}
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { leadHasSpec, leadHint, leadMeta, nodeTitle, nodeChips, rejectionScope, resultClassLabel, stateOptions } from './kindTheme'
+import { inconclusiveDetail, leadHasSpec, leadHint, leadMeta, nodeTitle, nodeChips, rejectionScope, resultClassLabel, stateOptions } from './kindTheme'
 import type { LeadSpec, GraphNode } from '@/api/explorationgraph'
 
 const SPEC: LeadSpec = { next: '用 admin 会话测其余模块', question: 'low 下是否同样可利用', potential: '每多一个模块多一条主张' }
@@ -59,6 +59,26 @@ describe('kindTheme（kind 视觉档案与内容提取）', () => {
 
     const high = nodeChips(node({ id: 'n-obs2', kind: 'observation', priority: 'high', content: { category: 'hypothesis' } }))
     expect(high.priority?.code).toBe('P1')
+  })
+
+  it('无定论的假设在卡片上写原因：人驳回 / 评估没跑通；没记原因的仍写无定论', () => {
+    const inconclusive = (metadata?: unknown) =>
+      node({
+        id: 'n-obs',
+        kind: 'observation',
+        verification_status: 'inconclusive',
+        metadata,
+        content: { category: 'hypothesis' },
+      })
+    expect(nodeChips(inconclusive({ inconclusive_reason: 'not_approved' })).verification).toBe('人驳回')
+    expect(nodeChips(inconclusive({ inconclusive_reason: 'judge_unavailable' })).verification).toBe('评估没跑通')
+    // 词表之外的原因仍写状态
+    expect(nodeChips(inconclusive({ inconclusive_reason: '别的原因' })).verification).toBe('无定论')
+    expect(nodeChips(inconclusive()).verification).toBe('无定论')
+
+    const detail = '验证要做的一步人驳回过：不允许删表'
+    expect(inconclusiveDetail(inconclusive({ inconclusive_reason: 'not_approved', inconclusive_detail: ` ${detail} ` }))).toBe(detail)
+    expect(inconclusiveDetail(inconclusive())).toBe('')
   })
 
   it('nodeChips：事实观察只有分类，没有验证状态', () => {

@@ -176,6 +176,7 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		AgentRuns:       st.agentRuns,
 		Heartbeats:      heartbeats,
 		Tasks:           st.tasks,
+		Assignments:     assignment.NewStore(pool),
 		Findings:        st.findings,
 		Sandbox:         sandbox.NewClient(cfg.Sandbox.URL, cfg.Sandbox.Token),
 		SandboxListener: resolveSandboxContract(cfg, logger),
@@ -266,7 +267,7 @@ func startBackgroundLoops(ctx context.Context, cfg config.AppConfig, pool *pgxpo
 ) {
 	runnerCfg := cfg.Runner
 	// 僵尸 run 回收与搁浅任务重投。
-	runner.StartRunRecoveryMonitor(ctx, pool, wc, st.agentRuns, st.tasks, st.conversations, convstream.NewPublisher(rdb), logger,
+	runner.StartRunRecoveryMonitor(ctx, pool, wc, st.agentRuns, st.tasks, st.graph, st.conversations, convstream.NewPublisher(rdb), logger,
 		time.Duration(runnerCfg.RunRecoveryIntervalSeconds)*time.Second,
 		time.Duration(runnerCfg.RunRecoveryTimeoutSeconds)*time.Second,
 		runnerCfg.RunRecoveryMaxAttempts)

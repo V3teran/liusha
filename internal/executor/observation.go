@@ -18,7 +18,7 @@ import (
 // 字段按类别结构化约束（契约的唯一执行点，不依赖模型自觉）：
 //   - 所有观察：statement / category / reasoning；
 //   - hypothesis（待验证主张）专属：repro（必带）、impact、suggestion、priority、
-//     验证状态 pending —— 进复现门验证；
+//     验证状态 pending —— 进复现门验证（复现之前由评估者判定配方守不守约束、要不要人批准）；
 //   - 其余五类事实：写入即终态（可信来自产出它的动作），只带上面三项，
 //     不带任何假设专属字段。模型若给事实误填这些字段，在此一并丢弃。
 func (e *Engine) createObservationNode(
@@ -56,8 +56,8 @@ func (e *Engine) createObservationNode(
 			contentMap["suggestion"] = obs.Suggestion
 		}
 		node.Priority = explorationgraph.NormalizePriority(obs.Priority)
-		pending := explorationgraph.VerificationPending
-		node.VerificationStatus = &pending
+		status := explorationgraph.VerificationPending
+		node.VerificationStatus = &status
 
 	case explorationgraph.CategoryEntity, explorationgraph.CategoryAccess, explorationgraph.CategoryStructure, explorationgraph.CategoryBehavior, explorationgraph.CategoryNote:
 		// 事实只带 statement/category/reasoning —— 无 repro/impact/suggestion/priority/验证状态。

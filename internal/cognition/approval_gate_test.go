@@ -1,0 +1,217 @@
+package cognition
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/constants"
+	"github.com/V3teran/liusha/internal/registry"
+)
+
+// actingEcho 是会作用到外部的工具替身：一次调用一个操作，参数原样计入；记下执行了几次。
+type actingEcho struct {
+	runs *atomic.Int32
+}
+
+func (actingEcho) Name() string            { return "command_run" }
+func (actingEcho) ShortDesc() string       { return "执行命令" }
+func (actingEcho) Desc() string            { return "执行命令" }
+func (actingEcho) Schema() json.RawMessage { return json.RawMessage(`{}`) }
+func (actingEcho) Timeout() time.Duration  { return time.Second }
+func (a actingEcho) Execute(_ context.Context, args json.RawMessage) (registry.ToolResult, error) {
+	a.runs.Add(1)
+	return registry.ToolResult{Output: "执行了：" + string(args)}, nil
+}
+func (actingEcho) Operations(args json.RawMessage) ([]registry.Operation, error) {
+	op, err := registry.ParamOperation("command_run", args)
+	if err != nil {
+		return nil, err
+	}
+	return []registry.Operation{op}, nil
+}
+
+// gateRules：H1 拦 rm。
+var gateRules = []approval.Rule{{ID: "r1", Code: "H1", Name: "删文件", Enabled: true, Triggers: []approval.Trigger{{
+	Tool: "command_run", Conditions: []approval.Condition{{Field: "command", Match: approval.MatchContains, Values: []string{"rm "}}},
+}}}}
+
+func gateWithHistory(history ...approval.Request) approval.Gate {
+	return approval.Gate{
+		Rules:     func(context.Context) ([]approval.Rule, error) { return gateRules, nil },
+		Approvals: func(context.Context) ([]approval.Request, error) { return history, nil },
+	}
+}
+
+func rmOp() registry.Operation {
+	return registry.Operation{Tool: "command_run", Fields: map[string]string{"command": "rm -f a"}}
+}
+
+// callThrough 让 agent 经审批的门调用一次工具，返回结果与工具真正执行的次数。
+func callThrough(t *testing.T, gate approval.Gate, agent string, tool registry.Tool, args string) (registry.ToolResult, int32) {
+	t.Helper()
+	var runs atomic.Int32
+	if e, ok := tool.(actingEcho); ok {
+		e.runs = &runs
+		tool = e
+	}
+	next := registry.ExecuteFunc(func(ctx context.Context, tl registry.Tool, a []byte) (registry.ToolResult, error) {
+		if _, ok := tl.(actingEcho); !ok {
+			runs.Add(1)
+		}
+		return tl.Execute(ctx, a)
+	})
+	res, err := newApprovalGate(gate, zerolog.Nop()).interceptor()(WithAgent(context.Background(), agent), tool, []byte(args), next)
+	require.NoError(t, err)
+	return res, runs.Load()
+}
+
+func TestApprovalGateInterceptor(t *testing.T) {
+	decidedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	approved := approval.Request{ID: "ap-1", Status: approval.StatusApproved, DecidedAt: &decidedAt, Operations: []registry.Operation{rmOp()}}
+	rejected := approval.Request{ID: "ap-2", Status: approval.StatusRejected, DecidedAt: &decidedAt, Operations: []registry.Operation{rmOp()},
+		RuleCode: "H1", RuleName: "删文件", Note: "别删"}
+
+	t.Run("规划者与监察者的只读调用直通，不看规则", func(t *testing.T) {
+		for _, agent := range []string{constants.AgentCodePlanner, constants.AgentCodeMonitor} {
+			res, runs := callThrough(t, approval.Gate{Rules: func(context.Context) ([]approval.Rule, error) {
+				return nil, errors.New("不该读规则")
+			}}, agent, echoTool{}, `{}`)
+			assert.Empty(t, res.Error, agent)
+			assert.EqualValues(t, 1, runs, agent)
+		}
+	})
+
+	t.Run("执行者与评估者的只读调用也过门：操作是参数原样", func(t *testing.T) {
+		readRule := approval.Gate{
+			Rules: func(context.Context) ([]approval.Rule, error) {
+				return []approval.Rule{{ID: "r2", Code: "H2", Name: "读密钥", Enabled: true, Triggers: []approval.Trigger{{
+					Tool: echoTool{}.Name(), Conditions: []approval.Condition{{Field: "q", Match: approval.MatchContains, Values: []string{"secret"}}},
+				}}}}, nil
+			},
+			Approvals: func(context.Context) ([]approval.Request, error) { return nil, nil },
+		}
+		for _, agent := range []string{constants.AgentCodeExecutor, constants.AgentCodeEvaluator} {
+			res, runs := callThrough(t, readRule, agent, echoTool{}, `{"q":"secret","n":2}`)
+			assert.Zero(t, runs, agent)
+			require.NotEmpty(t, res.Suspend, agent)
+			var s approval.Suspension
+			require.NoError(t, json.Unmarshal(res.Suspend, &s))
+			assert.Equal(t, []registry.Operation{{Tool: echoTool{}.Name(), Fields: map[string]string{"q": "secret", "n": "2"}}}, s.Operations)
+
+			res, runs = callThrough(t, readRule, agent, echoTool{}, `{"q":"public"}`)
+			assert.Empty(t, res.Suspend, agent)
+			assert.EqualValues(t, 1, runs, agent)
+		}
+	})
+
+	t.Run("规划者与监察者不能做会作用到外部的调用", func(t *testing.T) {
+		for _, agent := range []string{constants.AgentCodePlanner, constants.AgentCodeMonitor, ""} {
+			res, runs := callThrough(t, gateWithHistory(), agent, actingEcho{}, `{"command":"ls"}`)
+			assert.Contains(t, res.Error, "只有执行者与评估者", agent)
+			assert.Zero(t, runs, agent)
+		}
+	})
+
+	t.Run("没有比中规则：照常执行", func(t *testing.T) {
+		for _, agent := range []string{constants.AgentCodeExecutor, constants.AgentCodeEvaluator} {
+			res, runs := callThrough(t, gateWithHistory(), agent, actingEcho{}, `{"command":"ls"}`)
+			assert.Empty(t, res.Error)
+			assert.Empty(t, res.Suspend)
+			assert.EqualValues(t, 1, runs)
+		}
+	})
+
+	t.Run("人批准过同一个操作：照常执行", func(t *testing.T) {
+		res, runs := callThrough(t, gateWithHistory(approved), constants.AgentCodeExecutor, actingEcho{}, `{"command":"rm -f a"}`)
+		assert.Empty(t, res.Error)
+		assert.Empty(t, res.Suspend)
+		assert.EqualValues(t, 1, runs)
+	})
+
+	t.Run("比中规则、人没决定过：挂起，内容带调用、操作与规则", func(t *testing.T) {
+		for _, agent := range []string{constants.AgentCodeExecutor, constants.AgentCodeEvaluator} {
+			res, runs := callThrough(t, gateWithHistory(), agent, actingEcho{}, `{"command":"rm -f a"}`)
+			assert.Zero(t, runs, "挂起的调用不执行")
+			assert.Empty(t, res.Error)
+			require.NotEmpty(t, res.Suspend)
+			assert.Contains(t, res.Output, "比中 H1「删文件」")
+			var s approval.Suspension
+			require.NoError(t, json.Unmarshal(res.Suspend, &s))
+			assert.Equal(t, "H1", s.Rule.Code)
+			assert.Equal(t, "command_run", s.Call.Tool)
+			assert.JSONEq(t, `{"command":"rm -f a"}`, string(s.Call.Arguments))
+			assert.Equal(t, []registry.Operation{rmOp()}, s.Operations)
+			assert.Contains(t, s.Reason, "command 包含 rm")
+		}
+	})
+
+	t.Run("人驳回过同一个操作：不执行，交还人的理由", func(t *testing.T) {
+		res, runs := callThrough(t, gateWithHistory(approved, func() approval.Request {
+			r := rejected
+			later := decidedAt.Add(time.Minute)
+			r.DecidedAt = &later
+			return r
+		}()), constants.AgentCodeExecutor, actingEcho{}, `{"command":"rm -f a"}`)
+		assert.Zero(t, runs)
+		assert.Empty(t, res.Suspend)
+		assert.Contains(t, res.Error, "人驳回过这个操作")
+		assert.Contains(t, res.Error, "别删")
+	})
+
+	t.Run("读不到规则或人的决定：不执行", func(t *testing.T) {
+		boom := errors.New("库不可用")
+		for name, g := range map[string]approval.Gate{
+			"规则": {Rules: func(context.Context) ([]approval.Rule, error) { return nil, boom }},
+			"决定": {
+				Rules:     func(context.Context) ([]approval.Rule, error) { return gateRules, nil },
+				Approvals: func(context.Context) ([]approval.Request, error) { return nil, boom },
+			},
+		} {
+			res, runs := callThrough(t, g, constants.AgentCodeExecutor, actingEcho{}, `{"command":"rm -f a"}`)
+			assert.Zero(t, runs, name)
+			assert.Contains(t, res.Error, "库不可用", name)
+		}
+	})
+
+	t.Run("参数取不出操作：交给工具自己报错", func(t *testing.T) {
+		_, runs := callThrough(t, gateWithHistory(), constants.AgentCodeExecutor, actingEcho{}, `[1]`)
+		assert.EqualValues(t, 1, runs)
+	})
+}
+
+// 拦截器在链上排在时间线的里层：被拦下的调用照常留两条事件，结果事件带 suspended；工具没有执行。
+func TestApprovalGate_ChainWithTimeline(t *testing.T) {
+	w, pub := &fakeTimelineWriter{}, &fakeTimelinePub{}
+	reg := registry.New()
+	reg.AddInterceptor(newToolTimelineEvents(w, pub, zerolog.Nop()).interceptor("conv-1"))
+	reg.AddInterceptor(newApprovalGate(gateWithHistory(), zerolog.Nop()).interceptor())
+	var runs atomic.Int32
+	tool := reg.WrapTool(actingEcho{runs: &runs})
+
+	res, err := tool.Execute(WithAgent(context.Background(), constants.AgentCodeExecutor), json.RawMessage(`{"command":"rm -f a"}`))
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Suspend)
+	assert.Zero(t, runs.Load())
+	require.Len(t, w.metas, 2)
+	var result struct {
+		Kind      string `json:"kind"`
+		Suspended bool   `json:"suspended"`
+	}
+	require.NoError(t, json.Unmarshal(w.metas[1], &result))
+	assert.Equal(t, "tool_result", result.Kind)
+	assert.True(t, result.Suspended)
+
+	res, err = tool.Execute(WithAgent(context.Background(), constants.AgentCodeExecutor), json.RawMessage(`{"command":"ls"}`))
+	require.NoError(t, err)
+	assert.Empty(t, res.Suspend)
+	assert.EqualValues(t, 1, runs.Load())
+}

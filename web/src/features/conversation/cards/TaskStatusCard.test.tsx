@@ -26,6 +26,8 @@ const md = (over: Partial<TimelineEventMeta>): TimelineEventMeta => ({
   op: '',
   withdrawn: 0,
   action_id: '',
+  approval_id: '',
+  rule_code: '',
   severity: '',
   host: '',
   target: '',

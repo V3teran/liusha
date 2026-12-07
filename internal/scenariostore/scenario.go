@@ -63,7 +63,7 @@ type Content struct {
 var (
 	ErrConflict = errors.New("场景标识已存在")
 	ErrCustom   = errors.New("自建场景没有出厂内容可恢复")
-	ErrInUse    = errors.New("场景被定时模板引用")
+	ErrInUse    = errors.New("场景被引用")
 )
 
 // ErrUnavailable 标记点名的场景不能用于新任务（不存在或已停用），接口层映射为 400：

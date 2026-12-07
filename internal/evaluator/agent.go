@@ -15,10 +15,12 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/bus"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/logx"
+	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/google/uuid"
 )
 
@@ -59,6 +61,9 @@ type Agent struct {
 	gate          *PromotionGate // 使用具体类型
 	eventBus      bus.EventBus
 	graph         *explorationgraph.Store // 探索图存储
+	approvals     approval.Gate           // 审批的门：机器预跑之前对配方里的请求把关（零值 = 没有规则）
+	onApproval    func(ctx context.Context, req approval.Request)
+	thoughts      reasoning.Tap // 输出流出口：没有复现就落定的那一轮由这里收尾（nil = 不流式）
 	logger        zerolog.Logger
 	maxConcurrent int
 	pollInterval  time.Duration // 轮询间隔
@@ -104,8 +109,8 @@ type priorVerdict struct {
 }
 
 // settled 报告这个结论能否沿用给同一「假设+配方」的再次验证：坐实，或证伪原因是对假设
-// 与配方本身的判断（主张不成立、断言无鉴别力、配方缺陷）。证据没拿到（not_reproducible）、
-// 评估者不可用以及读不到原因的证伪都不算定论——主张未被否定，规划者会安排重新取得后以
+// 与配方本身的判断（主张不成立、断言无鉴别力、配方缺陷）。证据没拿到（not_reproducible）
+// 与读不到原因的证伪都不算定论——主张未被否定，规划者会安排重新取得后以
 // 同一配方重报，届时必须重新复现，沿用会让一次限流或宕机永久判死真实的主张。
 func (p priorVerdict) settled() bool {
 	if p.status == explorationgraph.VerificationConfirmed {
@@ -131,6 +136,13 @@ type AgentConfig struct {
 	// VerifyTimeout 是单次验证的时间上限（<=0 取 defaultVerifyTimeout）；装配层按
 	// 2 × step_llm_timeout 推导，与规划者轮次预算、执行者看门狗同源。
 	VerifyTimeout time.Duration
+	// Approvals 是本任务的审批门：机器预跑之前对配方里的请求把关（见 screenPrerun；零值 = 没有
+	// 规则）。评估者自己发起的调用（含重放）在工具链上过同一道门。
+	Approvals approval.Gate
+	// OnApproval 在验证要做的一步被拦下、假设转给人之后通知人（对话时间线的审批卡片；nil = 不通知）。
+	OnApproval func(ctx context.Context, req approval.Request)
+	// Thoughts 是评估者的输出流出口：没有复现就落定的那一轮在这里收尾（nil = 不流式）。
+	Thoughts reasoning.Tap
 }
 
 // NewAgent 创建 evaluator Agent。
@@ -153,6 +165,9 @@ func NewAgent(cfg AgentConfig) *Agent {
 		gate:          cfg.Gate,
 		eventBus:      cfg.EventBus,
 		graph:         cfg.Graph,
+		approvals:     cfg.Approvals,
+		onApproval:    cfg.OnApproval,
+		thoughts:      cfg.Thoughts,
 		logger:        cfg.Logger.With().Str("agent", "evaluator").Logger(),
 		maxConcurrent: cfg.MaxConcurrent,
 		pollInterval:  cfg.PollInterval,
@@ -376,9 +391,9 @@ func (a *Agent) dispatchVerification(ctx context.Context, observationID string, 
 	return true
 }
 
-// recordVerifyFailure 记一次验证失败；达上限后把假设标记为证伪并出圈
-// （verification_status=refuted，refute_reason 记出圈原因），轮询不再圈定，
-// 审计链留档失败原因。
+// recordVerifyFailure 记一次验证失败；达上限后把假设出圈（证伪：verification_status=refuted、
+// refute_reason 记原因；评估环节没跑通的落无定论：inconclusive、inconclusive_reason），轮询不再
+// 圈定，审计链留档失败原因。
 //
 // 分流规则：
 //   - LLM 侧瞬时故障（provider 网络/限流/超时）不计入重试阶梯——与具体假设无关，重试有意义；
@@ -394,6 +409,11 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 		case a.fatal <- cause:
 		default:
 		}
+		return
+	}
+	// 读不到约束与审批规则：验证没有开始，与具体假设无关，不计入失败上限
+	if errors.Is(cause, ErrContextUnavailable) {
+		a.logger.Warn().Str("observation_id", observationID).Err(cause).Msg("读不到约束与审批规则，验证将重试（不计入失败上限）")
 		return
 	}
 	// 目标侧判定必须先于下面两项豁免：它们按文本识别网络 / 超时，会把目标宕机、挂起
@@ -444,34 +464,38 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 		return
 	}
 
-	// 耗尽出圈的 refute_reason 分流：复现通道认定的配方缺陷 → invalid_recipe
-	// （planner 视为换配方才有意义的方向）；评估者侧基础设施失败（LLM 调用/输出
-	// 解析反复失败）→ judge_unavailable——机器重放可能全过、主张可能为真，只是
-	// 评估环节没跑通，planner 可原方向重试。混标 invalid_recipe 会把可重试方向
-	// 误判成配方作废（实测真漏洞因此出圈）；其余（目标反复不可达、复放反复失败）
-	// → not_reproducible（可换配方 / 换时机重试）。
-	refuteReason := RefuteNotReproducible
+	// 耗尽出圈分流：评估者侧基础设施失败（LLM 调用/输出解析反复失败）→ 无定论
+	// （judge_unavailable）——机器重放可能全过、主张可能为真，只是评估环节没跑通，
+	// 主张没有被检验，planner 可原方向重试；混标证伪会把真实主张当成走错的路（实测真漏洞
+	// 因此出圈）。其余是证伪：复现通道认定的配方缺陷 → invalid_recipe（planner 视为换配方
+	// 才有意义的方向）；目标反复不可达、复放反复失败 → not_reproducible（可换配方 / 换时机重试）。
+	mark := hypothesisMark{status: explorationgraph.VerificationRefuted, reason: RefuteNotReproducible}
 	switch {
 	case errors.Is(cause, ErrJudgeUnavailable):
-		refuteReason = RefuteJudgeUnavailable
+		mark = hypothesisMark{status: explorationgraph.VerificationInconclusive, reason: InconclusiveJudgeUnavailable}
 	case errors.Is(cause, ErrInvalidRecipe):
-		refuteReason = RefuteInvalidRecipe
+		mark.reason = RefuteInvalidRecipe
 	}
 
 	a.logger.Warn().
 		Str("observation_id", observationID).
-		Str("refute_reason", refuteReason).
+		Str("status", string(mark.status)).
+		Str("reason", mark.reason).
 		Int("attempts", attempts).
-		Msg("验证反复失败达上限，标记验证失败出圈")
+		Msg("验证反复失败达上限，出圈")
 
 	// 审计与出圈标记一同落定：invalid_recipe / judge_unavailable 都是验证结论（前者是配方
-	// 无法被本门执行，后者是评估环节不可用），全链路可回放；只在落定之后才发布证伪事件。
+	// 无法被本门执行，后者是评估环节不可用），全链路可回放；只在落定之后才发布出圈事件。
 	audit := map[string]interface{}{
-		"refute_reason":   refuteReason,
 		"reason":          cause.Error(),
 		"verify_attempts": attempts,
 	}
-	if refuteReason == RefuteInvalidRecipe {
+	if mark.status == explorationgraph.VerificationInconclusive {
+		audit["inconclusive_reason"] = mark.reason
+	} else {
+		audit["refute_reason"] = mark.reason
+	}
+	if mark.reason == RefuteInvalidRecipe {
 		audit["invalid_recipe"] = true
 	}
 	err := a.graph.SettleHypothesis(ctx, explorationgraph.HypothesisSettlement{
@@ -480,11 +504,11 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 			TaskID:    a.taskID,
 			NodeID:    observationID,
 			Repro:     coalesceRepro(claim.Repro),
-			Outcome:   explorationgraph.VerificationRefuted,
+			Outcome:   mark.status,
 			Evidence:  mustJSON(audit),
 			CreatedAt: time.Now(),
 		},
-		Mark: hypothesisMark{status: explorationgraph.VerificationRefuted, refuteReason: refuteReason}.metadata(),
+		Mark: mark.metadata(),
 	})
 	switch {
 	case errors.Is(err, explorationgraph.ErrHypothesisSettled):
@@ -493,6 +517,10 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 	case err != nil:
 		// 没落定：假设仍待验证，下轮轮询会重新派发
 		a.logger.Error().Err(err).Str("observation_id", observationID).Msg("出圈结论落定失败")
+		return
+	}
+	if mark.status == explorationgraph.VerificationInconclusive {
+		a.eventBus.PublishVerificationInconclusive(a.taskID, observationID)
 		return
 	}
 	a.eventBus.PublishVerificationRefuted(a.taskID, observationID)
@@ -551,6 +579,8 @@ func (a *Agent) claimFromHypothesis(obs explorationgraph.Node) (Claim, error) {
 		Repro:    content.Repro,
 		Content:  attContent,
 		Priority: string(obs.Priority),
+		// 待验证的假设带着审批 ID，只能是人批准了它的复现配方（驳回的落无定论，不会回到待验证）
+		ApprovalID: obs.ApprovalID(),
 	}, nil
 }
 
@@ -569,13 +599,17 @@ func (a *Agent) clearTimeouts(observationID string) {
 	delete(a.verifyTimeouts, observationID)
 }
 
-// verifyObservation 验证单个 observation。
-// 判定落定（坐实/证伪）后假设节点的验证状态随之流转，轮询不再圈定；
-// 门本身出错则保持待验证，下轮轮询自然重试。
+// verifyObservation 验证单个 observation：机器预跑之前先过审批的门（见 screenPrerun），放行才过
+// 复现门；判定途中被拦下的一步让假设转给人（见 suspend），人批准后从断点继续。判定落定（坐实/证伪/
+// 无定论）后假设节点的验证状态随之流转，轮询不再圈定；门本身出错则保持待验证，下轮轮询自然重试。
 func (a *Agent) verifyObservation(ctx context.Context, observationID string, claim Claim) error {
 	startTime := time.Now()
+	// 一轮 = 一条假设的验证：没有复现就落定的那一轮，终稿由 closeRound 写
+	ctx = reasoning.BeginRound(ctx)
 
 	// 去重：同一验证键（假设+配方）已验证过则沿用结论——不再烧 judge、不再重复写 finding。
+	// 沿用只是把既有结论落到这条假设上，不重放配方、不对目标做任何操作，所以排在复现前的
+	// 核对之前：没有要执行的操作，也就没有要人批准的。
 	hash := claimHash(claim)
 	if prev, seen := a.verdictLookup(hash); seen {
 		a.logger.Info().
@@ -588,8 +622,29 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 	verifyCtx, cancel := context.WithTimeout(ctx, a.verifyTimeout)
 	defer cancel()
 
+	// 上一次验证被拦下、人批准之后回到待验证的：取走决定（每个决定至多续跑一次）。判定被拦下的
+	// 带着断点，从断点继续；机器预跑之前就被拦下的没有断点，从头验证——人批准过的请求门放行
+	if claim.ApprovalID != "" && a.graph != nil {
+		res, err := a.graph.TakeDecision(verifyCtx, a.taskID, observationID, a.agentRunID)
+		if err != nil {
+			return fmt.Errorf("%w: 取走人对审批的决定: %w", ErrContextUnavailable, err)
+		}
+		if res != nil && len(res.Checkpoint) > 0 {
+			claim.Resume = res
+		}
+	}
+	proceed, err := a.screenPrerun(verifyCtx, observationID, claim)
+	if err != nil || !proceed {
+		return err
+	}
+
 	// 调用 PromotionGate 验证
 	node, err := a.gate.Promote(verifyCtx, claim)
+	var suspended *SuspendedError
+	if errors.As(err, &suspended) {
+		// 判定要做的一步比中审批规则：这次验证停在那里，假设转给人
+		return a.suspend(ctx, observationID, approval.Draft{Suspension: suspended.Suspension, Checkpoint: suspended.Checkpoint})
+	}
 	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
 		// 另一轮验证（新旧 run 重叠、验证锁被强制释放后的重复派发）先落定了它：本轮作废，
 		// 不发事件、不计失败
@@ -641,6 +696,94 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 	return nil
 }
 
+// replayTool 是评估者重放复现配方的工具名：机器预跑被拦下时，审批上记的就是这次重放。
+const replayTool = "repro_replay"
+
+// screenPrerun 在机器预跑之前对配方里要发的请求过审批的门（与工具链上同一道门），返回能不能接着
+// 验证。机器预跑是系统替评估者先重放一遍配方，比中规则、人还没决定过的，假设转给人（这时判定
+// 还没开始，没有断点，批准后从头验证）；人驳回过同样操作的，验证要的正是这一步，假设落为无定论。
+// 没有机器复现通道的配方不经机器预跑，评估者逐步取证时每一步在工具链上过门。读不到规则或人的
+// 决定时这一轮不开始，不计入失败。
+func (a *Agent) screenPrerun(ctx context.Context, observationID string, claim Claim) (bool, error) {
+	ops, err := a.gate.ReplayOperations(claim.Repro)
+	if err != nil || len(ops) == 0 {
+		return true, nil //nolint:nilerr // 配方取不出来的交给复现门按配方缺陷处理；没有机器复现通道的不经预跑
+	}
+	as, err := a.approvals.Assess(ctx, ops)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
+	}
+	switch as.Outcome {
+	case approval.Clear:
+		return true, nil
+	case approval.Denied:
+		return false, a.settleNotApproved(ctx, observationID, claim, approval.DeniedNote(as))
+	}
+	return false, a.suspend(ctx, observationID, approval.Draft{Suspension: approval.Suspension{
+		Rule: as.Rule, Reason: as.Reason, Call: approval.Call{Tool: replayTool, Arguments: json.RawMessage(`{}`)}, Operations: as.Operations,
+	}})
+}
+
+// settleNotApproved 把验证要做的一步被人驳回过的假设落为无定论（not_approved）：主张没有被检验，
+// 既不是真也不是假。另一轮验证先落定了它时什么都不做。
+func (a *Agent) settleNotApproved(ctx context.Context, observationID string, claim Claim, detail string) error {
+	audit := map[string]interface{}{"inconclusive_reason": explorationgraph.InconclusiveNotApproved, "phase": "prerun"}
+	err := a.graph.SettleHypothesis(ctx, explorationgraph.HypothesisSettlement{
+		Verification: explorationgraph.Verification{
+			ID:        uuid.New().String(),
+			TaskID:    a.taskID,
+			NodeID:    observationID,
+			Repro:     coalesceRepro(claim.Repro),
+			Outcome:   explorationgraph.VerificationInconclusive,
+			Evidence:  mustJSON(audit),
+			CreatedAt: time.Now(),
+		},
+		Mark: hypothesisMark{status: explorationgraph.VerificationInconclusive, reason: explorationgraph.InconclusiveNotApproved, detail: detail}.metadata(),
+	})
+	switch {
+	case errors.Is(err, explorationgraph.ErrHypothesisSettled):
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，不再落无定论")
+		return nil
+	case err != nil:
+		return fmt.Errorf("落定无定论失败: %w", err)
+	}
+	a.logger.Info().Str("observation_id", observationID).Msg("验证要做的一步人驳回过，没有复现，假设落为无定论")
+	a.eventBus.PublishVerificationInconclusive(a.taskID, observationID)
+	a.closeRound(ctx, "没有复现，假设落为无定论：验证要做的一步人驳回过。")
+	return nil
+}
+
+// closeRound 给没有复现就落定的那一轮写终稿：时间线上评估者这一轮做了什么、结论是什么。
+func (a *Agent) closeRound(ctx context.Context, summary string) {
+	if a.thoughts == nil {
+		return
+	}
+	a.thoughts.Done(ctx, reasoning.Round{Summary: summary})
+}
+
+// suspend 把验证要做的一步被拦下的假设转给人：假设转为待批准、建审批（申请方记为评估者，带着被
+// 拦下的调用、比中规则的操作与断点），并通知人。人批准后假设回到待验证，评估者领取后从断点继续；
+// 驳回则落为无定论。另一轮验证先落定了它时什么都不做。
+func (a *Agent) suspend(ctx context.Context, observationID string, draft approval.Draft) error {
+	req, err := a.graph.SuspendVerification(ctx, a.taskID, observationID, draft)
+	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，不再转给人")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("转给人决定: %w", err)
+	}
+	a.logger.Info().Str("observation_id", observationID).Str("approval_id", req.ID).Str("rule", req.RuleCode).
+		Str("tool", req.Call.Tool).Msg("验证要做的一步要先经人批准：转给人决定")
+	if len(draft.Checkpoint) == 0 {
+		a.closeRound(ctx, "机器预跑要发的请求要先经人批准，验证还没开始，转给人决定。")
+	}
+	if a.onApproval != nil {
+		a.onApproval(context.WithoutCancel(ctx), req)
+	}
+	return nil
+}
+
 // adoptPriorVerdict 把既有验证结论落到当前假设节点上（验证键命中的同假设同配方假设）：
 // 标记与原结论同形，审计记下沿用了哪条假设的结论（坐实的还记下折叠到的结果），与标记一同
 // 落定——不重跑判定，但事后追溯得到依据。坐实事件指向那条结果。
@@ -669,7 +812,7 @@ func (a *Agent) adoptPriorVerdict(ctx context.Context, observationID string, cla
 			Evidence:  mustJSON(audit),
 			CreatedAt: time.Now(),
 		},
-		Mark: hypothesisMark{status: prev.status, refuteReason: prev.refuteReason, refuteDetail: prev.refuteDetail}.metadata(),
+		Mark: hypothesisMark{status: prev.status, reason: prev.refuteReason, detail: prev.refuteDetail}.metadata(),
 	})
 	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
 		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，不再沿用")

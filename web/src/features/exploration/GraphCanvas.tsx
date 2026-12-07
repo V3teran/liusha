@@ -23,6 +23,7 @@ import { ExplorationNodeCard } from './nodes/ExplorationNodeCard'
 import { kindProfile } from './kindTheme'
 import { EDGE_LOOKS, EDGE_LOOK_LABELS, EDGE_LOOK_ORDER, NODE_HEIGHT, type ExplorationFlowNode } from './layout'
 import { LeadMark } from './LeadMark'
+import { ApprovalMark } from './ApprovalMark'
 import { keyboardNodeId } from './nodeKeyboard'
 import { CHAIN_MARGIN, anyOutside, detailReserve, frameNodes } from './viewport'
 
@@ -194,7 +195,8 @@ function GraphCanvasInner({
       />
       {/* 图例放左上：Controls 默认在左下，避免遮挡。固定列出全部关系与标记：图例是这张图的
           词汇表，看图的人拿它对照线型，不随图上此刻有什么而增减。样本取自画法本身（EDGE_LOOKS）；
-          关系线型、活动状态、线索标记是三类语义，分组线隔开。窄屏放不下一行时折行，宽度不超过画布 */}
+          关系线型、活动状态、角上的标记是三类语义，分组线隔开。窄屏放不下一行时折行，
+          宽度不超过画布 */}
       <Panel position="top-left">
         <div className="flex max-w-[calc(100vw-3rem)] flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-surface/90 px-3 py-1.5 text-2xs text-text-secondary backdrop-blur-sm">
           {EDGE_LOOK_ORDER.map((look) => (
@@ -230,9 +232,19 @@ function GraphCanvasInner({
             执行中
           </span>
           <span className="mx-0.5 h-3 w-px bg-border" aria-hidden />
-          {/* 图例只教一个词汇：脚印 = 线索标记。三态（橙 = 待深挖、青 = 跟进中、灰 = 已走过）
-              不在图例里枚举——它们由图上节点的实际颜色即时呈现，完整颜色码在这条悬停说明里。
-              样例比卡片上的脚印小一号（h-5）：样本是文字的陪伴，不与文字争视觉 */}
+          {/* 角上的标记各教一个词汇：手掌 = 审批，脚印 = 线索。它们的状态（审批的黄 / 绿 / 红，线索的
+              橙 / 青 / 灰）不在图例里枚举——由图上节点的实际颜色即时呈现，完整颜色码在悬停说明里。
+              每一项都是「样例在左、词在右」，不写组名：组名夹在样例前面就成了「字 · 图标 · 字」。
+              样例比卡片上的小一号（h-5）：样本是文字的陪伴，不与文字争视觉 */}
+          <span className="flex items-center gap-1.5">
+            <ApprovalMark
+              state="pending"
+              aria-hidden
+              className="h-5 w-5"
+              title="审批标记：黄 = 待批准（在等人决定，点它可批准或驳回，点选别的节点时它也不退去），绿 = 人已批准，红 = 人已驳回（详情见各节点的悬停说明）"
+            />
+            审批
+          </span>
           <span className="flex items-center gap-1">
             <LeadMark
               aria-hidden

@@ -75,7 +75,7 @@ func TestFireDue_BriefItem_ExpandsTaskAndAgent(t *testing.T) {
 
 	items := []cronschedule.Item{{Brief: "夜间复扫 http://target.com"}}
 	sched, err := r.Schedules.Create(ctx, cronschedule.NewParams{
-		CronExpr: "* * * * *", Items: items, Title: "nightly",
+		CronExpr: "* * * * *", Items: items, Title: "nightly", Constraints: "只在工作时间操作",
 	})
 	if err != nil {
 		t.Fatalf("create schedule: %v", err)
@@ -125,6 +125,10 @@ func TestFireDue_BriefItem_ExpandsTaskAndAgent(t *testing.T) {
 	}
 	if found.Source != string(assignment.SourceDirect) {
 		t.Fatalf("任务列表应直接读出 direct 来源，got %q", found.Source)
+	}
+	// 模板的批次约束随触发复制进新批次：这一批的任务从第一次推理起就带着它
+	if asg.Constraints != "只在工作时间操作" {
+		t.Fatalf("克隆的 assignment 应带上模板的批次约束，got %q", asg.Constraints)
 	}
 
 	runs, err := r.AgentRuns.ListByTask(ctx, found.ID, 10)

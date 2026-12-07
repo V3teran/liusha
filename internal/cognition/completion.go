@@ -16,7 +16,8 @@ import (
 // CompletionDetector 判定一次 run 何时结束。按优先级：
 //  1. 人工中止（终止、暂停退出共用此通道）
 //  2. 规划者宣告收敛（Converge，直接调用）
-//  3. 动作预算用尽（执行过的动作数达到上限；0 = 不限）
+//  3. 规划者判定只剩等人批准的事（Park，直接调用）：本轮运行停驻
+//  4. 动作预算用尽（执行过的动作数达到上限；0 = 不限）——待批准的事不再等，随任务结束收回
 //
 // 另有两条旁路立即结束：agent 致命失败（Fail）与 run 被打断（ctx 取消）。动作预算
 // 与报告统计都从图上计数，不依赖事件总线。
@@ -35,6 +36,8 @@ type CompletionDetector struct {
 	abortReason atomic.Pointer[string]
 	// converged 非 nil 即规划者已宣告收敛（无新方向且图上无未完结工作）。
 	converged atomic.Pointer[convergence]
+	// parked 非 nil 即规划者判定图上只剩等人批准的事，指向原因。
+	parked atomic.Pointer[string]
 	// wake 让控制信号（收敛）立即触发完成判定，不等定时兜底检查。
 	wake chan struct{}
 
@@ -134,7 +137,13 @@ func (d *CompletionDetector) checkCompletion() (Result, bool) {
 		return res, true
 	}
 
-	// 3. 动作预算：执行者在派发处封顶（不再认领新动作），检测器等已认领的执行中动作与
+	// 3. 停驻（规划者判定只剩等人批准的事）：本轮运行结束，任务保持进行中，人的决定再唤醒
+	if p := d.parked.Load(); p != nil {
+		d.logger.Info().Str("reason", *p).Msg("只剩等人批准的事，本轮运行停驻")
+		return d.makeResult(StopReasonAwaitingApproval), true
+	}
+
+	// 4. 动作预算：执行者在派发处封顶（不再认领新动作），检测器等已认领的执行中动作与
 	//    待验证假设全部落定后再按预算收尾——否则最后一批刚开跑的动作会被半途腰斩，已上报
 	//    的假设也会在任务 completed 后永久悬空。
 	if d.maxActions > 0 {
@@ -194,6 +203,16 @@ const StopReasonConverged = "task_converged"
 // 收敛决定任务结束，是控制信号：直接调用不会丢失，事件总线满即丢弃的语义不适合它。
 func (d *CompletionDetector) Converge(reason string, basis explorationgraph.GoalBasis) {
 	d.converged.Store(&convergence{reason: reason, basis: basis})
+	d.nudge()
+}
+
+// StopReasonAwaitingApproval 是本轮运行停驻的停止原因：图上只剩等人批准的事（待批准的动作或
+// 假设），智能体无事可做。任务保持进行中，恢复监控不重投，人的决定再唤醒它。
+const StopReasonAwaitingApproval = "awaiting_approval"
+
+// Park 由规划者在「没有新动作、图上只剩等人批准的事」时直接调用：结束本轮运行。
+func (d *CompletionDetector) Park(reason string) {
+	d.parked.Store(&reason)
 	d.nudge()
 }
 

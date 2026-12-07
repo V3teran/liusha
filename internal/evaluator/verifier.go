@@ -35,6 +35,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
+	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/repro"
 )
 
@@ -43,7 +44,7 @@ import (
 //
 // 图的写权限不变式：planner 写 objective/action，executor 写 observation，
 // evaluator 只**新建** result（晋升）；对既有假设节点仅做 metadata 验证标记
-// （verification_status + refute_reason），不新建节点。复放证据不走图——
+// （verification_status + 证伪或无定论的原因），不新建节点。复放证据不走图——
 // 落 exploration_verification 审计链。ListResults 供晋升前的语义去重对照；GetNode 与
 // ConfirmingVerification 供交付按结果节点重建载荷（折叠到既有结果时交付的是那条结果自己的）。
 type graphStore interface {
@@ -79,6 +80,9 @@ type ClaimSink interface {
 // 目标不可达分别包装成 ErrInvalidRecipe / ErrTargetUnreachable。
 type Replayer interface {
 	Replay(ctx context.Context, repro json.RawMessage) (Result, error)
+	// Operations 说出一次重放会对外做哪些操作（配方里的每个请求一件）：机器预跑与评估者的重放
+	// 之前据它过审批的门。配方取不出来时返回 ErrInvalidRecipe。
+	Operations(repro json.RawMessage) ([]registry.Operation, error)
 }
 
 // Result 是一次复现采集的客观证据（机器不判定坐实——语义判定权全在 LLMJudge）。
@@ -95,6 +99,10 @@ type Claim struct {
 	Repro    json.RawMessage // 复现配方（信封）
 	Content  json.RawMessage // 坐实后写入结果节点的载荷（statement/impact/suggestion，与假设同名）
 	Priority string          // 优先级（取假设节点的）
+	// ApprovalID 是假设上最近一次审批：验证要做的一步被拦下、人批准之后回到待验证的假设带着它。
+	ApprovalID string
+	// Resume 是取走的那次决定与判定被拦下时存下的断点：判定从断点继续（nil = 从头判定）。
+	Resume *explorationgraph.Resumption
 }
 
 // Verdict 是 LLM 判定的两态结论字面量。
@@ -131,14 +139,21 @@ const (
 // 反驳原因（refute_reason）：区分"证据没拿到"与"拿到了证据但主张不成立"——
 // planner 据此决定是换配方重试还是方向作废，两者处置不同。
 //
-// 前三种既可由机器（护栏、质量门）判出，也可由评估者在判定里给出；后两种只属于复现通道
-// 与评估环节，评估者不能给出。
+// 前三种既可由机器（护栏、质量门）判出，也可由评估者在判定里给出；最后一种只属于复现通道，
+// 评估者不能给出。
 const (
 	RefuteNotReproducible         = "not_reproducible"          // 证据没拿到：断言未命中、复放失败或评估者取证不足——主张未被否定，可换配方重试
 	RefuteClaimInvalid            = "claim_invalid"             // 主张不成立：证据到手但不支持主张——方向作废
 	RefuteAssertNotDiscriminative = "assert_not_discriminative" // 断言无鉴别力：命中的特征在正常情况下也出现，配方构不成证据——须换断言重提
 	RefuteInvalidRecipe           = "invalid_recipe"            // 确定性配方缺陷：重放必然同样失败，快速终局出圈
-	RefuteJudgeUnavailable        = "judge_unavailable"         // 评估者不可用耗尽（LLM 调用/输出解析反复失败）——配方未必有错，方向可重试
+)
+
+// 无定论的原因（inconclusive_reason）：主张没有被检验，既不是真也不是假。
+const (
+	// InconclusiveJudgeUnavailable：评估者不可用耗尽（LLM 调用 / 输出解析反复失败）——判定这一环
+	// 没跑通，方向可重试。另一种无定论原因：验证要做的一步被人驳回
+	// （explorationgraph.InconclusiveNotApproved）。
+	InconclusiveJudgeUnavailable = "judge_unavailable"
 )
 
 // judgeRefuteReason 把评估者给出的反驳原因归一为落标值：只接受判定层面的三种原因；缺失或
@@ -157,8 +172,8 @@ func (g *PromotionGate) judgeRefuteReason(nodeID, given string) string {
 
 // ErrJudgeUnavailable 标记评估者侧的基础设施失败（LLM 调用失败/终稿
 // 解析失败）——与配方损坏性质不同：机器重放可能全部通过、主张真实成立，
-// 只是判定这一环没跑通。耗尽重试后以 RefuteJudgeUnavailable 出圈而非
-// invalid_recipe，planner 的 refuted 视野据此把方向视为可重试而非配方作废
+// 只是判定这一环没跑通。耗尽重试后以无定论（InconclusiveJudgeUnavailable）出圈，
+// 不按证伪处理：planner 据此把方向视为可重试，经验沉淀也不把它当作走错的弯路
 // （实测：断言全过 + 判定散文写明 confirmed 0.99 的真实主张被误标
 // invalid_recipe/refuted 出圈）。
 var ErrJudgeUnavailable = errors.New("评估者不可用")
@@ -344,9 +359,9 @@ func (g *PromotionGate) Promote(ctx context.Context, a Claim) (*explorationgraph
 	// 为前置）。同一主张的结果被并行的验证先建出时，改为折叠到那条结果上重新落定。
 	if verdict.Verdict == VerdictRefuted {
 		mark := hypothesisMark{
-			status:       explorationgraph.VerificationRefuted,
-			refuteReason: g.judgeRefuteReason(a.NodeID, verdict.RefuteReason),
-			refuteDetail: verdict.Reasoning,
+			status: explorationgraph.VerificationRefuted,
+			reason: g.judgeRefuteReason(a.NodeID, verdict.RefuteReason),
+			detail: verdict.Reasoning,
 		}
 		_, err := g.settle(ctx, a, mark, evaluation, final.DurationMs, nil, "")
 		return nil, err
@@ -608,8 +623,8 @@ func (g *PromotionGate) refuteByQualityGate(ctx context.Context, a Claim, cause 
 		"phase":             "prerun",
 	})
 	if _, err := g.settle(ctx, a, hypothesisMark{
-		status:       explorationgraph.VerificationRefuted,
-		refuteReason: RefuteAssertNotDiscriminative,
+		status: explorationgraph.VerificationRefuted,
+		reason: RefuteAssertNotDiscriminative,
 	}, evaluation, 0, nil, ""); err != nil {
 		return nil, err
 	}
@@ -628,8 +643,8 @@ func (g *PromotionGate) refuteEarly(ctx context.Context, a Claim, res Result, re
 	const reasoning = "机器护栏：复现断言全部未命中（配方声称的特征未出现），无支持坐实的证据，不经评估者直接证伪"
 	evaluation := withReplayLog(res.Evidence, g.verificationTier(a.Repro), VerdictRefuted, reasoning, replays)
 	_, err := g.settle(ctx, a, hypothesisMark{
-		status:       explorationgraph.VerificationRefuted,
-		refuteReason: RefuteNotReproducible,
+		status: explorationgraph.VerificationRefuted,
+		reason: RefuteNotReproducible,
 	}, evaluation, res.DurationMs, nil, "")
 	return nil, err
 }

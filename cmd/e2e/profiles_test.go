@@ -77,10 +77,21 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
-// 简报里写的是运行者给出的靶机地址，不带任何写死的地址。
+// 简报里写的是运行者给出的靶机地址，不带任何写死的地址。自有流程的剧本没有 profile.brief（简报由
+// 它的流程在下发时生成），带着也不会被用到。
 func TestBriefUsesTarget(t *testing.T) {
+	briefs := map[string]func(string) string{"approval": approvalBrief}
 	for name, p := range profiles {
-		b := p.brief("http://127.0.0.1:34280")
+		if p.play != nil {
+			if p.brief != nil {
+				t.Errorf("%s 有自己的流程，profile.brief 不会被用到", name)
+			}
+			continue
+		}
+		briefs[name] = p.brief
+	}
+	for name, brief := range briefs {
+		b := brief("http://127.0.0.1:34280")
 		if !strings.Contains(b, "http://127.0.0.1:34280/login.php") {
 			t.Errorf("%s 的简报应指向给出的靶机: %s", name, b)
 		}
