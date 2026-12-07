@@ -4,7 +4,7 @@ import type { NodeProps } from '@xyflow/react'
 import type { ApprovalRecord } from '@/api/governance'
 import type { GraphNode, LeadSpec } from '@/api/explorationgraph'
 import type { ExplorationFlowNode, ExplorationNodeData } from '../layout'
-import { LEAD_ACCENT } from '../kindTheme'
+import { APPROVAL_ACCENT, LEAD_ACCENT } from '../kindTheme'
 
 // 连线端点要在 React Flow 的节点上下文里才能渲染，这里只看卡片本身
 vi.mock('@xyflow/react', async (importOriginal) => {
@@ -143,8 +143,8 @@ describe('ExplorationNodeCard 的结果类型标签', () => {
   })
 })
 
-// 审批标记：等人批准的卡片四边警示色粗虚线、右上角等人批准的圆牌；人决定之后粗虚线撤掉、换灰色的
-// 留痕；审批已收回的不留任何标记。
+// 审批标记：一只手掌骑在卡片右上角，卡片四边一条与它同色的粗虚线；三态只换颜色——黄 = 等人批准，
+// 绿 = 人已批准，红 = 人已驳回（APPROVAL_ACCENT）。审批已收回的不留任何标记。
 describe('ExplorationNodeCard 的审批标记', () => {
   const approval = (over: Partial<ApprovalRecord>): ApprovalRecord =>
     ({
@@ -172,14 +172,21 @@ describe('ExplorationNodeCard 的审批标记', () => {
       ...over,
     }) as GraphNode
   const markOf = (container: HTMLElement) => container.querySelector('.exp-card-mark') as HTMLElement | null
+  // 卡片把自己这一态的颜色写给描边（--exp-approval）；标记上的 data-approval 是它自己的状态
+  const accentOf = (card: HTMLElement) => card.style.getPropertyValue('--exp-approval').trim()
 
-  it('等人批准的动作：警示色粗虚线描边 + 右上角等人批准的标记（卡片外面），头部给它让位', () => {
+  it('等人批准的动作：黄色（警示色）的粗虚线描边 + 右上角同一色的手掌标记（卡片外面），头部给它让位', () => {
     const { card, container } = renderCard(action({ state: 'awaiting_approval', approval: approval({}) }))
 
-    expect(card.classList.contains('exp-card-awaiting')).toBe(true)
+    expect(card.classList.contains('exp-card-approval')).toBe(true)
+    expect(accentOf(card)).toBe(APPROVAL_ACCENT.pending)
+    expect(APPROVAL_ACCENT.pending).toBe('var(--status-warning)')
     const mark = markOf(container)
     expect(mark).not.toBeNull()
     expect(card.contains(mark)).toBe(false)
+    expect(mark!.dataset.approval).toBe('pending')
+    // 圆牌；等人批准的标记在无关节点退到背景时也不退
+    expect(mark!.classList.contains('rounded-full')).toBe(true)
     expect(mark!.classList.contains('exp-card-mark-awaiting')).toBe(true)
     expect(mark!.querySelector('.lucide-hand')).not.toBeNull()
     // 读屏读到「审批（等人批准）」；卡片上的状态点是「待批准」
@@ -197,12 +204,13 @@ describe('ExplorationNodeCard 的审批标记', () => {
       hypothesis({ verification_status: 'awaiting_approval', approval: approval({ subject: 'claim', requested_by: 'evaluator' }) }),
     )
 
-    expect(card.classList.contains('exp-card-awaiting')).toBe(true)
+    expect(card.classList.contains('exp-card-approval')).toBe(true)
+    expect(accentOf(card)).toBe(APPROVAL_ACCENT.pending)
     expect(markOf(container)).not.toBeNull()
     expect((markOf(container)!.getAttribute('title') ?? '')).toContain('这份复现配方')
   })
 
-  it('人已批准：粗虚线撤掉，角上换成带勾的留痕；悬停说明写规则、谁在何时决定、批注（决定人不带 user: 前缀）', () => {
+  it('人已批准：还是那只手掌与那条粗虚线，换成绿色；悬停说明写规则、谁在何时决定、批注（决定人不带 user: 前缀）', () => {
     const { card, container } = renderCard(
       action({
         state: 'running',
@@ -210,9 +218,13 @@ describe('ExplorationNodeCard 的审批标记', () => {
       }),
     )
 
-    expect(card.classList.contains('exp-card-awaiting')).toBe(false)
+    expect(card.classList.contains('exp-card-approval')).toBe(true)
+    expect(accentOf(card)).toBe(APPROVAL_ACCENT.approved)
+    expect(APPROVAL_ACCENT.approved).toBe('var(--status-success)')
     const mark = markOf(container)
-    expect(mark!.querySelector('.lucide-user-round-check')).not.toBeNull()
+    expect(mark!.dataset.approval).toBe('approved')
+    expect(mark!.querySelector('.lucide-hand')).not.toBeNull()
+    // 不再等人：无关节点退到背景时它跟着退
     expect(mark!.classList.contains('exp-card-mark-awaiting')).toBe(false)
     expect(screen.getByText('审批（人已批准）')).toBeTruthy()
     const title = mark!.getAttribute('title') ?? ''
@@ -222,21 +234,25 @@ describe('ExplorationNodeCard 的审批标记', () => {
     expect(title).toContain('批注：只改这一条')
   })
 
-  it('人已驳回：带叉的留痕；悬停说明写这一次调用不执行、动作的其余部分照做，与人的理由', () => {
+  it('人已驳回：换成红色；悬停说明写这一次调用不执行、动作的其余部分照做，与人的理由', () => {
     const { card, container } = renderCard(
       action({ state: 'open', approval: approval({ status: 'rejected', decided_by: 'user:admin', note: '不允许改生产数据' }) }),
     )
 
-    expect(card.classList.contains('exp-card-awaiting')).toBe(false)
+    expect(card.classList.contains('exp-card-approval')).toBe(true)
+    expect(accentOf(card)).toBe(APPROVAL_ACCENT.rejected)
+    expect(APPROVAL_ACCENT.rejected).toBe('var(--status-error)')
     const mark = markOf(container)
-    expect(mark!.querySelector('.lucide-user-round-x')).not.toBeNull()
+    expect(mark!.dataset.approval).toBe('rejected')
+    expect(mark!.querySelector('.lucide-hand')).not.toBeNull()
+    expect(mark!.classList.contains('exp-card-mark-awaiting')).toBe(false)
     expect(screen.getByText('审批（人已驳回）')).toBeTruthy()
     const title = mark!.getAttribute('title') ?? ''
     expect(title).toContain('人已驳回——这次调用不执行')
     expect(title).toContain('理由：不允许改生产数据')
   })
 
-  it('人已驳回的假设：留痕写明不复现、假设落为无定论', () => {
+  it('人已驳回的假设：悬停说明写明不复现、假设落为无定论', () => {
     const { container } = renderCard(
       hypothesis({
         verification_status: 'inconclusive',
@@ -249,14 +265,16 @@ describe('ExplorationNodeCard 的审批标记', () => {
   it('审批已收回（目标调整、方向关闭、任务结束）：不留任何标记，也不占角上的位置', () => {
     const { card, container } = renderCard(action({ state: 'aborted', approval: approval({ status: 'withdrawn' }) }))
 
-    expect(card.classList.contains('exp-card-awaiting')).toBe(false)
+    expect(card.classList.contains('exp-card-approval')).toBe(false)
+    expect(accentOf(card)).toBe('')
     expect(markOf(container)).toBeNull()
     expect(card.firstElementChild?.className).toContain('pr-3')
   })
 
   it('没申请过审批的节点：没有标记也没有粗虚线', () => {
     const { card, container } = renderCard(action({ state: 'open' }))
-    expect(card.classList.contains('exp-card-awaiting')).toBe(false)
+    expect(card.classList.contains('exp-card-approval')).toBe(false)
+    expect(accentOf(card)).toBe('')
     expect(markOf(container)).toBeNull()
   })
 })

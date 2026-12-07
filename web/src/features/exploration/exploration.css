@@ -84,7 +84,7 @@
   opacity: 0;
 }
 
-/* 角标（线索的脚印、审批的留痕）在卡片外面（见下方 .exp-card-mark）：无关的节点退到背景时
+/* 角标（线索的脚印、审批的手掌）在卡片外面（见下方 .exp-card-mark）：无关的节点退到背景时
    随卡片一起退去，悬停时一起回来 */
 .react-flow__node.exp-dimmed > .exp-card-mark {
   display: none;
@@ -191,17 +191,18 @@
   }
 }
 
-/* 待批准（智能体申请了人工批准，等人决定）：四边一条警示色的粗虚线——在等人，不是在跑，不用
-   动画；虚线与线索的实线描边分得开，不靠颜色也认得出。选中、来路、无关三个状态自己描边，
-   粗虚线让位回到与别的卡片相同的 1px 实线（选中与来路用 !important 改颜色，这里只让宽度与
-   线型）；「要我处理」这件事由角上的审批标记（ApprovalMark）继续说，不随描边一起消失。 */
-.exp-card-awaiting {
+/* 审批过的节点（智能体申请过人工批准）：四边一条粗虚线，与角上的审批标记同色（颜色由卡片写入
+   的 --exp-approval 决定：黄 = 等人批准，绿 = 人已批准，红 = 人已驳回）。静止不用动画——等人
+   不是在跑；虚线与线索的实线描边分得开，不靠颜色也认得出这是审批。选中、来路、无关三个状态
+   自己描边，粗虚线让位回到与别的卡片相同的 1px 实线（选中与来路用 !important 改颜色，这里只让
+   宽度与线型）；等人批准的那一枚另有角上的标记继续说「要我处理」，不随描边一起消失。 */
+.exp-card-approval {
   border-width: 3px;
   border-style: dashed;
-  border-color: var(--status-warning);
+  border-color: var(--exp-approval);
 }
 
-.react-flow__node:is(.exp-path, .exp-selected, .exp-dimmed) .exp-card-awaiting {
+.react-flow__node:is(.exp-path, .exp-selected, .exp-dimmed) .exp-card-approval {
   border-width: 1px;
   border-style: solid;
 }

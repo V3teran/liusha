@@ -189,6 +189,17 @@ export function rejectionScope(node: GraphNode): 'step' | 'lead' | null {
 export type ApprovalMarkState = 'pending' | 'approved' | 'rejected'
 
 /**
+ * 审批三态的颜色：角上的标记（圆牌的环与手掌）与卡片的描边都取它，同态同色——黄 = 等人批准，
+ * 绿 = 人已批准，红 = 人已驳回。图上只认这一种标记（一只手掌），是哪一态看颜色；走语义 token，
+ * 随主题。
+ */
+export const APPROVAL_ACCENT: Record<ApprovalMarkState, string> = {
+  pending: 'var(--status-warning)',
+  approved: 'var(--status-success)',
+  rejected: 'var(--status-error)',
+}
+
+/**
  * 节点此刻是否在等人批准：动作看状态，假设看验证状态（复现配方要先经人批准）。图上凡是
  * 「待批准」的节点都由它判定——卡片的标记、状态筛选的计数与过滤同一个口径。
  */
@@ -197,10 +208,10 @@ export function awaitingApproval(node: GraphNode): boolean {
 }
 
 /**
- * 节点身上审批标记的状态（卡片上的标记见 ExplorationNodeCard）。等不等批准看节点自己
+ * 节点身上审批标记的状态（卡片上的标记见 ApprovalMark）。等不等批准看节点自己
  * （awaitingApproval）；人决定过没有、决定是什么看节点最近一次的审批（图接口带出）。
  * 已收回的不留标记：节点经别的路径离开了待批准（目标调整、方向关闭、任务结束），人没有
- * 看过它，谈不上审过。
+ * 看过它，谈不上审过。颜色见 APPROVAL_ACCENT。
  */
 export function approvalMark(node: GraphNode): ApprovalMarkState | null {
   if (awaitingApproval(node)) return 'pending'

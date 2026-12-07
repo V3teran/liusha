@@ -17,16 +17,17 @@
  * 裁切溢出内容，脚印要探出角上。描边与脚印的颜色由卡片写入的 --exp-lead 决定。关闭的类别与
  * 理由在详情面板。
  *
- * 审批的标记骑在同一个角上（ApprovalMark）：等人批准时卡片四边一条警示色粗虚线（.exp-card-
- * awaiting）+ 琥珀圆牌上的手掌，无关节点退到背景时它也不退；人决定之后粗虚线撤掉，角上换成
- * 灰色的留痕（带勾 = 批准、带叉 = 驳回）。线索只落在事实观察上、审批只落在动作与假设上，两个
- * 标记不会同时出现。
+ * 审批的标记骑在同一个角上（ApprovalMark）：一只手掌，三种状态同一个图形、只换颜色——黄 =
+ * 等人批准，绿 = 人已批准，红 = 人已驳回（APPROVAL_ACCENT）；卡片四边一条同色的粗虚线
+ * （.exp-card-approval）。等人批准的那一枚无关节点退到背景时也不退。线索只落在事实观察上、
+ * 审批只落在动作与假设上，两个标记不会同时出现。
  */
 
 import { memo, type CSSProperties } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { cn } from '@/lib/utils'
 import {
+  APPROVAL_ACCENT,
   approvalHint,
   approvalMark,
   kindProfile,
@@ -38,7 +39,7 @@ import {
 } from '../kindTheme'
 import type { ExplorationFlowNode } from '../layout'
 import { LeadMarkActive, LeadMarkFollowed, LeadMark } from '../LeadMark'
-import { ApprovalMarkApproved, ApprovalMarkPending, ApprovalMarkRejected } from '../ApprovalMark'
+import { ApprovalMark } from '../ApprovalMark'
 
 export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode>) => {
   const { node } = data
@@ -68,7 +69,7 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
           'pl-3 shadow-xs transition-[background-color,border-color,box-shadow] duration-150',
           'hover:border-border-strong hover:shadow-md',
           node.state === 'running' && 'exp-card-running',
-          approval === 'pending' && 'exp-card-awaiting',
+          approval !== null && 'exp-card-approval',
           leadState === 'idle' && 'exp-card-lead',
           leadState === 'active' && 'exp-card-lead-active',
           leadState === 'walked' && 'exp-card-lead-followed',
@@ -80,6 +81,8 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
             // 描边与脚印永远同色：待深挖取线索的暖橙，跟进中取跟进连线的青，已走过取中性灰
             '--exp-lead':
               leadState === 'active' ? PURSUES_ACCENT : leadState === 'walked' ? 'var(--text)' : LEAD_ACCENT,
+            // 审批的描边与手掌同色：三态只换颜色（见 APPROVAL_ACCENT）
+            '--exp-approval': approval ? APPROVAL_ACCENT[approval] : undefined,
           } as CSSProperties
         }
       >
@@ -140,9 +143,7 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
       {leadState === 'idle' && <LeadMark title={leadHint({ closed: false, detail: '', spec: chips.lead!.spec })} />}
       {leadState === 'active' && <LeadMarkActive title={leadHint({ closed: false, detail: '', spec: chips.lead!.spec })} />}
       {leadState === 'walked' && <LeadMarkFollowed title={`已走过的线索（${chips.lead!.detail}）`} />}
-      {approval === 'pending' && <ApprovalMarkPending title={approvalTitle} />}
-      {approval === 'approved' && <ApprovalMarkApproved title={approvalTitle} />}
-      {approval === 'rejected' && <ApprovalMarkRejected title={approvalTitle} />}
+      {approval !== null && <ApprovalMark state={approval} title={approvalTitle} />}
     </>
   )
 })
