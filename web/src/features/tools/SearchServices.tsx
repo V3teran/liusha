@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowDown, ArrowUp, Plus } from 'lucide-react'
+import { ArrowDown, ArrowUp, ExternalLink, Pencil, Plus, Trash2 } from 'lucide-react'
 import { ApiError, errorText } from '@/api/client'
 import type {
   SearchDiagnosis,
@@ -8,6 +8,7 @@ import type {
   SearchServiceDraft,
   SearchTarget,
 } from '@/api/searchServices'
+import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { confirmAction } from '@/components/ui/confirm'
 import { ErrorState } from '@/components/ui/ErrorState'
@@ -15,7 +16,9 @@ import { InlineError } from '@/components/ui/InlineError'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { Select } from '@/components/ui/Select'
 import { Switch } from '@/components/ui/Switch'
+import { FIELD_LABEL_CLASS, INPUT_CLASS } from '@/components/ui/control'
 import { toast } from '@/components/ui/toast'
+import { cn } from '@/lib/utils'
 import {
   useCreateSearchService,
   useDeleteSearchService,
@@ -25,30 +28,31 @@ import {
   useUpdateSearchService,
 } from './useSearchServiceQueries'
 
-const INPUT_CLS =
-  'w-full rounded-md border border-border bg-surface-2 px-3 py-2 font-mono text-sm text-text placeholder:text-text-tertiary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent'
+// 搜索服务（「工具」页检索工具详情里的一张卡）：检索 target 的服务按顺序接入，一次检索从第一个开始，
+// 暂时不可用或接入有误就换下一个。列表行与模型页同一套样式：一行一个服务，点「编辑」在行内展开表单。
+// 每个服务可测试、启停、调整顺序；保存后下一轮运行即生效。
 
 // 各协议的接入提示（协议清单与缺省地址由后端给出，这里只补一句部署方容易漏的事）。
 const PROTOCOL_HINT: Record<string, string> = {
   searxng_search: '实例要开放 JSON 输出：在 settings.yml 的 search.formats 里加上 json。',
   duckduckgo_html_search: '国内直连不上，填代理。',
-  github_code_search: '令牌在 GitHub 的 Settings → Developer settings → Personal access tokens 生成，不需要勾选任何权限。',
 }
+
+// GitHub 令牌的生成页（细粒度令牌）。
+const GITHUB_TOKEN_URL = 'https://github.com/settings/personal-access-tokens/new'
 
 // 没有接入时的说明（按检索对象）。
 const EMPTY_HINT: Record<SearchTarget, string> = {
   web: '还没有接入：web_search 不可用。',
-  code: '还没有接入：code_search 不可用。添加「GitHub 代码」并填写令牌。',
+  code: '还没有接入：code_search 不可用。点「添加」，填入 GitHub 令牌。',
 }
 
-/** 协议在选择框里的写法：不要密钥的注明。 */
-function protocolOption(p: SearchProtocol): string {
-  if (p.key_required) return p.label
-  return p.scraped ? `${p.label}（不要密钥）` : `${p.label}（自建）`
+/** 协议的接入方式：页面上的徽章与选择框里的注明。 */
+function protocolKind(p: Pick<SearchProtocol, 'key_required' | 'scraped' | 'target'>): string {
+  if (p.key_required) return p.target === 'code' ? '需令牌' : '需密钥'
+  return p.scraped ? '免密钥' : '自建'
 }
 
-// 搜索服务（「工具」页检索工具详情里）：检索 target 的服务按顺序接入，一次检索从第一个开始，暂时
-// 不可用或接入有误就换下一个。每个服务可测试、启停、调整顺序；保存后下一轮运行即生效。
 export function SearchServices({ target }: { target: SearchTarget }) {
   const { data, isLoading, isError, error, refetch } = useSearchServices()
   const reorder = useReorderSearchServices()
@@ -59,13 +63,14 @@ export function SearchServices({ target }: { target: SearchTarget }) {
   const all = data?.services ?? []
   const services = all.filter((s) => s.target === target)
   const protocols = (data?.protocols ?? []).filter((p) => p.target === target)
+  const busy = reorder.isPending || remove.isPending || update.isPending
 
   // 只调整这一组的先后：别的检索对象的服务留在原位，整体顺序一并交给后端
   const move = (index: number, delta: number) => {
-    const target = index + delta
-    if (target < 0 || target >= services.length) return
+    const to = index + delta
+    if (to < 0 || to >= services.length) return
     const group = services.map((s) => s.id)
-    ;[group[index], group[target]] = [group[target], group[index]]
+    ;[group[index], group[to]] = [group[to], group[index]]
     const mine = new Set(group)
     let next = 0
     const ids = all.map((s) => (mine.has(s.id) ? group[next++] : s.id))
@@ -94,36 +99,40 @@ export function SearchServices({ target }: { target: SearchTarget }) {
   }
 
   return (
-    <section aria-label="搜索服务">
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <p className="text-xs font-medium text-text-secondary">搜索服务</p>
-        {editing !== 'new' && protocols.length > 0 && (
-          <Button size="xs" variant="ghost" onClick={() => setEditing('new')}>
+    <section aria-label="搜索服务" className="overflow-hidden rounded-xl border border-border bg-surface">
+      <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold text-text">搜索服务</h3>
+          <p className="mt-0.5 text-xs text-text-tertiary">按顺序尝试，前一个不可用时自动换下一个；保存后下一轮运行生效。</p>
+        </div>
+        {protocols.length > 0 && (
+          <Button size="sm" variant="secondary" disabled={editing === 'new'} onClick={() => setEditing('new')}>
             <Plus />
             添加
           </Button>
         )}
       </div>
-      <p className="mb-2 text-xs text-text-tertiary">按顺序尝试，前一个不可用时自动换下一个。保存后下一轮运行生效。</p>
       {isLoading ? (
-        <LoadingState className="py-6" />
+        <LoadingState className="py-8" />
       ) : isError ? (
         <ErrorState message={errorText(error, '读取搜索服务失败')} onRetry={() => void refetch()} />
       ) : (
-        <div className="flex flex-col gap-2">
+        <ul className="divide-y divide-border">
           {services.length === 0 && editing !== 'new' && (
-            <p className="rounded-md border border-dashed border-border px-3 py-3 text-xs text-text-secondary">{EMPTY_HINT[target]}</p>
+            <li className="px-4 py-6 text-center text-xs text-text-secondary">{EMPTY_HINT[target]}</li>
           )}
           {services.map((s, i) =>
             editing === s.id ? (
-              <ServiceEditor key={s.id} protocols={protocols} service={s} onDone={() => setEditing(null)} />
+              <li key={s.id}>
+                <ServiceEditor protocols={protocols} service={s} onDone={() => setEditing(null)} />
+              </li>
             ) : (
               <ServiceRow
                 key={s.id}
                 service={s}
                 index={i}
                 last={i === services.length - 1}
-                busy={reorder.isPending || remove.isPending || update.isPending}
+                busy={busy}
                 onMove={(d) => move(i, d)}
                 onToggle={(v) => toggle(s, v)}
                 onEdit={() => setEditing(s.id)}
@@ -131,8 +140,12 @@ export function SearchServices({ target }: { target: SearchTarget }) {
               />
             ),
           )}
-          {editing === 'new' && <ServiceEditor protocols={protocols} service={null} onDone={() => setEditing(null)} />}
-        </div>
+          {editing === 'new' && (
+            <li>
+              <ServiceEditor protocols={protocols} service={null} onDone={() => setEditing(null)} />
+            </li>
+          )}
+        </ul>
       )}
     </section>
   )
@@ -159,6 +172,8 @@ function ServiceRow({
 }) {
   const diagnose = useDiagnoseSearchService()
   const [result, setResult] = useState<SearchDiagnosis | null>(null)
+  const { data } = useSearchServices()
+  const spec = data?.protocols.find((p) => p.protocol === s.protocol)
   const onTest = () => {
     setResult(null)
     diagnose.mutate(
@@ -167,48 +182,57 @@ function ServiceRow({
     )
   }
   return (
-    <div
-      aria-label={`搜索服务 ${index + 1}：${s.label}`}
-      className={'rounded-md border border-border px-3 py-2 ' + (s.enabled ? '' : 'opacity-60')}
-    >
-      <div className="flex items-center gap-2">
-        <span className="w-5 flex-shrink-0 text-xs tabular-nums text-text-tertiary">{index + 1}</span>
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-text">{s.label}</p>
-          <p className="truncate font-mono text-xs text-text-secondary" title={s.endpoint}>
+    <li aria-label={`搜索服务 ${index + 1}：${s.label}`} className="group px-4 py-3">
+      <div className="flex items-start gap-3">
+        <span className="mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-surface-2 text-[11px] tabular-nums text-text-secondary">
+          {index + 1}
+        </span>
+        <div className={cn('min-w-0 flex-1', !s.enabled && 'opacity-55')}>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-sm font-medium text-text">{s.label}</span>
+            {spec && (
+              <Badge variant="outline" size="sm">
+                {protocolKind(spec)}
+              </Badge>
+            )}
+          </div>
+          <p className="mt-0.5 truncate font-mono text-xs text-text-tertiary" title={s.endpoint}>
             {s.endpoint}
           </p>
-          <p className="text-xs text-text-tertiary">
-            {s.key_present ? `密钥 ····${s.key_last4}` : '未设密钥'}
-            {s.proxy && <span className="ml-2 font-mono">{`代理 ${s.proxy}`}</span>}
-          </p>
+          {(s.key_present || s.proxy) && (
+            <p className="mt-1 flex flex-wrap gap-x-3 font-mono text-xs text-text-secondary">
+              {s.key_present && <span>{`密钥 ····${s.key_last4}`}</span>}
+              {s.proxy && <span>{`代理 ${s.proxy}`}</span>}
+            </p>
+          )}
         </div>
-        <Switch
-          checked={s.enabled}
-          disabled={busy}
-          onCheckedChange={onToggle}
-          aria-label={`${s.enabled ? '停用' : '启用'} ${s.label}`}
-        />
+        <div className="flex flex-shrink-0 items-center gap-0.5">
+          <Button size="xs" variant="ghost" disabled={busy || index === 0} onClick={() => onMove(-1)} aria-label="上移">
+            <ArrowUp />
+          </Button>
+          <Button size="xs" variant="ghost" disabled={busy || last} onClick={() => onMove(1)} aria-label="下移">
+            <ArrowDown />
+          </Button>
+          <Button size="xs" variant="ghost" disabled={diagnose.isPending} onClick={onTest} aria-label="测试">
+            {diagnose.isPending ? '测试中…' : '测试'}
+          </Button>
+          <Button size="xs" variant="ghost" disabled={busy} onClick={onEdit} aria-label="编辑">
+            <Pencil />
+          </Button>
+          <Button size="xs" variant="ghost" disabled={busy} onClick={onDelete} aria-label="删除">
+            <Trash2 />
+          </Button>
+          <Switch
+            className="ml-1.5"
+            checked={s.enabled}
+            disabled={busy}
+            onCheckedChange={onToggle}
+            aria-label={`${s.enabled ? '停用' : '启用'} ${s.label}`}
+          />
+        </div>
       </div>
-      <div className="mt-2 flex flex-wrap items-center justify-end gap-1">
-        <Button size="xs" variant="ghost" disabled={busy || index === 0} onClick={() => onMove(-1)} aria-label="上移">
-          <ArrowUp />
-        </Button>
-        <Button size="xs" variant="ghost" disabled={busy || last} onClick={() => onMove(1)} aria-label="下移">
-          <ArrowDown />
-        </Button>
-        <Button size="xs" variant="ghost" disabled={diagnose.isPending} onClick={onTest}>
-          {diagnose.isPending ? '测试中…' : '测试'}
-        </Button>
-        <Button size="xs" variant="ghost" disabled={busy} onClick={onEdit}>
-          编辑
-        </Button>
-        <Button size="xs" variant="ghost" disabled={busy} onClick={onDelete}>
-          删除
-        </Button>
-      </div>
-      {result && <DiagnosisLine result={result} />}
-    </div>
+      {result && <DiagnosisLine result={result} className="ml-8" />}
+    </li>
   )
 }
 
@@ -234,6 +258,8 @@ function ServiceEditor({
   const [result, setResult] = useState<SearchDiagnosis | null>(null)
 
   const spec = protocols.find((p) => p.protocol === protocol)
+  const isCode = spec?.target === 'code'
+  const keyWord = isCode ? '令牌' : '密钥'
   const busy = create.isPending || update.isPending || diagnose.isPending
   // 已存的密钥属于原来那家服务：换了协议就不再沿用（后端同样不会把它带去新的服务）
   const storedKeyUsable = !!service?.key_present && service.protocol === protocol && !clearKey
@@ -277,80 +303,84 @@ function ServiceEditor({
   }
 
   return (
-    <div className="flex flex-col gap-3 rounded-md border border-accent/40 px-3 py-3" aria-label={service ? '编辑搜索服务' : '添加搜索服务'}>
-      <label className="flex flex-col gap-1.5 text-sm">
-        <span className="text-text-secondary">协议</span>
-        <Select value={protocol} onChange={(e) => onProtocol(e.target.value)} aria-label="搜索服务协议" className="w-full">
-          {protocols.map((p) => (
-            <option key={p.protocol} value={p.protocol}>
-              {protocolOption(p)}
-            </option>
-          ))}
-        </Select>
-      </label>
-      <label className="flex flex-col gap-1.5 text-sm">
-        <span className="text-text-secondary">服务地址</span>
-        <input
-          value={endpoint}
-          onChange={(e) => setEndpoint(e.target.value)}
-          placeholder={spec?.default_endpoint ? `${spec.default_endpoint}（留空 = 官方地址）` : '自建实例的搜索地址，如 http://127.0.0.1:8888/search'}
-          aria-label="搜索服务地址"
-          autoComplete="off"
-          spellCheck={false}
-          className={INPUT_CLS}
-        />
-      </label>
-      <label className="flex flex-col gap-1.5 text-sm">
-        <span className="text-text-secondary">代理（可选）</span>
-        <input
-          value={proxy}
-          onChange={(e) => setProxy(e.target.value)}
-          placeholder="如 http://127.0.0.1:7890、socks5://127.0.0.1:1080；留空 = 直连"
-          aria-label="搜索服务代理"
-          autoComplete="off"
-          spellCheck={false}
-          className={INPUT_CLS}
-        />
-      </label>
-      <div className="flex flex-col gap-1.5 text-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-text-secondary">
-            {spec?.target === 'code' ? '令牌' : '密钥'}
-            {spec?.key_required ? '' : '（可选）'}
+    <div className="flex flex-col gap-4 bg-surface-2/40 px-4 py-4" aria-label={service ? '编辑搜索服务' : '添加搜索服务'}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className={cn('flex flex-col gap-1.5', FIELD_LABEL_CLASS)}>
+          协议
+          <Select value={protocol} onChange={(e) => onProtocol(e.target.value)} aria-label="搜索服务协议" className="w-full">
+            {protocols.map((p) => (
+              <option key={p.protocol} value={p.protocol}>
+                {`${p.label}（${protocolKind(p)}）`}
+              </option>
+            ))}
+          </Select>
+        </label>
+        <label className={cn('flex flex-col gap-1.5', FIELD_LABEL_CLASS)}>
+          服务地址
+          <input
+            value={endpoint}
+            onChange={(e) => setEndpoint(e.target.value)}
+            placeholder={spec?.default_endpoint ? '留空 = 官方地址' : '如 http://127.0.0.1:8888/search'}
+            title={spec?.default_endpoint || undefined}
+            aria-label="搜索服务地址"
+            autoComplete="off"
+            spellCheck={false}
+            className={cn(INPUT_CLASS, 'font-mono')}
+          />
+        </label>
+        <label className={cn('flex flex-col gap-1.5', FIELD_LABEL_CLASS)}>
+          代理（可选）
+          <input
+            value={proxy}
+            onChange={(e) => setProxy(e.target.value)}
+            placeholder="留空 = 直连"
+            title="http、https 或 socks5，如 http://127.0.0.1:7890"
+            aria-label="搜索服务代理"
+            autoComplete="off"
+            spellCheck={false}
+            className={cn(INPUT_CLASS, 'font-mono')}
+          />
+        </label>
+        <div className={cn('flex flex-col gap-1.5', FIELD_LABEL_CLASS)}>
+          <span className="flex items-center justify-between gap-2">
+            <span>
+              {keyWord}
+              {spec?.key_required ? '' : '（可选）'}
+              {clearKey && <span className="ml-2 text-status-warning">保存后清除</span>}
+            </span>
             {storedKeyUsable && !rotating && (
-              <span className="ml-3 font-mono text-xs text-text">{`已配置 ····${service!.key_last4}`}</span>
-            )}
-            {clearKey && <span className="ml-3 text-xs text-status-warning">保存后清除</span>}
-            {service?.key_present && service.protocol !== protocol && (
-              <span className="ml-3 text-xs text-status-warning">换了协议，原来的密钥不再使用</span>
+              <span className="flex gap-1">
+                <Button size="xs" variant="ghost" onClick={() => setRotating(true)}>
+                  更换
+                </Button>
+                {!spec?.key_required && (
+                  <Button size="xs" variant="ghost" onClick={() => setClearKey(true)}>
+                    清除
+                  </Button>
+                )}
+              </span>
             )}
           </span>
-          {storedKeyUsable && !rotating && (
-            <span className="flex gap-1">
-              <Button size="xs" variant="ghost" onClick={() => setRotating(true)}>
-                更换
-              </Button>
-              {!spec?.key_required && (
-                <Button size="xs" variant="ghost" onClick={() => setClearKey(true)}>
-                  清除
-                </Button>
-              )}
-            </span>
+          {showKeyInput ? (
+            <input
+              type="password"
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+              placeholder={`粘贴${keyWord}`}
+              aria-label="搜索服务 API Key"
+              autoComplete="new-password"
+              spellCheck={false}
+              className={cn(INPUT_CLASS, 'font-mono')}
+            />
+          ) : (
+            <p className="flex h-9 items-center font-mono text-sm text-text">{`已配置 ····${service!.key_last4}`}</p>
+          )}
+          {service?.key_present && service.protocol !== protocol && (
+            <span className="text-xs text-status-warning">换了协议，原来的{keyWord}不再使用</span>
           )}
         </div>
-        {showKeyInput && (
-          <input
-            type="password"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            placeholder={spec?.target === 'code' ? '粘贴令牌' : '粘贴 API Key'}
-            aria-label="搜索服务 API Key"
-            autoComplete="new-password"
-            spellCheck={false}
-            className={INPUT_CLS}
-          />
-        )}
       </div>
+      {isCode && <GitHubTokenGuide />}
       {PROTOCOL_HINT[protocol] && <p className="text-xs text-text-tertiary">{PROTOCOL_HINT[protocol]}</p>}
       {result && <DiagnosisLine result={result} />}
       {actionError && <InlineError>{actionError}</InlineError>}
@@ -369,6 +399,27 @@ function ServiceEditor({
   )
 }
 
+/** GitHub 令牌怎么生成：三步，只检索公开仓库，不用勾任何权限。 */
+function GitHubTokenGuide() {
+  return (
+    <div className="rounded-lg border border-border bg-surface px-3 py-2.5 text-xs text-text-secondary">
+      <p className="mb-1 font-medium text-text">令牌怎么生成</p>
+      <ol className="list-decimal space-y-0.5 pl-4">
+        <li>
+          打开{' '}
+          <a className="inline-flex items-center gap-0.5 text-accent underline-offset-2 hover:underline" href={GITHUB_TOKEN_URL} target="_blank" rel="noreferrer">
+            GitHub 新建令牌
+            <ExternalLink className="h-3 w-3" />
+          </a>
+          （Settings → Developer settings → Fine-grained tokens）。
+        </li>
+        <li>Repository access 选「Public repositories」，权限一项都不用勾；有效期按需。</li>
+        <li>生成后复制，粘贴到上面的「令牌」，点「测试」确认能用再保存。</li>
+      </ol>
+    </div>
+  )
+}
+
 // 测试失败的性质说法。
 const FAILURE_LABEL: Record<NonNullable<SearchDiagnosis['failure']>, string> = {
   unavailable: '暂时不可用',
@@ -377,17 +428,17 @@ const FAILURE_LABEL: Record<NonNullable<SearchDiagnosis['failure']>, string> = {
 }
 
 // 测试结果：成功给条数与耗时，失败说明性质与原因。
-function DiagnosisLine({ result }: { result: SearchDiagnosis }) {
+function DiagnosisLine({ result, className }: { result: SearchDiagnosis; className?: string }) {
   if (result.ok) {
     return (
-      <p role="status" className="mt-2 text-xs text-status-success">
+      <p role="status" className={cn('mt-2 text-xs text-status-success', className)}>
         {`通过 · 取回 ${result.result_count ?? 0} 条 · ${result.duration_ms}ms`}
       </p>
     )
   }
   const kind = FAILURE_LABEL[result.failure ?? 'unavailable']
   return (
-    <p role="status" className="mt-2 text-xs text-status-error">
+    <p role="status" className={cn('mt-2 text-xs text-status-error', className)}>
       {`${kind}：${result.reason ?? ''}`}
     </p>
   )

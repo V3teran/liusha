@@ -147,7 +147,7 @@ describe('ToolsPage', () => {
       await user.click(screen.getByRole('button', { name: '添加' }))
       // 网页检索的详情里只列检索网页的协议
       const options = Array.from((screen.getByLabelText('搜索服务协议') as HTMLSelectElement).options).map((o) => o.textContent)
-      expect(options).toEqual(['Tavily', 'SearXNG（自建）', 'DuckDuckGo（不要密钥）'])
+      expect(options).toEqual(['Tavily（需密钥）', 'SearXNG（自建）', 'DuckDuckGo（免密钥）'])
       await user.selectOptions(screen.getByLabelText('搜索服务协议'), 'duckduckgo_html_search')
       await user.type(screen.getByLabelText('搜索服务代理'), 'http://127.0.0.1:7890')
       await user.click(screen.getByRole('button', { name: '保存' }))
@@ -197,6 +197,7 @@ describe('ToolsPage', () => {
       renderPage()
       await screen.findByLabelText('搜索服务 1：GitHub 代码')
       expect(screen.queryByLabelText(/Tavily/)).toBeNull()
+      expect(screen.getByLabelText('搜索服务 1：GitHub 代码')).toHaveTextContent('需令牌')
 
       const user = userEvent.setup()
       await user.click(screen.getAllByRole('button', { name: '下移' })[0])
