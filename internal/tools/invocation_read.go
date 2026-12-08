@@ -10,8 +10,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
-
 	"github.com/V3teran/liusha/internal/allowlist"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/registry"
@@ -36,17 +34,18 @@ type InvocationReader interface {
 
 // GraphReader 是工具层对探索图的读取面（*explorationgraph.Store 满足）。
 type GraphReader interface {
-	// ProducingAction 返回产出这个节点的动作；节点不是动作产出的返回 nil。
-	ProducingAction(ctx context.Context, taskID, nodeID string) (*explorationgraph.Node, error)
+	// ProducingAction 返回产出这个节点的动作；节点不是动作产出的返回 nil。ref 可以是完整编号，
+	// 也可以是本任务里唯一的编号前缀。
+	ProducingAction(ctx context.Context, taskID, ref string) (*explorationgraph.Node, error)
 }
 
 var invocationReadSchema = json.RawMessage(`{
   "type": "object",
   "properties": {
     "id": {"type": "integer", "description": "工具调用的编号。填了就读这一次调用的完整输出；不填则列出调用，用来找编号。"},
-    "node_id": {"type": "string", "description": "列出调用时只看这个图节点背后的：节点是动作就是它做过的调用，是观察或结果就是产出它的那个动作做过的调用。"},
+    "node_id": {"type": "string", "description": "列出调用时只看这个图节点背后的：节点是动作就是它做过的调用，是观察或结果就是产出它的那个动作做过的调用。填完整编号，或编号开头至少 8 位。"},
     "tool": {"type": "string", "description": "列出调用时只看这个工具的（如 web_fetch）。"},
-    "query": {"type": "string", "description": "在这一次调用的完整输出里找一个词（按字面、不分大小写），列出每处的位置与前后文。输出长时先用它定位。"},
+    "query": {"type": "string", "description": "和 id 一起用：在这一次调用的完整输出里找一个词（按字面、不分大小写），列出每处的位置与前后文。输出长时先用它定位。"},
     "offset": {"type": "integer", "description": "从完整输出的第几个字读起（从 0 起）。"},
     "limit": {"type": "integer", "description": "这一段至多多少个字；不填按默认。"}
   }
@@ -101,6 +100,11 @@ func (t *invocationReadTool) Execute(ctx context.Context, args json.RawMessage) 
 		return registry.ToolResult{Error: InvocationRead + ": 工具调用记录未装配"}, nil
 	}
 	if a.ID == nil {
+		// 不带编号是列清单；带着要找的词却没说在哪次调用里找，照列清单会让模型以为找过了（实测执行者
+		// 这样调过一次，拿回一整张清单）
+		if strings.TrimSpace(a.Query) != "" {
+			return registry.ToolResult{Error: InvocationRead + ": query 要和 id 一起用——在某一次调用的输出里找；先不带 query 列出调用找到编号"}, nil
+		}
 		return t.list(ctx, strings.TrimSpace(a.NodeID), strings.TrimSpace(a.Tool))
 	}
 	if a.Offset < 0 || a.Limit < 0 {
@@ -201,16 +205,16 @@ func (t *invocationReadTool) list(ctx context.Context, nodeID, tool string) (reg
 
 // producingAction 找到节点背后的动作。找不到时返回 nil 与交还模型的结果（说明为什么没有）。
 func (t *invocationReadTool) producingAction(ctx context.Context, nodeID string) (*explorationgraph.Node, registry.ToolResult) {
-	if _, err := uuid.Parse(nodeID); err != nil {
-		return nil, registry.ToolResult{Error: fmt.Sprintf("%s: node_id 不是节点编号：%s", InvocationRead, nodeID)}
-	}
 	if t.deps.Graph == nil {
 		return nil, registry.ToolResult{Error: InvocationRead + ": 探索图未装配，不能按节点列出"}
 	}
 	action, err := t.deps.Graph.ProducingAction(ctx, t.deps.TaskID, nodeID)
 	switch {
 	case errors.Is(err, explorationgraph.ErrNodeNotInTask):
-		return nil, registry.ToolResult{Error: fmt.Sprintf("%s: 本任务里没有节点 %s", InvocationRead, nodeID)}
+		return nil, registry.ToolResult{Error: fmt.Sprintf("%s: 本任务里没有节点 %s（填完整编号，或编号开头至少 %d 位）",
+			InvocationRead, nodeID, explorationgraph.MinNodeRefLen)}
+	case errors.Is(err, explorationgraph.ErrNodeRefAmbiguous):
+		return nil, registry.ToolResult{Error: fmt.Sprintf("%s: 本任务里不止一个节点的编号以 %s 开头，写全编号", InvocationRead, nodeID)}
 	case err != nil:
 		return nil, registry.ToolResult{Error: fmt.Sprintf("%s: 读取节点 %s 失败：%v", InvocationRead, nodeID, err)}
 	case action == nil:

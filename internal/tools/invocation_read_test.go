@@ -68,17 +68,23 @@ func (f *fakeInvocations) List(_ context.Context, scope toolinvocation.Scope, fi
 	return f.calls, f.err
 }
 
-// fakeGraph 是探索图读取面的替身：节点 → 产出它的动作（键不在表里的节点不属于本任务）。
+// fakeGraph 是探索图读取面的替身：节点 → 产出它的动作（键不在表里的节点不属于本任务）；ambiguousRef
+// 当作对应不止一个节点的编号前缀。
 type fakeGraph struct {
 	producers map[string]*explorationgraph.Node
 	err       error
 }
 
-func (g fakeGraph) ProducingAction(_ context.Context, _ string, nodeID string) (*explorationgraph.Node, error) {
+const ambiguousRef = "cccccccc"
+
+func (g fakeGraph) ProducingAction(_ context.Context, _ string, ref string) (*explorationgraph.Node, error) {
 	if g.err != nil {
 		return nil, g.err
 	}
-	action, ok := g.producers[nodeID]
+	if ref == ambiguousRef {
+		return nil, explorationgraph.ErrNodeRefAmbiguous
+	}
+	action, ok := g.producers[ref]
 	if !ok {
 		return nil, explorationgraph.ErrNodeNotInTask
 	}
@@ -198,8 +204,9 @@ func TestInvocationRead_ListByNode(t *testing.T) {
 		wantError  string
 		wantOutput string
 	}{
-		"不是节点编号":    {tool, "fact-1", "invocation_read: node_id 不是节点编号：fact-1", ""},
-		"别的任务的节点":   {tool, foreignNode, "invocation_read: 本任务里没有节点 " + foreignNode, ""},
+		"认不出的编号":    {tool, "fact-1", "invocation_read: 本任务里没有节点 fact-1（填完整编号，或编号开头至少 8 位）", ""},
+		"别的任务的节点":   {tool, foreignNode, "invocation_read: 本任务里没有节点 " + foreignNode + "（填完整编号，或编号开头至少 8 位）", ""},
+		"前缀对应多个节点":  {tool, ambiguousRef, "invocation_read: 本任务里不止一个节点的编号以 " + ambiguousRef + " 开头，写全编号", ""},
 		"目标不是动作产出的": {tool, goalNode, "", "节点 " + goalNode + " 不是由动作产出的，名下没有工具调用。"},
 		"没装配图": {newInvocationReadTool(Deps{TaskID: "task-1", Invocations: f}, []string{"*"}, 0), factNode,
 			"invocation_read: 探索图未装配，不能按节点列出", ""},
@@ -406,6 +413,7 @@ func TestInvocationRead_Errors(t *testing.T) {
 		"负的 offset": {&fakeInvocations{}, `{"id":1,"offset":-1}`, "invocation_read: offset 与 limit 不能为负"},
 		"编号从 1 起":   {&fakeInvocations{}, `{"id":0}`, "invocation_read: id 从 1 起"},
 		"词太长":       {&fakeInvocations{}, `{"id":7,"query":"` + strings.Repeat("长", findQueryMaxRunes+1) + `"}`, "invocation_read: query 至多 200 个字"},
+		"找词不带编号":    {&fakeInvocations{}, `{"query":"launcher"}`, "invocation_read: query 要和 id 一起用"},
 		"位置超出全文":    {&fakeInvocations{slice: toolinvocation.OutputSlice{Total: 100}}, `{"id":7,"offset":100}`, "invocation_read: offset 100 超出完整输出（共 100 字）"},
 	} {
 		res, err := invocationReadToolFor(tc.f).Execute(ctx, []byte(tc.args))
