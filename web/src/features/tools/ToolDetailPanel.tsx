@@ -1,7 +1,7 @@
 import type { ToolAvailability, ToolDetail } from '@/api/types'
 import { UNAVAILABLE_HINT, categoryLabel, unavailable } from './toolMeta'
 import { KindBadge } from './KindBadge'
-import { WebSearchServices } from './WebSearchServices'
+import { SearchServices } from './SearchServices'
 import { AgentAssignSection } from '@/components/AgentAssignSection'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
@@ -78,7 +78,8 @@ export function ToolDetailPanel({
             {tool.description || '暂无描述'}
           </p>
         </section>
-        {tool.name === 'web_search' && <WebSearchServices />}
+        {tool.name === 'web_search' && <SearchServices target="web" />}
+        {tool.name === 'code_search' && <SearchServices target="code" />}
         <AgentAssignSection
           agents={detail?.agents ?? []}
           savingCode={savingCode}

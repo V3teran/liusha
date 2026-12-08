@@ -72,8 +72,8 @@ func TestContractsAreDomainNeutral(t *testing.T) {
 var coreSources = []string{
 	"planner", "executor", "evaluator", "monitor", "cognition", "framework",
 	"explorationgraph", "reasoning", "repro", "distill", "skill",
-	"websearch", "webfetch", "tools/websearch.go", "tools/webfetch.go", "tools/corpus.go", "tools/skill.go",
-	"tools/command.go", "scenario", "constraint", "approval",
+	"search", "webfetch", "tools/websearch.go", "tools/codesearch.go", "tools/webfetch.go", "tools/invocation_read.go",
+	"tools/corpus.go", "tools/skill.go", "tools/command.go", "scenario", "constraint", "approval",
 }
 
 // isLogCall 判断字符串字面量是否位于日志调用里（日志不进 LLM）。
@@ -160,7 +160,7 @@ func TestCorePackagesDoNotImportDomainPackages(t *testing.T) {
 	const modulePrefix = "github.com/V3teran/liusha/internal/"
 	corePackages := []string{
 		"planner", "executor", "evaluator", "monitor", "cognition",
-		"explorationgraph", "framework", "repro", "distill", "scenario", "websearch", "webfetch",
+		"explorationgraph", "framework", "repro", "distill", "scenario", "search", "webfetch",
 		"constraint", "approval",
 	}
 	forbiddenExact := map[string]bool{

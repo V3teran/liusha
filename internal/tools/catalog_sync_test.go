@@ -12,11 +12,12 @@ import (
 	"github.com/V3teran/liusha/internal/credential"
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/sandbox"
+	"github.com/V3teran/liusha/internal/search"
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/task"
+	"github.com/V3teran/liusha/internal/toolinvocation"
 	"github.com/V3teran/liusha/internal/traffic"
 	"github.com/V3teran/liusha/internal/webfetch"
-	"github.com/V3teran/liusha/internal/websearch"
 )
 
 // noOpCredProvider / noOpSandbox：仅用于构造期注入（BuildTools 只存依赖不调用，
@@ -42,17 +43,29 @@ func (noOpSandbox) Exec(_ context.Context, _ sandbox.ExecRequest) (sandbox.ExecR
 	return sandbox.ExecResult{}, nil
 }
 
-type noOpWebSearch struct{}
+type noOpSearcher struct{}
 
-func (noOpWebSearch) Search(context.Context, string, int) ([]websearch.Result, error) {
-	return nil, nil
+func (noOpSearcher) Search(context.Context, string, int) (search.Page, error) {
+	return search.Page{}, nil
 }
-func (noOpWebSearch) Budget() time.Duration { return time.Second }
+func (noOpSearcher) Budget() time.Duration { return time.Second }
 
 type noOpWebFetch struct{}
 
 func (noOpWebFetch) Fetch(context.Context, string) (webfetch.Page, error) {
 	return webfetch.Page{}, nil
+}
+
+type noOpInvocations struct{}
+
+func (noOpInvocations) Read(context.Context, toolinvocation.Scope, int64, int, int) (toolinvocation.OutputSlice, error) {
+	return toolinvocation.OutputSlice{}, nil
+}
+func (noOpInvocations) Search(context.Context, toolinvocation.Scope, int64, string, int, int) (toolinvocation.OutputSearch, error) {
+	return toolinvocation.OutputSearch{}, nil
+}
+func (noOpInvocations) List(context.Context, toolinvocation.Scope, toolinvocation.ListFilter, int) ([]toolinvocation.Summary, error) {
+	return nil, nil
 }
 
 // TestFunctionToolCatalogSync 防漂移：registry.FunctionToolCatalog（前端工具目录
@@ -68,8 +81,10 @@ func TestFunctionToolCatalogSync(t *testing.T) {
 		ProxyStore:             &traffic.ProxyStore{},
 		AgentStore:             &traffic.AgentStore{},
 		Creds:                  noOpCredProvider{},
-		WebSearch:              noOpWebSearch{},
+		WebSearch:              noOpSearcher{},
+		CodeSearch:             noOpSearcher{},
 		WebFetch:               noOpWebFetch{},
+		Invocations:            noOpInvocations{},
 		Sandbox:                noOpSandbox{},
 		StepToolTimeoutSeconds: 1800,
 		OutputWindowBytes:      65536,

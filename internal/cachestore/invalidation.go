@@ -65,14 +65,14 @@ func (c *Cache) evict(ctx context.Context, keys []string) {
 // 每个进程（api/runner）起**一条** `go cache.Subscribe(ctx)` 即覆盖所有资源。
 // 阻塞运行，返回时表示订阅结束。
 //
-// 连接断开后客户端自动重连并重新订阅；断线期间的广播收不到，所以重新订阅时清空本进程 L1，
-// 并把清掉的键交给失效回调（回调据此重建过滤链、丢掉模型实例等运行期状态）。
+// 订阅生效之前收不到广播——进程刚启动时订阅还在建立，连接断开后客户端自动重连并重新订阅——
+// 所以每一次订阅生效都清空本进程 L1，并把清掉的键交给失效回调（回调据此重建过滤链、丢掉模型
+// 实例等运行期状态）。
 func (c *Cache) Subscribe(ctx context.Context) error {
 	sub := c.rdb.Subscribe(ctx, c.channel)
 	defer func() { _ = sub.Close() }()
 
 	ch := sub.ChannelWithSubscriptions()
-	subscribed := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -83,13 +83,9 @@ func (c *Cache) Subscribe(ctx context.Context) error {
 			}
 			switch m := m.(type) {
 			case *redis.Subscription:
-				if m.Kind != "subscribe" {
-					continue
-				}
-				if subscribed {
+				if m.Kind == "subscribe" {
 					c.resync(ctx)
 				}
-				subscribed = true
 			case *redis.Message:
 				var msg invalidation
 				if err := json.Unmarshal([]byte(m.Payload), &msg); err != nil {
@@ -102,7 +98,7 @@ func (c *Cache) Subscribe(ctx context.Context) error {
 	}
 }
 
-// resync 在重新订阅后执行：断线期间可能漏掉了任意失效，本进程缓存过的键一律作废。
+// resync 在订阅生效后执行（首次与每次重新订阅）：此前可能漏掉了任意失效，本进程缓存过的键一律作废。
 // 只清本进程 L1（写方已直接删过 L2），并推进本进程代际让在途读的回填落空。
 func (c *Cache) resync(ctx context.Context) {
 	c.gen.Add(1)

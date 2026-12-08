@@ -155,6 +155,8 @@ var rulesCatalog = []registry.OperationSpec{
 type fakeRules struct {
 	last     approval.RuleDraft
 	restored string
+	batchIDs []string
+	batchOp  string // enable / disable / delete
 }
 
 const deletedRuleID = "55555555-5555-4555-8555-555555555555"
@@ -195,6 +197,49 @@ func (f *fakeRules) RestoreApprovalRule(_ context.Context, id string) error {
 	}
 	f.restored = id
 	return nil
+}
+
+// 批量启用时第一条点名 tooLongID 视为超出合计上限（真实实现按改完之后的样子核对）。
+const tooLongID = "66666666-6666-4666-8666-666666666666"
+
+func (f *fakeRules) SetApprovalRulesEnabled(_ context.Context, ids []string, enabled bool) (int, error) {
+	if enabled && ids[0] == tooLongID {
+		return 0, approval.ErrInvalid
+	}
+	f.batchIDs, f.batchOp = ids, map[bool]string{true: "enable", false: "disable"}[enabled]
+	return len(ids), nil
+}
+
+func (f *fakeRules) DeleteApprovalRules(_ context.Context, ids []string) (int, error) {
+	f.batchIDs, f.batchOp = ids, "delete"
+	return len(ids), nil
+}
+
+// 批量操作：ids 与 action 都要合法；启用超出合计上限 400、一条不改；成功返回实际改动的条数。
+func TestBatchApprovalRulesHandler(t *testing.T) {
+	rules := &fakeRules{}
+	srv := newTestServer(t, Deps{ApprovalRules: rules})
+	defer srv.Close()
+	url := srv.URL + "/api/approval-rules/batch"
+
+	for _, op := range []string{"enable", "disable", "delete"} {
+		code, resp := doJSON(t, "POST", url, map[string]any{"ids": []any{approvalID, deletedRuleID}, "action": op})
+		if code != http.StatusOK || resp["affected"] != float64(2) || rules.batchOp != op || len(rules.batchIDs) != 2 {
+			t.Fatalf("%s: %d %v %+v", op, code, resp, rules)
+		}
+	}
+	for name, bad := range map[string]map[string]any{
+		"没有 ids":    {"action": "enable"},
+		"ids 不合法":   {"ids": []any{"x"}, "action": "enable"},
+		"action 未知": {"ids": []any{approvalID}, "action": "toggle"},
+	} {
+		if code, resp := doJSON(t, "POST", url, bad); code != http.StatusBadRequest {
+			t.Fatalf("%s 应 400，得 %d %v", name, code, resp)
+		}
+	}
+	if code, resp := doJSON(t, "POST", url, map[string]any{"ids": []any{tooLongID}, "action": "enable"}); code != http.StatusBadRequest {
+		t.Fatalf("超出合计上限应 400，得 %d %v", code, resp)
+	}
 }
 
 // 修改是整体替换：约束与规则的修改都必须带上 enabled——漏了若按缺省（启用）算，一次只改正文的
@@ -287,7 +332,7 @@ func TestApprovalRuleCatalogHandler(t *testing.T) {
 	}
 	tools := resp["tools"].([]any)
 	if len(tools) != 2 {
-		t.Fatalf("目录列出全部会作用到外部的工具: %v", tools)
+		t.Fatalf("目录原样列出能写规则的工具: %v", tools)
 	}
 	http0 := tools[0].(map[string]any)
 	method := http0["fields"].([]any)[0].(map[string]any)

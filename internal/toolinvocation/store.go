@@ -3,26 +3,24 @@ package toolinvocation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/V3teran/liusha/internal/constants"
 )
 
-// output_preview 是工具输出的预览（字节上限 previewMax，截到字符边界）。工具交出的输出在这里之前
-// 不被裁剪（工具结果进模型上下文的窗口在运行时，另算），所以预览的开头就是输出的开头。
-const previewMax = 4096
-
-// 预览超过 previewMax 时留开头与结尾：结尾是命令结果里退出码、完整输出文件路径所在——只取开头
-// 会把末尾连同 exit code 一起切掉。留位算上中间的说明，预览总长不超过 previewMax。
-const (
-	previewTailBytes = 1000
-	previewHeadBytes = previewMax - previewTailBytes - 96
-)
+// maxOutputBytes 是一次调用的输出至多留存的字节数。它保证记录写得进去：Postgres 一个字段至多
+// 1 GB，超过就整条写不进，连「这次调用为什么失败」也一起丢了。正常的输出远小于它（命令的两个流
+// 在沙盒的响应里各至多 64 MiB，一个网页至多几 MB），碰到它的是出了毛病的工具，截掉末尾、留下开头。
+// var 便于单测注入小值。
+var maxOutputBytes = 256 << 20
 
 // insertTimeout 是单条写入的时间上限：审计是尽力而为，数据库迟迟不响应时不能把调用方
 // （工具执行的收尾）拖住。
@@ -36,7 +34,8 @@ type Store struct {
 // NewStore 用 pgxpool 构造 Store。
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
-// Append 单条插入。args 为 nil 时落空 jsonb；Output 传完整输出，由本函数生成预览。
+// Append 单条插入。args 为 nil 时落空 jsonb。Output 照常传完整输出：超过留存上限的部分不存，
+// 没存的字节数记在 output_truncated_bytes 里。
 //
 // 写入不随 ctx 的取消而作废：调用方传进来的常是工具自己的 ctx，工具超时或被取消时它
 // 已经结束，拿它写库必然失败——丢掉的偏偏是「这次工具调用为什么失败」。ctx 在这里只
@@ -56,11 +55,15 @@ func (s *Store) Append(ctx context.Context, v Invocation) (int64, error) {
 		args = json.RawMessage("{}")
 	}
 
-	outputPreview := preview(v.Output)
+	output, truncated := keepOutput(v.Output)
 
 	var errMsg any
 	if v.ErrorMessage != "" {
 		errMsg = sanitizeUTF8(v.ErrorMessage)
+	}
+	var actionID any
+	if v.ActionID != "" {
+		actionID = v.ActionID
 	}
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), insertTimeout)
@@ -70,16 +73,151 @@ func (s *Store) Append(ctx context.Context, v Invocation) (int64, error) {
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO tool_invocation
 			(agent_run_id, task_id, role, tool_name, args,
-			 output_size, output_preview, duration_ms, error_message)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9)
+			 output_size, output, output_truncated_bytes, duration_ms, error_message, action_id)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11::uuid)
 		RETURNING id`,
 		v.AgentRunID, v.TaskID, v.Role, v.ToolName, args,
-		v.OutputSize, outputPreview, v.DurationMs, errMsg,
+		v.OutputSize, output, truncated, v.DurationMs, errMsg, actionID,
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("append tool_invocation: %w", err)
 	}
 	return id, nil
+}
+
+// keepOutput 把输出收进留存上限：没超过原样（只清洗非法字节）；超过时留开头，返回没有存进来的
+// 字节数。清洗会把坏字节换成更长的替换字符，所以先清洗再按字节上限截：留下的一定不超上限，截在
+// 字符边界上，没存的按实际留下的长度算。
+func keepOutput(s string) (string, int64) {
+	clean := sanitizeUTF8(s)
+	if len(s) <= maxOutputBytes && len(clean) <= maxOutputBytes {
+		return clean, 0
+	}
+	kept := truncateUTF8(clean, maxOutputBytes)
+	return kept, int64(max(len(s)-len(kept), 0))
+}
+
+// Scope 是读得到哪些调用记录：一个任务里、这几个工具的。Tools 为 nil 时不限工具。
+type Scope struct {
+	TaskID string
+	Tools  []string
+}
+
+// Read 取一次调用的输出，offset 起至多 limit 个字符（0 = 不限）。返回这段文本、全文的字符数、
+// 这次调用的工具名与参数摘要，以及有没有被留存上限截掉。调用不存在或不在 scope 内时返回 ErrNotFound。
+//
+// 切段在数据库里做：完整输出可以很大，每读一段都把它整份取回来再切，传的是全文、等的是全文。
+func (s *Store) Read(ctx context.Context, scope Scope, id int64, offset, limit int) (OutputSlice, error) {
+	// 位置与长度在 SQL 里是 int4：给了比它还大的（调用方照着全文长度判定越界），按最大的合法值算，
+	// 读回来是空的，不因为参数放不下而报错。
+	const maxPos = math.MaxInt32 - 1
+	if offset < 0 {
+		offset = 0
+	} else if offset > maxPos {
+		offset = maxPos
+	}
+	if limit <= 0 || limit > maxPos {
+		limit = maxPos // 「不限」在 SQL 里没有：给一个取不到的数，按实际长度截止
+	}
+	var (
+		name    string
+		args    []byte
+		text    string
+		total   int
+		truncat int64
+	)
+	// SUBSTRING 有按正则取子串的重载：位置与长度标明是整数，才走按位置取的那一个。
+	err := s.pool.QueryRow(ctx, `
+		SELECT tool_name, args, CHAR_LENGTH(output), SUBSTRING(output FROM $3::int4 FOR $4::int4), output_truncated_bytes
+		  FROM tool_invocation
+		 WHERE id=$1 AND task_id=$2::uuid AND ($5::text[] IS NULL OR tool_name = ANY($5))`,
+		id, scope.TaskID, offset+1, limit, scope.Tools).
+		Scan(&name, &args, &total, &text, &truncat)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return OutputSlice{}, ErrNotFound
+		}
+		return OutputSlice{}, fmt.Errorf("read tool_invocation %d: %w", id, err)
+	}
+	return OutputSlice{
+		Tool: name, ArgsBrief: ArgsBrief(args), Text: text, Offset: offset,
+		End: offset + utf8.RuneCountInString(text), Total: total, Truncated: truncat > 0,
+	}, nil
+}
+
+// OutputSlice 是一次调用输出的一段。
+type OutputSlice struct {
+	Tool      string // 这次调用的工具名
+	ArgsBrief string // 这次调用的参数摘要：读到的内容出自哪里（如一个网址）
+	Text      string // 这一段的文本
+	Offset    int    // 这一段从全文的第几个字符起
+	End       int    // 这一段到全文的第几个字符止（不含）
+	Total     int    // 留存下来的全文共多少字符
+	Truncated bool   // 输出超过留存上限，全文不完整
+}
+
+// ErrNotFound 表示调用不存在，或不在读的范围内（别的任务的、读的一方没有的工具的）。
+var ErrNotFound = fmt.Errorf("工具调用不存在")
+
+// Summary 是一次调用在清单里的一行：编号、谁调的、哪个工具、参数、留下了多少内容。
+type Summary struct {
+	ID          int64
+	Role        string
+	Tool        string
+	ArgsBrief   string // 参数的值拼成的一行
+	OutputChars int    // 留存下来的输出共多少字符
+}
+
+// ListFilter 是清单的筛选条件，空的不筛。
+type ListFilter struct {
+	Tool     string // 只列这个工具的调用
+	ActionID string // 只列这个动作做的调用
+}
+
+// List 列出 scope 内的工具调用，最近的在前，至多 limit 条。只取清单要的字段，不读输出本身。
+func (s *Store) List(ctx context.Context, scope Scope, f ListFilter, limit int) ([]Summary, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var actionID any
+	if f.ActionID != "" {
+		actionID = f.ActionID
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, COALESCE(role, ''), tool_name, args, CHAR_LENGTH(output)
+		  FROM tool_invocation
+		 WHERE task_id=$1::uuid AND ($2::text[] IS NULL OR tool_name = ANY($2))
+		   AND ($3 = '' OR tool_name = $3) AND ($4::uuid IS NULL OR action_id = $4::uuid)
+		 ORDER BY id DESC LIMIT $5`, scope.TaskID, scope.Tools, f.Tool, actionID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list tool_invocation of task %s: %w", scope.TaskID, err)
+	}
+	defer rows.Close()
+	var out []Summary
+	for rows.Next() {
+		var (
+			sum  Summary
+			args []byte
+		)
+		if err := rows.Scan(&sum.ID, &sum.Role, &sum.Tool, &args, &sum.OutputChars); err != nil {
+			return nil, fmt.Errorf("scan tool_invocation list: %w", err)
+		}
+		sum.ArgsBrief = ArgsBrief(args)
+		out = append(out, sum)
+	}
+	return out, rows.Err()
+}
+
+// CountByAction 数一个动作名下记了几次工具调用。动作开始执行时据它知道自己此前执行过（被打断后
+// 交还重做），那几次调用留下的输出读得到、不必重做。
+func (s *Store) CountByAction(ctx context.Context, taskID, actionID string) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FROM tool_invocation WHERE task_id=$1::uuid AND action_id=$2::uuid`, taskID, actionID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count tool_invocation of action %s: %w", actionID, err)
+	}
+	return n, nil
 }
 
 // Aggregate 是某 task 下所有工具调用的合计（会话工具耗时总览）。
@@ -128,28 +266,6 @@ func (s *Store) AggregateByTaskRole(ctx context.Context, taskID string) ([]RoleA
 		out = append(out, r)
 	}
 	return out, rows.Err()
-}
-
-// preview 生成落库的输出预览：不超过 previewMax 时原样（只清洗非法字节）；超过时留开头与结尾，
-// 中间写明省略了多少字节。不猜测其它编码：截断不当或混入二进制都会让串非法，把它按某种编码
-// 重新解码只会造出乱码。
-func preview(s string) string {
-	if len(s) <= previewMax {
-		return sanitizeUTF8(s)
-	}
-	// 先截再清洗：输出可能有数 MB，没必要整段清洗；替换字符比坏字节长，清洗后各自再截一次。
-	head := truncateUTF8(sanitizeUTF8(truncateUTF8(s, previewHeadBytes)), previewHeadBytes)
-	tail := truncateUTF8(sanitizeUTF8(tailUTF8(s, previewTailBytes)), previewTailBytes)
-	return head + fmt.Sprintf("…（中间省略 %d 字节）…", len(s)-len(head)-len(tail)) + tail
-}
-
-// tailUTF8 取 s 的末尾至多 limit 字节，开头退回到字符边界。
-func tailUTF8(s string, limit int) string {
-	start := len(s) - max(limit, 0)
-	for start > 0 && start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return s[start:]
 }
 
 // sanitizeUTF8 把非法 UTF-8 字节序列替换为替换字符（PG text 列要求合法 UTF-8）。

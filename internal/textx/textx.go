@@ -1,4 +1,4 @@
-// Package textx 提供跨包的文本整形工具（rune 安全截断等）。
+// Package textx 提供跨包的文本整形工具（rune 安全截断、按词定位等）。
 package textx
 
 // TruncateRunes 按 rune 截尾：s 的 rune 数超过 maxRunes 时截断并追加 suffix。

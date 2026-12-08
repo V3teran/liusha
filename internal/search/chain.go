@@ -1,7 +1,9 @@
-package websearch
+package search
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -60,17 +62,19 @@ func (h *Health) succeeded(s Service) {
 	delete(h.until, s.healthKey())
 }
 
-// Chain 是按顺序接入的一组搜索服务：一次检索从第一个开始，没能完成（暂时不可用、接入有误、
-// 没接受这次的查询）就换下一个，第一个完成检索的服务给出结果。「没有结果」是完成了的检索，
-// 不换服务——它是一个回答。
+// Chain 是检索同一种对象、按顺序接入的一组搜索服务：一次检索从第一个开始，没能完成（暂时不可用、
+// 接入有误、没接受这次的查询）就换下一个，第一个完成检索的服务给出结果。「没有结果」是完成了的
+// 检索，不换服务——它是一个回答。取回的一批结果进缓存，翻页与重复的检索从缓存里取。
 type Chain struct {
+	target   Target
 	services []Service
 	health   *Health
+	pages    *Pages
 }
 
-// NewChain 构造检索链；services 按优先顺序排列，至少一个。
-func NewChain(services []Service, health *Health) *Chain {
-	return &Chain{services: services, health: health}
+// NewChain 构造检索链；services 按优先顺序排列，至少一个，都检索 target。
+func NewChain(target Target, services []Service, health *Health, pages *Pages) *Chain {
+	return &Chain{target: target, services: services, health: health, pages: pages}
 }
 
 // Budget 是整次检索的时限：每个服务一个尝试时限，再留一点收尾的余量。
@@ -78,10 +82,41 @@ func (c *Chain) Budget() time.Duration {
 	return time.Duration(len(c.services))*AttemptTimeout + 5*time.Second
 }
 
-// Search 检索一次。顺序：不在冷却期的服务按排列顺序先试，冷却中的排到最后兜底（全都在冷却期
-// 时也照样试一遍，不因为过期的判断让检索整个不可用）。全部没能完成时返回 *Exhausted；ctx
-// 被取消或到期时原样交回它的错误。
-func (c *Chain) Search(ctx context.Context, query string, limit int) ([]Result, error) {
+// ErrPageOutOfRange 是要的页超出了取回的那一批。
+type ErrPageOutOfRange struct {
+	Page, Pages int
+}
+
+func (e *ErrPageOutOfRange) Error() string {
+	return fmt.Sprintf("第 %d 页超出了取回的结果（共 %d 页）", e.Page, e.Pages)
+}
+
+// Search 检索一次，交回第 page 页（从 1 起）。同一个查询取回过的一批在缓存期内直接用，不再请求
+// 服务。顺序：不在冷却期的服务按排列顺序先试，冷却中的排到最后兜底（全都在冷却期时也照样试一遍，
+// 不因为过期的判断让检索整个不可用）。全部没能完成时返回 *Exhausted；页超出这一批返回
+// *ErrPageOutOfRange；ctx 被取消或到期时原样交回它的错误。
+func (c *Chain) Search(ctx context.Context, query string, page int) (Page, error) {
+	if page < 1 {
+		page = 1
+	}
+	batch, cached := c.pages.get(c.target, query)
+	if !cached {
+		var err error
+		if batch, err = c.fetch(ctx, query); err != nil {
+			return Page{}, err
+		}
+		c.pages.put(c.target, query, batch)
+	}
+	p, ok := slicePage(batch, page)
+	if !ok {
+		return Page{}, &ErrPageOutOfRange{Page: page, Pages: PageCount(len(batch.Results))}
+	}
+	p.Cached = cached
+	return p, nil
+}
+
+// fetch 按顺序请求服务，取回一批结果。
+func (c *Chain) fetch(ctx context.Context, query string) (Batch, error) {
 	ordered := make([]Service, 0, len(c.services))
 	var cooling []Service
 	for _, s := range c.services {
@@ -96,21 +131,21 @@ func (c *Chain) Search(ctx context.Context, query string, limit int) ([]Result, 
 	var attempts []Attempt
 	for _, s := range ordered {
 		actx, cancel := context.WithTimeout(ctx, AttemptTimeout)
-		res, err := s.Search(actx, query, limit)
+		batch, err := s.Search(actx, query)
 		cancel()
 		if err == nil {
 			c.health.succeeded(s)
-			return res, nil
+			return batch, nil
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return Batch{}, ctx.Err()
 		}
-		f, ok := err.(*Failure)
-		if !ok { // 尝试时限到期：对整次检索而言是这个服务太慢
+		var f *Failure
+		if !errors.As(err, &f) { // 尝试时限到期：对整次检索而言是这个服务太慢
 			f = unavailable("请求超时")
 		}
 		c.health.failed(s, f)
 		attempts = append(attempts, Attempt{Service: s.Name(), Failure: f})
 	}
-	return nil, &Exhausted{Attempts: attempts}
+	return Batch{}, &Exhausted{Attempts: attempts}
 }

@@ -27,7 +27,7 @@ func TestBuiltinApprovalRulesNormalize(t *testing.T) {
 	for _, r := range rules {
 		total = append(total, approval.Rule{Name: r.Name, Description: r.Description, Enabled: true})
 	}
-	assert.NoError(t, approval.CheckRulesTotal(total, approval.RuleDraft{}), "出厂规则合计不超上限")
+	assert.NoError(t, approval.CheckRulesTotal(total), "出厂规则全部启用，合计也不超上限")
 }
 
 func seedRule(r builtin.ApprovalRule) approval.Rule {

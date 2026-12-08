@@ -54,10 +54,6 @@ export function ConstraintsPage() {
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-4xl flex-col gap-3 px-6 py-6">
-          <p className="text-xs text-text-secondary">
-            全部任务都要守的探索范围：四个智能体都看得到、自己守，监察者会否决越界的动作。写「不碰什么」最管用，例如某个环境、某类地址、某类操作。改了从下一次推理起生效。
-            只对某一批任务成立的写在新建任务的「约束」里；要做之前先经人批准的操作，写在「审批规则」里。
-          </p>
           {editing === 'new' && <ConstraintEditor constraint={null} onDone={() => setEditing(null)} />}
           {q.isLoading ? (
             <LoadingState className="py-12" />

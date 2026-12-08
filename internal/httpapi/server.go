@@ -92,10 +92,10 @@ type Deps struct {
 	ToolCatalog ToolCatalogAPI
 	// SandboxInventory 为工具目录附沙盒安装状态；nil 时依赖沙盒的工具可用性未知（null）。
 	SandboxInventory SandboxInventoryAPI
-	// WebSearch 为 nil 时搜索服务路由（/web-search 系列）不注册，工具目录里 web_search 的可用性
-	// 未知。由 api 组件注入 *websearch.Store。
-	WebSearch WebSearchAPI
-	// KeyDecrypter 为 nil 时搜索服务的测试路由（POST /web-search/diagnose）不注册：测已保存的
+	// SearchServices 为 nil 时搜索服务路由（/search-services 系列）不注册，工具目录里检索工具
+	// （web_search / code_search）的可用性未知。由 api 组件注入 *search.Store。
+	SearchServices SearchServicesAPI
+	// KeyDecrypter 为 nil 时搜索服务的测试路由（POST /search-services/diagnose）不注册：测已保存的
 	// 服务要解开已存的密钥。由 api 组件注入 *cryptx.Cipher。
 	KeyDecrypter KeyDecrypter
 	// Models 为 nil 时模型配置路由（/models 系列）不注册。
@@ -274,7 +274,7 @@ func registerRouteGroups(r gin.IRouter, d Deps) {
 	registerProxyRoutes(r, d)
 	registerTrafficRoutes(r, d)
 	registerToolCatalogRoutes(r, d)
-	registerWebSearchRoutes(r, d)
+	registerSearchServiceRoutes(r, d)
 	registerModelsRoutes(r, d)
 	registerSettingsRoutes(r, d)
 	registerChatRoutes(r, d)

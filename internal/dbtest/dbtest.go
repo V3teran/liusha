@@ -131,6 +131,28 @@ func newEmptyPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// AssertCountZero 断言一条计数查询的结果是 0。数的是迁移自己建的会话级对象（pg_temp 里的函数）时，
+// 查了就走会误判：迁移器的连接虽已断开，服务端的会话在负载高时要过一会儿才收尾，收尾之前它的临时
+// 对象在系统表里别的会话也看得到。等到上限还没有归零，才算真的留下。
+func AssertCountZero(t *testing.T, pool *pgxpool.Pool, query string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var n int
+		if err := pool.QueryRow(context.Background(), query).Scan(&n); err != nil {
+			t.Fatalf("数残留对象（%s）: %v", query, err)
+		}
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("迁移用的会话级对象不应留在库里（%s），得 %d 个", query, n)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // SeedAssignment 插入一条最小 assignment 并返回其 id，供需要 task 外键归属的测试复用。
 func SeedAssignment(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()

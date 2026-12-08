@@ -11,6 +11,7 @@ import (
 
 // Table 描述一张「出厂种子 + 用户数据」的单表。表与列名来自代码常量，不接受外部输入。
 // 公共列：code、name、description、body、enabled、is_builtin、seed_hash、deleted_at、updated_at。
+// 出厂内容写入时的启停取 enabled 列的缺省（审批规则的缺省是停用）。
 // code 为空的行（不需要标识的自建条目，如自建的审批规则）不参与同步。
 type Table struct {
 	Name  string   // 表名：skill / scenario / approval_rule
@@ -126,10 +127,10 @@ func (t Table) apply(ctx context.Context, tx pgx.Tx, a Action, s SeedRow, retire
 	return a.Op, fmt.Errorf("未知同步动作 %d", a.Op)
 }
 
-// Restore 在调用方事务内把一个被用户删除的内置行恢复成出厂内容（启用、清除删除标记、基线为
-// 当前出厂）。不是被删除的内置行时返回 pgx.ErrNoRows。
+// Restore 在调用方事务内把一个被用户删除的内置行恢复成出厂内容（启停取列缺省、与出厂写入时一样，
+// 清除删除标记、基线为当前出厂）。不是被删除的内置行时返回 pgx.ErrNoRows。
 func (t Table) Restore(ctx context.Context, tx pgx.Tx, s SeedRow) error {
-	sets := []string{"name=$2", "description=$3", "body=$4", "seed_hash=$5", "enabled=true", "deleted_at=NULL"}
+	sets := []string{"name=$2", "description=$3", "body=$4", "seed_hash=$5", "enabled=DEFAULT", "deleted_at=NULL"}
 	args := []any{s.Code, s.Name, s.Description, s.Body, Hash(s.Name, s.Description, s.Body)}
 	for i, c := range t.Extra {
 		sets = append(sets, fmt.Sprintf("%s=$%d", c, len(args)+1))

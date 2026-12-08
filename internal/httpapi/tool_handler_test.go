@@ -16,8 +16,8 @@ import (
 	"github.com/V3teran/liusha/internal/configstore"
 	"github.com/V3teran/liusha/internal/override"
 	"github.com/V3teran/liusha/internal/sandbox"
+	"github.com/V3teran/liusha/internal/search"
 	"github.com/V3teran/liusha/internal/toolstore"
-	"github.com/V3teran/liusha/internal/websearch"
 )
 
 // fakeConfig 是 ConfigAPI 的可编程桩：记录最近一次写入的参数。
@@ -128,7 +128,7 @@ type fakeInventory struct {
 
 func (f fakeInventory) Inventory(context.Context) (sandbox.Inventory, error) { return f.inv, f.err }
 
-func toolRouterWith(cfg *fakeConfig, inv SandboxInventoryAPI, ws WebSearchAPI) *gin.Engine {
+func toolRouterWith(cfg *fakeConfig, inv SandboxInventoryAPI, ss SearchServicesAPI) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	tools := fakeToolCatalog{tools: []toolstore.Definition{
@@ -137,9 +137,10 @@ func toolRouterWith(cfg *fakeConfig, inv SandboxInventoryAPI, ws WebSearchAPI) *
 		{Name: "http_request", Kind: toolstore.KindFunction},
 		{Name: "browser_drive", Kind: toolstore.KindFunction},
 		{Name: "web_search", Kind: toolstore.KindFunction},
+		{Name: "code_search", Kind: toolstore.KindFunction},
 	}}
-	r.GET("/tools", listToolsHandler(tools, inv, ws))
-	r.GET("/tools/:name", getToolHandler(tools, cfg, inv, ws))
+	r.GET("/tools", listToolsHandler(tools, inv, ss))
+	r.GET("/tools/:name", getToolHandler(tools, cfg, inv, ss))
 	r.PUT("/tools/:name/agents/:code", assignToolHandler(tools, cfg))
 	return r
 }
@@ -165,29 +166,34 @@ func toolAvailability(t *testing.T, r *gin.Engine) map[string]*string {
 	return out
 }
 
-// 可用性：CLI 工具按沙盒上报，browser_drive 按浏览器能力，web_search 按有没有接入搜索服务，
-// 其余函数工具恒可用；判定依赖读不到时为 null（未知），不误报不可用。
+// 可用性：CLI 工具按沙盒上报，browser_drive 按浏览器能力，检索工具按有没有接入检索对应对象的
+// 服务，其余函数工具恒可用；判定依赖读不到时为 null（未知），不误报不可用。
 func TestListTools_Availability(t *testing.T) {
 	inv := fakeInventory{inv: sandbox.Inventory{Tools: map[string]bool{"nmap": true, "sqlmap": false}}}
-	got := toolAvailability(t, toolRouterWith(&fakeConfig{}, inv, &fakeWebSearch{}))
+	got := toolAvailability(t, toolRouterWith(&fakeConfig{}, inv, &fakeSearchServices{}))
 	want := map[string]string{"nmap": "available", "sqlmap": "not_installed", "http_request": "available",
-		"browser_drive": "not_installed", "web_search": "not_connected"}
+		"browser_drive": "not_installed", "web_search": "not_connected", "code_search": "not_connected"}
 	for name, w := range want {
 		if got[name] == nil || *got[name] != w {
 			t.Errorf("%s availability=%v，期望 %s", name, got[name], w)
 		}
 	}
 
-	connected := &fakeWebSearch{recs: []websearch.Record{{ID: "a", Enabled: true}}}
-	if a := toolAvailability(t, toolRouterWith(&fakeConfig{}, inv, connected))["web_search"]; a == nil || *a != "available" {
-		t.Errorf("接入了搜索服务后 web_search 应可用，得 %v", a)
+	// 只接入了网页检索：web_search 可用，code_search 仍未接入
+	web := &fakeSearchServices{recs: []search.Record{{ID: "a", Protocol: search.ProtocolSogou, Enabled: true}}}
+	got = toolAvailability(t, toolRouterWith(&fakeConfig{}, inv, web))
+	if a := got["web_search"]; a == nil || *a != "available" {
+		t.Errorf("接入了网页检索后 web_search 应可用，得 %v", a)
+	}
+	if a := got["code_search"]; a == nil || *a != "not_connected" {
+		t.Errorf("没接入代码检索时 code_search 应未接入，得 %v", a)
 	}
 
 	// 沙盒不可达：依赖沙盒的未知，不依赖的照常判定
 	down := fakeInventory{err: errors.New("connection refused")}
 	got = toolAvailability(t, toolRouterWith(&fakeConfig{}, down, nil))
-	if got["nmap"] != nil || got["browser_drive"] != nil || got["web_search"] != nil {
-		t.Errorf("依赖读不到的应为 null：%v %v %v", got["nmap"], got["browser_drive"], got["web_search"])
+	if got["nmap"] != nil || got["browser_drive"] != nil || got["web_search"] != nil || got["code_search"] != nil {
+		t.Errorf("依赖读不到的应为 null：%v %v %v %v", got["nmap"], got["browser_drive"], got["web_search"], got["code_search"])
 	}
 	if got["http_request"] == nil || *got["http_request"] != "available" {
 		t.Errorf("不依赖沙盒的函数工具照常可用，得 %v", got["http_request"])

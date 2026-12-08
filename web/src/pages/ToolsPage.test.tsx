@@ -7,12 +7,15 @@ import { listTools, getTool, assignTool } from '@/api/config'
 import type { Tool, ToolAgent, ToolAvailability, ToolDetail, ToolKind } from '@/api/types'
 import { Toaster } from '@/components/ui/toast'
 import {
-  createWebSearchService,
-  diagnoseWebSearchService,
-  getWebSearch,
-  updateWebSearchService,
-  type WebSearchSetup,
-} from '@/api/webSearch'
+  createSearchService,
+  diagnoseSearchService,
+  getSearchServices,
+  reorderSearchServices,
+  updateSearchService,
+  type SearchProtocol,
+  type SearchService,
+  type SearchSetup,
+} from '@/api/searchServices'
 
 vi.mock('@/api/config', () => ({
   listTools: vi.fn(),
@@ -20,13 +23,13 @@ vi.mock('@/api/config', () => ({
   assignTool: vi.fn(),
 }))
 
-vi.mock('@/api/webSearch', () => ({
-  getWebSearch: vi.fn(),
-  createWebSearchService: vi.fn(),
-  updateWebSearchService: vi.fn(),
-  deleteWebSearchService: vi.fn(),
-  reorderWebSearchServices: vi.fn(),
-  diagnoseWebSearchService: vi.fn(),
+vi.mock('@/api/searchServices', () => ({
+  getSearchServices: vi.fn(),
+  createSearchService: vi.fn(),
+  updateSearchService: vi.fn(),
+  deleteSearchService: vi.fn(),
+  reorderSearchServices: vi.fn(),
+  diagnoseSearchService: vi.fn(),
 }))
 
 const mList = listTools as unknown as ReturnType<typeof vi.fn>
@@ -103,44 +106,56 @@ describe('ToolsPage', () => {
     expect(screen.queryByRole('note')).toBeNull()
   })
 
-  describe('web_search 的搜索服务', () => {
-    const mWS = getWebSearch as unknown as ReturnType<typeof vi.fn>
-    const mCreate = createWebSearchService as unknown as ReturnType<typeof vi.fn>
-    const mUpdate = updateWebSearchService as unknown as ReturnType<typeof vi.fn>
-    const mDiagnose = diagnoseWebSearchService as unknown as ReturnType<typeof vi.fn>
-    const protocols = [
-      { protocol: 'tavily_search', label: 'Tavily', default_endpoint: 'https://api.tavily.com/search', key_required: true },
-      { protocol: 'bocha_web_search', label: '博查', default_endpoint: 'https://api.bocha.cn/v1/web-search', key_required: true },
-      { protocol: 'searxng_search', label: 'SearXNG', default_endpoint: '', key_required: false },
+  describe('检索工具的搜索服务', () => {
+    const mSetup = getSearchServices as unknown as ReturnType<typeof vi.fn>
+    const mCreate = createSearchService as unknown as ReturnType<typeof vi.fn>
+    const mUpdate = updateSearchService as unknown as ReturnType<typeof vi.fn>
+    const mReorder = reorderSearchServices as unknown as ReturnType<typeof vi.fn>
+    const mDiagnose = diagnoseSearchService as unknown as ReturnType<typeof vi.fn>
+    const protocols: SearchProtocol[] = [
+      { protocol: 'tavily_search', target: 'web', label: 'Tavily', default_endpoint: 'https://api.tavily.com/search', key_required: true, scraped: false },
+      { protocol: 'searxng_search', target: 'web', label: 'SearXNG', default_endpoint: '', key_required: false, scraped: false },
+      { protocol: 'duckduckgo_html_search', target: 'web', label: 'DuckDuckGo', default_endpoint: 'https://html.duckduckgo.com/html/', key_required: false, scraped: true },
+      { protocol: 'github_code_search', target: 'code', label: 'GitHub 代码', default_endpoint: 'https://api.github.com/search/code', key_required: true, scraped: false },
     ]
-    const WS = tool('web_search', 'function', 'web', '公开网页', 'not_connected')
+    const svc = (over: Partial<SearchService>): SearchService => ({
+      id: 'x', protocol: 'tavily_search', label: 'Tavily', target: 'web', endpoint: 'https://api.tavily.com/search', proxy: '',
+      key_present: false, key_last4: '', enabled: true, position: 1, updated_at: '', ...over,
+    })
+    const WS = tool('web_search', 'function', 'web', '公开资料', 'not_connected')
+    const CS = tool('code_search', 'function', 'web', '公开资料', 'not_connected')
 
     beforeEach(() => {
-      mWS.mockReset()
+      mSetup.mockReset()
       mCreate.mockReset()
       mUpdate.mockReset()
+      mReorder.mockReset().mockResolvedValue(undefined)
       mDiagnose.mockReset()
       mList.mockResolvedValue({ tools: [WS], total: 1 })
       mGet.mockResolvedValue(detailOf(WS, [agent('executor', '执行者', true)]))
     })
 
-    it('没接入时标「未接入」并提示添加；添加一个自建实例', async () => {
-      const empty: WebSearchSetup = { services: [], protocols }
-      mWS.mockResolvedValue(empty)
+    it('没接入时标「未接入」并提示添加；添加一个经代理访问的服务', async () => {
+      const empty: SearchSetup = { services: [], protocols }
+      mSetup.mockResolvedValue(empty)
       mCreate.mockResolvedValue({})
       renderPage()
       expect(await screen.findByRole('note')).toHaveTextContent('没有接入搜索服务：装配它的 1 个智能体运行时无法调用')
-      expect(await screen.findByText(/还没有接入搜索服务/)).toBeTruthy()
+      expect(await screen.findByText('还没有接入：web_search 不可用。')).toBeTruthy()
 
       const user = userEvent.setup()
       await user.click(screen.getByRole('button', { name: '添加' }))
-      await user.selectOptions(screen.getByLabelText('搜索服务协议'), 'searxng_search')
-      await user.type(screen.getByLabelText('搜索服务地址'), 'http://127.0.0.1:8888/search')
+      // 网页检索的详情里只列检索网页的协议
+      const options = Array.from((screen.getByLabelText('搜索服务协议') as HTMLSelectElement).options).map((o) => o.textContent)
+      expect(options).toEqual(['Tavily（需密钥）', 'SearXNG（自建）', 'DuckDuckGo（免密钥）'])
+      await user.selectOptions(screen.getByLabelText('搜索服务协议'), 'duckduckgo_html_search')
+      await user.type(screen.getByLabelText('搜索服务代理'), 'http://127.0.0.1:7890')
       await user.click(screen.getByRole('button', { name: '保存' }))
       await waitFor(() =>
         expect(mCreate).toHaveBeenCalledWith({
-          protocol: 'searxng_search',
-          endpoint: 'http://127.0.0.1:8888/search',
+          protocol: 'duckduckgo_html_search',
+          endpoint: '',
+          proxy: 'http://127.0.0.1:7890',
           api_key: undefined,
           clear_api_key: undefined,
           enabled: true,
@@ -148,11 +163,11 @@ describe('ToolsPage', () => {
       )
     })
 
-    it('列出已接入的服务（不回显密钥），测试结果就地显示', async () => {
-      mWS.mockResolvedValue({
+    it('列出已接入的服务（不回显密钥、显示代理），测试结果就地显示', async () => {
+      mSetup.mockResolvedValue({
         services: [
-          { id: 'a', protocol: 'tavily_search', label: 'Tavily', endpoint: 'https://api.tavily.com/search', key_present: true, key_last4: 'abcd', enabled: true, position: 1, updated_at: '' },
-          { id: 'b', protocol: 'bocha_web_search', label: '博查', endpoint: 'https://api.bocha.cn/v1/web-search', key_present: true, key_last4: 'wxyz', enabled: true, position: 2, updated_at: '' },
+          svc({ id: 'a', key_present: true, key_last4: 'abcd' }),
+          svc({ id: 'b', protocol: 'duckduckgo_html_search', label: 'DuckDuckGo', endpoint: 'https://html.duckduckgo.com/html/', proxy: 'http://127.0.0.1:7890', position: 2 }),
         ],
         protocols,
       })
@@ -160,12 +175,33 @@ describe('ToolsPage', () => {
       renderPage()
       const first = await screen.findByLabelText('搜索服务 1：Tavily')
       expect(first).toHaveTextContent('密钥 ····abcd')
-      expect(screen.getByLabelText('搜索服务 2：博查')).toBeTruthy()
+      expect(screen.getByLabelText('搜索服务 2：DuckDuckGo')).toHaveTextContent('代理 http://127.0.0.1:7890')
 
       const user = userEvent.setup()
       await user.click(screen.getAllByRole('button', { name: '测试' })[0])
       expect(await screen.findByText('接入有误：密钥无效、无权访问或余额不足（HTTP 401）')).toBeTruthy()
-      expect(mDiagnose).toHaveBeenCalledWith({ id: 'a', protocol: 'tavily_search', endpoint: 'https://api.tavily.com/search' })
+      expect(mDiagnose).toHaveBeenCalledWith({ id: 'a', protocol: 'tavily_search', endpoint: 'https://api.tavily.com/search', proxy: '' })
+    })
+
+    it('code_search 的详情只列代码检索的服务；调整顺序只动这一组，别的组留在原位', async () => {
+      mList.mockResolvedValue({ tools: [CS], total: 1 })
+      mGet.mockResolvedValue(detailOf(CS, [agent('executor', '执行者', true)]))
+      mSetup.mockResolvedValue({
+        services: [
+          svc({ id: 'g1', protocol: 'github_code_search', label: 'GitHub 代码', target: 'code', key_present: true, key_last4: 'aaaa' }),
+          svc({ id: 'w1', position: 2 }),
+          svc({ id: 'g2', protocol: 'github_code_search', label: 'GitHub 代码', target: 'code', key_present: true, key_last4: 'bbbb', position: 3 }),
+        ],
+        protocols,
+      })
+      renderPage()
+      await screen.findByLabelText('搜索服务 1：GitHub 代码')
+      expect(screen.queryByLabelText(/Tavily/)).toBeNull()
+      expect(screen.getByLabelText('搜索服务 1：GitHub 代码')).toHaveTextContent('需令牌')
+
+      const user = userEvent.setup()
+      await user.click(screen.getAllByRole('button', { name: '下移' })[0])
+      await waitFor(() => expect(mReorder).toHaveBeenCalledWith(['g2', 'w1', 'g1']))
     })
   })
 

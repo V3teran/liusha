@@ -80,14 +80,12 @@ func TestApprovalGateInterceptor(t *testing.T) {
 	rejected := approval.Request{ID: "ap-2", Status: approval.StatusRejected, DecidedAt: &decidedAt, Operations: []registry.Operation{rmOp()},
 		RuleCode: "H1", RuleName: "删文件", Note: "别删"}
 
-	t.Run("规划者与监察者的只读调用直通，不看规则", func(t *testing.T) {
-		for _, agent := range []string{constants.AgentCodePlanner, constants.AgentCodeMonitor} {
-			res, runs := callThrough(t, approval.Gate{Rules: func(context.Context) ([]approval.Rule, error) {
-				return nil, errors.New("不该读规则")
-			}}, agent, echoTool{}, `{}`)
-			assert.Empty(t, res.Error, agent)
-			assert.EqualValues(t, 1, runs, agent)
-		}
+	t.Run("监察者的只读调用直通，不看规则", func(t *testing.T) {
+		res, runs := callThrough(t, approval.Gate{Rules: func(context.Context) ([]approval.Rule, error) {
+			return nil, errors.New("不该读规则")
+		}}, constants.AgentCodeMonitor, echoTool{}, `{}`)
+		assert.Empty(t, res.Error)
+		assert.EqualValues(t, 1, runs)
 	})
 
 	t.Run("执行者与评估者的只读调用也过门：操作是参数原样", func(t *testing.T) {
@@ -113,16 +111,16 @@ func TestApprovalGateInterceptor(t *testing.T) {
 		}
 	})
 
-	t.Run("规划者与监察者不能做会作用到外部的调用", func(t *testing.T) {
-		for _, agent := range []string{constants.AgentCodePlanner, constants.AgentCodeMonitor, ""} {
+	t.Run("监察者与身份不明的调用方不能做会作用到外部的调用", func(t *testing.T) {
+		for _, agent := range []string{constants.AgentCodeMonitor, ""} {
 			res, runs := callThrough(t, gateWithHistory(), agent, actingEcho{}, `{"command":"ls"}`)
-			assert.Contains(t, res.Error, "只有执行者与评估者", agent)
+			assert.Contains(t, res.Error, "只有执行者、评估者与规划者", agent)
 			assert.Zero(t, runs, agent)
 		}
 	})
 
 	t.Run("没有比中规则：照常执行", func(t *testing.T) {
-		for _, agent := range []string{constants.AgentCodeExecutor, constants.AgentCodeEvaluator} {
+		for _, agent := range []string{constants.AgentCodeExecutor, constants.AgentCodeEvaluator, constants.AgentCodePlanner} {
 			res, runs := callThrough(t, gateWithHistory(), agent, actingEcho{}, `{"command":"ls"}`)
 			assert.Empty(t, res.Error)
 			assert.Empty(t, res.Suspend)
@@ -165,6 +163,45 @@ func TestApprovalGateInterceptor(t *testing.T) {
 		assert.Empty(t, res.Suspend)
 		assert.Contains(t, res.Error, "人驳回过这个操作")
 		assert.Contains(t, res.Error, "别删")
+	})
+
+	t.Run("规划者比中规则、人没决定过：不挂起也不执行，提示排成动作", func(t *testing.T) {
+		res, runs := callThrough(t, gateWithHistory(), constants.AgentCodePlanner, actingEcho{}, `{"command":"rm -f a"}`)
+		assert.Zero(t, runs)
+		assert.Empty(t, res.Suspend, "规划不停下来等人决定")
+		assert.Contains(t, res.Error, "比中 H1「删文件」")
+		assert.Contains(t, res.Error, "排成动作")
+	})
+
+	t.Run("规划者：人批准过照常执行，驳回过不执行并交还理由", func(t *testing.T) {
+		res, runs := callThrough(t, gateWithHistory(approved), constants.AgentCodePlanner, actingEcho{}, `{"command":"rm -f a"}`)
+		assert.Empty(t, res.Error)
+		assert.EqualValues(t, 1, runs)
+
+		res, runs = callThrough(t, gateWithHistory(rejected), constants.AgentCodePlanner, actingEcho{}, `{"command":"rm -f a"}`)
+		assert.Zero(t, runs)
+		assert.Empty(t, res.Suspend)
+		assert.Contains(t, res.Error, "人驳回过这个操作")
+		assert.Contains(t, res.Error, "别删")
+		assert.Contains(t, res.Error, "不要排出需要它")
+	})
+
+	t.Run("规划者的只读调用同样过门：规则写到的工具谁调都拦", func(t *testing.T) {
+		readRule := approval.Gate{
+			Rules: func(context.Context) ([]approval.Rule, error) {
+				return []approval.Rule{{ID: "r2", Code: "H2", Name: "读密钥", Enabled: true, Triggers: []approval.Trigger{{
+					Tool: echoTool{}.Name(), Conditions: []approval.Condition{{Field: "q", Match: approval.MatchContains, Values: []string{"secret"}}},
+				}}}}, nil
+			},
+			Approvals: func(context.Context) ([]approval.Request, error) { return nil, nil },
+		}
+		res, runs := callThrough(t, readRule, constants.AgentCodePlanner, echoTool{}, `{"q":"secret"}`)
+		assert.Zero(t, runs)
+		assert.Contains(t, res.Error, "比中 H2「读密钥」")
+
+		res, runs = callThrough(t, readRule, constants.AgentCodePlanner, echoTool{}, `{"q":"public"}`)
+		assert.Empty(t, res.Error)
+		assert.EqualValues(t, 1, runs)
 	})
 
 	t.Run("读不到规则或人的决定：不执行", func(t *testing.T) {

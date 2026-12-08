@@ -17,6 +17,7 @@ import (
 	agent "github.com/V3teran/liusha/internal/agent"
 	"github.com/V3teran/liusha/internal/allowlist"
 	"github.com/V3teran/liusha/internal/sandbox"
+	"github.com/V3teran/liusha/internal/search"
 	"github.com/V3teran/liusha/internal/tools"
 	"github.com/V3teran/liusha/internal/toolstore"
 )
@@ -28,8 +29,8 @@ type SandboxInventoryAPI interface {
 
 // availabilityFunc 返回按工具判定可用性的函数。判定依赖读不到时给 nil（未知）而不是误报不可用：
 // 沙盒不可达（或未注入）时 CLI 工具与依赖沙盒的函数工具未知；搜索服务配置读不到（或未注入）时
-// web_search 未知；其余函数工具在 runner 进程内执行，恒可用。
-func availabilityFunc(ctx context.Context, inv SandboxInventoryAPI, ws WebSearchAPI) func(toolstore.Definition) *tools.Availability {
+// 检索工具（web_search / code_search）未知；其余函数工具在 runner 进程内执行，恒可用。
+func availabilityFunc(ctx context.Context, inv SandboxInventoryAPI, ss SearchServicesAPI) func(toolstore.Definition) *tools.Availability {
 	var (
 		got      sandbox.Inventory
 		invKnown bool
@@ -42,27 +43,32 @@ func availabilityFunc(ctx context.Context, inv SandboxInventoryAPI, ws WebSearch
 			invKnown = true
 		}
 	}
-	var connected, connKnown bool
-	if ws != nil {
-		var err error
-		if connected, err = ws.AnyEnabled(ctx); err != nil {
-			apiLog.Warn().Err(err).Msg("读取搜索服务配置失败，web_search 可用性未知")
-		} else {
-			connKnown = true
+	// 各检索对象有没有接入（读不到的不在表里：可用性未知）
+	connected := map[search.Target]bool{}
+	if ss != nil {
+		for _, t := range []search.Target{search.TargetWeb, search.TargetCode} {
+			ok, err := ss.AnyEnabled(ctx, t)
+			if err != nil {
+				apiLog.Warn().Err(err).Str("target", string(t)).Msg("读取搜索服务配置失败，检索工具的可用性未知")
+				continue
+			}
+			connected[t] = ok
 		}
 	}
-	return func(t toolstore.Definition) *tools.Availability {
+	return func(def toolstore.Definition) *tools.Availability {
 		var a tools.Availability
+		target, isSearch := tools.SearchTarget(def.Name)
+		_, connKnown := connected[target]
 		switch {
-		case t.Kind == toolstore.KindCLI:
+		case def.Kind == toolstore.KindCLI:
 			if !invKnown {
 				return nil
 			}
-			a = tools.CLIAvailability(got, t.Name)
-		case tools.DependsOnSandbox(t.Name) && !invKnown, t.Name == tools.WebSearch && !connKnown:
+			a = tools.CLIAvailability(got, def.Name)
+		case tools.DependsOnSandbox(def.Name) && !invKnown, isSearch && !connKnown:
 			return nil
 		default:
-			a = tools.FunctionAvailability(got, connected, t.Name)
+			a = tools.FunctionAvailability(got, func(t search.Target) bool { return connected[t] }, def.Name)
 		}
 		return &a
 	}
@@ -84,7 +90,7 @@ const (
 // listToolsHandler 处理 GET /tools?kind=&search=&page=&size= → {tools, total}。
 // kind 空 = 两套体系都要；page 缺省 = 不分页返回过滤后全量（智能体选工具器依赖此契约，
 // 绝不能被默认 size 截断）；page 存在才分页，从 1 起，非法回退默认页。
-func listToolsHandler(api ToolCatalogAPI, inv SandboxInventoryAPI, ws WebSearchAPI) gin.HandlerFunc {
+func listToolsHandler(api ToolCatalogAPI, inv SandboxInventoryAPI, ws SearchServicesAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		kind := toolstore.Kind(c.Query("kind"))
 		if kind != "" && kind != toolstore.KindFunction && kind != toolstore.KindCLI {
@@ -136,7 +142,7 @@ func agentToolField(kind toolstore.Kind) string {
 
 // getToolHandler 处理 GET /tools/:name → {tool, agents:[{code,name,involved}]}。
 // involved 按 agent 生效名单判断（"*" = 全部），由后端权威计算。
-func getToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI, inv SandboxInventoryAPI, ws WebSearchAPI) gin.HandlerFunc {
+func getToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI, inv SandboxInventoryAPI, ws SearchServicesAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		name := c.Param("name")
 		ctx := c.Request.Context()

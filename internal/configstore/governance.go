@@ -129,8 +129,8 @@ func (s *Store) UpdateApprovalRule(ctx context.Context, id string, d approval.Ru
 	return r, s.cache.Invalidate(ctx, keyApprovalRules)
 }
 
-// checkRulesTotal 核对启用的审批规则合计不超上限（见 approval.MaxRulesTotalRunes）；口径同
-// checkStandingTotal。
+// checkRulesTotal 核对写入这一条（新建时 id 为空）之后，启用的审批规则合计不超上限（见
+// approval.MaxRulesTotalRunes）；口径同 checkStandingTotal。
 func (s *Store) checkRulesTotal(ctx context.Context, id string, d approval.RuleDraft) error {
 	if !d.Enabled {
 		return nil
@@ -139,13 +139,53 @@ func (s *Store) checkRulesTotal(ctx context.Context, id string, d approval.RuleD
 	if err != nil {
 		return fmt.Errorf("读取审批规则: %w", err)
 	}
-	others := make([]approval.Rule, 0, len(all))
+	after := make([]approval.Rule, 0, len(all)+1)
 	for _, r := range all {
 		if r.ID != id {
-			others = append(others, r)
+			after = append(after, r)
 		}
 	}
-	return approval.CheckRulesTotal(others, d)
+	return approval.CheckRulesTotal(append(after, approval.Rule{Name: d.Name, Description: d.Description, Enabled: true}))
+}
+
+// SetApprovalRulesEnabled 一次启用或停用多条审批规则（一条语句：要么都改、要么都不改）。启用时按
+// 改完之后的样子核对合计上限，超了一条都不改。返回实际改动的条数（被删除的、已经是这个状态的不计）。
+func (s *Store) SetApprovalRulesEnabled(ctx context.Context, ids []string, enabled bool) (int, error) {
+	if enabled {
+		all, err := s.ApprovalRules(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("读取审批规则: %w", err)
+		}
+		picked := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			picked[id] = true
+		}
+		after := make([]approval.Rule, len(all))
+		for i, r := range all {
+			if picked[r.ID] {
+				r.Enabled = true
+			}
+			after[i] = r
+		}
+		if err := approval.CheckRulesTotal(after); err != nil {
+			return 0, err
+		}
+	}
+	n, err := s.rules.SetEnabled(ctx, ids, enabled)
+	if err != nil {
+		return 0, err
+	}
+	return n, s.cache.Invalidate(ctx, keyApprovalRules)
+}
+
+// DeleteApprovalRules 一次删除多条审批规则（一条语句；出厂规则留删除标记、可恢复，自建规则直接
+// 删除）。返回实际删掉的条数（已被删除的不计）。
+func (s *Store) DeleteApprovalRules(ctx context.Context, ids []string) (int, error) {
+	n, err := s.rules.DeleteMany(ctx, ids)
+	if err != nil {
+		return 0, err
+	}
+	return n, s.cache.Invalidate(ctx, keyApprovalRules)
 }
 
 // DeleteApprovalRule 删除一条审批规则（出厂规则留删除标记、可恢复）。
@@ -156,7 +196,7 @@ func (s *Store) DeleteApprovalRule(ctx context.Context, id string) error {
 	return s.cache.Invalidate(ctx, keyApprovalRules)
 }
 
-// RestoreApprovalRule 把被删除的出厂规则恢复成当前出厂内容（启用）。不是被删除的出厂规则返回
+// RestoreApprovalRule 把被删除的出厂规则恢复成当前出厂内容（与出厂写入时一样停用）。不是被删除的出厂规则返回
 // approval.ErrRuleNotFound。规则直接读库、不经缓存：恢复按种子标识（Rule.SeedCode）找出厂内容，
 // 而它不进 JSON，经缓存读回的规则上没有它。
 func (s *Store) RestoreApprovalRule(ctx context.Context, id string) error {

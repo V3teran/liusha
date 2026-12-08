@@ -344,8 +344,40 @@ func TestActionObjective(t *testing.T) {
 	}
 }
 
-// 执行者从图上读到动作认领的线索：只取 pursues 边指向的线索，每条带着执行者写下的三样；
-// 线索成为结构化字段之前落图的没有三样，只列事实；没有认领先索的动作得到空列表。
+// countingCalls 是动作名下已记调用的替身：按动作编号给出预设的数，或交回错误。
+type countingCalls struct {
+	n   map[string]int
+	err error
+}
+
+func (c countingCalls) CountByAction(_ context.Context, _ string, actionID string) (int, error) {
+	return c.n[actionID], c.err
+}
+
+// 被打断后交还重做的动作，输入里写明此前留下了几次调用、记在哪个动作名下——它们的输出读得到，
+// 不必从头重做（实测重启后两个动作把此前的请求与取页又做了一遍）。第一次执行、数不出来、没装配
+// 计数时都没有这一节。
+func TestPriorCallsNote(t *testing.T) {
+	ctx := context.Background()
+	action := explorationgraph.Node{ID: "act-9", TaskID: "t-1"}
+	note := NewEngine(EngineConfig{PriorCalls: countingCalls{n: map[string]int{"act-9": 7}}, Logger: zerolog.Nop()}).priorCallsNote(ctx, action)
+	if note != "\n## 这个动作此前执行过\n此前的执行被打断，留下了 7 次工具调用，记在本动作名下（动作编号 act-9），它们的完整输出按这个编号读得到。\n" {
+		t.Fatalf("重做的动作应写明此前留下的调用，得 %q", note)
+	}
+	for name, e := range map[string]*Engine{
+		"第一次执行": NewEngine(EngineConfig{PriorCalls: countingCalls{}, Logger: zerolog.Nop()}),
+		"数不出来":  NewEngine(EngineConfig{PriorCalls: countingCalls{err: errors.New("库不可用")}, Logger: zerolog.Nop()}),
+		"没装配计数": NewEngine(EngineConfig{Logger: zerolog.Nop()}),
+	} {
+		if got := e.priorCallsNote(ctx, action); got != "" {
+			t.Errorf("%s：不该有这一节，得 %q", name, got)
+		}
+	}
+}
+
+// 执行者从图上读到动作认领的线索：只取 pursues 边指向的线索，每条带着节点编号（找得到发现它的
+// 那个动作当时做过的调用）与执行者写下的三样；线索成为结构化字段之前落图的没有三样，只列事实；
+// 没有认领先索的动作得到空列表。
 func TestPursuedLeadLines(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
 	ctx := context.Background()
@@ -377,8 +409,8 @@ func TestPursuedLeadLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"参数甲回显了输入（下一步：换一个输入再试；要弄清：是否任意输入都回显；能换来：一条可坐实的反射型主张）",
-		"早先的一条线索",
+		"[lead-1] 参数甲回显了输入（下一步：换一个输入再试；要弄清：是否任意输入都回显；能换来：一条可坐实的反射型主张）",
+		"[lead-0] 早先的一条线索",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("应读到认领的两条线索，得 %q", got)

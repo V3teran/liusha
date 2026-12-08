@@ -38,6 +38,7 @@ type ReplayFunc func(ctx context.Context) (Result, error)
 // 本任务已坐实的结果——评估者据它判断本次坐实是不是其中某一条的再次确认。上一次判定被拦下、
 // 人已决定的，从断点继续（Resume）。
 type JudgeInput struct {
+	NodeID     string          // 被验证的假设节点：经它找到产出假设的动作当时做过的调用（核对出处）
 	Hypothesis string          // 被验证的假设陈述
 	Recipe     json.RawMessage // 复现配方（信封）
 	Evidence   json.RawMessage // 机器预跑证据
@@ -356,11 +357,14 @@ func decisionResult(ctx context.Context, rt runtime.ReActRuntime, a approval.Req
 	return approval.DecisionResult(a, output)
 }
 
-// buildObjective 组装判定输入：只陈述被验证的事实——假设陈述、复现配方、机器预跑证据，以及本任务
-// 已坐实的结果。怎样取证、证据怎样读、怎样判由章程与判定契约说明。
+// buildObjective 组装判定输入：只陈述被验证的事实——假设（节点编号与陈述）、复现配方、机器预跑证据，
+// 以及本任务已坐实的结果。怎样取证、证据怎样读、怎样判由章程与判定契约说明。
 func (j *RouterJudge) buildObjective(in JudgeInput) string {
 	var sb strings.Builder
 	sb.WriteString("## 待验证的假设\n")
+	if in.NodeID != "" {
+		sb.WriteString("节点：" + in.NodeID + "\n")
+	}
 	if in.Hypothesis != "" {
 		sb.WriteString(in.Hypothesis)
 	} else {

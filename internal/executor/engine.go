@@ -47,6 +47,7 @@ type Engine struct {
 	constraints           constraint.Source                       // 约束块（每次执行开始时现取；nil = 无约束）
 	approvalRules         approval.RuleSource                     // 适用于本任务的审批规则（每次执行开始时现取；nil = 没有）
 	onApproval            func(context.Context, approval.Request) // 审批落图后的通知（时间线；nil = 不通知）
+	priorCalls            PriorCallCounter                        // 动作名下已记的工具调用（nil = 不查）
 	logger                zerolog.Logger
 }
 
@@ -84,7 +85,15 @@ type EngineConfig struct {
 	ApprovalRules approval.RuleSource
 	// OnApproval 在须人批准的调用挂起了运行、审批落图之后调用（认知循环据此在时间线上放审批卡片）。
 	OnApproval func(context.Context, approval.Request)
+	// PriorCalls 数一个动作名下已记的工具调用（nil = 不查）：动作被打断后重做时，输入里写明此前
+	// 留下了几次调用、记在哪个动作名下。
+	PriorCalls PriorCallCounter
 	Logger     zerolog.Logger
+}
+
+// PriorCallCounter 数一个动作名下已记的工具调用（*toolinvocation.Store 满足）。
+type PriorCallCounter interface {
+	CountByAction(ctx context.Context, taskID, actionID string) (int, error)
 }
 
 // NewEngine 创建执行引擎
@@ -111,6 +120,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		constraints:           cfg.Constraints,
 		approvalRules:         cfg.ApprovalRules,
 		onApproval:            cfg.OnApproval,
+		priorCalls:            cfg.PriorCalls,
 		logger:                cfg.Logger.With().Str("component", "executor_engine").Logger(),
 	}
 }

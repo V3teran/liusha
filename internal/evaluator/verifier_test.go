@@ -925,6 +925,10 @@ func TestPromote_JudgeDeclaredDuplicateFoldsAcrossFingerprints(t *testing.T) {
 	if judge.input.Hypothesis != "X 参数存在可复现注入" || string(judge.input.Recipe) != string(baseClaim().Repro) || judge.input.Replay == nil {
 		t.Fatalf("判定输入的假设、配方与重放应照常带上: %+v", judge.input)
 	}
+	// 假设的节点编号也带上：评估者据它找到产出假设的动作当时做过的调用（核对出处）
+	if judge.input.NodeID != baseClaim().NodeID {
+		t.Fatalf("判定输入应带上假设的节点编号，得 %q", judge.input.NodeID)
+	}
 
 	var ev struct {
 		DuplicateOf string `json:"duplicate_of"`

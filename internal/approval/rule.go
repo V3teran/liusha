@@ -232,20 +232,17 @@ func (c Condition) normalize(spec *registry.OperationSpec) (Condition, error) {
 
 func ruleCode(seq int64) string { return codePrefix + strconv.FormatInt(seq, 10) }
 
-// CheckRulesTotal 校验把一条规则计入之后，启用的审批规则合计仍不超过 MaxRulesTotalRunes。others
-// 是其余的规则（修改时不含被改的那一条）；这一条停用时不占额度。
-func CheckRulesTotal(others []Rule, d RuleDraft) error {
-	if !d.Enabled {
-		return nil
-	}
-	total := utf8.RuneCountInString(d.Name) + utf8.RuneCountInString(d.Description)
-	for _, r := range others {
+// CheckRulesTotal 校验一次改动之后的全部规则里，启用的规则合计不超过 MaxRulesTotalRunes（停用的与
+// 被删除的不占额度）。调用方按改完之后的样子给出全部规则：新建、修改一条，或一次启用多条。
+func CheckRulesTotal(after []Rule) error {
+	total := 0
+	for _, r := range after {
 		if r.Enabled && !r.Deleted {
 			total += utf8.RuneCountInString(r.Name) + utf8.RuneCountInString(r.Description)
 		}
 	}
 	if total > MaxRulesTotalRunes {
-		return fmt.Errorf("%w：启用的审批规则（名称加说明）合计至多 %d 字，计入这一条后是 %d 字（停用几条，或把说明写短些）",
+		return fmt.Errorf("%w：启用的审批规则（名称加说明）合计至多 %d 字，这次改动之后是 %d 字（停用几条，或把说明写短些）",
 			ErrInvalid, MaxRulesTotalRunes, total)
 	}
 	return nil

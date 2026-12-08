@@ -59,9 +59,10 @@ func actionObjective(action explorationgraph.Node, content *ActionContent, goal 
 	return b.String()
 }
 
-// pursuedLeadLines 返回这个动作经 pursues 边认领的线索，每条一行：它依据的事实，连同执行者
-// 写下的三样（下一步做什么、走完要弄清什么、走通了能换来什么）。规划者认领线索时排出的动作
-// 带着它们，执行者据此知道自己接手的是哪条路、要走到哪里。
+// pursuedLeadLines 返回这个动作经 pursues 边认领的线索，每条一行：节点编号、它依据的事实，连同
+// 执行者写下的三样（下一步做什么、走完要弄清什么、走通了能换来什么）。规划者认领线索时排出的动作
+// 带着它们，执行者据此知道自己接手的是哪条路、要走到哪里；节点编号让它找得到发现这条线索的那个
+// 动作当时做过的调用。
 func (e *Engine) pursuedLeadLines(ctx context.Context, action explorationgraph.Node) ([]string, error) {
 	leads, err := e.graph.PursuedLeads(ctx, action.TaskID, action.ID)
 	if err != nil {
@@ -73,13 +74,32 @@ func (e *Engine) pursuedLeadLines(ctx context.Context, action explorationgraph.N
 		if statement == "" && lead.Lead == nil {
 			continue
 		}
-		line := statement
+		line := "[" + lead.ID + "] " + statement
 		if lead.Lead != nil && (lead.Lead.Next != "" || lead.Lead.Question != "" || lead.Lead.Potential != "") {
 			line += fmt.Sprintf("（下一步：%s；要弄清：%s；能换来：%s）", lead.Lead.Next, lead.Lead.Question, lead.Lead.Potential)
 		}
 		lines = append(lines, line)
 	}
 	return lines, nil
+}
+
+// priorCallsNote 是动作此前执行过（被打断后交还重做）时输入里的一节：此前留下了几次工具调用、记在
+// 哪个动作名下——它们的输出读得到。此前没有调用、或数不出来时为空：数不出来不该让动作白跑一趟，
+// 照常执行，只是不带这一节。
+func (e *Engine) priorCallsNote(ctx context.Context, action explorationgraph.Node) string {
+	if e.priorCalls == nil {
+		return ""
+	}
+	n, err := e.priorCalls.CountByAction(ctx, action.TaskID, action.ID)
+	if err != nil {
+		e.logger.Warn().Err(err).Str("action_id", action.ID).Msg("数动作此前的工具调用失败，本动作不带这一节执行")
+		return ""
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n## 这个动作此前执行过\n此前的执行被打断，留下了 %d 次工具调用，记在本动作名下（动作编号 %s），"+
+		"它们的完整输出按这个编号读得到。\n", n, action.ID)
 }
 
 // prepareReActTools 准备并过滤 ReAct 工具列表
@@ -117,6 +137,7 @@ func (e *Engine) buildReActConfigWithMonitoring(
 			e.logger.Warn().Err(err).Str("action_id", action.ID).Msg("读取认领的线索失败，本动作不带线索执行")
 		}
 		objective = actionObjective(action, actionContent, goal, leads)
+		objective += e.priorCallsNote(ctx, action)
 		if ac != nil && ac.interrupted != nil {
 			objective += interruptedApprovalNote(*ac.interrupted)
 		}

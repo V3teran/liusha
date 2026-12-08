@@ -165,14 +165,9 @@ func TestMigration0257_LeavesUntouchedListsAlone(t *testing.T) {
 			t.Errorf("%s 没有函数工具名单的自定义，迁移后应原样不动，得 %s", agent, raw)
 		}
 	}
-	// 迁移自己建的临时函数不留在库里
-	var leftover int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_proc WHERE proname = 'rename_tool'`).Scan(&leftover); err != nil {
-		t.Fatal(err)
-	}
-	if leftover != 0 {
-		t.Errorf("迁移用的辅助函数不应留在库里，得 %d 个", leftover)
-	}
+	// 迁移自己建的临时函数不留在库里。它是会话级的（pg_temp），迁移器的连接一断就没有了；连接断开之后
+	// 服务端的会话收尾要一点时间，负载高时紧接着去查还查得到（全量并行跑时红过一次），所以等它消失。
+	AssertCountZero(t, pool, `SELECT count(*) FROM pg_proc WHERE proname = 'rename_tool'`)
 }
 
 // 回退：三处的工具名改回旧名（前提是程序也退回改名的版本）。

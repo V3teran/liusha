@@ -3,6 +3,7 @@ package explorationgraph
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -155,6 +156,26 @@ func TestSuspendVerification_Memory(t *testing.T) {
 	assert.Equal(t, approval.StatusRejected, got.Status)
 	_, err = store.Approval(ctx, "nope")
 	assert.ErrorIs(t, err, approval.ErrNotFound)
+}
+
+// 任务的审批按建立的先后：先后不靠时刻——时钟粒度粗的平台上连续建立的两条审批时刻相同，按时刻
+// 排先后就不确定。
+func TestTaskApprovals_MemoryKeepsCreationOrderWhenClockTies(t *testing.T) {
+	store := NewMemoryStore()
+	l := &store.memApprovals
+	at := time.Now()
+	const n = 20
+	for i := range n {
+		l.put(approval.Request{ID: fmt.Sprintf("a%02d", i), TaskID: "task", NodeID: "node", CreatedAt: at}, nil)
+	}
+	l.put(approval.Request{ID: "other", TaskID: "another-task", NodeID: "node", CreatedAt: at}, nil)
+
+	got, err := store.TaskApprovals(context.Background(), "task")
+	require.NoError(t, err)
+	require.Len(t, got, n)
+	for i, r := range got {
+		assert.Equal(t, fmt.Sprintf("a%02d", i), r.ID)
+	}
 }
 
 // 人对一个操作的决定在本任务里作数：随一次决定，同样操作的别的待批准审批一并落定——有一个操作

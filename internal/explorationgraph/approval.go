@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"sync"
 	"time"
 
@@ -375,8 +374,10 @@ func SettledTogether(decided approval.Request, history, pending []approval.Reque
 
 // memApprovalLog 是内存后端（pool 为 nil，测试用）的审批记录。
 type memApprovalLog struct {
-	mu          sync.Mutex
-	byID        map[string]approval.Request
+	mu   sync.Mutex
+	byID map[string]approval.Request
+	// order 是审批建立的先后，与 byID 的键一一对应。
+	order       []string
 	checkpoints map[string]json.RawMessage
 	// lastDecided 是最近一次决定的时刻：下一次决定的时刻取严格更晚的值。
 	lastDecided *time.Time
@@ -390,6 +391,7 @@ func (l *memApprovalLog) put(r approval.Request, checkpoint json.RawMessage) {
 		l.checkpoints = map[string]json.RawMessage{}
 	}
 	l.byID[r.ID] = r
+	l.order = append(l.order, r.ID)
 	l.checkpoints[r.ID] = checkpoint
 }
 
@@ -400,16 +402,17 @@ func (l *memApprovalLog) get(id string) (approval.Request, bool) {
 	return r, ok
 }
 
+// ofTask 按建立的先后给出一个任务的审批。先后按记下的建立顺序，不按 CreatedAt 排：时钟粒度粗的
+// 平台（Windows）上连续建立的两条审批时刻相同，按时刻排先后就不确定。
 func (l *memApprovalLog) ofTask(taskID string) []approval.Request {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var out []approval.Request
-	for _, r := range l.byID {
-		if r.TaskID == taskID {
+	for _, id := range l.order {
+		if r := l.byID[id]; r.TaskID == taskID {
 			out = append(out, r)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out
 }
 

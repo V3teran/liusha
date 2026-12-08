@@ -130,7 +130,7 @@ func TestApprovalRules_TriggersValidatedAgainstCatalog(t *testing.T) {
 	}
 }
 
-// 出厂规则同步进表：全部写入、都启用；再同步不重复写、不改回用户的启停。改过的
+// 出厂规则同步进表：全部写入、都停用（由部署方自行启用）；再同步不重复写、不改回用户的启停。改过的
 // 标为改过、同步不覆盖；删除的留标记（不生效、同步不补回），可恢复成出厂内容。自建规则没有
 // 标识（code 为空），同步不碰它。
 func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
@@ -175,7 +175,7 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	for _, seed := range seeds {
 		seedDescription[seed.Code] = seed.Description
 		r, ok := got[seed.Code]
-		if !ok || !r.Builtin || r.Modified || r.Deleted || r.Name != seed.Name || !r.Enabled {
+		if !ok || !r.Builtin || r.Modified || r.Deleted || r.Name != seed.Name || r.Enabled {
 			t.Fatalf("出厂规则 %s 写入不符: %+v", seed.Code, r)
 		}
 	}
@@ -183,9 +183,9 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 		t.Fatalf("自建规则不受同步影响: %+v", c)
 	}
 
-	// 用户停用一条出厂规则：内容没改，不算改过；再同步不改回启用、不重复写入
+	// 用户启用一条出厂规则：内容没改，不算改过；再同步不改回停用、不重复写入
 	pw := got["power-off"]
-	if _, err := s.UpdateApprovalRule(ctx, pw.ID, approval.RuleDraft{Name: pw.Name, Description: pw.Description, Triggers: pw.Triggers, Enabled: false}); err != nil {
+	if _, err := s.UpdateApprovalRule(ctx, pw.ID, approval.RuleDraft{Name: pw.Name, Description: pw.Description, Triggers: pw.Triggers, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	// 改过一条出厂规则的说明：标为改过，同步不覆盖
@@ -198,7 +198,7 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	if len(got) != len(seeds)+1 {
 		t.Fatalf("再同步不重复写入: %d 条", len(got))
 	}
-	if r := got["power-off"]; r.Enabled || r.Modified {
+	if r := got["power-off"]; !r.Enabled || r.Modified {
 		t.Fatalf("用户的启停不被同步改回，只改启停不算改过: %+v", r)
 	}
 	if r := got["flood"]; !r.Modified || r.Description != "改过的说明" {
@@ -225,8 +225,68 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	if err := s.RestoreApprovalRule(ctx, flood.ID); err != nil {
 		t.Fatal(err)
 	}
-	if r := bySeed()["flood"]; r.Deleted || !r.Enabled || r.Modified || r.Description != seedDescription["flood"] || r.ID != flood.ID {
-		t.Fatalf("恢复成出厂内容（启用、没改过、编号不变）: %+v", r)
+	if r := bySeed()["flood"]; r.Deleted || r.Enabled || r.Modified || r.Description != seedDescription["flood"] || r.ID != flood.ID {
+		t.Fatalf("恢复成出厂内容（与出厂写入时一样停用、没改过、编号不变）: %+v", r)
+	}
+
+	// 批量：全部出厂规则一次启用（合计不超上限），再一次停用；被删除的不改
+	// 规则经缓存读回时不带种子标识（SeedCode 不进 JSON），这里按 Builtin 认出厂规则、直接读列表
+	rulesNow := func() []approval.Rule {
+		t.Helper()
+		rules, err := s.ApprovalRules(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rules
+	}
+	var builtinIDs []string
+	for _, r := range rulesNow() {
+		if r.Builtin && !r.Deleted {
+			builtinIDs = append(builtinIDs, r.ID)
+		}
+	}
+	if n, err := s.SetApprovalRulesEnabled(ctx, builtinIDs, true); err != nil || n != len(seeds)-1 {
+		t.Fatalf("批量启用（power-off 已经启用，不计）: %d %v", n, err)
+	}
+	for _, r := range rulesNow() {
+		if r.Builtin && !r.Enabled {
+			t.Fatalf("批量启用之后 %s 仍停用", r.Code)
+		}
+	}
+	if n, err := s.SetApprovalRulesEnabled(ctx, builtinIDs, false); err != nil || n != len(seeds) {
+		t.Fatalf("批量停用: %d %v", n, err)
+	}
+	// 启用后超出合计上限：一条都不改
+	long, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "长", Description: strings.Repeat("长", approval.MaxRuleDescriptionRunes), Triggers: cmdTrigger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fillers []string
+	for i := 0; i < approval.MaxRulesTotalRunes/approval.MaxRuleDescriptionRunes; i++ {
+		f, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "填", Description: strings.Repeat("填", approval.MaxRuleDescriptionRunes), Triggers: cmdTrigger})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fillers = append(fillers, f.ID)
+	}
+	if _, err := s.SetApprovalRulesEnabled(ctx, append(fillers, long.ID), true); !errors.Is(err, approval.ErrInvalid) {
+		t.Fatalf("批量启用超出合计上限应拒绝: %v", err)
+	}
+	batch := map[string]bool{long.ID: true}
+	for _, id := range fillers {
+		batch[id] = true
+	}
+	for _, r := range rulesNow() {
+		if batch[r.ID] && r.Enabled {
+			t.Fatalf("超出上限的批量启用不改任何一条: %+v", r)
+		}
+	}
+	// 批量删除：出厂的留标记，自建的直接删
+	if n, err := s.DeleteApprovalRules(ctx, append(fillers, long.ID, builtinIDs[0])); err != nil || n != len(fillers)+2 {
+		t.Fatalf("批量删除: %d %v", n, err)
+	}
+	if r := rulesNow(); len(r) != len(seeds)+1 {
+		t.Fatalf("批量删除后自建的没了、出厂的留标记（另有一条自建）: %d 条", len(r))
 	}
 
 	// 自建规则直接删除

@@ -12,14 +12,17 @@ import (
 	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/evaluator"
+	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/finding"
 	"github.com/V3teran/liusha/internal/httprepro"
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/repro"
 	"github.com/V3teran/liusha/internal/sandbox"
 	"github.com/V3teran/liusha/internal/scenario"
+	"github.com/V3teran/liusha/internal/search"
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/task"
+	"github.com/V3teran/liusha/internal/toolinvocation"
 	"github.com/V3teran/liusha/internal/tools"
 )
 
@@ -42,7 +45,14 @@ func (h *Handler) runCognition(
 ) (cognition.Report, error) {
 	limits := h.runLimits(ctx, taskLogger)
 	comp, rt := limits.Compaction, limits.Runtime
-	webSearch := h.webSearch(ctx, taskLogger)
+	webSearch := h.searcher(ctx, taskLogger, search.TargetWeb)
+	codeSearch := h.searcher(ctx, taskLogger, search.TargetCode)
+	searchConnected := func(t search.Target) bool {
+		if t == search.TargetCode {
+			return codeSearch != nil
+		}
+		return webSearch != nil
+	}
 
 	buildTools := func(skillsView skill.Reader, names []string) []registry.Tool {
 		return tools.BuildTools(tools.Deps{
@@ -55,7 +65,10 @@ func (h *Handler) runCognition(
 			Corpus:                 h.Corpus,
 			CorpusScope:            corpusScope(tk),
 			WebSearch:              webSearch,
+			CodeSearch:             codeSearch,
 			WebFetch:               h.WebFetch,
+			Invocations:            invocationReader(h.ToolCalls),
+			Graph:                  graphReader(h.Graph),
 			ProxyStore:             h.ProxyStore,
 			AgentStore:             h.AgentStore,
 			Creds:                  h.Creds,
@@ -106,7 +119,7 @@ func (h *Handler) runCognition(
 		ToolsManifest: h.ToolsManifest,
 		BuildTools:    buildTools,
 		FunctionAvailable: func(name string) bool {
-			return tools.FunctionAvailability(installed, webSearch != nil, name) == tools.Available
+			return tools.FunctionAvailability(installed, searchConnected, name) == tools.Available
 		},
 		CLIAvailable: func(name string) bool { return tools.CLIAvailability(installed, name) == tools.Available },
 		Repro:        repro.NewRegistry(httprepro.Kind{}),
@@ -115,7 +128,7 @@ func (h *Handler) runCognition(
 		},
 		ClaimSink: claimSink,
 
-		ToolCalls: h.ToolCalls,
+		ToolCalls: toolCallLog(h.ToolCalls),
 		Tasks:     h.Tasks,
 		Runs:      h.AgentRuns,
 
@@ -142,15 +155,15 @@ func (h *Handler) runCognition(
 	}, tk.ID, conversationID)
 }
 
-// webSearch 按「工具」页当下的接入配置装配本轮的网页检索链。没有启用的搜索服务（或读配置失败）
-// 时返回 nil：web_search 本轮不注册，任务照常进行。
-func (h *Handler) webSearch(ctx context.Context, logger zerolog.Logger) tools.WebSearcher {
-	if h.WebSearch == nil {
+// searcher 按「工具」页当下的接入配置装配本轮检索 t 的检索链。没有启用的服务（或读配置失败）时
+// 返回 nil：对应的工具本轮不注册，任务照常进行。
+func (h *Handler) searcher(ctx context.Context, logger zerolog.Logger, t search.Target) tools.Searcher {
+	if h.Search == nil {
 		return nil
 	}
-	chain, err := h.WebSearch.Chain(ctx)
+	chain, err := h.Search.Chain(ctx, t)
 	if err != nil {
-		logger.Warn().Err(err).Msg("读取搜索服务的接入配置出错，出错的服务本轮不可用")
+		logger.Warn().Err(err).Str("target", string(t)).Msg("读取搜索服务的接入配置出错，出错的服务本轮不可用")
 	}
 	if chain == nil {
 		return nil
@@ -200,6 +213,30 @@ func scenarioBlock(tk task.Task) string {
 		return ""
 	}
 	return scenario.Render(tk.Scenario.Name, tk.Scenario.Body)
+}
+
+// 下面三个把可能缺位的存储交给接口字段：缺位时交出 nil 接口。nil 指针装进接口并不是 nil，下游
+// 「没装配就不用」的判断会失效，到调用时才崩。
+
+func toolCallLog(s *toolinvocation.Store) cognition.ToolCallLog {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+func invocationReader(s *toolinvocation.Store) tools.InvocationReader {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+func graphReader(g *explorationgraph.Store) tools.GraphReader {
+	if g == nil {
+		return nil
+	}
+	return g
 }
 
 // corpusScope 是任务检索知识库的可见范围：任务场景的知识与通用知识；无场景的任务只见通用知识。

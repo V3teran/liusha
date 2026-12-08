@@ -14,6 +14,22 @@ import (
 	"github.com/V3teran/liusha/internal/toolinvocation"
 )
 
+// ToolCallLog 是工具调用记录（*toolinvocation.Store 满足）：每次调用记一条；动作开始执行时数它名下
+// 已记了几次（被打断后重做的动作，此前留下的输出读得到）。
+type ToolCallLog interface {
+	Append(ctx context.Context, v toolinvocation.Invocation) (int64, error)
+	CountByAction(ctx context.Context, taskID, actionID string) (int, error)
+}
+
+// priorCallCounter 把工具调用记录交给执行者数动作名下的调用；没装配记录时交出 nil 接口（nil 接口
+// 字段装进另一个接口也不是 nil）。
+func (d *Deps) priorCallCounter() executor.PriorCallCounter {
+	if d.ToolCalls == nil {
+		return nil
+	}
+	return d.ToolCalls
+}
+
 // toolRecordInterceptor returns a registry.Interceptor that records every tool
 // call to toolinvocation.Store and touches the action activity tracker.
 func (d *Deps) toolRecordInterceptor(agentRunID, taskID string, activity *executor.ActivityTracker) registry.Interceptor {
@@ -38,17 +54,25 @@ func (d *Deps) toolRecordInterceptor(agentRunID, taskID string, activity *execut
 		} else if err != nil {
 			errMsg = err.Error()
 		}
-		// record tool invocation (best-effort)；role 取 ctx 的 agent 身份
-		// （lifecycle 启动时注入）——跨 agent 行为审计的归属列。
+		// 记下一次工具调用；role 取 ctx 的 agent 身份（lifecycle 启动时注入）——跨 agent 行为审计的
+		// 归属列；动作取 ctx 里执行者正在做的动作——从一条观察找到它背后的调用，靠的就是这一列，不靠
+		// 模型在观察里写出处。记录的是这次调用的完整输出：工具只把其中一段交给模型时（Full），记不分段
+		// 时的那一份。
 		if d.ToolCalls != nil {
+			recorded := res.Output
+			size := len(res.Output)
+			if res.Full != "" {
+				recorded, size = res.Full, len(res.Full)
+			}
 			invID, appendErr := d.ToolCalls.Append(ctx, toolinvocation.Invocation{
 				AgentRunID:   agentRunID,
 				TaskID:       taskID,
 				Role:         AgentFromContext(ctx),
+				ActionID:     registry.ActionIDFromContext(ctx),
 				ToolName:     t.Name(),
 				Args:         json.RawMessage(args),
-				OutputSize:   len(res.Output),
-				Output:       res.Output,
+				OutputSize:   size,
+				Output:       recorded,
 				DurationMs:   durMs,
 				ErrorMessage: errMsg,
 			})

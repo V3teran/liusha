@@ -34,12 +34,20 @@ func BuildTools(deps Deps, names []string) []registry.Tool {
 		add(newCorpusSearchTool(deps, constants.ToolTimeoutLong))
 	}
 
-	// 公开网页：检索的时限随接入的服务个数增长（前一个不行要换下一个）；读一页要等对方传完
+	// 公开检索与网页：检索的时限随接入的服务个数增长（前一个不行要换下一个）；读一页要等对方传完
 	if deps.WebSearch != nil {
 		add(newWebSearchTool(deps, deps.WebSearch.Budget()))
 	}
+	if deps.CodeSearch != nil {
+		add(newCodeSearchTool(deps, deps.CodeSearch.Budget()))
+	}
 	if deps.WebFetch != nil {
 		add(newWebFetchTool(deps, constants.ToolTimeoutLong))
+	}
+	// 工具调用记录：读别的动作、别的智能体做过的调用的完整输出——只读本任务的、读的一方自己也能用的
+	// 工具的记录（names 就是它能用的工具）
+	if deps.Invocations != nil {
+		add(newInvocationReadTool(deps, names, constants.ToolTimeoutQuick))
 	}
 
 	// traffic（读取可能较慢，replay 更慢且不安全）

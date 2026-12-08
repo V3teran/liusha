@@ -1,4 +1,4 @@
-package websearch
+package search
 
 import (
 	"strings"
@@ -10,8 +10,8 @@ import (
 type FailureKind int
 
 const (
-	// Unavailable 是暂时不可用：网络不通、超时、被限流、服务端故障、上游引擎都没有响应——过一会儿
-	// 会好。换下一个服务，这个服务冷却一阵。
+	// Unavailable 是暂时不可用：网络不通、超时、被限流、服务端故障、上游引擎都没有响应、结果页被
+	// 识别为自动请求——过一会儿会好。换下一个服务，这个服务冷却一阵。
 	Unavailable FailureKind = iota + 1
 	// Misconfigured 是接入有误：密钥无效、额度用完、地址不对、响应不是协议约定的样子——重试无用，
 	// 要部署方在「工具」页处理。换下一个服务，这个服务冷却得久一些。

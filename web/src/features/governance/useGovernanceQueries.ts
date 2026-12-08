@@ -1,5 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  batchApprovalRules,
   countPendingApprovals,
   createApprovalRule,
   createConstraint,
@@ -17,6 +18,7 @@ import {
   updateConstraint,
   type ApprovalQuery,
   type ApprovalRuleDraft,
+  type RuleBatchAction,
 } from '@/api/governance'
 
 // 约束与人工审批的数据层。审批的决定会改动任务（停驻的任务被唤醒）、探索图与对话时间线，
@@ -103,6 +105,14 @@ export function useDeleteApprovalRule() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: string) => deleteApprovalRule(id),
+    onSettled: () => qc.invalidateQueries({ queryKey: APPROVAL_RULES_KEY }),
+  })
+}
+
+export function useBatchApprovalRules() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ ids, action }: { ids: string[]; action: RuleBatchAction }) => batchApprovalRules(ids, action),
     onSettled: () => qc.invalidateQueries({ queryKey: APPROVAL_RULES_KEY }),
   })
 }
