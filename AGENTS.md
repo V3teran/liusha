@@ -46,7 +46,7 @@ liusha 是多 agent 协作、基于 LLM 的自动化渗透测试平台（仅限�
 - 用户说「继续」，从中断处接着做，不再复述计划或征求意见。
 - 方案之内的实现细节自行决定，按最保守的理解做，所做假设在汇报里写明。
 - 替换用户已选定的方案之前，先说明改什么、换来什么，经同意再改：落定的设计被悄悄改掉，用户要到汇报时才发现。
-- 对话回复用中文。
+- 对话回复用中文，说人能直接听懂的白话：先说结论再说要点；不堆术语和代码名，非提不可时顺带说清它是什么；不说套话、不重复、不铺陈过程。提交信息与发版说明同样如此（见「提交与发布」）。
 
 ## 仓库地图
 
@@ -523,6 +523,7 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 ## 提交与发布
 
 - 提交信息按 `.gitmessage` 模板：`<type>(<scope>): <中文主题>`，正文先写根因或动机，再列行为变化。类型与 scope 列表见模板。主题写用户能感知的变化，不写实现，也不带「——原因」（原因写正文）：`feat` / `fix` 的主题原样进 CHANGELOG 与 Release 页面，不用代码标识符与内部用语；建议 50 显示列以内，硬上限 72（中文按 2 列计，CI 的 `commits` 作业经 `scripts/lint-commit-subjects.sh` 检查 PR 内提交）。类型只能用模板列出的：release-please 不识别的类型（如 `pipeline`）不会进 CHANGELOG 和发布说明。
+- 提交信息用白话：主题让不读代码的人也看得懂改了什么（「调用记在动作名下」这类内部说法不行，要写成「重做被打断的动作时不再从头来」这样的效果）；正文先说为什么改，再说改了什么，不写过程。
 - 一个提交一个主题：修复与新功能分开提交，便于回滚与生成发布说明。
 - PR 以 merge commit 合并，合并提交只留 GitHub 生成的标题、正文留空（`gh pr merge --merge --body ""`）：GitHub 缺省把 PR 标题写进合并提交正文，PR 标题若是 `fix(...)` 这类格式，release-please 会把它当成又一条提交，发布说明里同一项出现两次。
 - 跨过一次发版仍未合并的 PR，合并前先 rebase 到最新 main：release-please 按提交时间倒序遍历历史、走到上次发版的提交即停，PR 里提交时间早于上次发版的提交排在它后面，会被漏出发布说明（#44 曾因此漏收）。已漏收时在该 PR 正文末尾加 `BEGIN_COMMIT_OVERRIDE` / `END_COMMIT_OVERRIDE` 包住的提交主题，再重跑 release-please 补回。
@@ -531,7 +532,9 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 - 发布由 release-please 驱动：提交推到 main 后它维护 Release PR（标签 `autorelease: pending`），合并 Release PR（merge commit）即发版。Release PR 会累积后续提交，攒到一个有意义的批次（如一个功能收口、或按周）再合并，紧急修复随时合并；不必推一次发一次。只有 `ci` / `docs` / `chore` 等不进版本的改动时不会产生 Release PR。带 `x-release-please-version` 标记的行（`compose.yaml` 镜像 tag、README 中的版本号）由它改写，不要手改。
 - 发版触发 `release`：构建 `ghcr.io/v3teran/liusha` 镜像（amd64 + arm64，标签 X.Y.Z / X.Y / latest），并把 Linux / macOS / Windows 各两个架构的二进制压缩包（`liusha` + `config.yaml` + `.env.example` + LICENSE + THIRD_PARTY_NOTICES）上传到 Release（`scripts/release/package.sh`）。沙盒镜像与单镜像不发布，由部署方本地构建；沙盒 Dockerfile 或工具清单变更时 `sandbox` workflow 双架构构建并用沙盒自己的 `/tools` 验证工具齐全，不推送。
 - 发版后核对：`liusha` 镜像的版本标签存在、双平台齐全，且未登录也能拉取（ghcr 包须为公开）；Release 附件含六个压缩包（GitHub 发布页对每个附件展示 sha256）。
-- 有破坏性变更或大功能的版本，发布后在 Release 页面正文顶部补「概要」（3–5 行）与「升级须知」（关键动作 + 升级文档链接），自动生成的清单留在下面；CHANGELOG.md 保持生成内容。
+- 发版说明用白话：合并 Release PR 之前，在 Release 分支上把本版 CHANGELOG 的条目改写成用户看得懂的话——同一件事的几条并成一条，去掉内部用语和代码名，删掉合并提交带来的重复条目；漏标的破坏性变更补进「破坏性变更」一节并写明要做什么。Release PR 的正文同步改成同样的内容（发布页正文取自它）。
+- 有破坏性变更或大功能的版本，发布后在 Release 页面正文顶部补「概要」（3–5 行）与「升级须知」（关键动作 + 升级文档链接）。
+- 漏标破坏性变更时，用一个提交的 `Release-As: X.Y.Z` 脚注把版本号定对（不改写已合并的提交）。
 
 ## 全仓体检分波
 

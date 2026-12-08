@@ -273,7 +273,25 @@ make dev-down             # 收工（-v 清数据）
 宿主上的组件由 `scripts/dev/env.sh` 按 `.env` 拼出连接串，经宿主端口访问容器；runner 经
 `127.0.0.1:58591` 调用容器里的沙盒，沙盒的浏览器流量回灌到 `host.docker.internal:8590`。
 
-## 从 0.17 升级
+## 从 0.18 升级
+
+不用改 `config.yaml` 和 `.env`，数据库迁移在启动时自动执行。要知道的几件事：
+
+- **搜索服务的接口改了名。** 控制台不受影响；自己写脚本调这些接口的，要把地址改过来：
+
+  | 原来 | 现在 |
+  |---|---|
+  | `GET /api/web-search` | `GET /api/search-services` |
+  | `POST /api/web-search/services` | `POST /api/search-services` |
+  | `PUT /api/web-search/services/:id` | `PUT /api/search-services/:id` |
+  | `DELETE /api/web-search/services/:id` | `DELETE /api/search-services/:id` |
+  | `PUT /api/web-search/order` | `PUT /api/search-services/order` |
+
+- **多了三个不要密钥的搜索服务**（搜狗、360、DuckDuckGo），升级后自动加上并启用，排在你已有的服务后面。不想让智能体访问它们，到「工具」页的 `web_search` 里停用。
+- **新增「约束」和「审批规则」两页。** 约束写「不碰什么」，审批规则写「哪些操作要先问人」。出厂带了几条审批规则，默认都是停用的，需要的自己去启用。
+- **工具调用记录现在存完整输出**（取回的网页按整页存），库会比以前大。需要的话在 `config.yaml` 里设 `tools.invocation_retention_days`，按天数自动清理。
+
+## 从 0.17 升级到 0.18
 
 **网页检索的搜索服务改在「工具」页接入（`config.yaml` 删除 `web_search` 段）**
 
