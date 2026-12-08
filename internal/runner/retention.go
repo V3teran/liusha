@@ -20,7 +20,8 @@ const RetentionInterval = 24 * time.Hour
 // 行，一条大 DELETE 会长时间持锁。llm_invocation 的内存 buffer 先 Flush，避免 buffer 内的
 // 新记录与删除窗口竞争。
 // 范围只覆盖「运行过程记录」（诊断/流水）；任务证据与用户数据（消息、探索图、漏洞、知识）
-// 与审计链 audit_log 不按时间清理。
+// 与审计链 audit_log 不按时间清理。工具调用的输出按内容只存一份（tool_output），调用记录删掉后
+// 没人引用的输出每轮都清：不论留存天数——任务被删除时它的调用记录随之级联删除，同样留下没人引用的。
 func StartRetentionSweep(
 	ctx context.Context,
 	llm *llminvocation.Store,
@@ -42,6 +43,22 @@ func StartRetentionSweep(
 		{name: "agent_traffic", days: trafficDays, fn: agent.DeleteOlderThan},
 	}
 
+	// drain 循环批删到删完，返回删除行数；出错时记日志、返回 -1（下轮重试）。
+	drain := func(table string, fn func() (int64, error)) int64 {
+		var total int64
+		for {
+			n, err := fn()
+			if err != nil {
+				logger.Warn().Err(err).Str("table", table).Msg("留存清理失败（下轮重试）")
+				return -1
+			}
+			total += n
+			if n == 0 {
+				return total
+			}
+		}
+	}
+
 	go func() {
 		logger.Info().Dur("interval", RetentionInterval).Msg("记录表留存清理已启动")
 		sweep := func() {
@@ -55,22 +72,12 @@ func StartRetentionSweep(
 					}
 				}
 				cutoff := time.Now().AddDate(0, 0, -e.days)
-				var total int64
-				for {
-					n, err := e.fn(ctx, cutoff)
-					if err != nil {
-						logger.Warn().Err(err).Str("table", e.name).Msg("留存清理失败（下轮重试）")
-						total = -1
-						break
-					}
-					total += n
-					if n == 0 {
-						break
-					}
+				if n := drain(e.name, func() (int64, error) { return e.fn(ctx, cutoff) }); n > 0 {
+					logger.Info().Int64("deleted", n).Str("table", e.name).Msg("到期记录已清理")
 				}
-				if total > 0 {
-					logger.Info().Int64("deleted", total).Str("table", e.name).Msg("到期记录已清理")
-				}
+			}
+			if n := drain("tool_output", func() (int64, error) { return tools.DeleteOrphanOutputs(ctx) }); n > 0 {
+				logger.Info().Int64("deleted", n).Str("table", "tool_output").Msg("没人引用的工具输出已清理")
 			}
 		}
 
