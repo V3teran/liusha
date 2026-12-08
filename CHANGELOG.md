@@ -3,43 +3,36 @@
 ## [0.19.0](https://github.com/V3teran/liusha/compare/v0.18.0...v0.19.0) (2026-12-08)
 
 
+### ⚠ 破坏性变更
+
+* 搜索服务的接口地址改了：`/api/web-search…` 换成 `/api/search-services…`。控制台不受影响；自己写脚本调用的要改地址，对照表见[升级文档](https://github.com/V3teran/liusha/blob/v0.19.0/deployments/README.md#从-018-升级) ([71f9e53](https://github.com/V3teran/liusha/commit/71f9e53cfeb43d40a52c787faf345b1af7401e20))
+
+
 ### 新功能
 
-* **approval:** 出厂规则默认停用，规则页支持勾选批量启停与删除 ([e64431d](https://github.com/V3teran/liusha/commit/e64431dc3be4a22741c709cd9b31c01075c65512))
-* **approval:** 复现单独审批并在复现前核对，新增无定论状态 ([d86ba8a](https://github.com/V3teran/liusha/commit/d86ba8a383b3cbf741e2bb2826b818240c473ae8))
-* **approval:** 审批改为执行前按规则拦截，约束只进提示词 ([14e513d](https://github.com/V3teran/liusha/commit/14e513dc910735149ad6f80bc7a63ff101bcfbed))
-* **approval:** 规则可写全部内部工具，工具与参数改为下拉框 ([e260896](https://github.com/V3teran/liusha/commit/e2608960c1564d982ee1c510c3f94cae6e41ec4e))
-* **cognition:** 规划者可检索公开资料，调用与执行者同样过审批门 ([8edc3cf](https://github.com/V3teran/liusha/commit/8edc3cf0bddf36f598f8562c634373b10b6c50f6))
-* **exploration:** 等人批准的标记醒目可见，人决定后留痕 ([1cbc7e6](https://github.com/V3teran/liusha/commit/1cbc7e670737f59ef2e4e96817fe15e84fd9c9df))
-* **search:** 网页检索接入免密钥引擎并可翻页，新增代码检索工具 ([71f9e53](https://github.com/V3teran/liusha/commit/71f9e53cfeb43d40a52c787faf345b1af7401e20))
-* **tools:** 工具调用记录存完整输出，新增 invocation_read 按编号读 ([ce58d71](https://github.com/V3teran/liusha/commit/ce58d71b2a22d5a3f9a3c25df8cce1b3177d0c94))
-* **web:** 探索图的审批标记改为同一只手掌三态着色 ([b8dc3ce](https://github.com/V3teran/liusha/commit/b8dc3ce28c44c36ef49f53c519ac28ce041d9ed2))
-* **web:** 搜索服务改为卡片列表，评估者默认装配 code_search ([5b29706](https://github.com/V3teran/liusha/commit/5b29706ebff72a8eb5dd2768a6348920e6208e8a))
-* 新增约束与人工审批 ([2079c44](https://github.com/V3teran/liusha/commit/2079c44bb7e553f27bb574c0097c5357286ffd28))
+* 新增「约束」和「审批规则」两页。约束写明测试时不能碰什么，智能体自己遵守，越界的步骤会被监督它们的智能体否掉；审批规则写明哪些操作要先问人，碰到时任务停在那一步等你批准或驳回，其余工作照常进行。驳回只拒绝那一次操作，同一个操作在这个任务里决定过就不再问 ([2079c44](https://github.com/V3teran/liusha/commit/2079c44bb7e553f27bb574c0097c5357286ffd28), [14e513d](https://github.com/V3teran/liusha/commit/14e513dc910735149ad6f80bc7a63ff101bcfbed), [d86ba8a](https://github.com/V3teran/liusha/commit/d86ba8a383b3cbf741e2bb2826b818240c473ae8), [e260896](https://github.com/V3teran/liusha/commit/e2608960c1564d982ee1c510c3f94cae6e41ec4e))
+* 出厂自带几条审批规则（只拦会毁掉机器、毁掉目标数据或让目标停摆的命令），默认都是停用的，要用自己打开；规则页可以勾选多条一起启用、停用、删除 ([e64431d](https://github.com/V3teran/liusha/commit/e64431dc3be4a22741c709cd9b31c01075c65512))
+* 探索图上等你批准的步骤有醒目的标记，批准或驳回后换颜色留在原处 ([1cbc7e6](https://github.com/V3teran/liusha/commit/1cbc7e670737f59ef2e4e96817fe15e84fd9c9df), [b8dc3ce](https://github.com/V3teran/liusha/commit/b8dc3ce28c44c36ef49f53c519ac28ce041d9ed2))
+* 网页搜索不配密钥也能用：自动接入搜狗、360、DuckDuckGo，可以翻页；每个搜索服务可以单独设代理 ([71f9e53](https://github.com/V3teran/liusha/commit/71f9e53cfeb43d40a52c787faf345b1af7401e20), [5b29706](https://github.com/V3teran/liusha/commit/5b29706ebff72a8eb5dd2768a6348920e6208e8a))
+* 新增代码搜索：在 GitHub 上找公开代码（比如漏洞利用代码），需要在「工具」页填一个 GitHub 令牌 ([71f9e53](https://github.com/V3teran/liusha/commit/71f9e53cfeb43d40a52c787faf345b1af7401e20), [5b29706](https://github.com/V3teran/liusha/commit/5b29706ebff72a8eb5dd2768a6348920e6208e8a))
+* 负责规划的智能体也能查公开资料（比如某个版本有哪些已知漏洞），不用先排一步去查、再等下一轮 ([8edc3cf](https://github.com/V3teran/liusha/commit/8edc3cf0bddf36f598f8562c634373b10b6c50f6))
+* 工具每次的输出都完整保存下来。智能体能直接读别的步骤已经拿到的结果，不用重新去取；长网页和长输出可以按关键词定位、只读需要的那一小段 ([ce58d71](https://github.com/V3teran/liusha/commit/ce58d71b2a22d5a3f9a3c25df8cce1b3177d0c94), [5aa43e8](https://github.com/V3teran/liusha/commit/5aa43e874d437f4593f46aa3d32d7cfd40f58ced), [81eefb8](https://github.com/V3teran/liusha/commit/81eefb8f865c8b6720a8e0e022a2234c64c95fb1))
 
 
 ### 问题修复
 
-* **approval:** 内存审批替身的决定时刻严格递增 ([fa6ccc4](https://github.com/V3teran/liusha/commit/fa6ccc41d76a23ff86dbdad584dd544ca36f9f42))
-* **approval:** 决定审批与收回同一锁序，取走决定须持有动作 ([597f014](https://github.com/V3teran/liusha/commit/597f014dded1b2d0c55d7df8747bdc92504d5386))
-* **approval:** 决定时刻取写入时的时钟 ([1e5d376](https://github.com/V3teran/liusha/commit/1e5d376a7a6318a53051824535d694f5448d8460))
-* **approval:** 审批卡片记在申请方名下，续跑被中断的说明写清不再重做 ([3b24ab2](https://github.com/V3teran/liusha/commit/3b24ab2d54d7cca0e3eb74fdea97f96c8e0dab8e))
-* **approval:** 驳回只拒那一次调用，人审过的动作不被丢弃 ([21155e4](https://github.com/V3teran/liusha/commit/21155e4452f7d5f4a9d26eafa68c6cac338ad901))
-* **cachestore:** 每次订阅生效都同步本地缓存，首次生效不再例外 ([18dfa18](https://github.com/V3teran/liusha/commit/18dfa18f56166518d921769f0650d8707a9aeb94))
-* **executor:** 被打断后重做的动作接着用此前留下的调用 ([d01de7a](https://github.com/V3teran/liusha/commit/d01de7ad973e4b0394453f2f154a589db10790b9))
-* **explorationgraph:** 内存版审批记录按建立顺序记账，不按时刻排序 ([b18db2d](https://github.com/V3teran/liusha/commit/b18db2d3b5f02c03f06f60a2b6fe756a1bb02cf6))
-* **governance:** 约束与审批规则限合计长度，修改必须带启用状态 ([f69e224](https://github.com/V3teran/liusha/commit/f69e224646cdfeb95d83bc9d4fbffe0f8c5a72f5))
-* **release:** 本地化 Release 页面改读 tag_name 输出 ([db8d019](https://github.com/V3teran/liusha/commit/db8d0190aa2dab5b0eef1b91d940f5613b97ea8f))
-* **release:** 本地化 Release 页面改读 tag_name 输出 ([8e90129](https://github.com/V3teran/liusha/commit/8e901291286f1be85d40bd7077e2629ee6f6ec42))
-* **tools:** 按节点读认编号前缀；找词要指明在哪次调用里找 ([81eefb8](https://github.com/V3teran/liusha/commit/81eefb8f865c8b6720a8e0e022a2234c64c95fb1))
-* **tools:** 调用记在动作名下，按节点读；读记录不越过自己的工具 ([5aa43e8](https://github.com/V3teran/liusha/commit/5aa43e874d437f4593f46aa3d32d7cfd40f58ced))
-* **web:** 审批页按任务限定与分页，侧栏角标读得出，桌面通知在后台照常轮询 ([9444dae](https://github.com/V3teran/liusha/commit/9444dae0c6a91b0356440d2d15cdcc6f1697cb15))
-* **web:** 工具详情里的搜索服务卡片被压扁、滚不到底 ([8a6c22f](https://github.com/V3teran/liusha/commit/8a6c22f50d0c1ddf3667dc09064dff1be7f9dc70))
+* 任务被暂停、重启打断后，重做的步骤先读之前已经拿到的结果，不再把做过的请求全部重发一遍 ([d01de7a](https://github.com/V3teran/liusha/commit/d01de7ad973e4b0394453f2f154a589db10790b9))
+* 审批的几处问题：驳回后任务不再丢掉人审过的步骤；批准和收回同时发生时不再卡死；批准记录的先后不再错乱；审批卡片显示在真正被拦下的那个智能体名下 ([21155e4](https://github.com/V3teran/liusha/commit/21155e4452f7d5f4a9d26eafa68c6cac338ad901), [597f014](https://github.com/V3teran/liusha/commit/597f014dded1b2d0c55d7df8747bdc92504d5386), [1e5d376](https://github.com/V3teran/liusha/commit/1e5d376a7a6318a53051824535d694f5448d8460), [3b24ab2](https://github.com/V3teran/liusha/commit/3b24ab2d54d7cca0e3eb74fdea97f96c8e0dab8e))
+* 约束和审批规则限制了总字数，写太多会把所有任务一起拖垮；修改时如果没带「启用」状态，不再悄悄把停用的重新打开 ([f69e224](https://github.com/V3teran/liusha/commit/f69e224646cdfeb95d83bc9d4fbffe0f8c5a72f5))
+* 审批页可以按任务筛选和翻页；桌面通知在标签页退到后台时也能收到 ([9444dae](https://github.com/V3teran/liusha/commit/9444dae0c6a91b0356440d2d15cdcc6f1697cb15))
+* 刚启动的进程有时收不到这段时间里别处改的配置 ([18dfa18](https://github.com/V3teran/liusha/commit/18dfa18f56166518d921769f0650d8707a9aeb94))
+* 「工具」页的搜索服务卡片被压扁、滚不到底 ([8a6c22f](https://github.com/V3teran/liusha/commit/8a6c22f50d0c1ddf3667dc09064dff1be7f9dc70))
+* 发版页面的标题读不到版本号 ([8e90129](https://github.com/V3teran/liusha/commit/8e901291286f1be85d40bd7077e2629ee6f6ec42))
 
 
 ### 文档
 
-* README 改成白话，补上从 0.18 升级要知道的事 ([20e130d](https://github.com/V3teran/liusha/commit/20e130d6aaf2ca40b558fb061a46559d8b2da921))
+* README 改成白话；部署文档补上「从 0.18 升级」 ([20e130d](https://github.com/V3teran/liusha/commit/20e130d6aaf2ca40b558fb061a46559d8b2da921))
 
 ## [0.18.0](https://github.com/V3teran/liusha/compare/v0.17.1...v0.18.0) (2026-12-04)
 
