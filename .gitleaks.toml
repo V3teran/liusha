@@ -11,7 +11,8 @@ regexes = [
   '''a1b2c3d4e5f6a7b8''',
 ]
 
-# 2e5e5e49 的沙盒 CI 用固定占位令牌 ci-token 调本地临时容器（非真实密钥）；此后改为每次运行随机生成。
+# d329bd75 的沙盒 CI 用固定占位令牌 ci-token 调本地临时容器（非真实密钥）；此后改为每次运行随机生成。
+# 白名单按提交编号登记：历史改写之后编号会变，要跟着改（原先登记的 2e5e5e49 就是改写前的编号）。
 [[allowlists]]
 description = "沙盒 CI 的历史占位令牌"
-commits = ["2e5e5e496f871970279ebd7ad21471ecb5fb77b9"]
+commits = ["d329bd753ea37861fb41a1de01ee2c21cfeeae43"]

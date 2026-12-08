@@ -4,10 +4,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  # 每周一次：漏洞库不断有新条目，代码不动也会冒出新问题；密钥扫描在定时运行时扫全部历史
+  # （推送与 PR 只扫新增的提交，白名单失效这类问题只有全量扫才看得到）。
+  schedule:
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
 
 jobs:
   leaks:
-    # 全历史密钥扫描：公开仓库的最低门槛，白名单见 .gitleaks.toml。
+    # 密钥扫描：推送与 PR 扫新增的提交，定时与手动运行扫全部历史。白名单见 .gitleaks.toml。
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,3 +24,16 @@ jobs:
           # 钉住版本：.gitleaks.toml 用的多组白名单（[[allowlists]]）需要 8.25 起的版本，
           # action 缺省装的版本更旧，会忽略它。
           GITLEAKS_VERSION: 8.30.1
+
+  vulns:
+    # 依赖与标准库的已知漏洞：只报代码实际调用得到的。Go 与发布构建同一个版本（最新稳定版），
+    # 标准库的结论才与发出去的程序一致。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: true
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

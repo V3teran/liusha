@@ -102,6 +102,8 @@ cd web && pnpm build && pnpm test                           # build = tsc -b（�
 ```
 
 - 集成测试依赖起不来时，明确列出跳过了哪些，禁止静默跳过。
+- 改了依赖（`go.mod`）时，再跑 `go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...`（与 `.github/workflows/security.yml` 同口径，不能有代码调用得到的漏洞）。本机 Go 比最新稳定版旧时，标准库会报出发布包里并不存在的漏洞：前面加 `GOTOOLCHAIN=go<最新稳定版>` 再跑。
+- Go 的版本：CI、发布包与三个镜像一律用最新稳定版（`go-version: 'stable'`、`golang:alpine`）；`go.mod` 的 `go` 行只是能编译的最低版本，不拿它决定用哪个版本编译——标准库的安全补丁只出给最近两个大版本，v0.19.0 及以前的发布包就是按 `go.mod` 用已停止维护的 1.25 编的。
 - 改了用户可见行为（页面、交互、API 响应）时，还要在 dev 栈上实测一遍（见「测试 · 浏览器实测」），测试全绿不等于功能可用。
 
 ## 运行时机制

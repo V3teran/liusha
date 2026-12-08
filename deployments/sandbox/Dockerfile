@@ -9,7 +9,8 @@
 # 以 root 运行：渗透工具大量依赖原始套接字、低位端口与系统级安装路径；隔离边界是容器本身。
 
 # ── liusha 编译：构建机原生架构交叉编译，零 QEMU ──
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS liusha
+# Go 取最新稳定版（理由见仓库根 Dockerfile）。
+FROM --platform=$BUILDPLATFORM golang:alpine AS liusha
 ARG TARGETOS TARGETARCH
 ARG VERSION=dev
 WORKDIR /src
