@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.1](https://github.com/V3teran/liusha/compare/v0.19.0...v0.19.1) (2026-12-08)
+
+
+### 问题修复
+
+* 安全：0.19.0 及以前的安装包和镜像是用已经停止维护的 Go 1.25 编译的，带着 Go 自带的网络和证书校验部分的已知漏洞。现在改用最新稳定版 Go 编译，同时升级了 6 个有已知漏洞的第三方库 ([54df548](https://github.com/V3teran/liusha/commit/54df548f766c749df3c8664ceb156d1cd1ad5236))
+* 工具输出相同的内容只存一份：同一个长网页读多少段都只占一份，不再每读一段就多存一整页。升级时自动合并已有的记录 ([6453e38](https://github.com/V3teran/liusha/commit/6453e3888db9821983728bd7a77a5ebe4340e6e1))
+
 ## [0.19.0](https://github.com/V3teran/liusha/compare/v0.18.0...v0.19.0) (2026-12-08)
 
 
