@@ -33,9 +33,9 @@ func (s *Store) Search(ctx context.Context, scope Scope, id int64, query string,
 		truncat int64
 	)
 	err := s.pool.QueryRow(ctx, `
-		SELECT tool_name, args, output, output_truncated_bytes
-		  FROM tool_invocation
-		 WHERE id=$1 AND task_id=$2::uuid AND ($3::text[] IS NULL OR tool_name = ANY($3))`,
+		SELECT i.tool_name, i.args, o.content, i.output_truncated_bytes
+		  FROM tool_invocation i JOIN tool_output o ON o.digest = i.output_digest
+		 WHERE i.id=$1 AND i.task_id=$2::uuid AND ($3::text[] IS NULL OR i.tool_name = ANY($3))`,
 		id, scope.TaskID, scope.Tools).
 		Scan(&name, &args, &output, &truncat)
 	if err != nil {

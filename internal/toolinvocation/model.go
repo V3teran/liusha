@@ -1,4 +1,5 @@
-// Package toolinvocation 实现 tool_invocation 表的 model + store。
+// Package toolinvocation 实现 tool_invocation 表（每次调用一行）与 tool_output 表（调用的输出，
+// 同样的内容只存一份）的 model + store。
 //
 // 业务定位：记录每次工具调用——哪个工具、参数、耗时、交给模型的完整输出、错误。从
 // llm_invocation.result jsonb 里分离独立成表，让"sqlmap 跑了几次 / 平均耗时 / 成功率"这类

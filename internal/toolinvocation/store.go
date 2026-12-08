@@ -2,6 +2,7 @@ package toolinvocation
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/V3teran/liusha/internal/constants"
@@ -35,7 +37,8 @@ type Store struct {
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 // Append 单条插入。args 为 nil 时落空 jsonb。Output 照常传完整输出：超过留存上限的部分不存，
-// 没存的字节数记在 output_truncated_bytes 里。
+// 没存的字节数记在 output_truncated_bytes 里。输出按内容只存一份（tool_output）：同样的内容
+// 已经存过，这次调用就指向那一份。
 //
 // 写入不随 ctx 的取消而作废：调用方传进来的常是工具自己的 ctx，工具超时或被取消时它
 // 已经结束，拿它写库必然失败——丢掉的偏偏是「这次工具调用为什么失败」。ctx 在这里只
@@ -56,6 +59,7 @@ func (s *Store) Append(ctx context.Context, v Invocation) (int64, error) {
 	}
 
 	output, truncated := keepOutput(v.Output)
+	digest := sha256.Sum256([]byte(output))
 
 	var errMsg any
 	if v.ErrorMessage != "" {
@@ -69,15 +73,21 @@ func (s *Store) Append(ctx context.Context, v Invocation) (int64, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), insertTimeout)
 	defer cancel()
 
+	// 引用已经存过的内容时把那一行锁到写完（DO UPDATE 的作用只是上锁）：清理没人引用的内容跳过被锁
+	// 住的行（DeleteOrphanOutputs）。清理先锁住、删掉了的，这里的插入等它提交后重新插入一份。
 	var id int64
 	err := s.pool.QueryRow(ctx, `
+		WITH o AS (
+			INSERT INTO tool_output (digest, content, chars) VALUES ($7, $8, $9)
+			ON CONFLICT (digest) DO UPDATE SET digest = EXCLUDED.digest
+			RETURNING digest)
 		INSERT INTO tool_invocation
 			(agent_run_id, task_id, role, tool_name, args,
-			 output_size, output, output_truncated_bytes, duration_ms, error_message, action_id)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11::uuid)
+			 output_size, output_digest, output_truncated_bytes, duration_ms, error_message, action_id)
+		SELECT $1::uuid, $2::uuid, $3, $4, $5, $6, o.digest, $10, $11, $12, $13::uuid FROM o
 		RETURNING id`,
-		v.AgentRunID, v.TaskID, v.Role, v.ToolName, args,
-		v.OutputSize, output, truncated, v.DurationMs, errMsg, actionID,
+		v.AgentRunID, v.TaskID, v.Role, v.ToolName, args, v.OutputSize,
+		digest[:], output, utf8.RuneCountInString(output), truncated, v.DurationMs, errMsg, actionID,
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("append tool_invocation: %w", err)
@@ -128,9 +138,9 @@ func (s *Store) Read(ctx context.Context, scope Scope, id int64, offset, limit i
 	)
 	// SUBSTRING 有按正则取子串的重载：位置与长度标明是整数，才走按位置取的那一个。
 	err := s.pool.QueryRow(ctx, `
-		SELECT tool_name, args, CHAR_LENGTH(output), SUBSTRING(output FROM $3::int4 FOR $4::int4), output_truncated_bytes
-		  FROM tool_invocation
-		 WHERE id=$1 AND task_id=$2::uuid AND ($5::text[] IS NULL OR tool_name = ANY($5))`,
+		SELECT i.tool_name, i.args, o.chars, SUBSTRING(o.content FROM $3::int4 FOR $4::int4), i.output_truncated_bytes
+		  FROM tool_invocation i JOIN tool_output o ON o.digest = i.output_digest
+		 WHERE i.id=$1 AND i.task_id=$2::uuid AND ($5::text[] IS NULL OR i.tool_name = ANY($5))`,
 		id, scope.TaskID, offset+1, limit, scope.Tools).
 		Scan(&name, &args, &total, &text, &truncat)
 	if err != nil {
@@ -174,7 +184,8 @@ type ListFilter struct {
 	ActionID string // 只列这个动作做的调用
 }
 
-// List 列出 scope 内的工具调用，最近的在前，至多 limit 条。只取清单要的字段，不读输出本身。
+// List 列出 scope 内的工具调用，最近的在前，至多 limit 条。只取清单要的字段，不读输出本身（字数随
+// 内容存着）。
 func (s *Store) List(ctx context.Context, scope Scope, f ListFilter, limit int) ([]Summary, error) {
 	if limit <= 0 {
 		limit = 100
@@ -184,11 +195,11 @@ func (s *Store) List(ctx context.Context, scope Scope, f ListFilter, limit int) 
 		actionID = f.ActionID
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, COALESCE(role, ''), tool_name, args, CHAR_LENGTH(output)
-		  FROM tool_invocation
-		 WHERE task_id=$1::uuid AND ($2::text[] IS NULL OR tool_name = ANY($2))
-		   AND ($3 = '' OR tool_name = $3) AND ($4::uuid IS NULL OR action_id = $4::uuid)
-		 ORDER BY id DESC LIMIT $5`, scope.TaskID, scope.Tools, f.Tool, actionID, limit)
+		SELECT i.id, COALESCE(i.role, ''), i.tool_name, i.args, o.chars
+		  FROM tool_invocation i JOIN tool_output o ON o.digest = i.output_digest
+		 WHERE i.task_id=$1::uuid AND ($2::text[] IS NULL OR i.tool_name = ANY($2))
+		   AND ($3 = '' OR i.tool_name = $3) AND ($4::uuid IS NULL OR i.action_id = $4::uuid)
+		 ORDER BY i.id DESC LIMIT $5`, scope.TaskID, scope.Tools, f.Tool, actionID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list tool_invocation of task %s: %w", scope.TaskID, err)
 	}
@@ -301,3 +312,35 @@ func (s *Store) DeleteOlderThan(ctx context.Context, cutoff time.Time) (int64, e
 	}
 	return tag.RowsAffected(), nil
 }
+
+// DeleteOrphanOutputs 删除没有任何调用引用的输出，单批至多 RetentionBatch 行，返回删除行数；调用方
+// 循环调到返回 0。调用记录到期被删、或随任务级联删除之后，它们的输出才会没人引用。
+//
+// 与 Append 并发：正被引用的那一行锁着（见 Append），跳过。判定「没人引用」用的是语句开始时的快照，
+// 判定之后、上锁之前恰好有引用写完的，删除被外键挡下、这一批作废——换一个快照重做一遍，新写的引用
+// 就看得见了。
+func (s *Store) DeleteOrphanOutputs(ctx context.Context) (int64, error) {
+	const attempts = 3
+	var err error
+	for range attempts {
+		var tag pgconn.CommandTag
+		tag, err = s.pool.Exec(ctx, `
+			DELETE FROM tool_output
+			WHERE digest IN (
+				SELECT o.digest FROM tool_output o
+				 WHERE NOT EXISTS (SELECT 1 FROM tool_invocation i WHERE i.output_digest = o.digest)
+				 LIMIT $1 FOR UPDATE SKIP LOCKED)`,
+			RetentionBatch)
+		if err == nil {
+			return tag.RowsAffected(), nil
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != pgerrForeignKeyViolation {
+			break
+		}
+	}
+	return 0, fmt.Errorf("delete orphan tool_output: %w", err)
+}
+
+// pgerrForeignKeyViolation 是 Postgres 外键约束冲突的错误码。
+const pgerrForeignKeyViolation = "23503"
