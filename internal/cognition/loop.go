@@ -84,7 +84,7 @@ type Deps struct {
 	ClaimSink         evaluator.ClaimSink
 
 	// 遥测与任务控制面后端
-	ToolCalls ToolCallRecorder
+	ToolCalls ToolCallLog
 	Tasks     *task.Store
 	// Runs 是 agent_run 的行面：任务行监视据此发现本 run 已被恢复监控回收（nil = 不监视，只供
 	// 不经 runner 的调用方测试使用）。
@@ -501,6 +501,7 @@ func (d *Deps) buildExecutorAgent(
 		Constraints:           d.Constraints,
 		ApprovalRules:         d.ApprovalRules,
 		OnApproval:            onApproval,
+		PriorCalls:            d.priorCallCounter(), // 被打断后重做的动作：输入里写明此前留下的调用
 		Logger:                d.Logger,
 	})
 

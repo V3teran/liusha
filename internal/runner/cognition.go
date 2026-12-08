@@ -128,7 +128,7 @@ func (h *Handler) runCognition(
 		},
 		ClaimSink: claimSink,
 
-		ToolCalls: toolCallRecorder(h.ToolCalls),
+		ToolCalls: toolCallLog(h.ToolCalls),
 		Tasks:     h.Tasks,
 		Runs:      h.AgentRuns,
 
@@ -215,11 +215,10 @@ func scenarioBlock(tk task.Task) string {
 	return scenario.Render(tk.Scenario.Name, tk.Scenario.Body)
 }
 
-// corpusScope 是任务检索知识库的可见范围：任务场景的知识与通用知识；无场景的任务只见通用知识。
 // 下面三个把可能缺位的存储交给接口字段：缺位时交出 nil 接口。nil 指针装进接口并不是 nil，下游
 // 「没装配就不用」的判断会失效，到调用时才崩。
 
-func toolCallRecorder(s *toolinvocation.Store) cognition.ToolCallRecorder {
+func toolCallLog(s *toolinvocation.Store) cognition.ToolCallLog {
 	if s == nil {
 		return nil
 	}
@@ -240,6 +239,7 @@ func graphReader(g *explorationgraph.Store) tools.GraphReader {
 	return g
 }
 
+// corpusScope 是任务检索知识库的可见范围：任务场景的知识与通用知识；无场景的任务只见通用知识。
 func corpusScope(tk task.Task) corpus.Scope {
 	if tk.Scenario == nil {
 		return corpus.Scope{}

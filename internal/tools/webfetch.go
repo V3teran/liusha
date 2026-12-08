@@ -112,8 +112,9 @@ func (t *webFetchTool) Execute(ctx context.Context, args json.RawMessage) (regis
 
 	runes := []rune(page.Text)
 	// 留下的完整输出是不分段时会交回的那一份：带着说明行（出处、是否只取到前面一部分）的整页，模型
-	// 看到的只是其中一段或几处命中。每次调用都留：调用记录是「这一次看到了什么」的凭据，谁要核对
-	// 出处读的是那一次的原样，不依赖之后那一页还在不在、变没变。
+	// 看到的只是其中一段或几处命中。每次调用都留：这次交回的位置（命中处、分段的起止）是对着这一刻
+	// 的页面算的，之后按调用编号接着读，读的是同一份，位置才对得上——不依赖那一页之后变没变、缓存
+	// 还在不在。
 	full := renderPage(page, runes, 0, len(runes))
 	if query != "" {
 		return registry.ToolResult{Output: renderPageHits(page, runes, query), Full: full}, nil
@@ -200,7 +201,7 @@ func renderPageHits(p webfetch.Page, runes []rune, query string) string {
 		sb.WriteString("\n\n" + noTextNote)
 		return sb.String()
 	}
-	hits, more := textx.Find(string(runes), query, findMaxHits, findAroundRunes)
+	hits, more := textx.Find(p.Text, query, findMaxHits, findAroundRunes)
 	writeHits(&sb, query, hits, more, "或不带 query 从头读")
 	if len(hits) > 0 {
 		sb.WriteString("\n要读某一处前后的更多内容：不带 query，把 offset 设在它的位置附近，limit 设成要读的字数。")

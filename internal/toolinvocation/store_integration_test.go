@@ -235,6 +235,15 @@ func TestListByActionPostgres(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].ID != fetch {
 		t.Fatalf("按动作与工具一起筛： %+v err=%v", got, err)
 	}
+	// 动作开始执行时数它名下已记几次：重做的动作据此知道此前留下了输出
+	for _, tc := range []struct {
+		task, action string
+		want         int
+	}{{taskID, action, 2}, {taskID, other, 1}, {taskID, seedAction(t, pool, taskID), 0}, {uuid.NewString(), action, 0}} {
+		if n, err := store.CountByAction(ctx, tc.task, tc.action); err != nil || n != tc.want {
+			t.Errorf("任务 %s 动作 %s：应数出 %d 次，得 %d err=%v", tc.task, tc.action, tc.want, n, err)
+		}
+	}
 
 	// 动作节点没了：记录还在，只是不再记在谁名下
 	if _, err := pool.Exec(ctx, "DELETE FROM exploration_node WHERE id=$1::uuid", action); err != nil {

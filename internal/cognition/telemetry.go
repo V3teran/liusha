@@ -14,9 +14,20 @@ import (
 	"github.com/V3teran/liusha/internal/toolinvocation"
 )
 
-// ToolCallRecorder 记下一次工具调用（*toolinvocation.Store 满足）。
-type ToolCallRecorder interface {
+// ToolCallLog 是工具调用记录（*toolinvocation.Store 满足）：每次调用记一条；动作开始执行时数它名下
+// 已记了几次（被打断后重做的动作，此前留下的输出读得到）。
+type ToolCallLog interface {
 	Append(ctx context.Context, v toolinvocation.Invocation) (int64, error)
+	CountByAction(ctx context.Context, taskID, actionID string) (int, error)
+}
+
+// priorCallCounter 把工具调用记录交给执行者数动作名下的调用；没装配记录时交出 nil 接口（nil 接口
+// 字段装进另一个接口也不是 nil）。
+func (d *Deps) priorCallCounter() executor.PriorCallCounter {
+	if d.ToolCalls == nil {
+		return nil
+	}
+	return d.ToolCalls
 }
 
 // toolRecordInterceptor returns a registry.Interceptor that records every tool

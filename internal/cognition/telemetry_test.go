@@ -27,6 +27,28 @@ func (r *recordingToolCalls) Append(_ context.Context, v toolinvocation.Invocati
 	return int64(len(r.rows)), nil
 }
 
+func (r *recordingToolCalls) CountByAction(_ context.Context, taskID, actionID string) (int, error) {
+	n := 0
+	for _, row := range r.rows {
+		if row.TaskID == taskID && row.ActionID == actionID {
+			n++
+		}
+	}
+	return n, r.err
+}
+
+// 执行者数动作名下的调用：装配了记录就交给它；没装配时交出 nil 接口，执行者照常执行、不查。
+func TestPriorCallCounter(t *testing.T) {
+	if (&Deps{}).priorCallCounter() != nil {
+		t.Fatal("没装配工具调用记录时应交出 nil 接口")
+	}
+	calls := &recordingToolCalls{rows: []toolinvocation.Invocation{{TaskID: "t", ActionID: "a"}, {TaskID: "t", ActionID: "a"}, {TaskID: "t"}}}
+	counter := (&Deps{ToolCalls: calls}).priorCallCounter()
+	if n, err := counter.CountByAction(context.Background(), "t", "a"); err != nil || n != 2 {
+		t.Fatalf("应数出动作 a 名下的 2 次调用，得 %d err=%v", n, err)
+	}
+}
+
 // returnsTool 造一个交回给定结果的工具执行。
 func returnsTool(res registry.ToolResult) registry.ExecuteFunc {
 	return func(context.Context, registry.Tool, []byte) (registry.ToolResult, error) { return res, nil }

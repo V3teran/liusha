@@ -208,6 +208,18 @@ func (s *Store) List(ctx context.Context, scope Scope, f ListFilter, limit int) 
 	return out, rows.Err()
 }
 
+// CountByAction 数一个动作名下记了几次工具调用。动作开始执行时据它知道自己此前执行过（被打断后
+// 交还重做），那几次调用留下的输出读得到、不必重做。
+func (s *Store) CountByAction(ctx context.Context, taskID, actionID string) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FROM tool_invocation WHERE task_id=$1::uuid AND action_id=$2::uuid`, taskID, actionID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count tool_invocation of action %s: %w", actionID, err)
+	}
+	return n, nil
+}
+
 // Aggregate 是某 task 下所有工具调用的合计（会话工具耗时总览）。
 type Aggregate struct {
 	Calls      int   // 工具调用次数
