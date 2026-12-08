@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.1](https://github.com/V3teran/liusha/compare/v0.19.0...v0.19.1) (2026-12-08)
+
+
+### 问题修复
+
+* **deps:** 升级有已知漏洞的依赖，发布包改用最新稳定版 Go ([54df548](https://github.com/V3teran/liusha/commit/54df548f766c749df3c8664ceb156d1cd1ad5236))
+* **toolinvocation:** 工具输出按内容只存一份，长网页读多少段都只占一份 ([6453e38](https://github.com/V3teran/liusha/commit/6453e3888db9821983728bd7a77a5ebe4340e6e1))
+
 ## [0.19.0](https://github.com/V3teran/liusha/compare/v0.18.0...v0.19.0) (2026-12-08)
 
 
