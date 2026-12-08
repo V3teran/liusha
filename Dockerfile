@@ -21,7 +21,9 @@ COPY scripts/release/web-notices.mjs /tmp/web-notices.mjs
 RUN node /tmp/web-notices.mjs /web > /web/THIRD_PARTY_WEB
 
 # ── liusha：带 webdist 标签编入前端 ──
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
+# Go 取最新稳定版，与 CI 测试的同一个版本：标准库的安全补丁只出给最近两个大版本，钉死的大版本
+# 过了维护期，编出来的程序就一直带着标准库的已知漏洞。
+FROM --platform=$BUILDPLATFORM golang:alpine AS build
 ARG TARGETOS TARGETARCH
 ARG VERSION=dev
 WORKDIR /src

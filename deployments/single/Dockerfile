@@ -24,7 +24,8 @@ COPY scripts/release/web-notices.mjs /tmp/web-notices.mjs
 RUN node /tmp/web-notices.mjs /web > /web/THIRD_PARTY_WEB
 
 # ── liusha：带 webdist 标签编入前端 ──
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
+# Go 取最新稳定版（理由见仓库根 Dockerfile）。
+FROM --platform=$BUILDPLATFORM golang:alpine AS build
 ARG TARGETOS TARGETARCH
 ARG VERSION=dev
 WORKDIR /src

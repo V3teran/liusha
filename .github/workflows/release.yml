@@ -71,9 +71,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      # Go 取最新稳定版，与 CI 测试的同一个版本。go.mod 的 go 行只是能编译的最低版本，拿它来
+      # 编发布包，过了维护期的版本照样被用上，标准库的已知漏洞就跟着发出去。
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: 'stable'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
