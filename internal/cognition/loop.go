@@ -313,8 +313,10 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 	reg.AddInterceptor(d.toolTimelineInterceptor(conversationID))
 	gate := d.approvalGate(taskID)
 	reg.AddInterceptor(newApprovalGate(gate, d.Logger).interceptor())
+	// 注册表里的工具只给执行者用（其余角色各自构造、经 reg.WrapTool 入审计链），按执行者自己的名单
+	// 构造：工具按读的一方能用什么定口径（invocation_read 读得到的调用记录以此为限）。
 	if d.BuildTools != nil {
-		for _, t := range d.BuildTools(executorSkillView, []string{allowlist.Wildcard}) {
+		for _, t := range d.BuildTools(executorSkillView, cfgs.executor.FunctionTools) {
 			reg.Register(t)
 		}
 	}
@@ -427,12 +429,13 @@ func (d *Deps) reproRegistry() *repro.Registry {
 	return repro.NewRegistry()
 }
 
-// plannerSafeTools 是规划者可持有的 function 工具上界：读图面、查知识库、检索与读取公开资料、读本任务
-// 的调用记录——都不作用到任务目标（web_fetch 不取目标主机）。对目标发请求、跑命令、读写凭证与流量
-// 这类执行面的工具不在其中：规划者决定做什么，执行者去做。上界不等于出厂装配，出厂装配哪些见规划者
-// 的配置。
+// plannerSafeTools 是规划者可持有的 function 工具上界：读图面、查知识库、检索与读取公开资料——都不
+// 作用到任务目标（web_fetch 不取目标主机）。对目标发请求、跑命令、读写凭证与流量这类执行面的工具不在
+// 其中：规划者决定做什么，执行者去做。读调用记录（invocation_read）也不在其中：它只读得到读的一方自己
+// 也能用的工具的调用，规划者能读的只剩公开资料的取回与检索，而这些直接再查一次（web_fetch 带 query）
+// 更省。上界不等于出厂装配，出厂装配哪些见规划者的配置。
 // 新增规划安全工具必须在此显式登记——这是角色边界的代码化。
-var plannerSafeTools = []string{"progress_evaluate", "graph_read", "corpus_search", "web_search", "web_fetch", "code_search", "invocation_read"}
+var plannerSafeTools = []string{"progress_evaluate", "graph_read", "corpus_search", "web_search", "web_fetch", "code_search"}
 
 // intersectPlannerSafeTools 把声明白名单约束到规划安全工具集内（求交，判定同 allowlist.Allows）：
 // 「全部」= 安全集全部，执行面工具无论怎么配都进不来。图读工具（graph_read /

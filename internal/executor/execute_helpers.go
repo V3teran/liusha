@@ -59,9 +59,10 @@ func actionObjective(action explorationgraph.Node, content *ActionContent, goal 
 	return b.String()
 }
 
-// pursuedLeadLines 返回这个动作经 pursues 边认领的线索，每条一行：它依据的事实，连同执行者
-// 写下的三样（下一步做什么、走完要弄清什么、走通了能换来什么）。规划者认领线索时排出的动作
-// 带着它们，执行者据此知道自己接手的是哪条路、要走到哪里。
+// pursuedLeadLines 返回这个动作经 pursues 边认领的线索，每条一行：节点编号、它依据的事实，连同
+// 执行者写下的三样（下一步做什么、走完要弄清什么、走通了能换来什么）。规划者认领线索时排出的动作
+// 带着它们，执行者据此知道自己接手的是哪条路、要走到哪里；节点编号让它找得到发现这条线索的那个
+// 动作当时做过的调用。
 func (e *Engine) pursuedLeadLines(ctx context.Context, action explorationgraph.Node) ([]string, error) {
 	leads, err := e.graph.PursuedLeads(ctx, action.TaskID, action.ID)
 	if err != nil {
@@ -73,7 +74,7 @@ func (e *Engine) pursuedLeadLines(ctx context.Context, action explorationgraph.N
 		if statement == "" && lead.Lead == nil {
 			continue
 		}
-		line := statement
+		line := "[" + lead.ID + "] " + statement
 		if lead.Lead != nil && (lead.Lead.Next != "" || lead.Lead.Question != "" || lead.Lead.Potential != "") {
 			line += fmt.Sprintf("（下一步：%s；要弄清：%s；能换来：%s）", lead.Lead.Next, lead.Lead.Question, lead.Lead.Potential)
 		}

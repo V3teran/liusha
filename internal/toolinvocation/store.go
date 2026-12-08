@@ -16,10 +16,11 @@ import (
 	"github.com/V3teran/liusha/internal/constants"
 )
 
-// maxOutputBytes 是一次调用的输出至多留存的字节数，与沙盒给命令输出落盘的单流上限同一个数：
-// 留存不该把数据库撑满——一条失控的命令能打印几个 GB。这不是给部署方调的策略，是保护性的上限。
+// maxOutputBytes 是一次调用的输出至多留存的字节数。它保证记录写得进去：Postgres 一个字段至多
+// 1 GB，超过就整条写不进，连「这次调用为什么失败」也一起丢了。正常的输出远小于它（命令的两个流
+// 在沙盒的响应里各至多 64 MiB，一个网页至多几 MB），碰到它的是出了毛病的工具，截掉末尾、留下开头。
 // var 便于单测注入小值。
-var maxOutputBytes = 1 << 30
+var maxOutputBytes = 256 << 20
 
 // insertTimeout 是单条写入的时间上限：审计是尽力而为，数据库迟迟不响应时不能把调用方
 // （工具执行的收尾）拖住。
@@ -60,6 +61,10 @@ func (s *Store) Append(ctx context.Context, v Invocation) (int64, error) {
 	if v.ErrorMessage != "" {
 		errMsg = sanitizeUTF8(v.ErrorMessage)
 	}
+	var actionID any
+	if v.ActionID != "" {
+		actionID = v.ActionID
+	}
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), insertTimeout)
 	defer cancel()
@@ -68,11 +73,11 @@ func (s *Store) Append(ctx context.Context, v Invocation) (int64, error) {
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO tool_invocation
 			(agent_run_id, task_id, role, tool_name, args,
-			 output_size, output, output_truncated_bytes, duration_ms, error_message)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10)
+			 output_size, output, output_truncated_bytes, duration_ms, error_message, action_id)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11::uuid)
 		RETURNING id`,
 		v.AgentRunID, v.TaskID, v.Role, v.ToolName, args,
-		v.OutputSize, output, truncated, v.DurationMs, errMsg,
+		v.OutputSize, output, truncated, v.DurationMs, errMsg, actionID,
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("append tool_invocation: %w", err)
@@ -92,11 +97,17 @@ func keepOutput(s string) (string, int64) {
 	return kept, int64(max(len(s)-len(kept), 0))
 }
 
+// Scope 是读得到哪些调用记录：一个任务里、这几个工具的。Tools 为 nil 时不限工具。
+type Scope struct {
+	TaskID string
+	Tools  []string
+}
+
 // Read 取一次调用的输出，offset 起至多 limit 个字符（0 = 不限）。返回这段文本、全文的字符数、
-// 这次调用的工具名与参数摘要，以及有没有被留存上限截掉。调用不存在或不属于这个任务时返回 ErrNotFound。
+// 这次调用的工具名与参数摘要，以及有没有被留存上限截掉。调用不存在或不在 scope 内时返回 ErrNotFound。
 //
 // 切段在数据库里做：完整输出可以很大，每读一段都把它整份取回来再切，传的是全文、等的是全文。
-func (s *Store) Read(ctx context.Context, taskID string, id int64, offset, limit int) (OutputSlice, error) {
+func (s *Store) Read(ctx context.Context, scope Scope, id int64, offset, limit int) (OutputSlice, error) {
 	// 位置与长度在 SQL 里是 int4：给了比它还大的（调用方照着全文长度判定越界），按最大的合法值算，
 	// 读回来是空的，不因为参数放不下而报错。
 	const maxPos = math.MaxInt32 - 1
@@ -118,7 +129,9 @@ func (s *Store) Read(ctx context.Context, taskID string, id int64, offset, limit
 	// SUBSTRING 有按正则取子串的重载：位置与长度标明是整数，才走按位置取的那一个。
 	err := s.pool.QueryRow(ctx, `
 		SELECT tool_name, args, CHAR_LENGTH(output), SUBSTRING(output FROM $3::int4 FOR $4::int4), output_truncated_bytes
-		  FROM tool_invocation WHERE id=$1 AND task_id=$2::uuid`, id, taskID, offset+1, limit).
+		  FROM tool_invocation
+		 WHERE id=$1 AND task_id=$2::uuid AND ($5::text[] IS NULL OR tool_name = ANY($5))`,
+		id, scope.TaskID, offset+1, limit, scope.Tools).
 		Scan(&name, &args, &total, &text, &truncat)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -143,7 +156,7 @@ type OutputSlice struct {
 	Truncated bool   // 输出超过留存上限，全文不完整
 }
 
-// ErrNotFound 表示调用不存在，或不属于这个任务。
+// ErrNotFound 表示调用不存在，或不在读的范围内（别的任务的、读的一方没有的工具的）。
 var ErrNotFound = fmt.Errorf("工具调用不存在")
 
 // Summary 是一次调用在清单里的一行：编号、谁调的、哪个工具、参数、留下了多少内容。
@@ -155,19 +168,29 @@ type Summary struct {
 	OutputChars int    // 留存下来的输出共多少字符
 }
 
-// ListByTool 列出一个任务的工具调用，最近的在前，至多 limit 条；tool 非空时只列这个工具的。
-// 只取清单要的字段，不读输出本身。
-func (s *Store) ListByTool(ctx context.Context, taskID, tool string, limit int) ([]Summary, error) {
+// ListFilter 是清单的筛选条件，空的不筛。
+type ListFilter struct {
+	Tool     string // 只列这个工具的调用
+	ActionID string // 只列这个动作做的调用
+}
+
+// List 列出 scope 内的工具调用，最近的在前，至多 limit 条。只取清单要的字段，不读输出本身。
+func (s *Store) List(ctx context.Context, scope Scope, f ListFilter, limit int) ([]Summary, error) {
 	if limit <= 0 {
 		limit = 100
+	}
+	var actionID any
+	if f.ActionID != "" {
+		actionID = f.ActionID
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, COALESCE(role, ''), tool_name, args, CHAR_LENGTH(output)
 		  FROM tool_invocation
-		 WHERE task_id=$1::uuid AND ($2 = '' OR tool_name = $2)
-		 ORDER BY id DESC LIMIT $3`, taskID, tool, limit)
+		 WHERE task_id=$1::uuid AND ($2::text[] IS NULL OR tool_name = ANY($2))
+		   AND ($3 = '' OR tool_name = $3) AND ($4::uuid IS NULL OR action_id = $4::uuid)
+		 ORDER BY id DESC LIMIT $5`, scope.TaskID, scope.Tools, f.Tool, actionID, limit)
 	if err != nil {
-		return nil, fmt.Errorf("list tool_invocation of task %s: %w", taskID, err)
+		return nil, fmt.Errorf("list tool_invocation of task %s: %w", scope.TaskID, err)
 	}
 	defer rows.Close()
 	var out []Summary

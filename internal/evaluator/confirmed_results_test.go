@@ -39,6 +39,19 @@ func TestBuildObjective_ListsConfirmedResults(t *testing.T) {
 	}
 }
 
+// 判定输入写明假设的节点编号：评估者据它找到产出假设的那个动作当时做过的调用（核对出处）。
+func TestBuildObjective_NamesHypothesisNode(t *testing.T) {
+	j := NewRouterJudge(nil, zerolog.Nop())
+	in := JudgeInput{NodeID: "hyp-7", Hypothesis: "H", Recipe: json.RawMessage(`{}`), Evidence: json.RawMessage(`{}`)}
+	if got := j.buildObjective(in); !strings.HasPrefix(got, "## 待验证的假设\n节点：hyp-7\nH\n\n## 复现配方\n") {
+		t.Fatalf("判定输入应先写明假设的节点编号:\n%s", got)
+	}
+	in.NodeID = ""
+	if got := j.buildObjective(in); strings.Contains(got, "节点：") {
+		t.Fatalf("没有节点编号时不写这一行:\n%s", got)
+	}
+}
+
 // 既有结果清单由任务的结果节点整理而来：陈述钳长、指纹取节点上的规范键、超出上限时留最新的。
 func TestConfirmedResults_FromResultNodes(t *testing.T) {
 	nodes := []explorationgraph.Node{

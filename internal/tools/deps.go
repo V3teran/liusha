@@ -44,11 +44,13 @@ type Deps struct {
 	WebFetch WebFetcher
 	// Invocations 是工具调用记录的读取面：invocation_read 据它读某一次调用留下的完整输出；nil 时不注册。
 	Invocations InvocationReader
-	ProxyStore  *traffic.ProxyStore
-	AgentStore  *traffic.AgentStore
-	Creds       credential.Provider
-	Sandbox     CommandRunner // 沙盒命令执行（command_run / browser_drive）；nil 时这两个工具不注册
-	Skills      skill.Reader  // skill 渐进式加载（按 agent.skills 建的白名单视图；nil 不注册 skill_read）
+	// Graph 是探索图的读取面：invocation_read 据它从一个节点找到产出它的动作、列出那个动作做过的调用。
+	Graph      GraphReader
+	ProxyStore *traffic.ProxyStore
+	AgentStore *traffic.AgentStore
+	Creds      credential.Provider
+	Sandbox    CommandRunner // 沙盒命令执行（command_run / browser_drive）；nil 时这两个工具不注册
+	Skills     skill.Reader  // skill 渐进式加载（按 agent.skills 建的白名单视图；nil 不注册 skill_read）
 
 	// StepToolTimeoutSeconds 是 command_run 的超时钳制上限秒（runtime.step_tool_timeout_seconds：
 	// 配置里的出厂值或页面上的热改值，任务开始时快照）。注册表级超时与 LLM 自传 timeout_seconds

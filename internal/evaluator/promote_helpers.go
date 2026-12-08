@@ -116,6 +116,7 @@ func (g *PromotionGate) executeLLMJudge(
 		return Verdict{}, err
 	}
 	verdict, err := g.judge.Judge(ctx, JudgeInput{
+		NodeID:     a.NodeID,
 		Hypothesis: hyp,
 		Recipe:     a.Repro,
 		Evidence:   res.Evidence,

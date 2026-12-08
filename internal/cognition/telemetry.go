@@ -6,7 +6,6 @@ package cognition
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"time"
 
 	"github.com/V3teran/liusha/internal/executor"
@@ -45,7 +44,9 @@ func (d *Deps) toolRecordInterceptor(agentRunID, taskID string, activity *execut
 			errMsg = err.Error()
 		}
 		// 记下一次工具调用；role 取 ctx 的 agent 身份（lifecycle 启动时注入）——跨 agent 行为审计的
-		// 归属列。记录的是这次调用的完整输出：工具只把其中一段交给模型时（Full），记不分段时的那一份。
+		// 归属列；动作取 ctx 里执行者正在做的动作——从一条观察找到它背后的调用，靠的就是这一列，不靠
+		// 模型在观察里写出处。记录的是这次调用的完整输出：工具只把其中一段交给模型时（Full），记不分段
+		// 时的那一份。
 		if d.ToolCalls != nil {
 			recorded := res.Output
 			size := len(res.Output)
@@ -56,6 +57,7 @@ func (d *Deps) toolRecordInterceptor(agentRunID, taskID string, activity *execut
 				AgentRunID:   agentRunID,
 				TaskID:       taskID,
 				Role:         AgentFromContext(ctx),
+				ActionID:     registry.ActionIDFromContext(ctx),
 				ToolName:     t.Name(),
 				Args:         json.RawMessage(args),
 				OutputSize:   size,
@@ -72,11 +74,6 @@ func (d *Deps) toolRecordInterceptor(agentRunID, taskID string, activity *execut
 					Str("tool_name", t.Name()).
 					Int64("invocation_id", invID).
 					Msg("tool invocation recorded")
-				// 这次调用留了完整输出：把编号告诉模型，它要再读时按编号读，不必重新去取。写库失败的
-				// 没有编号可给；没执行成的、挂起等人决定的没有可读的东西——都不写。
-				if res.Full != "" && res.Error == "" && len(res.Suspend) == 0 {
-					res.Output += invocationRefNote(invID)
-				}
 			}
 		} else {
 			d.Logger.Warn().
@@ -87,15 +84,4 @@ func (d *Deps) toolRecordInterceptor(agentRunID, taskID string, activity *execut
 		activity.Touch(registry.ActionIDFromContext(ctx))
 		return res, err
 	}
-}
-
-// invocationReadTool 是读工具调用记录的工具名（tools 包的 invocation_read）。这里不引用工具实现包，
-// 名字由测试守住与它一致。
-const invocationReadTool = "invocation_read"
-
-// invocationRefNote 是工具结果末尾对模型说的话：这次调用的完整输出留着，编号是多少——要再读它时
-// 按编号读，不必重新去取。编号只能由这里写：工具不知道自己这次是第几次调用。
-func invocationRefNote(id int64) string {
-	return fmt.Sprintf("\n\n（这次调用的完整输出已留存，是第 %d 次调用；之后要在它里面找内容或再读别的段，"+
-		"用 %s、id=%d，不必重新取回）", id, invocationReadTool, id)
 }

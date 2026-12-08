@@ -3,7 +3,6 @@ package cognition
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/toolinvocation"
-	"github.com/V3teran/liusha/internal/tools"
 )
 
 // recordingToolCalls 是工具调用记录的替身：记下每次写入，按先后给出编号。
@@ -34,45 +32,41 @@ func returnsTool(res registry.ToolResult) registry.ExecuteFunc {
 	return func(context.Context, registry.Tool, []byte) (registry.ToolResult, error) { return res, nil }
 }
 
-// 工具取回的比交给模型的多时（Full），记录里存取回的全部，结果末尾写明这次调用的编号——取回的
-// 全篇从此按编号读得到，别的智能体不必再取一遍。此前记录里只有交给模型那一段的预览。
-func TestToolRecordInterceptor_RecordsFullOutputAndTellsModelTheID(t *testing.T) {
+// 一次调用记下完整输出与归属：工具只把一段交给模型时（Full）记不分段时的那一份；执行者在做的动作
+// 一并记下——从一条观察找到它背后的调用靠这一列，不靠模型在观察里写出处。交给模型的结果原样不动。
+func TestToolRecordInterceptor_RecordsFullOutputAndAction(t *testing.T) {
 	calls := &recordingToolCalls{}
 	d := &Deps{Logger: zerolog.Nop(), ToolCalls: calls}
-	ctx := WithAgent(context.Background(), "executor")
+	ctx := registry.WithActionID(WithAgent(context.Background(), "executor"), "action-1")
 
 	res, err := d.toolRecordInterceptor("run-1", "task-1", nil)(ctx, echoTool{}, []byte(`{"url":"https://a.test/x"}`),
 		returnsTool(registry.ToolResult{Output: "模型看到的一段", Full: "取回的全篇"}))
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || res.Output != "模型看到的一段" {
+		t.Fatalf("交给模型的结果应原样交回：得 %q err=%v", res.Output, err)
 	}
 	if len(calls.rows) != 1 {
 		t.Fatalf("应记下 1 次调用，得 %d", len(calls.rows))
 	}
 	row := calls.rows[0]
 	if row.Output != "取回的全篇" || row.OutputSize != len("取回的全篇") {
-		t.Errorf("记录里应存取回的全部：Output=%q OutputSize=%d", row.Output, row.OutputSize)
+		t.Errorf("记录里应存不分段时的那一份：Output=%q OutputSize=%d", row.Output, row.OutputSize)
 	}
-	if row.AgentRunID != "run-1" || row.TaskID != "task-1" || row.Role != "executor" || row.ToolName != "http_request" ||
-		string(row.Args) != `{"url":"https://a.test/x"}` {
+	if row.AgentRunID != "run-1" || row.TaskID != "task-1" || row.Role != "executor" || row.ActionID != "action-1" ||
+		row.ToolName != "http_request" || string(row.Args) != `{"url":"https://a.test/x"}` {
 		t.Errorf("记录的归属不符： %+v", row)
 	}
-	if want := "模型看到的一段" + invocationRefNote(1); res.Output != want {
-		t.Errorf("结果应在原文后写明编号：得 %q，期望 %q", res.Output, want)
-	}
-	for _, want := range []string{"是第 1 次调用", tools.InvocationRead + "、id=1", "不必重新取回"} {
-		if !strings.Contains(res.Output, want) {
-			t.Errorf("结果末尾应写明 %q：\n%s", want, res.Output)
-		}
-	}
 
-	// 没有多取回的：记的就是交给模型的那一份，结果原样交回。
+	// 没有 Full：记的就是交给模型的那一份。不在动作里的调用（评估者、规划者）没有动作归属。
+	ctx = WithAgent(context.Background(), "evaluator")
 	res, err = d.toolRecordInterceptor("run-1", "task-1", nil)(ctx, echoTool{}, nil, returnsTool(registry.ToolResult{Output: "全部就这些"}))
-	if err != nil || res.Output != "全部就这些" || len(calls.rows) != 2 || calls.rows[1].Output != "全部就这些" {
-		t.Fatalf("没有 Full 时结果应原样交回：res=%+v rows=%+v err=%v", res, calls.rows, err)
+	if err != nil || res.Output != "全部就这些" || len(calls.rows) != 2 {
+		t.Fatalf("没有 Full 时结果应原样交回：res=%+v err=%v", res, err)
+	}
+	if row := calls.rows[1]; row.Output != "全部就这些" || row.ActionID != "" || row.Role != "evaluator" {
+		t.Errorf("评估者的调用不属于动作： %+v", row)
 	}
 
-	// 没执行成的、挂起等人决定的：取回的照记，但不给编号——这次没有交给模型的东西可接着读。
+	// 没执行成的、挂起等人决定的：取回的照记。
 	for name, r := range map[string]registry.ToolResult{
 		"工具出错": {Output: "看到的一段", Error: "网页返回 HTTP 500", Full: "取回的全篇"},
 		"挂起":   {Output: "说明", Suspend: json.RawMessage(`{"reason":"x"}`), Full: "取回的全篇"},
@@ -87,19 +81,12 @@ func TestToolRecordInterceptor_RecordsFullOutputAndTellsModelTheID(t *testing.T)
 		}
 	}
 
-	// 写库失败：结果原样交回。编号指向一条读不到的记录，不如不给。
+	// 写库失败：调用照常交回，不因为审计失败而让工具调用失败。
 	failing := &Deps{Logger: zerolog.Nop(), ToolCalls: &recordingToolCalls{err: context.DeadlineExceeded}}
 	res, err = failing.toolRecordInterceptor("run-1", "task-1", nil)(ctx, echoTool{}, nil,
 		returnsTool(registry.ToolResult{Output: "模型看到的一段", Full: "取回的全篇"}))
 	if err != nil || res.Output != "模型看到的一段" {
 		t.Errorf("写库失败时结果应原样交回：得 %q err=%v", res.Output, err)
-	}
-}
-
-// 结果末尾指给模型的工具必须就是装配的那个。名字两边各写一份（这里不引用工具实现包），由本测试守住。
-func TestInvocationReadToolNameMatchesTool(t *testing.T) {
-	if invocationReadTool != tools.InvocationRead {
-		t.Fatalf("结果末尾写的工具名 %q 与装配的 %q 不一致", invocationReadTool, tools.InvocationRead)
 	}
 }
 

@@ -58,13 +58,13 @@ func (noOpWebFetch) Fetch(context.Context, string) (webfetch.Page, error) {
 
 type noOpInvocations struct{}
 
-func (noOpInvocations) Read(context.Context, string, int64, int, int) (toolinvocation.OutputSlice, error) {
+func (noOpInvocations) Read(context.Context, toolinvocation.Scope, int64, int, int) (toolinvocation.OutputSlice, error) {
 	return toolinvocation.OutputSlice{}, nil
 }
-func (noOpInvocations) Search(context.Context, string, int64, string, int) (toolinvocation.OutputSearch, error) {
+func (noOpInvocations) Search(context.Context, toolinvocation.Scope, int64, string, int, int) (toolinvocation.OutputSearch, error) {
 	return toolinvocation.OutputSearch{}, nil
 }
-func (noOpInvocations) ListByTool(context.Context, string, string, int) ([]toolinvocation.Summary, error) {
+func (noOpInvocations) List(context.Context, toolinvocation.Scope, toolinvocation.ListFilter, int) ([]toolinvocation.Summary, error) {
 	return nil, nil
 }
 

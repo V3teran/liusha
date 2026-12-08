@@ -5,35 +5,48 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
+	"github.com/V3teran/liusha/internal/allowlist"
+	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/registry"
+	"github.com/V3teran/liusha/internal/textx"
 	"github.com/V3teran/liusha/internal/toolinvocation"
 )
 
 // ─── invocation_read ───────────────────────────────────────────────────
 
-// InvocationRead 是读工具调用记录的工具的名称。cognition 在工具结果末尾引用它，两边由测试守住一致。
+// InvocationRead 是读工具调用记录的工具的名称。
 const InvocationRead = "invocation_read"
 
 // InvocationReader 是工具调用记录的读取面（*toolinvocation.Store 满足）。
 type InvocationReader interface {
-	// Read 取一次调用的输出的一段；调用不存在或不属于本任务时返回 toolinvocation.ErrNotFound。
-	Read(ctx context.Context, taskID string, id int64, offset, limit int) (toolinvocation.OutputSlice, error)
+	// Read 取一次调用的输出的一段；调用不存在或不在 scope 内时返回 toolinvocation.ErrNotFound。
+	Read(ctx context.Context, scope toolinvocation.Scope, id int64, offset, limit int) (toolinvocation.OutputSlice, error)
 	// Search 在一次调用的完整输出里找一个词。
-	Search(ctx context.Context, taskID string, id int64, query string, maxHits int) (toolinvocation.OutputSearch, error)
-	// ListByTool 按工具名列出本任务的调用，最近的在前。
-	ListByTool(ctx context.Context, taskID, tool string, limit int) ([]toolinvocation.Summary, error)
+	Search(ctx context.Context, scope toolinvocation.Scope, id int64, query string, maxHits, around int) (toolinvocation.OutputSearch, error)
+	// List 列出 scope 内的调用，最近的在前。
+	List(ctx context.Context, scope toolinvocation.Scope, f toolinvocation.ListFilter, limit int) ([]toolinvocation.Summary, error)
+}
+
+// GraphReader 是工具层对探索图的读取面（*explorationgraph.Store 满足）。
+type GraphReader interface {
+	// ProducingAction 返回产出这个节点的动作；节点不是动作产出的返回 nil。
+	ProducingAction(ctx context.Context, taskID, nodeID string) (*explorationgraph.Node, error)
 }
 
 var invocationReadSchema = json.RawMessage(`{
   "type": "object",
   "properties": {
     "id": {"type": "integer", "description": "工具调用的编号。填了就读这一次调用的完整输出；不填则列出调用，用来找编号。"},
-    "tool": {"type": "string", "description": "列出调用时只看这个工具（如 web_fetch）；不填则列全部工具的。"},
-    "query": {"type": "string", "description": "在这一次调用的完整输出里找一个词（不分大小写），列出每处的位置与前后文。输出长时先用它定位。"},
+    "node_id": {"type": "string", "description": "列出调用时只看这个图节点背后的：节点是动作就是它做过的调用，是观察或结果就是产出它的那个动作做过的调用。"},
+    "tool": {"type": "string", "description": "列出调用时只看这个工具的（如 web_fetch）。"},
+    "query": {"type": "string", "description": "在这一次调用的完整输出里找一个词（按字面、不分大小写），列出每处的位置与前后文。输出长时先用它定位。"},
     "offset": {"type": "integer", "description": "从完整输出的第几个字读起（从 0 起）。"},
     "limit": {"type": "integer", "description": "这一段至多多少个字；不填按默认。"}
   }
@@ -42,29 +55,38 @@ var invocationReadSchema = json.RawMessage(`{
 type invocationReadTool struct {
 	registry.BaseTool
 	deps Deps
+	// visible 是读得到哪些工具的调用：读的一方自己能用的工具（nil = 全部）。读记录不扩大一个角色
+	// 看得到的东西——它自己调不了的工具（如读写凭据的），别人调用时交回的内容它也读不到。
+	visible []string
 }
 
-func newInvocationReadTool(deps Deps, timeout time.Duration) *invocationReadTool {
+// newInvocationReadTool 构造读调用记录的工具；names 是读的一方的工具名单（agent.function_tools，
+// 同 allowlist.Allows 的语义），它能读到的调用记录以此为限。
+func newInvocationReadTool(deps Deps, names []string, timeout time.Duration) *invocationReadTool {
 	t := &invocationReadTool{deps: deps}
+	if !slices.Contains(names, allowlist.Wildcard) {
+		t.visible = append([]string{}, names...)
+	}
 	t.SetTimeout(timeout)
 	return t
 }
 
 func (t *invocationReadTool) Name() string { return InvocationRead }
 func (t *invocationReadTool) ShortDesc() string {
-	return "读某一次工具调用的完整输出"
+	return "读本任务里某一次工具调用的完整输出"
 }
 func (t *invocationReadTool) Desc() string {
-	return "读本任务里某一次工具调用的完整输出——别的智能体已经取回的资料（如一整个网页）在这里读，不必重新去取，也不访问外部网络。" +
-		"工具结果末尾写着「是第 N 次调用」时，把 N 填进 id。" +
-		"输出长时不带 offset 只给开头的预览：用 query 在全文里找一个词定位，再按 offset、limit 读那一段。" +
-		"不知道编号时不填 id，列出本任务的调用来找（tool 填 web_fetch 即本任务取回过哪些网页）；取回一个网页之前可以先这样查。"
+	return "读本任务里别的动作、别的智能体做过的工具调用的完整输出（命令的完整输出、取回的网页……），不必重做一遍，也不访问外部网络。" +
+		"只读得到你自己也能用的工具的调用。" +
+		"不填 id 是列出调用来找编号：node_id 填一个图节点，列出它背后的调用（产出它的那个动作做过的）；tool 只看某个工具的。" +
+		"填了 id 读那一次的输出：输出长时不带 offset 只给开头的预览，用 query 在全文里找一个词定位，再按 offset、limit 读那一段。"
 }
 func (t *invocationReadTool) Schema() json.RawMessage { return invocationReadSchema }
 
 func (t *invocationReadTool) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
 	var a struct {
 		ID     *int64 `json:"id"`
+		NodeID string `json:"node_id"`
 		Tool   string `json:"tool"`
 		Query  string `json:"query"`
 		Offset int    `json:"offset"`
@@ -79,7 +101,7 @@ func (t *invocationReadTool) Execute(ctx context.Context, args json.RawMessage) 
 		return registry.ToolResult{Error: InvocationRead + ": 工具调用记录未装配"}, nil
 	}
 	if a.ID == nil {
-		return t.list(ctx, a.Tool)
+		return t.list(ctx, strings.TrimSpace(a.NodeID), strings.TrimSpace(a.Tool))
 	}
 	if a.Offset < 0 || a.Limit < 0 {
 		return registry.ToolResult{Error: InvocationRead + ": offset 与 limit 不能为负"}, nil
@@ -101,10 +123,10 @@ func (t *invocationReadTool) Execute(ctx context.Context, args json.RawMessage) 
 	if a.Limit > 0 && a.Limit < limit {
 		limit = a.Limit
 	}
-	slice, err := t.deps.Invocations.Read(ctx, t.deps.TaskID, *a.ID, a.Offset, limit)
+	slice, err := t.deps.Invocations.Read(ctx, t.scope(), *a.ID, a.Offset, limit)
 	if err != nil {
-		if isInvocationNotFound(err) {
-			return registry.ToolResult{Error: fmt.Sprintf("%s: 没有编号为 %d 的工具调用", InvocationRead, *a.ID)}, nil
+		if errors.Is(err, toolinvocation.ErrNotFound) {
+			return registry.ToolResult{Error: notReadableNote(*a.ID)}, nil
 		}
 		return registry.ToolResult{}, fmt.Errorf("读取工具调用 %d: %w", *a.ID, err)
 	}
@@ -132,40 +154,102 @@ func (t *invocationReadTool) Execute(ctx context.Context, args json.RawMessage) 
 	return registry.ToolResult{Output: renderInvocationSlice(*a.ID, slice, text, slice.Offset, end)}, nil
 }
 
-// list 列出本任务的工具调用，用来找编号。
-func (t *invocationReadTool) list(ctx context.Context, tool string) (registry.ToolResult, error) {
-	tool = strings.TrimSpace(tool)
-	calls, err := t.deps.Invocations.ListByTool(ctx, t.deps.TaskID, tool, invocationListLimit)
+// scope 是这一次读得到的记录：本任务里、读的一方自己也能用的工具的调用。
+func (t *invocationReadTool) scope() toolinvocation.Scope {
+	return toolinvocation.Scope{TaskID: t.deps.TaskID, Tools: t.visible}
+}
+
+// notReadableNote 是读不到一次调用时交还模型的说明：编号不对，或那次调用的工具不在它的工具里。
+func notReadableNote(id int64) string {
+	return fmt.Sprintf("%s: 本任务里没有你能读的第 %d 次调用（编号不对，或那次调用的工具不在你能用的工具里）", InvocationRead, id)
+}
+
+// list 列出本任务的工具调用，用来找编号；给了节点就只列它背后的那个动作做过的。
+func (t *invocationReadTool) list(ctx context.Context, nodeID, tool string) (registry.ToolResult, error) {
+	filter := toolinvocation.ListFilter{Tool: tool}
+	head := "本任务的工具调用"
+	if nodeID != "" {
+		action, errResult := t.producingAction(ctx, nodeID)
+		if action == nil {
+			return errResult, nil
+		}
+		filter.ActionID = action.ID
+		head = fmt.Sprintf("动作 [%s]（%s）做过的工具调用", action.ID, actionBrief(*action))
+		if action.ID != nodeID {
+			head = fmt.Sprintf("节点 %s 由动作 [%s]（%s）产出，这个动作做过的工具调用", nodeID, action.ID, actionBrief(*action))
+		}
+	}
+	calls, err := t.deps.Invocations.List(ctx, t.scope(), filter, invocationListLimit)
 	if err != nil {
 		return registry.ToolResult{}, fmt.Errorf("列出工具调用: %w", err)
 	}
 	if len(calls) == 0 {
+		what := "调用"
 		if tool != "" {
-			return registry.ToolResult{Output: "本任务还没有 " + tool + " 的调用。"}, nil
+			what = " " + tool + " 调用"
 		}
-		return registry.ToolResult{Output: "本任务还没有工具调用。"}, nil
+		return registry.ToolResult{Output: fmt.Sprintf("%s：没有你能读的%s。", head, what)}, nil
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "本任务的工具调用（最近的在前，至多 %d 条）。每行：编号、工具、调用方、输出共多少字、参数：\n", invocationListLimit)
+	fmt.Fprintf(&sb, "%s（最近的在前，至多 %d 条，只列你自己也能用的工具的）。每行：编号、工具、调用方、输出共多少字、参数：\n",
+		head, invocationListLimit)
 	for _, c := range calls {
 		fmt.Fprintf(&sb, "- 第 %d 次：%s（%s，%d 字）%s\n", c.ID, c.Tool, c.Role, c.OutputChars, c.ArgsBrief)
 	}
 	return registry.ToolResult{Output: sb.String()}, nil
 }
 
+// producingAction 找到节点背后的动作。找不到时返回 nil 与交还模型的结果（说明为什么没有）。
+func (t *invocationReadTool) producingAction(ctx context.Context, nodeID string) (*explorationgraph.Node, registry.ToolResult) {
+	if _, err := uuid.Parse(nodeID); err != nil {
+		return nil, registry.ToolResult{Error: fmt.Sprintf("%s: node_id 不是节点编号：%s", InvocationRead, nodeID)}
+	}
+	if t.deps.Graph == nil {
+		return nil, registry.ToolResult{Error: InvocationRead + ": 探索图未装配，不能按节点列出"}
+	}
+	action, err := t.deps.Graph.ProducingAction(ctx, t.deps.TaskID, nodeID)
+	switch {
+	case errors.Is(err, explorationgraph.ErrNodeNotInTask):
+		return nil, registry.ToolResult{Error: fmt.Sprintf("%s: 本任务里没有节点 %s", InvocationRead, nodeID)}
+	case err != nil:
+		return nil, registry.ToolResult{Error: fmt.Sprintf("%s: 读取节点 %s 失败：%v", InvocationRead, nodeID, err)}
+	case action == nil:
+		return nil, registry.ToolResult{Output: fmt.Sprintf("节点 %s 不是由动作产出的，名下没有工具调用。", nodeID)}
+	}
+	return action, registry.ToolResult{}
+}
+
+// actionBrief 是清单开头对动作的一句话：指令的开头。
+func actionBrief(action explorationgraph.Node) string {
+	var c struct {
+		Instruction string `json:"instruction"`
+	}
+	_ = json.Unmarshal(action.Content, &c)
+	return textx.TruncateRunes(oneLine(c.Instruction), actionBriefRunes, "…")
+}
+
 // search 在一次调用的完整输出里找一个词。
 func (t *invocationReadTool) search(ctx context.Context, id int64, query string) (registry.ToolResult, error) {
-	if utf8.RuneCountInString(query) > invocationQueryMaxRunes {
-		return registry.ToolResult{Error: fmt.Sprintf("%s: query 至多 %d 个字", InvocationRead, invocationQueryMaxRunes)}, nil
+	if utf8.RuneCountInString(query) > findQueryMaxRunes {
+		return registry.ToolResult{Error: fmt.Sprintf("%s: query 至多 %d 个字", InvocationRead, findQueryMaxRunes)}, nil
 	}
-	found, err := t.deps.Invocations.Search(ctx, t.deps.TaskID, id, query, toolinvocation.SearchMaxHits)
+	found, err := t.deps.Invocations.Search(ctx, t.scope(), id, query, findMaxHits, findAroundRunes)
 	if err != nil {
-		if isInvocationNotFound(err) {
-			return registry.ToolResult{Error: fmt.Sprintf("%s: 没有编号为 %d 的工具调用", InvocationRead, id)}, nil
+		if errors.Is(err, toolinvocation.ErrNotFound) {
+			return registry.ToolResult{Error: notReadableNote(id)}, nil
 		}
 		return registry.ToolResult{}, fmt.Errorf("在工具调用 %d 的输出里找 %q: %w", id, query, err)
 	}
-	return registry.ToolResult{Output: renderInvocationSearch(id, found, query)}, nil
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%s的输出共 %d 字", callLabel(id, found.Tool, found.ArgsBrief), found.Total)
+	if found.Truncated {
+		sb.WriteString("（超出留存上限，末尾一部分没有留下）")
+	}
+	writeHits(&sb, query, found.Hits, found.More, "或不带 query 先读开头")
+	if len(found.Hits) > 0 {
+		sb.WriteString("\n要读某一处前后的更多内容：把 offset 设在它的位置附近，limit 设成要读的字数。")
+	}
+	return registry.ToolResult{Output: sb.String()}, nil
 }
 
 // callLabel 写出一次调用的标识：编号、工具、参数摘要——读到内容就知道它出自哪次调用、哪个对象。
@@ -204,24 +288,20 @@ func renderInvocationPreview(id int64, s toolinvocation.OutputSlice) string {
 	return sb.String()
 }
 
-// renderInvocationSearch 写出搜索结果：全文多长、找到几处、每处的位置与前后文、怎么接着读。
-func renderInvocationSearch(id int64, q toolinvocation.OutputSearch, query string) string {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "%s的输出共 %d 字", callLabel(id, q.Tool, q.ArgsBrief), q.Total)
-	if q.Truncated {
-		sb.WriteString("（超出留存上限，末尾一部分没有留下）")
+// writeHits 接在「全文多长」之后写出搜索结果：找到几处、每处的位置（全文的第几个字）与前后文，一处
+// 一行；一处也没有时写明找不到并给出下一步（otherwise）。invocation_read 与 web_fetch 共用。
+func writeHits(sb *strings.Builder, query string, hits []textx.Hit, more bool, otherwise string) {
+	if len(hits) == 0 {
+		fmt.Fprintf(sb, "，其中找不到「%s」——换个词再找，%s。\n", query, otherwise)
+		return
 	}
-	if len(q.Hits) == 0 {
-		fmt.Fprintf(&sb, "，其中找不到「%s」——换个词再找，或不带 query 先读开头。\n", query)
-		return sb.String()
-	}
-	fmt.Fprintf(&sb, "，其中「%s」出现在 %d 处", query, len(q.Hits))
-	if q.More {
-		fmt.Fprintf(&sb, "以上，这里只列出前 %d 处——要更准，换更具体的词", len(q.Hits))
+	fmt.Fprintf(sb, "，其中「%s」出现在 %d 处", query, len(hits))
+	if more {
+		fmt.Fprintf(sb, "以上，这里只列出前 %d 处——要更准，换更具体的词", len(hits))
 	}
 	sb.WriteString("。各处的位置（全文的第几个字）与前后文：\n")
-	for _, h := range q.Hits {
-		fmt.Fprintf(&sb, "- offset %d：", h.Offset)
+	for _, h := range hits {
+		fmt.Fprintf(sb, "- offset %d：", h.Offset)
 		if h.MoreBefore {
 			sb.WriteString("…")
 		}
@@ -231,8 +311,6 @@ func renderInvocationSearch(id int64, q toolinvocation.OutputSearch, query strin
 		}
 		sb.WriteString("\n")
 	}
-	sb.WriteString("\n要读某一处前后的更多内容：把 offset 设在它的位置附近，limit 设成要读的字数。")
-	return sb.String()
 }
 
 // oneLine 把换行与连续空白并成一个空格：一处命中占一行。
@@ -243,8 +321,13 @@ const (
 	invocationPreviewChars = 2000
 	// invocationListLimit 是列清单时至多列出的调用数。
 	invocationListLimit = 100
-	// invocationQueryMaxRunes 是找的词至多多少个字。
-	invocationQueryMaxRunes = 200
+	// actionBriefRunes 是清单开头引用动作指令的至多字数。
+	actionBriefRunes = 80
+
+	// 按词找（invocation_read 与 web_fetch 的 query）：至多列出几处、每处前后各留几个字、词至多几个字。
+	findMaxHits       = 20
+	findAroundRunes   = 80
+	findQueryMaxRunes = 200
 )
 
 // cutOnRuneBoundary 把 s 截到至多 limit 个字节，退回到字符边界：截在多字节字符中间会留下半个字。
@@ -258,5 +341,3 @@ func cutOnRuneBoundary(s string, limit int) string {
 	}
 	return s[:end]
 }
-
-func isInvocationNotFound(err error) bool { return errors.Is(err, toolinvocation.ErrNotFound) }

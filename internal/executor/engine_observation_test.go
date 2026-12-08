@@ -344,8 +344,9 @@ func TestActionObjective(t *testing.T) {
 	}
 }
 
-// 执行者从图上读到动作认领的线索：只取 pursues 边指向的线索，每条带着执行者写下的三样；
-// 线索成为结构化字段之前落图的没有三样，只列事实；没有认领先索的动作得到空列表。
+// 执行者从图上读到动作认领的线索：只取 pursues 边指向的线索，每条带着节点编号（找得到发现它的
+// 那个动作当时做过的调用）与执行者写下的三样；线索成为结构化字段之前落图的没有三样，只列事实；
+// 没有认领先索的动作得到空列表。
 func TestPursuedLeadLines(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
 	ctx := context.Background()
@@ -377,8 +378,8 @@ func TestPursuedLeadLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"参数甲回显了输入（下一步：换一个输入再试；要弄清：是否任意输入都回显；能换来：一条可坐实的反射型主张）",
-		"早先的一条线索",
+		"[lead-1] 参数甲回显了输入（下一步：换一个输入再试；要弄清：是否任意输入都回显；能换来：一条可坐实的反射型主张）",
+		"[lead-0] 早先的一条线索",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("应读到认领的两条线索，得 %q", got)

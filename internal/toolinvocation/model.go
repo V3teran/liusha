@@ -5,7 +5,8 @@
 // 聚合查询直接 SQL 可达，不必扫 jsonb。
 //
 // 写路径：认知循环的工具调用拦截器（cognition/telemetry.go 的 toolRecordInterceptor）在每次工具调用后 Append。
-// 读路径：智能体按编号读某一次调用的完整输出（invocation_read 工具）；api 按任务合计用量。
+// 读路径：智能体列出、按编号读某一次调用的完整输出（invocation_read 工具；能读到的限于读的一方
+// 自己也能用的工具的调用，见 Scope）；api 按任务合计用量。
 package toolinvocation
 
 import (
@@ -79,6 +80,7 @@ type Invocation struct {
 	AgentRunID   string          // FK→agent_run.id（本轮认知循环的 run 行）
 	TaskID       string          // 所属 task.id
 	Role         string          // 调用方 agent（planner/executor/evaluator/monitor）——跨 agent 行为审计
+	ActionID     string          // 做这次调用的动作（执行者执行动作时）；其余角色的调用为空
 	ToolName     string          // 'sqlmap' / 'curl' / 'http_request' / ...
 	Args         json.RawMessage // 工具调用参数 jsonb
 	OutputSize   int             // 字节数

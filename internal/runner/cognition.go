@@ -12,6 +12,7 @@ import (
 	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/evaluator"
+	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/finding"
 	"github.com/V3teran/liusha/internal/httprepro"
 	"github.com/V3teran/liusha/internal/registry"
@@ -21,6 +22,7 @@ import (
 	"github.com/V3teran/liusha/internal/search"
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/task"
+	"github.com/V3teran/liusha/internal/toolinvocation"
 	"github.com/V3teran/liusha/internal/tools"
 )
 
@@ -65,7 +67,8 @@ func (h *Handler) runCognition(
 			WebSearch:              webSearch,
 			CodeSearch:             codeSearch,
 			WebFetch:               h.WebFetch,
-			Invocations:            h.ToolCalls,
+			Invocations:            invocationReader(h.ToolCalls),
+			Graph:                  graphReader(h.Graph),
 			ProxyStore:             h.ProxyStore,
 			AgentStore:             h.AgentStore,
 			Creds:                  h.Creds,
@@ -125,7 +128,7 @@ func (h *Handler) runCognition(
 		},
 		ClaimSink: claimSink,
 
-		ToolCalls: h.ToolCalls,
+		ToolCalls: toolCallRecorder(h.ToolCalls),
 		Tasks:     h.Tasks,
 		Runs:      h.AgentRuns,
 
@@ -213,6 +216,30 @@ func scenarioBlock(tk task.Task) string {
 }
 
 // corpusScope 是任务检索知识库的可见范围：任务场景的知识与通用知识；无场景的任务只见通用知识。
+// 下面三个把可能缺位的存储交给接口字段：缺位时交出 nil 接口。nil 指针装进接口并不是 nil，下游
+// 「没装配就不用」的判断会失效，到调用时才崩。
+
+func toolCallRecorder(s *toolinvocation.Store) cognition.ToolCallRecorder {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+func invocationReader(s *toolinvocation.Store) tools.InvocationReader {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+func graphReader(g *explorationgraph.Store) tools.GraphReader {
+	if g == nil {
+		return nil
+	}
+	return g
+}
+
 func corpusScope(tk task.Task) corpus.Scope {
 	if tk.Scenario == nil {
 		return corpus.Scope{}
