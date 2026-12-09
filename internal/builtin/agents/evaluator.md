@@ -16,7 +16,7 @@ function_tools:
   - invocation_read
 cli_tools: ["*"]
 skills: ["*"]
-max_iterations: 100
+max_iterations: 200
 complexity: complex
 ---
 

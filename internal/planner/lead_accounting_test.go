@@ -423,6 +423,33 @@ func TestCompleteAccounting_TakesTheCompletedAnswer(t *testing.T) {
 	assert.Equal(t, 3, merged.Iterations, "不带工具的追问只有一次迭代")
 }
 
+// 追问与第一次推理同属一轮，共用这一轮的步数：第一次已经用完的，不再追问，按上一版落图；
+// 没用完的，追问只能用剩下的。
+func TestCompleteAccounting_SharesTheRoundsStepBudget(t *testing.T) {
+	planCtx := leadAccountingContext()
+	response, plan := firstPlan(t, planCtx)
+
+	spent := followUpEngine()
+	spent.maxIt = 2 // firstRound 已走了 2 步
+	provider := &scriptedProvider{responses: []llm.Response{{Content: nudgedPlanJSON}}}
+	got, _, _, _, problems, err := spent.completeAccounting(
+		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
+	require.NoError(t, err)
+	assert.Empty(t, provider.requests, "步数用完了不再追问")
+	assert.Same(t, response, got, "交还上一版")
+	assert.NotEmpty(t, problems, "没交代成的问题照样交还")
+
+	for _, c := range []struct {
+		limit, used, steps int
+		ok                 bool
+	}{
+		{0, 7, 0, true}, {50, 2, 48, true}, {50, 50, 0, false}, {50, 60, 0, false},
+	} {
+		steps, ok := remainingSteps(c.limit, c.used)
+		assert.Equal(t, [2]any{c.steps, c.ok}, [2]any{steps, ok}, "上限 %d、已用 %d", c.limit, c.used)
+	}
+}
+
 // 追问的输入：系统提示只保留一份，历史里的那一份去掉；追问接在模型的第一版输出之后，
 // 只陈述哪里没交代成并指回输出契约。
 func TestCompleteAccounting_FollowUpContinuesTheConversation(t *testing.T) {

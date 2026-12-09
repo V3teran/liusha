@@ -444,7 +444,7 @@ runner 与沙盒之间的协议变了：命令与释放都带上 run 的序号�
   | 段 | 键 | 缺省 |
   |---|---|---|
   | `llm` | `account_concurrency` | 4 |
-  | `runner` | `action_parallelism` / `verification_parallelism` / `monitor_interval_seconds` | 4 / 3 / 360 |
+  | `runner` | `action_parallelism` / `verification_parallelism` / `monitor_interval_seconds` | 4 / 4 / 360 |
   | `runtime`（新段） | `step_tool_timeout_seconds` / `run_tail_bytes` / `tool_output_tail_bytes` | 1800 / 8192 / 32768 |
   | `compaction`（新段） | `planner_context_ratio` / `executor_context_ratio` / `evaluator_context_ratio` / `monitor_context_ratio` | 0.6 / 0.5 / 0.5 / 0.5 |
 

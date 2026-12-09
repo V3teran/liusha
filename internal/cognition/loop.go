@@ -347,7 +347,6 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 		}
 	}
 	engine := planner.NewEngine(d.Router, d.Logger).
-		WithRoundBudget(planningRoundBudget(d.stepLLMTimeout())).
 		WithCharter(cfgs.planner.Charter).
 		WithScenario(d.Scenario).
 		WithConstraints(d.Constraints).
@@ -600,7 +599,6 @@ func (d *Deps) buildEvaluatorAgent(
 		Logger:        d.Logger.With().Str("component", "evaluator_agent").Logger(),
 		MaxConcurrent: d.VerificationParallelism,
 		PollInterval:  5 * time.Second, // 每 5 秒轮询一次待验证假设
-		VerifyTimeout: 2 * d.stepLLMTimeout(),
 		Approvals:     gate,
 		OnApproval:    onApproval,
 		Thoughts:      thoughts,
@@ -633,13 +631,6 @@ func skillCards(ctx context.Context, r skill.Reader, logger zerolog.Logger, agen
 // 新开始的 run 按新值算。
 func (d *Deps) compactionTimeouts() runtime.CompactionTimeouts {
 	return runtime.CompactionTimeoutsFor(d.StepLLMTimeout)
-}
-
-// planningRoundBudget 是一轮规划的墙钟上限：单步 LLM 看门狗上限的 2 倍。一轮规划是若干次
-// LLM 调用（常见两次：读一遍图面、给出规划），每次调用各自受单步看门狗约束，整轮的预算按
-// 「两次调用都跑到上限」定。预算不足时规划者按 adaptBudget 放大下一轮。
-func planningRoundBudget(stepLLM time.Duration) time.Duration {
-	return 2 * stepLLM
 }
 
 // stepLLMTimeout 返回单步 LLM 看门狗上限（未配置时取内置默认 300 秒，与配置默认值一致）。

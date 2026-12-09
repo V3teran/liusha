@@ -131,6 +131,9 @@ func accountRound(taskID string, planCtx *PlanningContext, resp *PlanningRespons
 // 输出与全部图面，补全的代价只是再生成一次。只追问一次——追问失败、补全后仍不成立，都交还
 // 最后一份能解析的输出与它的问题，由调用方决定这一轮能不能落图（见 Engine.Plan）。本轮被
 // 取消时原样交还错误。
+//
+// 追问补的是同一份结论，算在同一轮里，用的是这一轮剩下的步数（agent.max_iterations 管的是
+// 一轮，不是一次运行）：第一次推理已经把步数用完的，不再追问，按上一版落图。
 func (e *Engine) completeAccounting(
 	ctx context.Context,
 	provider llm.Provider,
@@ -142,6 +145,12 @@ func (e *Engine) completeAccounting(
 	problems []planningProblem,
 	planCtx *PlanningContext,
 ) (*PlanningResponse, *runtime.ReActResult, leadPlan, directionPlan, []planningProblem, error) {
+	steps, ok := remainingSteps(e.maxIt, first.Iterations)
+	if !ok {
+		e.logger.Warn().Strs("problems", describeProblems(problems)).Int("steps", first.Iterations).
+			Msg("规划输出没有把线索与方向逐条交代完，这一轮的步数已用完，不再追问，按上一版规划落图")
+		return response, first, leads, directions, problems, nil
+	}
 	e.logger.Warn().Strs("problems", describeProblems(problems)).
 		Msg("规划输出没有把线索与方向逐条交代完，追问一次")
 
@@ -156,7 +165,7 @@ func (e *Engine) completeAccounting(
 		Objective:             accountingFollowUp(problems),
 		SystemPrompt:          systemPrompt,
 		LLMProvider:           provider,
-		MaxIterations:         e.maxIt,
+		MaxIterations:         steps,
 		InitialHistory:        first.MessageHistory,
 		OnThoughtDelta:        onThoughtDelta,
 		OnThinkingDelta:       onThinkingDelta,
@@ -188,6 +197,17 @@ func (e *Engine) completeAccounting(
 	e.admitActions(nudged, planCtx)
 	nextLeads, nextDirections, nextProblems := accountRound(taskID, planCtx, nudged)
 	return nudged, first, nextLeads, nextDirections, nextProblems, nil
+}
+
+// remainingSteps 是一轮里还能走的步数：上限 0（不限）时仍是不限；用完了 ok 为 false。
+func remainingSteps(limit, used int) (steps int, ok bool) {
+	if limit <= 0 {
+		return 0, true
+	}
+	if used >= limit {
+		return 0, false
+	}
+	return limit - used, true
 }
 
 // accountingFollowUp 是追问的输入：交代上的问题逐条列出，并指回输出契约——格式只在契约里。
