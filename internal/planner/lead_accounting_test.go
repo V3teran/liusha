@@ -83,11 +83,12 @@ func TestAccountLeads_LeaveOnlyCounts(t *testing.T) {
 }
 
 // 整轮核对（accountRound）的空转留待守卫：
-//   - 图上无在办工作、本轮既没排动作也没关闭任何事项，却把线索或方向标成 leave → 拦下追问（防静止收敛吞掉留待项）；
-//   - 本轮关闭了另一条线索（图面有真实变化，不会收敛），其余留待 → 放行。
+//   - 图上无在办工作、本轮既没排动作也没关闭任何事项，却把线索或方向标成 leave → 拦下追问（同一局面会再规划、再留待）；
+//   - 本轮关闭了另一条线索（图面有真实变化），其余留待 → 放行。
 func TestAccountRound_IdleLeaveGuard(t *testing.T) {
 	// 1. 纯留待线索且无在办工作 → 拦下
 	_, _, problems := accountRound("task-1", leadAccountingContext(), &PlanningResponse{
+		ShouldContinue: true,
 		Leads: []LeadDecisionProposal{
 			{ID: "L1", Decision: "leave"},
 			{ID: "L2", Decision: "leave"},
@@ -99,6 +100,7 @@ func TestAccountRound_IdleLeaveGuard(t *testing.T) {
 
 	// 2. 纯留待方向且无在办工作 → 同样拦下
 	_, _, problems = accountRound("task-1", directionAccountingContext(), &PlanningResponse{
+		ShouldContinue: true,
 		Directions: []DirectionDecisionProposal{
 			{ID: "D1", Decision: "leave"},
 			{ID: "D2", Decision: "leave"},
@@ -109,6 +111,7 @@ func TestAccountRound_IdleLeaveGuard(t *testing.T) {
 
 	// 3. 关闭 L4 同时留待 L1/L2（图面有真实变化，不会收敛）→ 合法放行
 	_, _, problems = accountRound("task-1", leadAccountingContext(), &PlanningResponse{
+		ShouldContinue: true,
 		Leads: []LeadDecisionProposal{
 			{ID: "L1", Decision: "leave"},
 			{ID: "L2", Decision: "leave"},
@@ -116,6 +119,93 @@ func TestAccountRound_IdleLeaveGuard(t *testing.T) {
 		},
 	})
 	assert.Empty(t, problems, "本轮有关闭写入使图面变化，不应误拦留待")
+
+	// 4. 有别的角色在推进（待验证的假设）：留待是在等它，放行
+	advancing := leadAccountingContext()
+	advancing.Stats.PendingHypotheses = 1
+	_, _, problems = accountRound("task-1", advancing, &PlanningResponse{
+		ShouldContinue: true,
+		Leads:          []LeadDecisionProposal{{ID: "L1", Decision: "leave"}, {ID: "L2", Decision: "leave"}, {ID: "L4", Decision: "leave"}},
+	})
+	assert.Empty(t, problems)
+}
+
+// 图上什么都没有（没有在办的工作、没有开着的线索与方向）时，「继续」而不排动作就是不经复核的
+// 收尾——拦下追问：要么排动作，要么收尾。只剩等人批准的事时，不排动作是在等人，放行（停驻）。
+func TestAccountRound_IdleContinueIsAnUnreviewedWrapUp(t *testing.T) {
+	_, _, problems := accountRound("task-1", &PlanningContext{}, &PlanningResponse{ShouldContinue: true})
+	require.Len(t, problems, 1)
+	assert.Equal(t, "should_continue", problems[0].handle)
+
+	waiting := &PlanningContext{Stats: explorationgraph.TaskStats{AwaitingActions: 1}}
+	_, _, problems = accountRound("task-1", waiting, &PlanningResponse{ShouldContinue: true})
+	assert.Empty(t, problems, "只剩等人批准的事：不排动作是在等人")
+
+	advancing := &PlanningContext{Stats: explorationgraph.TaskStats{RunningActions: 1}}
+	_, _, problems = accountRound("task-1", advancing, &PlanningResponse{ShouldContinue: true})
+	assert.Empty(t, problems, "有在办的工作：不排动作是在等它")
+
+	_, _, problems = accountRound("task-1", &PlanningContext{}, &PlanningResponse{ShouldContinue: false})
+	assert.Empty(t, problems, "收尾成立")
+}
+
+// 收尾：不排动作、不立方向，开轮时的每一条线索与方向都关闭——留待、漏交代都不成立；已无必要
+// 只在收尾时成立。
+func TestAccountRound_WrapUpClosesEverything(t *testing.T) {
+	planCtx := leadAccountingContext()
+	planCtx.Directions = directionAccountingContext().Directions
+
+	closeAll := func() *PlanningResponse {
+		return &PlanningResponse{
+			Leads: []LeadDecisionProposal{
+				{ID: "L1", Decision: "close", Kind: "moot", Reason: "目标已有答案"},
+				{ID: "L2", Decision: "close", Kind: "moot", Reason: "目标已有答案"},
+				{ID: "L4", Decision: "close", Kind: "not_worth", Reason: "价值不够"},
+			},
+			Directions: []DirectionDecisionProposal{
+				{ID: "D1", Decision: "close", Kind: "moot", Reason: "目标已有答案"},
+				{ID: "D2", Decision: "close", Kind: "abandoned", Reason: "超出任务目标"},
+			},
+		}
+	}
+	leads, directions, problems := accountRound("task-1", planCtx, closeAll())
+	assert.Empty(t, problems)
+	assert.Len(t, leads.closings, 4, "L1 一行上的两条线索都关闭")
+	assert.Len(t, directions.closings, 2)
+
+	leaving := closeAll()
+	leaving.Leads[2] = LeadDecisionProposal{ID: "L4", Decision: "leave"}
+	_, _, problems = accountRound("task-1", planCtx, leaving)
+	assert.Equal(t, []string{"leads/directions：收尾时每一条待深挖的线索与进行中的方向都要关闭，不能留待"}, describeProblems(problems))
+
+	acting := closeAll()
+	acting.Actions = []ActionProposal{{Instruction: "再做一步"}}
+	_, _, problems = accountRound("task-1", planCtx, acting)
+	assert.Contains(t, describeProblems(problems), "should_continue：收尾时不能再排动作或立新方向：要继续就把 should_continue 写成 true")
+
+	continuing := closeAll()
+	continuing.ShouldContinue = true
+	_, _, problems = accountRound("task-1", planCtx, continuing)
+	assert.Len(t, problems, 3, "继续探索时已无必要不成立：L1、D1 各报一次（L2 与 L1 同一行之外另列）")
+}
+
+// 与已有动作指令相同的提案不落图：它对线索的认领不算交代，追问点名它。
+func TestAdmitActions_DuplicatesDoNotAccountForLeads(t *testing.T) {
+	planCtx := leadAccountingContext()
+	planCtx.Instructions = map[string]bool{"沿甲深挖": true}
+	resp := &PlanningResponse{ShouldContinue: true,
+		Actions: []ActionProposal{{Instruction: " 沿甲深挖 ", Pursues: []string{"L1"}}, {Instruction: "沿乙深挖", Pursues: []string{"L2"}}},
+		Leads:   []LeadDecisionProposal{{ID: "L4", Decision: "close", Kind: "blocked", Reason: "需要凭据"}},
+	}
+	followUpEngine().admitActions(resp, planCtx)
+	require.Len(t, resp.Actions, 1)
+	assert.Equal(t, "沿乙深挖", resp.Actions[0].Instruction)
+
+	_, _, problems := accountRound("task-1", planCtx, resp)
+	got := describeProblems(problems)
+	assert.Contains(t, got, "L1、L3：还没有交代", "被剔除的动作对线索的认领不算交代")
+	assert.Len(t, got, 2)
+	assert.Contains(t, got[1], "与已有动作的指令相同")
 }
 
 // 输出里一条都没提到的线索按输入里的行报出来（同一行的短号一起列）；提到了但交代不成立的
@@ -245,7 +335,7 @@ func TestAccountLeads_LeadsAppearedDuringPlanningAreNotRequired(t *testing.T) {
 // 追问的输入只列交代上的问题：规划期间新出现的线索不要求交代，也就不出现在追问里。
 func TestAccountingFollowUp_ListsOnlyTheProblems(t *testing.T) {
 	got := accountingFollowUp([]planningProblem{{"L1、L3", "还没有交代"}, {"L2", "被重复交代"}})
-	want := "上一版规划还有没交代完的地方：待深挖的线索与进行中的方向要逐条交代，在办与新排的动作都在同一条路线上时要写明原因。" +
+	want := "上一版规划还有没交代完的地方：待深挖的线索与进行中的方向要逐条交代（收尾时逐条关闭），在办与新排的动作都在同一条路线上时要写明原因。" +
 		"按「输出契约」重新输出完整的规划 JSON（不是只补差额）：\n" +
 		"- L1、L3：还没有交代\n- L2：被重复交代\n"
 	assert.Equal(t, want, got)
@@ -333,6 +423,33 @@ func TestCompleteAccounting_TakesTheCompletedAnswer(t *testing.T) {
 	assert.Equal(t, 3, merged.Iterations, "不带工具的追问只有一次迭代")
 }
 
+// 追问与第一次推理同属一轮，共用这一轮的步数：第一次已经用完的，不再追问，按上一版落图；
+// 没用完的，追问只能用剩下的。
+func TestCompleteAccounting_SharesTheRoundsStepBudget(t *testing.T) {
+	planCtx := leadAccountingContext()
+	response, plan := firstPlan(t, planCtx)
+
+	spent := followUpEngine()
+	spent.maxIt = 2 // firstRound 已走了 2 步
+	provider := &scriptedProvider{responses: []llm.Response{{Content: nudgedPlanJSON}}}
+	got, _, _, _, problems, err := spent.completeAccounting(
+		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
+	require.NoError(t, err)
+	assert.Empty(t, provider.requests, "步数用完了不再追问")
+	assert.Same(t, response, got, "交还上一版")
+	assert.NotEmpty(t, problems, "没交代成的问题照样交还")
+
+	for _, c := range []struct {
+		limit, used, steps int
+		ok                 bool
+	}{
+		{0, 7, 0, true}, {50, 2, 48, true}, {50, 50, 0, false}, {50, 60, 0, false},
+	} {
+		steps, ok := remainingSteps(c.limit, c.used)
+		assert.Equal(t, [2]any{c.steps, c.ok}, [2]any{steps, ok}, "上限 %d、已用 %d", c.limit, c.used)
+	}
+}
+
 // 追问的输入：系统提示只保留一份，历史里的那一份去掉；追问接在模型的第一版输出之后，
 // 只陈述哪里没交代成并指回输出契约。
 func TestCompleteAccounting_FollowUpContinuesTheConversation(t *testing.T) {
@@ -418,19 +535,30 @@ func TestCompleteAccounting_CancelledRunReturnsTheError(t *testing.T) {
 	require.NotNil(t, got)
 }
 
-// 补全后的输出判定停止探索：按停止探索落定，不再安排任何线索。
-func TestCompleteAccounting_RespectsStopInFollowUp(t *testing.T) {
+// 补全后的输出是收尾：照常核对交代——收尾也要逐条关闭；只写一句停止的收尾不成立。
+func TestCompleteAccounting_WrapUpInFollowUpStillAccounts(t *testing.T) {
 	planCtx := leadAccountingContext()
 	response, plan := firstPlan(t, planCtx)
 
 	provider := &scriptedProvider{responses: []llm.Response{{Content: `{"should_continue":false,"reasoning":"目标已达成"}`}}}
-	response, _, plan, _, problems, err := followUpEngine().completeAccounting(
+	response, _, _, _, problems, err := followUpEngine().completeAccounting(
 		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.NoError(t, err)
 	assert.False(t, response.ShouldContinue)
-	assert.Empty(t, plan.claims)
+	assert.NotEmpty(t, problems, "收尾没有逐条关闭线索")
+
+	planCtx = leadAccountingContext()
+	response, plan = firstPlan(t, planCtx)
+	provider = &scriptedProvider{responses: []llm.Response{{Content: `{"should_continue":false,"reasoning":"目标已达成","leads":[
+		{"id":"L1","decision":"close","kind":"moot","reason":"目标已有答案"},
+		{"id":"L2","decision":"close","kind":"moot","reason":"目标已有答案"},
+		{"id":"L4","decision":"close","kind":"moot","reason":"目标已有答案"}]}`}}}
+	response, _, plan, _, problems, err = followUpEngine().completeAccounting(
+		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
+	require.NoError(t, err)
+	assert.False(t, response.ShouldContinue)
 	assert.Empty(t, problems)
-	assert.Empty(t, plan.problems)
+	assert.Len(t, plan.closings, 4)
 }
 
 // 模型写的短号、类别与处置不分大小写、忽略首尾空白。

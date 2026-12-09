@@ -101,15 +101,21 @@ func (g *PromotionGate) checkMachineGuard(
 	return nil, true, nil
 }
 
-// executeLLMJudge 执行 LLM 判定：输入带上本任务已坐实的结果，评估者据它判定本次坐实是不是
-// 其中某一条的再次确认。
+// judgeContext 是判定所处的任务情境：任务目标原文与本任务已坐实的结果。
+type judgeContext struct {
+	goal      string
+	confirmed []ConfirmedResult
+}
+
+// executeLLMJudge 执行 LLM 判定：输入带上任务目标（什么算可交付先看它）与本任务已坐实的结果
+// （评估者据它判定本次坐实是不是其中某一条的再次确认）。
 func (g *PromotionGate) executeLLMJudge(
 	ctx context.Context,
 	a Claim,
 	hyp string,
 	res Result,
 	replay func(context.Context, string) (Result, error),
-	confirmed []ConfirmedResult,
+	jc judgeContext,
 ) (Verdict, error) {
 	ops, err := g.ReplayOperations(a.Repro)
 	if err != nil {
@@ -122,7 +128,8 @@ func (g *PromotionGate) executeLLMJudge(
 		Evidence:   res.Evidence,
 		Replay:     func(rctx context.Context) (Result, error) { return replay(rctx, "judge") },
 		ReplayOps:  ops,
-		Confirmed:  confirmed,
+		Goal:       jc.goal,
+		Confirmed:  jc.confirmed,
 		Resume:     a.Resume,
 	})
 	var suspended *SuspendedError

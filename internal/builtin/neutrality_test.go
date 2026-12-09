@@ -15,6 +15,7 @@ import (
 	evaluatorcontract "github.com/V3teran/liusha/internal/evaluator/contract"
 	executorcontract "github.com/V3teran/liusha/internal/executor/contract"
 	"github.com/V3teran/liusha/internal/explorationgraph"
+	monitorcontract "github.com/V3teran/liusha/internal/monitor/contract"
 	plannercontract "github.com/V3teran/liusha/internal/planner/contract"
 )
 
@@ -57,6 +58,7 @@ func TestContractsAreDomainNeutral(t *testing.T) {
 		"planner":   plannercontract.Text,
 		"executor":  executorcontract.Text,
 		"evaluator": evaluatorcontract.Text,
+		"monitor":   monitorcontract.Text,
 	} {
 		for i, line := range strings.Split(text, "\n") {
 			if term := findDomainTerm(line); term != "" {

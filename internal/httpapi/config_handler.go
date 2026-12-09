@@ -18,6 +18,7 @@ import (
 	evaluatorcontract "github.com/V3teran/liusha/internal/evaluator/contract"
 	executorcontract "github.com/V3teran/liusha/internal/executor/contract"
 	"github.com/V3teran/liusha/internal/httprepro"
+	monitorcontract "github.com/V3teran/liusha/internal/monitor/contract"
 	"github.com/V3teran/liusha/internal/override"
 	plannercontract "github.com/V3teran/liusha/internal/planner/contract"
 	"github.com/V3teran/liusha/internal/repro"
@@ -42,11 +43,13 @@ const (
 // deployedRepro 是当前部署装配的配方形状集合（与 runner 装配口径一致），用于页面展示完整契约。
 var deployedRepro = repro.NewRegistry(httprepro.Kind{})
 
-// contracts 是各 agent 的输出契约原文（只读展示；monitor 的决策经工具调用发布，无契约）。
+// contracts 是各 agent 的输出契约原文（只读展示；monitor 的常规监察经工具调用发布决策，这里是它
+// 关闭复核的契约）。
 var contracts = map[string]string{
 	constants.AgentCodePlanner:   plannercontract.Text,
 	constants.AgentCodeExecutor:  executorcontract.Render(deployedRepro),
 	constants.AgentCodeEvaluator: evaluatorcontract.Render(deployedRepro),
+	constants.AgentCodeMonitor:   monitorcontract.Text,
 }
 
 // listAgentsHandler 处理 GET /agents?search=&page=&size= → {agents, total}。

@@ -11,14 +11,14 @@ import (
 	"github.com/V3teran/liusha/internal/framework/core"
 )
 
-// PlanRevision 是规划层对探索图的一次修订：常规规划提出新方向、排出新动作（可以认领先前
-// 待深挖的线索）、关闭线索与走完的方向。一次修订是同一个规划决策的不同侧面，整体原子落图
-// ——不会出现决策只落了一半：方向立了而挂在它下面的动作没排、线索关闭了而认领它的动作照常
-// 开跑，从而在重试或下一个 run 里被重复写入。
+// PlanRevision 是规划层对探索图的一次修订：提出新方向、排出新动作（可以认领先前待深挖的
+// 线索）、关闭线索与方向，或者收尾。一次修订是同一个规划决策的不同侧面，整体原子落图——不会
+// 出现决策只落了一半：方向立了而挂在它下面的动作没排、线索关闭了而认领它的动作照常开跑、收尾
+// 时动作收回了而线索没交代，从而在重试或下一个 run 里被重复写入或丢下。
 //
-// 方向只有开与关两态（见 direction.go）：由常规规划提出、由常规规划关闭，任务结束时仍开着的
-// 随任务落定（见 SyncWithTask）。根目标代表任务本身，只随任务终态由控制面收敛；动作挂在它
-// 所属的目标下（见 ActionDraft.ObjectiveID）。
+// 方向只有开与关两态（见 direction.go），由规划层提出、由规划层关闭；任务结束不改写方向，
+// 结束时仍开着的就是没有交代的（见 SyncWithTask）。根目标代表任务本身，只随任务终态由控制面
+// 收敛；动作挂在它所属的目标下（见 ActionDraft.ObjectiveID）。
 //
 // 修订以 Basis（规划所依据的目标）为前置：规划期间目标被改写，修订整体作废
 // （ErrGoalChanged），不会把按旧目标得出的结论写进新目标的图。
@@ -26,8 +26,14 @@ type PlanRevision struct {
 	Basis            GoalBasis          // 规划所依据的目标（必填，规划开始前读取）
 	AddedObjectives  []ObjectiveDraft   // 新提出的方向
 	ClosedDirections []DirectionClosing // 规划层关闭的方向
-	AddedActions     []ActionDraft      // 常规规划新增的动作
+	AddedActions     []ActionDraft      // 新增的动作
 	ClosedLeads      []LeadClosing      // 规划层关闭的线索
+
+	// WrapUp 为真表示这次修订是收尾（不再继续探索）：收回规划者排出、还没做完的全部动作（用户指派的
+	// 与经人审过的照常做完，见 Node.WithdrawableByPlanner），WrapUpReason 记在被收回的动作上。
+	// 收尾时不能再立方向、排动作；「已无必要」只在收尾时可判（见 WrapUpOnly）。
+	WrapUp       bool
+	WrapUpReason string
 }
 
 // ObjectiveDraft 是一个待落图的新方向。
@@ -36,12 +42,16 @@ type ObjectiveDraft struct {
 	TriggeredBy []string // 催生它的 result（落 triggers 边）
 }
 
-// DirectionClosing 是规划层关闭一个方向的决定：类别是三个可判定的之一（见
-// DirectionClosureKind），理由必填；关闭落成目标节点的终态，理由记在 state_reason。
+// DirectionClosing 是规划层关闭一个方向的决定：类别是规划者可判定的之一（见
+// DirectionClosureKind），理由必填；达成须引用本任务已坐实的结果（Results）——「这个方向要
+// 回答的问题已有答案」只能由坐实的结果作证。决定记在方向上（metaDirectionClosed），节点的
+// 终态是它的投影。
 type DirectionClosing struct {
 	DirectionID string
 	Kind        DirectionClosureKind
 	Reason      string
+	Results     []string
+	Objection   string // 监察者看过规划者的回应仍不同意：异议随关闭记下
 }
 
 // ActionDraft 是一个待落图的动作：挂在它所属的目标下（落 generates 边）。认领的线索随
@@ -55,9 +65,10 @@ type ActionDraft struct {
 
 // LeadClosing 是规划层关闭一条线索的决定：类别须是规划者可判定的（LeadClosureKind.Declared）。
 type LeadClosing struct {
-	LeadID string
-	Kind   LeadClosureKind
-	Reason string
+	LeadID    string
+	Kind      LeadClosureKind
+	Reason    string
+	Objection string // 同 DirectionClosing.Objection
 }
 
 // RevisionField 标识修订中的引用位置（与规划输出契约的字段同名）。
@@ -83,17 +94,19 @@ type RejectedReference struct {
 
 // RevisionReport 是一次修订的落图结果。
 type RevisionReport struct {
-	AddedObjectives  []string            // 新建的方向
-	ClosedDirections []string            // 被规划层关闭的方向
-	WithdrawnActions []string            // 随所属方向关闭而收回的动作
-	AddedActions     []string            // 新建的动作
-	ClosedLeads      []string            // 被规划层关闭的线索
-	Rejected         []RejectedReference // 被剔除的无效引用
+	AddedObjectives    []string            // 新建的方向
+	ClosedDirections   []string            // 被规划层关闭的方向
+	WithdrawnActions   []string            // 随所属方向关闭或收尾而收回的动作
+	AddedActions       []string            // 新建的动作
+	AdvancedDirections []string            // 有新动作挂到名下的方向（去重）
+	ClaimedLeads       []string            // 被新动作认领的线索
+	ClosedLeads        []string            // 被规划层关闭的线索
+	Rejected           []RejectedReference // 被剔除的无效引用
 }
 
 // IsEmpty 判断修订是否没有任何内容。
 func (r PlanRevision) IsEmpty() bool {
-	return len(r.AddedObjectives) == 0 && len(r.ClosedDirections) == 0 &&
+	return !r.WrapUp && len(r.AddedObjectives) == 0 && len(r.ClosedDirections) == 0 &&
 		len(r.AddedActions) == 0 && len(r.ClosedLeads) == 0
 }
 
@@ -125,6 +138,9 @@ func (s *Store) RevisePlan(ctx context.Context, taskID string, rev PlanRevision)
 	if err := validateDrafts(taskID, rev); err != nil {
 		return RevisionReport{}, err
 	}
+	if rev.WrapUp && (len(rev.AddedObjectives) > 0 || len(rev.AddedActions) > 0) {
+		return RevisionReport{}, fmt.Errorf("收尾的修订不能再立方向、排动作（任务 %s）", taskID)
+	}
 	for attempt := 1; ; attempt++ {
 		report, err := s.revisePlanOnce(ctx, taskID, rev)
 		raced := errors.Is(err, core.ErrGraphNodeChanged) || errors.Is(err, core.ErrGraphStateConflict)
@@ -154,13 +170,13 @@ func (s *Store) revisePlanOnce(ctx context.Context, taskID string, rev PlanRevis
 		return RevisionReport{}, fmt.Errorf("修订依据 %s 不是任务 %s 的根目标", rev.Basis.ObjectiveID, taskID)
 	}
 
-	b := newRevisionBuilder(s, taskID, objectives, results, snapshot)
+	b := newRevisionBuilder(s, taskID, objectives, results, snapshot, rev.WrapUp)
 	b.changes.Preconditions = []core.GraphNodeVersion{{TaskID: taskID, NodeID: root.ID, Version: rev.Basis.Version}}
 	b.addObjectives(rev.AddedObjectives)
 	// 关闭先于排动作与认领：同一个方向既被关闭又有动作挂在它下、同一条线索既被关闭又被
 	// 认领时，后者落空（见 owner 与 claim）。
 	b.closeDirections(rev.ClosedDirections)
-	if err := b.withdrawUnderClosed(ctx); err != nil {
+	if err := b.withdraw(ctx, rev); err != nil {
 		return RevisionReport{Rejected: b.report.Rejected}, err
 	}
 	b.closeLeads(rev.ClosedLeads)
@@ -212,6 +228,7 @@ type revisionBuilder struct {
 	objective  map[string]Node // 目标索引：本次修订里被关闭的方向随即改成关闭后的样子，之后的动作挂不上它
 	results    map[string]Node
 	leads      map[string]Node // 修订开始时待深挖的线索
+	wrapUp     bool            // 这次修订是收尾：只在收尾时可判的关闭类别才成立
 	now        time.Time
 
 	closedLeads     map[string]bool   // 本次关闭的线索
@@ -224,7 +241,7 @@ type revisionBuilder struct {
 	report  RevisionReport
 }
 
-func newRevisionBuilder(s *Store, taskID string, objectives []Node, results map[string]Node, snap leadSnapshot) *revisionBuilder {
+func newRevisionBuilder(s *Store, taskID string, objectives []Node, results map[string]Node, snap leadSnapshot, wrapUp bool) *revisionBuilder {
 	byID := make(map[string]Node, len(objectives))
 	for _, n := range objectives {
 		byID[n.ID] = n
@@ -232,6 +249,7 @@ func newRevisionBuilder(s *Store, taskID string, objectives []Node, results map[
 	return &revisionBuilder{
 		store: s, taskID: taskID, objectives: objectives, objective: byID, results: results,
 		leads:           snap.leads,
+		wrapUp:          wrapUp,
 		now:             time.Now(),
 		closedLeads:     map[string]bool{},
 		pursued:         map[string]bool{},
@@ -254,16 +272,19 @@ func (b *revisionBuilder) addObjectives(drafts []ObjectiveDraft) {
 	}
 }
 
-// closeDirections 关闭方向：条件状态迁移（仍开着才迁得动）落成关闭类别的终态，理由记在
-// state_reason。引用的不是本任务进行中的方向、类别不是三个之一、或没给理由的，剔除该条并
-// 如实报告，不拖垮修订；同一条在本次修订里只关一次。已关闭的方向随即从索引里改成关闭后的
-// 样子：之后排在它下面的动作挂不上（见 owner）。
+// closeDirections 关闭方向：条件状态迁移（仍开着才迁得动）落成关闭类别投影的终态，类别、理由
+// 与支撑的结果批注在方向上。引用的不是本任务进行中的方向、类别不可判（含不在收尾时的已无
+// 必要）、没给理由、或达成却没有引用本任务坐实的结果的，剔除该条并如实报告，不拖垮修订；同一条
+// 在本次修订里只关一次。已关闭的方向随即从索引里改成关闭后的样子：之后排在它下面的动作挂不上
+// （见 owner）。
 func (b *revisionBuilder) closeDirections(closings []DirectionClosing) {
 	for _, c := range closings {
 		if b.closedDirection[c.DirectionID] {
 			continue
 		}
 		node, ok := b.objective[c.DirectionID]
+		reason := strings.TrimSpace(c.Reason)
+		var results []string
 		switch {
 		case !ok || !node.IsDerivedObjective() || node.State == nil || *node.State != StateOpen:
 			b.reject(FieldCloseDirections, c.DirectionID, "不是本任务进行中的方向")
@@ -271,43 +292,62 @@ func (b *revisionBuilder) closeDirections(closings []DirectionClosing) {
 		case !c.Kind.Valid():
 			b.reject(FieldCloseDirections, c.DirectionID, "不是方向的关闭类别")
 			continue
-		case strings.TrimSpace(c.Reason) == "":
+		case c.Kind.WrapUpOnly() && !b.wrapUp:
+			b.reject(FieldCloseDirections, c.DirectionID, "已无必要只在收尾时可判")
+			continue
+		case reason == "":
 			b.reject(FieldCloseDirections, c.DirectionID, "缺少关闭的理由")
 			continue
+		case c.Kind == DirectionReached:
+			if results = b.validResults(FieldCloseDirections, c.Results); len(results) == 0 {
+				b.reject(FieldCloseDirections, c.DirectionID, "达成须引用本任务已坐实的结果")
+				continue
+			}
 		}
 		b.closedDirection[c.DirectionID] = true
-		reason := strings.TrimSpace(c.Reason)
 		b.closureReason[c.DirectionID] = reason
 		to := c.Kind.State()
 		b.changes.Transitions = append(b.changes.Transitions, core.GraphStateTransition{
 			TaskID: b.taskID, NodeID: c.DirectionID, From: string(StateOpen), To: string(to),
 		})
+		closure := DirectionClosure{Kind: c.Kind, Reason: reason, Results: results, Objection: strings.TrimSpace(c.Objection)}
 		b.changes.Annotations = append(b.changes.Annotations, core.GraphNodeAnnotation{
-			TaskID: b.taskID, NodeID: c.DirectionID, Metadata: map[string]interface{}{"state_reason": reason},
+			TaskID: b.taskID, NodeID: c.DirectionID, Once: true,
+			Metadata: map[string]interface{}{metaDirectionClosed: typedToMetadata(closure)},
 		})
 		node.State = &to
+		node.DirectionClosed = &closure
 		b.objective[c.DirectionID] = node
 		b.report.ClosedDirections = append(b.report.ClosedDirections, c.DirectionID)
 	}
 }
 
-// withdrawUnderClosed 收回本次关闭的方向名下还没做完的规划动作（待执行与执行中 → 已中止，记下
-// 原因）。方向关闭即这条线不再投入：排在它下面的动作不该再开跑、执行中的不该继续占着席位
-// ——规划者没有逐个收回动作的手段，关闭方向就是那个手段。用户指派的动作挂在根目标下，不受
-// 影响；经人审过的动作照常做完（见 Node.WithdrawableByPlanner）。收回按快照逐个 CAS：快照之后有动作被认领或结束时整次修订按新快照重来（见 RevisePlan），
-// 不会把已结束的动作改回中止。
-func (b *revisionBuilder) withdrawUnderClosed(ctx context.Context) error {
-	if len(b.closedDirection) == 0 {
+// withdraw 收回本次修订不再投入的规划动作（待执行、执行中与待批准 → 已中止，记下原因）：收尾
+// 收回规划者排出、还没做完的全部动作；否则只收回本次关闭的方向名下的——规划者没有逐个收回动作
+// 的手段，关闭方向就是那个手段。用户指派的与经人审过的动作照常做完（见 Node.WithdrawableByPlanner）。
+// 收回按快照逐个 CAS：快照之后有动作被认领或结束时整次修订按新快照重来（见 RevisePlan），不会
+// 把已结束的动作改回中止。
+func (b *revisionBuilder) withdraw(ctx context.Context, rev PlanRevision) error {
+	if !rev.WrapUp && len(b.closedDirection) == 0 {
 		return nil
 	}
-	edges, err := b.store.ListEdgesByTask(ctx, b.taskID)
-	if err != nil {
-		return fmt.Errorf("读取边快照: %w", err)
-	}
-	under := make(map[string]string) // 动作 → 它所属的被关闭的方向
-	for _, e := range edges {
-		if e.Rel == RelGenerates && b.closedDirection[e.SrcID] {
-			under[e.DstID] = e.SrcID
+	reasonOf := func(string) string { return rev.WrapUpReason }
+	if !rev.WrapUp {
+		edges, err := b.store.ListEdgesByTask(ctx, b.taskID)
+		if err != nil {
+			return fmt.Errorf("读取边快照: %w", err)
+		}
+		under := make(map[string]string) // 动作 → 它所属的被关闭的方向
+		for _, e := range edges {
+			if e.Rel == RelGenerates && b.closedDirection[e.SrcID] {
+				under[e.DstID] = e.SrcID
+			}
+		}
+		reasonOf = func(actionID string) string {
+			if direction, ok := under[actionID]; ok {
+				return "所属方向已关闭：" + b.closureReason[direction]
+			}
+			return ""
 		}
 	}
 	for _, from := range unfinishedStates {
@@ -316,16 +356,15 @@ func (b *revisionBuilder) withdrawUnderClosed(ctx context.Context) error {
 			return fmt.Errorf("读取%s动作: %w", from, err)
 		}
 		for _, a := range actions {
-			direction, ok := under[a.ID]
-			if !ok || !a.WithdrawableByPlanner() {
+			reason := reasonOf(a.ID)
+			if reason == "" || !a.WithdrawableByPlanner() {
 				continue
 			}
 			b.changes.Transitions = append(b.changes.Transitions, core.GraphStateTransition{
 				TaskID: b.taskID, NodeID: a.ID, From: string(from), To: string(StateAborted),
 			})
 			b.changes.Annotations = append(b.changes.Annotations, core.GraphNodeAnnotation{
-				TaskID: b.taskID, NodeID: a.ID,
-				Metadata: map[string]interface{}{"state_reason": "所属方向已关闭：" + b.closureReason[direction]},
+				TaskID: b.taskID, NodeID: a.ID, Metadata: map[string]interface{}{"state_reason": reason},
 			})
 			b.report.WithdrawnActions = append(b.report.WithdrawnActions, a.ID)
 		}
@@ -345,7 +384,11 @@ func (b *revisionBuilder) addActions(drafts []ActionDraft) error {
 	for _, d := range drafts {
 		b.changes.Nodes = append(b.changes.Nodes, b.store.nodeToGraphNode(d.Node))
 		b.report.AddedActions = append(b.report.AddedActions, d.Node.ID)
-		b.edge(b.owner(d.ObjectiveID, root.ID), RelGenerates, d.Node.ID)
+		owner := b.owner(d.ObjectiveID, root.ID)
+		if owner != root.ID && !slices.Contains(b.report.AdvancedDirections, owner) {
+			b.report.AdvancedDirections = append(b.report.AdvancedDirections, owner)
+		}
+		b.edge(owner, RelGenerates, d.Node.ID)
 		for _, leadID := range d.Pursues {
 			b.claim(d.Node.ID, leadID)
 		}
@@ -392,6 +435,7 @@ func (b *revisionBuilder) claim(actionID, leadID string) {
 	}
 	b.edge(actionID, RelPursues, leadID)
 	b.pursued[leadID] = true
+	b.report.ClaimedLeads = append(b.report.ClaimedLeads, leadID)
 	b.touchLead(leadID)
 }
 
@@ -423,17 +467,20 @@ func (b *revisionBuilder) closeLeads(closings []LeadClosing) {
 			b.reject(FieldLeads, c.LeadID, "不是规划者可判定的关闭类别")
 			continue
 		}
+		if c.Kind.WrapUpOnly() && !b.wrapUp {
+			b.reject(FieldLeads, c.LeadID, "已无必要只在收尾时可判")
+			continue
+		}
 		if strings.TrimSpace(c.Reason) == "" {
 			b.reject(FieldLeads, c.LeadID, "缺少关闭的理由")
 			continue
 		}
 		b.closedLeads[c.LeadID] = true
 		b.touchLead(c.LeadID)
+		closure := LeadClosure{Kind: c.Kind, Reason: strings.TrimSpace(c.Reason), Objection: strings.TrimSpace(c.Objection)}
 		b.changes.Annotations = append(b.changes.Annotations, core.GraphNodeAnnotation{
 			TaskID: b.taskID, NodeID: c.LeadID, Once: true,
-			Metadata: map[string]interface{}{metaLeadClosed: map[string]interface{}{
-				"kind": string(c.Kind), "reason": strings.TrimSpace(c.Reason),
-			}},
+			Metadata: map[string]interface{}{metaLeadClosed: typedToMetadata(closure)},
 		})
 		b.report.ClosedLeads = append(b.report.ClosedLeads, c.LeadID)
 	}

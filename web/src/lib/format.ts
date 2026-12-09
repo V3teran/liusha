@@ -63,6 +63,29 @@ export function clockDuration(ms: number): string {
   return `${s}秒`
 }
 
+/**
+ * 一次运行或一次调用的耗时（卡片上的小标签）：850ms、16.4s、2m05s、1h03m。比对话顶栏的墙钟短，
+ * 一轮推理与一次工具调用的耗时同一种写法。
+ */
+export function shortDuration(ms: number): string {
+  if (!ms || ms < 0) return '0ms'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  const totalSec = Math.round(ms / 1000)
+  const h = Math.floor(totalSec / 3600)
+  const m = Math.floor((totalSec % 3600) / 60)
+  if (h > 0) return `${h}h${pad(m)}m`
+  return `${m}m${pad(totalSec % 60)}s`
+}
+
+/** token 数的紧凑写法（小标签）：850、1.5k、2.3M；精确值放悬停（humanTokens）。 */
+export function shortTokens(n: number): string {
+  if (!n || n < 0) return '0'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
+  return String(n)
+}
+
 /** 响应体字节数（1024 进制）：0 → "0 B"、1536 → "1.5 KB"、5242880 → "5 MB"。 */
 export function humanBytes(n: number): string {
   if (!n || n < 0) return '0 B'

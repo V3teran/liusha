@@ -65,11 +65,6 @@ func (r *reactRuntime) runIteration(
 	trace.Thought = response.Content
 	trace.Thinking = thinkingText(response.Thinking)
 
-	// 回调：思考
-	if config.OnThought != nil && response.Content != "" {
-		config.OnThought(response.Content)
-	}
-
 	// 检查提前终止条件
 	if config.EarlyStopCondition != nil && config.EarlyStopCondition(response.Content) {
 		trace.Status = IterationStatusCompleted
@@ -134,8 +129,10 @@ func (r *reactRuntime) runIteration(
 	// 添加助手消息（包含工具调用；thinking 随消息携带供多轮 tool_use 规范回传）
 	result.AddAssistantMessage(response.Content, response.ToolCalls, response.Thinking)
 
-	// 3. 执行工具调用（Observation）。循环到此为止只有三种情形：外部中止，本次运行一个
-	//    工具也没有注册，或有工具要求挂起（见 executeToolCalls）。
+	// 3. 这一步落定：交给讲述者，再执行它调起的工具（Observation）——工具在这一步的标识下执行。
+	//    执行到此为止只有三种情形：外部中止，本次运行一个工具也没有注册，或有工具要求挂起
+	//    （见 executeToolCalls）。
+	ctx = beginStep(ctx, config.Narrator, response)
 	if r.executeToolCalls(ctx, config, iteration, result, trace, response) {
 		return trace, true, nil
 	}

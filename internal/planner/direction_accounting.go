@@ -26,7 +26,8 @@ type directionPlan struct {
 	owners     []string                          // 与响应里的动作一一对应：所属的方向 ID（本次新提出的也在内）；直接为任务目标排出的为空
 	objectives []explorationgraph.ObjectiveDraft // 成立的新方向
 	closings   []explorationgraph.DirectionClosing
-	left       int // 明确留待本轮不推进的方向数
+	left       int      // 明确留待本轮不推进的方向数
+	moot       []string // 以「已无必要」关闭的方向的短号（只在收尾时成立，见 accountRound）
 	problems   []planningProblem
 	singleLine bool   // 本轮在办与新排的动作都在同一条路线上
 	reason     string // 规划者给的说明；没有时为空
@@ -113,15 +114,24 @@ func (p *directionPlan) settle(planCtx *PlanningContext, resp *PlanningResponse,
 				p.problems = append(p.problems, planningProblem{handle, "close 的 kind 不在契约列出的类别里"})
 			case strings.TrimSpace(d.Reason) == "":
 				p.problems = append(p.problems, planningProblem{handle, "close 缺少 reason"})
+			case kind == explorationgraph.DirectionReached && !planCtx.citesResults(d.Results):
+				p.problems = append(p.problems, planningProblem{handle, "reached 要在 results 里引用「已坐实的结果」里的ID：说不出哪个结果回答了它，就不是达成"})
 			case pushed[idx]:
 				p.problems = append(p.problems, planningProblem{handle, "既被本轮动作推进又被关闭：去掉其一"})
 			case accounted[idx]:
 				p.problems = append(p.problems, planningProblem{handle, duplicated})
 			default:
 				accounted[idx] = true
-				p.closings = append(p.closings, explorationgraph.DirectionClosing{
+				if kind.WrapUpOnly() {
+					p.moot = append(p.moot, handle)
+				}
+				closing := explorationgraph.DirectionClosing{
 					DirectionID: planCtx.Directions[idx].ID, Kind: kind, Reason: strings.TrimSpace(d.Reason),
-				})
+				}
+				if kind == explorationgraph.DirectionReached {
+					closing.Results = planCtx.knownResults(d.Results)
+				}
+				p.closings = append(p.closings, closing)
 			}
 		case "leave":
 			if accounted[idx] {
@@ -177,6 +187,27 @@ func (p *directionPlan) measureBreadth(planCtx *PlanningContext, resp *PlanningR
 	}
 }
 
+// knownResults 是 ids 里本任务已坐实的结果（去重，保持顺序）。
+func (planCtx *PlanningContext) knownResults(ids []string) []string {
+	known := make(map[string]bool, len(planCtx.Results))
+	for _, r := range planCtx.Results {
+		known[r.ID] = true
+	}
+	kept := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if known[id] && !slices.Contains(kept, id) {
+			kept = append(kept, id)
+		}
+	}
+	return kept
+}
+
+// citesResults 判断 ids 里有没有本任务已坐实的结果：达成的方向要由它们作证。
+func (planCtx *PlanningContext) citesResults(ids []string) bool {
+	return len(planCtx.knownResults(ids)) > 0
+}
+
 // knownDescriptions 是图上已有的全部方向的描述与任务目标：新方向与它们字面相同的是重复。
 func (planCtx *PlanningContext) knownDescriptions() map[string]bool {
 	known := make(map[string]bool, len(planCtx.Directions)+len(planCtx.ClosedDirections)+1)
@@ -220,6 +251,8 @@ func directionClosureLabel(kind explorationgraph.DirectionClosureKind) string {
 		return "已走到头"
 	case explorationgraph.DirectionAbandoned:
 		return "放弃"
+	case explorationgraph.DirectionMoot:
+		return "已无必要"
 	}
 	return string(kind)
 }

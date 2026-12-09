@@ -2,6 +2,7 @@ package planner
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -13,66 +14,48 @@ import (
 	"github.com/V3teran/liusha/internal/framework/core"
 )
 
-// 提案全被过滤（空指令 / 与既有动作重复）时图上没有新增动作：这与「没有提案」是同一
-// 局面，必须走无动作处理（收敛判定），否则图静止而 planner 每次唤醒都再付费规划一遍。
-func TestApplyPlan_AllProposalsFilteredIsNoActions(t *testing.T) {
+// 提案全被过滤（空指令 / 与既有动作重复）时没有可落的动作：这与「没有提案」是同一局面，走
+// 无动作处理（收敛判定），否则图静止而 planner 每次唤醒都再付费规划一遍。已中止的动作（任务
+// 收口或目标调整时被撤回）没有做完，也不含对错判断：按当前目标重提同一指令不算重复；已否决的
+// 要拦。
+func TestEngineAdmitActions_FiltersRepeatsAndBlanks(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	done := explorationgraph.StateCompleted
-	existing := revisionNode("a1", core.KindAction, explorationgraph.SourcePlanner, &done, time.Second)
-	existing.Content = []byte(`{"instruction":"探测登录接口"}`)
-	for _, n := range []explorationgraph.Node{
-		revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0),
-		existing,
-	} {
-		_, err := store.CreateNode(context.Background(), n)
+	done, aborted, rejected := explorationgraph.StateCompleted, explorationgraph.StateAborted, explorationgraph.StateRejected
+	for i, n := range []struct {
+		state       *explorationgraph.State
+		instruction string
+	}{{&done, "探测登录接口"}, {&aborted, "重试被撤回的"}, {&rejected, "爆破后台口令"}} {
+		node := revisionNode(fmt.Sprintf("a%d", i), core.KindAction, explorationgraph.SourcePlanner, n.state, time.Second)
+		node.Content = []byte(`{"instruction":"` + n.instruction + `"}`)
+		_, err := store.CreateNode(context.Background(), node)
 		require.NoError(t, err)
 	}
+	_, err := store.CreateNode(context.Background(), revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0))
+	require.NoError(t, err)
+	planCtx, err := (&Engine{}).gatherContext(context.Background(), store, revisionTask)
+	require.NoError(t, err)
+
+	resp := &PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{
+		{Instruction: " 探测登录接口 "}, {Instruction: "  "}, {Instruction: "重试被撤回的"},
+		{Instruction: "爆破后台口令"}, {Instruction: "新的一步"}, {Instruction: "新的一步"},
+	}}
+	followUpEngine().admitActions(resp, planCtx)
+	kept := make([]string, 0, len(resp.Actions))
+	for _, a := range resp.Actions {
+		kept = append(kept, a.Instruction)
+	}
+	assert.Equal(t, []string{"重试被撤回的", "新的一步"}, kept)
+	assert.Len(t, planCtx.Duplicates, 4)
+}
+
+// 没有可落的内容（提案全被过滤）就走无动作处理：图上什么都不剩即收敛。
+func TestApplyOutcome_NothingToLandGoesToConvergence(t *testing.T) {
+	store := rootOnlyStore(t)
 	converged := 0
 	a := &Agent{taskID: revisionTask, graph: store, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
 		onConverged: func(string, explorationgraph.GoalBasis) { converged++ }}
-	ctx := context.Background()
-
-	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{Actions: []explorationgraph.ActionDraft{
-		planAction("p1", " 探测登录接口 "),
-		planAction("p2", "  "),
-	}}, "planning"))
-
-	actions, err := store.ListNodesByKind(ctx, revisionTask, core.KindAction)
-	require.NoError(t, err)
-	assert.Len(t, actions, 1, "全部提案都应被过滤")
-	assert.Equal(t, 1, converged, "零新增动作且图上无未完结工作 → 收敛")
-}
-
-// 已中止的动作（任务收口或目标调整时被撤回）没有做完，也不含对错判断：规划者按当前
-// 目标重新提出同一指令时不能被当作重复拦下；已否决的动作则要拦。
-func TestApplyPlan_AbortedInstructionMayBeReproposed(t *testing.T) {
-	store := explorationgraph.NewMemoryStore()
-	aborted := explorationgraph.StateAborted
-	rejected := explorationgraph.StateRejected
-	withdrawn := revisionNode("a1", core.KindAction, explorationgraph.SourcePlanner, &aborted, time.Second)
-	withdrawn.Content = []byte(`{"instruction":"探测登录接口"}`)
-	vetoed := revisionNode("a2", core.KindAction, explorationgraph.SourcePlanner, &rejected, 2*time.Second)
-	vetoed.Content = []byte(`{"instruction":"爆破后台口令"}`)
-	for _, n := range []explorationgraph.Node{
-		revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0),
-		withdrawn, vetoed,
-	} {
-		_, err := store.CreateNode(context.Background(), n)
-		require.NoError(t, err)
-	}
-	a := &Agent{taskID: revisionTask, graph: store, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
-		onConverged: func(string, explorationgraph.GoalBasis) {}}
-	ctx := context.Background()
-
-	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{Actions: []explorationgraph.ActionDraft{
-		planAction("p1", "探测登录接口"),
-		planAction("p2", "爆破后台口令"),
-	}}, "planning"))
-
-	open, err := store.ListOpenActions(ctx, revisionTask)
-	require.NoError(t, err)
-	require.Len(t, open, 1, "只有被撤回的指令可以重新提出")
-	assert.Equal(t, "p1", open[0].ID)
+	require.NoError(t, a.applyOutcome(context.Background(), basisOf(t, store), mustSurface(t, a), PlanOutcome{}, "planning"))
+	assert.Equal(t, 1, converged)
 }
 
 // leadGraph 建一个带根目标与两条待深挖线索（lead-1、lead-2）的图。
@@ -147,32 +130,23 @@ func TestApplyOutcome_ClosingLeadsIsAGraphChange(t *testing.T) {
 	assert.Equal(t, 0, converged, "不因这一轮没有新动作就走收敛判定")
 }
 
-// 认领线索的动作与既有动作重复被拦下时，它对线索的认领一并落空：线索本轮无人跟进，
-// 不留下指向不存在动作的 pursues 边。
-func TestApplyPlan_ClaimFallsWithDuplicateProposal(t *testing.T) {
+// 图上只剩没交代的线索、没有别的角色在推进：不能收敛，也不能复用旧结论——清掉结论，下一轮重新
+// 规划（收尾收回的动作在跟进的线索就是这样重新开着的）。
+func TestHandleNoActions_LeadsAwaitThePlanner(t *testing.T) {
 	store, ctx := leadGraph(t)
-	done := explorationgraph.StateCompleted
-	existing := revisionNode("a1", core.KindAction, explorationgraph.SourcePlanner, &done, time.Second)
-	existing.Content = []byte(`{"instruction":"沿线索一深挖"}`)
-	_, err := store.CreateNode(ctx, existing)
-	require.NoError(t, err)
+	converged, parked := 0, 0
 	a := &Agent{taskID: revisionTask, graph: store, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
-		onConverged: func(string, explorationgraph.GoalBasis) {}}
-
-	action := planAction("p1", "沿线索一深挖")
-	action.Pursues = []string{"lead-1"}
-	changed, err := a.applyPlan(ctx, basisOf(t, store), PlanOutcome{
-		Actions: []explorationgraph.ActionDraft{action},
-	})
+		onConverged: func(string, explorationgraph.GoalBasis) { converged++ },
+		onParked:    func(string) { parked++ }}
+	a.conclusion = &conclusion{stop: true, view: mustSurface(t, a)}
+	waiting := revisionNode("waiting", core.KindAction, explorationgraph.SourcePlanner, stateRef(explorationgraph.StateAwaitingApproval), time.Second)
+	_, err := store.CreateNode(ctx, waiting)
 	require.NoError(t, err)
-	assert.False(t, changed, "重复提案被拦下后图面没有任何变化")
-	assert.Equal(t, []string{"lead-1", "lead-2"}, openLeadIDs(t, store, ctx), "两条线索都仍待深挖")
 
-	edges, err := store.ListEdgesByTask(ctx, revisionTask)
-	require.NoError(t, err)
-	for _, e := range edges {
-		assert.NotEqual(t, explorationgraph.RelPursues, e.Rel, "不留下指向不存在动作的 pursues 边")
-	}
+	require.NoError(t, a.handleNoActions(ctx, basisOf(t, store), "planning"))
+	assert.Zero(t, converged)
+	assert.Zero(t, parked, "还有线索没交代时不停驻：那是规划者现在就能做的事")
+	assert.Nil(t, a.conclusion, "旧结论作废，下一轮重新规划")
 }
 
 // goalShiftingPlanner 在第一次规划期间改写任务目标，模拟用户在 LLM 调用期间调整目标；之后

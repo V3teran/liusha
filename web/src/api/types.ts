@@ -15,14 +15,15 @@ export type MessageRole = 'user' | 'assistant'
  * 小写 snake_case 键（后端手工 map 序列化，JSON 惯例）
  */
 // TimelineEventMeta 是会话时间线事件消息（kind=event）的 metadata 载荷：
-// 按 kind 分族消费（reasoning/tool_call/tool_result/task_status/finding/steering），
+// 按 kind 分族消费（reasoning/step/tool_call/tool_result/task_status/finding/steering），
 // 各卡片只读自己族的字段。
 export interface TimelineEventMeta {
-  kind: 'reasoning' | 'tool_call' | 'tool_result' | 'task_status' | 'finding' | 'steering' | string
+  kind: 'reasoning' | 'step' | 'tool_call' | 'tool_result' | 'task_status' | 'finding' | 'steering' | string
   status: string // task_status：任务生命周期状态（dispatched/completed/aborted/failed/paused/resumed）
-  steps: number // task_status/completed：推理步数（与卡片步号同口径：一次 agent 推理=一步）
+  rounds: number // task_status/completed：推理轮数（与卡片「第 N 轮」同口径：一个智能体的一次运行=一轮）
   findings: number // task_status/completed：坐实发现数（晋升 result 的主张，中性领域词）
-  stop_reason: string // task_status/completed：收敛原因（控制面枚举，报告数据，时间线不渲染）
+  ending?: string // task_status/completed|aborted：任务的结束原因（与任务的 ending 同一组取值：converged/budget/timeout/stopped/failed/retries）
+  outstanding?: number // task_status/completed|aborted：结束时还没交代的事的件数（完整清单在任务的结算里）
   reason: string // task_status/aborted|failed：原因
   call_id: string // tool_call/tool_result：同一次工具调用的关联 ID（并发同名工具乱序完成时按它精确配对）
   tool_name: string // tool_call/tool_result：工具名
@@ -36,9 +37,10 @@ export interface TimelineEventMeta {
   host: string // finding：目标主机
   target: string // finding：目标定位（URL/路径等）
   text: string // reasoning 的推理文字（已知协议在后端解析边界转人读叙述；原文在 模型调用页按调用可查）
-  thinking: string // 模型扩展思考终稿（metadata.thinking，折叠区展示）
+  thinking: string // reasoning/step：这一轮最后一步 / 这一步的模型扩展思考（折叠区展示）
   agent_name: string // 产出该事件的 agent 名（planner/executor/evaluator/monitor；聊天助手为 assistant）
-  round_id?: string // reasoning/tool_call/tool_result：所属的轮（一次 agent 运行）的标识，同一轮的终稿与工具事件相同；标识上线之前的事件没有
+  round_id?: string // reasoning/step/tool_call/tool_result：所属的轮（一次 agent 运行）的标识，同一轮的终稿、步与工具事件相同；标识上线之前的事件没有
+  step_id?: string // step/tool_call/tool_result：所属的一步（模型想一步、为此调工具）的标识，一步的思考与它调起的工具相同；循环之外执行的调用与标识上线之前的事件没有
   in_tokens: number // reasoning：本轮 LLM 输入 token 累计
   out_tokens: number // reasoning：本轮 LLM 输出 token 累计
   latency_ms: number // reasoning：本轮墙钟耗时(ms)
@@ -50,10 +52,6 @@ export interface TimelineEventMeta {
 }
 
 /**
- * SSE 消息帧
- * 字段名与后端 json tag 一致（snake_case，见 httpapi 各响应构造点）
- */
-/**
  * 附件引用（后端 internal/attachment.Ref 镜像）：path 是工作区相对斜杠路径，
  * 下载走 /api/workspaces/raw，agent 侧路径由后端按挂载点拼装。
  */
@@ -63,6 +61,10 @@ export interface AttachmentRef {
   path: string
 }
 
+/**
+ * SSE 消息帧
+ * 字段名与后端 json tag 一致（snake_case，见 httpapi 各响应构造点）
+ */
 export interface Message {
   seq: number // 主键：会话内稳定顺序键
   conversation_id: string
@@ -758,7 +760,7 @@ export interface SettingsDetail<T> {
 //   - assignment_index/total：批内序号/总数（1 assignment → N task 的 fan-out 关系）
 //   - source：direct 人工下发 / proxy 代理捕获——定时克隆（scheduled=true）同归人工下发
 //   - scheduled/schedule_id/cron：定时模板触发标记 + 来源模板 id + cron 表达式（模板删除后三者回落为非定时）
-//   - step_count：认知循环推理步数（与对话时间线「第 N 步」同口径；无推理步时回退探索图 action 节点数）
+//   - round_count：认知循环推理轮数（与对话时间线「第 N 轮」同口径；没有推理轮时回退探索图 action 节点数）
 //   - conversation_id：1 task : 1 对话 的跳转链接（旧数据可能为空）
 export interface TaskSummary {
   id: string
@@ -782,13 +784,17 @@ export interface TaskSummary {
   scenario_deleted: boolean // 场景此后已被删除（任务照常使用自己的快照）
   finding_count: number // 任务的发现总数（各档之和）
   findings_by_severity: Record<string, number> // 发现数按严重度分档，只有不为 0 的档
-  step_count: number
+  round_count: number
   tokens_in: number // 累计 LLM 输入 tokens
   tokens_out: number // 累计 LLM 输出 tokens
   created_at: string
   ended_at: string | null
-  abort_reason: string // 终止原因（仅 aborted 有值）
+  ending: TaskEnding // 结束原因（进行中为空）：同是已完成，规划收敛与动作预算用尽是两种结局
+  ending_note: string // 结束原因的说明（出错的原因、超时的阶段……；可空）
 }
+
+/** 任务因何结束（与后端 task.Ending 同一词表）：converged / budget 落 completed，其余落 aborted；进行中为空 */
+export type TaskEnding = '' | 'converged' | 'budget' | 'timeout' | 'stopped' | 'failed' | 'retries' 
 
 export interface TaskListResponse {
   items: TaskSummary[]

@@ -140,22 +140,14 @@ func (r *reactRuntime) executeToolCalls(
 		}
 		trace.Actions = append(trace.Actions, action)
 
-		// 回调：动作
-		if config.OnAction != nil {
-			config.OnAction(action)
-		}
-
 		if e.failed {
 			r.consecutiveToolFailures++
 		} else {
 			r.consecutiveToolFailures = 0
 		}
 
-		// 回调：观察——模型看到的就是这一份
+		// 观察：模型看到的就是这一份
 		trace.Observations = append(trace.Observations, observations[i])
-		if config.OnObservation != nil {
-			config.OnObservation(observations[i])
-		}
 
 		// 添加工具结果消息
 		result.AddToolMessage(e.toolCall.ID, observations[i])

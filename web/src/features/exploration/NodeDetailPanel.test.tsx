@@ -42,21 +42,23 @@ describe('NodeDetailPanel', () => {
     expect(screen.queryByText(/所属方向/)).toBeNull()
   })
 
-  // 方向关闭时带着理由（达成、走到头或放弃）：详情里写出来；进行中的方向没有理由，不写这一行。
-  it('已关闭的方向写明关闭的理由', () => {
+  // 方向关闭时带着类别与理由：详情里写出来，复核时监察者有过异议的另起一行写出；进行中的方向
+  // 没有关闭批注，不写这一行。
+  it('已关闭的方向写明关闭的类别、理由与异议', () => {
     const closed: GraphNode = {
       ...node,
       id: 'd1',
       kind: 'objective',
-      state: 'exhausted',
-      state_reason: '名下能做的都做了，没有新的待办',
+      state: 'aborted',
+      direction_closed: { kind: 'moot', reason: '目标已有答案', objection: '目标要查全，这个方向还没做过' },
       content: { description: '打文件包含' },
     }
     const { unmount } = render(<NodeDetailPanel node={closed} onClose={vi.fn()} />)
-    expect(screen.getByText('原因：名下能做的都做了，没有新的待办')).toBeTruthy()
+    expect(screen.getByText(/关闭：已无必要：目标已有答案/)).toBeTruthy()
+    expect(screen.getByText(/监察者的异议：目标要查全，这个方向还没做过/)).toBeTruthy()
     unmount()
-    render(<NodeDetailPanel node={{ ...closed, state: 'open', state_reason: undefined }} onClose={vi.fn()} />)
-    expect(screen.queryByText(/原因：/)).toBeNull()
+    render(<NodeDetailPanel node={{ ...closed, state: 'open', direction_closed: undefined }} onClose={vi.fn()} />)
+    expect(screen.queryByText(/关闭：/)).toBeNull()
   })
 
   it('关闭按钮有可访问名称', () => {

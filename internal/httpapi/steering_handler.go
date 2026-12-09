@@ -1,7 +1,7 @@
 // Package httpapi: 运行中引导 handler（任务详情的「调整目标 / 指派动作」、探索图节点的「否决」）。
 //
 //	PATCH /tasks/:id                                {goal}                 调整目标，返回更新后的任务
-//	POST  /tasks/:id/actions                        {instruction, priority} 指派动作，返回 {id}
+//	POST  /tasks/:id/actions                        {instruction}          指派动作，返回 {id}
 //	POST  /tasks/:id/actions/:action_id/reject      {reason}               否决动作
 //
 // 引导只作用于进行中（含暂停中）的任务：已结束的任务 409（在对话里续接）。

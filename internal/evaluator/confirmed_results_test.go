@@ -154,3 +154,17 @@ func TestVerdictNarrative_NotesDuplicate(t *testing.T) {
 		t.Fatalf("独立主张不该提再次确认: %q", plain)
 	}
 }
+
+// 判定输入以任务目标原文开头：什么算可交付先看目标点名要什么，目标没点名的才按场景的标准。
+// 没有目标时不写这一节。
+func TestBuildObjective_OpensWithTheTaskGoal(t *testing.T) {
+	j := NewRouterJudge(nil, zerolog.Nop())
+	in := JudgeInput{Goal: " 列出全部接口与登录要求 ", Hypothesis: "H", Recipe: json.RawMessage(`{}`), Evidence: json.RawMessage(`{}`)}
+	if got := j.buildObjective(in); !strings.HasPrefix(got, "## 任务目标\n列出全部接口与登录要求\n\n## 待验证的假设\n") {
+		t.Fatalf("判定输入应以任务目标开头:\n%s", got)
+	}
+	in.Goal = ""
+	if got := j.buildObjective(in); strings.Contains(got, "任务目标") {
+		t.Fatalf("没有目标时不写这一节:\n%s", got)
+	}
+}

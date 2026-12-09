@@ -44,7 +44,7 @@ export function SteeringCard({ msg }: SteeringCardProps) {
   if (md?.withdrawn && md.withdrawn > 0) notes.push(`撤回 ${md.withdrawn} 个未开始的规划动作`)
   return (
     <div className="flex justify-center py-1.5" data-card="steering">
-      <div className="flex max-w-[85%] flex-col items-center gap-1 rounded-xl border border-border bg-surface-2/60 px-4 py-2 text-xs" role="status">
+      <div className="flex max-w-[85%] flex-col items-center gap-1 rounded-xl border border-border bg-surface-2/60 px-4 py-1.5 text-xs" role="status">
         <span className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5">
           <span className="inline-flex items-center gap-1.5 font-medium text-accent">
             <Icon className="h-3.5 w-3.5" aria-hidden />

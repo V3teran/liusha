@@ -68,7 +68,8 @@ type GraphReadTool struct {
 	graph *explorationgraph.Store
 }
 
-// NewGraphReadTool 构造探索图状态观察工具（planner 专属）。只读、并发安全。
+// NewGraphReadTool 构造探索图状态观察工具（规划者规划、监察者核对依据共用；任务编号经 WithTaskID
+// 放在 ctx 上）。只读、并发安全。
 func NewGraphReadTool(graph *explorationgraph.Store) *GraphReadTool {
 	t := &GraphReadTool{graph: graph}
 	t.WithTimeout(30 * time.Second)
@@ -255,10 +256,7 @@ func (t *GraphReadTool) readObjectives(ctx context.Context, taskID string, in gr
 			role = "根目标"
 		}
 		line := fmt.Sprintf("- [%s] [%s·%s] %s", obj.ID, role, nodeStateText(obj.State), objectiveDescription(obj))
-		if obj.StateReason != nil && *obj.StateReason != "" {
-			line += "（原因：" + *obj.StateReason + "）"
-		}
-		b.WriteString(line + "\n")
+		b.WriteString(line + directionClosureNote(obj) + "\n")
 	}
 	return registry.ToolResult{Output: b.String()}
 }
@@ -456,10 +454,7 @@ func (t *GraphReadTool) readOverview(ctx context.Context, taskID string, in grap
 	fmt.Fprintf(&b, "### 目标与方向 (%d)\n", len(objectives))
 	for _, obj := range objectives {
 		line := fmt.Sprintf("- [%s] [%s] %s", obj.ID, nodeStateText(obj.State), objectiveDescription(obj))
-		if obj.StateReason != nil && *obj.StateReason != "" {
-			line += "（原因：" + *obj.StateReason + "）"
-		}
-		b.WriteString(line + "\n")
+		b.WriteString(line + directionClosureNote(obj) + "\n")
 	}
 	b.WriteByte('\n')
 
@@ -724,4 +719,21 @@ func (t *ProgressEvaluateTool) Execute(ctx context.Context, _ json.RawMessage) (
 	fmt.Fprintf(&b, "- 已坐实结果: %d\n", len(results))
 
 	return registry.ToolResult{Output: b.String()}, nil
+}
+
+// directionClosureNote 是已关闭方向的类别与理由（复核时有过异议的一并写出）；开着的方向与根目标
+// 为空。
+func directionClosureNote(obj explorationgraph.Node) string {
+	c := obj.DirectionClosed
+	if c == nil {
+		return ""
+	}
+	note := "（" + directionClosureLabel(c.Kind)
+	if c.Reason != "" {
+		note += "：" + c.Reason
+	}
+	if c.Objection != "" {
+		note += "；监察者的异议：" + c.Objection
+	}
+	return note + "）"
 }

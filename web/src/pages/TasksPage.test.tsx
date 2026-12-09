@@ -51,12 +51,13 @@ function task(o: Partial<TaskSummary> = {}): TaskSummary {
     scenario_deleted: false,
     finding_count: 2,
     findings_by_severity: { high: 2 },
-    step_count: 5,
+    round_count: 5,
     tokens_in: 0,
     tokens_out: 0,
     created_at: '2026-06-10T00:00:00Z',
     ended_at: null,
-    abort_reason: '',
+    ending: '',
+    ending_note: '',
     ...o,
   }
 }

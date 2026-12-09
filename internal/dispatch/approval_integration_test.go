@@ -80,7 +80,7 @@ func TestDecideApproval(t *testing.T) {
 	assert.Equal(t, "不允许改生产数据", ops[conversation.SteeringApprovalRejected])
 
 	_, req3 := f.suspendAction(t, "c")
-	_, err = f.svc.Tasks.Abort(ctx, f.taskID, "停止")
+	_, err = f.svc.Tasks.Abort(ctx, f.taskID, task.EndingStopped, "停止")
 	require.NoError(t, err)
 	_, err = f.svc.DecideApproval(ctx, f.taskID, req3.ID, true, "user:admin", "")
 	assert.ErrorIs(t, err, task.ErrNotActive)

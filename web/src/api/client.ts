@@ -50,6 +50,15 @@ export class ApiError extends Error {
 }
 
 /**
+ * 读请求失败后值不值得重试：网络故障与 5xx 可能是一时的；4xx 是确定的——不存在、无权限、请求不对，
+ * 再发一次还是同样的结果，只会让人多等一轮。超时（408）与限流（429）例外，过一会儿可能就好了。
+ */
+export function retryable(e: unknown): boolean {
+  if (!(e instanceof ApiError)) return true
+  return e.status >= 500 || e.status === 408 || e.status === 429
+}
+
+/**
  * 面向操作者的错误文案：后端给了中文原因就只展示原因，否则回退完整 message
  * （含方法与状态码，供排障）。
  */

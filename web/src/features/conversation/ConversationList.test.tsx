@@ -19,7 +19,7 @@ vi.mock('@/api/conversations', () => ({
 function mkConv(over: Partial<Conversation>): Conversation {
   return {
     id: 'conv-id-00000001',
-    title: '我要扫描 example.com',
+    title: 'example.com',
     task_id: '',
     
     source: 'direct',
@@ -60,7 +60,7 @@ describe('ConversationList', () => {
   })
 
   it('挂载时拉取并渲染会话列表', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 a.com' }), mkConv({ id: 'c2', title: '我要扫描 b.com' })])
+    mockPage([mkConv({ id: 'c1', title: 'a.com' }), mkConv({ id: 'c2', title: 'b.com' })])
     renderList()
     await waitFor(() => {
       expect(screen.getByText(/a\.com/)).toBeTruthy()
@@ -69,7 +69,7 @@ describe('ConversationList', () => {
   })
 
   it('source 过滤下沉到服务端：按 source 调用 listConversations', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 direct-x.com', source: 'direct' })])
+    mockPage([mkConv({ id: 'c1', title: 'direct-x.com', source: 'direct' })])
     renderList({ source: 'direct' })
     await waitFor(() => {
       expect(listConversations).toHaveBeenCalledWith({ limit: DEFAULT_PAGE_SIZE, offset: 0, source: 'direct', search: '' })
@@ -82,8 +82,8 @@ describe('ConversationList', () => {
   it('搜索交给服务端：停顿后带关键词从第一页重新请求，计数是匹配总数', async () => {
     vi.mocked(listConversations).mockImplementation(async ({ search } = {}) =>
       search
-        ? { conversations: [mkConv({ id: 'c-9', title: '我要扫描 shop.local 越权' })], hasMore: false, total: 1 }
-        : { conversations: [mkConv({ id: 'c-1', title: '我要扫描 alpha.com' })], hasMore: true, total: 120 },
+        ? { conversations: [mkConv({ id: 'c-9', title: 'shop.local 越权' })], hasMore: false, total: 1 }
+        : { conversations: [mkConv({ id: 'c-1', title: 'alpha.com' })], hasMore: true, total: 120 },
     )
     renderList({ source: 'direct' })
     await screen.findByText('第 1–1 条 · 共 120 条')
@@ -131,7 +131,7 @@ describe('ConversationList', () => {
   })
 
   it('点击会话行调用 onSelect', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 click.com' })])
+    mockPage([mkConv({ id: 'c1', title: 'click.com' })])
     const { onSelect } = renderList()
     await waitFor(() => expect(screen.getByText(/click\.com/)).toBeTruthy())
     await userEvent.click(screen.getByText(/click\.com/))
@@ -140,7 +140,7 @@ describe('ConversationList', () => {
 
   // 打开对话是这一行的主操作：键盘用户要能聚焦它并用 Enter 打开，不只是「更多」菜单能聚焦
   it('键盘：聚焦对话的打开按钮按 Enter 即打开', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 key.com' })])
+    mockPage([mkConv({ id: 'c1', title: 'key.com' })])
     const { onSelect } = renderList()
     const open = await screen.findByRole('button', { name: /key\.com/ })
     open.focus()
@@ -174,7 +174,7 @@ describe('ConversationList', () => {
   })
 
   it('删除流程：确认后调用 deleteConversation 并触发 onDeleted', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 del.com', run_status: 'completed' })])
+    mockPage([mkConv({ id: 'c1', title: 'del.com', run_status: 'completed' })])
     vi.mocked(deleteConversation).mockResolvedValue(undefined)
     const { onDeleted } = renderList()
     await waitFor(() => expect(screen.getByText(/del\.com/)).toBeTruthy())
@@ -193,7 +193,7 @@ describe('ConversationList', () => {
   })
 
   it('删除时取消确认则不调用 deleteConversation', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 keep.com', run_status: 'completed' })])
+    mockPage([mkConv({ id: 'c1', title: 'keep.com', run_status: 'completed' })])
     renderList()
     await waitFor(() => expect(screen.getByText(/keep\.com/)).toBeTruthy())
 
@@ -206,7 +206,7 @@ describe('ConversationList', () => {
   })
 
   it('任务进行中的会话：菜单显示禁用态提示，不显示删除按钮', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 active.com', run_status: 'active' })])
+    mockPage([mkConv({ id: 'c1', title: 'active.com', run_status: 'active' })])
     renderList()
     await waitFor(() => expect(screen.getByText(/active\.com/)).toBeTruthy())
 
@@ -216,7 +216,7 @@ describe('ConversationList', () => {
   })
 
   it('删除接口返回 TASK_ACTIVE 错误时弹提示', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 race.com', run_status: 'completed' })])
+    mockPage([mkConv({ id: 'c1', title: 'race.com', run_status: 'completed' })])
     vi.mocked(deleteConversation).mockRejectedValue(new Error('TASK_ACTIVE'))
     renderList()
     await waitFor(() => expect(screen.getByText(/race\.com/)).toBeTruthy())
@@ -230,7 +230,7 @@ describe('ConversationList', () => {
   })
 
   it('重命名流程：双击菜单里的重命名，输入新标题回车提交', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 rename-me.com', run_status: 'completed' })])
+    mockPage([mkConv({ id: 'c1', title: 'rename-me.com', run_status: 'completed' })])
     vi.mocked(renameConversation).mockResolvedValue(undefined)
     renderList()
     await waitFor(() => expect(screen.getByText(/rename-me\.com/)).toBeTruthy())
@@ -249,7 +249,7 @@ describe('ConversationList', () => {
   })
 
   it('重命名时把标题清空再提交等于取消：不发请求，保留原标题', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 keep-me.com', run_status: 'completed' })])
+    mockPage([mkConv({ id: 'c1', title: 'keep-me.com', run_status: 'completed' })])
     renderList()
     await waitFor(() => expect(screen.getByText(/keep-me\.com/)).toBeTruthy())
 
@@ -264,7 +264,7 @@ describe('ConversationList', () => {
   })
 
   it('重命名失败时回滚标题并弹提示', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 rollback.com', run_status: 'completed' })])
+    mockPage([mkConv({ id: 'c1', title: 'rollback.com', run_status: 'completed' })])
     vi.mocked(renameConversation).mockRejectedValue(new Error('fail'))
     renderList()
     await waitFor(() => expect(screen.getByText(/rollback\.com/)).toBeTruthy())
@@ -284,7 +284,7 @@ describe('ConversationList', () => {
   })
 
   it('Escape 取消重命名不提交', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 esc.com', run_status: 'completed' })])
+    mockPage([mkConv({ id: 'c1', title: 'esc.com', run_status: 'completed' })])
     renderList()
     await waitFor(() => expect(screen.getByText(/esc\.com/)).toBeTruthy())
 
@@ -301,8 +301,8 @@ describe('ConversationList', () => {
 
   it('forwardRef 暴露 refresh()，调用后回第 1 页重新拉取', async () => {
     vi.mocked(listConversations)
-      .mockResolvedValueOnce({ conversations: [mkConv({ id: 'c1', title: '我要扫描 first.com' })], hasMore: false, total: 1 })
-      .mockResolvedValueOnce({ conversations: [mkConv({ id: 'c2', title: '我要扫描 second.com' })], hasMore: false, total: 1 })
+      .mockResolvedValueOnce({ conversations: [mkConv({ id: 'c1', title: 'first.com' })], hasMore: false, total: 1 })
+      .mockResolvedValueOnce({ conversations: [mkConv({ id: 'c2', title: 'second.com' })], hasMore: false, total: 1 })
 
     const ref = createRef<ConversationListHandle>()
     render(
@@ -320,7 +320,7 @@ describe('ConversationList', () => {
   })
 
   it('⋯ 菜单 portal 渲染到 body，仍可被 RTL 查询到', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 portal.com', run_status: 'completed' })])
+    mockPage([mkConv({ id: 'c1', title: 'portal.com', run_status: 'completed' })])
     renderList()
     await waitFor(() => expect(screen.getByText(/portal\.com/)).toBeTruthy())
 
@@ -331,7 +331,7 @@ describe('ConversationList', () => {
   })
 
   it('发现计数徽章：FindingCount > 0 时显示', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 findings.com', finding_count: 3 })])
+    mockPage([mkConv({ id: 'c1', title: 'findings.com', finding_count: 3 })])
     renderList()
     await waitFor(() => {
       expect(screen.getByTitle('3 个发现')).toBeTruthy()
@@ -348,8 +348,8 @@ describe('ConversationList', () => {
 
   it('翻页：hasMore=true 时显示下一页按钮，点击后拉取 offset=PAGE_SIZE', async () => {
     vi.mocked(listConversations)
-      .mockResolvedValueOnce({ conversations: [mkConv({ id: 'c1', title: '我要扫描 page1.com' })], hasMore: true, total: 1 })
-      .mockResolvedValueOnce({ conversations: [mkConv({ id: 'c2', title: '我要扫描 page2.com' })], hasMore: false, total: 1 })
+      .mockResolvedValueOnce({ conversations: [mkConv({ id: 'c1', title: 'page1.com' })], hasMore: true, total: 1 })
+      .mockResolvedValueOnce({ conversations: [mkConv({ id: 'c2', title: 'page2.com' })], hasMore: false, total: 1 })
 
     renderList()
     await waitFor(() => expect(screen.getByText(/page1\.com/)).toBeTruthy())
@@ -364,7 +364,7 @@ describe('ConversationList', () => {
   })
 
   it('翻页：单页（offset=0 且 hasMore=false）时翻页常显但按钮禁用', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 only.com' })], false)
+    mockPage([mkConv({ id: 'c1', title: 'only.com' })], false)
     renderList()
     await waitFor(() => expect(screen.getByText(/only\.com/)).toBeTruthy())
     // 常显总页数（「第 X / Y 页」），单页时前后按钮都在且禁用
@@ -374,7 +374,7 @@ describe('ConversationList', () => {
   })
 
   it('翻页：首页时「上一页」禁用', async () => {
-    mockPage([mkConv({ id: 'c1', title: '我要扫描 first-disabled.com' })], true)
+    mockPage([mkConv({ id: 'c1', title: 'first-disabled.com' })], true)
     renderList()
     await waitFor(() => expect(screen.getByText(/first-disabled\.com/)).toBeTruthy())
     expect(screen.getByRole('button', { name: '上一页' })).toBeDisabled()

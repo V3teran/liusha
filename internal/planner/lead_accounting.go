@@ -28,7 +28,8 @@ func (c *PlanningContext) leadIDs(handle string) ([]string, bool) {
 type leadPlan struct {
 	claims   map[int][]string // 动作在响应里的下标 → 它认领的线索 ID
 	closings []explorationgraph.LeadClosing
-	left     int // 明确留待下轮的线索条数
+	left     int      // 明确留待下轮的线索条数
+	moot     []string // 以「已无必要」关闭的线索的短号（只在收尾时成立，见 accountRound）
 	problems []planningProblem
 }
 
@@ -116,6 +117,9 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 				plan.problems = append(plan.problems, planningProblem{handle, duplicated})
 				continue
 			}
+			if kind.WrapUpOnly() {
+				plan.moot = append(plan.moot, handle)
+			}
 			for _, id := range ids {
 				plan.closings = append(plan.closings, explorationgraph.LeadClosing{LeadID: id, Kind: kind, Reason: strings.TrimSpace(d.Reason)})
 			}
@@ -164,6 +168,8 @@ func closureLabel(kind explorationgraph.LeadClosureKind) string {
 		return "已走到头"
 	case explorationgraph.ClosureBlocked:
 		return "受阻"
+	case explorationgraph.ClosureMoot:
+		return "已无必要"
 	case explorationgraph.ClosureConcluded:
 		return "已有结论"
 	case explorationgraph.ClosureDry:

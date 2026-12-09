@@ -33,7 +33,7 @@ func (n *Node) Reviewed() bool {
 		*n.State != StateAwaitingApproval && !n.State.IsTerminal()
 }
 
-// WithdrawableByPlanner 报告规划者能否单方面收回这个动作（停止探索、关闭方向）：只有它自己
+// WithdrawableByPlanner 报告规划者能否单方面收回这个动作（收尾、关闭方向）：只有它自己
 // 排出、人没有介入过的。用户指派的与经人审过的动作照常做完——人介入过的工作不由智能体单方面
 // 丢掉（实测驳回后任务被唤醒，规划者读到「人驳回的操作」随即停止探索，把正从断点续跑的动作
 // 连同挂起前查明的事实一起收回了）。
@@ -309,7 +309,7 @@ func (s *Store) NodeApprovals(ctx context.Context, taskID string) (map[string]ap
 // approval.ErrSettled。
 //
 // 拿锁的顺序是先节点行、再审批行，与收回的路径一致：收回是「节点状态变化 → 触发器把审批落成
-// 已收回」，先拿节点行的锁、再去改审批行。规划者的停止探索与关闭方向不经过任务行锁，可以和人的
+// 已收回」，先拿节点行的锁、再去改审批行。规划者的收尾与关闭方向不经过任务行锁，可以和人的
 // 决定并发；两边锁序相反时撞上就互相等死锁，数据库会中止其中一方。所以这里读审批时不加行锁
 // （readApproval），先锁节点（nodeAwaiting），审批行的锁留给落决定的那次更新（markDecided）。
 func DecideApprovalTx(ctx context.Context, tx pgx.Tx, taskID, approvalID string, d ApprovalDecision) (approval.Request, error) {

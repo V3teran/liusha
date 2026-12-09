@@ -27,7 +27,7 @@ const COMPACT_HIDDEN: VisibilityState = {
   source: false,
   assignment_title: false,
   tokens: false,
-  step_count: false,
+  round_count: false,
   created_at: false,
   ended_at: false,
   actions: false,

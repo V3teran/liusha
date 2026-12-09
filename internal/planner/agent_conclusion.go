@@ -6,9 +6,10 @@ import "github.com/V3teran/liusha/internal/explorationgraph"
 // 同一局面反复付费求解——反复求解既浪费，也会让结论在同一事实上来回翻转。
 //
 // 两种结论的失效口径不同：
-//   - 停止探索针对「任务还要不要继续」：只有任务目标被改写，或图上出现了判停时没有的
-//     工作与发现（新目标、新动作、新结果）才失效。收回的动作留下的观察与验证结论是
-//     判停时已放弃的那部分探索的余波，不重开规划；
+//   - 收尾针对「任务还要不要继续」：只有任务目标被改写，或图上出现了收尾时没有的工作与
+//     发现（新目标、新动作、新结果、新线索）才失效。收回的动作留下的观察与验证结论是收尾时
+//     已放弃的那部分探索的余波，不重开规划；被收回的动作在跟进的线索重新开着，那是规划者
+//     必须再交代的事，由收敛判定发现并清掉结论（见 handleNoActions）；
 //   - 等待（继续但本轮没有新动作）针对「当前图面上还能做什么」：图面任何进展（动作
 //     结束、新观察、新的验证结论、新结果）都使它失效。
 type conclusion struct {
@@ -28,3 +29,7 @@ func (c *conclusion) holds(now explorationgraph.Surface) bool {
 		c.view.Actions == now.Actions && c.view.Results == now.Results &&
 		c.view.Leads == now.Leads
 }
+
+// 收尾的结论另有一条失效的路：被收回的动作在跟进的线索重新开着，图面计数没变，但那是规划者
+// 必须再交代的事——由收敛判定发现并清掉结论（见 handleNoActions 与 TaskStats.AwaitsPlanner），
+// 不在这里用计数比。

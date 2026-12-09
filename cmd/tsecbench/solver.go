@@ -118,7 +118,7 @@ func (s *solver) solve(ctx context.Context, ch challenge) (challengeResult, erro
 	// 3. 轮询产出、提取并提交 flag。
 	res, err = s.harvest(ctx, &log, ch, taskID, s.deadlineFor(ch), res)
 
-	// 通关任务交还引擎自行收敛：规划者以「坐实结果数 = 题面 flag 数」为依据停止探索，
+	// 通关任务交还引擎自行收敛：规划者以「坐实结果数 = 题面 flag 数」为依据收尾，
 	// 任务落 completed，经验沉淀由此触发——通关瞬间终止会把这条链掐断在起点。观察有
 	// 窗口上限，到点未收敛（或全局停止）则兜底终止，不让死靶场上的空转烧 token。
 	if err == nil && res.Completed {
@@ -141,7 +141,7 @@ func (s *solver) terminate(log *zerolog.Logger, taskID string) {
 	}
 }
 
-// watchConvergence 观察通关任务直至自然收敛。规划者要做最后一轮规划并停止探索（分钟级），
+// watchConvergence 观察通关任务直至自然收敛。规划者要做最后一轮规划并收尾（分钟级），
 // 期间在途动作可能因靶场容器已关闭而失败——它们正被收回，属预期。窗口耗尽仍未收敛则兜底
 // 终止；全局停止立即终止。
 func (s *solver) watchConvergence(ctx context.Context, log *zerolog.Logger, taskID string) {
@@ -150,7 +150,7 @@ func (s *solver) watchConvergence(ctx context.Context, log *zerolog.Logger, task
 	for {
 		st, err := s.liusha.status(ctx, taskID)
 		if err == nil && st.Status != "active" {
-			log.Info().Str("status", st.Status).Msg("通关任务已自然收敛，经验沉淀随任务完成触发")
+			log.Info().Str("status", st.Status).Str("ending", st.Ending).Msg("通关任务已结束，经验沉淀随任务完成触发")
 			return
 		}
 		if err != nil {
@@ -244,7 +244,7 @@ func (s *solver) harvest(ctx context.Context, log *zerolog.Logger, ch challenge,
 			if done, fatal := s.submitRound(ctx, log, ch.UniqueCode, taskID, submitted, &res); done || fatal != nil {
 				return res, fatal
 			}
-			log.Info().Str("status", st.Status).Int("correct", res.CorrectFlags).
+			log.Info().Str("status", st.Status).Str("ending", st.Ending).Int("correct", res.CorrectFlags).
 				Int("total", res.TotalFlags).Msg("liusha 任务已结束，停止本题")
 			return res, nil
 		}

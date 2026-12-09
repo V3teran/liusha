@@ -21,8 +21,9 @@ func seedTask(t *testing.T, pool *pgxpool.Pool, host, status string, paused bool
 	var id string
 	err := pool.QueryRow(context.Background(), `
 		WITH a AS (INSERT INTO assignment (id, source, title) VALUES (gen_random_uuid(), 'direct', 'itest') RETURNING id)
-		INSERT INTO task (id, assignment_id, goal, target_host, status, paused, created_at, ended_at)
-		SELECT gen_random_uuid(), a.id, 'itest', $1, $2, $3, $4, $5 FROM a RETURNING id::text`,
+		INSERT INTO task (id, assignment_id, goal, target_host, status, paused, created_at, ended_at, ending)
+		SELECT gen_random_uuid(), a.id, 'itest', $1, $2, $3, $4, $5,
+		       CASE $2 WHEN 'completed' THEN 'converged' WHEN 'aborted' THEN 'stopped' ELSE '' END FROM a RETURNING id::text`,
 		host, status, paused, createdAt, endedAt).Scan(&id)
 	require.NoError(t, err)
 	return id

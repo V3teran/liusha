@@ -1,6 +1,6 @@
 /* ============================================================
    Markdown 富文本样式
-   AssistantText / ReasoningCard / 文档内容共用
+   对话卡片正文与文档内容共用
    ============================================================ */
 
 .markdown-body {
@@ -247,7 +247,8 @@
     background-color var(--duration-fast);
 }
 
-.code-block:hover .code-copy {
+.code-block:hover .code-copy,
+.code-block:focus-within .code-copy {
   opacity: 1;
 }
 

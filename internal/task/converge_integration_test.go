@@ -54,7 +54,7 @@ func TestCompleteConverged_RequiresBasisStillHolds(t *testing.T) {
 		if err := s.SetGoal(ctx, id, "调整后的目标"); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.CompleteConverged(ctx, id, basis); !errors.Is(err, ErrStaleConvergence) {
+		if err := s.CompleteConverged(ctx, id, basis, ""); !errors.Is(err, ErrStaleConvergence) {
 			t.Fatalf("期望 ErrStaleConvergence，得 %v", err)
 		}
 		assertActive(t, id)
@@ -68,7 +68,7 @@ func TestCompleteConverged_RequiresBasisStillHolds(t *testing.T) {
 			CreatedAt: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.CompleteConverged(ctx, id, basis); !errors.Is(err, ErrStaleConvergence) {
+		if err := s.CompleteConverged(ctx, id, basis, ""); !errors.Is(err, ErrStaleConvergence) {
 			t.Fatalf("期望 ErrStaleConvergence，得 %v", err)
 		}
 		assertActive(t, id)
@@ -82,7 +82,7 @@ func TestCompleteConverged_RequiresBasisStillHolds(t *testing.T) {
 		if _, err := s.MarkPaused(ctx, id); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.CompleteConverged(ctx, id, basis); !errors.Is(err, ErrStaleConvergence) {
+		if err := s.CompleteConverged(ctx, id, basis, ""); !errors.Is(err, ErrStaleConvergence) {
 			t.Fatalf("期望 ErrStaleConvergence，得 %v", err)
 		}
 		assertActive(t, id)
@@ -90,7 +90,7 @@ func TestCompleteConverged_RequiresBasisStillHolds(t *testing.T) {
 
 	t.Run("依据仍成立", func(t *testing.T) {
 		id, basis := setup(t)
-		if err := s.CompleteConverged(ctx, id, basis); err != nil {
+		if err := s.CompleteConverged(ctx, id, basis, ""); err != nil {
 			t.Fatal(err)
 		}
 		tk, err := s.GetByID(ctx, id)
@@ -100,17 +100,17 @@ func TestCompleteConverged_RequiresBasisStillHolds(t *testing.T) {
 		if tk.Status != StatusCompleted {
 			t.Fatalf("应完成，实际 %s", tk.Status)
 		}
-		if err := s.CompleteConverged(ctx, id, basis); err != nil {
+		if err := s.CompleteConverged(ctx, id, basis, ""); err != nil {
 			t.Fatalf("已完成时幂等，得 %v", err)
 		}
 	})
 
 	t.Run("已被停止", func(t *testing.T) {
 		id, basis := setup(t)
-		if _, err := s.Abort(ctx, id, "用户停止"); err != nil {
+		if _, err := s.Abort(ctx, id, EndingStopped, "用户停止"); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.CompleteConverged(ctx, id, basis); !errors.Is(err, ErrConflict) {
+		if err := s.CompleteConverged(ctx, id, basis, ""); !errors.Is(err, ErrConflict) {
 			t.Fatalf("迟到的收敛不得覆盖停止，得 %v", err)
 		}
 	})

@@ -488,7 +488,7 @@ func TestProxyStore_CountUnconsumedByHost(t *testing.T) {
 	if got := count(100); got != 1 {
 		t.Fatalf("活跃中的第二个 task 认领后应剩 1，得 %d", got)
 	}
-	if _, err := tasks.Abort(ctx, aborted.ID, "test"); err != nil {
+	if _, err := tasks.Abort(ctx, aborted.ID, task.EndingStopped, "test"); err != nil {
 		t.Fatalf("abort: %v", err)
 	}
 	if got := count(100); got != 3 {
@@ -496,7 +496,7 @@ func TestProxyStore_CountUnconsumedByHost(t *testing.T) {
 	}
 
 	// 已完成 task 认领的视为已分析，不算剩余。
-	if _, err := pool.Exec(ctx, `UPDATE task SET status='completed' WHERE id=$1`, activeTask); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE task SET status='completed', ending='converged' WHERE id=$1`, activeTask); err != nil {
 		t.Fatalf("complete task: %v", err)
 	}
 	if got := count(100); got != 3 {

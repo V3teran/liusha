@@ -448,7 +448,7 @@ func TestApprovalPostgres(t *testing.T) {
 		assert.Equal(t, len(all), total)
 		assert.GreaterOrEqual(t, total, 5)
 
-		_, err = pool.Exec(ctx, `UPDATE task SET status = 'aborted' WHERE id = $1`, taskID)
+		_, err = pool.Exec(ctx, `UPDATE task SET status = 'aborted', ending = 'stopped' WHERE id = $1`, taskID)
 		require.NoError(t, err)
 		n, err = inbox.CountPending(ctx)
 		require.NoError(t, err)

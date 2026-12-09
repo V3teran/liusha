@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -31,16 +30,6 @@ const pollBatchSize = 32
 // maxVerifyAttempts 是同一假设的验证失败上限：超过后标记为验证失败并出圈
 // （复现配方反复执行失败意味着配方损坏，重试无意义——烧 LLM 不解决问题）。
 const maxVerifyAttempts = 3
-
-// maxVerifyTimeouts 是同一条假设连续超时的豁免次数：头几次超时不计入失败次数（可能是模型
-// 一时慢），超过之后的每一次都计入。超时的那次验证整轮作废——实测一个任务里 39 次超时，
-// 评估者约三分之二的调用花在这些被丢弃的重试上；一条假设反复跑到超时，多半是它要的取证
-// 本来就超出一次验证的时限，无限重试只是每十分钟白烧一轮。
-const maxVerifyTimeouts = 2
-
-// defaultVerifyTimeout 是一次验证（复现 + 判定）的缺省时间上限（调用方未传 VerifyTimeout 时使用）。
-// 成功验证的耗时中位约 78 秒、p90 约 360 秒；超过它的那次作废，假设保持待验证、下轮重试。
-const defaultVerifyTimeout = 10 * time.Minute
 
 // Agent 是持续运行的验证 Agent
 //
@@ -67,7 +56,6 @@ type Agent struct {
 	logger        zerolog.Logger
 	maxConcurrent int
 	pollInterval  time.Duration // 轮询间隔
-	verifyTimeout time.Duration // 单次验证（复现 + 判定）的时间上限，由 step_llm_timeout 推导
 
 	// inFlight 收口在途验证 goroutine：Run 退出前等它们落定（ctx 已取消时
 	// 会快速返回），避免停机后仍向 bus/图写事件的竞态。
@@ -75,20 +63,15 @@ type Agent struct {
 	// fatal 承接异步判定中的致命错误（模型配置错误），由 Run 返回终结任务（容量 1：只需首个）。
 	fatal chan error
 
-	// verifying 是在途假设集合（观察节点 ID → 这次验证开始执行的时刻），事件与轮询并发触发时
-	// 先到先得。还在排队等并发名额时值为零值：排队多久都不算过期。
+	// verifying 是在途假设集合（排队等并发名额与正在验证的），事件与轮询并发触发时先到先得。
+	// 验证 goroutine 结束时一定释放（含 panic）。不设过期：一次验证没有时长上限——它的长短由
+	// 判定的步数封顶，每一步的模型调用与工具调用各有超时，卡不死；按时长判「卡死」只会在慢而
+	// 正当的验证还在跑时再派一个工人从头验一遍（实测 41 次强制释放）。
 	verifyingMu sync.Mutex
-	verifying   map[string]time.Time
+	verifying   map[string]struct{}
 
-	// lockTimeout 是验证锁的过期时间，必须长于它守护的那次验证（verifyTimeout）：锁先到期，
-	// 轮询会把还在验证的假设当成无人处理、再派一个工人从头验一遍（实测 39 次强制释放、24 次
-	// 重复验证）。它只为卡死的验证兜底——验证 goroutine 正常会在结束时释放锁。
-	lockTimeout time.Duration
-
-	// verifyAttempts 记录各假设的验证失败次数（达上限后标记验证失败出圈）；verifyTimeouts
-	// 记录连续超时的次数（见 maxVerifyTimeouts）。
+	// verifyAttempts 记录各假设的验证失败次数（达上限后标记验证失败出圈）。
 	verifyAttemptsMu sync.Mutex
-	verifyTimeouts   map[string]int
 	verifyAttempts   map[string]int
 
 	// verdicts 是验证键（假设+配方联合哈希）→ 既有判定的进程内去重表。
@@ -133,9 +116,6 @@ type AgentConfig struct {
 	Logger        zerolog.Logger
 	MaxConcurrent int
 	PollInterval  time.Duration // 轮询间隔，默认 5 秒
-	// VerifyTimeout 是单次验证的时间上限（<=0 取 defaultVerifyTimeout）；装配层按
-	// 2 × step_llm_timeout 推导，与规划者轮次预算、执行者看门狗同源。
-	VerifyTimeout time.Duration
 	// Approvals 是本任务的审批门：机器预跑之前对配方里的请求把关（见 screenPrerun；零值 = 没有
 	// 规则）。评估者自己发起的调用（含重放）在工具链上过同一道门。
 	Approvals approval.Gate
@@ -153,11 +133,6 @@ func NewAgent(cfg AgentConfig) *Agent {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 5 * time.Second // 默认 5 秒轮询一次
 	}
-	vt := cfg.VerifyTimeout
-	if vt <= 0 {
-		vt = defaultVerifyTimeout
-	}
-
 	return &Agent{
 		fatal:         make(chan error, 1),
 		taskID:        cfg.TaskID,
@@ -171,13 +146,10 @@ func NewAgent(cfg AgentConfig) *Agent {
 		logger:        cfg.Logger.With().Str("agent", "evaluator").Logger(),
 		maxConcurrent: cfg.MaxConcurrent,
 		pollInterval:  cfg.PollInterval,
-		verifyTimeout: vt,
 
-		verifying:      map[string]time.Time{},
+		verifying:      map[string]struct{}{},
 		verifyAttempts: map[string]int{},
-		verifyTimeouts: map[string]int{},
 		verdicts:       map[string]priorVerdict{},
-		lockTimeout:    2 * vt,
 	}
 }
 
@@ -234,53 +206,24 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 }
 
-// isVerifying 报告假设是否正在验证（锁存在且未过期）。只读快照：真正的占用仍以
-// tryAcquire 的原子判断为准，这里只用来让轮询跳过在途假设、省掉无谓的解析。
+// isVerifying 报告假设是否在途（排队或验证中）。只读快照：真正的占用仍以 tryAcquire 的原子
+// 判断为准，这里只用来让轮询跳过在途假设、省掉无谓的解析。
 func (a *Agent) isVerifying(observationID string) bool {
 	a.verifyingMu.Lock()
 	defer a.verifyingMu.Unlock()
 	_, exists := a.verifying[observationID]
-	return exists && !a.lockExpired(observationID)
-}
-
-// lockExpired 报告一次验证是否卡死：开始执行已经超过 lockTimeout。调用方持有 verifyingMu。
-// 排队中的验证（时刻为零值）不过期。
-func (a *Agent) lockExpired(observationID string) bool {
-	started := a.verifying[observationID]
-	return !started.IsZero() && time.Since(started) >= a.lockTimeout
+	return exists
 }
 
 // tryAcquire 尝试把假设标记为"验证中"。返回 false 表示已在途，跳过。
-// 锁过期（验证 goroutine 疑似卡死）则强制释放并重新获取。此刻只是排上队：验证什么时候
-// 真正开始由 markRunning 记下。
 func (a *Agent) tryAcquire(observationID string) bool {
 	a.verifyingMu.Lock()
 	defer a.verifyingMu.Unlock()
-
 	if _, exists := a.verifying[observationID]; exists {
-		if !a.lockExpired(observationID) {
-			return false // 还在途（排队或验证中），拒绝重复获取
-		}
-
-		// 锁已过期，强制释放
-		a.logger.Warn().
-			Str("observation_id", observationID).
-			Dur("timeout", a.lockTimeout).
-			Msg("验证锁过期（验证疑似卡死），强制释放并重新获取")
+		return false
 	}
-
-	a.verifying[observationID] = time.Time{}
+	a.verifying[observationID] = struct{}{}
 	return true
-}
-
-// markRunning 记下验证真正开始的时刻：锁的年龄从这里算，排队等并发名额的时间不算——积压
-// 时排队可以远比一次验证久，把排队算进去会让还在排队的假设被判成卡死而重复派发。
-func (a *Agent) markRunning(observationID string) {
-	a.verifyingMu.Lock()
-	defer a.verifyingMu.Unlock()
-	if _, queued := a.verifying[observationID]; queued {
-		a.verifying[observationID] = time.Now()
-	}
 }
 
 // release 解除"验证中"标记（判定落定或出错重试前调用）。
@@ -373,7 +316,6 @@ func (a *Agent) dispatchVerification(ctx context.Context, observationID string, 
 			return
 		}
 
-		a.markRunning(observationID)
 		a.logger.Info().
 			Str("observation_id", observationID).
 			Msg("开始验证 observation")
@@ -384,8 +326,6 @@ func (a *Agent) dispatchVerification(ctx context.Context, observationID string, 
 				Str("observation_id", observationID).
 				Msg("验证失败（保持待验证，下轮轮询重试）")
 			a.recordVerifyFailure(ctx, observationID, claim, err)
-		} else {
-			a.clearTimeouts(observationID)
 		}
 	}()
 	return true
@@ -416,34 +356,13 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 		a.logger.Warn().Str("observation_id", observationID).Err(cause).Msg("读不到约束与审批规则，验证将重试（不计入失败上限）")
 		return
 	}
-	// 目标侧判定必须先于下面两项豁免：它们按文本识别网络 / 超时，会把目标宕机、挂起
-	// 误当作 LLM provider 抖动无限豁免。任务停止导致的在途重放取消不算目标故障。
+	// 目标侧判定必须先于下面的豁免：它按文本识别网络 / 超时，会把目标宕机、挂起误当作 LLM
+	// provider 抖动无限豁免。任务停止导致的在途重放取消不算目标故障。
 	targetUnreachable := errors.Is(cause, ErrTargetUnreachable)
 	if targetUnreachable && errors.Is(cause, context.Canceled) {
 		return
 	}
-	// timedOutPastStreak：这次是超时、且连续超时已过豁免次数——它要计入失败次数，不再走
-	// 下面「模型服务瞬时故障」的豁免（超时错误按文本也会被那一道认成瞬时故障）。
-	timedOutPastStreak := false
-	if !targetUnreachable && isContextTimeoutError(cause) {
-		timeouts := a.noteTimeout(observationID)
-		if timeouts <= maxVerifyTimeouts {
-			a.logger.Info().
-				Str("observation_id", observationID).
-				Int("consecutive_timeouts", timeouts).
-				Msg("验证因超时失败（不计入失败上限，将重试）")
-			return
-		}
-		a.logger.Warn().
-			Str("observation_id", observationID).
-			Int("consecutive_timeouts", timeouts).
-			Msg("验证连续超时达上限，这次计入失败次数")
-		timedOutPastStreak = true
-	} else {
-		a.clearTimeouts(observationID)
-	}
-
-	if !timedOutPastStreak && !targetUnreachable && isTransientProviderError(cause) {
+	if !targetUnreachable && isTransientProviderError(cause) {
 		a.logger.Info().
 			Str("observation_id", observationID).
 			Msg("验证因 provider 瞬时故障失败（不计入失败上限）")
@@ -584,21 +503,6 @@ func (a *Agent) claimFromHypothesis(obs explorationgraph.Node) (Claim, error) {
 	}, nil
 }
 
-// noteTimeout 记一次连续超时，返回连续超时的次数。
-func (a *Agent) noteTimeout(observationID string) int {
-	a.verifyAttemptsMu.Lock()
-	defer a.verifyAttemptsMu.Unlock()
-	a.verifyTimeouts[observationID]++
-	return a.verifyTimeouts[observationID]
-}
-
-// clearTimeouts 清掉连续超时的计数：这次验证不是因为超时结束的。
-func (a *Agent) clearTimeouts(observationID string) {
-	a.verifyAttemptsMu.Lock()
-	defer a.verifyAttemptsMu.Unlock()
-	delete(a.verifyTimeouts, observationID)
-}
-
 // verifyObservation 验证单个 observation：机器预跑之前先过审批的门（见 screenPrerun），放行才过
 // 复现门；判定途中被拦下的一步让假设转给人（见 suspend），人批准后从断点继续。判定落定（坐实/证伪/
 // 无定论）后假设节点的验证状态随之流转，轮询不再圈定；门本身出错则保持待验证，下轮轮询自然重试。
@@ -619,13 +523,10 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 		return a.adoptPriorVerdict(ctx, observationID, claim, prev)
 	}
 
-	verifyCtx, cancel := context.WithTimeout(ctx, a.verifyTimeout)
-	defer cancel()
-
 	// 上一次验证被拦下、人批准之后回到待验证的：取走决定（每个决定至多续跑一次）。判定被拦下的
 	// 带着断点，从断点继续；机器预跑之前就被拦下的没有断点，从头验证——人批准过的请求门放行
 	if claim.ApprovalID != "" && a.graph != nil {
-		res, err := a.graph.TakeDecision(verifyCtx, a.taskID, observationID, a.agentRunID)
+		res, err := a.graph.TakeDecision(ctx, a.taskID, observationID, a.agentRunID)
 		if err != nil {
 			return fmt.Errorf("%w: 取走人对审批的决定: %w", ErrContextUnavailable, err)
 		}
@@ -633,35 +534,25 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 			claim.Resume = res
 		}
 	}
-	proceed, err := a.screenPrerun(verifyCtx, observationID, claim)
+	proceed, err := a.screenPrerun(ctx, observationID, claim)
 	if err != nil || !proceed {
 		return err
 	}
 
 	// 调用 PromotionGate 验证
-	node, err := a.gate.Promote(verifyCtx, claim)
+	node, err := a.gate.Promote(ctx, claim)
 	var suspended *SuspendedError
 	if errors.As(err, &suspended) {
 		// 判定要做的一步比中审批规则：这次验证停在那里，假设转给人
 		return a.suspend(ctx, observationID, approval.Draft{Suspension: suspended.Suspension, Checkpoint: suspended.Checkpoint})
 	}
 	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
-		// 另一轮验证（新旧 run 重叠、验证锁被强制释放后的重复派发）先落定了它：本轮作废，
+		// 另一轮验证（新旧 run 重叠）先落定了它：本轮作废，
 		// 不发事件、不计失败
 		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，本轮结论作废")
 		return nil
 	}
 	if err != nil {
-		// 区分超时错误和其他错误
-		if isContextTimeoutError(err) {
-			a.logger.Warn().
-				Err(err).
-				Str("observation_id", observationID).
-				Int64("duration_ms", time.Since(startTime).Milliseconds()).
-				Msg("验证超时（LLM响应慢或复现耗时长），将重试")
-			// 超时不计入失败次数，直接返回允许重试
-			return fmt.Errorf("verification timeout (will retry): %w", err)
-		}
 		return fmt.Errorf("promote: %w", err)
 	}
 
@@ -912,24 +803,4 @@ func promoteOutcome(node *explorationgraph.Node) explorationgraph.VerificationSt
 // 委托框架层 llm.IsTransient——全系统唯一的瞬时错误分类事实源。
 func isTransientProviderError(err error) bool {
 	return llm.IsTransient(err)
-}
-
-// isContextTimeoutError 判断错误是否为context超时错误
-// 用于区分超时错误和其他错误，超时错误不计入失败次数
-func isContextTimeoutError(err error) bool {
-	if err == nil {
-		return false
-	}
-	// 检查是否是context.DeadlineExceeded
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	// 检查错误消息中是否包含超时关键字
-	msg := strings.ToLower(err.Error())
-	for _, token := range []string{"deadline exceeded", "context deadline", "timeout", "超时"} {
-		if strings.Contains(msg, token) {
-			return true
-		}
-	}
-	return false
 }

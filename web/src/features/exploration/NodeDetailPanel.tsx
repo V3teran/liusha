@@ -16,6 +16,7 @@ import type { GraphNode, Verification } from '@/api/explorationgraph'
 import { priorityMeta } from './priority'
 import {
   kindProfile,
+  directionClosureText,
   leadHasSpec,
   leadMeta,
   nodeTitle,
@@ -222,12 +223,17 @@ export function NodeDetailPanel({
 
         {approvalId && <NodeApproval id={approvalId} />}
 
-        {(node.kind === 'action' || node.kind === 'objective') && node.state_reason && (
+        {node.kind === 'action' && node.state_reason && (
           <section className="rounded-lg border border-border bg-background/50 px-3 py-2 text-xs text-text-secondary">
-            {/* 动作的原因多是失败与中止；方向的关闭是规划者的判断，不按告警色显示 */}
-            <div className={node.kind === 'action' ? 'text-status-warning' : undefined}>
-              {node.state === 'rejected' ? rejectionText(node) : `原因：${node.state_reason}`}
-            </div>
+            {/* 动作的原因多是失败与中止 */}
+            <div className="text-status-warning">{node.state === 'rejected' ? rejectionText(node) : `原因：${node.state_reason}`}</div>
+          </section>
+        )}
+
+        {node.kind === 'objective' && node.direction_closed && (
+          <section className="rounded-lg border border-border bg-background/50 px-3 py-2 text-xs text-text-secondary">
+            {/* 方向的关闭是规划者的判断，不按告警色显示 */}
+            <div className="whitespace-pre-line break-words">{`关闭：${directionClosureText(node)}`}</div>
           </section>
         )}
 
@@ -271,7 +277,7 @@ export function NodeDetailPanel({
 
         {lead?.closed && lead.detail && (
           <section className="rounded-lg border border-border bg-background/50 px-3 py-2 text-xs text-text-secondary">
-            <div className="break-words">线索已关闭（{lead.detail}）</div>
+            <div className="whitespace-pre-line break-words">线索已关闭（{lead.detail}）</div>
           </section>
         )}
 

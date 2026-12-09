@@ -38,6 +38,13 @@ func derivedObjective(id string, state State) Node {
 		SourceType: SourcePlanner, Content: []byte(`{"description":"派生"}`)}
 }
 
+// closedDirection 是规划者已关闭的方向：终态与关闭批注一同落下（关闭只经规划修订）。
+func closedDirection(id string, closure DirectionClosure) Node {
+	n := derivedObjective(id, closure.Kind.State())
+	n.DirectionClosed = &closure
+	return n
+}
+
 func resultNode(id string) Node {
 	return Node{ID: id, Kind: core.KindResult, SourceType: SourceEvaluator, Content: []byte(`{"statement":"r"}`)}
 }
@@ -55,7 +62,7 @@ func revisionFixture(t *testing.T) *Store {
 	seedNode(t, store, rootObjective("root"))
 	seedNode(t, store, derivedObjective("d1", StateOpen))
 	seedNode(t, store, derivedObjective("d2", StateOpen))
-	seedNode(t, store, derivedObjective("d-done", StateCompleted))
+	seedNode(t, store, closedDirection("d-done", DirectionClosure{Kind: DirectionReached, Reason: "已有坐实的结果", Results: []string{"r1"}}))
 	seedNode(t, store, resultNode("r1"))
 	return store
 }
@@ -176,6 +183,7 @@ func TestRevisePlan_ActionHangsOnItsDeclaredDirection(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Len(t, report.AddedActions, 5, "方向引用失效不拦动作")
+	assert.Equal(t, []string{"d1"}, report.AdvancedDirections, "只报真正挂上动作的方向")
 	generates := edgesOf(t, store, RelGenerates)
 	assert.True(t, generates[[2]string{"d1", "a-under-d1"}], "声明的方向：动作挂在它下")
 	assert.False(t, generates[[2]string{"root", "a-under-d1"}], "一个动作只有一个所属目标")

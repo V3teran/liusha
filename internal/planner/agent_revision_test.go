@@ -29,6 +29,14 @@ func openState() *explorationgraph.State {
 	return &s
 }
 
+// closedDirectionNode 是规划者已关闭的方向：终态与关闭批注一同落下。
+func closedDirectionNode(id string, closure explorationgraph.DirectionClosure, offset time.Duration) explorationgraph.Node {
+	state := closure.Kind.State()
+	n := revisionNode(id, core.KindObjective, explorationgraph.SourcePlanner, &state, offset)
+	n.DirectionClosed = &closure
+	return n
+}
+
 // revisionAgent 构造带内存图的 agent：根目标 root、进行中的方向 d1/d2、结果 r1。
 func revisionAgent(t *testing.T) (*Agent, *explorationgraph.Store) {
 	t.Helper()
@@ -73,18 +81,15 @@ func edgesIn(t *testing.T, store *explorationgraph.Store) [][3]string {
 // 规划者的视野：根目标、进行中的方向（带处境与短号）与已关闭的方向（带类别与理由）分列；
 // 新方向的编号从进行中的方向之后接着编。
 func TestGatherContext_SplitsOpenAndClosedDirections(t *testing.T) {
-	exhausted := explorationgraph.StateExhausted
 	store := explorationgraph.NewMemoryStore()
 	for _, n := range []explorationgraph.Node{
 		revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0),
 		revisionNode("live", core.KindObjective, explorationgraph.SourcePlanner, openState(), time.Second),
-		revisionNode("done", core.KindObjective, explorationgraph.SourcePlanner, &exhausted, 2*time.Second),
+		closedDirectionNode("done", explorationgraph.DirectionClosure{Kind: explorationgraph.DirectionExhausted, Reason: "名下能做的都做了"}, 2*time.Second),
 	} {
 		_, err := store.CreateNode(context.Background(), n)
 		require.NoError(t, err)
 	}
-	require.NoError(t, store.UpdateNodeMetadata(context.Background(), "done",
-		explorationgraph.MustJSON(map[string]string{"state_reason": "名下能做的都做了"})))
 	action := revisionNode("a1", core.KindAction, explorationgraph.SourcePlanner, openState(), 3*time.Second)
 	require.NoError(t, store.CreateNodeWithEdges(context.Background(), action,
 		[]explorationgraph.Edge{{TaskID: revisionTask, SrcID: "live", Rel: explorationgraph.RelGenerates, DstID: "a1", CreatedAt: time.Now()}}))
@@ -107,6 +112,22 @@ func TestGatherContext_SplitsOpenAndClosedDirections(t *testing.T) {
 	assert.False(t, strings.Contains(section, "done"), "已关闭的方向另列一节：%s", section)
 	closed := buildClosedDirectionsSection(planCtx.ClosedDirections)
 	assert.Contains(t, closed, "## 已关闭的方向\n- done（已走到头：名下能做的都做了）")
+}
+
+// 复核方的异议标在对应的方向与线索旁：它是条目的处境，每轮都看得见；看过回应仍不同意的写明。
+func TestPlanningPrompt_MarksObjectionsOnTheirItems(t *testing.T) {
+	now := time.Unix(1700000100, 0)
+	ctx := &PlanningContext{
+		Now:        now,
+		Directions: []explorationgraph.Direction{{Node: explorationgraph.Node{ID: "d1", CreatedAt: now}}, {Node: explorationgraph.Node{ID: "d2", CreatedAt: now}}},
+		OpenLeads:  []OpenLead{{ID: "l1", Statement: "上传目录可写", CreatedAt: now}},
+		Objections: map[string]Objection{"d2": {Reason: "名下还没有动作"}, "l1": {Reason: "目标要查全", Answered: true}},
+	}
+	section := buildObjectiveSection(ctx)
+	assert.Contains(t, section, "- [D1] d1（已提出不到 1 分钟；名下还没有动作）\n")
+	assert.Contains(t, section, "- [D2] d2（已提出不到 1 分钟；名下还没有动作；监察者不同意关闭：名下还没有动作）\n")
+	assert.Contains(t, buildOpenLeadsSection(ctx),
+		"- [L1] 上传目录可写（已挂不到 1 分钟；监察者看过你的回应仍不同意关闭：目标要查全（再关闭时带着这条异议落定））\n")
 }
 
 // 没有进行中的方向时也列这一节，并写明新方向从 D1 起编号。
@@ -132,7 +153,7 @@ func TestApplyOutcome_DirectionsLandWithActionsInOneRevision(t *testing.T) {
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{
 		Objectives:       []explorationgraph.ObjectiveDraft{fresh},
-		ClosedDirections: []explorationgraph.DirectionClosing{{DirectionID: "d1", Kind: explorationgraph.DirectionReached, Reason: "已有坐实的结果"}},
+		ClosedDirections: []explorationgraph.DirectionClosing{{DirectionID: "d1", Kind: explorationgraph.DirectionReached, Reason: "已有坐实的结果", Results: []string{"r1"}}},
 		Actions:          []explorationgraph.ActionDraft{action},
 	}, "planning"))
 
@@ -161,23 +182,34 @@ func TestApplyOutcome_ClosingADirectionIsAGraphChange(t *testing.T) {
 	assert.Zero(t, converged)
 }
 
-// 收敛判定的唯一口径：待验证的假设与非终态动作阻止收敛，常规规划与 monitor 强制重规划
-// 两条路径一致；坐实的结果不是未完结工作。
+// 收敛判定的唯一口径（TaskStats.Outstanding）：待验证的假设、非终态动作与没交代的方向阻止
+// 收敛，常规规划与 monitor 强制重规划两条路径一致；坐实的结果不是未完结工作。
 func TestHandleNoActions_PendingWorkBlocksConvergence(t *testing.T) {
 	pending := explorationgraph.VerificationPending
+	closeDirections := func(t *testing.T, store *explorationgraph.Store) {
+		_, err := store.RevisePlan(context.Background(), revisionTask, explorationgraph.PlanRevision{Basis: basisOf(t, store),
+			ClosedDirections: []explorationgraph.DirectionClosing{
+				{DirectionID: "d1", Kind: explorationgraph.DirectionExhausted, Reason: "走到头"},
+				{DirectionID: "d2", Kind: explorationgraph.DirectionAbandoned, Reason: "放弃"},
+			}})
+		require.NoError(t, err)
+	}
 	cases := []struct {
 		name    string
 		seed    func(t *testing.T, store *explorationgraph.Store)
 		blocked bool
 	}{
-		{"只有结果", func(*testing.T, *explorationgraph.Store) {}, false},
+		{"方向没交代", func(*testing.T, *explorationgraph.Store) {}, true},
+		{"只有结果", closeDirections, false},
 		{"待验证假设", func(t *testing.T, store *explorationgraph.Store) {
+			closeDirections(t, store)
 			obs := revisionNode("o1", core.KindObservation, explorationgraph.SourceExecutor, nil, 5*time.Second)
 			obs.VerificationStatus = &pending
 			_, err := store.CreateNode(context.Background(), obs)
 			require.NoError(t, err)
 		}, true},
 		{"在途动作", func(t *testing.T, store *explorationgraph.Store) {
+			closeDirections(t, store)
 			_, err := store.CreateNode(context.Background(), revisionNode("a1", core.KindAction, explorationgraph.SourcePlanner, openState(), 5*time.Second))
 			require.NoError(t, err)
 		}, true},
@@ -199,7 +231,7 @@ func TestHandleNoActions_PendingWorkBlocksConvergence(t *testing.T) {
 }
 
 // 规划期间图上长出了规划者没见过的进展（新观察、新线索、新坐实的结果）：这一轮「等待」
-// 或「停止探索」不据此判收敛，下一轮按新图面重判；图面没有变化时照常收敛。
+// 或「收尾」不据此判收敛，下一轮按新图面重判；图面没有变化时照常收敛。
 func TestApplyOutcome_ProgressUnseenByThePlannerHoldsConvergence(t *testing.T) {
 	a, store := revisionAgent(t)
 	ctx := context.Background()
@@ -232,17 +264,28 @@ func TestApplyOutcome_ProgressUnseenByThePlannerHoldsConvergence(t *testing.T) {
 	ok, err := store.ClaimAction(ctx, revisionTask, "a-live", "run-1")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.NoError(t, a.applyOutcome(ctx, basis, viewBeforeStop, PlanOutcome{Stop: true}, "planning"))
-	assert.Zero(t, converged, "规划期间出现新线索，停止探索不落定")
-	assert.Equal(t, explorationgraph.StateRunning, stateIn(t, store, "a-live"), "停止探索未落定，不收回在途动作")
+	require.NoError(t, a.applyOutcome(ctx, basis, viewBeforeStop, PlanOutcome{WrapUp: true}, "planning"))
+	assert.Zero(t, converged, "规划期间出现新线索，收尾不落定")
+	assert.Equal(t, explorationgraph.StateRunning, stateIn(t, store, "a-live"), "收尾未落定，不收回在途动作")
 	assert.False(t, a.conclusion.holds(mustSurface(t, a)), "新线索使停探结论失效：下一轮按新图面重判")
 
-	// 在途动作完结后按最新图面再判一次，图面未变且无未完结工作即收敛
+	// 在途动作完结后按最新图面再判一次：新线索与两个方向还没交代，不收敛
 	ok, err = store.FinishAction(ctx, revisionTask, "a-live", "run-1", explorationgraph.StateCompleted, "")
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.NoError(t, a.applyOutcome(ctx, basis, mustSurface(t, a), PlanOutcome{}, "planning"))
-	assert.Equal(t, 1, converged, "按新图面再判一次，没有未完结工作即收敛")
+	assert.Zero(t, converged, "线索与方向还没交代，不收敛")
+
+	// 交代掉它们之后，图上什么都不剩即收敛
+	require.NoError(t, a.applyOutcome(ctx, basis, mustSurface(t, a), PlanOutcome{
+		Closings: []explorationgraph.LeadClosing{{LeadID: "l-unseen", Kind: explorationgraph.ClosureNotWorth, Reason: "不值得"}},
+		ClosedDirections: []explorationgraph.DirectionClosing{
+			{DirectionID: "d1", Kind: explorationgraph.DirectionExhausted, Reason: "走到头"},
+			{DirectionID: "d2", Kind: explorationgraph.DirectionAbandoned, Reason: "放弃"},
+		},
+	}, "planning"))
+	require.NoError(t, a.applyOutcome(ctx, basis, mustSurface(t, a), PlanOutcome{}, "planning"))
+	assert.Equal(t, 1, converged, "按新图面再判一次，什么都不剩即收敛")
 }
 
 // 动作预算已用尽时，规划者跳过新一轮规划，等在途工作落定后由完成检测器收尾。
@@ -283,15 +326,14 @@ func planAction(id, instruction string) explorationgraph.ActionDraft {
 	return explorationgraph.ActionDraft{Node: n}
 }
 
-// 规划入口与人工注入同一口径：没声明方向的动作挂根目标；空指令与重复指令不落图。
-func TestApplyPlan_HangsOnRootAndSkipsBlankAndRepeats(t *testing.T) {
+// 规划入口与人工注入同一口径：没声明方向的动作挂根目标（重复与空指令在规划时已剔除，见
+// TestEngineAdmitActions_FiltersRepeatsAndBlanks）。
+func TestApplyPlan_HangsOnRoot(t *testing.T) {
 	a, store := revisionAgent(t)
 	ctx := context.Background()
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{Actions: []explorationgraph.ActionDraft{
 		planAction("p1", "探测登录接口"),
-		planAction("p2", " 探测登录接口 "),
-		planAction("p3", "  "),
 	}}, "planning"))
 
 	actions, err := store.ListNodesByKind(ctx, revisionTask, core.KindAction)

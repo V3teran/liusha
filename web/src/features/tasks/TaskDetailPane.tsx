@@ -12,6 +12,8 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { agentAccent, agentLabel, KNOWN_AGENTS } from '@/lib/agentColor'
 import { clockDuration, fullTime, humanDuration } from '@/lib/format'
 import { taskStatusMeta } from '@/lib/taskStatus'
+import { endingLabel } from '@/lib/taskEnding'
+import { TaskSettlement } from './TaskSettlement'
 import { sourceLabel } from '@/lib/source'
 import { goalHead } from './taskColumns'
 import { AdjustGoalDialog, AssignActionDialog } from './SteeringDialogs'
@@ -126,9 +128,16 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                     {task.status === 'active' ? (task.paused ? '已暂停' : '运行中') : taskStatusMeta(task.status).label}
                   </span>
                 </Kv>
-                {task.status === 'aborted' && task.abort_reason && (
-                  <Kv k="终止原因">
-                    <span className="text-xs">{task.abort_reason}</span>
+                {task.ending && (
+                  <Kv k="结束原因">
+                    <span className="flex flex-col gap-0.5 text-xs">
+                      <span>{endingLabel(task.ending)}</span>
+                      {task.ending_note && (
+                        <span className="line-clamp-3 break-words text-text-secondary" title={task.ending_note}>
+                          {task.ending_note}
+                        </span>
+                      )}
+                    </span>
                   </Kv>
                 )}
                 <Kv k="来源">
@@ -215,7 +224,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                 </Kv>
                 <Kv k="进度">
                   <span className="font-mono text-xs">
-                    {task.step_count} 步{task.status === 'active' ? (task.paused ? ' · 已暂停' : ' · 进行中') : ''}
+                    {task.round_count} 轮{task.status === 'active' ? (task.paused ? ' · 已暂停' : ' · 进行中') : ''}
                   </span>
                 </Kv>
                 <Kv k="创建时间">
@@ -240,6 +249,9 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                 </Kv>
                 <Kv k="发现">
                   <SeverityBadges counts={task.findings_by_severity} />
+                </Kv>
+                <Kv k="结算">
+                  <TaskSettlement taskId={task.id} live={task.status === 'active'} />
                 </Kv>
               </dl>
 

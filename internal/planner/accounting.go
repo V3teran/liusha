@@ -10,6 +10,7 @@ import (
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	plannercontract "github.com/V3teran/liusha/internal/planner/contract"
+	"github.com/V3teran/liusha/internal/textx"
 )
 
 // 规划者的两本账：线索（深度，见 lead_accounting.go）与方向（广度，见 direction_accounting.go）。
@@ -72,30 +73,67 @@ func admit(seen map[string]bool, text string) (string, bool) {
 	return text, true
 }
 
-// accountRound 统一核对一轮规划的两本账（线索 + 方向）与空转留待守卫：
-// 图上既无在办动作与待验证假设，本轮又没有任何会改变图面的写入（没排动作、没立方向、没关闭
-// 线索或方向），却把线索或方向标为 leave，会令图静止并触发收敛、把留待项直接丢掉。
+// accountRound 统一核对一轮规划的两本账（线索 + 方向），再按这一轮的结论核对它们的去向：
+//   - 收尾（should_continue=false）：不立方向、不排动作，开轮时的每一条线索与方向都关闭——
+//     收尾不能带着没交代的事落定；
+//   - 继续探索：「已无必要」不成立（它是对整个任务的结论），本轮也不能空转——图上没有别的
+//     角色在推进的工作、本轮又没有任何会改变图面的写入（没排动作、没立方向、没关闭线索或方向）
+//     时，把线索或方向留待只会让同一局面再规划一轮、再留待一轮：要么推进，要么关闭，要么收尾；
+//     连可留待的都没有（也没有等人批准的事）时，「继续」而不排动作就是不经复核的收尾——任务会
+//     就此收敛：要么排动作，要么收尾。
 func accountRound(taskID string, planCtx *PlanningContext, resp *PlanningResponse) (leadPlan, directionPlan, []planningProblem) {
 	leads := accountLeads(planCtx, resp)
 	directions := accountDirections(taskID, planCtx, resp)
 	problems := slices.Concat(leads.problems, directions.problems)
+	for _, instruction := range planCtx.Duplicates {
+		problems = append(problems, planningProblem{
+			handle:  "actions",
+			message: "「" + textx.TruncateRunes(instruction, 80, "…") + "」与已有动作的指令相同（或为空），不落图，它对线索的认领与所属方向随之落空：线索已被做过的动作覆盖就按 exhausted 关闭并引用那个动作，否则换成真正不同的一步",
+		})
+	}
 
+	if !resp.ShouldContinue {
+		if len(resp.Actions) > 0 || len(resp.NewDirections) > 0 {
+			problems = append(problems, planningProblem{handle: "should_continue",
+				message: "收尾时不能再排动作或立新方向：要继续就把 should_continue 写成 true"})
+		}
+		if leads.left > 0 || directions.left > 0 {
+			problems = append(problems, planningProblem{handle: "leads/directions",
+				message: "收尾时每一条待深挖的线索与进行中的方向都要关闭，不能留待"})
+		}
+		return leads, directions, problems
+	}
+
+	for _, moot := range slices.Concat(leads.moot, directions.moot) {
+		problems = append(problems, planningProblem{handle: moot,
+			message: "moot（已无必要）只在收尾时成立：继续探索时按别的类别关闭，或留待"})
+	}
 	noGraphChange := len(resp.Actions) == 0 && len(leads.closings) == 0 &&
 		len(directions.objectives) == 0 && len(directions.closings) == 0
-	noInFlight := len(planCtx.PendingActions) == 0 && len(planCtx.PendingHypotheses) == 0
-	if noGraphChange && noInFlight && (leads.left > 0 || directions.left > 0) {
-		problems = append(problems, planningProblem{
-			handle:  "leads/directions",
-			message: "图上没有在办动作与待验证假设，本轮也没有排新动作或关闭任何事项，不能把线索或方向留待下一轮：请排动作推进、按类别关闭，或停止探索",
-		})
+	if noGraphChange && !planCtx.Stats.Advancing() {
+		switch {
+		case leads.left > 0 || directions.left > 0:
+			problems = append(problems, planningProblem{
+				handle:  "leads/directions",
+				message: "图上没有在办的动作与待验证的假设，本轮也没有排新动作或关闭任何事项，不能把线索或方向留待下一轮：排动作推进、按类别关闭，或者收尾（逐条关闭）",
+			})
+		case planCtx.Stats.AwaitingActions+planCtx.Stats.AwaitingClaims == 0:
+			problems = append(problems, planningProblem{
+				handle:  "should_continue",
+				message: "图上没有在办的工作，也没有开着的线索与方向，本轮又不排动作：要么排动作继续探索，要么把 should_continue 写成 false 收尾",
+			})
+		}
 	}
 	return leads, directions, problems
 }
 
 // completeAccounting 就没有成立的交代，接着刚才的对话追问模型一次：它看得到自己上一版的
-// 输出与全部图面，补全的代价只是再生成一次。只追问一次——追问失败、补全后仍不成立，都按
-// 最后一份能解析的输出落图：成立的部分照常生效，没交代的线索本轮留待、方向照常开着，
-// 这一轮规划不因此作废。本轮被取消时原样交还错误。
+// 输出与全部图面，补全的代价只是再生成一次。只追问一次——追问失败、补全后仍不成立，都交还
+// 最后一份能解析的输出与它的问题，由调用方决定这一轮能不能落图（见 Engine.Plan）。本轮被
+// 取消时原样交还错误。
+//
+// 追问补的是同一份结论，算在同一轮里，用的是这一轮剩下的步数（agent.max_iterations 管的是
+// 一轮，不是一次运行）：第一次推理已经把步数用完的，不再追问，按上一版落图。
 func (e *Engine) completeAccounting(
 	ctx context.Context,
 	provider llm.Provider,
@@ -107,13 +145,15 @@ func (e *Engine) completeAccounting(
 	problems []planningProblem,
 	planCtx *PlanningContext,
 ) (*PlanningResponse, *runtime.ReActResult, leadPlan, directionPlan, []planningProblem, error) {
+	steps, ok := remainingSteps(e.maxIt, first.Iterations)
+	if !ok {
+		e.logger.Warn().Strs("problems", describeProblems(problems)).Int("steps", first.Iterations).
+			Msg("规划输出没有把线索与方向逐条交代完，这一轮的步数已用完，不再追问，按上一版规划落图")
+		return response, first, leads, directions, problems, nil
+	}
 	e.logger.Warn().Strs("problems", describeProblems(problems)).
 		Msg("规划输出没有把线索与方向逐条交代完，追问一次")
 
-	var onThoughtDelta, onThinkingDelta func(string)
-	if e.thoughts != nil {
-		onThoughtDelta, onThinkingDelta = e.thoughts.Delta, e.thoughts.ThinkingDelta
-	}
 	// 追问不带工具：它要的都在刚才的对话里。接着第一轮的对话、系统提示仍是这一份，追问
 	// 作为新的用户消息接在后面。
 	followUp := runtime.NewReActRuntime()
@@ -121,10 +161,9 @@ func (e *Engine) completeAccounting(
 		Objective:             accountingFollowUp(problems),
 		SystemPrompt:          systemPrompt,
 		LLMProvider:           provider,
-		MaxIterations:         e.maxIt,
+		MaxIterations:         steps,
 		InitialHistory:        first.MessageHistory,
-		OnThoughtDelta:        onThoughtDelta,
-		OnThinkingDelta:       onThinkingDelta,
+		Narrator:              e.thoughts, // 讲述过程（nil = 不讲述）
 		MessageModifierChain:  runtime.NewCompactionChain(e.contextBudget(ctx), "planner", e.distiller, e.compactionTimeouts),
 		ToolOutputWindowBytes: e.toolOutputWindowBytes,
 		OutputFormatPrompt:    "你是规划者（Planner），需要输出下一批要执行的Action。",
@@ -149,17 +188,27 @@ func (e *Engine) completeAccounting(
 		return response, first, leads, directions, problems, nil
 	}
 	first.FinalAnswer, first.FinalThinking = next.FinalAnswer, next.FinalThinking
-	if !nudged.ShouldContinue {
-		return nudged, first, leadPlan{}, directionPlan{}, nil, nil
-	}
+	planCtx.Duplicates = nil
+	e.admitActions(nudged, planCtx)
 	nextLeads, nextDirections, nextProblems := accountRound(taskID, planCtx, nudged)
 	return nudged, first, nextLeads, nextDirections, nextProblems, nil
+}
+
+// remainingSteps 是一轮里还能走的步数：上限 0（不限）时仍是不限；用完了 ok 为 false。
+func remainingSteps(limit, used int) (steps int, ok bool) {
+	if limit <= 0 {
+		return 0, true
+	}
+	if used >= limit {
+		return 0, false
+	}
+	return limit - used, true
 }
 
 // accountingFollowUp 是追问的输入：交代上的问题逐条列出，并指回输出契约——格式只在契约里。
 func accountingFollowUp(problems []planningProblem) string {
 	var b strings.Builder
-	b.WriteString("上一版规划还有没交代完的地方：待深挖的线索与进行中的方向要逐条交代，在办与新排的动作都在同一条路线上时要写明原因。")
+	b.WriteString("上一版规划还有没交代完的地方：待深挖的线索与进行中的方向要逐条交代（收尾时逐条关闭），在办与新排的动作都在同一条路线上时要写明原因。")
 	b.WriteString("按「输出契约」重新输出完整的规划 JSON（不是只补差额）：\n")
 	for _, problem := range problems {
 		fmt.Fprintf(&b, "- %s：%s\n", problem.handle, problem.message)

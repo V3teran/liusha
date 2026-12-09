@@ -387,24 +387,12 @@ func TestReActRuntime_Callbacks(t *testing.T) {
 	}
 	_ = runtime.RegisterTool(testTool)
 
-	// 记录回调
-	var thoughts []string
-	var actions []*Action
-	var observations []string
 	var iterations []int
-
+	narrator := &recordingNarrator{}
 	config := defaultTestConfig()
 	config.Objective = "测试回调"
 	config.LLMProvider = mockProvider
-	config.OnThought = func(thought string) {
-		thoughts = append(thoughts, thought)
-	}
-	config.OnAction = func(action *Action) {
-		actions = append(actions, action)
-	}
-	config.OnObservation = func(observation string) {
-		observations = append(observations, observation)
-	}
+	config.Narrator = narrator
 	config.OnIteration = func(iteration int, _ IterationStatus) {
 		iterations = append(iterations, iteration)
 	}
@@ -412,10 +400,9 @@ func TestReActRuntime_Callbacks(t *testing.T) {
 	result, err := runtime.Run(context.Background(), config)
 	require.NoError(t, err)
 
-	// 验证回调被调用
-	assert.Equal(t, 2, len(thoughts))
-	assert.Equal(t, 1, len(actions))
-	assert.Equal(t, 1, len(observations))
+	// 调了工具的那一步交给讲述者，写终稿的最后一步不交（它随结果交给调用方）
+	require.Len(t, narrator.steps, 1)
+	assert.NotEmpty(t, narrator.steps[0].ID)
 	assert.Equal(t, 2, len(iterations))
 	assert.Equal(t, ReActStatusSuccess, result.Status)
 }

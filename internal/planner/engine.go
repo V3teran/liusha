@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -48,11 +49,7 @@ type Engine struct {
 	distiller             runtime.Distiller          // 上下文压缩纪要蒸馏器（nil=压缩降级纯截断）
 	compactionTimeouts    runtime.CompactionTimeouts // 压缩链的时间预算
 	toolOutputWindowBytes int                        // 单条工具结果进上下文的窗口字节（0=不设窗口，仅测试）
-	// roundBudget 是一轮规划的基准预算：整轮 ReAct 的墙钟上限（装配时给定；0=不设限）。
-	// budget 是当前生效的预算：预算不足型失败后放大，任一次成功即回落到基准。
-	roundBudget time.Duration
-	budget      time.Duration
-	roster      []AgentBrief // 四 Agent 名册（name + 调度摘要；空=规划 prompt 不带该节）
+	roster                []AgentBrief               // 四 Agent 名册（name + 调度摘要；空=规划 prompt 不带该节）
 
 	// extraTools 是白名单 function 工具（corpus_search 等，装配层按 agent 白名单从共享
 	// 工厂构建并已包装进共享拦截链），Plan 时按白名单注册进 ReAct，不再经 toolWrap。
@@ -81,9 +78,6 @@ func (e *Engine) WithAgentRoster(roster []AgentBrief) *Engine {
 	e.roster = roster
 	return e
 }
-
-// maxBudgetFactor 是自适应预算的放大上限（基准的倍数）——无界放大等于取消保护。
-const maxBudgetFactor = 3
 
 // NewEngine 创建智能规划器
 func NewEngine(router *llm.Router, logger zerolog.Logger) *Engine {
@@ -181,17 +175,6 @@ func (e *Engine) WithToolWrapper(fn func(registry.Tool) registry.Tool) *Engine {
 	return e
 }
 
-// WithRoundBudget 注入一轮规划的基准预算：整轮 ReAct 的墙钟上限，0 = 不设限。
-//
-// 一轮规划是若干次 LLM 调用（常见两次：读一遍图面、给出规划），每次调用各自受单步 LLM
-// 看门狗约束。整轮的预算不能比单次调用的上限还短：那样调用慢一点整轮就被掐断，下一轮从
-// 头再来，被掐断的生成上游照样计费（实测按 3 分钟定、单次上限 5 分钟时，10 分钟里 5 轮
-// 规划有 2 轮这样作废）。预算不足型失败后按 adaptBudget 放大下一轮，成功即回落到这里给的值。
-func (e *Engine) WithRoundBudget(d time.Duration) *Engine {
-	e.roundBudget, e.budget = d, d
-	return e
-}
-
 // RefutedHypothesis 是被复现门证伪的假设：反驳原因区分"证据没拿到或构不成证据"
 // （not_reproducible/invalid_recipe/assert_not_discriminative——换配方或判据重试）与
 // "证据到了但主张不成立"（claim_invalid——方向作废），处置写在规划者章程里。
@@ -255,6 +238,7 @@ type PlanningContext struct {
 	Directions        []explorationgraph.Direction // 进行中的方向，创建序；第 i 个的短号是 D{i+1}，每轮逐条交代
 	ClosedDirections  []explorationgraph.Direction // 已关闭的方向（带着类别与理由），创建序
 	CompletedActions  []explorationgraph.Node      // 已完成的 Action
+	ExhaustedActions  []explorationgraph.Node      // 没做完的 Action（迭代预算耗尽：有产出但没收敛）
 	PendingActions    []explorationgraph.Node      // 在办（待执行、执行中或待批准）的 Action，创建序
 	Results           []explorationgraph.Node      // 已确认的结果（经判定坐实的主张）
 	FailedActions     []explorationgraph.Node      // 失败的 Action
@@ -274,6 +258,19 @@ type PlanningContext struct {
 	ReplanReasons    []string     // 强制重规划的理由（常规规划为空）
 	KnowledgeQueries []string     // 本次运行已发出的知识库查询
 	Now              time.Time    // 读取图面的时刻（线索与方向挂了多久从它算）；零值取当前时间
+
+	// Objections 是复核方仍不同意关闭的线索与方向：标在条目的处境里，每轮都看得见，直到规划者
+	// 推进它或关闭它（见 closing_review.go）。
+	Objections map[string]Objection
+
+	// Stats 是开轮时的图统计：有没有别的角色在推进的工作，决定这一轮不排动作时能不能只是
+	// 等待（见 accountRound）。
+	Stats explorationgraph.TaskStats
+
+	// Instructions 是图上既有动作的指令（已中止的除外：它们没做完，按当前目标重提是正当的）；
+	// Duplicates 是本轮与它们字面相同、因而不落图的提案指令（见 Engine.admitActions）。
+	Instructions map[string]bool
+	Duplicates   []string
 
 	// claiming 是认领了线索的动作（pursues 边），owner 是动作所属的目标（根目标或方向）——
 	// 深挖与铺开各用了多少动作、在办的动作分属几条路线，都由图上的边推导。
@@ -309,15 +306,16 @@ type DirectionProposal struct {
 
 // DirectionDecisionProposal 是 LLM 对一个进行中的方向本轮的处置（没被本轮动作推进的那些）。
 type DirectionDecisionProposal struct {
-	ID       string `json:"id"`       // 方向编号
-	Decision string `json:"decision"` // close / leave
-	Kind     string `json:"kind"`     // close：关闭类别
-	Reason   string `json:"reason"`   // close：关闭的理由
+	ID       string   `json:"id"`       // 方向编号
+	Decision string   `json:"decision"` // close / leave
+	Kind     string   `json:"kind"`     // close：关闭类别
+	Reason   string   `json:"reason"`   // close：关闭的理由
+	Results  []string `json:"results"`  // close reached：支撑它的已坐实结果
 }
 
 // PlanningResponse LLM 响应
 type PlanningResponse struct {
-	ShouldContinue   bool                        `json:"should_continue"`    // 是否应该继续执行
+	ShouldContinue   bool                        `json:"should_continue"`    // 继续探索；false 是收尾
 	Reasoning        string                      `json:"reasoning"`          // 推理过程
 	NewDirections    []DirectionProposal         `json:"new_directions"`     // 本次新提出的方向；编号接着进行中的方向往下编
 	Actions          []ActionProposal            `json:"actions"`            // 新提议的 Action；认领线索的经 pursues 说明
@@ -328,10 +326,12 @@ type PlanningResponse struct {
 
 // PlanOutcome 是一次常规规划的结论。
 type PlanOutcome struct {
-	// Stop 为真表示规划者判定停止探索（契约的 should_continue=false）：这是对任务的结论，
-	// 不是「本轮没有新动作」——由 Agent 收回规划者尚未做完的动作，等其余工作落定后收敛。
-	// Stop 时其余各项都为空。
-	Stop bool
+	// WrapUp 为真表示规划者提议收尾（契约的 should_continue=false）：这是对任务的结论，不是
+	// 「本轮没有新动作」——开轮时待深挖的线索与进行中的方向逐条关闭（Closings、ClosedDirections），
+	// 经监察者复核后与收回规划者尚未做完的动作同一次修订落图，等其余工作落定后收敛。WrapUp 时
+	// 没有新方向与新动作。Reasoning 是规划者写的收尾理由。
+	WrapUp    bool
+	Reasoning string
 	// Objectives 是新立的方向，ClosedDirections 是规划层关闭的方向。
 	Objectives       []explorationgraph.ObjectiveDraft
 	ClosedDirections []explorationgraph.DirectionClosing
@@ -399,8 +399,9 @@ func (r *queryRecorder) Execute(ctx context.Context, args json.RawMessage) (regi
 
 // PlanRequest 是一次规划的入参。
 type PlanRequest struct {
-	FunctionTools []string // function_tools 白名单（nil=拒绝，[]=空集，["*"]=全量）
-	ReplanReasons []string // 强制重规划的理由（常规规划为空）
+	FunctionTools []string             // function_tools 白名单（nil=拒绝，[]=空集，["*"]=全量）
+	ReplanReasons []string             // 强制重规划的理由（常规规划为空）
+	Objections    map[string]Objection // 复核方仍不同意关闭的线索与方向
 }
 
 // Plan 基于当前探索图状态生成新的 Action——ReAct 形态：
@@ -410,18 +411,8 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	functionTools := req.FunctionTools
 	e.logger.Info().Msg("开始智能规划")
 
-	// 整轮的墙钟上限 + 自适应预算：预算不足型失败（预算在本轮内用尽，或为账户的在途
-	// 名额排队排到了预算的一半）用同一预算重试是确定性失败——预算随连续失败翻倍、封顶
-	// 基准 maxBudgetFactor 倍，任一次成功即回落。调用方的重试阶梯只退避间隔，退避不了
-	// 预算本身。
-	if e.budget > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, e.budget)
-		defer cancel()
-		e.logger.Debug().
-			Str("budget", e.budget.String()).
-			Msg("本轮规划的预算已启用")
-	}
+	// 一轮规划没有墙钟上限：一轮的长短由步数封顶（agent.max_iterations），每一步的模型调用各受
+	// 单步看门狗约束；整轮再设时限只会掐断慢而正当的规划、整轮白做。
 
 	// 1. 收集规划上下文（作为首条输入的紧凑摘要；细节靠工具按需深挖）
 	planCtx, err := e.gatherContext(ctx, graph, taskID)
@@ -429,6 +420,7 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 		return PlanOutcome{}, fmt.Errorf("收集规划上下文失败: %w", err)
 	}
 	planCtx.ReplanReasons = req.ReplanReasons
+	planCtx.Objections = req.Objections
 	planCtx.KnowledgeQueries = slices.Clone(e.knowledgeQueries)
 	prompt := e.buildPlanningPrompt(planCtx)
 
@@ -455,12 +447,6 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	)
 
 	// 3. 跑 ReAct：SystemPrompt 定角色与输出契约，Objective 带状态摘要。
-	// 思考流出口（nil=不流式）：方法值不能从 nil 接口取，先守卫。
-	var onThoughtDelta, onThinkingDelta func(string)
-	if e.thoughts != nil {
-		onThoughtDelta = e.thoughts.Delta
-		onThinkingDelta = e.thoughts.ThinkingDelta
-	}
 	// 本轮的工具过程事件与终稿带同一个轮次标识（追问也算这一轮）
 	ctx = reasoning.BeginRound(ctx)
 	systemPrompt, err := e.buildPlannerSystemPrompt(ctx)
@@ -471,10 +457,9 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 		Objective:                  prompt,
 		SystemPrompt:               systemPrompt,
 		LLMProvider:                provider,
-		MaxIterations:              e.maxIt, // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
-		MaxConsecutiveToolFailures: 8,       // 连续工具失败止损阈值（单机制：runtime 内置，随装配按角色调参）
-		OnThoughtDelta:             onThoughtDelta,
-		OnThinkingDelta:            onThinkingDelta,
+		MaxIterations:              e.maxIt,    // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
+		MaxConsecutiveToolFailures: 8,          // 连续工具失败止损阈值（单机制：runtime 内置，随装配按角色调参）
+		Narrator:                   e.thoughts, // 讲述过程（nil = 不讲述）
 		MessageModifierChain:       runtime.NewCompactionChain(e.contextBudget(ctx), "planner", e.distiller, e.compactionTimeouts),
 		ToolOutputWindowBytes:      e.toolOutputWindowBytes,
 		MiddlewareChain:            middlewareChain,
@@ -484,10 +469,8 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 		OutputCheck:        planningOutputCheck,  // 终稿按规划解析器验收：说明文字 + JSON 照常交付
 	})
 	if err != nil {
-		e.adaptBudget(err)
 		return PlanOutcome{}, fmt.Errorf("ReAct 规划失败: %w", err)
 	}
-	e.budget = e.roundBudget // 成功即回落基准预算
 
 	// 4. 解析最终答案为 PlanningResponse。终态叙述在解析边界完成：协议转人读
 	//    摘要作正文（谁解析谁叙述，前端不解释协议；协议原文由审计面保存）；
@@ -498,18 +481,11 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 		return PlanOutcome{}, fmt.Errorf("解析规划输出失败: %w", perr)
 	}
 
-	// 5. 停止探索：结论原样交给 Agent 落定（契约要求此时其余各项为空，给了也不落）
-	if !response.ShouldContinue {
-		e.finishRound(ctx, result, planningNarrative(*response, directionPlan{}))
-		e.logger.Info().
-			Str("reasoning", response.Reasoning).
-			Int("ignored_actions", len(response.Actions)).
-			Msg("LLM 判定停止探索")
-		return PlanOutcome{Stop: true}, nil
-	}
-
-	// 6. 两本账逐条交代。规划进行期间图面可能已经变了，先把新出现的线索补进清单（它们
-	//    不要求交代），再核对交代；开轮时就在清单里、却没交代或不成立的，就着这份对话追问一次
+	// 5. 两本账逐条交代（收尾也一样：每一条都要关闭）。与已有动作指令相同的提案先剔除——它们
+	//    不落图，对线索的认领不能算交代。规划进行期间图面可能已经变了，先把新出现的线索补进
+	//    清单（它们不要求交代），再核对交代；开轮时就在清单里、却没交代或不成立的，就着这份
+	//    对话追问一次
+	e.admitActions(response, planCtx)
 	added := e.refreshRound(ctx, graph, taskID, planCtx)
 	if len(added) > 0 {
 		e.logger.Info().Int("count", len(added)).Msg("规划期间出现了新的待深挖线索，留待下一轮交代")
@@ -522,17 +498,18 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 			e.finishRound(ctx, result, planningNarrative(*response, directions))
 			return PlanOutcome{}, err
 		}
-		if !response.ShouldContinue {
-			// 补全后的输出判定停止探索：与首轮就判停同样落定（契约要求此时其余各项为空，给了也不落）
-			e.finishRound(ctx, result, planningNarrative(*response, directionPlan{}))
-			e.logger.Info().Str("reasoning", response.Reasoning).Msg("LLM 在追问后判定停止探索")
-			return PlanOutcome{Stop: true}, nil
-		}
-		if len(problems) > 0 {
-			e.logger.Warn().Strs("problems", describeProblems(problems)).Msg("追问之后仍有没有成立的交代，这些线索本轮留待、方向照常开着")
-		}
 	}
 	e.finishRound(ctx, result, planningNarrative(*response, directions))
+	if len(problems) > 0 {
+		// 追问之后仍没交代清楚：图上有别的角色在推进时，成立的部分照常落图，没交代的线索本轮
+		// 留待、方向照常开着——下一轮图面变了再交代；没有时（只能由规划者交代）、或者这是收尾，
+		// 这一轮没有可落的结论——收尾不能带着没关闭的事项落定，空转的留待又会让任务静止。
+		if response.ShouldContinue && planCtx.Stats.Advancing() {
+			e.logger.Warn().Strs("problems", describeProblems(problems)).Msg("追问之后仍有没有成立的交代，这些线索本轮留待、方向照常开着")
+		} else {
+			return PlanOutcome{}, fmt.Errorf("%w：%s", ErrUnaccounted, strings.Join(describeProblems(problems), "；"))
+		}
+	}
 
 	drafts := e.convertProposals(ctx, graph, taskID, response.Actions, directions.owners)
 	claims := 0
@@ -543,16 +520,49 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	if directions.singleLine {
 		e.logger.Info().Str("reason", directions.reason).Msg("本轮在办与新排的动作都在同一条路线上")
 	}
-	e.logger.Info().Int("action_count", len(drafts)).Int("claims", claims).
+	e.logger.Info().Bool("wrap_up", !response.ShouldContinue).Int("action_count", len(drafts)).Int("claims", claims).
 		Int("closings", len(leads.closings)).Int("leads_left", leads.left).
 		Int("new_directions", len(directions.objectives)).Int("directions_closed", len(directions.closings)).
 		Int("directions_left", directions.left).
 		Msg("智能规划完成")
 	return PlanOutcome{
+		WrapUp: !response.ShouldContinue, Reasoning: strings.TrimSpace(response.Reasoning),
 		Objectives: directions.objectives, ClosedDirections: directions.closings,
 		Actions: drafts, Closings: leads.closings,
 		SingleLine: directions.singleLine, SingleLineReason: directions.reason,
 	}, nil
+}
+
+// ErrUnaccounted 表示追问之后规划者仍没有把清单交代清楚，而这一轮的结论又离不开它：收尾，或
+// 图上没有别的角色在推进的工作。它是一次规划失败（计入连续失败的止损），不是可以落图的结论。
+var ErrUnaccounted = errors.New("规划没有把待深挖的线索与进行中的方向交代清楚")
+
+// admitActions 剔除与图上既有动作（已中止的除外）或本批更早提案指令字面相同、以及指令为空的
+// 提案：它们不落图（语义去重靠规划者看得到的已做、在途动作）。剔除先于交代核对——被剔除的
+// 动作对线索的认领与所属方向随之落空，规划者要就此另作交代（追问里点名）。
+func (e *Engine) admitActions(resp *PlanningResponse, planCtx *PlanningContext) {
+	if len(resp.Actions) == 0 {
+		return
+	}
+	seen := maps.Clone(planCtx.Instructions)
+	if seen == nil {
+		seen = map[string]bool{}
+	}
+	kept := resp.Actions[:0]
+	for _, action := range resp.Actions {
+		instruction, ok := admit(seen, action.Instruction)
+		if !ok {
+			event := e.logger.Info()
+			if len(action.Pursues) > 0 {
+				event = e.logger.Warn().Strs("pursues", action.Pursues)
+			}
+			event.Str("instruction", instruction).Msg("提案为空或与既有动作指令重复，不落图")
+			planCtx.Duplicates = append(planCtx.Duplicates, instruction)
+			continue
+		}
+		kept = append(kept, action)
+	}
+	resp.Actions = kept
 }
 
 // finishRound 结束时间线上的这一轮：summary 是终稿能解析时的规划叙述，为空时正文回退原文。
@@ -580,6 +590,11 @@ func (e *Engine) gatherContext(ctx context.Context, graph *explorationgraph.Stor
 	if err := planCtx.gatherLeads(ctx, graph, taskID); err != nil {
 		return nil, err
 	}
+	st, err := graph.Stats(ctx, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("统计任务图失败: %w", err)
+	}
+	planCtx.Stats = st
 	return planCtx, nil
 }
 
@@ -613,13 +628,21 @@ func (planCtx *PlanningContext) gatherActions(ctx context.Context, graph *explor
 	if err != nil {
 		return fmt.Errorf("获取 Action 失败: %w", err)
 	}
+	planCtx.Instructions = make(map[string]bool, len(allActions))
 	for _, action := range allActions {
 		if action.State == nil {
 			continue
 		}
+		if *action.State != explorationgraph.StateAborted {
+			if instruction := strings.TrimSpace(action.Instruction()); instruction != "" {
+				planCtx.Instructions[instruction] = true
+			}
+		}
 		switch *action.State {
 		case explorationgraph.StateCompleted:
 			planCtx.CompletedActions = append(planCtx.CompletedActions, action)
+		case explorationgraph.StateExhausted:
+			planCtx.ExhaustedActions = append(planCtx.ExhaustedActions, action)
 		case explorationgraph.StateOpen, explorationgraph.StateRunning, explorationgraph.StateAwaitingApproval:
 			planCtx.PendingActions = append(planCtx.PendingActions, action)
 		case explorationgraph.StateFailed:
@@ -834,7 +857,8 @@ func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 		{name: "已完成动作", text: buildCompletedActionsSection(ctx.CompletedActions)},
 		// 5. 进行中的工作（规划的直接输入）
 		{text: buildPendingActionsSection(ctx)},
-		// 6. 失败的尝试
+		// 6. 没做完的与失败的尝试
+		{name: "没做完的动作", text: buildExhaustedActionsSection(ctx.ExhaustedActions)},
 		{name: "失败动作", text: buildFailedActionsSection(ctx.FailedActions)},
 		// 6.1 已否决的动作与已中止的动作
 		{name: "已否决动作", text: buildRejectedActionsSection(ctx.RejectedActions)},
@@ -877,7 +901,7 @@ func (e *Engine) buildPlannerSystemPrompt(ctx context.Context) (string, error) {
 // planningOutputCheck 是规划终稿的验收：终稿里取得到的 JSON 必须是带 should_continue 的规划
 // 对象。模型在 JSON 前后写的说明不影响验收——解析器本来就取得出 JSON。它同时是运行时的
 // 验收（ReActConfig.OutputCheck：不通过就带着原因请模型重述）与解析的前置：少了
-// should_continue 的对象不再被读成「停止探索」。
+// should_continue 的对象不再被读成「收尾」。
 func planningOutputCheck(answer string) error {
 	var shape map[string]json.RawMessage
 	if err := llm.ParseJSON(answer, &shape); err != nil {
@@ -887,7 +911,7 @@ func planningOutputCheck(answer string) error {
 	if !ok {
 		return errors.New("JSON 里没有 should_continue")
 	}
-	// null 解进 bool 不报错、读成 false——没有结论的输出会被当成「停止探索」把任务收掉
+	// null 解进 bool 不报错、读成 false——没有结论的输出会被当成「收尾」把任务收掉
 	var decided bool
 	if string(raw) == "null" || json.Unmarshal(raw, &decided) != nil {
 		return fmt.Errorf("should_continue 必须是 true 或 false，得 %s", raw)
@@ -940,30 +964,6 @@ func parsePlanningOutput(content string) (*PlanningResponse, error) {
 		return nil, err
 	}
 	return &response, nil
-}
-
-// adaptBudget 在预算不足型失败后放大下一轮规划预算（翻倍，封顶基准
-// maxBudgetFactor 倍）；其它失败不动预算。预算不足有两种表现，处置相同：预算在本轮
-// 内用尽（deadline），或这一轮为账户的在途名额排队、排到了它预算的一半仍没排到
-// （ErrInflightBusy）——后者换同一预算重来只会再排一次同样的队。只认前一种时，同一
-// 个原因会因这一刻有没有空位而得到两种处置。Engine 由单个 planner goroutine 串行
-// 使用，无并发竞争。
-func (e *Engine) adaptBudget(err error) {
-	budgetSpent := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, llm.ErrInflightBusy)
-	if !budgetSpent || e.roundBudget <= 0 {
-		return
-	}
-	ceiling := e.roundBudget * maxBudgetFactor
-	if e.budget < ceiling {
-		e.budget *= 2
-		if e.budget > ceiling {
-			e.budget = ceiling
-		}
-	}
-	e.logger.Warn().
-		Err(err).
-		Str("budget", e.budget.String()).
-		Msg("本轮规划没能在预算内完成，下一轮预算已放大")
 }
 
 // filterKnownIDs 过滤 LLM 引用的节点 ID：非 UUID（如 "0"）与图中不存在的 ID（多为
@@ -1054,25 +1054,28 @@ func (e *Engine) convertProposals(ctx context.Context, graph *explorationgraph.S
 // 的不写）。协议原文随 Round.Raw 折叠可查——叙述只在此处发生一次，前端不做协议解释。
 func planningNarrative(r PlanningResponse, directions directionPlan) string {
 	var lines []string
+	var closedDirections, closedLeads []string
+	for _, d := range r.Directions {
+		if d.Decision == "close" {
+			closedDirections = append(closedDirections, "关闭的方向（"+directionClosureLabel(explorationgraph.DirectionClosureKind(d.Kind))+"）："+d.Reason)
+		}
+	}
+	for _, d := range r.Leads {
+		if d.Decision == "close" {
+			closedLeads = append(closedLeads, "关闭的线索（"+closureLabel(explorationgraph.LeadClosureKind(d.Kind))+"）："+d.Reason)
+		}
+	}
 	if !r.ShouldContinue {
-		// 停止探索是规划者的结论，不是任务的终态：在途的动作与待验证的假设落定之后任务才
-		// 收敛（时间线另有「任务完成」）。写成「任务收敛」，等验证的几分钟里会读成任务已经
-		// 结束，真正收敛时又说一遍。
-		lines = append(lines, "停止探索，不再派发新动作；在途工作落定后任务收敛。")
+		// 收尾是规划者的提议，不是任务的终态：经监察者复核后落定，在途的动作与待验证的假设
+		// 落定之后任务才收敛（时间线另有「任务完成」）。写成「任务收敛」，等复核与验证的几分钟
+		// 里会读成任务已经结束，真正收敛时又说一遍。
+		lines = append(lines, "提议收尾：不再派发新动作，开着的线索与方向逐条关闭；经复核后落定，在途工作落定后任务收敛。")
+		lines = append(lines, closedDirections...)
+		lines = append(lines, closedLeads...)
 	} else {
-		var founded, closedDirections, closedLeads []string
+		var founded []string
 		for _, d := range directions.objectives {
 			founded = append(founded, d.Node.Goal())
-		}
-		for _, d := range r.Directions {
-			if d.Decision == "close" {
-				closedDirections = append(closedDirections, "关闭的方向（"+directionClosureLabel(explorationgraph.DirectionClosureKind(d.Kind))+"）："+d.Reason)
-			}
-		}
-		for _, d := range r.Leads {
-			if d.Decision == "close" {
-				closedLeads = append(closedLeads, "关闭的线索（"+closureLabel(explorationgraph.LeadClosureKind(d.Kind))+"）："+d.Reason)
-			}
 		}
 		// 留待的线索与方向图上没有变化，不写；只留待与没有处置是同一种局面。没有新动作、也没有
 		// 方向与线索的处置，就是等待（等在途的动作、待验证的假设或人的批准）。

@@ -276,14 +276,16 @@ describe('AgentsPage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
-  it('最大迭代轮数逐键钳到 ≥1 整数', async () => {
+  it('每轮最多步数逐键钳到 ≥0 整数（0 = 不限，没有上界）', async () => {
     setup(detail())
     await openEditor()
-    const input = screen.getByLabelText('最大迭代轮数', { exact: false }) as HTMLInputElement
+    const input = screen.getByLabelText('每轮最多步数', { exact: false }) as HTMLInputElement
     fireEvent.change(input, { target: { value: '-5' } })
-    expect(input.value).toBe('1')
+    expect(input.value).toBe('0')
     fireEvent.change(input, { target: { value: '3.7' } })
     expect(input.value).toBe('3')
+    fireEvent.change(input, { target: { value: '5000' } })
+    expect(input.value).toBe('5000')
   })
 
   it('工具候选拉取失败时降级为空、不拖垮页面', async () => {

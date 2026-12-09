@@ -319,14 +319,14 @@ func (m *RunRecoveryMonitor) abortAfterRetries(ctx context.Context, taskID, conv
 	reason := "runner 连续中断 " + strconv.Itoa(attempts) + " 次，已停止自动恢复；请手动重新下发任务"
 	m.logger.Warn().Str("task_id", taskID).Int("attempts", attempts).Int("limit", m.maxAttempts).
 		Msg("中断次数达上限，任务落 aborted（请手动重新触发）")
-	applied, err := m.tasks.Abort(ctx, taskID, reason)
+	applied, err := m.tasks.Abort(ctx, taskID, task.EndingRetries, reason)
 	if err != nil {
 		m.logger.Error().Err(err).Str("task_id", taskID).Msg("任务落 aborted 失败")
 		return
 	}
 	if applied {
 		appendTaskStatus(ctx, m.conversations, m.publisher, m.logger, conversationID,
-			conversation.TaskStatusAborted, "任务已终止", map[string]any{"reason": reason})
+			conversation.TaskStatusAborted, "任务已终止", map[string]any{"ending": string(task.EndingRetries), "reason": reason})
 	}
 }
 

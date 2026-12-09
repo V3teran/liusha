@@ -1,7 +1,8 @@
 import { ChevronRight, Loader2, CheckCircle2, XCircle, MinusCircle } from 'lucide-react'
+import { shortDuration } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-/** 配对的执行结果（一动作一卡：调用与观测同一张卡呈现）。 */
+/** 与调用配对的结果。 */
 export interface ToolResultInfo {
   text: string
   durationMs: number
@@ -21,12 +22,13 @@ interface ToolCallCardProps {
   onToggle: () => void
 }
 
-function prettyArgs(args: string): string {
-  if (!args) return ''
+/** JSON 按缩进排开，其余原样。 */
+function pretty(raw: string): string {
+  if (!raw) return ''
   try {
-    return JSON.stringify(JSON.parse(args), null, 2)
+    return JSON.stringify(JSON.parse(raw), null, 2)
   } catch {
-    return args
+    return raw
   }
 }
 
@@ -36,11 +38,12 @@ function resultPreview(r: ToolResultInfo): string {
 }
 
 /**
- * ToolCallCard - 工具调用卡片
+ * 一次工具调用：调用与它的结果同一张卡，收起时一行（状态、工具名、耗时、结果预览），展开看参数与
+ * 输出。配不上调用的结果（调用事件没落库）也用这张卡，只是没有参数。
  */
 export function ToolCallCard({ tool, args, accent, running, ended, result, open, onToggle }: ToolCallCardProps) {
-  const pretty = prettyArgs(args)
-  const hasArgs = !!pretty && pretty !== '{}'
+  const prettyArgs = pretty(args)
+  const hasArgs = !!prettyArgs && prettyArgs !== '{}'
   const failed = !!result?.err
   const success = result && !failed
   const interrupted = !running && !result && !!ended
@@ -50,7 +53,6 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
       data-card="tool-call"
       data-running={!!running}
       data-error={failed}
-      className="self-start max-w-[90%]"
     >
       {/* 卡片头部：可点击展开/折叠 */}
       <button
@@ -103,13 +105,12 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
 
         {/* 工具信息 */}
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-          <span className="flex-shrink-0 text-xs text-text-secondary">调用</span>
           <code className="font-mono text-sm font-semibold text-accent">{tool}</code>
 
           {/* 耗时 */}
           {!running && result && (
             <span className="flex-shrink-0 text-xs tabular-nums text-text-tertiary">
-              {result.durationMs}ms
+              {shortDuration(result.durationMs)}
             </span>
           )}
 
@@ -145,7 +146,7 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
                 <span className="text-xs font-medium text-text-secondary">参数</span>
               </div>
               <pre tabIndex={0} className="max-h-[320px] overflow-auto p-3 text-xs leading-relaxed">
-                {pretty}
+                {prettyArgs}
               </pre>
             </div>
           )}
@@ -179,7 +180,7 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
                   failed && 'text-status-error'
                 )}
               >
-                {result.err || result.text}
+                {pretty(result.err || result.text)}
               </pre>
             </div>
           )}

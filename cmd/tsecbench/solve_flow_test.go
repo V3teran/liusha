@@ -63,7 +63,7 @@ func TestSolve_FlagFromResultCompletesAndCleansUp(t *testing.T) {
 }
 
 // TestSolve_UnconvergedAfterWindowFallsBackToTerminate 通关任务在收敛窗口内没有自然收敛
-// （引擎迟迟不停止探索）时，观察者兜底终止，不给死靶场上的空转留时间。
+// （引擎迟迟不收尾）时，观察者兜底终止，不给死靶场上的空转留时间。
 func TestSolve_UnconvergedAfterWindowFallsBackToTerminate(t *testing.T) {
 	f := newFakeStack(t)
 	f.flags["web_01"] = []string{"flag{abc}"}

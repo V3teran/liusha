@@ -44,6 +44,9 @@ func buildObjectiveSection(ctx *PlanningContext) string {
 	} else {
 		sb.WriteString("（未指定明确目标）")
 	}
+	if note := ctx.objectionNote(ctx.RootID); note != "" {
+		sb.WriteString("\n（" + note + "）")
+	}
 	sb.WriteString("\n\n")
 
 	sb.WriteString("### 进行中的方向\n")
@@ -51,7 +54,11 @@ func buildObjectiveSection(ctx *PlanningContext) string {
 	now := ctx.now()
 	for i, d := range ctx.Directions {
 		fmt.Fprintf(&sb, "- [%s] %s", ordinal(directionPrefix, i), objectiveDescription(d.Node))
-		writeParenthesized(&sb, directionStatus(d, now))
+		status := directionStatus(d, now)
+		if note := ctx.objectionNote(d.ID); note != "" {
+			status += "；" + note
+		}
+		writeParenthesized(&sb, status)
 		sb.WriteString("\n")
 	}
 	sb.WriteString("\n")
@@ -130,7 +137,7 @@ func buildStatisticsSection(ctx *PlanningContext) string {
 			exploring++
 		}
 	}
-	for _, group := range [][]explorationgraph.Node{ctx.CompletedActions, ctx.FailedActions, ctx.AbortedActions, ctx.RejectedActions} {
+	for _, group := range [][]explorationgraph.Node{ctx.CompletedActions, ctx.ExhaustedActions, ctx.FailedActions, ctx.AbortedActions, ctx.RejectedActions} {
 		for _, action := range group {
 			count(action)
 		}
@@ -251,6 +258,23 @@ func buildPendingActionsSection(ctx *PlanningContext) string {
 		}
 		fmt.Fprintf(&sb, "- %s", actionTag(state, action))
 		fmt.Fprintf(&sb, " [ID: %s] %s\n", action.ID, actionInstruction(action))
+	}
+	sb.WriteString("\n")
+	return sb.String()
+}
+
+// buildExhaustedActionsSection 构建没做完的动作：迭代预算耗尽时还有产出但没收敛——它们既不是
+// 完成也不是失败，看不见它们，规划者会把没做完的当成做完了。尾部逐条 + 更早折叠。
+func buildExhaustedActionsSection(actions []explorationgraph.Node) string {
+	if len(actions) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("## 没做完的动作（迭代预算耗尽：有产出但没推进到结论）\n")
+	shown, total := foldTerminalActions(actions)
+	sb.WriteString(foldLine("没做完的动作", total))
+	for _, action := range shown {
+		fmt.Fprintf(&sb, "- %s [ID: %s] %s\n", actionTag("没做完", action), action.ID, actionInstruction(action))
 	}
 	sb.WriteString("\n")
 	return sb.String()
@@ -489,7 +513,28 @@ func (ctx *PlanningContext) leadStatus(lead OpenLead, now time.Time) string {
 		parts = append(parts, fmt.Sprintf("被否决 %d 次：%s", lead.Vetoes,
 			textx.TruncateRunes(lead.LastVetoReason, reasonClampRunes, "…（截断）")))
 	}
+	if note := ctx.objectionNote(lead.ID); note != "" {
+		parts = append(parts, note)
+	}
 	return strings.Join(parts, "；")
+}
+
+// objectionNote 陈述复核方对收尾（id 是根目标）、一条线索或一个方向的异议；没有时为空串。看过
+// 回应仍不同意的写明：再提出时带着这条异议落定，不再复核。
+func (ctx *PlanningContext) objectionNote(id string) string {
+	o, ok := ctx.Objections[id]
+	if !ok || id == "" {
+		return ""
+	}
+	what := "关闭"
+	if id == ctx.RootID {
+		what = "收尾"
+	}
+	reason := textx.TruncateRunes(o.Reason, reasonClampRunes, "…（截断）")
+	if o.Answered {
+		return "监察者看过你的回应仍不同意" + what + "：" + reason + "（再" + what + "时带着这条异议落定）"
+	}
+	return "监察者不同意" + what + "：" + reason
 }
 
 // agePhrase 说出一道线索或一个方向自出现以来过了多久（「已挂不到 1 分钟」「已提出 1 小时 20 分钟」）。
@@ -530,13 +575,7 @@ func buildClosedDirectionsSection(directions []explorationgraph.Direction) strin
 	sb.WriteString("## 已关闭的方向\n")
 	sb.WriteString(foldLine("已关闭的方向", folded))
 	for _, d := range shown {
-		line, reason := "", ""
-		if d.State != nil {
-			line = string(*d.State)
-		}
-		if d.Closure != nil {
-			line, reason = directionClosureLabel(d.Closure.Kind), d.Closure.Reason
-		}
+		line, reason := directionClosureLabel(d.Closure.Kind), d.Closure.Reason
 		if reason != "" {
 			line += "：" + textx.TruncateRunes(reason, reasonClampRunes, "…（截断）")
 		}

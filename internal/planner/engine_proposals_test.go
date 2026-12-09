@@ -50,7 +50,7 @@ func TestConvertProposals_ContentHoldsOnlyTheAction(t *testing.T) {
 
 // 时间线叙述：有动作时列动作；新立的方向一行、关闭的方向与线索每条一行；留待的不写（图上
 // 没有变化）；只有处置、没有动作时不再写「派发 0 个动作」；什么都没有就是等待；单线路线带着
-// 规划者的说明；停止探索不说成任务收敛（在途工作落定后才收敛）。
+// 规划者的说明；收尾不说成任务收敛（在途工作落定后才收敛）。
 func TestPlanningNarrative(t *testing.T) {
 	base := "继续执行，本轮派发 1 个动作：\n1. 深挖参数甲"
 	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{{Instruction: "深挖参数甲"}}}, directionPlan{}); got != base {
@@ -95,7 +95,7 @@ func TestPlanningNarrative(t *testing.T) {
 	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{{Instruction: "甲"}, {Instruction: "乙"}}}, directionPlan{singleLine: true}); got != "继续执行，本轮派发 2 个动作：\n1. 甲\n2. 乙\n本轮只有一条路线在走，规划者没有说明为什么不留另一条路。" {
 		t.Fatalf("追问后仍没有说明时如实写出来，得:\n%s", got)
 	}
-	if got := planningNarrative(PlanningResponse{}, directionPlan{}); got != "停止探索，不再派发新动作；在途工作落定后任务收敛。" {
-		t.Fatalf("停止探索时得:\n%s", got)
+	if got := planningNarrative(PlanningResponse{}, directionPlan{}); got != "提议收尾：不再派发新动作，开着的线索与方向逐条关闭；经复核后落定，在途工作落定后任务收敛。" {
+		t.Fatalf("收尾时得:\n%s", got)
 	}
 }

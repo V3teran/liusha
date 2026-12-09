@@ -273,6 +273,35 @@ make dev-down             # 收工（-v 清数据）
 宿主上的组件由 `scripts/dev/env.sh` 按 `.env` 拼出连接串，经宿主端口访问容器；runner 经
 `127.0.0.1:58591` 调用容器里的沙盒，沙盒的浏览器流量回灌到 `host.docker.internal:8590`。
 
+## 从 0.19 升级
+
+不用改 `config.yaml` 和 `.env`，数据库迁移在启动时自动执行。要知道的几件事：
+
+- **任务「怎么结束的」换了记法，接口字段跟着改名。** 此前只有被终止的任务记一段原因，正常结束的什么都不记，
+  「做完了」与「动作数到了被迫停下」分不开。现在每个结束的任务都有一个结束原因（`converged` 规划收尾、
+  `budget` 达到动作上限、`timeout` 运行超时、`stopped` 人停止、`failed` 执行出错、`retries` 中断次数达上限）
+  和一段说明。控制台不受影响；自己写脚本读这几处的，按新名读：
+
+  | 位置 | 原来 | 现在 |
+  |---|---|---|
+  | 任务接口 | `abort_reason` | `ending`（结束原因）与 `ending_note`（结束说明） |
+  | 任务列表、详情、概览里的推理计数 | `step_count` | `round_count` |
+  | 对话时间线上任务结束的节点 | `metadata.stop_reason`、`metadata.steps` | `metadata.ending`、`metadata.rounds` |
+
+  已有的任务与时间线节点由迁移按当时的事实换算。另有一个新接口 `GET /tasks/:id/exploration/settlement`：
+  任务停下来时账上还剩什么（各类事项的结局计数、没交代的事、有争议的关闭）。
+- **「步」改叫「轮」。** 一个智能体的一次运行（一次规划、执行一个动作、验证一条假设）算一轮，里面想一下、
+  为此调一次工具才算一步；对话的时间线现在逐步呈现。页面上原来的「N 步」写作「N 轮」，数的是同一件事。
+- **自定义过监察者工具名单的，把 `graph_read` 加上。** 任务收尾时监察者要读图上的事实核对规划者的理由，
+  名单里没有它就无从核对。没改过名单的自动跟随出厂配置。
+- **漏洞台账多一个类别 `asset`（资产信息）、多一档优先级 `info`。** 任务目标点名要的清单或版本坐实后进台账。
+  自己按类别、优先级做统计的脚本要认得这两个值。
+- **一轮不再有时长上限，只按步数封顶。** 规划者一整轮、评估者一次验证的时限都去掉了；每轮最多步数可以填 0
+  表示不限。评估者的出厂每轮步数从 100 提到 200，与执行者相同（没改过的自动更新）。
+- **评估者出厂同时验证 4 条假设（原 3），与执行者同宽。** 已部署的 `config.yaml` 里
+  `runner.verification_parallelism` 是显式写着的，升级后仍是原值；想同宽就改成 4。目标不容忍并发访问时，
+  它和 `runner.action_parallelism` 一起调低。
+
 ## 从 0.18 升级
 
 不用改 `config.yaml` 和 `.env`，数据库迁移在启动时自动执行。要知道的几件事：
@@ -444,7 +473,7 @@ runner 与沙盒之间的协议变了：命令与释放都带上 run 的序号�
   | 段 | 键 | 缺省 |
   |---|---|---|
   | `llm` | `account_concurrency` | 4 |
-  | `runner` | `action_parallelism` / `verification_parallelism` / `monitor_interval_seconds` | 4 / 3 / 360 |
+  | `runner` | `action_parallelism` / `verification_parallelism` / `monitor_interval_seconds` | 4 / 4 / 360 |
   | `runtime`（新段） | `step_tool_timeout_seconds` / `run_tail_bytes` / `tool_output_tail_bytes` | 1800 / 8192 / 32768 |
   | `compaction`（新段） | `planner_context_ratio` / `executor_context_ratio` / `evaluator_context_ratio` / `monitor_context_ratio` | 0.6 / 0.5 / 0.5 / 0.5 |
 

@@ -27,7 +27,7 @@ func (p *scriptedPlanner) Plan(context.Context, *explorationgraph.Store, string,
 
 func stateRef(s explorationgraph.State) *explorationgraph.State { return &s }
 
-// incidentStore 复现停止探索时的局面：根目标；规划者的执行中动作 p-run；用户指派的执行中
+// incidentStore 复现收尾时的局面：根目标；规划者的执行中动作 p-run；用户指派的执行中
 // 动作 u-run（按参数）；一条待验证假设 h1。
 func incidentStore(t *testing.T, withUserAction bool) *explorationgraph.Store {
 	t.Helper()
@@ -69,7 +69,7 @@ func conclusionAgent(store *explorationgraph.Store, p GraphPlanner, converged *i
 // 之后图面不变（包括收回的探索留下的假设被证伪）不再调用 LLM，假设落定即收敛。
 func TestPlanActions_StopWithdrawsInFlightWorkAndDoesNotResolve(t *testing.T) {
 	store := incidentStore(t, false)
-	p := &scriptedPlanner{outcomes: []PlanOutcome{{Stop: true}}}
+	p := &scriptedPlanner{outcomes: []PlanOutcome{{WrapUp: true}}}
 	converged := 0
 	a := conclusionAgent(store, p, &converged)
 	ctx := context.Background()
@@ -93,7 +93,7 @@ func TestPlanActions_StopWithdrawsInFlightWorkAndDoesNotResolve(t *testing.T) {
 func TestPlanActions_StopKeepsUserAssignedWork(t *testing.T) {
 	store := incidentStore(t, true)
 	settleHypothesis(t, store, "h1", explorationgraph.VerificationRefuted)
-	p := &scriptedPlanner{outcomes: []PlanOutcome{{Stop: true}}}
+	p := &scriptedPlanner{outcomes: []PlanOutcome{{WrapUp: true}}}
 	converged := 0
 	a := conclusionAgent(store, p, &converged)
 	ctx := context.Background()
@@ -116,7 +116,7 @@ func TestPlanActions_StopKeepsUserAssignedWork(t *testing.T) {
 // 判停之后图上出现了新的发现（新结果）：判停时没有的信息，重新求解。
 func TestPlanActions_StopIsReopenedByNewResult(t *testing.T) {
 	store := incidentStore(t, false)
-	p := &scriptedPlanner{outcomes: []PlanOutcome{{Stop: true}}}
+	p := &scriptedPlanner{outcomes: []PlanOutcome{{WrapUp: true}}}
 	converged := 0
 	a := conclusionAgent(store, p, &converged)
 	ctx := context.Background()
@@ -153,7 +153,7 @@ func TestPlanActions_WaitIsReusedUntilProgress(t *testing.T) {
 // 目标被改写使任何结论失效。
 func TestPlanActions_GoalChangeInvalidatesConclusion(t *testing.T) {
 	store := incidentStore(t, false)
-	p := &scriptedPlanner{outcomes: []PlanOutcome{{Stop: true}}}
+	p := &scriptedPlanner{outcomes: []PlanOutcome{{WrapUp: true}}}
 	converged := 0
 	a := conclusionAgent(store, p, &converged)
 	ctx := context.Background()

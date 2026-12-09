@@ -92,6 +92,20 @@ func (f *fakeGraphStore) ConfirmingVerification(_ context.Context, resultID stri
 	return explorationgraph.Verification{}, fmt.Errorf("坐实结果 %s 的验证: not found", resultID)
 }
 
+// RootObjectiveOf 返回替身里的根目标（没有时为空）。
+func (f *fakeGraphStore) RootObjectiveOf(_ context.Context, _ string) (explorationgraph.Node, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var objectives []explorationgraph.Node
+	for _, n := range f.nodes {
+		if n.Kind == core.KindObjective {
+			objectives = append(objectives, n)
+		}
+	}
+	root, ok := explorationgraph.RootObjective(objectives)
+	return root, ok, nil
+}
+
 func (f *fakeGraphStore) ListResults(_ context.Context, _ string) ([]explorationgraph.Node, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

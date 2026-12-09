@@ -19,7 +19,8 @@ function statusShape(md: TimelineEventMeta): StatusShape {
     case 'completed':
       return { icon: CheckCircle2, label: '任务完成', color: 'var(--status-success)' }
     case 'aborted':
-      return { icon: Square, label: '任务已停止', color: 'var(--status-neutral)' }
+      // 「停止」只说人停下的；超时、中断次数达上限是系统终止的
+      return { icon: Square, label: md.ending === 'stopped' ? '任务已停止' : '任务已终止', color: 'var(--status-neutral)' }
     case 'failed':
       return { icon: XCircle, label: '任务执行失败', color: 'var(--color-status-error)' }
     case 'paused':
@@ -31,31 +32,33 @@ function statusShape(md: TimelineEventMeta): StatusShape {
   }
 }
 
-// 停止原因的人读映射：stop_reason 是终态的唯一「怎么停的」事实源——不渲染时
-// 用户终止与自然收敛在时间线上逐像素相同（实测 stop_reason='control-plane:
-// terminate' 的任务显示绿色「任务完成」）。
-const STOP_REASON_LABELS: Record<string, string> = {
-  task_terminated: '手动终止',
-  context_cancelled: '执行被取消',
-  task_converged: '目标收敛',
-  action_budget_reached: '达到动作上限',
-  agent_failed: '智能体故障',
+// 任务结束原因（ending，与任务行记下的同一组取值）的人读写法：它是「怎么结束的」的唯一来源——
+// 不写的话规划收敛与动作预算用尽在时间线上一模一样。人停止的不另写（标签「任务已停止」已经说了），
+// 中断次数达上限的由原因说明（reason）承担。
+const ENDING_LABELS: Record<string, string> = {
+  converged: '规划收尾',
+  budget: '达到动作上限',
+  timeout: '运行超时',
 }
+const ENDINGS_WITHOUT_LABEL = new Set(['stopped', 'failed', 'retries'])
 
-// 报告字段行：completed/aborted 携 steps/findings 与停止原因，failed 携 reason。
-// stop_reason 有映射才渲染（未知值原样展示，宁多一字不瞒一况）。
+// 报告字段行：completed/aborted 携轮数、发现数、结束原因与遗留数，failed 携 reason。
+// 不认识的结束原因原样展示，宁多一字不瞒一况。遗留是结束时还没交代的事——
+// 停下来不等于做完了，「任务完成」后面要看得见还剩几件（清单在任务详情的结算里）。
 function reportFields(md: TimelineEventMeta): string[] {
   const parts: string[] = []
-  if (md.steps && md.steps > 0) parts.push(`${md.steps} 步`)
+  if (md.rounds && md.rounds > 0) parts.push(`${md.rounds} 轮`)
   if (md.findings !== undefined && md.findings > 0) parts.push(`${md.findings} 个发现`)
-  if (md.stop_reason) parts.push(STOP_REASON_LABELS[md.stop_reason] ?? md.stop_reason)
+  if (md.ending && !ENDINGS_WITHOUT_LABEL.has(md.ending)) parts.push(ENDING_LABELS[md.ending] ?? md.ending)
+  if (md.outstanding && md.outstanding > 0) parts.push(`遗留 ${md.outstanding} 件`)
   if (md.reason) parts.push(md.reason)
   return parts
 }
 
-// TaskStatusCard 是任务生命周期节点（kind=task_status）：下发/完成/停止/失败的
-// 时间线边界。系统事件居中窄条呈现（业界 CI 状态行范式），与 agent 卡（左侧
-// 归属卡）和会话消息（左右分置）三者形态区分——一眼分辨「谁在说话」与「系统判定」。
+// TaskStatusCard 是任务生命周期节点（kind=task_status）：下发/完成/停止/失败的时间线边界。
+// 系统事件居中窄条呈现，与智能体卡（左侧带头像）、人的指令（右侧）形态区分——一眼分辨「谁在说话」
+// 与「系统判定」。与运行中引导的回执同一种窄条（圆角、底色、边框一样）：失败原因可能折成几行，
+// 胶囊形折行后两端会鼓成半圆。
 export function TaskStatusCard({ md }: TaskStatusCardProps) {
   const shape = statusShape(md)
   const fields = reportFields(md)
@@ -63,11 +66,11 @@ export function TaskStatusCard({ md }: TaskStatusCardProps) {
   return (
     <div className="flex justify-center py-1.5" data-card="task-status">
       <div
-        className="inline-flex max-w-[85%] flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-full border border-border bg-surface-2/60 px-4 py-1.5 text-xs"
+        className="inline-flex max-w-[85%] flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-xl border border-border bg-surface-2/60 px-4 py-1.5 text-xs"
         role="status"
       >
         <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: shape.color }}>
-          <Icon className="h-3.5 w-3.5" />
+          <Icon className="h-3.5 w-3.5" aria-hidden />
           {shape.label}
         </span>
         {fields.length > 0 && (

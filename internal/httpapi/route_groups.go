@@ -115,6 +115,7 @@ func registerExplorationGraphRoutes(r gin.IRouter, d Deps) {
 	}
 	r.GET("/tasks/:id/exploration/graph", uuidID, getTaskGraphHandler(d.TaskReader, d.ExplorationGraph))
 	r.GET("/tasks/:id/exploration/verifications", uuidID, getTaskVerificationsHandler(d.TaskReader, d.ExplorationGraph))
+	r.GET("/tasks/:id/exploration/settlement", uuidID, getTaskSettlementHandler(d.TaskReader, d.ExplorationGraph))
 }
 
 // registerTasksRoutes 注册任务模块路由（前端 /tasks 页）。

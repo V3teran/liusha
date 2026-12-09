@@ -38,6 +38,7 @@ type ReplayFunc func(ctx context.Context) (Result, error)
 // 本任务已坐实的结果——评估者据它判断本次坐实是不是其中某一条的再次确认。上一次判定被拦下、
 // 人已决定的，从断点继续（Resume）。
 type JudgeInput struct {
+	Goal       string          // 任务目标原文：什么算可交付先看目标点名要什么，没点名的按场景的标准
 	NodeID     string          // 被验证的假设节点：经它找到产出假设的动作当时做过的调用（核对出处）
 	Hypothesis string          // 被验证的假设陈述
 	Recipe     json.RawMessage // 复现配方（信封）
@@ -260,11 +261,6 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		runtime.NewLoopDetectionMiddleware(6, 10), // 滑动窗口内同一「工具+参数」重复 6 次 / 10 次相似思考
 	)
 
-	var onThoughtDelta, onThinkingDelta func(string)
-	if j.thoughts != nil {
-		onThoughtDelta = j.thoughts.Delta
-		onThinkingDelta = j.thoughts.ThinkingDelta
-	}
 	systemPrompt, err := j.systemPrompt(ctx)
 	if err != nil {
 		return Verdict{}, err
@@ -272,10 +268,9 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 	config := &runtime.ReActConfig{
 		SystemPrompt:               systemPrompt,
 		LLMProvider:                provider,
-		MaxIterations:              j.maxIt, // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
-		MaxConsecutiveToolFailures: 12,      // 连续工具失败止损阈值（单机制：runtime 内置，评估链路容忍更高）
-		OnThoughtDelta:             onThoughtDelta,
-		OnThinkingDelta:            onThinkingDelta,
+		MaxIterations:              j.maxIt,    // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
+		MaxConsecutiveToolFailures: 12,         // 连续工具失败止损阈值（单机制：runtime 内置，评估链路容忍更高）
+		Narrator:                   j.thoughts, // 讲述过程（nil = 不讲述）
 		MessageModifierChain:       runtime.NewCompactionChain(j.contextBudget(ctx), "evaluator", j.distiller, j.compactionTimeouts),
 		ToolOutputWindowBytes:      j.toolWindowBytes,
 		MiddlewareChain:            middlewareChain,
@@ -361,6 +356,9 @@ func decisionResult(ctx context.Context, rt runtime.ReActRuntime, a approval.Req
 // 以及本任务已坐实的结果。怎样取证、证据怎样读、怎样判由章程与判定契约说明。
 func (j *RouterJudge) buildObjective(in JudgeInput) string {
 	var sb strings.Builder
+	if goal := strings.TrimSpace(in.Goal); goal != "" {
+		sb.WriteString("## 任务目标\n" + goal + "\n\n")
+	}
 	sb.WriteString("## 待验证的假设\n")
 	if in.NodeID != "" {
 		sb.WriteString("节点：" + in.NodeID + "\n")

@@ -50,6 +50,7 @@ import (
 type graphStore interface {
 	SettleHypothesis(ctx context.Context, st explorationgraph.HypothesisSettlement) error
 	ListResults(ctx context.Context, taskID string) ([]explorationgraph.Node, error)
+	RootObjectiveOf(ctx context.Context, taskID string) (explorationgraph.Node, bool, error)
 	ConfirmedResultReader
 }
 
@@ -318,12 +319,17 @@ func (g *PromotionGate) Promote(ctx context.Context, a Claim) (*explorationgraph
 		return node, err
 	}
 
-	// 6. LLM 判定。本任务已坐实的结果交给评估者对照：它认得出换了说法的同一主张。
+	// 6. LLM 判定。任务目标交给评估者：什么算可交付先看目标点名要什么，目标没点名的才按场景的
+	// 标准。本任务已坐实的结果也交给它对照：它认得出换了说法的同一主张。
+	root, _, err := g.graph.RootObjectiveOf(ctx, a.TaskID)
+	if err != nil {
+		return nil, fmt.Errorf("verifier: 读取任务目标失败: %w", err)
+	}
 	existing, err := g.graph.ListResults(ctx, a.TaskID)
 	if err != nil {
 		return nil, fmt.Errorf("verifier: 读取既有 result 失败: %w", err)
 	}
-	verdict, err := g.executeLLMJudge(ctx, a, hyp, res, replay, confirmedResults(existing))
+	verdict, err := g.executeLLMJudge(ctx, a, hyp, res, replay, judgeContext{goal: root.Goal(), confirmed: confirmedResults(existing)})
 	if err != nil {
 		return nil, err
 	}

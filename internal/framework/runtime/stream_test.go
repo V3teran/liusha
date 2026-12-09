@@ -23,33 +23,29 @@ func (p *streamingProvider) Stream(_ context.Context, _ llm.Request) (<-chan llm
 	return ch, nil
 }
 
-// TestRun_ThoughtDeltaStreaming 验证：装配 OnThoughtDelta 时走流式路径，
-// 每个 text 增量即时回调；聚合结果与非流式同构（OnThought 拿到全文）。
+// TestRun_ThoughtDeltaStreaming 验证：有讲述者时走流式路径，每个正文增量即时交出；
+// 聚合结果与非流式同构（终稿是全文）。
 func TestRun_ThoughtDeltaStreaming(t *testing.T) {
 	provider := &streamingProvider{
 		mockLLMProvider: mockLLMProvider{responses: []llm.Response{{Content: `{"ok":true}`}}},
 		chunks:          []string{"探测 ", "目标 ", "完成"},
 	}
-	var deltas []string
-	full := ""
+	narrator := &recordingNarrator{}
 	rt := NewReActRuntime()
-	_, err := rt.Run(context.Background(), &ReActConfig{
+	result, err := rt.Run(context.Background(), &ReActConfig{
 		LLMProvider:   provider,
 		MaxIterations: 1,
-		OnThoughtDelta: func(chunk string) {
-			deltas = append(deltas, chunk)
-		},
-		OnThought: func(thought string) { full = thought },
-		Objective: "hi",
+		Narrator:      narrator,
+		Objective:     "hi",
 	})
 	if err != nil {
 		t.Fatalf("Run err: %v", err)
 	}
-	if len(deltas) != 3 || deltas[0] != "探测 " || deltas[2] != "完成" {
-		t.Fatalf("增量回调 = %v, want 3 chunks", deltas)
+	if len(narrator.text) != 3 || narrator.text[0] != "探测 " || narrator.text[2] != "完成" {
+		t.Fatalf("正文增量 = %v, want 3 chunks", narrator.text)
 	}
-	if full != "探测 目标 完成" {
-		t.Fatalf("整段 OnThought = %q", full)
+	if result.FinalAnswer != "探测 目标 完成" {
+		t.Fatalf("终稿 = %q", result.FinalAnswer)
 	}
 }
 
@@ -59,20 +55,18 @@ func TestRun_ThoughtDeltaFallback(t *testing.T) {
 	provider := &mockLLMProvider{responses: []llm.Response{
 		{Content: "整段回答"},
 	}}
-	var deltas []string
+	narrator := &recordingNarrator{}
 	rt := NewReActRuntime()
 	_, err := rt.Run(context.Background(), &ReActConfig{
 		LLMProvider:   provider,
 		MaxIterations: 1,
-		OnThoughtDelta: func(chunk string) {
-			deltas = append(deltas, chunk)
-		},
-		Objective: "hi",
+		Narrator:      narrator,
+		Objective:     "hi",
 	})
 	if err != nil {
 		t.Fatalf("Run err: %v", err)
 	}
-	if len(deltas) != 0 {
-		t.Fatalf("降级路径不应有增量回调, got %v", deltas)
+	if len(narrator.text) != 0 {
+		t.Fatalf("降级路径不应有增量, got %v", narrator.text)
 	}
 }

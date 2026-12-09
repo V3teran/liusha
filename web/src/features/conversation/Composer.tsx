@@ -127,6 +127,8 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // 输入法组字中的 Enter 是选词上屏，不是发送（Safari 在组字结束后补发的那次按键 keyCode 为 229）
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       void send()
@@ -149,7 +151,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
         )}
       >
         {attachments.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 border-b border-border px-3 pt-2.5">
+          <div className="flex flex-wrap gap-1.5 border-b border-border px-3 py-2.5">
             {attachments.map((a) => (
               <span
                 key={a.path}
@@ -169,11 +171,6 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
                 </button>
               </span>
             ))}
-            {uploadingCount > 0 && (
-              <span className="inline-flex items-center gap-1 px-1 py-1 text-xs text-text-tertiary">
-                <Loader2 className="h-3 w-3 animate-spin" /> 上传中…
-              </span>
-            )}
           </div>
         )}
 
@@ -249,7 +246,9 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
               {busyMsg ? (
                 <span className="animate-slide-down font-medium text-status-error">{busyMsg}</span>
               ) : uploadingCount > 0 ? (
-                <span>上传中…</span>
+                <span className="inline-flex items-center gap-1">
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden /> 上传中…
+                </span>
               ) : brief.length > 0 ? (
                 <span className="tabular-nums">{brief.length} 字符</span>
               ) : (

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentActivity, buildThreadRows, filterByAgent, inFlightToolCalls, roundKey } from './threadRows'
+import { agentActivity, buildThreadRows, filterByAgent, groupSteps, inFlightToolCalls, placeRounds, roundKey } from './threadRows'
 import type { Message } from '@/api/types'
 
 const base = { conversation_id: 'c', created_at: '', content: '' }
@@ -153,7 +153,7 @@ describe('buildThreadRows：工具事件归到所属的轮', () => {
       deps,
     )
     expect(toolsOf(rows[0]).map((t) => t.seq)).toEqual([1])
-    expect(rows[1]).toMatchObject({ kind: 'round', agent: 'executor', tools: [expect.objectContaining({ seq: 2 })] })
+    expect(rows[1]).toMatchObject({ kind: 'round', agent: 'executor', process: [expect.objectContaining({ seq: 2 })] })
   })
 
   it('终稿没到的轮排在线程最后，按首个事件的出现顺序', () => {
@@ -287,8 +287,79 @@ type ThreadRowLike = ReturnType<typeof buildThreadRows>[number]
 /** 一行名下的工具过程事件（msg 行的 tools，或 round 行的 tools）。 */
 function toolsOf(row: ThreadRowLike): Message[] {
   if (row.kind === 'divider') return []
-  return row.kind === 'round' ? row.tools : (row.tools ?? [])
+  return row.kind === 'round' ? row.process : (row.process ?? [])
 }
 function userMsgLike(seq: number, content: string): Message {
   return { ...base, seq, role: 'user', kind: 'message', metadata: null, content } as Message
 }
+
+describe('groupSteps', () => {
+  const inStep = (m: Message, step?: string): Message =>
+    ({ ...m, metadata: { ...m.metadata!, round_id: 'r', ...(step ? { step_id: step } : {}) } }) as Message
+  const stepMsg = (seq: number, step: string): Message =>
+    ({
+      seq,
+      role: 'assistant',
+      kind: 'event',
+      ...base,
+      content: '想一步',
+      metadata: { kind: 'step', agent_name: 'executor', round_id: 'r', step_id: step },
+    }) as Message
+
+  // 一步的思考与它调起的工具归一组，组按首个事件的先后；没写思考的一步只有工具
+  it('按步分组：思考与它的工具同组，组按先后', () => {
+    const process = [
+      stepMsg(1, 'a'),
+      inStep(toolMsg(2, 'tool_call', 'executor', 'http_request'), 'a'),
+      inStep(toolMsg(3, 'tool_result', 'executor', 'http_request'), 'a'),
+      inStep(toolMsg(4, 'tool_call', 'executor', 'command_run'), 'b'),
+    ]
+    const groups = groupSteps(process)
+    expect(groups.map((g) => g.key)).toEqual(['step-a', 'step-b'])
+    expect(groups[0].thought?.seq).toBe(1)
+    expect(groups[0].tools.map((t) => t.seq)).toEqual([2, 3])
+    expect(groups[1].thought).toBeUndefined()
+    expect(groups[1].tools.map((t) => t.seq)).toEqual([4])
+  })
+
+  // 标识上线之前的轮没有步：全部工具一组，组的标识沿用轮的标识（展开状态不丢）
+  it('没有步标识的过程事件共用一组', () => {
+    const process = [inStep(toolMsg(1, 'tool_call', 'executor', 'command_run')), inStep(toolMsg(2, 'tool_result', 'executor', 'command_run'))]
+    const groups = groupSteps(process)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].key).toBe(roundKey(process))
+    expect(groups[0].tools).toHaveLength(2)
+  })
+
+  // 步记录是一轮的过程，归进它那一轮，不单独成行
+  it('步记录归进它那一轮，不单独成行', () => {
+    const final = {
+      seq: 3,
+      role: 'assistant',
+      kind: 'event',
+      ...base,
+      content: '完成',
+      metadata: { kind: 'reasoning', agent_name: 'executor', round_id: 'r' },
+    } as Message
+    const rows = buildThreadRows([stepMsg(1, 'a'), inStep(toolMsg(2, 'tool_call', 'executor', 'command_run'), 'a'), final], {
+      dayKey: () => '',
+      dayLabel: () => '',
+    })
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ kind: 'msg', process: [expect.objectContaining({ seq: 1 }), expect.objectContaining({ seq: 2 })] })
+  })
+})
+
+describe('placeRounds', () => {
+  // 没有终稿的轮挪回首个过程事件之后的位置；没有更晚的行时留在最后
+  it('按首个过程事件的位置放回', () => {
+    const user = { seq: 1, role: 'user', kind: 'message', ...base, metadata: null } as Message
+    const final = { seq: 5, role: 'assistant', kind: 'event', ...base, metadata: { kind: 'reasoning', agent_name: 'planner', round_id: 'p' } } as Message
+    const rows = buildThreadRows([user, { ...toolMsg(3, 'tool_call', 'executor', 'x'), metadata: { kind: 'tool_call', agent_name: 'executor', tool_name: 'x', round_id: 'e' } } as Message, final], {
+      dayKey: () => '',
+      dayLabel: () => '',
+    })
+    expect(rows.map((r) => r.kind)).toEqual(['msg', 'msg', 'round'])
+    expect(placeRounds(rows).map((r) => (r.kind === 'msg' ? r.msg.seq : r.kind))).toEqual([1, 'round', 5])
+  })
+})

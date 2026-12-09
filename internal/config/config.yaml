@@ -123,7 +123,7 @@ ingestor:
 # ---- runtime：工具与模型调用的运行时旋钮 ----
 # 前端「系统配置 · 运行时」可热改（自定义存库、即时生效）；这里给出出厂值，键名与页面上的字段同名。
 runtime:
-  step_llm_timeout_seconds: 300      # 单次 LLM 调用的上限（单步看门狗）：挂死的调用即失败。规划一整轮的预算、压缩链的时限都由它推导
+  step_llm_timeout_seconds: 300      # 单次 LLM 调用的上限（单步看门狗）：挂死的调用即失败。压缩链的时限、执行者的停摆窗口由它推导；一轮的长短只按步数封顶，不设时长
   step_tool_timeout_seconds: 1800    # command_run 的超时上限（模型自传的 timeout_seconds 不得超过它）
   # 单条工具结果进模型上下文的窗口（字节）：超过时留开头与结尾各一半，中间省略并写明省掉多少；超过窗口的命令输出
   # 由沙盒完整落盘，结果末尾写着文件路径。缺省 64 KiB ≈ 2.2 万估算 token：装得下图面读取的平均大小（实测约 60 KB）
@@ -154,7 +154,7 @@ runner:
   # 任务宽度：一个任务想跑多宽。它们不是对模型账户的保护——同一账户同时在途的请求数由 LLM 层按
   # llm.account_concurrency 统一限制，超出的调用排队等名额。
   action_parallelism: 4              # 一个任务同时执行的动作数上限；目标不容忍并发访问（顶掉登录态、对并发断连）时降到 1–2，1 = 串行
-  verification_parallelism: 3        # 评估者同时验证的假设数上限
+  verification_parallelism: 4        # 评估者同时验证的假设数上限，与执行者同宽；复现同样访问目标，目标不容忍并发时与上一项一起调低
   monitor_interval_seconds: 360      # 监察者两次全局评估的间隔；每次评估是一次完整的状态通读，调小更及时、也更费
   drain_timeout_seconds: 30          # 停机时等在途 run 中断收尾（终态回写、释放沙盒）的上限
   agent_run_timeout_seconds: 0       # 单次 run 墙钟上限；0 = 不限（收敛交给完成检测，正数是防失控的护栏）

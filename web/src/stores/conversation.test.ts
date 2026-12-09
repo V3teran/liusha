@@ -86,6 +86,14 @@ describe('conversation store', () => {
     expect(state.liveOrder).toEqual(['planner'])
   })
 
+  // 落定的一步同样清该 agent 的道：那一步流式过的内容已作为这条消息落库，换由它在轮卡里呈现
+  it('agent 落定的一步清该 agent 的道', () => {
+    const s = useConversationStore.getState()
+    s.appendReasoningDelta('先看入口', 'executor')
+    s.ingest({ ...reasoningFinal(3, 'executor'), metadata: { kind: 'step', agent_name: 'executor' } as TimelineEventMeta })
+    expect(useConversationStore.getState().liveStreams).toEqual({})
+  })
+
   it('assistant 完整消息清聊天道', () => {
     const s = useConversationStore.getState()
     s.appendReasoningDelta('回答', undefined)

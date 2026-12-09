@@ -33,8 +33,9 @@ func directionGraph(t *testing.T) *explorationgraph.Store {
 	seed(explorationgraph.Node{ID: "d1", TaskID: "t1", Kind: core.KindObjective, State: &open,
 		SourceType: explorationgraph.SourcePlanner, Content: []byte(`{"description":"打访问控制"}`), CreatedAt: time.Now().Add(-50 * time.Minute)})
 	exhausted := explorationgraph.StateExhausted
-	seed(explorationgraph.Node{ID: "d-done", TaskID: "t1", Kind: core.KindObjective, State: &exhausted, StateReason: ptr("能做的都做了"),
-		SourceType: explorationgraph.SourcePlanner, Content: []byte(`{"description":"打文件包含"}`), CreatedAt: time.Now().Add(-40 * time.Minute)})
+	seed(explorationgraph.Node{ID: "d-done", TaskID: "t1", Kind: core.KindObjective, State: &exhausted,
+		DirectionClosed: &explorationgraph.DirectionClosure{Kind: explorationgraph.DirectionExhausted, Reason: "能做的都做了"},
+		SourceType:      explorationgraph.SourcePlanner, Content: []byte(`{"description":"打文件包含"}`), CreatedAt: time.Now().Add(-40 * time.Minute)})
 	done, running := explorationgraph.StateCompleted, explorationgraph.StateRunning
 	at := time.Now().Add(-10 * time.Minute)
 	seed(explorationgraph.Node{ID: "a-done", TaskID: "t1", Kind: core.KindAction, State: &done,
@@ -48,8 +49,6 @@ func directionGraph(t *testing.T) *explorationgraph.Store {
 		explorationgraph.Edge{SrcID: "root", Rel: explorationgraph.RelGenerates, DstID: "a-root"})
 	return store
 }
-
-func ptr(s string) *string { return &s }
 
 // 监察者判断「路线收窄」要看方向与路线的宽度：全局状态按创建先后列出方向（进行中的带着处境，
 // 已关闭的带着类别与理由），并给出由图算出的宽度——在办的动作分属几条路线、最近结束的动作

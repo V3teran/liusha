@@ -46,8 +46,8 @@ type CompletionDetector struct {
 
 // convergence 是规划者的一次收敛宣告：原因与所依据的目标。
 type convergence struct {
-	reason string
-	basis  explorationgraph.GoalBasis
+	note  string
+	basis explorationgraph.GoalBasis
 }
 
 // Result 是一次 run 的结局与图统计。
@@ -57,8 +57,9 @@ type Result struct {
 	StopReason string // 停止原因
 	Duration   time.Duration
 	Err        error // 致命失败（StopReasonAgentFailed）的原因；其余停止为 nil
-	// GoalBasis 是收敛所依据的目标（仅 StopReasonConverged 时有值）。
+	// GoalBasis 是收敛所依据的目标，Note 是规划者对这次收敛的说明（都只在 StopReasonConverged 时有值）。
 	GoalBasis explorationgraph.GoalBasis
+	Note      string
 }
 
 // Config 配置 CompletionDetector
@@ -131,9 +132,9 @@ func (d *CompletionDetector) checkCompletion() (Result, bool) {
 
 	// 2. 任务收敛（规划者宣告）
 	if c := d.converged.Load(); c != nil {
-		d.logger.Info().Str("reason", c.reason).Msg("任务收敛，停止探索")
+		d.logger.Info().Str("note", c.note).Msg("任务收敛")
 		res := d.makeResult(StopReasonConverged)
-		res.GoalBasis = c.basis
+		res.GoalBasis, res.Note = c.basis, c.note
 		return res, true
 	}
 
@@ -196,13 +197,14 @@ const StopReasonCancelled = "context_cancelled"
 // StopReasonActionBudget 是动作预算用尽的停止原因。
 const StopReasonActionBudget = "action_budget_reached"
 
-// StopReasonConverged 是规划者宣告收敛（无新方向且图上无未完结工作）的停止原因。
+// StopReasonConverged 是规划者宣告收敛（不再排动作，图上什么都不剩）的停止原因。
 const StopReasonConverged = "task_converged"
 
-// Converge 由规划者在「无新方向且图上无未完结工作」时直接调用，带上收敛所依据的目标。
-// 收敛决定任务结束，是控制信号：直接调用不会丢失，事件总线满即丢弃的语义不适合它。
-func (d *CompletionDetector) Converge(reason string, basis explorationgraph.GoalBasis) {
-	d.converged.Store(&convergence{reason: reason, basis: basis})
+// Converge 由规划者在「不再排动作，图上什么都不剩」时直接调用，带上它对这次收敛的说明（成为
+// 任务的结束说明）与收敛所依据的目标。收敛决定任务结束，是控制信号：直接调用不会丢失，事件
+// 总线满即丢弃的语义不适合它。
+func (d *CompletionDetector) Converge(note string, basis explorationgraph.GoalBasis) {
+	d.converged.Store(&convergence{note: note, basis: basis})
 	d.nudge()
 }
 
