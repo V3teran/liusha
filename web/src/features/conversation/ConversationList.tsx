@@ -310,6 +310,8 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
                       onClick={(e) => e.stopPropagation()}
                       onFocus={(e) => e.currentTarget.select()}
                       onKeyDown={(e) => {
+                        // 输入法组字中的 Enter 是选词上屏，不是提交（见 Composer）
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return
                         if (e.key === 'Enter') {
                           e.preventDefault()
                           void commitRename(c)

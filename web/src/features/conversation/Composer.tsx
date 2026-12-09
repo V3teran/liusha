@@ -127,6 +127,8 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // 输入法组字中的 Enter 是选词上屏，不是发送（Safari 在组字结束后补发的那次按键 keyCode 为 229）
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       void send()

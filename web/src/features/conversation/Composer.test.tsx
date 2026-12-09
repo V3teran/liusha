@@ -38,6 +38,18 @@ describe('Composer', () => {
     })
   })
 
+  it('输入法组字中的 Enter 是选词，不发送', async () => {
+    vi.mocked(startConversation).mockResolvedValue({ conversation_id: 'new-conv', task_id: 't-new' })
+    render(<Composer onStarted={vi.fn()} onAppended={vi.fn()} />)
+    const textarea = screen.getByPlaceholderText(/描述要扫的目标/)
+    fireEvent.change(textarea, { target: { value: 'sao' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(textarea, { key: 'Enter', keyCode: 229 })
+    expect(startConversation).not.toHaveBeenCalled()
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('sao', [], undefined))
+  })
+
   it('有 convId 发送时调用 followUp 并触发 onAppended（携带发送前的 seq 快照）', async () => {
     useConversationStore.getState().ingest({
       seq: 7,
