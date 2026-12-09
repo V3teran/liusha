@@ -82,7 +82,7 @@ type Agent struct {
 	FunctionTools []string // 内置函数工具白名单（"*" = 全部）
 	CliTools      []string // 沙箱 CLI 工具白名单（"*" = 全部）
 	Skills        []string // 技能白名单（"*" = 全部）
-	MaxIterations int      // ReAct 迭代上限
+	MaxIterations int      // 一轮最多几步（ReAct 迭代上限）；0 = 不限
 	Complexity    string   // LLM 档位：simple | medium | complex
 }
 

@@ -33,7 +33,7 @@ import { toast } from '@/components/ui/toast'
 import { confirmAction, confirmDiscard } from '@/components/ui/confirm'
 
 // 智能体页（/agents）：四个固定角色。出厂配置随程序发布，这里编辑的是用户自定义：
-// 章程、调度摘要、迭代上限、档位与三份白名单。保存只提交改动的字段；与出厂相同的值不算
+// 章程、调度摘要、每轮最多步数、档位与三份白名单。保存只提交改动的字段；与出厂相同的值不算
 // 自定义；每个已自定义字段可对比出厂、单独恢复默认。输出契约随程序固定，只读展示。
 export function AgentsPage() {
   const list = useAgentsPagedList()
@@ -265,16 +265,16 @@ export function AgentsPage() {
                           onChange={(e) => patch({ description: e.target.value })}
                         />
                       </Field>
-                      <Field label="最大迭代轮数" aside={status('max_iterations')}>
+                      {/* 一轮是智能体为一件事交出一份结论（一次规划、一个动作、一条假设……），里面一步一步（想一步、调工具、看结果）；这里限的是步数 */}
+                      <Field label="每轮最多步数" hint="0 = 不限" aside={status('max_iterations')}>
                         <input
                           type="number"
-                          min={1}
-                          max={1000}
+                          min={0}
                           className={NUMBER_INPUT_CLASS}
                           value={draft.max_iterations}
                           onChange={(e) => {
                             const n = Math.floor(Number(e.target.value))
-                            patch({ max_iterations: Number.isFinite(n) && n >= 1 ? n : 1 })
+                            patch({ max_iterations: Number.isFinite(n) && n >= 0 ? n : 0 })
                           }}
                         />
                       </Field>
@@ -386,7 +386,7 @@ function listSize(list: string[]): string {
   return list.includes('*') ? '全部' : String(list.length)
 }
 
-// AgentMeta 是智能体卡片底部的配置概要：推理档位、可用工具与技能规模、迭代上限——
+// AgentMeta 是智能体卡片底部的配置概要：推理档位、可用工具与技能规模、每轮最多步数——
 // 不打开抽屉就能横向比较四个智能体的装配差异。
 function AgentMeta({ agent }: { agent: AgentListItem }) {
   const items: [string, string][] = [
@@ -394,7 +394,7 @@ function AgentMeta({ agent }: { agent: AgentListItem }) {
     ['内部工具', listSize(agent.function_tools)],
     ['外部工具', listSize(agent.cli_tools)],
     ['技能', listSize(agent.skills)],
-    ['迭代上限', String(agent.max_iterations)],
+    ['每轮步数', agent.max_iterations > 0 ? `至多 ${agent.max_iterations}` : '不限'],
   ]
   return (
     <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs">

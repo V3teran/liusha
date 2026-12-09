@@ -46,11 +46,19 @@ func TestValidate(t *testing.T) {
 	if err := Validate(ok); err != nil {
 		t.Fatal(err)
 	}
+	// 0 = 不限；步数没有可设置的上界
+	for _, n := range []int{0, 100000} {
+		unbounded := ok
+		unbounded.MaxIterations = n
+		if err := Validate(unbounded); err != nil {
+			t.Errorf("每轮最多步数 %d 应被接受：%v", n, err)
+		}
+	}
 	for _, bad := range []Config{
 		{Charter: " ", Description: "d", Complexity: "medium", MaxIterations: 10},
 		{Charter: "c", Description: "", Complexity: "medium", MaxIterations: 10},
 		{Charter: "c", Description: "d", Complexity: "moderate", MaxIterations: 10},
-		{Charter: "c", Description: "d", Complexity: "medium", MaxIterations: MaxIterationsLimit + 1},
+		{Charter: "c", Description: "d", Complexity: "medium", MaxIterations: -1},
 	} {
 		if err := Validate(bad); !errors.Is(err, override.ErrInvalid) {
 			t.Errorf("%+v 应被拒，得 %v", bad, err)

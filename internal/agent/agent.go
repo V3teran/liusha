@@ -22,7 +22,7 @@ type Config struct {
 	FunctionTools []string `json:"function_tools"` // 内置函数工具白名单（"*" = 全部）
 	CliTools      []string `json:"cli_tools"`      // 沙箱 CLI 工具白名单（"*" = 全部）
 	Skills        []string `json:"skills"`         // 技能白名单（"*" = 全部）
-	MaxIterations int      `json:"max_iterations"` // ReAct 迭代上限
+	MaxIterations int      `json:"max_iterations"` // 一轮最多几步（ReAct 迭代上限）；0 = 不限
 	Complexity    string   `json:"complexity"`     // LLM 档位：simple | medium | complex
 }
 
@@ -50,9 +50,6 @@ const (
 	FieldMaxIterations = "max_iterations"
 	FieldComplexity    = "complexity"
 )
-
-// MaxIterationsLimit 是迭代上限的可设置上界（防误填导致单步 ReAct 失控）。
-const MaxIterationsLimit = 1000
 
 var complexities = []string{"simple", "medium", "complex"}
 
@@ -123,8 +120,8 @@ func Validate(cfg Config) error {
 	if !slices.Contains(complexities, cfg.Complexity) {
 		problems = append(problems, fmt.Sprintf("档位 %q 非法（应为 simple|medium|complex）", cfg.Complexity))
 	}
-	if cfg.MaxIterations < 1 || cfg.MaxIterations > MaxIterationsLimit {
-		problems = append(problems, fmt.Sprintf("最大迭代次数须在 1–%d 之间", MaxIterationsLimit))
+	if cfg.MaxIterations < 0 {
+		problems = append(problems, "每轮最多步数不能为负（0 = 不限）")
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("%w：%s", override.ErrInvalid, strings.Join(problems, "；"))

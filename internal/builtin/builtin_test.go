@@ -47,8 +47,8 @@ func TestAgentDefaultsAreValid(t *testing.T) {
 		if !slices.Contains([]string{"simple", "medium", "complex"}, a.Complexity) {
 			t.Errorf("%s: 非法档位 %q", a.Code, a.Complexity)
 		}
-		if a.MaxIterations <= 0 {
-			t.Errorf("%s: max_iterations 必须 > 0", a.Code)
+		if a.MaxIterations < 0 {
+			t.Errorf("%s: max_iterations 不能为负（0 = 不限）", a.Code)
 		}
 		checkRefs(t, a.Code, "function_tools", a.FunctionTools, fnTools)
 		checkRefs(t, a.Code, "cli_tools", a.CliTools, cliTools)

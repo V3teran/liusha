@@ -151,7 +151,7 @@ func TestPatchAgent_ValidatesBeforeWriting(t *testing.T) {
 	cases := []override.Document{
 		{"charter": json.RawMessage(`"   "`)},
 		{"complexity": json.RawMessage(`"huge"`)},
-		{"max_iterations": json.RawMessage(`0`)},
+		{"max_iterations": json.RawMessage(`-1`)}, // 0 = 不限，合法；负数不合法
 		{"skills": onOff([]string{"no-such-skill"}, nil)},
 		{"name": json.RawMessage(`"改名"`)},
 		{"max_iterations": json.RawMessage(`"wrong"`)}, // 合法 JSON、类型错误
