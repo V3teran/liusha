@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.20.0](https://github.com/V3teran/liusha/compare/v0.19.1...v0.20.0) (2026-12-09)
+
+
+### ⚠ 破坏性变更
+
+* 任务「怎么结束的」换了记法，接口的几个字段跟着改名：任务接口的 `abort_reason` 换成 `ending`（结束原因）与 `ending_note`（结束说明），`step_count` 改名 `round_count`；对话时间线上任务结束的节点改记 `ending` 与 `rounds`。控制台不受影响；自己写脚本读这几处的按新名读，新旧对照见[升级文档](https://github.com/V3teran/liusha/blob/v0.20.0/deployments/README.md#从-019-升级) ([9507df4](https://github.com/V3teran/liusha/commit/9507df464f1e2ec906b08a82cb6e2e45a12bec75), [8cbe98a](https://github.com/V3teran/liusha/commit/8cbe98a5a3017102873729d776328f62b6f79205))
+* 自定义过「监察者」工具名单的，要把 `graph_read` 加上：任务收尾时它要读图上的事实核对规划者的理由，名单里没有就无从核对。没改过名单的自动跟随出厂配置 ([9507df4](https://github.com/V3teran/liusha/commit/9507df464f1e2ec906b08a82cb6e2e45a12bec75))
+
+
+### 新功能
+
+* 任务收尾有了交代：负责规划的智能体停止探索前，要把开着的线索和探索方向逐条关闭并写明理由；负责监督的智能体逐条复核，有异议就退回，仍不同意的带着异议交给人看。任务结束不再替没人走过的方向写「已走到头」 ([9507df4](https://github.com/V3teran/liusha/commit/9507df464f1e2ec906b08a82cb6e2e45a12bec75))
+* 任务结束给出结算：做完了哪些、哪些没交代、哪些关闭有争议，任务详情里看得到，也能用新接口 `GET /tasks/:id/exploration/settlement` 取 ([9507df4](https://github.com/V3teran/liusha/commit/9507df464f1e2ec906b08a82cb6e2e45a12bec75))
+* 任务有了结束原因：规划收尾（做完了）、达到动作上限（被迫停下）、运行超时、人停止、执行出错、中断次数达上限，分得清 ([9507df4](https://github.com/V3teran/liusha/commit/9507df464f1e2ec906b08a82cb6e2e45a12bec75))
+* 目标点名要的结论就是交付物：比如「列出全部接口」，清单坐实后进台账，不再因为「不算漏洞」被判不成立。漏洞台账多了「资产信息」一类与 `info` 一档 ([9507df4](https://github.com/V3teran/liusha/commit/9507df464f1e2ec906b08a82cb6e2e45a12bec75))
+* 对话里一轮的过程按步呈现：每一步先看它想了什么，再是它为此调了哪些工具，最后才是结论。各类卡片排成同一套骨架，聊天的回答不再另套气泡 ([490aae0](https://github.com/V3teran/liusha/commit/490aae0c78c092e9805654ab350135beeb72cacf))
+* 每个智能体的每轮最多步数可以设为不限 ([575a232](https://github.com/V3teran/liusha/commit/575a232bd0d18b3fd8bb76962cf77dfcab267689))
+* 一轮只按步数封顶，不再有时长上限；评估者与执行者同时处理的事情一样多（各 4 件）、每轮步数上限相同 ([cc87091](https://github.com/V3teran/liusha/commit/cc8709118349681ea871e8493cb83ac278c354d3))
+
+
+### 问题修复
+
+* 任务因运行超时或中断次数达上限而终止时，对话里的状态条如实写原因，不再显示「执行被取消」；页面上原来的「N 步」改称「N 轮」 ([8cbe98a](https://github.com/V3teran/liusha/commit/8cbe98a5a3017102873729d776328f62b6f79205))
+* 用输入法选词时按回车，不再把没打完的消息发出去，也不再提交没打完的新名字 ([3242431](https://github.com/V3teran/liusha/commit/3242431d227473e7e1707cd116a138755331a193))
+* 查不到、没权限的请求不再重试，报错早到一步 ([6af772d](https://github.com/V3teran/liusha/commit/6af772d7f5df30f83d014a4e391bef9fbf9b0cde))
+
 ## [0.19.1](https://github.com/V3teran/liusha/compare/v0.19.0...v0.19.1) (2026-12-08)
 
 
