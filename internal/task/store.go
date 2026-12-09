@@ -242,10 +242,10 @@ type Summary struct {
 	PendingApprovals int
 	// FindingsBySeverity 是发现数按严重度的分布，只有不为 0 的档；FindingCount 是它各档之和。
 	FindingsBySeverity map[string]int
-	// StepCount 是认知循环推理步数（reasoning 终态数，最近一次 dispatched 之后）——
-	// 与对话时间线卡片的「第 N 步」同一口径。会话无推理步（后台任务/旧数据）时
-	// 回退探索图 action 节点数。
-	StepCount int
+	// RoundCount 是认知循环推理轮数（reasoning 终态数，最近一次 dispatched 之后）——
+	// 与对话时间线卡片的「第 N 轮」同一口径（一轮是一个智能体的一次运行，里面一步一步）。
+	// 会话没有推理轮（后台任务/旧数据）时回退探索图 action 节点数。
+	RoundCount int
 	// TokensIn/TokensOut 是本任务累计 LLM 输入/输出 tokens（llm_invocation 全量
 	// SUM）——任务列表的消耗信号，拆双向与对话页同形式（输入=上下文成本、
 	// 输出=生成成本，二者成本结构不同，合计会抹掉这个差异）。
@@ -258,9 +258,9 @@ type Summary struct {
 	EndingNote string
 }
 
-// summaryStepCount 是 StepCount 的统一口径表达式：会话内最近一次 dispatched 之后的
-// reasoning 终态数，无推理步（后台任务/旧数据）回退探索图 action 节点数。
-const summaryStepCount = `COALESCE(NULLIF((SELECT count(*) FROM message m
+// summaryRoundCount 是 RoundCount 的统一口径表达式：会话内最近一次 dispatched 之后的
+// reasoning 终态数，没有推理轮（后台任务/旧数据）回退探索图 action 节点数。
+const summaryRoundCount = `COALESCE(NULLIF((SELECT count(*) FROM message m
 		WHERE m.conversation_id = c.id
 		  AND m.metadata->>'kind' = 'reasoning'
 		  AND m.seq > COALESCE((SELECT max(seq) FROM message
@@ -289,7 +289,7 @@ const summarySelect = `
 	(t.scenario IS NOT NULL AND NOT EXISTS (SELECT 1 FROM scenario sc WHERE sc.code = t.scenario)),
 	(SELECT COALESCE(jsonb_object_agg(fs.severity, fs.n), '{}'::jsonb)
 	   FROM (SELECT f.severity, count(*) AS n FROM finding f WHERE f.task_id = t.id GROUP BY f.severity) fs),
-	` + summaryStepCount + `,
+	` + summaryRoundCount + `,
 	(SELECT COALESCE(SUM(li.in_tokens), 0) FROM llm_invocation li WHERE li.task_id = t.id),
 	(SELECT COALESCE(SUM(li.out_tokens), 0) FROM llm_invocation li WHERE li.task_id = t.id),
 	t.created_at, t.ended_at, t.ending, t.ending_note`
@@ -338,7 +338,7 @@ func scanSummary(r db.RowScanner, s *Summary) error {
 	var findings []byte
 	if err := r.Scan(&s.ID, &s.Goal, &s.TargetHost, &status, &s.Paused,
 		&s.AssignmentID, &s.AssignmentTitle, &s.BatchConstraints, &s.PendingApprovals, &s.AssignmentIndex, &s.AssignmentTotal, &source, &s.ScheduleID,
-		&s.CronExpr, &s.ConversationID, &s.ScenarioCode, &s.ScenarioName, &s.ScenarioDeleted, &findings, &s.StepCount,
+		&s.CronExpr, &s.ConversationID, &s.ScenarioCode, &s.ScenarioName, &s.ScenarioDeleted, &findings, &s.RoundCount,
 		&s.TokensIn, &s.TokensOut, &s.CreatedAt, &s.EndedAt, &ending, &s.EndingNote); err != nil {
 		return err
 	}

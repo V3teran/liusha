@@ -288,7 +288,7 @@ func taskSummaryJSON(sm task.Summary) gin.H {
 		"finding_count":     sm.FindingCount,
 		// 没有发现时给空表而不是 null：列表的发现列按档取数，不必再判空
 		"findings_by_severity": bySeverity,
-		"step_count":           sm.StepCount,
+		"round_count":          sm.RoundCount,
 		"tokens_in":            sm.TokensIn,
 		"tokens_out":           sm.TokensOut,
 		"created_at":           sm.CreatedAt,

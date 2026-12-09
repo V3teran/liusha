@@ -224,7 +224,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                 </Kv>
                 <Kv k="进度">
                   <span className="font-mono text-xs">
-                    {task.step_count} 步{task.status === 'active' ? (task.paused ? ' · 已暂停' : ' · 进行中') : ''}
+                    {task.round_count} 轮{task.status === 'active' ? (task.paused ? ' · 已暂停' : ' · 进行中') : ''}
                   </span>
                 </Kv>
                 <Kv k="创建时间">

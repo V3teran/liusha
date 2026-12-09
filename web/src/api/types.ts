@@ -20,9 +20,9 @@ export type MessageRole = 'user' | 'assistant'
 export interface TimelineEventMeta {
   kind: 'reasoning' | 'tool_call' | 'tool_result' | 'task_status' | 'finding' | 'steering' | string
   status: string // task_status：任务生命周期状态（dispatched/completed/aborted/failed/paused/resumed）
-  steps: number // task_status/completed：推理步数（与卡片步号同口径：一次 agent 推理=一步）
+  rounds: number // task_status/completed：推理轮数（与卡片「第 N 轮」同口径：一个智能体的一次运行=一轮）
   findings: number // task_status/completed：坐实发现数（晋升 result 的主张，中性领域词）
-  stop_reason: string // task_status/completed：收敛原因（控制面枚举，报告数据，时间线不渲染）
+  ending?: string // task_status/completed|aborted：任务的结束原因（与任务的 ending 同一组取值：converged/budget/timeout/stopped/failed/retries）
   outstanding?: number // task_status/completed|aborted：结束时还没交代的事的件数（完整清单在任务的结算里）
   reason: string // task_status/aborted|failed：原因
   call_id: string // tool_call/tool_result：同一次工具调用的关联 ID（并发同名工具乱序完成时按它精确配对）
@@ -759,7 +759,7 @@ export interface SettingsDetail<T> {
 //   - assignment_index/total：批内序号/总数（1 assignment → N task 的 fan-out 关系）
 //   - source：direct 人工下发 / proxy 代理捕获——定时克隆（scheduled=true）同归人工下发
 //   - scheduled/schedule_id/cron：定时模板触发标记 + 来源模板 id + cron 表达式（模板删除后三者回落为非定时）
-//   - step_count：认知循环推理步数（与对话时间线「第 N 步」同口径；无推理步时回退探索图 action 节点数）
+//   - round_count：认知循环推理轮数（与对话时间线「第 N 轮」同口径；没有推理轮时回退探索图 action 节点数）
 //   - conversation_id：1 task : 1 对话 的跳转链接（旧数据可能为空）
 export interface TaskSummary {
   id: string
@@ -783,7 +783,7 @@ export interface TaskSummary {
   scenario_deleted: boolean // 场景此后已被删除（任务照常使用自己的快照）
   finding_count: number // 任务的发现总数（各档之和）
   findings_by_severity: Record<string, number> // 发现数按严重度分档，只有不为 0 的档
-  step_count: number
+  round_count: number
   tokens_in: number // 累计 LLM 输入 tokens
   tokens_out: number // 累计 LLM 输出 tokens
   created_at: string

@@ -515,7 +515,8 @@ func (s *Service) TerminateTask(ctx context.Context, taskID string) error {
 		return err
 	}
 	if convID, err := s.Conversations.ResolveConversationByTask(ctx, taskID); err == nil && convID != "" {
-		s.appendTaskStatus(ctx, convID, conversation.TaskStatusAborted, "任务已停止", nil)
+		s.appendTaskStatus(ctx, convID, conversation.TaskStatusAborted, "任务已停止",
+			map[string]any{"ending": string(task.EndingStopped)})
 	}
 	return nil
 }

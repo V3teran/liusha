@@ -215,12 +215,12 @@ describe('task_status 节点渲染（renderCard 集成）', () => {
     const s = useConversationStore.getState()
     s.ingest({
       ...base, seq: 1, role: 'assistant', kind: 'event',
-      metadata: { kind: 'task_status', status: 'completed', steps: 11, findings: 2, stop_reason: 'task_converged' } as TimelineEventMeta,
+      metadata: { kind: 'task_status', status: 'completed', rounds: 11, findings: 2, ending: 'converged' } as TimelineEventMeta,
     })
     render(<TimelineThread {...unfiltered} />)
     await flush()
     expect(screen.getByText('任务完成')).toBeTruthy()
-    expect(screen.getByText(/11 步/)).toBeTruthy()
+    expect(screen.getByText(/11 轮/)).toBeTruthy()
     expect(screen.getByText(/2 个发现/)).toBeTruthy()
   })
 
@@ -229,12 +229,11 @@ describe('task_status 节点渲染（renderCard 集成）', () => {
     s.appendReasoningDelta('执行中', 'executor')
     s.ingest({
       ...base, seq: 2, role: 'assistant', kind: 'event',
-      metadata: { kind: 'task_status', status: 'aborted', reason: '用户停止' } as TimelineEventMeta,
+      metadata: { kind: 'task_status', status: 'aborted', ending: 'stopped' } as TimelineEventMeta,
     })
     render(<TimelineThread {...unfiltered} />)
     await flush()
     expect(screen.getByText('任务已停止')).toBeTruthy()
-    expect(screen.getByText(/用户停止/)).toBeTruthy()
     expect(document.querySelector('[data-live-node]')).toBeNull()
   })
 })

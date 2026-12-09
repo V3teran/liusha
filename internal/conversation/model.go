@@ -138,8 +138,8 @@ func ApprovalMeta(approvalID, requestedBy, nodeID, ruleCode, ruleName string) js
 
 // TaskStatusMeta 构造时间线任务状态节点的 metadata（单一契约源，五处迁移写者共用）：
 //
-//	{kind:"task_status", status:..., 其余字段按迁移可选（stop_reason/steps/findings/
-//	 duration_ms/reason——completed 携报告、aborted/failed 携原因）}
+//	{kind:"task_status", status:..., 其余字段按迁移可选（ending/rounds/findings/outstanding/
+//	 reason——completed 与 aborted 携任务的结束原因 ending 与报告、failed 携出错原因）}
 //
 // 负值哨兵（调用方读依赖失败时的 -1 缺省）与零值一并省略——wire 上不出现
 // "无意义字段"。前端按 kind=task_status 渲染系统状态卡。

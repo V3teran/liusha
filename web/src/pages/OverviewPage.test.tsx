@@ -94,7 +94,7 @@ function task(over: Partial<TaskSummary> = {}): TaskSummary {
     scenario_deleted: false,
     finding_count: 3,
     findings_by_severity: { high: 2, medium: 1 },
-    step_count: 12,
+    round_count: 12,
     tokens_in: 0,
     tokens_out: 0,
     created_at: '2026-11-21T10:00:00Z',

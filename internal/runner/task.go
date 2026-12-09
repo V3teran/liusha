@@ -211,18 +211,18 @@ func (h *Handler) executeTask(
 
 // finishConvergedTask 处理自然收敛（或动作预算用尽）的任务终态、时间线与经验沉淀的投递。
 func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string, report cognition.Report) {
-	if err := h.completeTask(doneCtx, taskID, report); errors.Is(err, task.ErrStaleConvergence) {
+	ending, err := h.completeTask(doneCtx, taskID, report)
+	switch {
+	case errors.Is(err, task.ErrStaleConvergence):
 		// 收敛之后任务被暂停、目标被调整或又有了待执行动作：本 run 按它的依据收敛了，任务
 		// 却还有事要做——保持 active，由恢复监控的「搁浅任务」规则以新 run 续跑（暂停中的
 		// 等用户继续）。
 		taskLogger.Info().Msg("收敛之后任务被暂停、目标已调整或有了新的待执行动作：任务保持进行中")
-	} else if err != nil {
+	case err != nil:
 		taskLogger.Warn().Err(err).Msg("task 完成迁移被拒（保持既有终态）")
-	} else {
-		// 步数口径与时间线卡片一致：一次 agent 推理=一步（dispatched 后的
-		// reasoning 终态数）；动作数（detector 的 Action 完成计数）另列字段。
+	default:
 		h.appendTaskStatus(doneCtx, taskLogger, p.ConversationID,
-			conversation.TaskStatusCompleted, "任务完成", h.completionFields(doneCtx, taskLogger, p.ConversationID, taskID, report))
+			conversation.TaskStatusCompleted, "任务完成", h.completionFields(doneCtx, taskLogger, p.ConversationID, taskID, ending))
 
 		// 经验沉淀（仅自然收敛触发；被终止任务的过程性结论可能误导后续任务）：投递为持久化的队列
 		// 任务，停机或失败都会重试；投递失败只告警，不影响任务交付。
@@ -234,14 +234,14 @@ func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolo
 	}
 }
 
-// completeTask 按停止原因落 completed：规划收敛以收敛依据为前置（依据失效返回
+// completeTask 按停止原因落 completed，返回记下的结束原因：规划收敛以收敛依据为前置（依据失效返回
 // task.ErrStaleConvergence），规划者的说明记为结束说明；动作预算用尽则无条件完成——预算是硬上限，结束原因记为 budget，
 // 账上剩下的如实留在结算里。
-func (h *Handler) completeTask(ctx context.Context, taskID string, report cognition.Report) error {
+func (h *Handler) completeTask(ctx context.Context, taskID string, report cognition.Report) (task.Ending, error) {
 	if report.StopReason == cognition.StopReasonConverged {
-		return h.Tasks.CompleteConverged(ctx, taskID, report.GoalBasis, report.Note)
+		return task.EndingConverged, h.Tasks.CompleteConverged(ctx, taskID, report.GoalBasis, report.Note)
 	}
-	return h.Tasks.CompleteOnBudget(ctx, taskID)
+	return task.EndingBudget, h.Tasks.CompleteOnBudget(ctx, taskID)
 }
 
 // sandboxHandedOver 报告 run 退出时，任务在沙盒里的进程与浏览器会话是否已归后继 run：任务
@@ -295,24 +295,25 @@ func (h *Handler) finishTimedOutTask(ctx context.Context, taskLogger zerolog.Log
 	}
 	h.appendTaskStatus(ctx, taskLogger, p.ConversationID,
 		conversation.TaskStatusAborted, "任务已终止",
-		h.completionFields(ctx, taskLogger, p.ConversationID, taskID, report))
+		h.completionFields(ctx, taskLogger, p.ConversationID, taskID, task.EndingTimeout))
 }
 
-// completionFields 汇总终态时间线节点的报告字段（completed/aborted 共用口径）。
-func (h *Handler) completionFields(ctx context.Context, taskLogger zerolog.Logger, conversationID, taskID string, report cognition.Report) map[string]any {
-	// 步数 = 一次 agent 推理一步（dispatched 后的 reasoning 终态数），与时间线卡片同口径。
-	steps := 0
+// completionFields 汇总终态时间线节点的报告字段（completed/aborted 共用口径）。结束原因是任务行
+// 记下的那一个（task.ending），不是认知循环的停止原因：超时终止时循环看到的只是 ctx 被取消。
+func (h *Handler) completionFields(ctx context.Context, taskLogger zerolog.Logger, conversationID, taskID string, ending task.Ending) map[string]any {
+	// 轮数 = 一个智能体的一次运行一轮（dispatched 后的 reasoning 终态数），与时间线卡片同口径。
+	rounds := 0
 	if conversationID != "" {
 		if n, cErr := h.Conversations.CountReasoningSinceDispatched(ctx, conversationID); cErr != nil {
-			taskLogger.Warn().Err(cErr).Str("conv", conversationID).Msg("推理步数统计失败（steps 记 0）")
+			taskLogger.Warn().Err(cErr).Str("conv", conversationID).Msg("推理轮数统计失败（rounds 记 0）")
 		} else {
-			steps = n
+			rounds = n
 		}
 	}
 	fields := map[string]any{
-		"steps":       steps,
-		"stop_reason": report.StopReason,
-		"findings":    h.findingsCount(ctx, taskID),
+		"rounds":   rounds,
+		"ending":   string(ending),
+		"findings": h.findingsCount(ctx, taskID),
 	}
 	// 结束时账上还剩几件没交代的事（完整清单见任务的结算）：停下来不等于做完了，时间线上要看得见。
 	if h.Graph != nil {

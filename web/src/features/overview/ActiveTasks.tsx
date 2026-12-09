@@ -52,7 +52,7 @@ export function ActiveTasks({
                     </span>
                     <span className="mt-0.5 flex flex-wrap gap-x-2.5 text-xs tabular-nums text-text-secondary">
                       <span>{t.paused ? '已暂停' : '运行中'}</span>
-                      <span>第 {t.step_count} 步</span>
+                      <span>第 {t.round_count} 轮</span>
                       {t.finding_count > 0 && <span>发现 {t.finding_count}</span>}
                       <span>{relativeTime(t.created_at)}开始</span>
                     </span>

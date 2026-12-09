@@ -29,7 +29,7 @@ function task(id: string): TaskSummary {
     scenario_deleted: false,
     finding_count: 0,
     findings_by_severity: {},
-    step_count: 1,
+    round_count: 1,
     tokens_in: 0,
     tokens_out: 0,
     created_at: '2026-06-10T00:00:00Z',

@@ -145,9 +145,9 @@ function buildTaskColumns(
         )
       },
     }),
-    columnHelper.accessor('step_count', {
+    columnHelper.accessor('round_count', {
       header: '进度',
-      // 64：「999 步」约 37px + 内边距 24px；再窄会折行
+      // 64：「999 轮」约 37px + 内边距 24px；再窄会折行
       size: 64,
       meta: { align: 'right' },
       cell: (ctx) => {
@@ -155,9 +155,9 @@ function buildTaskColumns(
         return (
           <span
             className="block whitespace-nowrap text-xs tabular-nums text-text-secondary"
-            title={ctx.row.original.status === 'active' ? `已执行 ${n} 步` : `共 ${n} 步`}
+            title={ctx.row.original.status === 'active' ? `已推理 ${n} 轮` : `共 ${n} 轮`}
           >
-            {n} 步
+            {n} 轮
           </span>
         )
       },

@@ -6,9 +6,8 @@ import type { TimelineEventMeta } from '@/api/types'
 const md = (over: Partial<TimelineEventMeta>): TimelineEventMeta => ({
   kind: 'task_status',
   status: 'completed',
-  steps: 0,
+  rounds: 0,
   findings: 0,
-  stop_reason: '',
   summary: '',
   reason: '',
   tool_name: '',
@@ -35,26 +34,44 @@ const md = (over: Partial<TimelineEventMeta>): TimelineEventMeta => ({
 })
 
 describe('TaskStatusCard', () => {
-  it('completed：标签 + 报告字段（推理步数/发现数；actions 与 stop_reason 留 wire 不渲染）', () => {
-    render(<TaskStatusCard md={md({ status: 'completed', steps: 22, findings: 1, stop_reason: 'task_converged' })} />)
+  it('completed：标签 + 报告字段（推理轮数、发现数、结束原因），枚举不直出', () => {
+    render(<TaskStatusCard md={md({ status: 'completed', rounds: 22, findings: 1, ending: 'converged' })} />)
     expect(screen.getByText('任务完成')).toBeTruthy()
-    expect(screen.getByText(/22 步/)).toBeTruthy()
+    expect(screen.getByText(/22 轮/)).toBeTruthy()
     expect(screen.getByText(/1 个发现/)).toBeTruthy()
-    // 动作数与收敛枚举不直出人面（自然收敛无需复述，动作细节在叙述卡里）
-    expect(screen.queryByText(/个动作/)).toBeNull()
-    expect(screen.queryByText(/任务收敛|task_converged/)).toBeNull()
+    expect(screen.getByText(/规划收尾/)).toBeTruthy()
+    expect(screen.queryByText(/converged/)).toBeNull()
+  })
+
+  it('动作预算用尽的完成写明原因：做完了与被迫停下读得出区别', () => {
+    render(<TaskStatusCard md={md({ status: 'completed', ending: 'budget' })} />)
+    expect(screen.getByText(/达到动作上限/)).toBeTruthy()
+  })
+
+  it('运行超时的终止写明「运行超时」，不像是被谁停掉的', () => {
+    render(<TaskStatusCard md={md({ status: 'aborted', ending: 'timeout' })} />)
+    expect(screen.getByText('任务已终止')).toBeTruthy()
+    expect(screen.getByText(/运行超时/)).toBeTruthy()
+  })
+
+  it('人停止的终止不另写原因（标签本身已说明）；中断次数达上限由原因说明承担', () => {
+    const { rerender } = render(<TaskStatusCard md={md({ status: 'aborted', ending: 'stopped' })} />)
+    expect(screen.getByText('任务已停止').parentElement?.textContent).toBe('任务已停止')
+    rerender(<TaskStatusCard md={md({ status: 'aborted', ending: 'retries', reason: 'runner 连续中断 4 次' })} />)
+    expect(screen.getByText(/runner 连续中断 4 次/)).toBeTruthy()
+    expect(screen.queryByText(/retries/)).toBeNull()
   })
 
   it('dispatched：仅标签，无报告字段行', () => {
     render(<TaskStatusCard md={md({ status: 'dispatched' })} />)
     expect(screen.getByText('任务已下发')).toBeTruthy()
-    expect(screen.queryByText(/步/)).toBeNull()
+    expect(screen.queryByText(/轮/)).toBeNull()
   })
 
   it('aborted：携带原因', () => {
-    render(<TaskStatusCard md={md({ status: 'aborted', reason: '用户停止' })} />)
-    expect(screen.getByText('任务已停止')).toBeTruthy()
-    expect(screen.getByText(/用户停止/)).toBeTruthy()
+    render(<TaskStatusCard md={md({ status: 'aborted', ending: 'retries', reason: '连续中断' })} />)
+    expect(screen.getByText('任务已终止')).toBeTruthy()
+    expect(screen.getByText(/连续中断/)).toBeTruthy()
   })
 
   it('failed：携带错误原因', () => {
@@ -64,13 +81,12 @@ describe('TaskStatusCard', () => {
   })
 
   it('findings=0 时不显示「0 个发现」（无坐实主张不展示空字段）', () => {
-    render(<TaskStatusCard md={md({ status: 'completed', steps: 3, findings: 0 })} />)
+    render(<TaskStatusCard md={md({ status: 'completed', rounds: 3, findings: 0 })} />)
     expect(screen.queryByText(/0 个发现/)).toBeNull()
   })
 
-  it('agent 致命失败的停止原因（agent_failed）以人读文案呈现，不直出枚举', () => {
-    render(<TaskStatusCard md={md({ status: 'aborted', stop_reason: 'agent_failed' })} />)
-    expect(screen.getByText(/智能体故障/)).toBeTruthy()
-    expect(screen.queryByText(/agent_failed/)).toBeNull()
+  it('不认识的结束原因原样显示（宁多一字不瞒一况）', () => {
+    render(<TaskStatusCard md={md({ status: 'aborted', ending: 'something_new' })} />)
+    expect(screen.getByText(/something_new/)).toBeTruthy()
   })
 })

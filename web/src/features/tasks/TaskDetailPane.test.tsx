@@ -69,7 +69,7 @@ function makeTask(overrides: Partial<TaskSummary> = {}): TaskSummary {
     scenario_deleted: false,
     finding_count: 2,
     findings_by_severity: { high: 2 },
-    step_count: 5,
+    round_count: 5,
     tokens_in: 0,
     tokens_out: 0,
     created_at: '2026-01-01T00:00:00Z',
@@ -124,12 +124,12 @@ describe('TaskDetailPane', () => {
         ],
       }),
     )
-    renderPane(makeTask({ step_count: 25 }))
+    renderPane(makeTask({ round_count: 25 }))
     await screen.findByText('规划')
     const agents = screen.getByText('智能体调用')
     const rows = within(agents.parentElement!).getAllByRole('listitem').map((li) => li.textContent)
     expect(rows).toEqual(['规划调用 14 次 · 工具 11 次↑400 ↓100', '执行调用 40 次 · 工具 89 次↑800 ↓200', '压缩调用 1 次 · 工具 0 次↑10 ↓1'])
-    const progress = screen.getByText(/^25 步/)
+    const progress = screen.getByText(/^25 轮/)
     expect(agents.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
