@@ -3,7 +3,7 @@
 ## [0.20.0](https://github.com/V3teran/liusha/compare/v0.19.1...v0.20.0) (2026-12-09)
 
 
-### ⚠ BREAKING CHANGES
+### ⚠ 破坏性变更
 
 * **task:** 任务接口的 step_count 字段改名 round_count，时间线上任务状态节点的 metadata 不再有 stop_reason 与 steps、改为 ending 与 rounds（存量节点由迁移 0286 自动换算），自己写了脚本或对接了这两处的调用方按新名读。
 * **planner:** 任务接口的 abort_reason 字段移除，改为 ending（结束原因）与 ending_note（结束说明），task 表的 abort_reason 列随迁移 0283 改名为 ending_note。监察者出厂工具名单新增 graph_read；自定义过监察者工具名单的部署需自行加上，否则收尾复核无从核对事实。
