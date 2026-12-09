@@ -84,8 +84,9 @@ func (p *scriptedProvider) ProviderID() string { return "test" }
 // roundTap 记下结束那一轮时的终态帧。
 type roundTap struct{ rounds []reasoning.Round }
 
-func (t *roundTap) Delta(string)                              {}
+func (t *roundTap) TextDelta(string)                          {}
 func (t *roundTap) ThinkingDelta(string)                      {}
+func (t *roundTap) Step(context.Context, runtime.Step)        {}
 func (t *roundTap) Done(_ context.Context, r reasoning.Round) { t.rounds = append(t.rounds, r) }
 
 func finalAnswerConfig(provider llm.Provider) *runtime.ReActConfig {

@@ -447,12 +447,6 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	)
 
 	// 3. 跑 ReAct：SystemPrompt 定角色与输出契约，Objective 带状态摘要。
-	// 思考流出口（nil=不流式）：方法值不能从 nil 接口取，先守卫。
-	var onThoughtDelta, onThinkingDelta func(string)
-	if e.thoughts != nil {
-		onThoughtDelta = e.thoughts.Delta
-		onThinkingDelta = e.thoughts.ThinkingDelta
-	}
 	// 本轮的工具过程事件与终稿带同一个轮次标识（追问也算这一轮）
 	ctx = reasoning.BeginRound(ctx)
 	systemPrompt, err := e.buildPlannerSystemPrompt(ctx)
@@ -463,10 +457,9 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 		Objective:                  prompt,
 		SystemPrompt:               systemPrompt,
 		LLMProvider:                provider,
-		MaxIterations:              e.maxIt, // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
-		MaxConsecutiveToolFailures: 8,       // 连续工具失败止损阈值（单机制：runtime 内置，随装配按角色调参）
-		OnThoughtDelta:             onThoughtDelta,
-		OnThinkingDelta:            onThinkingDelta,
+		MaxIterations:              e.maxIt,    // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
+		MaxConsecutiveToolFailures: 8,          // 连续工具失败止损阈值（单机制：runtime 内置，随装配按角色调参）
+		Narrator:                   e.thoughts, // 讲述过程（nil = 不讲述）
 		MessageModifierChain:       runtime.NewCompactionChain(e.contextBudget(ctx), "planner", e.distiller, e.compactionTimeouts),
 		ToolOutputWindowBytes:      e.toolOutputWindowBytes,
 		MiddlewareChain:            middlewareChain,

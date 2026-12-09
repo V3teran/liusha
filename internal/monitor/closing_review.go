@@ -56,10 +56,7 @@ func (a *Agent) ReviewClosings(ctx context.Context, review planner.ClosingReview
 		OutputFormatSchema:    monitorcontract.Text,
 		OutputCheck:           func(answer string) error { _, err := parseReview(answer, handles); return err },
 	}
-	if a.thoughts != nil {
-		config.OnThoughtDelta = a.thoughts.Delta
-		config.OnThinkingDelta = a.thoughts.ThinkingDelta
-	}
+	config.Narrator = a.thoughts // 讲述过程（nil = 不讲述）
 	ctx = reasoning.BeginRound(ctx)
 	result, err := rt.Run(withSeenSurface(planner.WithTaskID(ctx, a.taskID)), config)
 	if err != nil {

@@ -1,58 +1,65 @@
-import { Brain, Braces, ChevronDown } from 'lucide-react'
+import { Brain, Braces } from 'lucide-react'
 import { agentProfile } from '@/lib/agentColor'
+import { humanTokens, shortDuration, shortTokens } from '@/lib/format'
 import { CardHeader } from './CardHeader'
 import { Markdown } from './Markdown'
+import { Fold } from '../Fold'
+import type { Expansion } from '../useExpansion'
 
 const chipClass = 'rounded-md bg-surface-2 px-1.5 py-0.5 font-mono text-xs text-text-secondary'
 
+/** 一轮走到哪了：live 还在推理（在途或流式），unconcluded 没等到结论就结束了，concluded 已出结论。 */
+export type RoundPhase = 'live' | 'unconcluded' | 'concluded'
+
+const PHASE_LABEL: Record<RoundPhase, string> = { live: '推理中', unconcluded: '未产出结论', concluded: '推理' }
+
 /**
- * 一轮的身份行：谁、在第几步、这一轮用了多少。它是卡的骨架里最先读到的部分——先知道这是谁的卡，
- * 再看它做了什么（工具调用）、想了什么（内部思考）、得出什么（结论），那三样由时间线排在它之后。
+ * 一轮的身份行：谁、第几轮、这一轮用了多少。它是卡的骨架里最先读到的部分——先知道这是谁的卡，
+ * 再一步一步看它想了什么、为此调了哪些工具，最后得出什么（结论），那些由时间线排在它之后。
  */
 export function RoundHeader({
   agentName,
-  step,
+  round,
   inTokens,
   outTokens,
   latencyMs,
-  streaming,
+  phase = 'concluded',
 }: {
   agentName?: string
-  step?: number
+  round?: number
   inTokens?: number
   outTokens?: number
   latencyMs?: number
-  streaming?: boolean
+  /** 这一轮走到哪了：还在推理（在途或流式）、没等到结论就结束了、已出结论 */
+  phase?: RoundPhase
 }) {
-  const profile = agentProfile(agentName)
   return (
     <CardHeader
-      agent={profile.label || undefined}
-      agentColor={profile.accent}
-      action={streaming ? '推理中' : '推理'}
+      agentName={agentName}
+      action={PHASE_LABEL[phase]}
       extras={
         <>
-          {!!step && (
+          {!!round && (
             <span
-              className="rounded-md bg-surface-2 px-1.5 py-0.5 font-mono text-xs font-semibold text-text-secondary"
-              title="本次指令的第几步推理"
+              className={`${chipClass} font-semibold`}
+              title="本次指令以来这个智能体的第几轮：一轮是它为一件事（一次规划、一个动作、一条假设……）交出一份结论，里面一步一步"
             >
-              第 {step} 步
+              第 {round} 轮
             </span>
           )}
-          {(inTokens || 0) > 0 && (
-            <span className={chipClass} title="输入 token">
-              ↑ {fmtTok(inTokens)}
+          {!!inTokens && inTokens > 0 && (
+            <span className={chipClass} title={`输入 ${humanTokens(inTokens)} token`}>
+              ↑ {shortTokens(inTokens)}
             </span>
           )}
-          {(outTokens || 0) > 0 && (
-            <span className={chipClass} title="输出 token">
-              ↓ {fmtTok(outTokens)}
+          {!!outTokens && outTokens > 0 && (
+            <span className={chipClass} title={`输出 ${humanTokens(outTokens)} token`}>
+              ↓ {shortTokens(outTokens)}
             </span>
           )}
-          {(latencyMs || 0) > 0 && (
+          {!!latencyMs && latencyMs > 0 && (
             <span className={chipClass} title="耗时">
-              ⏱ {fmtMs(latencyMs)}
+              ⏱ {shortDuration(latencyMs)}
             </span>
           )}
         </>
@@ -60,16 +67,6 @@ export function RoundHeader({
     />
   )
 }
-
-interface ReasoningCardProps {
-  text: string
-  thinking?: string | unknown // 类型守卫：应对后端类型异常
-  agentName?: string
-  streaming?: boolean
-}
-
-const fmtTok = (n?: number) => (n && n > 0 ? (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n)) : '')
-const fmtMs = (n?: number) => (n && n > 0 ? (n >= 1000 ? (n / 1000).toFixed(1) + 's' : n + 'ms') : '')
 
 function looksLikeJson(text: string): boolean {
   const t = text.trim()
@@ -84,47 +81,74 @@ function prettyJson(text: string): string {
   }
 }
 
-function Fold({ icon: Icon, label, text }: { icon: typeof Brain; label: string; text: string }) {
+const hasText = (s: unknown): s is string => typeof s === 'string' && s.trim() !== ''
+
+/**
+ * 一轮里的一步：模型这一步想了什么——内部思考（折叠）与它写下的正文。它为此调起的工具由时间线
+ * 排在它之后；正文比结论轻一档，读的人一眼分得清哪段是过程、哪段是结论。
+ */
+export function StepThought({
+  text,
+  thinking,
+  foldKey,
+  expansion,
+}: {
+  text: string
+  thinking?: string
+  /** 这一步在时间线里的标识（它的折叠按它记展开状态） */
+  foldKey: string
+  expansion: Expansion
+}) {
   return (
-    <details className="group mb-2 rounded-lg border border-border/60 bg-background/40">
-      <summary className="flex cursor-pointer select-none items-center gap-1.5 px-2.5 py-1.5 text-xs text-text-secondary">
-        <Icon className="h-3 w-3" />
-        <span>{label}</span>
-        <ChevronDown className="h-3 w-3 transition-transform group-open:rotate-180" />
-      </summary>
-      <div className="max-h-56 overflow-y-auto px-3 pb-2.5 text-xs leading-relaxed text-text-secondary/90 whitespace-pre-wrap">
-        {text}
-      </div>
-    </details>
+    <div data-card="step" className="flex flex-col gap-1.5">
+      {hasText(thinking) && (
+        <Fold icon={Brain} label="内部思考" text={thinking} foldKey={`${foldKey}:thinking`} expansion={expansion} />
+      )}
+      {text.trim() !== '' && <Markdown content={text} className="text-text-secondary" />}
+    </div>
   )
 }
 
-// 一轮的结论：内部思考（折叠）与正文。身份行（RoundHeader）由时间线排在它前面——工具调用之后。
-export function ReasoningCard({ text, thinking, agentName, streaming }: ReasoningCardProps) {
-  const profile = agentProfile(agentName)
-  const jsonBody = !streaming && looksLikeJson(text)
-
-  // 类型守卫：验证 thinking 是有效字符串，过滤空对象/空字符串
-  const validThinking = thinking && typeof thinking === 'string' && thinking.trim() !== '' ? thinking : undefined
-
+/** 一轮的结论：最后一步的内部思考（折叠）与正文。身份行与前面各步由时间线排在它之前。 */
+export function ReasoningCard({
+  text,
+  thinking,
+  foldKey,
+  expansion,
+}: {
+  text: string
+  /** 后端给的类型可能不对（空对象之类），只认非空字符串 */
+  thinking?: unknown
+  /** 这条结论在时间线里的标识（它的折叠按它记展开状态） */
+  foldKey: string
+  expansion: Expansion
+}) {
   return (
-    <div data-card="reasoning">
-      {!!validThinking && !streaming && <Fold icon={Brain} label="内部思考" text={validThinking} />}
-      {jsonBody ? (
-        <Fold icon={Braces} label="结构化输出" text={prettyJson(text)} />
-      ) : !text.trim() && !streaming ? (
+    <div data-card="reasoning" className="flex flex-col gap-1.5">
+      {hasText(thinking) && (
+        <Fold icon={Brain} label="内部思考" text={thinking} foldKey={`${foldKey}:thinking`} expansion={expansion} />
+      )}
+      {looksLikeJson(text) ? (
+        <Fold icon={Braces} label="结构化输出" text={prettyJson(text)} foldKey={`${foldKey}:output`} expansion={expansion} />
+      ) : text.trim() === '' ? (
         <div className="text-sm italic text-text-tertiary">（本轮未产出正文，仅有内部思考）</div>
       ) : (
-        <div className="text-sm leading-relaxed text-text">
-          <Markdown content={text} className="inline" />
-          {streaming && (
-            <span
-              className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm align-text-bottom"
-              style={{ background: profile.accent }}
-            />
-          )}
-        </div>
+        <Markdown content={text} className="text-text" />
       )}
+    </div>
+  )
+}
+
+/** 正在流式写的正文：与结论同一种字号颜色，末尾一个身份色的光标。 */
+export function LiveText({ text, agentName }: { text: string; agentName?: string }) {
+  return (
+    <div data-card="reasoning" className="text-sm leading-relaxed text-text">
+      <Markdown content={text} className="inline" />
+      <span
+        className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm align-text-bottom"
+        style={{ background: agentProfile(agentName).accent }}
+        aria-hidden
+      />
     </div>
   )
 }

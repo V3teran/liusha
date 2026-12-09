@@ -37,17 +37,15 @@ interface ConversationListProps {
 }
 
 
-// 标题：去「我要扫描」前缀 + 截取 host 让列表更易读；空则回退短 id（智能标题由后端回填）。
+// 列表里的标题：网址去掉协议头（窄栏里留给主机与路径），过长由样式截断并带省略号；没有标题时用短 ID。
 function displayTitle(c: Conversation): string {
-  const raw = (c.title || '').replace(/^我要扫描\s*/, '').trim()
-  if (!raw) return c.id.slice(0, 8)
-  const host = raw.match(/https?:\/\/([^/\s]+)/)?.[1]
-  return host ? host + raw.replace(/https?:\/\/[^/\s]+/, '').slice(0, 24) : raw.slice(0, 40)
+  const raw = (c.title || '').trim()
+  return raw ? raw.replace(/https?:\/\//g, '') : c.id.slice(0, 8)
 }
 
-// 悬停 tooltip：展示完整标题（仅去「我要扫描」前缀，不截断）。
+// 完整标题：悬停提示与改名的初值，原样不改。
 function fullTitle(c: Conversation): string {
-  return (c.title || '').replace(/^我要扫描\s*/, '').trim() || c.id
+  return (c.title || '').trim() || c.id
 }
 
 const TASK_ACTIVE_HINT = '任务进行中，无法删除。请先在对话页停止任务，删除前先等任务结束。'

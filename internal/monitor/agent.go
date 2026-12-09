@@ -321,11 +321,8 @@ func (a *Agent) evaluate(ctx context.Context, reviewReasons []string) error {
 		},
 	}
 
-	// 运行 ReAct 循环（思考流出口非空时逐段回调增量）
-	if a.thoughts != nil {
-		config.OnThoughtDelta = a.thoughts.Delta
-		config.OnThinkingDelta = a.thoughts.ThinkingDelta
-	}
+	// 运行 ReAct 循环（有思考流出口时讲述过程）
+	config.Narrator = a.thoughts
 	// 每轮评估一份所见记录：决策只能基于本轮经 task_survey 看到的态势
 	// 本轮的工具过程事件与终稿带同一个轮次标识
 	ctx = reasoning.BeginRound(ctx)

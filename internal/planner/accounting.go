@@ -154,10 +154,6 @@ func (e *Engine) completeAccounting(
 	e.logger.Warn().Strs("problems", describeProblems(problems)).
 		Msg("规划输出没有把线索与方向逐条交代完，追问一次")
 
-	var onThoughtDelta, onThinkingDelta func(string)
-	if e.thoughts != nil {
-		onThoughtDelta, onThinkingDelta = e.thoughts.Delta, e.thoughts.ThinkingDelta
-	}
 	// 追问不带工具：它要的都在刚才的对话里。接着第一轮的对话、系统提示仍是这一份，追问
 	// 作为新的用户消息接在后面。
 	followUp := runtime.NewReActRuntime()
@@ -167,8 +163,7 @@ func (e *Engine) completeAccounting(
 		LLMProvider:           provider,
 		MaxIterations:         steps,
 		InitialHistory:        first.MessageHistory,
-		OnThoughtDelta:        onThoughtDelta,
-		OnThinkingDelta:       onThinkingDelta,
+		Narrator:              e.thoughts, // 讲述过程（nil = 不讲述）
 		MessageModifierChain:  runtime.NewCompactionChain(e.contextBudget(ctx), "planner", e.distiller, e.compactionTimeouts),
 		ToolOutputWindowBytes: e.toolOutputWindowBytes,
 		OutputFormatPrompt:    "你是规划者（Planner），需要输出下一批要执行的Action。",

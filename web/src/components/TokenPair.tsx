@@ -1,3 +1,4 @@
+import { shortTokens } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 /**
@@ -17,8 +18,6 @@ export function TokenPair({
   cachedTokens?: number
   className?: string
 }) {
-  const compact = (n: number) =>
-    n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}k` : String(n)
   const title = [`输入 ${inTokens.toLocaleString()}`, `输出 ${outTokens.toLocaleString()}`]
   if (cachedTokens && cachedTokens > 0) title.push(`缓存命中 ${cachedTokens.toLocaleString()}`)
   return (
@@ -26,8 +25,8 @@ export function TokenPair({
       className={cn('whitespace-nowrap text-xs tabular-nums text-text', className)}
       title={title.join(' · ')}
     >
-      <span title="输入">↑{compact(inTokens)}</span>{' '}
-      <span title="输出">↓{compact(outTokens)}</span>
+      <span title="输入">↑{shortTokens(inTokens)}</span>{' '}
+      <span title="输出">↓{shortTokens(outTokens)}</span>
     </span>
   )
 }

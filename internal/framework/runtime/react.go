@@ -73,20 +73,11 @@ type ReActConfig struct {
 	// 观察交回上层判定。<=0 用默认值 8。
 	MaxConsecutiveToolFailures int
 
-	// 回调函数
-	OnThought func(thought string)
-	// OnThoughtDelta 是思考文本的流式增量回调（驱动前端打字机）。非空时本轮
-	// 调用走 Provider.Stream 并逐段回调；Provider 不支持流式时自动降级 Complete
-	// （此时只有整段 OnThought，无增量）。与 OnThought 的分工：Delta 逐段、
-	// Thought 每轮一次携完整文本。
-	OnThoughtDelta func(chunk string)
-	// OnThinkingDelta 是扩展思考（模型内部 CoT，anthropic thinking block）的
-	// 流式增量回调——与 OnThoughtDelta 分道：思考先流、正文后流，前端分两个
-	// 展示区（思考折叠区 + 正文打字机）。可空 = 调用方不消费思考流。
-	OnThinkingDelta func(chunk string)
-	OnAction        func(action *Action)
-	OnObservation   func(observation string)
-	OnIteration     func(iteration int, status IterationStatus)
+	// Narrator 是对外讲述过程的出口（见 Narrator）；nil = 不讲述。给了它时模型调用走流式
+	// （Provider 不支持流式时降级为整段返回，这一步没有增量，Step 照常交出）。
+	Narrator Narrator
+	// OnIteration 在每一步结束时回调（调用方据此记进展）。
+	OnIteration func(iteration int, status IterationStatus)
 
 	// 温度参数（0-1，控制随机性）
 	Temperature float64

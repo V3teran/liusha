@@ -261,11 +261,6 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		runtime.NewLoopDetectionMiddleware(6, 10), // 滑动窗口内同一「工具+参数」重复 6 次 / 10 次相似思考
 	)
 
-	var onThoughtDelta, onThinkingDelta func(string)
-	if j.thoughts != nil {
-		onThoughtDelta = j.thoughts.Delta
-		onThinkingDelta = j.thoughts.ThinkingDelta
-	}
 	systemPrompt, err := j.systemPrompt(ctx)
 	if err != nil {
 		return Verdict{}, err
@@ -273,10 +268,9 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 	config := &runtime.ReActConfig{
 		SystemPrompt:               systemPrompt,
 		LLMProvider:                provider,
-		MaxIterations:              j.maxIt, // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
-		MaxConsecutiveToolFailures: 12,      // 连续工具失败止损阈值（单机制：runtime 内置，评估链路容忍更高）
-		OnThoughtDelta:             onThoughtDelta,
-		OnThinkingDelta:            onThinkingDelta,
+		MaxIterations:              j.maxIt,    // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
+		MaxConsecutiveToolFailures: 12,         // 连续工具失败止损阈值（单机制：runtime 内置，评估链路容忍更高）
+		Narrator:                   j.thoughts, // 讲述过程（nil = 不讲述）
 		MessageModifierChain:       runtime.NewCompactionChain(j.contextBudget(ctx), "evaluator", j.distiller, j.compactionTimeouts),
 		ToolOutputWindowBytes:      j.toolWindowBytes,
 		MiddlewareChain:            middlewareChain,

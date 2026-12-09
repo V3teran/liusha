@@ -288,16 +288,20 @@ func TestReActRuntime_ToolOutputsFitOneStep(t *testing.T) {
 		{ToolCalls: calls, FinishReason: "tool_use"},
 		{Content: "完成", FinishReason: "stop"},
 	}}}
-	var seen []string
 	cfg := defaultTestConfig()
 	cfg.Objective = "取一批数据"
 	cfg.LLMProvider = provider
 	cfg.ToolOutputWindowBytes = 1000
-	cfg.OnObservation = func(o string) { seen = append(seen, o) }
 	result, err := rt.Run(context.Background(), cfg)
 	require.NoError(t, err)
 	assert.Equal(t, ReActStatusSuccess, result.Status)
 
+	var seen []string
+	for _, m := range result.MessageHistory {
+		if m.Role == llm.RoleTool {
+			seen = append(seen, m.Content)
+		}
+	}
 	require.Len(t, seen, 5)
 	for _, o := range seen {
 		assert.LessOrEqual(t, len(o), 800, "五条均分四个窗口")

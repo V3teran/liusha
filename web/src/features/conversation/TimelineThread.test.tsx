@@ -55,7 +55,7 @@ describe('TimelineThread', () => {
     expect(screen.getByText('扫这个目标')).toBeTruthy()
   })
 
-  it('reasoning 终态卡渲染每步用量 chip（metadata 用量驱动，含 k/s 简写）', () => {
+  it('reasoning 终态卡渲染每轮用量 chip（metadata 用量驱动，含 k/s 简写）', () => {
     const s = useConversationStore.getState()
     const msg = reasoningMsg(2, 'planner', '规划完成')
     msg.metadata = { ...msg.metadata!, in_tokens: 4348, out_tokens: 800, latency_ms: 58882 }
@@ -87,8 +87,10 @@ describe('TimelineThread', () => {
     s.ingest(toolCallMsg(2, 'planner'))
     render(<TimelineThread {...unfiltered} />)
     expect(screen.getByText(/1 次工具调用/)).toBeTruthy()
-    // 身份不只靠颜色与图标：在途卡里没有文字结论，靠头像的可读名认出是规划者
-    expect(screen.getByRole('img', { name: '规划（planner）' })).toBeTruthy()
+    // 身份不只靠颜色与图标：还没出结论的卡同样有文字身份行，写明它走到哪了
+    const log = screen.getByRole('log')
+    expect(within(log).getByText('规划')).toBeTruthy()
+    expect(within(log).getByText('未产出结论')).toBeTruthy()
   })
 
   // 四 agent 平级平铺：认知循环是平级协作（bus 广播、互相制衡），不存在主从调度——
@@ -107,10 +109,10 @@ describe('TimelineThread', () => {
     } as Message)
     render(<TimelineThread {...unfiltered} />)
     // 同一张卡：思考折叠与正文同处一个气泡容器，身份头随卡展示
-    const fold = screen.getByText('内部思考').closest('details')
-    expect(fold).toBeTruthy()
-    expect(fold!.parentElement!.textContent).toContain('你好，我是安全测试助手')
-    expect(within(fold!.parentElement!).getByText('助手')).toBeTruthy()
+    const card = screen.getByText('你好，我是安全测试助手').closest('[data-card="agent"]') as HTMLElement
+    expect(card).toBeTruthy()
+    expect(within(card).getByRole('button', { name: /内部思考/ })).toBeTruthy()
+    expect(within(card).getByText('助手')).toBeTruthy()
   })
 
   it('四 agent 行全部平铺（无主从缩进）', () => {
@@ -179,22 +181,23 @@ describe('TimelineThread', () => {
     expect(container.querySelector('[data-live-node]')).toBeFalsy()
   })
 
-  it('user 消息走右侧指令块（CommandBlock），无卡外图标', () => {
+  it('人的消息走右侧指令块，不是智能体卡', () => {
     const s = useConversationStore.getState()
     s.ingest(userMsg(1, '扫这个目标'))
     const { container } = render(<TimelineThread {...unfiltered} />)
-    // 指令块标题「指令」存在；用户块无卡外图标点（h-[26px] w-[26px]），那是 agent 卡专属。
-    expect(screen.getByText('指令')).toBeTruthy()
-    expect(screen.getByText('扫这个目标')).toBeTruthy()
-    expect(container.querySelector('.h-\\[26px\\].w-\\[26px\\]')).toBeFalsy()
+    const command = container.querySelector('[data-card="command"]') as HTMLElement
+    expect(within(command).getByText('指令')).toBeTruthy()
+    expect(within(command).getByText('扫这个目标')).toBeTruthy()
+    expect(container.querySelector('[data-card="agent"]')).toBeNull()
   })
 
-  it('reasoning 等过程节点走 agent 卡（含卡外 26px 图标点）', () => {
+  it('智能体的一轮走智能体卡', () => {
     const s = useConversationStore.getState()
     s.ingest(userMsg(1, 'hi'))
     s.ingest(reasoningMsg(2, 'planner', '分析'))
     const { container } = render(<TimelineThread {...unfiltered} />)
-    expect(container.querySelector('.h-8.w-8')).toBeTruthy()
+    const card = container.querySelector('[data-card="agent"]') as HTMLElement
+    expect(within(card).getByText('分析')).toBeTruthy()
   })
 })
 
@@ -241,9 +244,7 @@ describe('task_status 节点渲染（renderCard 集成）', () => {
 describe('一轮一张卡：工具调用归在它那一轮的结论名下', () => {
   beforeEach(() => useConversationStore.getState().reset())
 
-  // 一轮的卡由外到内：身份（谁的、第几步、用了多少）→ 做了什么（工具调用）→ 想了什么（内部思考）
-  // → 得出什么（结论）。工具调用是「得出这一条结论」的一步，不是上一条结论的延伸，所以它排在
-  // 自己那条结论之前；而身份排在最前——先知道这是谁的卡，再看它做了什么。
+  // 没有步记录的轮（标识上线之前落库的）：身份 → 工具调用 → 最后一步的内部思考 → 结论。
   it('一轮的卡：身份在最前，其后是工具调用，最后是结论', () => {
     const s = useConversationStore.getState()
     s.ingest(toolCallMsg(1, 'planner'))
@@ -265,6 +266,48 @@ describe('一轮一张卡：工具调用归在它那一轮的结论名下', () =
     expect(container.querySelectorAll('.animate-slide-up')).toHaveLength(1)
   })
 
+  // 一轮一步一步往下：每一步先是它想了什么（内部思考与正文），再是它为此调起的工具；最后一步的
+  // 思考与结论排在末尾。工具读起来有来由——它属于它前面那一步的思考。
+  it('每一步的思考排在它调起的工具之前，结论在最后', () => {
+    const s = useConversationStore.getState()
+    const inStep = (m: Message, step: string) => {
+      m.metadata = { ...m.metadata!, round_id: 'r', step_id: step }
+      return m
+    }
+    const stepMsg = (seq: number, step: string, text: string, thinking: string): Message =>
+      ({
+        seq,
+        role: 'assistant',
+        kind: 'event',
+        ...base,
+        content: text,
+        metadata: { kind: 'step', agent_name: 'executor', round_id: 'r', step_id: step, thinking },
+      }) as Message
+    s.ingest(stepMsg(1, 's1', '先看登录入口', '要确认入口在哪'))
+    s.ingest(inStep(toolCallMsg(2, 'executor'), 's1'))
+    s.ingest(inStep(toolResultMsg(3, 'executor'), 's1'))
+    s.ingest(stepMsg(4, 's2', '再看接口文档', ''))
+    s.ingest(inStep(toolCallMsg(5, 'executor'), 's2'))
+    s.ingest(inStep(toolCallMsg(6, 'executor'), 's2'))
+    const final = reasoningMsg(7, 'executor', '执行完成')
+    final.metadata = { ...final.metadata!, round_id: 'r' }
+    s.ingest(final)
+    const { container } = render(<TimelineThread {...unfiltered} />)
+    expect(container.querySelectorAll('.animate-slide-up')).toHaveLength(1)
+    const card = container.querySelector('[role="log"]') as HTMLElement
+    const order = [
+      within(card).getByText('先看登录入口'),
+      within(card).getByRole('button', { name: /1 次工具调用/ }),
+      within(card).getByText('再看接口文档'),
+      within(card).getByRole('button', { name: /2 次工具调用/ }),
+      within(card).getByText('执行完成'),
+    ]
+    for (let i = 1; i < order.length; i++) {
+      expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+    expect(within(card).getAllByText('内部思考')).toHaveLength(1) // 只有第一步写了思考
+  })
+
   it('同一智能体并行的两轮各领各的工具事件（按轮次标识）', () => {
     const s = useConversationStore.getState()
     const inRound = (m: Message, id: string) => {
@@ -276,7 +319,7 @@ describe('一轮一张卡：工具调用归在它那一轮的结论名下', () =
     s.ingest(inRound(toolCallMsg(3, 'executor'), 'b'))
     s.ingest(inRound(toolResultMsg(4, 'executor'), 'b'))
     s.ingest(inRound(reasoningMsg(5, 'executor', '动作 A 完成'), 'a'))
-    const { container } = render(<TimelineThread {...unfiltered} />)
+    const { container } = render(<TimelineThread {...unfiltered} active />)
     const [concluded, inFlight] = [...container.querySelectorAll('.animate-slide-up')] as HTMLElement[]
     // 先出终稿的 a 轮只领走自己的 1 次调用；b 轮的调用不因为同属执行者而被算进来
     expect(within(concluded!).getByRole('button', { name: /1 次工具调用/ })).toBeTruthy()
@@ -333,12 +376,31 @@ describe('一轮一张卡：工具调用归在它那一轮的结论名下', () =
     expect(screen.getByText('执行完成')).toBeTruthy()
   })
 
-  it('任务结束后仍没有终稿的轮，组头说明它没有结论', () => {
+  it('任务结束后仍没有终稿的轮，身份行写明它没有结论', () => {
     const s = useConversationStore.getState()
     s.ingest(toolCallMsg(1, 'executor'))
     s.ingest(toolResultMsg(2, 'executor'))
     render(<TimelineThread {...unfiltered} />)
     expect(screen.getByText('未产出结论')).toBeTruthy()
+  })
+
+  // 任务结束后没有终稿的轮再也等不到结论：回到它发生的位置，不落到「任务完成」之后；
+  // 任务在跑时它是正在做的事，排在最后
+  it('任务结束后没有终稿的轮回到它发生的位置，任务在跑时排在最后', () => {
+    const s = useConversationStore.getState()
+    s.ingest(toolCallMsg(1, 'executor'))
+    s.ingest({
+      seq: 2,
+      role: 'assistant',
+      kind: 'event',
+      ...base,
+      metadata: { kind: 'task_status', status: 'completed', rounds: 1, findings: 0 } as TimelineEventMeta,
+    } as Message)
+    const before = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    const { rerender } = render(<TimelineThread {...unfiltered} />)
+    expect(before(screen.getByText('未产出结论'), screen.getByText('任务完成'))).toBe(true)
+    rerender(<TimelineThread {...unfiltered} active />)
+    expect(before(screen.getByText('任务完成'), screen.getByText('推理中'))).toBe(true)
   })
 })
 

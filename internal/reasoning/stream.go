@@ -3,9 +3,13 @@
 //   - 增量按 agent × 通道双桶合批（150ms 窗口）经 convstream 实时广播——不持久化，
 //     丢帧无害。通道分 two lanes：thinking（模型内部 CoT，先流）与 text
 //     （ReAct thought 正文，后流），前端分两个展示区（思考折叠区 + 正文打字机）；
+//   - Step 一步推理落定（模型写完这一步、执行它调起的工具之前）落 conversation message
+//     （kind=event + metadata{kind:step, agent_name, round_id, step_id, thinking}，正文为消息内容）
+//     并广播：这一步的工具过程事件（见 cognition/timeline.go）带同一个 step_id，时间线据它把
+//     「想了什么 → 为此调了哪些工具」排在一起；
 //   - Done 终稿落 conversation message（kind=event + metadata{kind:reasoning,
 //     agent_name, round_id, thinking}）并广播——PG 是断线重连的真相源，前端收到终态即清空
-//     该 agent 的活动气泡。round_id 把终稿与本轮的工具过程事件（见 cognition/timeline.go）归到一轮。
+//     该 agent 的活动气泡。round_id 把终稿与本轮的步、工具过程事件归到一轮。
 //
 // 认知循环四个 agent 并发思考，Stream 按 agent 分桶合批、保序广播；
 // conversationID 为空（纯后台扫描）时整体 no-op。
@@ -31,7 +35,7 @@ import (
 // 封顶 Redis/SSE 帧率（4 agent 并发 × 逐 token 帧会打爆实时通道）。
 const flushInterval = 150 * time.Millisecond
 
-// maxSummaryRunes 是终稿落库的长度上限（正文与思考各自截断）：planner 终稿可能
+// maxSummaryRunes 是一步、一轮终稿落库的长度上限（正文与思考各自截断）：planner 终稿可能
 // 是完整 JSON 动作清单、思考可能长达数千 token，时间线只需要可读的过程与结论。
 const maxSummaryRunes = 4000
 
@@ -40,9 +44,6 @@ const maxSummaryRunes = 4000
 // 人读形态（已知协议在解析边界叙述）；协议原文的完整保存在 llm_invocation
 // （审计面），时间线不重复携带。
 type Round struct {
-	// ID 是这一轮的标识，Done 从本轮运行的 ctx 上取（见 BeginRound）：时间线据它把
-	// 本轮的工具过程事件归到这条终稿名下。空 = 不在任何一轮里，终稿不写这个键。
-	ID        string
 	Summary   string
 	Thinking  string
 	InTokens  int
@@ -50,13 +51,11 @@ type Round struct {
 	LatencyMs int64
 }
 
-// Tap 是单个 agent 的输出流出口。Delta 记正文增量（ReAct thought）；
-// ThinkingDelta 记扩展思考增量；Done 结束当前一轮——
-// Round 携带终稿与用量（落库 + 广播，前端据此清空气泡并渲染用量 chip）。
-// 三者并发安全。
+// Tap 是单个 agent 的输出流出口：它就是那个 agent 每次运行的讲述者（runtime.Narrator：正文与
+// 扩展思考的增量、每一步落定），另加 Done 结束当前一轮——Round 携带终稿与用量（落库 + 广播，
+// 前端据此清空气泡并渲染用量 chip）。全部方法并发安全。
 type Tap interface {
-	Delta(chunk string)
-	ThinkingDelta(chunk string)
+	runtime.Narrator
 	// Done 结束当前一轮。ctx 是这一轮运行的 ctx：只从它取轮次标识，落库与广播仍用流
 	// 自己的 ctx——终稿是前端清空气泡的信号，不随这一轮被取消而丢。
 	Done(ctx context.Context, round Round)
@@ -243,8 +242,8 @@ type agentTap struct {
 	agent string
 }
 
-// Delta 记一段正文增量，等待合批窗口发布。
-func (t agentTap) Delta(chunk string) {
+// TextDelta 记一段正文增量，等待合批窗口发布。
+func (t agentTap) TextDelta(chunk string) {
 	if chunk == "" || t.s.conversationID == "" {
 		return
 	}
@@ -263,58 +262,73 @@ func (t agentTap) ThinkingDelta(chunk string) {
 	t.s.mu.Unlock()
 }
 
-// Done 结束当前一轮：先冲刷该 agent 的待发增量（保序），再落终态消息并广播。整个过程排在
-// 发布序列里（见 publishMu）：正在发出的那批增量一定先于终态到达。
-// 终稿为空时仍落一条终态——终态帧是前端清空气泡的信号，不可省。
+// Step 落下一步推理：先冲刷该 agent 的待发增量（保序），再落这一步的消息并广播——这一步的
+// 增量已经发完，前端收到它即可把活动气泡里这一步的内容换成落了库的这一条。这一步既没写正文
+// 也没有思考时不落：它的工具照样带着步标识，时间线上按步归组，只是这一步前面没有文字。
+func (t agentTap) Step(ctx context.Context, step runtime.Step) {
+	if t.s.conversationID == "" || (step.Text == "" && step.Thinking == "") {
+		return
+	}
+	fields := map[string]any{
+		"kind":     "step",
+		"step_id":  step.ID,
+		"thinking": textx.TruncateRunes(step.Thinking, maxSummaryRunes, "…（截断）"),
+	}
+	t.publishSettled(ctx, "step", step.Text, fields)
+}
+
+// Done 结束当前一轮：先冲刷该 agent 的待发增量（保序），再落终态消息并广播。终稿为空时仍落
+// 一条终态——终态帧是前端清空气泡的信号，不可省。思考原文与用量随 metadata 携带（前端终态
+// 卡以折叠区呈现思考、以 chip 呈现 token/耗时），正文以消息内容呈现。
 func (t agentTap) Done(ctx context.Context, round Round) {
 	if t.s.conversationID == "" {
 		return
 	}
-	round.ID = RoundID(ctx)
+	fields := map[string]any{
+		"kind":       "reasoning",
+		"thinking":   textx.TruncateRunes(round.Thinking, maxSummaryRunes, "…（截断）"),
+		"in_tokens":  round.InTokens,
+		"out_tokens": round.OutTokens,
+		"latency_ms": round.LatencyMs,
+	}
+	t.publishSettled(ctx, "reasoning", round.Summary, fields)
+}
+
+// publishSettled 落一条落定的消息（一步或一轮的终稿）并广播：先冲刷该 agent 的待发增量，整个
+// 过程排在发布序列里（见 publishMu）——正在发出的那批增量一定先于它到达。ctx 是这一轮运行的
+// ctx，只从它取轮次标识；落库与广播用自己的时限，不沿用流的生命周期：流关闭之后才落定的照样
+// 落库（终态帧是前端清空气泡的信号），库卡住时也不把这一轮的 agent 一直挂住。
+func (t agentTap) publishSettled(ctx context.Context, what, content string, fields map[string]any) {
+	fields["agent_name"] = t.agent
+	if id := RoundID(ctx); id != "" {
+		fields["round_id"] = id
+	}
+	meta, err := json.Marshal(fields)
+	if err != nil {
+		t.s.logger.Warn().Err(err).Str("agent", t.agent).Str("what", what).Msg("时间线元数据序列化失败")
+		return
+	}
+
 	t.s.publishMu.Lock()
 	defer t.s.publishMu.Unlock()
 	t.s.mu.Lock()
 	buf := t.s.pending[t.agent]
 	delete(t.s.pending, t.agent)
 	t.s.mu.Unlock()
-
 	if buf != nil {
 		t.s.publishLane(t.agent, buf)
 	}
-	t.publishFinal(round)
-}
 
-// publishFinal 落库并广播终态 reasoning 消息（思考原文与用量随 metadata 携带，
-// 前端终态卡以折叠区呈现思考、以 chip 呈现 token/耗时，正文以消息 Content 呈现）。
-func (t agentTap) publishFinal(round Round) {
-	fields := map[string]any{
-		"kind":       "reasoning",
-		"agent_name": t.agent,
-		"thinking":   textx.TruncateRunes(round.Thinking, maxSummaryRunes, "…（截断）"),
-		"in_tokens":  round.InTokens,
-		"out_tokens": round.OutTokens,
-		"latency_ms": round.LatencyMs,
-	}
-	if round.ID != "" {
-		fields["round_id"] = round.ID
-	}
-	meta, err := json.Marshal(fields)
-	if err != nil {
-		t.s.logger.Warn().Err(err).Str("agent", t.agent).Msg("reasoning 元数据序列化失败")
-		return
-	}
-	// 落库与广播用自己的时限，不沿用流的生命周期：流关闭之后才结束的一轮照样落库（终态帧是
-	// 前端清空气泡的信号），库卡住时也不把这一轮的 agent 一直挂住。
-	ctx, cancel := context.WithTimeout(context.Background(), finalWriteTimeout)
+	writeCtx, cancel := context.WithTimeout(context.Background(), finalWriteTimeout)
 	defer cancel()
-	msg, err := t.s.writer.AppendMessage(ctx, t.s.conversationID,
-		conversation.RoleAssistant, conversation.KindEvent, textx.TruncateRunes(round.Summary, maxSummaryRunes, "…（截断）"), meta)
+	msg, err := t.s.writer.AppendMessage(writeCtx, t.s.conversationID,
+		conversation.RoleAssistant, conversation.KindEvent, textx.TruncateRunes(content, maxSummaryRunes, "…（截断）"), meta)
 	if err != nil {
-		t.s.logger.Warn().Err(err).Str("agent", t.agent).Msg("reasoning 终稿落库失败（气泡清理将延迟到重连）")
+		t.s.logger.Warn().Err(err).Str("agent", t.agent).Str("what", what).Msg("时间线消息落库失败（气泡清理将延迟到重连）")
 		return
 	}
-	if err := t.s.pub.PublishMessage(ctx, t.s.conversationID, msg); err != nil {
-		t.s.logger.Warn().Err(err).Str("agent", t.agent).Msg("reasoning 终态广播失败（重连补历史可见）")
+	if err := t.s.pub.PublishMessage(writeCtx, t.s.conversationID, msg); err != nil {
+		t.s.logger.Warn().Err(err).Str("agent", t.agent).Str("what", what).Msg("时间线消息广播失败（重连补历史可见）")
 	}
 }
 

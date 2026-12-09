@@ -70,4 +70,23 @@ describe('ToolCallCard', () => {
     expect(screen.queryByText('执行中…')).toBeNull()
     expect(container.querySelector('.animate-spin')).toBeNull()
   })
+
+  it('有结果时收起态显示耗时与结果预览（空白折叠、超长截断）', () => {
+    const { rerender } = render(<Show tool="command_run" args="" result={{ text: 'a\n\n  b   c', durationMs: 16400, err: '' }} />)
+    expect(screen.getByText('16.4s')).toBeTruthy()
+    expect(screen.getByText('a b c')).toBeTruthy()
+    rerender(<Show tool="command_run" args="" result={{ text: 'x'.repeat(200), durationMs: 120, err: '' }} />)
+    expect(screen.getByText('120ms')).toBeTruthy()
+    expect(screen.getByText(/…$/)).toBeTruthy()
+  })
+
+  it('展开后输出为 JSON 时按缩进排开；失败的显示错误', async () => {
+    const user = userEvent.setup()
+    const { container, rerender } = render(<Show tool="x" args="" result={{ text: '{"ok":true}', durationMs: 1, err: '' }} />)
+    await user.click(screen.getByText('x'))
+    expect(screen.getByText(/"ok": true/)).toBeTruthy()
+    rerender(<Show tool="x" args="" result={{ text: '', durationMs: 1, err: 'boom' }} />)
+    expect(container.querySelector('[data-card="tool-call"]')?.getAttribute('data-error')).toBe('true')
+    expect(screen.getByText('错误')).toBeTruthy()
+  })
 })

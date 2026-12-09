@@ -168,20 +168,13 @@ func (e *Engine) buildReActConfigWithMonitoring(
 	)
 
 	// 构建配置，包含收回检查（由 watchOwnership 后台侦测置位）
-	// 思考流（nil=不流式）：方法值不能从 nil 接口取，先守卫。
-	var onThoughtDelta, onThinkingDelta func(string)
-	if e.thoughts != nil {
-		onThoughtDelta = e.thoughts.Delta
-		onThinkingDelta = e.thoughts.ThinkingDelta
-	}
 	config := &runtime.ReActConfig{
 		Objective:                  objective,
 		SystemPrompt:               systemPrompt,
 		LLMProvider:                provider,
 		MaxIterations:              e.maxIt,
-		MaxConsecutiveToolFailures: 10, // 连续工具失败止损阈值（单机制：runtime 内置，执行链路容忍中档）
-		OnThoughtDelta:             onThoughtDelta,
-		OnThinkingDelta:            onThinkingDelta,
+		MaxConsecutiveToolFailures: 10,         // 连续工具失败止损阈值（单机制：runtime 内置，执行链路容忍中档）
+		Narrator:                   e.thoughts, // 讲述过程（nil = 不讲述）
 		Temperature:                0.7,
 		MessageModifierChain:       runtime.NewCompactionChain(e.contextBudget(ctx), "executor", e.distiller, e.compactionTimeouts),
 		ToolOutputWindowBytes:      e.toolOutputWindowBytes,

@@ -14,8 +14,8 @@ interface ConversationState {
   lastSeq: number
   // 流式活动气泡：按 agent 分道（认知循环四 agent 并发思考 + 聊天助手）。
   // liveStreams 是 agent → 双通道缓冲；liveOrder 记录首现序（渲染保序）。
-  // 道 = agent_name（delta 帧携带；聊天助手为 assistant），终态消息到达即清对应道：
-  // agent 推理道由 kind=reasoning 终态清、聊天道由 assistant 完整消息清。
+  // 道 = agent_name（delta 帧携带；聊天助手为 assistant），落定的消息到达即清对应道：
+  // agent 推理道由它落定的一步（kind=step）或一轮终稿（kind=reasoning）清、聊天道由 assistant 完整消息清。
   liveStreams: Record<string, LaneBuffers>
   liveOrder: string[]
   // 「正在思考」占位：用户消息发出 → 首个 AI 信号（增量帧或 assistant 消息落地）
@@ -28,13 +28,14 @@ interface ConversationState {
   reset(): void
 }
 
-// 终态消息清哪条道：agent 推理终态（metadata.kind=reasoning）清该 agent 的道，
-// 聊天助手完整回复（role=assistant 的普通消息）清 assistant 道。
+// 落定的消息清哪条道：agent 落定的一步（metadata.kind=step）或一轮终稿（kind=reasoning）清该 agent
+// 的道——那一步流式过的内容已作为这条消息落库，换由它在轮卡里呈现；聊天助手完整回复（role=assistant
+// 的普通消息）清 assistant 道。
 // 任务生命周期终态节点（task_status 的 completed/aborted/failed）清全部道——
 // 任务已结束，一切流式活动随之收场（停止后四 agent 的打字气泡不得残留；
 // 正常收敛时各道已被自己的终态清过，此处幂等兜底）。
 function clearedLane(m: Message): string | undefined {
-  if (m.metadata?.kind === 'reasoning') return m.metadata.agent_name || undefined
+  if (m.metadata?.kind === 'reasoning' || m.metadata?.kind === 'step') return m.metadata.agent_name || undefined
   if (m.kind === 'message' && m.role === 'assistant') return 'assistant'
   return undefined
 }

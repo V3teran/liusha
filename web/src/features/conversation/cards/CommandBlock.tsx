@@ -1,7 +1,7 @@
 import { Download, User } from 'lucide-react'
 import { attachmentDownloadUrl } from '@/api/attachments'
 import type { AttachmentRef } from '@/api/types'
-import { humanBytes, relativeTime, fullTime } from '@/lib/format'
+import { humanBytes, clockTime, fullTime } from '@/lib/format'
 import { CopyButton } from '@/components/CopyButton'
 import { TITLE_CLASS } from './CardHeader'
 
@@ -16,16 +16,16 @@ interface CommandBlockProps {
 
 export function CommandBlock({ content, createdAt, attachments, copied, onCopy }: CommandBlockProps) {
   return (
-    <div className="flex justify-end pb-5">
+    <div data-card="command" className="flex justify-end pb-6">
       <div className="flex w-full max-w-3xl flex-col items-end">
         <div className="flex w-full gap-3">
           <div className="w-full rounded-2xl rounded-tr-md bg-accent-soft px-4 py-2.5">
-            <div className={`mb-1 text-accent ${TITLE_CLASS}`}>指令</div>
+            <div className={`text-accent ${TITLE_CLASS}`}>指令</div>
             {content && (
-              <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-text">{content}</div>
+              <div className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-text">{content}</div>
             )}
             {attachments && attachments.length > 0 && (
-              <div className={content ? 'mt-2 flex flex-wrap gap-1.5' : 'flex flex-wrap gap-1.5'}>
+              <div className="mt-2 flex flex-wrap gap-1.5">
                 {attachments.map((a) => (
                   <a
                     key={a.path}
@@ -42,21 +42,22 @@ export function CommandBlock({ content, createdAt, attachments, copied, onCopy }
               </div>
             )}
           </div>
-          <span className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-accent/10">
-            <User className="h-5 w-5 text-accent" />
+          {/* 头像与智能体卡同尺寸（28/16），装饰性：块内已有「指令」 */}
+          <span aria-hidden className="flex h-7 w-7 flex-none items-center justify-center rounded-full bg-accent/10">
+            <User className="h-4 w-4 text-accent" />
           </span>
         </div>
-        <div className="mr-11 mt-1.5 flex items-center gap-2">
+        <div className="mr-10 mt-1.5 flex items-center gap-2">
           {createdAt && (
             <time
-              className="px-1 text-xs text-text-tertiary"
+              className="px-1 text-xs text-text-tertiary tabular-nums"
               dateTime={createdAt}
               title={fullTime(createdAt)}
             >
-              {relativeTime(createdAt)}
+              {clockTime(createdAt)}
             </time>
           )}
-          <CopyButton copied={copied} onClick={onCopy} />
+          <CopyButton copied={copied} onClick={onCopy} size="sm" />
         </div>
       </div>
     </div>

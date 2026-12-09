@@ -13,6 +13,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/conversation"
+	"github.com/V3teran/liusha/internal/framework/runtime"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
 )
@@ -318,5 +319,35 @@ func TestToolTimelineInterceptor_CarriesRoundID(t *testing.T) {
 	}
 	if _, ok := outside["round_id"]; ok {
 		t.Fatalf("不在轮里的事件不应带标识, got %v", outside)
+	}
+}
+
+// 工具过程事件带调起它的那一步的标识：与那一步的思考（step 消息）同一个 step_id，时间线据它把
+// 「想了什么 → 为此调了哪些工具」排在一起。不在任何一步里的调用不写这个键。
+func TestToolTimelineInterceptor_CarriesStepID(t *testing.T) {
+	w := &fakeTimelineWriter{}
+	interceptor := newToolTimelineEvents(w, &fakeTimelinePub{}, zerolog.Nop()).interceptor("conv-1")
+	next := registry.ExecuteFunc(func(_ context.Context, _ registry.Tool, _ []byte) (registry.ToolResult, error) {
+		return registry.ToolResult{Output: "观测原文"}, nil
+	})
+	round := reasoning.BeginRound(WithAgent(context.Background(), "executor"))
+	if _, err := interceptor(runtime.WithStepID(round, "step-1"), echoTool{}, []byte(`{}`), next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := interceptor(round, echoTool{}, []byte(`{}`), next); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"step-1", "step-1", ""} {
+		var ev map[string]any
+		if err := json.Unmarshal(w.metas[i], &ev); err != nil {
+			t.Fatalf("事件 %d 解析: %v", i, err)
+		}
+		got, has := ev["step_id"]
+		switch {
+		case want == "" && has:
+			t.Fatalf("不在任何一步里的事件不应带步标识, got %v", ev)
+		case want != "" && got != want:
+			t.Fatalf("事件 %d 应带步标识 %q, got %v", i, want, got)
+		}
 	}
 }

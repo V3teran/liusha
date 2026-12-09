@@ -11,6 +11,8 @@ import {
   relativeTime,
   shortDateTime,
   clockDuration,
+  shortDuration,
+  shortTokens,
 } from './format'
 
 describe('format', () => {
@@ -152,5 +154,23 @@ describe('clockDuration', () => {
 
   it('负数按 0 算', () => {
     expect(clockDuration(-5)).toBe('0秒')
+  })
+})
+
+// 卡片小标签：一轮推理与一次工具调用的耗时同一种写法，token 数同一种紧凑写法。
+describe('shortDuration / shortTokens', () => {
+  it('耗时按量级换单位', () => {
+    expect(shortDuration(0)).toBe('0ms')
+    expect(shortDuration(850)).toBe('850ms')
+    expect(shortDuration(16400)).toBe('16.4s')
+    expect(shortDuration(125000)).toBe('2m05s')
+    expect(shortDuration(3780000)).toBe('1h03m')
+  })
+
+  it('token 数按千、百万缩写', () => {
+    expect(shortTokens(0)).toBe('0')
+    expect(shortTokens(850)).toBe('850')
+    expect(shortTokens(15100)).toBe('15.1k')
+    expect(shortTokens(2300000)).toBe('2.3M')
   })
 })

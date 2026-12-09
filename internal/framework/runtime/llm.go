@@ -52,11 +52,11 @@ func (r *reactRuntime) callLLM(
 		request.Tools = r.convertToolsToLLMFormat()
 	}
 
-	// 调用 LLM：装配了思考增量回调时走流式（逐段回调 + 聚合出同构 Response），
+	// 调用 LLM：有讲述者时走流式（逐段交出增量 + 聚合出同构 Response），
 	// Provider 不支持流式则降级非流式 Complete。
 	var response llm.Response
 	var err error
-	if config.OnThoughtDelta != nil {
+	if config.Narrator != nil {
 		response, err = r.callLLMStreaming(ctx, config, request)
 	} else {
 		response, err = config.LLMProvider.Complete(ctx, request)
@@ -101,8 +101,8 @@ func (r *reactRuntime) convertToolsToLLMFormat() []llm.ToolSchema {
 	return tools
 }
 
-// callLLMStreaming 流式调用并聚合为完整响应：正文/思考增量分别即时回调
-// OnThoughtDelta / OnThinkingDelta（双通道分流），聚合口径与非流式一致
+// callLLMStreaming 流式调用并聚合为完整响应：正文/思考增量分别即时交给讲述者
+// （双通道分流），聚合口径与非流式一致
 // （framework CollectStream 单一事实源）。Provider 无流式能力时降级 Complete
 // （该轮无增量回调，整段思考经 llmResponse.Thinking 随终稿到达）。
 func (r *reactRuntime) callLLMStreaming(
@@ -113,12 +113,12 @@ func (r *reactRuntime) callLLMStreaming(
 	ch, err := config.LLMProvider.Stream(ctx, request)
 	if err != nil {
 		if errors.Is(err, llm.ErrStreamingUnsupported) {
-			// 降级不记日志：本轮 OnThought 仍有整段回调，行为面无感。
+			// 降级不记日志：这一步没有增量，整段内容照常随响应到达、Step 照常交出。
 			return config.LLMProvider.Complete(ctx, request)
 		}
 		return llm.Response{}, err
 	}
-	resp, err := llm.CollectStream(ctx, ch, config.OnThoughtDelta, config.OnThinkingDelta)
+	resp, err := llm.CollectStream(ctx, ch, config.Narrator.TextDelta, config.Narrator.ThinkingDelta)
 	if err != nil && llm.IsTransient(err) {
 		// 流已建立、消费途中遇可重试的瞬时故障（限流 / 过载 / 网络抖动）：已产出的
 		// 增量无法从通道回收，但本轮权威消息历史在成功前尚未写入，整体改走非流式

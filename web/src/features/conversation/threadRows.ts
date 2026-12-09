@@ -1,6 +1,6 @@
 import type { Message } from '@/api/types'
 import { KNOWN_AGENTS } from '@/lib/agentColor'
-import { classifyMessage, isCollapsibleTool } from './messageKind'
+import { classifyMessage, isRoundProcess } from './messageKind'
 
 // threadRows：把有序消息流整理成可渲染的「行」——TimelineThread（活动时间轴）消费这份整理结果，
 // 整理逻辑与渲染解耦，便于独立测试。
@@ -8,21 +8,22 @@ import { classifyMessage, isCollapsibleTool } from './messageKind'
 // 行有三种：
 //   - divider：按天插入的日期分隔；
 //   - msg：user / assistant / reasoning / task_status 各自一行。reasoning 是一个 agent 一轮的终稿，
-//     这一轮的工具过程事件（tool-call / tool-result）归在它名下（tools）：一张卡里先工具后结论；
-//   - round：终稿还没到的轮，只有工具过程事件——在途，或被中断后再没有终稿。排在全部 msg 行之后。
+//     这一轮的过程（每一步的思考 step 与它调起的工具 tool-call / tool-result）归在它名下（process）：
+//     一张卡里一步一步往下——想了什么、为此调了哪些工具——最后才是结论（按步分组见 groupSteps）；
+//   - round：终稿还没到的轮，只有过程——在途，或被中断后再没有终稿。排在全部 msg 行之后。
 //
-// 工具事件怎样找到自己那一轮：
+// 过程事件怎样找到自己那一轮：
 //   - 带轮次标识（round_id）：与终稿的标识相同，精确归组。同一 agent 会并行跑多轮（执行者的几个
 //     动作、评估者的几条验证），只凭先后顺序分不清；
 //   - 不带（标识上线之前落库的）：归同一 agent 的下一条终稿。
 //
-// reasoning 行带 step（本次用户指令内的全局推理步号，每条 user 消息重置——一次指令=一个计数周期）。
+// reasoning 行带 round（本次用户指令内的推理轮号，每条 user 消息重置——一次指令=一个计数周期）。
 
-export type RoundRow = { kind: 'round'; key: string; agent: string; tools: Message[] }
+export type RoundRow = { kind: 'round'; key: string; agent: string; process: Message[] }
 
 export type ThreadRow =
   | { kind: 'divider'; key: string; label: string }
-  | { kind: 'msg'; key: number; msg: Message; step?: number; tools?: Message[] }
+  | { kind: 'msg'; key: number; msg: Message; round?: number; process?: Message[] }
   | RoundRow
 
 // dayKey/dayLabel 由调用方注入（避免 lib 循环依赖 format 的时间格式细节耦合到此纯逻辑）。
@@ -34,8 +35,8 @@ export interface ThreadRowDeps {
 export function buildThreadRows(messages: Message[], deps: ThreadRowDeps): ThreadRow[] {
   const out: ThreadRow[] = []
   let lastDay = ''
-  let step = 0
-  // 等终稿来领的工具事件
+  let round = 0
+  // 等终稿来领的过程事件
   const waiting = new Map<string, Message[]>()
   const collect = (key: string, m: Message) => waiting.set(key, [...(waiting.get(key) ?? []), m])
   const take = (key: string): Message[] => {
@@ -46,47 +47,93 @@ export function buildThreadRows(messages: Message[], deps: ThreadRowDeps): Threa
 
   for (const m of messages) {
     const tag = classifyMessage(m)
-    if (isCollapsibleTool(tag)) {
+    if (isRoundProcess(tag)) {
       collect(m.metadata?.round_id || 'agent:' + (m.metadata?.agent_name ?? ''), m)
       continue
     }
-    if (m.role === 'user') step = 0 // 用户指令边界：追加 = 新指令 = 新计数周期
+    if (m.role === 'user') round = 0 // 用户指令边界：追加 = 新指令 = 新计数周期
     const day = deps.dayKey(m.created_at)
     if (day && day !== lastDay) {
       out.push({ kind: 'divider', key: 'day-' + day, label: deps.dayLabel(m.created_at) })
       lastDay = day
     }
-    let stepNo: number | undefined
-    let tools: Message[] | undefined
+    let roundNo: number | undefined
+    let process: Message[] | undefined
     if (tag === 'reasoning') {
-      step += 1
-      stepNo = step
+      round += 1
+      roundNo = round
       // 终稿先领走不带标识、一直等它的那些，再领走与自己同一轮的
       const own = [...take('agent:' + (m.metadata?.agent_name ?? '')), ...take(m.metadata?.round_id ?? '')]
-      if (own.length) tools = own.sort((a, b) => a.seq - b.seq)
+      if (own.length) process = own.sort((a, b) => a.seq - b.seq)
     }
-    out.push(tools ? { kind: 'msg', key: m.seq, msg: m, step: stepNo, tools } : { kind: 'msg', key: m.seq, msg: m, step: stepNo })
+    out.push(process ? { kind: 'msg', key: m.seq, msg: m, round: roundNo, process } : { kind: 'msg', key: m.seq, msg: m, round: roundNo })
   }
 
   // 没有终稿来领的轮：按首个事件的出现顺序排在最后
   const open = [...waiting.values()].sort((a, b) => a[0].seq - b[0].seq)
-  for (const tools of open) {
-    out.push({ kind: 'round', key: roundKey(tools), agent: tools[0].metadata?.agent_name ?? '', tools })
+  for (const process of open) {
+    out.push({ kind: 'round', key: roundKey(process), agent: process[0].metadata?.agent_name ?? '', process })
   }
   return out
 }
 
-/** 一轮的折叠组的标识：取自这一轮的工具事件本身，这一轮从「在途」变成「已出终稿」时不变——展开状态跟着它走。 */
-export function roundKey(tools: Message[]): string {
-  return 'tools-' + (tools[0]?.metadata?.round_id || tools[0]?.seq)
+/**
+ * 把终稿没到的轮（buildThreadRows 排在最后）挪回它们发生的位置：排在首个过程事件之后出现的第一条
+ * 行之前。任务结束之后用——那时它们再也等不到终稿，不是「正在做的事」，排在最后会落到「任务完成」
+ * 之后。
+ */
+export function placeRounds(rows: ThreadRow[]): ThreadRow[] {
+  const rounds = rows.filter((r): r is RoundRow => r.kind === 'round')
+  if (rounds.length === 0) return rows
+  const out: ThreadRow[] = rows.filter((r) => r.kind !== 'round')
+  for (const round of rounds) {
+    const first = round.process[0]?.seq ?? 0
+    const at = out.findIndex((r) => r.kind === 'msg' && r.msg.seq > first)
+    if (at < 0) out.push(round)
+    else out.splice(at, 0, round)
+  }
+  return out
+}
+
+/** 一轮的标识：取自这一轮的过程事件本身，这一轮从「在途」变成「已出终稿」时不变——卡与展开状态跟着它走。 */
+export function roundKey(process: Message[]): string {
+  return 'tools-' + (process[0]?.metadata?.round_id || process[0]?.seq)
+}
+
+/** 一轮里的一步：模型这一步写下的思考（没写就没有），与它为此调起的工具。 */
+export interface StepGroup {
+  /** 折叠组的标识：步的标识；没有步标识的过程事件（标识上线之前、循环之外执行的调用）共用一组 */
+  key: string
+  thought?: Message
+  tools: Message[]
+}
+
+/**
+ * 把一轮的过程按步分组，组按首个事件的先后排列：一步的思考在它的工具之前落库，组内思考在上、
+ * 工具在下。没有步标识的过程事件归同一组——标识上线之前的轮只有这一组，照旧是一组工具调用。
+ */
+export function groupSteps(process: Message[]): StepGroup[] {
+  const groups = new Map<string, StepGroup>()
+  for (const m of process) {
+    const id = m.metadata?.step_id
+    const key = id ? 'step-' + id : roundKey(process)
+    let g = groups.get(key)
+    if (!g) {
+      g = { key, tools: [] }
+      groups.set(key, g)
+    }
+    if (classifyMessage(m) === 'step') g.thought = m
+    else g.tools.push(m)
+  }
+  return [...groups.values()]
 }
 
 /**
  * 行的作者：reasoning 归产出它的智能体，聊天回答归 assistant，坐实的发现归坐实它的评估者；
  * 其余（人的消息、任务状态、引导回执）没有作者。
  *
- * 只认这三种而不看一切过程事件：工具事件的 agent_name 是「谁调的」，它们的归属在整理成行时
- * 已经归进各自的那一轮（见 buildThreadRows），不单独成行。
+ * 只认这三种而不看一切过程事件：步与工具事件的归属在整理成行时已经归进各自的那一轮（见
+ * buildThreadRows），不单独成行。
  */
 export function authorOf(msg: Message): string {
   const tag = classifyMessage(msg)
@@ -154,7 +201,7 @@ export function agentActivity(rows: ThreadRow[]): AgentActivity[] {
     if (!name) continue
     const a = activityOf(name)
     a.count += 1
-    if (r.tools) a.toolCalls += r.tools.filter((t) => t.metadata?.kind === 'tool_call').length
+    if (r.process) a.toolCalls += r.process.filter((t) => t.metadata?.kind === 'tool_call').length
   }
   // 不在登记表里的同为一个名次，稳定排序保持它们的首现顺序
   return [...entries.values()].sort((a, b) => knownRank(a.name) - knownRank(b.name))

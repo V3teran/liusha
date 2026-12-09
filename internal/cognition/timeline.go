@@ -1,6 +1,6 @@
 // timeline.go 工具过程事件：每次工具调用/结果落会话时间线并实时广播——
-// 对话框可见「agent 正在对目标做什么」（调用 → 观测），与思考流（在想什么）
-// 互补构成完整过程面。错误随 tool_result 内联（err 字段），失败一眼可见。
+// 对话框可见「agent 正在对目标做什么」（调用 → 观测），与每一步的思考（为什么这么做，见
+// reasoning.Stream 的 Step）互补构成完整过程面。错误随 tool_result 内联（err 字段），失败一眼可见。
 
 package cognition
 
@@ -16,6 +16,7 @@ import (
 	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/convstream"
+	"github.com/V3teran/liusha/internal/framework/runtime"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
 )
@@ -66,15 +67,16 @@ func (e *toolTimelineEvents) interceptor(conversationID string) registry.Interce
 		// 会把 result 配到 A 的卡上。事件内联身份后消费端按 ID 精确配对。
 		callID := uuid.NewString()
 		// round_id 把事件归到 agent 的当前一轮（与那一轮的终稿同一个标识）：同一 agent
-		// 并行多轮时，时间线只凭先后顺序分不清事件属于哪一轮。
-		roundID := reasoning.RoundID(ctx)
-		e.emit(ctx, conversationID, withRoundID(map[string]any{
+		// 并行多轮时，时间线只凭先后顺序分不清事件属于哪一轮。step_id 再把它归到调起它的
+		// 那一步（与那一步的思考同一个标识）：一轮里先想、再为此调工具，一步一步往下走。
+		where := position{round: reasoning.RoundID(ctx), step: runtime.StepID(ctx)}
+		e.emit(ctx, conversationID, where.mark(map[string]any{
 			"kind":       "tool_call",
 			"call_id":    callID,
 			"agent_name": agent,
 			"tool_name":  t.Name(),
 			"args":       windowEventRunes(string(args)),
-		}, roundID))
+		}))
 
 		start := time.Now()
 		res, err := next(ctx, t, args)
@@ -85,7 +87,7 @@ func (e *toolTimelineEvents) interceptor(conversationID string) registry.Interce
 		} else if err != nil {
 			errMsg = err.Error()
 		}
-		event := withRoundID(map[string]any{
+		event := where.mark(map[string]any{
 			"kind":        "tool_result",
 			"call_id":     callID,
 			"agent_name":  agent,
@@ -93,7 +95,7 @@ func (e *toolTimelineEvents) interceptor(conversationID string) registry.Interce
 			"result":      windowEventRunes(res.Output),
 			"duration_ms": time.Since(start).Milliseconds(),
 			"err":         windowEventRunes(errMsg),
-		}, roundID)
+		})
 		// 让运行挂起的调用（须人批准）没有执行：结果事件带上 suspended，数「执行过几次」的一方
 		// （剧本断言）据此把它排除
 		if len(res.Suspend) > 0 {
@@ -104,11 +106,18 @@ func (e *toolTimelineEvents) interceptor(conversationID string) registry.Interce
 	}
 }
 
-// withRoundID 在 roundID 非空时写进事件：不在任何一轮里的调用（没有 BeginRound 的
-// 调用方）不写这个键——时间线上它按 agent 与先后顺序归组。
-func withRoundID(event map[string]any, roundID string) map[string]any {
-	if roundID != "" {
-		event["round_id"] = roundID
+// position 是一次工具调用在时间线上的位置：属于哪一轮、哪一步。
+type position struct{ round, step string }
+
+// mark 把位置写进事件，没有的不写：不在任何一轮里的调用（没有 BeginRound 的调用方）时间线上
+// 按 agent 与先后顺序归组；不在任何一步里的调用（循环之外执行的，如人批准之后补做的那一次）
+// 在它那一轮里单独成组。
+func (p position) mark(event map[string]any) map[string]any {
+	if p.round != "" {
+		event["round_id"] = p.round
+	}
+	if p.step != "" {
+		event["step_id"] = p.step
 	}
 	return event
 }

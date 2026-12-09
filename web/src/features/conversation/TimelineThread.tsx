@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Brain, ChevronDown } from 'lucide-react'
+import { Brain } from 'lucide-react'
 import type { Message } from '@/api/types'
 import { useConversationStore } from '@/stores/conversation'
 import { dayKey, dayLabel } from '@/lib/format'
@@ -10,18 +10,20 @@ import {
   filterByAgent,
   inFlightToolCalls,
   pairToolResults,
-  roundKey,
+  placeRounds,
 } from './threadRows'
 import { classifyMessage } from './messageKind'
 import { useTypewriter } from '@/hooks/useTypewriter'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { AgentCard } from './AgentCard'
 import { AgentFilter } from './AgentFilter'
-import { StepTools } from './StepTools'
+import { RoundSteps } from './RoundSteps'
 import { useExpansion } from './useExpansion'
 import { CommandBlock } from './cards/CommandBlock'
-import { ReplyBlock } from './cards/ReplyBlock'
-import { ReasoningCard, RoundHeader } from './cards/ReasoningCard'
+import { CardHeader } from './cards/CardHeader'
+import { Markdown } from './cards/Markdown'
+import { LiveText, ReasoningCard, RoundHeader } from './cards/ReasoningCard'
+import { Fold, OpenFold } from './Fold'
 import { FindingCard } from './cards/FindingCard'
 import { TaskStatusCard } from './cards/TaskStatusCard'
 import { SteeringCard } from './cards/SteeringCard'
@@ -29,15 +31,18 @@ import { ApprovalCard } from './cards/ApprovalCard'
 
 const ROW_DEPS = { dayKey, dayLabel }
 
+/** 卡上「复制」复制的正文：一轮的结论、聊天的回答；别的卡没有可复制的正文。 */
 function cardCopyText(r: { msg: Message }): string | undefined {
-  if (classifyMessage(r.msg) === 'reasoning') return r.msg.metadata?.text || r.msg.content
+  const tag = classifyMessage(r.msg)
+  if (tag === 'reasoning') return r.msg.metadata?.text || r.msg.content
+  if (tag === 'assistant') return r.msg.content
   return undefined
 }
 
 /**
- * 对话的执行轨迹：消息流整理成「行」后自上而下渲染。一个智能体的一轮是一张卡——身份、这一轮的
- * 工具调用（折叠）、结论——已出终稿的轮按终稿先后排列。终稿还没到的轮同样一轮一张卡（卡里
- * 只有工具组），放在最后，出终稿后挪到它在消息流里的位置：在途时就并进同一智能体的一张卡、
+ * 对话的执行轨迹：消息流整理成「行」后自上而下渲染。一个智能体的一轮是一张卡——身份、一步一步的
+ * 过程（每步先是思考、再是为此调起的工具）、结论——已出终稿的轮按终稿先后排列。终稿还没到的轮
+ * 同样一轮一张卡（卡里只有已落定的各步），放在最后，出终稿后挪到它在消息流里的位置：在途时就并进同一智能体的一张卡、
  * 出了终稿再拆开，几轮并行时先合后分，对不上「一轮一张卡」。流式思考按智能体合道，分不清
  * 属于哪一轮，单独成卡排在它们之后。
  *
@@ -46,7 +51,7 @@ function cardCopyText(r: { msg: Message }): string | undefined {
 
 /** 排在最后、还没有终稿的卡：在途的一轮，或一个智能体的流式思考道。 */
 type PendingCard =
-  | { kind: 'round'; key: string; agent: string; tools: Message[] }
+  | { kind: 'round'; key: string; agent: string; process: Message[] }
   | { kind: 'stream'; agent: string }
 export function TimelineThread({
   active,
@@ -82,21 +87,25 @@ export function TimelineThread({
     return agents.filter((name) => present.has(name))
   }, [agents, activity])
 
-  // 已出终稿的行
-  const settled = useMemo(() => filterByAgent(rows, selected).filter((r) => r.kind !== 'round'), [rows, selected])
-  // 终稿还没到的轮一轮一张卡，按首个工具事件的先后；流式思考道跟在它们后面
+  // 按消息流排的行。任务在跑时，终稿还没到的轮是正在做的事，排在最后（见 pending）；任务结束后
+  // 它们再也等不到终稿，回到自己发生的位置
+  const settled = useMemo(() => {
+    const visible = filterByAgent(rows, selected)
+    return active ? visible.filter((r) => r.kind !== 'round') : placeRounds(visible)
+  }, [rows, selected, active])
+  // 在途的轮一轮一张卡，按首个过程事件的先后；流式思考道跟在它们后面
   const pending = useMemo(() => {
     const cards: PendingCard[] = []
-    for (const r of rows) {
+    for (const r of active ? rows : []) {
       if (r.kind === 'round' && (selected.length === 0 || selected.includes(r.agent))) {
-        cards.push({ kind: 'round', key: r.key, agent: r.agent, tools: r.tools })
+        cards.push({ kind: 'round', key: r.key, agent: r.agent, process: r.process })
       }
     }
     for (const lane of liveOrder) {
       if (selected.length === 0 || selected.includes(lane)) cards.push({ kind: 'stream', agent: lane })
     }
     return cards
-  }, [rows, liveOrder, selected])
+  }, [rows, liveOrder, selected, active])
   const activityCount = settled.filter((r) => r.kind !== 'divider').length + pending.length
 
   const nearBottom = useCallback(() => {
@@ -149,6 +158,14 @@ export function TimelineThread({
     stickToBottom()
   }, [liveOrder, liveStreams, active, stickToBottom])
 
+  // 没有终稿的一轮：在途（任务在跑）或没等到结论就结束了（任务已结束）。身份行写明它走到哪了
+  const renderRound = (key: string, agent: string, process: Message[]) => (
+    <AgentCard key={key} agentName={agent}>
+      <RoundHeader agentName={agent} phase={active ? 'live' : 'unconcluded'} />
+      <RoundSteps process={process} expansion={expansion} runningSeqs={runningTools} pairs={toolPairs} ended={!active} />
+    </AgentCard>
+  )
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {activity.length > 0 && <AgentFilter agents={activity} value={selected} onChange={onAgentsChange} />}
@@ -163,9 +180,10 @@ export function TimelineThread({
         onScroll={onScroll}
       >
         {settled.map((r) => {
+          if (r.kind === 'round') return renderRound(r.key, r.agent, r.process)
           if (r.kind === 'divider') {
             return (
-              <div key={r.key} className="ml-[26px] my-2.5 flex items-center gap-3 text-xs text-text-secondary">
+              <div key={r.key} className="ml-10 my-2.5 flex items-center gap-3 text-xs text-text-secondary">
                 <span className="h-px flex-1 bg-border" />
                 <span className="flex-shrink-0 font-mono tracking-wide">{r.label}</span>
                 <span className="h-px flex-1 bg-border" />
@@ -201,7 +219,7 @@ export function TimelineThread({
             // 坐实的发现 → 系统节点，按严重度着色。它带着评估者的 agent_name 只因为经评估者坐实：
             // 套上 agent 卡会顶着一个「评估」的头像，看起来像评估者的发言
             return (
-              <div key={r.key} className="pb-6 pl-10">
+              <div key={r.key} className="max-w-4xl pb-6 pl-10">
                 <FindingCard
                   summary={typeof r.msg.metadata?.summary === 'string' ? r.msg.metadata.summary : ''}
                   severity={typeof r.msg.metadata?.severity === 'string' ? r.msg.metadata.severity : 'info'}
@@ -221,38 +239,48 @@ export function TimelineThread({
               createdAt={r.msg.created_at}
               copied={copiedKey === String(r.msg.seq)}
               onCopy={copyText ? () => copy(String(r.msg.seq), copyText) : undefined}
-              copyText={copyText}
             >
               {tag === 'assistant' ? (
+                // 聊天回答与一轮同构：身份 → 内部思考（折叠）→ 正文
                 <>
-                  <ThinkingFold text={r.msg.metadata?.thinking} />
-                  <ReplyBlock content={r.msg.content} agentName={name} />
+                  <CardHeader agentName={name} action="答复" />
+                  <div className="mt-2.5 flex flex-col gap-1.5">
+                    {typeof r.msg.metadata?.thinking === 'string' && r.msg.metadata.thinking.trim() !== '' && (
+                      <Fold
+                        icon={Brain}
+                        label="内部思考"
+                        text={r.msg.metadata.thinking}
+                        foldKey={`msg-${r.msg.seq}:thinking`}
+                        expansion={expansion}
+                      />
+                    )}
+                    <Markdown content={r.msg.content} className="text-text" />
+                  </div>
                 </>
               ) : (
-                // 一轮由外到内：身份 → 做了什么（工具调用）→ 想了什么 → 得出什么。
-                // 工具调用是得出这一条结论的一步，所以排在它自己的结论之前
+                // 一轮由外到内：身份 → 一步一步（想了什么 → 为此调了哪些工具）→ 得出什么
                 <>
                   <RoundHeader
                     agentName={name}
-                    step={r.step}
+                    round={r.round}
                     inTokens={r.msg.metadata?.in_tokens}
                     outTokens={r.msg.metadata?.out_tokens}
                     latencyMs={r.msg.metadata?.latency_ms}
                   />
-                  {r.tools && (
-                    <StepTools
-                      tools={r.tools}
-                      foldKey={roundKey(r.tools)}
-                      expansion={expansion}
-                      runningSeqs={runningTools}
-                      pairs={toolPairs}
-                      ended={!active}
-                    />
-                  )}
-                  <ReasoningCard
-                    text={r.msg.metadata?.text || r.msg.content}
-                    thinking={r.msg.metadata?.thinking || undefined}
-                    agentName={name}
+                  <RoundSteps
+                    process={r.process ?? []}
+                    expansion={expansion}
+                    runningSeqs={runningTools}
+                    pairs={toolPairs}
+                    ended={!active}
+                    conclusion={
+                      <ReasoningCard
+                        text={r.msg.metadata?.text || r.msg.content}
+                        thinking={r.msg.metadata?.thinking}
+                        foldKey={`msg-${r.msg.seq}`}
+                        expansion={expansion}
+                      />
+                    }
                   />
                 </>
               )}
@@ -260,17 +288,17 @@ export function TimelineThread({
           )
         })}
 
+        {/* 指令发出、还没有任何回应：谁来回应此刻还不知道（聊天回答或下发成任务），不带头像，
+            只占住回应将出现的位置（与智能体卡的气泡同一左缘、同一个样子） */}
         {thinking && (
-          <div className="flex justify-start pb-5" role="status" aria-live="polite" data-thinking-node>
-            <div className="flex w-full max-w-3xl flex-col items-start">
-              <div className="flex items-center gap-2.5 rounded-2xl rounded-tl-md bg-surface-2 px-4 py-3">
-                <span className="flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-text-tertiary [animation-delay:0ms]" />
-                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-text-tertiary [animation-delay:160ms]" />
-                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-text-tertiary [animation-delay:320ms]" />
-                </span>
-                <span className="text-sm text-text-secondary">正在思考…</span>
-              </div>
+          <div className="pb-6 pl-10" role="status" aria-live="polite" data-thinking-node>
+            <div className="inline-flex items-center gap-2.5 rounded-xl rounded-tl-md bg-surface px-4 py-3">
+              <span className="flex items-center gap-1" aria-hidden>
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-text-tertiary [animation-delay:0ms]" />
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-text-tertiary [animation-delay:160ms]" />
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-text-tertiary [animation-delay:320ms]" />
+              </span>
+              <span className="text-sm text-text-secondary">正在思考…</span>
             </div>
           </div>
         )}
@@ -279,21 +307,10 @@ export function TimelineThread({
             它不是 live region，逐字增量不会被播报，读屏按需浏览即可。 */}
         {pending.map((c) =>
           c.kind === 'round' ? (
-            // 在途的卡里只有工具组、还没有文字身份：头像带名字
-            <AgentCard key={c.key} agentName={c.agent} nameAvatar>
-              <StepTools
-                tools={c.tools}
-                foldKey={c.key}
-                expansion={expansion}
-                runningSeqs={runningTools}
-                pairs={toolPairs}
-                ended={!active}
-                unconcluded={!active}
-              />
-            </AgentCard>
+            renderRound(c.key, c.agent, c.process)
           ) : (
             <div key={`live-${c.agent}`} data-live-node>
-              <AgentCard agentName={c.agent} nameAvatar>
+              <AgentCard agentName={c.agent}>
                 <StreamedThought agentName={c.agent} lane={liveStreams[c.agent]} />
               </AgentCard>
             </div>
@@ -315,47 +332,16 @@ export function TimelineThread({
   )
 }
 
-function ThinkingStream({ text }: { text: string | unknown }) {
-  // useTypewriter 必须无条件调用（Rules of Hooks——text 由空变非空时 hook 数量
-  // 不能变化），由 hasText 决定渲染与否。
-  const hasText = !!text && typeof text === 'string' && text.trim() !== ''
-  const typed = useTypewriter(hasText ? (text as string) : '')
-  return (
-    <div className="mb-2 rounded-lg border border-border/60 bg-background/40">
-      <div className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-text-secondary">
-        <Brain className="h-3 w-3" />
-        <span>深度思考中…</span>
-      </div>
-      {/* 可滚动区域须能用键盘聚焦滚动（WCAG 2.1.1） */}
-      <div
-        tabIndex={0}
-        role="region"
-        aria-label="深度思考内容"
-        className="max-h-40 overflow-y-auto px-2.5 pb-2 text-xs leading-relaxed text-text-secondary/90 whitespace-pre-wrap"
-      >
-        {typed}
-      </div>
-    </div>
-  )
+/** 正在流式写的内部思考：开着的折叠，写完落定后换成收起的那一个。 */
+function ThinkingStream({ text }: { text: string }) {
+  const typed = useTypewriter(text)
+  return <OpenFold icon={Brain} label="内部思考" status="思考中…" text={typed} />
 }
 
-function ThinkingFold({ text }: { text?: string | unknown }) {
-  if (!text || typeof text !== 'string' || text.trim() === '') return null
-  return (
-    <details className="group mb-2 self-start rounded-lg border border-border/60 bg-background/40">
-      <summary className="flex cursor-pointer select-none items-center gap-1.5 px-2.5 py-1.5 text-xs text-text-secondary">
-        <Brain className="h-3 w-3" />
-        <span>内部思考</span>
-        <ChevronDown className="h-3 w-3 transition-transform group-open:rotate-180" />
-      </summary>
-      <div className="max-h-56 overflow-y-auto px-3 pb-2.5 text-xs leading-relaxed text-text-secondary/90 whitespace-pre-wrap">
-        {text}
-      </div>
-    </details>
-  )
-}
-
-/** 智能体正在流式输出的思考：卡内先是在途的工具调用，再是流式的正文。 */
+/**
+ * 智能体正在流式输出的这一步：身份行在最前，其后是还在写的内部思考，再是还在写的正文——与落定的
+ * 卡同一个骨架、同一套间距，落定时只是换成收起的折叠与定稿的正文。
+ */
 function StreamedThought({
   agentName,
   lane,
@@ -364,18 +350,17 @@ function StreamedThought({
   lane: { thinking: string; text: string }
 }) {
   const typed = useTypewriter(lane.text)
-  // 聊天回答与任务 agent 的流式道同构：先思考道后正文。
   return (
     <>
-      {lane.thinking ? <ThinkingStream text={lane.thinking} /> : null}
       {agentName === 'assistant' ? (
-        <ReplyBlock content={typed} agentName={agentName} />
+        <CardHeader agentName={agentName} action="答复" />
       ) : (
-        <>
-          <RoundHeader agentName={agentName} streaming />
-          <ReasoningCard text={typed} agentName={agentName} streaming />
-        </>
+        <RoundHeader agentName={agentName} phase="live" />
       )}
+      <div className="mt-2.5 flex flex-col gap-1.5">
+        {lane.thinking.trim() !== '' && <ThinkingStream text={lane.thinking} />}
+        <LiveText text={typed} agentName={agentName} />
+      </div>
     </>
   )
 }

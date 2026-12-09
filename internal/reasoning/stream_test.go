@@ -12,6 +12,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/conversation"
+	"github.com/V3teran/liusha/internal/framework/runtime"
 )
 
 // fakePub 记录全部广播调用（增量帧与终态帧），供断言合批与保序。
@@ -72,9 +73,9 @@ func TestStream_FlushCoalescesPerAgent(t *testing.T) {
 	exec := s.TapFor("executor")
 	planner := s.TapFor("planner")
 
-	exec.Delta("探")
-	exec.Delta("测目标")
-	planner.Delta("规划中")
+	exec.TextDelta("探")
+	exec.TextDelta("测目标")
+	planner.TextDelta("规划中")
 
 	s.flush()
 
@@ -96,7 +97,7 @@ func TestStream_DoneFlushesAndPersists(t *testing.T) {
 	s, pub, w := newTestStream("c1")
 	tap := s.TapFor("executor")
 
-	tap.Delta("思考片段")
+	tap.TextDelta("思考片段")
 	tap.Done(context.Background(), Round{Summary: "本轮结论", Thinking: "思考终稿", InTokens: 120, OutTokens: 80, LatencyMs: 2500})
 
 	if len(pub.deltas) != 1 || pub.deltas[0].text != "思考片段" {
@@ -136,7 +137,7 @@ func TestStream_DoneFlushesAndPersists(t *testing.T) {
 func TestStream_DisabledWhenNoConversation(t *testing.T) {
 	s, pub, w := newTestStream("")
 	tap := s.TapFor("executor")
-	tap.Delta("x")
+	tap.TextDelta("x")
 	tap.Done(context.Background(), Round{Summary: "y"})
 	s.flush()
 	s.Close()
@@ -149,7 +150,7 @@ func TestStream_DisabledWhenNoConversation(t *testing.T) {
 // Close：冲刷残留增量后停止。
 func TestStream_CloseFlushesPending(t *testing.T) {
 	s, pub, _ := newTestStream("c1")
-	s.TapFor("monitor").Delta("巡查")
+	s.TapFor("monitor").TextDelta("巡查")
 	s.Close()
 	if len(pub.deltas) != 1 || pub.deltas[0].text != "巡查" {
 		t.Fatalf("Close 应冲刷残留增量, got %+v", pub.deltas)
@@ -178,11 +179,11 @@ func TestStream_FlushDoesNotAmplifyAcrossCycles(t *testing.T) {
 	s, pub, _ := newTestStream("c1")
 	tap := s.TapFor("monitor")
 
-	tap.Delta("第1周期")
+	tap.TextDelta("第1周期")
 	s.flush()
-	tap.Delta("第2周期")
+	tap.TextDelta("第2周期")
 	s.flush()
-	tap.Delta("第3周期")
+	tap.TextDelta("第3周期")
 	s.flush()
 
 	if len(pub.deltas) != 3 {
@@ -205,7 +206,7 @@ func TestStream_DualChannelThinkingAndText(t *testing.T) {
 
 	tap.ThinkingDelta("先想")
 	tap.ThinkingDelta("一步")
-	tap.Delta("后说")
+	tap.TextDelta("后说")
 	s.flush()
 
 	if len(pub.deltas) != 2 {
@@ -346,7 +347,7 @@ func TestStream_FinalNeverOvertakesInFlightDeltas(t *testing.T) {
 		pending: map[string]*laneBuffer{}, ctx: context.Background(),
 	}
 	tap := s.TapFor("executor")
-	tap.Delta("半句")
+	tap.TextDelta("半句")
 
 	flushed := make(chan struct{})
 	go func() { s.flush(); close(flushed) }()
@@ -371,4 +372,35 @@ func TestStream_FinalNeverOvertakesInFlightDeltas(t *testing.T) {
 	if got := strings.Join(pub.seq, ","); got != "delta,final" {
 		t.Fatalf("终态帧应在已取走的增量之后发布，得 %s", got)
 	}
+}
+
+// 一步推理落定时落一条 step 消息：正文是消息内容，带思考、轮次与步标识；落之前先冲刷这个
+// agent 的待发增量（保序）。既没写正文也没有思考的一步不落——它的工具照样带步标识。
+func TestStream_StepPersistsBeforeItsTools(t *testing.T) {
+	s, pub, w := newTestStream("c1")
+	ctx := BeginRound(context.Background())
+	tap := s.TapFor("executor")
+	tap.TextDelta("先看两处")
+	tap.Step(ctx, runtime.Step{ID: "step-1", Text: "先看两处", Thinking: "要确认入口"})
+	tap.Step(ctx, runtime.Step{ID: "step-2"})
+
+	if len(w.appended) != 1 {
+		t.Fatalf("应只落一条 step 消息（空的一步不落），got %d", len(w.appended))
+	}
+	if w.appended[0].Content != "先看两处" {
+		t.Fatalf("step 正文应为消息内容, got %q", w.appended[0].Content)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(w.metas[0], &meta); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]any{"kind": "step", "agent_name": "executor", "step_id": "step-1", "thinking": "要确认入口", "round_id": RoundID(ctx)} {
+		if meta[k] != want {
+			t.Fatalf("metadata[%s] = %v, want %v（%v）", k, meta[k], want, meta)
+		}
+	}
+	if len(pub.deltas) != 1 || pub.deltas[0].text != "先看两处" {
+		t.Fatalf("落 step 之前应先冲刷这个 agent 的增量, got %v", pub.deltas)
+	}
+	s.Close()
 }

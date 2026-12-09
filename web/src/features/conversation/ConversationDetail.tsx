@@ -238,16 +238,18 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
             )}
           </div>
           <div className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+            {/* 顶栏的几项同一种写法：浅色的标签，深色等宽的数值 */}
             {startedAt && (
-              <span className="font-mono text-xs text-text-secondary" title={`发起于 ${fullTime(startedAt)}`}>
-                发起 {fullTime(startedAt)}
+              <span className="inline-flex items-baseline gap-1.5 text-xs">
+                <span className="text-text-secondary">发起</span>
+                <span className="font-mono text-text tabular-nums">{fullTime(startedAt)}</span>
               </span>
             )}
             <span className="inline-flex items-center gap-2.5">
               {usage && tokenTotal > 0 && (
                 <span className="inline-flex flex-wrap items-center gap-x-3.5 gap-y-1">
                   <span className="inline-flex items-baseline gap-1.5 text-xs" title={tokenTip}>
-                    <span className="text-text-secondary">tokens</span>
+                    <span className="text-text-secondary">用量</span>
                     <span className="font-mono text-text">
                       <TokenPair inTokens={usage.tokens.in} outTokens={usage.tokens.out} cachedTokens={usage.tokens.cached} />
                     </span>

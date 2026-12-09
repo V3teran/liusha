@@ -15,10 +15,10 @@ export type MessageRole = 'user' | 'assistant'
  * 小写 snake_case 键（后端手工 map 序列化，JSON 惯例）
  */
 // TimelineEventMeta 是会话时间线事件消息（kind=event）的 metadata 载荷：
-// 按 kind 分族消费（reasoning/tool_call/tool_result/task_status/finding/steering），
+// 按 kind 分族消费（reasoning/step/tool_call/tool_result/task_status/finding/steering），
 // 各卡片只读自己族的字段。
 export interface TimelineEventMeta {
-  kind: 'reasoning' | 'tool_call' | 'tool_result' | 'task_status' | 'finding' | 'steering' | string
+  kind: 'reasoning' | 'step' | 'tool_call' | 'tool_result' | 'task_status' | 'finding' | 'steering' | string
   status: string // task_status：任务生命周期状态（dispatched/completed/aborted/failed/paused/resumed）
   rounds: number // task_status/completed：推理轮数（与卡片「第 N 轮」同口径：一个智能体的一次运行=一轮）
   findings: number // task_status/completed：坐实发现数（晋升 result 的主张，中性领域词）
@@ -37,9 +37,10 @@ export interface TimelineEventMeta {
   host: string // finding：目标主机
   target: string // finding：目标定位（URL/路径等）
   text: string // reasoning 的推理文字（已知协议在后端解析边界转人读叙述；原文在 模型调用页按调用可查）
-  thinking: string // 模型扩展思考终稿（metadata.thinking，折叠区展示）
+  thinking: string // reasoning/step：这一轮最后一步 / 这一步的模型扩展思考（折叠区展示）
   agent_name: string // 产出该事件的 agent 名（planner/executor/evaluator/monitor；聊天助手为 assistant）
-  round_id?: string // reasoning/tool_call/tool_result：所属的轮（一次 agent 运行）的标识，同一轮的终稿与工具事件相同；标识上线之前的事件没有
+  round_id?: string // reasoning/step/tool_call/tool_result：所属的轮（一次 agent 运行）的标识，同一轮的终稿、步与工具事件相同；标识上线之前的事件没有
+  step_id?: string // step/tool_call/tool_result：所属的一步（模型想一步、为此调工具）的标识，一步的思考与它调起的工具相同；循环之外执行的调用与标识上线之前的事件没有
   in_tokens: number // reasoning：本轮 LLM 输入 token 累计
   out_tokens: number // reasoning：本轮 LLM 输出 token 累计
   latency_ms: number // reasoning：本轮墙钟耗时(ms)
@@ -51,10 +52,6 @@ export interface TimelineEventMeta {
 }
 
 /**
- * SSE 消息帧
- * 字段名与后端 json tag 一致（snake_case，见 httpapi 各响应构造点）
- */
-/**
  * 附件引用（后端 internal/attachment.Ref 镜像）：path 是工作区相对斜杠路径，
  * 下载走 /api/workspaces/raw，agent 侧路径由后端按挂载点拼装。
  */
@@ -64,6 +61,10 @@ export interface AttachmentRef {
   path: string
 }
 
+/**
+ * SSE 消息帧
+ * 字段名与后端 json tag 一致（snake_case，见 httpapi 各响应构造点）
+ */
 export interface Message {
   seq: number // 主键：会话内稳定顺序键
   conversation_id: string
