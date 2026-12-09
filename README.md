@@ -11,7 +11,7 @@
 需要自己准备 PostgreSQL 17+（带 pgvector 扩展）和 Redis，渗透工具装在本机。Linux：
 
 ```bash
-VERSION=0.19.1  # x-release-please-version
+VERSION=0.20.0  # x-release-please-version
 curl -fLO https://github.com/V3teran/liusha/releases/download/v${VERSION}/liusha_${VERSION}_linux_amd64.tar.gz
 tar -xzf liusha_${VERSION}_linux_amd64.tar.gz && cd liusha_${VERSION}_linux_amd64
 cp .env.example .env && chmod 600 .env   # 填密钥和 LIUSHA_POSTGRES_URL、LIUSHA_REDIS_URL
@@ -23,7 +23,7 @@ macOS 下载 `darwin_arm64`（Intel 机型 `darwin_amd64`），步骤一样。
 Windows 需要先装 Git for Windows（智能体的命令按 sh 执行）：
 
 ```powershell
-$VERSION = "0.19.1"  # x-release-please-version
+$VERSION = "0.20.0"  # x-release-please-version
 Invoke-WebRequest -OutFile liusha.zip "https://github.com/V3teran/liusha/releases/download/v$VERSION/liusha_${VERSION}_windows_amd64.zip"
 Expand-Archive liusha.zip .; cd "liusha_${VERSION}_windows_amd64"
 Copy-Item .env.example .env   # 填密钥和 LIUSHA_POSTGRES_URL、LIUSHA_REDIS_URL
@@ -35,7 +35,7 @@ Copy-Item .env.example .env   # 填密钥和 LIUSHA_POSTGRES_URL、LIUSHA_REDIS_
 ### 单镜像
 
 ```bash
-git clone --branch v0.19.1 https://github.com/V3teran/liusha.git && cd liusha  # x-release-please-version
+git clone --branch v0.20.0 https://github.com/V3teran/liusha.git && cd liusha  # x-release-please-version
 make single-build
 cp .env.example .env    # 填密钥
 mkdir -p ~/data/liusha && cp internal/config/config.yaml ~/data/liusha/
@@ -45,7 +45,7 @@ make single-run
 ### 多镜像
 
 ```bash
-git clone --branch v0.19.1 https://github.com/V3teran/liusha.git && cd liusha  # x-release-please-version
+git clone --branch v0.20.0 https://github.com/V3teran/liusha.git && cd liusha  # x-release-please-version
 cp .env.example .env    # 填密钥
 mkdir -p ~/data/liusha && cp internal/config/config.yaml ~/data/liusha/
 docker compose up -d --build

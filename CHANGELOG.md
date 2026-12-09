@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.20.0](https://github.com/V3teran/liusha/compare/v0.19.1...v0.20.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* **task:** 任务接口的 step_count 字段改名 round_count，时间线上任务状态节点的 metadata 不再有 stop_reason 与 steps、改为 ending 与 rounds（存量节点由迁移 0286 自动换算），自己写了脚本或对接了这两处的调用方按新名读。
+* **planner:** 任务接口的 abort_reason 字段移除，改为 ending（结束原因）与 ending_note（结束说明），task 表的 abort_reason 列随迁移 0283 改名为 ending_note。监察者出厂工具名单新增 graph_read；自定义过监察者工具名单的部署需自行加上，否则收尾复核无从核对事实。
+
+### 新功能
+
+* **agent:** 每轮最多步数可以设为不限 ([575a232](https://github.com/V3teran/liusha/commit/575a232bd0d18b3fd8bb76962cf77dfcab267689))
+* **conversation:** 对话里一轮的过程按步呈现，各类卡片排成同一套骨架 ([490aae0](https://github.com/V3teran/liusha/commit/490aae0c78c092e9805654ab350135beeb72cacf))
+* **planner:** 收尾逐条交代、经监察者复核，任务结束给出结算 ([9507df4](https://github.com/V3teran/liusha/commit/9507df464f1e2ec906b08a82cb6e2e45a12bec75))
+* **runner:** 一轮只按步数封顶，评估者与执行者同宽同上限 ([cc87091](https://github.com/V3teran/liusha/commit/cc8709118349681ea871e8493cb83ac278c354d3))
+
+
+### 问题修复
+
+* **task:** 结束状态条按任务记下的结束原因写，步数改称轮数 ([8cbe98a](https://github.com/V3teran/liusha/commit/8cbe98a5a3017102873729d776328f62b6f79205))
+* **ui:** 查不到、没权限的请求不再重试，少等一轮 ([6af772d](https://github.com/V3teran/liusha/commit/6af772d7f5df30f83d014a4e391bef9fbf9b0cde))
+* **ui:** 输入法选词时的回车不再当成发送或确认改名 ([3242431](https://github.com/V3teran/liusha/commit/3242431d227473e7e1707cd116a138755331a193))
+
 ## [0.19.1](https://github.com/V3teran/liusha/compare/v0.19.0...v0.19.1) (2026-12-08)
 
 
