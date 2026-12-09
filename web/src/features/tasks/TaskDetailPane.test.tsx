@@ -13,6 +13,17 @@ vi.mock('@/api/tasks', () => ({
   getTaskUsage: vi.fn(),
 }))
 
+vi.mock('@/api/explorationgraph', () => ({
+  getTaskSettlement: vi.fn(async () => ({
+    results: 1,
+    leads: { moot: 2 },
+    directions: { reached: 1 },
+    hypotheses: null,
+    disputed: [{ id: 'l9', statement: '上传目录可写', kind: 'moot', reason: '目标已有答案', objection: '目标要查全，这条还没走过' }],
+    outstanding: { leads: [], directions: [{ id: 'd1', statement: '查文件上传' }], hypotheses: [], actions: [] },
+  })),
+}))
+
 const usageOf = (over: Partial<TaskUsage> = {}): TaskUsage => ({
   tokens: { in: 0, out: 0, cached: 0 },
   llm_calls: 0,
@@ -63,7 +74,8 @@ function makeTask(overrides: Partial<TaskSummary> = {}): TaskSummary {
     tokens_out: 0,
     created_at: '2026-01-01T00:00:00Z',
     ended_at: null,
-    abort_reason: '',
+    ending: '',
+    ending_note: '',
     ...overrides,
   }
 }
@@ -169,14 +181,42 @@ describe('TaskDetailPane 运行中引导', () => {
     expect(screen.getByText('任务已结束，可在对话中续接')).toBeTruthy()
   })
 
-  it('已终止的任务显示终止原因，其它状态不显示', () => {
+  it('结束的任务显示结束原因与说明，进行中的不显示', () => {
     const { unmount } = renderPane(
-      makeTask({ status: 'aborted', ended_at: '2026-01-01T01:00:00Z', abort_reason: '任务运行超时（timeout）' }),
+      makeTask({ status: 'aborted', ended_at: '2026-01-01T01:00:00Z', ending: 'timeout', ending_note: 'context_cancelled' }),
     )
-    expect(screen.getByText('终止原因')).toBeTruthy()
-    expect(screen.getByText('任务运行超时（timeout）')).toBeTruthy()
+    expect(screen.getByText('结束原因')).toBeTruthy()
+    expect(screen.getByText('运行超时')).toBeTruthy()
+    expect(screen.getByText('context_cancelled')).toBeTruthy()
     unmount()
-    renderPane(makeTask({ status: 'completed', ended_at: '2026-01-01T01:00:00Z' }))
-    expect(screen.queryByText('终止原因')).toBeNull()
+    // 规划收尾的说明是规划者的收尾理由：单独一行，悬停看全文
+    const converged = renderPane(
+      makeTask({ status: 'completed', ended_at: '2026-01-01T01:00:00Z', ending: 'converged', ending_note: '目标要的产品与版本已坐实' }),
+    )
+    expect(screen.getByText('规划收尾')).toBeTruthy()
+    expect(screen.getByTitle('目标要的产品与版本已坐实').textContent).toBe('目标要的产品与版本已坐实')
+    converged.unmount()
+    const budget = renderPane(makeTask({ status: 'completed', ended_at: '2026-01-01T01:00:00Z', ending: 'budget' }))
+    expect(screen.getByText('动作预算用尽')).toBeTruthy()
+    budget.unmount()
+    renderPane(makeTask({ status: 'active' }))
+    expect(screen.queryByText('结束原因')).toBeNull()
+  })
+
+  it('结算列出关闭的结局与遗留的事', async () => {
+    renderPane(makeTask({ status: 'completed', ended_at: '2026-01-01T01:00:00Z', ending: 'budget' }))
+    expect(await screen.findByText('遗留的方向（1）')).toBeTruthy()
+    expect(screen.getByText('查文件上传')).toBeTruthy()
+    expect(screen.getByText('已关闭的线索：已无必要 2')).toBeTruthy()
+    expect(screen.getByText('已关闭的方向：达成 1')).toBeTruthy()
+  })
+
+  // 监察者提过异议、规划者坚持关闭的逐条列出：关的是什么，双方各自的说法分两行，交给人判断
+  it('结算列出有争议的关闭与监察者的异议', async () => {
+    renderPane(makeTask({ status: 'completed', ended_at: '2026-01-01T01:00:00Z', ending: 'converged' }))
+    expect(await screen.findByText('监察者有异议的关闭（1）')).toBeTruthy()
+    expect(screen.getByText('上传目录可写')).toBeTruthy()
+    expect(screen.getByText('规划者（已无必要）：目标已有答案')).toBeTruthy()
+    expect(screen.getByText('监察者：目标要查全，这条还没走过')).toBeTruthy()
   })
 })

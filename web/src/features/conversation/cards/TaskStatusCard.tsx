@@ -37,18 +37,20 @@ function statusShape(md: TimelineEventMeta): StatusShape {
 const STOP_REASON_LABELS: Record<string, string> = {
   task_terminated: '手动终止',
   context_cancelled: '执行被取消',
-  task_converged: '目标收敛',
+  task_converged: '规划收尾',
   action_budget_reached: '达到动作上限',
   agent_failed: '智能体故障',
 }
 
-// 报告字段行：completed/aborted 携 steps/findings 与停止原因，failed 携 reason。
-// stop_reason 有映射才渲染（未知值原样展示，宁多一字不瞒一况）。
+// 报告字段行：completed/aborted 携 steps/findings、停止原因与遗留数，failed 携 reason。
+// stop_reason 有映射才渲染（未知值原样展示，宁多一字不瞒一况）。遗留是结束时还没交代的事——
+// 停下来不等于做完了，「任务完成」后面要看得见还剩几件（清单在任务详情的结算里）。
 function reportFields(md: TimelineEventMeta): string[] {
   const parts: string[] = []
   if (md.steps && md.steps > 0) parts.push(`${md.steps} 步`)
   if (md.findings !== undefined && md.findings > 0) parts.push(`${md.findings} 个发现`)
   if (md.stop_reason) parts.push(STOP_REASON_LABELS[md.stop_reason] ?? md.stop_reason)
+  if (md.outstanding && md.outstanding > 0) parts.push(`遗留 ${md.outstanding} 件`)
   if (md.reason) parts.push(md.reason)
   return parts
 }

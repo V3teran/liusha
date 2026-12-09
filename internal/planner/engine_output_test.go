@@ -44,7 +44,7 @@ func TestParsePlanningResponse_CapsUrgentToOne(t *testing.T) {
 	}
 }
 
-// 缺 should_continue 的 JSON 是解析失败（可重试），不再被读成「停止探索」把任务收掉。
+// 缺 should_continue 的 JSON 是解析失败（可重试），不再被读成「收尾」把任务收掉。
 func TestParsePlanningResponse_RequiresShouldContinue(t *testing.T) {
 	e := NewEngine(nil, zerolog.Nop())
 

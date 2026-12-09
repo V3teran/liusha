@@ -136,7 +136,7 @@ type Observation struct {
 
 	// 以下四项是 hypothesis（待验证主张）专属，事实不带（createObservationNode 按类别约束）。
 
-	// Priority：主张的优先级（low/medium/high/critical），与图级 Priority 同一概念。
+	// Priority：主张的优先级（info/low/medium/high/critical），与图级 Priority 同一概念。
 	Priority string `json:"priority,omitempty"`
 
 	// Impact：主张为真时的影响与波及面（中性因果陈述）。

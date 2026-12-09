@@ -293,7 +293,8 @@ func taskSummaryJSON(sm task.Summary) gin.H {
 		"tokens_out":           sm.TokensOut,
 		"created_at":           sm.CreatedAt,
 		"ended_at":             sm.EndedAt,
-		"abort_reason":         sm.AbortReason,
+		"ending":               sm.Ending,
+		"ending_note":          sm.EndingNote,
 	}
 }
 

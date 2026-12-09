@@ -35,6 +35,7 @@ type fakeExplorationGraph struct {
 	edges         []explorationgraph.Edge
 	verifications []explorationgraph.Verification
 	approvals     map[string]approval.Request
+	settlement    explorationgraph.Settlement
 	gotTask       string
 	gotLimit      int
 }
@@ -56,6 +57,11 @@ func (m *fakeExplorationGraph) ListVerificationsByTask(_ context.Context, taskID
 func (m *fakeExplorationGraph) NodeApprovals(_ context.Context, taskID string) (map[string]approval.Request, error) {
 	m.gotTask = taskID
 	return m.approvals, nil
+}
+
+func (m *fakeExplorationGraph) Settlement(_ context.Context, taskID string) (explorationgraph.Settlement, error) {
+	m.gotTask = taskID
+	return m.settlement, nil
 }
 
 func newGraphServer(graph *fakeExplorationGraph) http.Handler {
@@ -244,6 +250,42 @@ func TestConversationGraphRoutesRemoved(t *testing.T) {
 	for _, p := range []string{"/exploration/graph", "/exploration/verifications"} {
 		if w := getAuthed(t, h, "/api/conversations/"+graphTaskID+p); w.Code != http.StatusNotFound {
 			t.Errorf("%s 应已删除（404），得 %d", p, w.Code)
+		}
+	}
+}
+
+// 结算属于任务：按任务 ID 直接取；还没交代的事给空数组而不是 null。
+func TestGetTaskSettlement(t *testing.T) {
+	graph := &fakeExplorationGraph{settlement: explorationgraph.Settlement{
+		Results:     1,
+		Directions:  map[string]int{"moot": 2},
+		Outstanding: explorationgraph.Outstanding{Leads: []explorationgraph.SettlementItem{{ID: "l1", Statement: "还有一条路"}}},
+	}}
+	w := getAuthed(t, newGraphServer(graph), "/api/tasks/"+graphTaskID+"/exploration/settlement")
+	if w.Code != http.StatusOK {
+		t.Fatalf("状态码 %d：%s", w.Code, w.Body.String())
+	}
+	if graph.gotTask != graphTaskID {
+		t.Errorf("按任务取结算，得 %q", graph.gotTask)
+	}
+	var got struct {
+		Results     int                               `json:"results"`
+		Directions  map[string]int                    `json:"directions"`
+		Disputed    []explorationgraph.SettlementItem `json:"disputed"`
+		Outstanding map[string][]explorationgraph.SettlementItem
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Results != 1 || got.Directions["moot"] != 2 || len(got.Outstanding["leads"]) != 1 {
+		t.Errorf("结算内容不对：%s", w.Body.String())
+	}
+	if got.Disputed == nil {
+		t.Errorf("disputed 应为空数组：%s", w.Body.String())
+	}
+	for _, key := range []string{"directions", "hypotheses", "actions"} {
+		if list, ok := got.Outstanding[key]; !ok || list == nil {
+			t.Errorf("outstanding.%s 应为空数组：%s", key, w.Body.String())
 		}
 	}
 }

@@ -24,6 +24,8 @@ type ExplorationGraphAPI interface {
 	ListVerificationsByTask(ctx context.Context, taskID string, limit int) ([]explorationgraph.Verification, error)
 	// NodeApprovals 读任务里有过审批的节点各自最近一次的审批，按节点 ID 索引。
 	NodeApprovals(ctx context.Context, taskID string) (map[string]approval.Request, error)
+	// Settlement 结算任务：各类事项的结局与还没交代的事（见 explorationgraph.Settlement）。
+	Settlement(ctx context.Context, taskID string) (explorationgraph.Settlement, error)
 }
 
 // TaskReader 读任务行（*task.Store 满足）。任务名下资源的接口据此区分「任务不存在」（404）
@@ -117,6 +119,37 @@ func getTaskGraphHandler(tasks TaskReader, graph ExplorationGraphAPI) gin.Handle
 		}
 		c.JSON(http.StatusOK, GraphResponse{Nodes: outNodes, Edges: edges})
 	}
+}
+
+// getTaskSettlementHandler 处理 GET /tasks/:id/exploration/settlement：任务的结算——每一件进过账
+// 的事各自落到了哪里，还有哪些没有交代。任务进行中也可以读（此刻的账）。
+func getTaskSettlementHandler(tasks TaskReader, graph ExplorationGraphAPI) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !requireTask(c, tasks) {
+			return
+		}
+		st, err := graph.Settlement(c.Request.Context(), c.Param("id"))
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		c.JSON(http.StatusOK, settlementJSON(st))
+	}
+}
+
+// settlementJSON 把结算序列化成 wire 形状：空清单给空数组而不是 null，前端不必判空。
+func settlementJSON(st explorationgraph.Settlement) explorationgraph.Settlement {
+	for _, list := range []*[]explorationgraph.SettlementItem{
+		&st.Outstanding.Leads, &st.Outstanding.Directions, &st.Outstanding.Hypotheses, &st.Outstanding.Actions,
+	} {
+		if *list == nil {
+			*list = []explorationgraph.SettlementItem{}
+		}
+	}
+	if st.Disputed == nil {
+		st.Disputed = []explorationgraph.SettlementItem{}
+	}
+	return st
 }
 
 // getTaskVerificationsHandler 处理 GET /tasks/:id/exploration/verifications?limit=：任务的验证

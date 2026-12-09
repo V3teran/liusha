@@ -23,6 +23,7 @@ export interface TimelineEventMeta {
   steps: number // task_status/completed：推理步数（与卡片步号同口径：一次 agent 推理=一步）
   findings: number // task_status/completed：坐实发现数（晋升 result 的主张，中性领域词）
   stop_reason: string // task_status/completed：收敛原因（控制面枚举，报告数据，时间线不渲染）
+  outstanding?: number // task_status/completed|aborted：结束时还没交代的事的件数（完整清单在任务的结算里）
   reason: string // task_status/aborted|failed：原因
   call_id: string // tool_call/tool_result：同一次工具调用的关联 ID（并发同名工具乱序完成时按它精确配对）
   tool_name: string // tool_call/tool_result：工具名
@@ -787,8 +788,12 @@ export interface TaskSummary {
   tokens_out: number // 累计 LLM 输出 tokens
   created_at: string
   ended_at: string | null
-  abort_reason: string // 终止原因（仅 aborted 有值）
+  ending: TaskEnding // 结束原因（进行中为空）：同是已完成，规划收敛与动作预算用尽是两种结局
+  ending_note: string // 结束原因的说明（出错的原因、超时的阶段……；可空）
 }
+
+/** 任务因何结束（与后端 task.Ending 同一词表）：converged / budget 落 completed，其余落 aborted；进行中为空 */
+export type TaskEnding = '' | 'converged' | 'budget' | 'timeout' | 'stopped' | 'failed' | 'retries' 
 
 export interface TaskListResponse {
   items: TaskSummary[]

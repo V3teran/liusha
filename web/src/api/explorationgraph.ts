@@ -20,10 +20,19 @@ export interface LeadSpec {
   potential: string
 }
 
-/** 线索被规划层关闭时记下的类别与理由 */
+/** 线索被规划层关闭时记下的类别与理由；objection 是监察者的异议（看过规划者的回应仍不同意） */
 export interface LeadClosure {
   kind: string
   reason: string
+  objection?: string
+}
+
+/** 方向被规划层关闭时记下的类别、理由与（达成时）支撑它的结果；objection 同 LeadClosure */
+export interface DirectionClosure {
+  kind: string
+  reason: string
+  results?: string[]
+  objection?: string
 }
 
 export interface GraphNode {
@@ -40,6 +49,8 @@ export interface GraphNode {
   lead?: LeadSpec
   /** 线索被规划层关闭时记下的类别与理由；没有 = 开着，或由跟进的结局推导关闭 */
   lead_closed?: LeadClosure
+  /** 方向（派生目标）专属：规划层关闭它时记下的类别与理由；没有 = 开着 */
+  direction_closed?: DirectionClosure
   /** action 专属：复杂度 */
   complexity?: string
   /** 主张的优先级（假设与结果）：渗透测试里即严重度。动作与目标没有 */
@@ -86,6 +97,36 @@ export interface Verification {
   evidence: unknown
   duration_ms: number
   created_at: string
+}
+
+/** 结算里的一件事：节点与它的陈述；有争议的关闭另带关闭的类别、理由与监察者的异议 */
+export interface SettlementItem {
+  id: string
+  statement: string
+  kind?: string
+  reason?: string
+  objection?: string
+}
+
+/** 任务的结算：各类事项的结局计数与还没交代的事（任务进行中读到的是此刻的账） */
+export interface Settlement {
+  results: number
+  /** 已关闭的线索 / 方向按关闭类别计数；已出圈的假设按验证结论计数 */
+  leads: Record<string, number> | null
+  directions: Record<string, number> | null
+  hypotheses: Record<string, number> | null
+  /** 有争议的关闭：监察者看过规划者的回应仍不同意的线索与方向 */
+  disputed: SettlementItem[]
+  outstanding: {
+    leads: SettlementItem[]
+    directions: SettlementItem[]
+    hypotheses: SettlementItem[]
+    actions: SettlementItem[]
+  }
+}
+
+export async function getTaskSettlement(taskId: string): Promise<Settlement> {
+  return get<Settlement>(`/tasks/${encodeURIComponent(taskId)}/exploration/settlement`)
 }
 
 /** 任务的验证审计链（每次复现判定的机器证据，时间倒序；node_id 回挂图节点）。 */

@@ -20,29 +20,25 @@ var ErrStaleConvergence = fmt.Errorf("收敛依据已失效：目标已调整或
 // API 层据此映射 409。
 var ErrNotActive = fmt.Errorf("任务已结束，仅进行中的任务可执行该操作")
 
-// Abort 把 task 推进到 aborted 终态：写 status / ended_at / abort_reason。
-// 用户主动停 / ctx 取消 / 错误路径共用。
+// Abort 把 task 推进到 aborted 终态：写 status / ended_at / 结束原因与说明。ending 须是落
+// aborted 的那几类（见 Ending.Status）。用户停止 / 超时 / 错误路径 / 恢复上限共用。
 //
 // 守卫：仅 active 可迁入 aborted（CAS）；已 aborted 幂等（并发双写者——用户停止 vs
 // 恢复监控判死——先到者赢）；已 completed 是冲突（迟到的 abort 不得把成功终态改写成
 // aborted），返回错误但不覆盖。applied 报告本次是否真正完成了迁移：时间线的终态节点只由
 // 真正迁移的一方落，幂等的重复停止不重复落节点。
-func (s *Store) Abort(ctx context.Context, id, reason string) (applied bool, err error) {
-	return s.finishApplied(ctx, id, StatusAborted, nil, `
-		UPDATE task SET
-			status='aborted',
-			ended_at=now(),
-			abort_reason=$2
-		WHERE id=$1 AND status='active'`, reason)
+func (s *Store) Abort(ctx context.Context, id string, ending Ending, note string) (applied bool, err error) {
+	if ending.Status() != StatusAborted {
+		return false, fmt.Errorf("task %s：%q 不是终止的结束原因", id, ending)
+	}
+	return s.finishApplied(ctx, id, StatusAborted, nil, finishSQL, string(StatusAborted), string(ending), note)
 }
 
-// Complete 把 task 置为 completed（planner run 自然跑完的成功终态），写 ended_at。
-//
-// 守卫：仅 active 可迁入 completed（CAS）；已 completed 幂等返回 nil；已 aborted
-// 是冲突（迟到的成功收尾不得覆盖用户停止/判死判定），返回错误但不覆盖——
-// 典型时序：用户点停止（api 先 abort）→ runner 循环随后自然收敛，此处被拒。
-func (s *Store) Complete(ctx context.Context, id string) error {
-	_, err := s.finishApplied(ctx, id, StatusCompleted, nil, completeSQL)
+// CompleteOnBudget 把动作预算用尽的 task 置为 completed（结束原因 budget）：预算是硬上限，
+// 不以收敛依据为前置——账上剩下的如实留在结算里。守卫同 Abort：已 completed 幂等，已
+// aborted 是冲突（迟到的收尾不得覆盖用户停止/判死），返回错误但不覆盖。
+func (s *Store) CompleteOnBudget(ctx context.Context, id string) error {
+	_, err := s.finishApplied(ctx, id, StatusCompleted, nil, finishSQL, string(StatusCompleted), string(EndingBudget), "")
 	return err
 }
 
@@ -50,8 +46,9 @@ func (s *Store) Complete(ctx context.Context, id string) error {
 // 仍成立（见 explorationgraph.ConvergenceHolds）：判定在锁住任务行之后进行，与暂停、目标
 // 调整、指派动作这些先写任务行的操作串行。已暂停或依据失效返回 ErrStaleConvergence，任务
 // 保持 active、图不收口——暂停是人要在这时介入（调整目标、指派动作），迟到的收敛不得把
-// 任务收掉；继续时以新 run 从图上续跑。其余守卫与 Complete 相同。
-func (s *Store) CompleteConverged(ctx context.Context, id string, basis explorationgraph.GoalBasis) error {
+// 任务收掉；继续时以新 run 从图上续跑。其余守卫与 CompleteOnBudget 相同。note 是规划者对这次
+// 收敛的说明（收尾的理由，监察者仍不同意时连同异议），记为结束说明。
+func (s *Store) CompleteConverged(ctx context.Context, id string, basis explorationgraph.GoalBasis, note string) error {
 	_, err := s.finishApplied(ctx, id, StatusCompleted, func(tx pgx.Tx) error {
 		var paused bool
 		if err := tx.QueryRow(ctx, `SELECT paused FROM task WHERE id = $1`, id).Scan(&paused); err != nil {
@@ -68,13 +65,16 @@ func (s *Store) CompleteConverged(ctx context.Context, id string, basis explorat
 			return ErrStaleConvergence
 		}
 		return nil
-	}, completeSQL)
+	}, finishSQL, string(StatusCompleted), string(EndingConverged), note)
 	return err
 }
 
-const completeSQL = `
+// finishSQL 是 active → 终态的 CAS 迁移：$2 状态、$3 结束原因、$4 说明。
+const finishSQL = `
 		UPDATE task SET
-			status='completed',
+			status=$2,
+			ending=$3,
+			ending_note=$4,
 			ended_at=now()
 		WHERE id=$1 AND status='active'`
 
@@ -143,7 +143,7 @@ func (s *Store) terminalOrConflict(ctx context.Context, id string, want Status) 
 }
 
 // ReopenTx 在调用方事务内把已终态的 task 置回 active（对话里续接已结束的任务），清
-// ended_at/abort_reason/paused。paused 必须一并清：上轮生命周期结束时若停在暂停中，
+// ended_at/结束原因与说明/paused。paused 必须一并清：上轮生命周期结束时若停在暂停中，
 // 残留标记会让新跑的循环被误读为「已暂停」。
 //
 // 累计停顿：复活前把「上次 ended_at → 现在」的用户停顿累加进 paused_ms（PG UPDATE 表达式用行旧值），
@@ -155,7 +155,8 @@ func ReopenTx(ctx context.Context, tx pgx.Tx, id string) error {
 			paused=false,
 			paused_ms = paused_ms + COALESCE((EXTRACT(EPOCH FROM (now() - ended_at)) * 1000)::bigint, 0),
 			ended_at=NULL,
-			abort_reason=''
+			ending='',
+			ending_note=''
 		WHERE id=$1`, id); err != nil {
 		return fmt.Errorf("reopen task %s: %w", id, err)
 	}

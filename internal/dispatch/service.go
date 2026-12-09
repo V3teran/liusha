@@ -510,7 +510,7 @@ func (s *Service) ResumeTask(ctx context.Context, taskID string) error {
 // 运行中的循环由任务行观察停摆（≤一个控制轮询周期）——行状态与 API 响应同事务生效，
 // 没有事件投递失败的停摆缺口。
 func (s *Service) TerminateTask(ctx context.Context, taskID string) error {
-	applied, err := s.Tasks.Abort(ctx, taskID, "用户手动停止")
+	applied, err := s.Tasks.Abort(ctx, taskID, task.EndingStopped, "")
 	if err != nil || !applied {
 		return err
 	}

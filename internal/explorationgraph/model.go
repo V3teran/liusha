@@ -109,6 +109,7 @@ const (
 	PriorityHigh     = core.PriorityHigh
 	PriorityMedium   = core.PriorityMedium
 	PriorityLow      = core.PriorityLow
+	PriorityInfo     = core.PriorityInfo
 )
 
 // Relation 是边的关系类型（3 种，小写字面量即存储值）
@@ -163,6 +164,10 @@ type Node struct {
 	// LeadClosed 是规划层关闭这条线索时记下的类别与理由（见 LeadClosure）。nil 表示没有
 	// 这条批注：线索仍开着，或由跟进它的动作的结局推导关闭（见 lead.go）。
 	LeadClosed *LeadClosure `json:"lead_closed,omitempty"`
+
+	// DirectionClosed 是规划层关闭这个方向时记下的类别、理由与支撑它的结果（见
+	// DirectionClosure）。只有派生目标有；nil 表示方向仍开着。
+	DirectionClosed *DirectionClosure `json:"direction_closed,omitempty"`
 
 	// 通用字段
 	// Priority 是主张的优先级：假设带，坐实后随结果进交付（按什么定档由任务场景规定——
@@ -247,10 +252,12 @@ const metaLeadClosed = "lead_closed"
 // metaLead 是线索写法的存储键（与 Node.Lead 同一事实）。
 const metaLead = "lead"
 
-// LeadClosure 是一条线索因何关闭：类别与理由。
+// LeadClosure 是一条线索因何关闭：类别与理由。Objection 是复核时监察者对这条关闭的异议
+// （同 DirectionClosure.Objection）。
 type LeadClosure struct {
-	Kind   LeadClosureKind `json:"kind"`
-	Reason string          `json:"reason"`
+	Kind      LeadClosureKind `json:"kind"`
+	Reason    string          `json:"reason"`
+	Objection string          `json:"objection,omitempty"`
 }
 
 // Category 返回观察的类别（非观察或内容缺失时为空）。
@@ -365,8 +372,7 @@ func (n *Node) verdictMark() verdictMark {
 	return m
 }
 
-// NormalizePriority 把模型或接口给出的优先级词归一到 Priority（未知值归 medium）。
-// 执行者写假设与用户指派动作共用本判定。
+// NormalizePriority 把执行者给假设写的优先级词归一到 Priority（大小写与空白从宽，未知值归 medium）。
 func NormalizePriority(s string) Priority {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "critical":
@@ -375,6 +381,8 @@ func NormalizePriority(s string) Priority {
 		return PriorityHigh
 	case "low":
 		return PriorityLow
+	case "info":
+		return PriorityInfo
 	default:
 		return PriorityMedium
 	}

@@ -67,8 +67,8 @@ describe('ReasoningCard', () => {
   })
 
   it('叙述正文直出，不再有「原始输出」折叠（面分离：原文在模型调用页按调用可查）', () => {
-    render(<ReasoningCard text="停止探索，不再派发新动作；在途工作落定后任务收敛。" />)
-    expect(screen.getByText('停止探索，不再派发新动作；在途工作落定后任务收敛。')).toBeTruthy()
+    render(<ReasoningCard text="提议收尾：不再派发新动作，开着的线索与方向逐条关闭；经复核后落定，在途工作落定后任务收敛。" />)
+    expect(screen.getByText('提议收尾：不再派发新动作，开着的线索与方向逐条关闭；经复核后落定，在途工作落定后任务收敛。')).toBeTruthy()
     expect(screen.queryByText('原始输出')).toBeNull()
   })
 

@@ -25,7 +25,7 @@ func (a *Agent) hasOpenActions(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-// generateNewActions 调用 Planner 生成新的 Actions
+// generateNewActions 调用 Planner 生成新的 Actions；复核方还没被回应的异议随规划输入交给模型。
 func (a *Agent) generateNewActions(ctx context.Context) (PlanOutcome, error) {
 	const (
 		maxRetries = 3
@@ -56,11 +56,11 @@ func (a *Agent) generateNewActions(ctx context.Context) (PlanOutcome, error) {
 			Int("max_attempts", maxRetries+1).
 			Msg("即将调用 a.planner.Plan()")
 
-		outcome, lastErr = a.planner.Plan(ctx, a.graph, a.taskID, PlanRequest{FunctionTools: a.functionTools})
+		outcome, lastErr = a.planner.Plan(ctx, a.graph, a.taskID, PlanRequest{FunctionTools: a.functionTools, Objections: a.reviews.objections()})
 
 		a.logger.Info().
 			Bool("has_error", lastErr != nil).
-			Bool("stop", outcome.Stop).
+			Bool("wrap_up", outcome.WrapUp).
 			Int("actions_len", len(outcome.Actions)).
 			Int("attempt", attempt+1).
 			Msg("a.planner.Plan() 返回")
@@ -109,14 +109,15 @@ func isRetriableError(err error) bool {
 // handleNoActions 处理 planner 未生成新 Action 的情况（常规规划与 monitor
 // 强制重规划共用，trigger 标明来源）。
 //
-// "本轮无新计划" ≠ "任务收敛"：图上还有未完结工作（见 pendingWork）时，
-// planner 返回空只是对在途工作的等待——发布收敛会终止整个认知循环、掐断在途
-// 执行、判定与分析。只有图上再无任何未完结工作且 planner 也没有新方向，才是
-// 真正的收敛。未完结的工作只剩等人批准的事时，智能体无事可做：本轮运行停驻
-// （onParked），任务保持进行中，人的决定再唤醒它——在运行里空等只会被恢复监控
-// 当成停摆反复重投。
+// "本轮无新计划" ≠ "任务收敛"：图上还剩东西（见 TaskStats.Outstanding）时，planner
+// 返回空只是对在途工作的等待——发布收敛会终止整个认知循环、掐断在途执行、判定与
+// 分析。只有图上什么都不剩——没有未落定的动作与假设，开着的线索与方向也都已交代——
+// 才是真正的收敛。剩下的只有等规划者交代的线索与方向时（收尾收回的动作在跟进的线索
+// 会重新开着），此前的结论不再成立：清掉它，下一轮立刻重新规划。剩下的只有等人批准
+// 的事时，智能体无事可做：本轮运行停驻（onParked），任务保持进行中，人的决定再唤醒
+// 它——在运行里空等只会被恢复监控当成停摆反复重投。
 //
-// 「没有新方向」是针对 basis 那个目标得出的：目标在规划期间被改写时返回
+// 「不再排动作」是针对 basis 那个目标得出的：目标在规划期间被改写时返回
 // ErrGoalChanged，由调用方按新目标重新规划，不能据此收敛（会把新目标直接结束）。
 // 收敛带上 basis，任务落 completed 时以它为前置再核一次（见 task.Store.CompleteConverged）。
 func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.GoalBasis, trigger string) error {
@@ -126,15 +127,21 @@ func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.Goal
 		logx.WarnUnlessCanceled(a.logger, err).Err(err).Msg("统计任务图失败，本轮不收敛")
 		return nil
 	}
+	if st.AwaitsPlanner() {
+		a.logger.Info().Str("trigger", trigger).Int("pending_leads", st.PendingLeads).Int("idle_directions", st.IdleDirections).
+			Msg("Planner 暂无新 Action，图上还有没交代的线索或方向——下一轮重新规划")
+		a.conclusion = nil
+		return nil
+	}
 	if st.OnlyAwaitingApproval() && a.onParked != nil {
 		a.logger.Info().Str("trigger", trigger).Int("awaiting_actions", st.AwaitingActions).
 			Int("awaiting_claims", st.AwaitingClaims).Msg("Planner 暂无新 Action，图上只剩等人批准的事——本轮运行停驻")
 		a.onParked(fmt.Sprintf("等人批准：动作 %d 个、假设 %d 条", st.AwaitingActions, st.AwaitingClaims))
 		return nil
 	}
-	if pending := pendingWork(st); pending != "" {
-		a.logger.Info().Str("trigger", trigger).Str("pending", pending).
-			Msg("Planner 暂无新 Action，但图上仍有未完结工作——等其落定，不收敛")
+	if outstanding := st.Outstanding(); outstanding != "" {
+		a.logger.Info().Str("trigger", trigger).Str("outstanding", outstanding).
+			Msg("Planner 暂无新 Action，但图上还有没落定的事——等其落定，不收敛")
 		return nil
 	}
 	current, err := a.graph.GoalBasis(ctx, a.taskID)
@@ -147,23 +154,11 @@ func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.Goal
 		return explorationgraph.ErrGoalChanged
 	}
 
-	a.logger.Info().Str("trigger", trigger).Msg("Planner 未生成新 Action 且图上无未完结工作（任务收敛）")
-	a.onConverged("规划者无新方向且图上无未完结工作（"+trigger+"）", basis)
-	return nil
-}
-
-// pendingWork 返回阻止任务收敛的未完结工作（空串 = 可以收敛）：
-//   - 非终态动作（待执行、执行中、待批准）：在途执行会产出新观察，待批准的等人决定；
-//   - 待验证与待批准的假设：带着积压收敛会留下永久悬空的假设（实测任务完成时遗留
-//     1 条待验证假设，无任何路径补验证）。
-//
-// 坐实的结果不是未完结工作：规划者每轮都看得到全部结果，立不立新方向在那一轮决定。
-func pendingWork(st explorationgraph.TaskStats) string {
-	switch {
-	case st.OpenActions+st.RunningActions+st.AwaitingActions > 0:
-		return "在途/待执行/待批准的动作"
-	case st.PendingHypotheses+st.AwaitingClaims > 0:
-		return "待验证/待批准的假设"
+	note := a.wrapUpNote
+	if note == "" {
+		note = "开着的线索与方向都已交代，余下的工作已落定"
 	}
-	return ""
+	a.logger.Info().Str("trigger", trigger).Str("note", note).Msg("Planner 不再排动作且图上什么都不剩（任务收敛）")
+	a.onConverged(note, basis)
+	return nil
 }

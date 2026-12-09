@@ -60,6 +60,9 @@ type dispatchResp struct {
 // taskStatusResp 是 GET /api/tasks/:id 的部分字段（只取调度所需）。
 type taskStatusResp struct {
 	Status string `json:"status"` // active/completed/aborted
+	// Ending 是任务因何结束（converged / budget / timeout / stopped / failed / retries）：同是
+	// completed，规划收敛与动作预算用尽是两种结局，评测记录要分得开。进行中为空。
+	Ending string `json:"ending"`
 	Paused bool   `json:"paused"`
 }
 

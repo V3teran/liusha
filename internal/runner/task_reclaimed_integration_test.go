@@ -132,7 +132,7 @@ func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
 
 	// 中断达上限：恢复监控落定了 run 行、也终止了任务——沙盒由本 run 释放，会话身份照常回收
 	tk, last := startedRun(t)
-	_, err = tasks.Abort(ctx, tk.ID, "runner 连续中断 4 次")
+	_, err = tasks.Abort(ctx, tk.ID, task.EndingRetries, "runner 连续中断 4 次")
 	require.NoError(t, err)
 	require.NoError(t, runs.SetAborted(ctx, last))
 	require.NoError(t, h.executeTask(ctx, worker.Payload{AgentRunID: last, TaskID: tk.ID}, tk, 1, zerolog.Nop()))

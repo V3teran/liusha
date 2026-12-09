@@ -201,7 +201,7 @@ func TestGatherContext_LeadStanding(t *testing.T) {
 	for _, n := range []explorationgraph.Node{
 		revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0),
 		revisionNode("d1", core.KindObjective, explorationgraph.SourcePlanner, openState(), time.Second),
-		revisionNode("d-done", core.KindObjective, explorationgraph.SourcePlanner, statePointer(explorationgraph.StateCompleted), time.Second),
+		closedDirectionNode("d-done", explorationgraph.DirectionClosure{Kind: explorationgraph.DirectionAbandoned, Reason: "放弃"}, time.Second),
 		chained, cut,
 	} {
 		_, err := store.CreateNode(ctx, n)
@@ -232,5 +232,3 @@ func TestGatherContext_LeadStanding(t *testing.T) {
 	assert.False(t, planCtx.claiming["producer"], "产出线索不等于跟进线索")
 	assert.True(t, planCtx.claiming["cutter"])
 }
-
-func statePointer(s explorationgraph.State) *explorationgraph.State { return &s }

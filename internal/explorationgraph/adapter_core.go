@@ -31,14 +31,15 @@ func newStore(graphStore core.GraphStore) *Store {
 // 其余键在读取时原样进入 Node.Metadata（业务扩展位：refute_reason、
 // rejected_by 等），写入时 Node.Metadata 的键平铺合并进 graph metadata。
 var typedMetadataKeys = map[string]bool{
-	"source_type":    true,
-	"priority":       true,
-	"complexity":     true,
-	"state_reason":   true,
-	metaVerification: true,
-	metaLead:         true,
-	metaLeadClosed:   true,
-	metaUrgent:       true,
+	"source_type":       true,
+	"priority":          true,
+	"complexity":        true,
+	"state_reason":      true,
+	metaVerification:    true,
+	metaLead:            true,
+	metaLeadClosed:      true,
+	metaDirectionClosed: true,
+	metaUrgent:          true,
 }
 
 // metaVerification 是验证状态在 graph metadata 中的键。evaluator 回写验证结论时以

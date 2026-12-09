@@ -37,6 +37,8 @@ var classes = []ClassInfo{
 	{Code: "xxe", Name: "XXE", CWE: "CWE-611"},
 	{Code: "csrf", Name: "CSRF", CWE: "CWE-352"},
 	{Code: "flag", Name: "Flag"},
+	// 任务目标点名要的清单或版本（优先级 info）：不是弱点，没有弱点编号
+	{Code: "asset", Name: "资产信息"},
 	{Code: ClassOther, Name: "其他"},
 }
 

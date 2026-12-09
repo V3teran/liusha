@@ -51,7 +51,6 @@ func TestDirections_SituationIsDerivedFromTheGraph(t *testing.T) {
 	store := revisionFixture(t)
 	ctx := context.Background()
 	settled := time.Now().Add(-30 * time.Minute)
-	require.NoError(t, store.UpdateNodeMetadata(context.Background(), "d-done", MustJSON(map[string]string{"state_reason": "已坐实命令注入"})))
 
 	seedWithEdges(t, store, endedAction("a1", StateCompleted, settled), generates("d1", "a1"))
 	seedWithEdges(t, store, endedAction("a2", StateRunning, settled), generates("d1", "a2"))
@@ -86,7 +85,7 @@ func TestDirections_SituationIsDerivedFromTheGraph(t *testing.T) {
 
 	done := byID["d-done"]
 	assert.False(t, done.Open())
-	assert.Equal(t, &DirectionClosure{Kind: DirectionReached, Reason: "已坐实命令注入"}, done.Closure)
+	assert.Equal(t, &DirectionClosure{Kind: DirectionReached, Reason: "已有坐实的结果", Results: []string{"r1"}}, done.Closure)
 
 	open, err := store.OpenDirections(ctx, revTask)
 	require.NoError(t, err)
@@ -105,18 +104,35 @@ func TestDirections_NoneWithoutDerivedObjectives(t *testing.T) {
 	assert.Empty(t, dirs)
 }
 
-// 关闭类别与目标节点的终态一一对应；规划修订只认这三个类别。
+// 关闭类别投影成目标节点的终态；已无必要与放弃同落 aborted，靠关闭批注区分。只有已无必要
+// 限于收尾。
 func TestDirectionClosureKind_MapsToObjectiveStates(t *testing.T) {
 	assert.Equal(t, StateCompleted, DirectionReached.State())
 	assert.Equal(t, StateExhausted, DirectionExhausted.State())
 	assert.Equal(t, StateAborted, DirectionAbandoned.State())
+	assert.Equal(t, StateAborted, DirectionMoot.State())
 	assert.True(t, DirectionExhausted.Valid())
+	assert.True(t, DirectionMoot.Valid())
 	assert.False(t, DirectionClosureKind("made_up").Valid())
 	assert.Equal(t, State(""), DirectionClosureKind("made_up").State())
+	assert.True(t, DirectionMoot.WrapUpOnly())
+	assert.False(t, DirectionAbandoned.WrapUpOnly())
+}
 
-	exhausted := StateExhausted
-	assert.Equal(t, DirectionExhausted, closureKindOf(&exhausted))
-	assert.Equal(t, DirectionClosureKind(""), closureKindOf(nil))
+// 方向开不开只看规划者的关闭批注：节点状态不再是开关的依据——任务结束时不替方向下结论。
+func TestDirections_OpenUnlessThePlannerClosedIt(t *testing.T) {
+	store := NewMemoryStore()
+	seedNode(t, store, rootObjective("root"))
+	seedNode(t, store, derivedObjective("legacy-state-only", StateExhausted))
+	seedNode(t, store, closedDirection("closed", DirectionClosure{Kind: DirectionMoot, Reason: "目标已有答案"}))
+
+	open, err := store.OpenDirections(context.Background(), revTask)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"legacy-state-only"}, directionIDs(open), "没有关闭批注的方向仍开着")
+	closed, err := store.ClosedDirections(context.Background(), revTask)
+	require.NoError(t, err)
+	require.Len(t, closed, 1)
+	assert.Equal(t, DirectionMoot, closed[0].Closure.Kind)
 }
 
 // 路线宽度按实际执行的动作算：在办动作分属几条路线、最近了结的动作分属几条路线、
@@ -167,7 +183,7 @@ func closing(id string, kind DirectionClosureKind, reason string) DirectionClosi
 	return DirectionClosing{DirectionID: id, Kind: kind, Reason: reason}
 }
 
-// 关闭方向落成类别的终态，理由记在 state_reason，报告里列出；其余字段不动。
+// 关闭方向落成类别投影的终态，类别与理由批注在方向上，报告里列出；其余字段不动。
 func TestRevisePlan_ClosesDirectionWithKindAndReason(t *testing.T) {
 	store := revisionFixture(t)
 	ctx := context.Background()
@@ -183,9 +199,50 @@ func TestRevisePlan_ClosesDirectionWithKindAndReason(t *testing.T) {
 	d1, err := store.GetNode(ctx, "d1")
 	require.NoError(t, err)
 	assert.Equal(t, StateExhausted, *d1.State)
-	assert.Equal(t, "名下能做的都做了", *d1.StateReason)
+	assert.Equal(t, &DirectionClosure{Kind: DirectionExhausted, Reason: "名下能做的都做了"}, d1.DirectionClosed)
 	assert.Equal(t, SourcePlanner, d1.SourceType, "身份字段不丢")
 	assert.Equal(t, StateOpen, nodeState(t, store, "d2"), "别的地方不动")
+}
+
+// 达成要有坐实的结果作证：引用存在的结果才成立，结果随关闭记下；不引用或只引用不存在的被剔除。
+func TestRevisePlan_ReachedDirectionCitesConfirmedResults(t *testing.T) {
+	store := revisionFixture(t)
+	ctx := context.Background()
+
+	report, err := store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store), ClosedDirections: []DirectionClosing{
+		{DirectionID: "d1", Kind: DirectionReached, Reason: "已回答", Results: []string{"r1", "ghost"}},
+		{DirectionID: "d2", Kind: DirectionReached, Reason: "没有引用结果"},
+	}})
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"d1"}, report.ClosedDirections)
+	d1, err := store.GetNode(ctx, "d1")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"r1"}, d1.DirectionClosed.Results)
+	assert.Contains(t, report.Rejected, RejectedReference{FieldCloseDirections, "ghost", "不是本任务的结果"})
+	assert.Contains(t, report.Rejected, RejectedReference{FieldCloseDirections, "d2", "达成须引用本任务已坐实的结果"})
+	assert.Equal(t, StateOpen, nodeState(t, store, "d2"))
+}
+
+// 已无必要是对整个任务的结论：只有收尾的修订能判，继续探索时被剔除。
+func TestRevisePlan_MootIsWrapUpOnly(t *testing.T) {
+	store := revisionFixture(t)
+	ctx := context.Background()
+
+	report, err := store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store),
+		ClosedDirections: []DirectionClosing{closing("d1", DirectionMoot, "目标已有答案")},
+		AddedActions:     []ActionDraft{actionDraft("a1", nil)},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, report.ClosedDirections)
+	assert.Contains(t, report.Rejected, RejectedReference{FieldCloseDirections, "d1", "已无必要只在收尾时可判"})
+
+	report, err = store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store), WrapUp: true, WrapUpReason: "收尾",
+		ClosedDirections: []DirectionClosing{closing("d1", DirectionMoot, "目标已有答案")},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"d1"}, report.ClosedDirections)
+	assert.Equal(t, StateAborted, nodeState(t, store, "d1"))
 }
 
 // 关闭的引用不成立只剔除那一条并如实报告，修订的其余部分照常落图：不是进行中的方向
@@ -300,6 +357,8 @@ func TestRevisePlan_RacedClosingIsRedoneOnTheFreshSnapshot(t *testing.T) {
 	inner.hook = func() {
 		require.NoError(t, inner.ApplyChangeSet(context.Background(), core.GraphChangeSet{
 			Transitions: []core.GraphStateTransition{{TaskID: revTask, NodeID: "d1", From: "open", To: "exhausted"}},
+			Annotations: []core.GraphNodeAnnotation{{TaskID: revTask, NodeID: "d1", Once: true,
+				Metadata: map[string]interface{}{metaDirectionClosed: map[string]interface{}{"kind": "exhausted", "reason": "先到"}}}},
 		}))
 	}
 	store.graphStore = inner

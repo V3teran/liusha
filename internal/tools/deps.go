@@ -1,5 +1,5 @@
 // Package tools 提供跨角色共享的 function calling 域工具，每个工具实现 registry.Tool 接口；
-// 角色专属工具（planner 的 graph_read、monitor 的 decision_publish、evaluator 的
+// 角色专属工具（规划者与监察者的 graph_read、监察者的 decision_publish、评估者的
 // repro_replay 等）在各角色包内自建。
 //
 // 工具按功能域分文件：credentials / corpus / websearch / codesearch / webfetch / traffic / sandbox / skill / invocation。

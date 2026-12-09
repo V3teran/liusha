@@ -25,13 +25,14 @@ import (
 // LeadClosureKind 是线索因何关闭。
 type LeadClosureKind string
 
-// 关闭类别。前五种由规划者判定（Declared），只能经规划修订写入；后四种由跟进的结局推导。
+// 关闭类别。前六种由规划者判定（Declared），只能经规划修订写入；后四种由跟进的结局推导。
 const (
 	ClosureNotWorth       LeadClosureKind = "not_worth"       // 并不是一条走得通的路，或价值够不上一个动作
 	ClosureOutOfScope     LeadClosureKind = "out_of_scope"    // 超出任务目标
 	ClosurePremiseRefuted LeadClosureKind = "premise_refuted" // 前提已被证伪
 	ClosureExhausted      LeadClosureKind = "exhausted"       // 跟进过且已走到头，或已被之前的动作覆盖
 	ClosureBlocked        LeadClosureKind = "blocked"         // 受阻：想跟进但过不去，理由写明受阻于什么
+	ClosureMoot           LeadClosureKind = "moot"            // 已无必要：任务目标已有答案，这条线索不再影响结论（只在收尾时可判）
 	ClosureConcluded      LeadClosureKind = "concluded"       // 有结论：跟进它的动作报出了主张
 	ClosureDry            LeadClosureKind = "dry"             // 干涸：跟进完，图上没有多出任何东西
 	ClosureVetoed         LeadClosureKind = "vetoed"          // 被否决关闭
@@ -40,11 +41,14 @@ const (
 // Declared 判断这一类是否由规划者判定——规划修订只接受这些类别。
 func (k LeadClosureKind) Declared() bool {
 	switch k {
-	case ClosureNotWorth, ClosureOutOfScope, ClosurePremiseRefuted, ClosureExhausted, ClosureBlocked:
+	case ClosureNotWorth, ClosureOutOfScope, ClosurePremiseRefuted, ClosureExhausted, ClosureBlocked, ClosureMoot:
 		return true
 	}
 	return false
 }
+
+// WrapUpOnly 判断这一类关闭是否只在收尾时可判（同 DirectionClosureKind.WrapUpOnly）。
+func (k LeadClosureKind) WrapUpOnly() bool { return k == ClosureMoot }
 
 // vetoLimit 是同一条线索容许被否决（只否决这一步）的次数：否决与重开来回打转的止损，
 // 累计到这一次数即关闭，不再重开。
@@ -56,7 +60,7 @@ type Lead struct {
 
 	ProducerID string // 产出它的动作（generates 边；查不到为空）
 
-	// InFlight：有在办（待执行或执行中）的动作在跟进它——结局还不知道，它会推进这条线索。
+	// InFlight：有在办（待执行、执行中或待批准）的动作在跟进它——结局还不知道，它会推进这条线索。
 	InFlight bool
 
 	Truncated        int    // 跟进它的动作因迭代预算耗尽而没做完的次数
@@ -342,7 +346,7 @@ func compareCreation(a, b *Node) int {
 // endedStates 是有了结局的跟进动作所处的状态：被收回（aborted）不含对错判断，不在其列。
 var endedStates = []State{StateCompleted, StateExhausted, StateFailed, StateRejected}
 
-// unfinishedStates 是还没做完、可以被收回的动作状态（停止探索、关闭方向时收回规划者名下的
+// unfinishedStates 是还没做完、可以被收回的动作状态（收尾、关闭方向时收回规划者名下的
 // 这些动作）：待批准的动作同样没做完，收回时它的审批随之收回。
 var unfinishedStates = []State{StateOpen, StateRunning, StateAwaitingApproval}
 

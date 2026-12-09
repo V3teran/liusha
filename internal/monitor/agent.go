@@ -20,6 +20,7 @@ import (
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/monitor/metrics"
+	"github.com/V3teran/liusha/internal/planner"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/scenario"
@@ -49,6 +50,10 @@ type Agent struct {
 
 	// 时间序列指标收集器
 	metricsCollector *metrics.Collector
+
+	// readers 是只读的看图工具（态势快照 task_survey、按需读节点 graph_read；已包进共享拦截链）：
+	// 常规监察与收尾复核共用，复核另起的运行时只注册它们——复核不发监察决策。不在白名单里的不在。
+	readers []registry.Tool
 
 	// 复核请求（经 RequestReview 发出）：reviewCh 容量 1，未消费前的多次请求合并为一次，
 	// 理由逐条保留（去重）。
@@ -128,17 +133,25 @@ func New(cfg Config) *Agent {
 	metricsCollector := metrics.NewCollector(cfg.Graph, cfg.TaskID)
 
 	// 注册监察工具（function_tools 白名单过滤；nil=拒绝，[]=空集，["*"]=全量）
-	var registryTools []registry.Tool
-	if allowlist.Allows(cfg.FunctionTools, "task_survey") {
-		registryTools = append(registryTools, NewTaskSurveyTool(cfg.Graph, cfg.TaskID, metricsCollector))
+	wrap := func(tool registry.Tool) registry.Tool {
+		if cfg.WrapTool != nil {
+			return cfg.WrapTool(tool)
+		}
+		return tool
 	}
+	// 态势快照只给紧凑的摘要；关闭的理由、否决的依据常引用具体的事实，要核对就按需读节点。
+	var readers []registry.Tool
+	if allowlist.Allows(cfg.FunctionTools, "task_survey") {
+		readers = append(readers, wrap(NewTaskSurveyTool(cfg.Graph, cfg.TaskID, metricsCollector)))
+	}
+	if allowlist.Allows(cfg.FunctionTools, "graph_read") {
+		readers = append(readers, wrap(planner.NewGraphReadTool(cfg.Graph)))
+	}
+	registryTools := slices.Clone(readers)
 	if allowlist.Allows(cfg.FunctionTools, "decision_publish") {
-		registryTools = append(registryTools, NewDecisionPublishTool(cfg.Graph, cfg.Replanner, cfg.TaskID, cfg.Constraints))
+		registryTools = append(registryTools, wrap(NewDecisionPublishTool(cfg.Graph, cfg.Replanner, cfg.TaskID, cfg.Constraints)))
 	}
 	for _, tool := range registryTools {
-		if cfg.WrapTool != nil {
-			tool = cfg.WrapTool(tool)
-		}
 		if err := reactRuntime.RegisterTool(tool); err != nil {
 			cfg.Logger.Warn().Err(err).Str("tool", tool.Name()).Msg("注册工具失败")
 		}
@@ -162,6 +175,7 @@ func New(cfg Config) *Agent {
 		compactionTimeouts:    cfg.CompactionTimeouts,
 		toolOutputWindowBytes: cfg.ToolOutputWindowBytes,
 		metricsCollector:      metricsCollector,
+		readers:               readers,
 		thoughts:              cfg.Thoughts,
 		reviewCh:              make(chan struct{}, 1),
 	}
@@ -315,7 +329,7 @@ func (a *Agent) evaluate(ctx context.Context, reviewReasons []string) error {
 	// 每轮评估一份所见记录：决策只能基于本轮经 task_survey 看到的态势
 	// 本轮的工具过程事件与终稿带同一个轮次标识
 	ctx = reasoning.BeginRound(ctx)
-	result, err := a.reactRuntime.Run(withSeenSurface(ctx), config)
+	result, err := a.reactRuntime.Run(withSeenSurface(planner.WithTaskID(ctx, a.taskID)), config)
 	if err != nil {
 		return fmt.Errorf("ReAct runtime execution: %w", err)
 	}

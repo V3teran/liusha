@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -111,20 +112,36 @@ func TestBuiltinScenariosListVocabulary(t *testing.T) {
 	}
 }
 
-// 迁移 0241 把存量规整进词表时列出的取值与词表一致（迁移只能写字面值）。
+// 最近一次定义类别约束的迁移列出的取值与词表一致（迁移只能写字面值；词表每加一类都要随一份
+// 迁移改约束）。
 func TestMigrationListsVocabulary(t *testing.T) {
-	sql, err := os.ReadFile("../../db/migrations/0241_finding_class_vocabulary.up.sql")
+	files, err := filepath.Glob("../../db/migrations/*.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
+	slices.Sort(files)
+	latest, sql := "", ""
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "ADD CONSTRAINT finding_class_check") {
+			latest, sql = filepath.Base(f), string(b)
+		}
+	}
+	if latest == "" {
+		t.Fatal("没有迁移定义类别约束")
+	}
 	var listed []string
-	for _, m := range regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(string(sql), -1) {
+	for _, m := range regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(sql[strings.Index(sql, "ADD CONSTRAINT finding_class_check"):], -1) {
 		listed = append(listed, m[1])
 	}
-	for _, c := range Classes() {
-		if !slices.Contains(listed, c.Code) {
-			t.Errorf("迁移 0241 漏了词表取值 %s", c.Code)
-		}
+	codes := ClassCodes()
+	slices.Sort(codes)
+	slices.Sort(listed)
+	if !slices.Equal(codes, listed) {
+		t.Errorf("迁移 %s 的类别约束 %v 与词表 %v 不一致", latest, listed, codes)
 	}
 }
 

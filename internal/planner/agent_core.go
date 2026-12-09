@@ -36,7 +36,14 @@ type Agent struct {
 	// 再唤醒它）。nil = 不停驻（测试）。
 	onParked func(reason string)
 
-	// conclusion 是上一次规划「本轮不再新增动作」的结论（停止探索或等待），图面不变时
+	// reviewer 复核收尾与关闭（见 closing_review.go）；nil = 不复核，直接落定。reviews 记着复核方
+	// 对每一项的结论，仍不同意的随规划输入交给模型。wrapUpNote 是最近一次落定的收尾的说明，收敛时
+	// 成为任务的结束说明；此后又排了动作或立了方向即作废。只在 Run 的事件循环内读写。
+	reviewer   ClosingReviewer
+	reviews    reviewLedger
+	wrapUpNote string
+
+	// conclusion 是上一次规划「本轮不再新增动作」的结论（收尾或等待），图面不变时
 	// 复用（见 conclusion）。只在 Run 的事件循环内读写；进程内状态，新 run 从零开始，
 	// 首轮规划重新求解一次。
 	conclusion *conclusion
@@ -89,6 +96,7 @@ type AgentConfig struct {
 	ActionBudget  int                                                   // 动作预算（0 = 不限；用尽后停止新规划，等待在途工作落定）
 	OnConverged   func(reason string, basis explorationgraph.GoalBasis) // 收敛通知（必填：任务结束靠它）
 	OnParked      func(reason string)                                   // 停驻通知：只剩等人批准的事时结束本轮运行
+	Reviewer      ClosingReviewer                                       // 收尾与关闭的复核（nil = 不复核）
 	// Activity 把规划失败后的冷却期登记到所属 run 的存活心跳（nil = 不登记）：冷却是有期限的
 	// 等待，不是停摆，见 holdCooldown。
 	Activity RunActivity
@@ -113,6 +121,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		pollInterval:  cfg.PollInterval,
 		onConverged:   cfg.OnConverged,
 		onParked:      cfg.OnParked,
+		reviewer:      cfg.Reviewer,
 		replanCh:      make(chan struct{}, 1),
 		stopCh:        make(chan struct{}),
 	}

@@ -1,0 +1,140 @@
+package explorationgraph
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"github.com/V3teran/liusha/internal/framework/core"
+)
+
+// Settlement 是任务的结算：图上每一件进过账的事各自落到了哪里，以及还有哪些没有交代。它由图
+// 现算、不另存——任务结束后图不再变化，结算随之固定；任务重开后接着算。
+//
+// 「停下来」与「做完了」是两件事：任务因为什么停下来记在任务行上，停下来的时候账上还剩什么由
+// 结算说清。剩下的（Outstanding）就是没有交代的——没有哪个角色替它们下过结论。
+type Settlement struct {
+	Results int `json:"results"` // 坐实的结果
+
+	// Leads 与 Directions 是已关闭的线索与方向按关闭类别的计数。
+	Leads      map[string]int `json:"leads"`
+	Directions map[string]int `json:"directions"`
+
+	// Hypotheses 是已出圈的假设按验证结论的计数（confirmed / refuted / inconclusive）。
+	Hypotheses map[string]int `json:"hypotheses"`
+
+	// Disputed 是有争议的关闭：监察者看过规划者的回应仍不同意的线索与方向，带着关闭的类别、
+	// 理由与异议。分歧留在账上交给人看，这里逐条列出，不必一个个节点去翻。
+	Disputed []SettlementItem `json:"disputed"`
+
+	Outstanding Outstanding `json:"outstanding"`
+}
+
+// Outstanding 是结算时还没有交代的事。
+type Outstanding struct {
+	Leads      []SettlementItem `json:"leads"`      // 开着的线索（含有动作还在跟进的）
+	Directions []SettlementItem `json:"directions"` // 开着的方向
+	Hypotheses []SettlementItem `json:"hypotheses"` // 待验证与待批准的假设
+	Actions    []SettlementItem `json:"actions"`    // 待执行、执行中与待批准的动作
+}
+
+// SettlementItem 是结算里的一件事：节点与它的陈述；有争议的关闭另带关闭的类别、理由与异议。
+type SettlementItem struct {
+	ID        string `json:"id"`
+	Statement string `json:"statement"`
+	Kind      string `json:"kind,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Objection string `json:"objection,omitempty"`
+}
+
+// Count 是没有交代的事的总数。
+func (o Outstanding) Count() int {
+	return len(o.Leads) + len(o.Directions) + len(o.Hypotheses) + len(o.Actions)
+}
+
+// Settlement 结算任务（见 Settlement）。
+func (s *Store) Settlement(ctx context.Context, taskID string) (Settlement, error) {
+	nodes, err := s.ListNodesByTask(ctx, taskID, "")
+	if err != nil {
+		return Settlement{}, fmt.Errorf("结算任务图: %w", err)
+	}
+	edges, err := s.ListEdgesByTask(ctx, taskID)
+	if err != nil {
+		return Settlement{}, fmt.Errorf("结算任务图: %w", err)
+	}
+	st := Settlement{Leads: map[string]int{}, Directions: map[string]int{}, Hypotheses: map[string]int{}}
+	var objectives, actions, observations []Node
+	for i := range nodes {
+		n := nodes[i]
+		switch {
+		case n.IsAction():
+			actions = append(actions, n)
+			if n.State != nil && slices.Contains(unfinishedStates, *n.State) {
+				st.Outstanding.Actions = append(st.Outstanding.Actions, SettlementItem{ID: n.ID, Statement: n.Instruction()})
+			}
+		case n.IsObservation():
+			observations = append(observations, n)
+			if !n.IsHypothesis() {
+				continue
+			}
+			switch status := *n.VerificationStatus; status {
+			case VerificationPending, VerificationAwaitingApproval:
+				st.Outstanding.Hypotheses = append(st.Outstanding.Hypotheses, SettlementItem{ID: n.ID, Statement: statementOf(n)})
+			default:
+				st.Hypotheses[string(status)]++
+			}
+		case n.IsResult():
+			st.Results++
+		case n.Kind == core.KindObjective:
+			objectives = append(objectives, n)
+		}
+	}
+	for _, lead := range deriveLeads(observations, actions, edges) {
+		if c := lead.Closure; c != nil {
+			st.Leads[string(c.Kind)]++
+			if c.Objection != "" {
+				st.Disputed = append(st.Disputed, SettlementItem{ID: lead.ID, Statement: lead.Statement(), Kind: string(c.Kind), Reason: c.Reason, Objection: c.Objection})
+			}
+			continue
+		}
+		st.Outstanding.Leads = append(st.Outstanding.Leads, SettlementItem{ID: lead.ID, Statement: lead.Statement()})
+	}
+	for _, d := range directionsOf(objectives) {
+		if d.Open() {
+			st.Outstanding.Directions = append(st.Outstanding.Directions, SettlementItem{ID: d.ID, Statement: d.Goal()})
+			continue
+		}
+		c := d.Closure
+		st.Directions[string(c.Kind)]++
+		if c.Objection != "" {
+			st.Disputed = append(st.Disputed, SettlementItem{ID: d.ID, Statement: d.Goal(), Kind: string(c.Kind), Reason: c.Reason, Objection: c.Objection})
+		}
+	}
+	return st, nil
+}
+
+// Instruction 返回动作的指令（非动作或内容缺失时为空）。
+func (n *Node) Instruction() string {
+	if !n.IsAction() || len(n.Content) == 0 {
+		return ""
+	}
+	var c struct {
+		Instruction string `json:"instruction"`
+	}
+	if json.Unmarshal(n.Content, &c) != nil {
+		return ""
+	}
+	return c.Instruction
+}
+
+// statementOf 取观察的陈述（事实与假设都有；内容缺失时为空）。
+func statementOf(n Node) string {
+	var c struct {
+		Statement string `json:"statement"`
+	}
+	if len(n.Content) == 0 || json.Unmarshal(n.Content, &c) != nil {
+		return ""
+	}
+	return c.Statement
+}

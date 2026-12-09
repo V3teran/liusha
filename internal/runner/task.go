@@ -235,12 +235,13 @@ func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolo
 }
 
 // completeTask 按停止原因落 completed：规划收敛以收敛依据为前置（依据失效返回
-// task.ErrStaleConvergence）；动作预算用尽则无条件完成——预算是硬上限。
+// task.ErrStaleConvergence），规划者的说明记为结束说明；动作预算用尽则无条件完成——预算是硬上限，结束原因记为 budget，
+// 账上剩下的如实留在结算里。
 func (h *Handler) completeTask(ctx context.Context, taskID string, report cognition.Report) error {
 	if report.StopReason == cognition.StopReasonConverged {
-		return h.Tasks.CompleteConverged(ctx, taskID, report.GoalBasis)
+		return h.Tasks.CompleteConverged(ctx, taskID, report.GoalBasis, report.Note)
 	}
-	return h.Tasks.Complete(ctx, taskID)
+	return h.Tasks.CompleteOnBudget(ctx, taskID)
 }
 
 // sandboxHandedOver 报告 run 退出时，任务在沙盒里的进程与浏览器会话是否已归后继 run：任务
@@ -284,7 +285,7 @@ const distillTimeout = 5 * time.Minute
 // finishTimedOutTask 处理 run 超时的任务终态与时间线：task 落 aborted。停止方或 reaper 可能
 // 已先行写了终态（CAS 先到者赢），Abort 随之幂等或被拒，此时不重复落节点。
 func (h *Handler) finishTimedOutTask(ctx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string, report cognition.Report) {
-	applied, err := h.Tasks.Abort(ctx, taskID, "任务运行超时（"+report.StopReason+"）")
+	applied, err := h.Tasks.Abort(ctx, taskID, task.EndingTimeout, report.StopReason)
 	if err != nil {
 		taskLogger.Warn().Err(err).Msg("task 终止迁移被拒（保持既有终态）")
 		return
@@ -308,11 +309,20 @@ func (h *Handler) completionFields(ctx context.Context, taskLogger zerolog.Logge
 			steps = n
 		}
 	}
-	return map[string]any{
+	fields := map[string]any{
 		"steps":       steps,
 		"stop_reason": report.StopReason,
 		"findings":    h.findingsCount(ctx, taskID),
 	}
+	// 结束时账上还剩几件没交代的事（完整清单见任务的结算）：停下来不等于做完了，时间线上要看得见。
+	if h.Graph != nil {
+		if st, err := h.Graph.Settlement(ctx, taskID); err != nil {
+			taskLogger.Warn().Err(err).Msg("结算失败（终态节点不带遗留数）")
+		} else {
+			fields["outstanding"] = st.Outstanding.Count()
+		}
+	}
+	return fields
 }
 
 // appendTaskStatus 落任务生命周期节点并广播 SSE（会话任务专用；无会话纯后台

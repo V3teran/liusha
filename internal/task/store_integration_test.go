@@ -100,7 +100,7 @@ func TestStatusTransitions(t *testing.T) {
 	}
 
 	// active → completed
-	if err := tasks.Complete(ctx, tk.ID); err != nil {
+	if err := tasks.CompleteOnBudget(ctx, tk.ID); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 	got, _ := tasks.GetByID(ctx, tk.ID)
@@ -109,7 +109,7 @@ func TestStatusTransitions(t *testing.T) {
 	}
 
 	// 终态护栏：completed 后 abort 应被拒（保持既有终态）
-	if _, err := tasks.Abort(ctx, tk.ID, "迟到的终止"); err == nil {
+	if _, err := tasks.Abort(ctx, tk.ID, EndingStopped, "迟到的终止"); err == nil {
 		t.Fatal("终态后 abort 应报错（CAS 守卫）")
 	}
 }
@@ -253,7 +253,7 @@ func TestListFilteredScope(t *testing.T) {
 	if err := tasks.pool.QueryRow(ctx, `INSERT INTO conversation (title, task_id) VALUES ('b', $1) RETURNING id`, second.ID).Scan(&conv); err != nil {
 		t.Fatal(err)
 	}
-	if err := tasks.Complete(ctx, first.ID); err != nil {
+	if err := tasks.CompleteOnBudget(ctx, first.ID); err != nil {
 		t.Fatal(err)
 	}
 

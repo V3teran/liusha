@@ -364,8 +364,8 @@ func TestLeadShapeEnforcedByPostgres(t *testing.T) {
 }
 
 // TestDirectionClosingPostgres 方向的关闭在 PG 下真实落图：条件状态迁移把目标节点迁到关闭
-// 类别的终态（过得了 ck_exploration_node_state），理由经批注合并在 state_reason 上、不抹掉
-// 来源；之后它退出进行中的方向，处境读得回来，路线宽度也按关闭后的图算。
+// 类别投影的终态（过得了 ck_exploration_node_state），类别与理由经批注合并在 direction_closed
+// 上、不抹掉来源；之后它退出进行中的方向，处境读得回来，路线宽度也按关闭后的图算。
 func TestDirectionClosingPostgres(t *testing.T) {
 	if testing.Short() {
 		t.Skip("跳过集成测试")
@@ -402,8 +402,8 @@ func TestDirectionClosingPostgres(t *testing.T) {
 	d, err := store.GetNode(ctx, directionID)
 	require.NoError(t, err)
 	assert.Equal(t, StateAborted, *d.State)
-	assert.Equal(t, "超出任务目标", *d.StateReason)
-	assert.Equal(t, SourcePlanner, d.SourceType, "关闭只合并 state_reason，来源不丢")
+	assert.Equal(t, &DirectionClosure{Kind: DirectionAbandoned, Reason: "超出任务目标"}, d.DirectionClosed)
+	assert.Equal(t, SourcePlanner, d.SourceType, "关闭只合并批注，来源不丢")
 
 	openDirs, err := store.OpenDirections(ctx, taskID)
 	require.NoError(t, err)
@@ -571,7 +571,7 @@ func TestRevisePlanLeadDispositionIsExclusivePostgres(t *testing.T) {
 			require.NotNil(t, d.State, "第 %d 轮：方向已关闭", round)
 			winners := 0
 			for i, kind := range kinds {
-				if *d.StateReason == fmt.Sprintf("理由 %d", i) {
+				if d.DirectionClosed != nil && d.DirectionClosed.Reason == fmt.Sprintf("理由 %d", i) {
 					winners++
 					assert.Equal(t, kind.State(), *d.State, "先提交的那次关闭为准，状态与理由是同一次的")
 				}

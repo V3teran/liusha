@@ -65,43 +65,52 @@ func assertStates(t *testing.T, got, want map[string]string) {
 	}
 }
 
-// 任务被终止：根目标与仍 open 的派生目标落 aborted，未结束的动作落 aborted；
-// 已结束的节点不动。
+// 任务被终止：根目标落 aborted，未结束的动作落 aborted；方向是规划层的账，任务结束不替它
+// 下结论（仍 open 的就是没交代的）；已结束的节点不动。
 func TestGraphFollowsTask_Abort(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 	ids := graphFixture(t, s.pool, id)
 
-	if _, err := s.Abort(context.Background(), id, "用户手动停止"); err != nil {
+	if _, err := s.Abort(context.Background(), id, EndingStopped, "用户手动停止"); err != nil {
 		t.Fatal(err)
 	}
 	assertStates(t, nodeStates(t, s.pool, ids), map[string]string{
-		"root": "aborted", "derived-open": "aborted", "derived-done": "completed",
+		"root": "aborted", "derived-open": "open", "derived-done": "completed",
 		"action-open": "aborted", "action-running": "aborted", "action-done": "completed",
 	})
 }
 
-// 任务完成：根目标 completed；仍 open 的派生目标是未达成的方向，落 exhausted。
+// 任务完成：根目标 completed；仍 open 的方向保持开着（没交代的，结算里看得见）。结束原因随
+// 迁移一同落下。
 func TestGraphFollowsTask_Complete(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 	ids := graphFixture(t, s.pool, id)
 
-	if err := s.Complete(context.Background(), id); err != nil {
+	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
 	assertStates(t, nodeStates(t, s.pool, ids), map[string]string{
-		"root": "completed", "derived-open": "exhausted", "derived-done": "completed",
+		"root": "completed", "derived-open": "open", "derived-done": "completed",
 		"action-open": "aborted", "action-running": "aborted", "action-done": "completed",
 	})
+	tk, err := s.GetByID(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk.Ending != EndingBudget {
+		t.Errorf("结束原因 = %q，期望 budget", tk.Ending)
+	}
 }
 
-// 续接重开：根目标代表任务本身，随任务回到 open；历史上已收口的派生目标与动作不动。
+// 续接重开：根目标代表任务本身，随任务回到 open，结束原因清空；没交代的方向接着开着，已收口
+// 的动作不动。
 func TestGraphFollowsTask_Reopen(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 	ids := graphFixture(t, s.pool, id)
-	if err := s.Complete(context.Background(), id); err != nil {
+	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
 
@@ -109,8 +118,15 @@ func TestGraphFollowsTask_Reopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertStates(t, nodeStates(t, s.pool, ids), map[string]string{
-		"root": "open", "derived-open": "exhausted", "action-open": "aborted",
+		"root": "open", "derived-open": "open", "action-open": "aborted",
 	})
+	tk, err := s.GetByID(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk.Ending != "" || tk.EndingNote != "" {
+		t.Errorf("重开后结束原因应清空，得 %q / %q", tk.Ending, tk.EndingNote)
+	}
 }
 
 // 被拒的迁移（已完成的任务迟到的终止）不得改动图。
@@ -118,11 +134,11 @@ func TestGraphFollowsTask_RejectedTransitionLeavesGraph(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 	ids := graphFixture(t, s.pool, id)
-	if err := s.Complete(context.Background(), id); err != nil {
+	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Abort(context.Background(), id, "迟到的停止"); err == nil {
+	if _, err := s.Abort(context.Background(), id, EndingStopped, "迟到的停止"); err == nil {
 		t.Fatal("completed 后 Abort 应被拒")
 	}
-	assertStates(t, nodeStates(t, s.pool, ids), map[string]string{"root": "completed", "derived-open": "exhausted"})
+	assertStates(t, nodeStates(t, s.pool, ids), map[string]string{"root": "completed", "derived-open": "open"})
 }

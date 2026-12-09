@@ -30,10 +30,10 @@ func TestGuard_CompleteThenAbortRejected(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 
-	if err := s.Complete(context.Background(), id); err != nil {
+	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
-	if _, err := s.Abort(context.Background(), id, "迟到的停止"); err == nil {
+	if _, err := s.Abort(context.Background(), id, EndingStopped, "迟到的停止"); err == nil {
 		t.Fatal("completed 后 Abort 应被拒（不得覆盖成功终态）")
 	}
 	tk, _ := s.GetByID(context.Background(), id)
@@ -48,10 +48,10 @@ func TestGuard_AbortThenCompleteRejected(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 
-	if _, err := s.Abort(context.Background(), id, "用户停止"); err != nil {
+	if _, err := s.Abort(context.Background(), id, EndingStopped, "用户停止"); err != nil {
 		t.Fatalf("abort: %v", err)
 	}
-	if err := s.Complete(context.Background(), id); err == nil {
+	if err := s.CompleteOnBudget(context.Background(), id); err == nil {
 		t.Fatal("aborted 后 Complete 应被拒（不得覆盖停止终态）")
 	}
 	tk, _ := s.GetByID(context.Background(), id)
@@ -66,13 +66,13 @@ func TestGuard_IdempotentSameTerminal(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 
-	if applied, err := s.Abort(context.Background(), id, "用户停止"); err != nil || !applied {
+	if applied, err := s.Abort(context.Background(), id, EndingStopped, "用户停止"); err != nil || !applied {
 		t.Fatalf("abort 1: applied=%v err=%v", applied, err)
 	}
-	if applied, err := s.Abort(context.Background(), id, "恢复监控判死"); err != nil || applied {
+	if applied, err := s.Abort(context.Background(), id, EndingStopped, "恢复监控判死"); err != nil || applied {
 		t.Fatalf("abort 2 应幂等且不算迁移: applied=%v err=%v", applied, err)
 	}
-	if err := s.Complete(context.Background(), id); err == nil {
+	if err := s.CompleteOnBudget(context.Background(), id); err == nil {
 		t.Fatal("aborted 后 Complete 仍应被拒")
 	}
 }
@@ -82,13 +82,13 @@ func TestGuard_ReopenReenablesTransitions(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 
-	if _, err := s.Abort(context.Background(), id, "用户停止"); err != nil {
+	if _, err := s.Abort(context.Background(), id, EndingStopped, "用户停止"); err != nil {
 		t.Fatalf("abort: %v", err)
 	}
 	if err := reopen(s, context.Background(), id); err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	if err := s.Complete(context.Background(), id); err != nil {
+	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
 		t.Fatalf("reopen 后 complete 应放行: %v", err)
 	}
 }
@@ -117,7 +117,7 @@ func TestGuard_PauseMarkLifecycle(t *testing.T) {
 	}
 
 	// 终态任务：标记不迁移（循环按行观察，终态即退出，不看 paused）。
-	if _, err := s.Abort(ctx, id, "用户停止"); err != nil {
+	if _, err := s.Abort(ctx, id, EndingStopped, "用户停止"); err != nil {
 		t.Fatalf("abort: %v", err)
 	}
 	if changed, err := s.MarkPaused(ctx, id); err != nil || changed {
@@ -129,7 +129,7 @@ func TestGuard_PauseMarkLifecycle(t *testing.T) {
 	if _, err := s.MarkPaused(ctx, id2); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
-	if _, err := s.Abort(ctx, id2, "暂停后停止"); err != nil {
+	if _, err := s.Abort(ctx, id2, EndingStopped, "暂停后停止"); err != nil {
 		t.Fatalf("abort: %v", err)
 	}
 	if err := reopen(s, ctx, id2); err != nil {

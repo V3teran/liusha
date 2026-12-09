@@ -35,6 +35,7 @@ func directionAccountingContext() *PlanningContext {
 		RootID:           "root",
 		Directions:       []explorationgraph.Direction{liveDirection("d1", "打访问控制"), liveDirection("d2", "打命令注入")},
 		ClosedDirections: []explorationgraph.Direction{closedDirection("d9", "打文件包含", explorationgraph.DirectionExhausted, "能做的都做了")},
+		Results:          []explorationgraph.Node{{ID: "r1", Kind: core.KindResult}},
 	}
 }
 
@@ -47,12 +48,13 @@ func TestAccountDirections_EveryDirectionAccountedOnce(t *testing.T) {
 			{Instruction: "越权改资料", Direction: " d1 "},
 			{Instruction: "摸对象面"},
 		},
-		Directions: []DirectionDecisionProposal{{ID: "D2", Decision: "close", Kind: "reached", Reason: "命令注入已坐实"}},
+		Directions: []DirectionDecisionProposal{{ID: "D2", Decision: "close", Kind: "reached", Reason: "命令注入已坐实", Results: []string{"r1", "ghost"}}},
 	})
 
 	assert.Empty(t, plan.describe())
 	assert.Equal(t, []string{"d1", "d1", ""}, plan.owners, "一个方向可以挂多个动作；没声明的挂在任务目标下")
-	assert.Equal(t, []explorationgraph.DirectionClosing{{DirectionID: "d2", Kind: explorationgraph.DirectionReached, Reason: "命令注入已坐实"}}, plan.closings)
+	assert.Equal(t, []explorationgraph.DirectionClosing{{DirectionID: "d2", Kind: explorationgraph.DirectionReached, Reason: "命令注入已坐实", Results: []string{"r1"}}},
+		plan.closings, "达成带着它引用的已坐实结果，不存在的引用剔除")
 	assert.Zero(t, plan.left)
 	assert.False(t, plan.singleLine)
 }
@@ -95,9 +97,10 @@ func TestAccountDirections_ReportsInvalidDispositions(t *testing.T) {
 	plan := accountDirections(accountingTask, directionAccountingContext(), &PlanningResponse{
 		Actions: []ActionProposal{{Instruction: "越权读订单", Direction: "D1"}},
 		Directions: []DirectionDecisionProposal{
-			{ID: "D1", Decision: "close", Kind: "reached", Reason: "既推进又关闭"},
+			{ID: "D1", Decision: "close", Kind: "exhausted", Reason: "既推进又关闭"},
 			{ID: "D2", Decision: "close", Kind: "parked", Reason: "x"},
 			{ID: "D2", Decision: "close", Kind: "reached", Reason: "  "},
+			{ID: "D2", Decision: "close", Kind: "reached", Reason: "没有引用结果"},
 			{ID: "D2", Decision: "park"},
 			{ID: "D2", Decision: "leave"},
 			{ID: "D2", Decision: "leave"},
@@ -109,6 +112,7 @@ func TestAccountDirections_ReportsInvalidDispositions(t *testing.T) {
 		"D1：既被本轮动作推进又被关闭：去掉其一",
 		"D2：close 的 kind 不在契约列出的类别里",
 		"D2：close 缺少 reason",
+		"D2：reached 要在 results 里引用「已坐实的结果」里的ID：说不出哪个结果回答了它，就不是达成",
 		"D2：decision 只能是 close 或 leave",
 		"D2：被重复交代：一个方向本轮只处置一次",
 		"D9：不是「进行中的方向」里的编号",

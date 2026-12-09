@@ -145,6 +145,8 @@ type Report struct {
 	// GoalBasis 是收敛所依据的目标（仅自然收敛时有值）：任务以它为前置落 completed，
 	// 收敛之后目标被调整或又有了待执行动作则不结束（见 task.Store.CompleteConverged）。
 	GoalBasis explorationgraph.GoalBasis
+	// Note 是规划者对这次收敛的说明（仅自然收敛时有值）：任务的结束说明。
+	Note string
 }
 
 // Run 驱动一次任务的认知循环：四个平级 Agent（planner/executor/evaluator/monitor）
@@ -241,6 +243,7 @@ func (d *Deps) run(ctx context.Context, taskID, conversationID string) (Report, 
 	report := Report{
 		StopReason: result.StopReason,
 		GoalBasis:  result.GoalBasis,
+		Note:       result.Note,
 	}
 	// 致命失败上抛：调用方按出错终结任务。
 	return report, result.Err
@@ -375,6 +378,9 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 		CheckInterval: 5 * time.Second,
 	})
 
+	// 规划者与监察者互相引用：重规划请求从监察者到规划者，关闭复核从规划者到监察者。规划者
+	// 先建，复核经 closingReview 在监察者建好之后接上。
+	review := &closingReview{}
 	plannerAgent := planner.NewAgent(planner.AgentConfig{
 		TaskID:        taskID,
 		AgentRunID:    agentRunID,
@@ -386,6 +392,7 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 		ActionBudget:  d.MaxActionsPerTask,
 		OnConverged:   detector.Converge,
 		OnParked:      detector.Park,
+		Reviewer:      review,
 		Activity:      d.RunActivity,
 	})
 
@@ -411,6 +418,8 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 		WrapTool:              reg.WrapTool, // 监察工具入共享审计链（遥测/时间线）
 		Logger:                d.Logger.With().Str("component", "monitor_agent").Logger(),
 	})
+
+	review.monitor = monitorAgent
 
 	return &cognitionStack{
 		thoughts:       thoughts,
@@ -639,4 +648,13 @@ func (d *Deps) stepLLMTimeout() time.Duration {
 		return d.StepLLMTimeout
 	}
 	return 300 * time.Second
+}
+
+// closingReview 把规划者的关闭交给监察者复核（两者互相引用，见 assembleStack）。复核在规划者
+// 的那一轮里同步发生，ctx 带的是规划者的身份：换成监察者的，复核里的工具调用才在审计与时间线上
+// 记在监察者名下。
+type closingReview struct{ monitor planner.ClosingReviewer }
+
+func (r *closingReview) ReviewClosings(ctx context.Context, review planner.ClosingReview) (map[string]string, error) {
+	return r.monitor.ReviewClosings(WithAgent(ctx, "monitor"), review)
 }

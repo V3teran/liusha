@@ -420,6 +420,7 @@ func TestRevisePlan_ClaimCreatesPursuesEdge(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, report.Rejected, "认领一条真实待深挖的线索不被剔除")
+	assert.Equal(t, []string{"lead-1"}, report.ClaimedLeads)
 	assert.True(t, edgesOf(t, store, RelPursues)[[2]string{"act-1", "lead-1"}], "落一条 act→lead 的 pursues 边")
 
 	leads, err := store.OpenLeads(ctx, revTask)
@@ -446,6 +447,7 @@ func TestRevisePlan_PursuitRejectsStaleReferences(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, report.AddedActions, 2, "动作照常落图，不被无效引用拖垮")
 	assert.Equal(t, []string{"shut"}, report.ClosedLeads, "关闭成立")
+	assert.Equal(t, []string{"once"}, report.ClaimedLeads, "只报真正落下的认领")
 
 	want := map[string]string{
 		"busy": "不是本任务待深挖的线索", "shut": "同一修订已关闭这条线索",

@@ -157,6 +157,26 @@ export const LEAD_ACCENT = '#ea580c'
 /** 跟进连线的青色：被认领推进中的线索脚印与描边取它，与跟进线同色 */
 export const PURSUES_ACCENT = '#0d9488'
 
+/** 方向关闭类别的展示文案（与后端 explorationgraph.DirectionClosureKind 同一词表） */
+export const DIRECTION_CLOSURE_META: Record<string, string> = {
+  reached: '达成',
+  exhausted: '已走到头',
+  abandoned: '放弃',
+  moot: '已无必要',
+}
+
+/**
+ * 方向的关闭说明：类别加理由，监察者复核时有过异议的另起一行写出异议。开着的方向返回空串。
+ */
+export function directionClosureText(node: GraphNode): string {
+  const closure = node.direction_closed
+  if (!closure) return ''
+  const label = DIRECTION_CLOSURE_META[closure.kind] ?? closure.kind
+  const reason = closure.reason.trim()
+  const head = reason ? `${label}：${reason}` : label
+  return closure.objection ? `${head}\n监察者的异议：${closure.objection}` : head
+}
+
 /** 线索关闭类别的展示文案（与后端 explorationgraph.LeadClosureKind 同一词表） */
 export const LEAD_CLOSURE_META: Record<string, string> = {
   not_worth: '价值够不上一个动作',
@@ -164,6 +184,7 @@ export const LEAD_CLOSURE_META: Record<string, string> = {
   premise_refuted: '前提已证伪',
   exhausted: '已走到头',
   blocked: '受阻',
+  moot: '已无必要',
   concluded: '已有结论',
   dry: '干涸',
   vetoed: '被否决关闭',
@@ -206,8 +227,9 @@ export function leadMeta(node: GraphNode): LeadMeta | null {
   if (!closure) return { closed: false, detail: '', spec }
   const kindLabel = LEAD_CLOSURE_META[closure.kind] ?? closure.kind
   const reasonText = closure.reason.trim()
-  if (kindLabel && reasonText) return { closed: true, detail: `${kindLabel}：${reasonText}`, spec }
-  return { closed: true, detail: kindLabel || reasonText, spec }
+  const head = kindLabel && reasonText ? `${kindLabel}：${reasonText}` : kindLabel || reasonText
+  const detail = closure.objection ? `${head}\n监察者的异议：${closure.objection}` : head
+  return { closed: true, detail, spec }
 }
 
 /** 动作否决的范围（metadata.rejected_scope）：只否决这一步，还是连它跟进的线索一起。用户否决一律只否决这一步。 */

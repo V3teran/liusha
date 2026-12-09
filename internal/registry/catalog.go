@@ -66,7 +66,7 @@ var FunctionToolCatalog = []FunctionToolMeta{
 	{"browser_drive", CatSandbox, "用真实 chromium 浏览器操作目标页面（登录/点击/读 DOM/跑 JS），复用登录态。"},
 	{"skill_read", CatSkill, "拉取一个 skill 的完整手册正文（可用名单见 system prompt 的技能索引段）。"},
 	{"repro_replay", CatExplore, "重放复现配方取得机器证据（评估者专用，绑定当前假设）。"},
-	{"graph_read", CatExplore, "深挖探索图当前状态（节点/边/依赖细节，planner 规划用）。"},
+	{"graph_read", CatExplore, "深挖探索图当前状态（节点/边/依赖细节；规划者规划、监察者核对依据用）。"},
 	{"progress_evaluate", CatExplore, "汇总任务进展：动作按状态计数、完成率与已坐实的结果数（planner 规划用）。"},
 	{"task_survey", CatExplore, "获取任务全局状态快照（monitor 监察用）。"},
 	{"decision_publish", CatExplore, "发布监察决策：否决动作 reject_action（带 action_id；用户指派的动作不可否决）或请求重规划 request_replan（monitor 专用）。"},

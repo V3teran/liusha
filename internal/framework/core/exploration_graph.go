@@ -115,6 +115,9 @@ const (
 
 	// PriorityLow 低（P3）
 	PriorityLow Priority = "low"
+
+	// PriorityInfo 信息（P4）：任务要的答案本身（一份清单、一个版本），不分轻重
+	PriorityInfo Priority = "info"
 )
 
 // IsTerminal 判断动作状态是否为终态。非终态（待执行、执行中、待批准）都是还没做完的工作：

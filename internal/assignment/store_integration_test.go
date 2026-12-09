@@ -64,13 +64,13 @@ func TestDeriveStatus(t *testing.T) {
 	}
 
 	// 全 completed → completed
-	if err := tasks.Complete(ctx, t1.ID); err != nil {
+	if err := tasks.CompleteOnBudget(ctx, t1.ID); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := asgs.DeriveStatus(ctx, a.ID); st != StatusRunning {
 		t.Fatalf("仍有 active 应保持 running, got %s", st)
 	}
-	if err := tasks.Complete(ctx, t2.ID); err != nil {
+	if err := tasks.CompleteOnBudget(ctx, t2.ID); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := asgs.DeriveStatus(ctx, a.ID); st != StatusCompleted {

@@ -34,6 +34,32 @@ const (
 	StatusAborted   Status = "aborted"   // 外部终止或无法继续的终态（见上）
 )
 
+// Ending 是任务因何结束：状态驱动流程，结束原因说明结局——同是 completed，规划收敛与动作预算
+// 用尽是两种结局，前者是规划者交代完了，后者是被迫停下、账上可能还剩东西（见
+// explorationgraph.Settlement）。进行中为空。
+type Ending string
+
+// 结束原因。前两种落 completed，其余落 aborted（库约束 ck_task_ending）。
+const (
+	EndingConverged Ending = "converged" // 规划收敛：规划者收尾（经复核）、余下的工作落定；结束说明是收尾的理由
+	EndingBudget    Ending = "budget"    // 动作预算用尽
+	EndingTimeout   Ending = "timeout"   // 运行超时
+	EndingStopped   Ending = "stopped"   // 人停止
+	EndingFailed    Ending = "failed"    // 执行出错，或无法开始
+	EndingRetries   Ending = "retries"   // 中断次数达上限，不再自动恢复
+)
+
+// Status 是这一类结局落的任务状态。
+func (e Ending) Status() Status {
+	switch e {
+	case EndingConverged, EndingBudget:
+		return StatusCompleted
+	case EndingTimeout, EndingStopped, EndingFailed, EndingRetries:
+		return StatusAborted
+	}
+	return ""
+}
+
 // Task 是 task 表行的 Go 表示。
 //
 // Goal：任务目标（见包注释），可在运行中调整。
@@ -49,7 +75,8 @@ type Task struct {
 	PausedMs     int64
 	CreatedAt    time.Time
 	EndedAt      *time.Time
-	AbortReason  string    // 终止（aborted）的原因；进行中与已完成为空
+	Ending       Ending    // 结束原因（见 Ending）；进行中为空
+	EndingNote   string    // 结束原因的说明（给人看的细节）；进行中为空
 	Scenario     *Scenario // 建任务时的场景快照（nil = 无场景）；建后不改
 }
 

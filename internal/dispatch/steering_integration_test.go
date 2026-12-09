@@ -134,7 +134,7 @@ func TestAdjustGoal(t *testing.T) {
 	require.NoError(t, f.svc.AdjustGoal(ctx, f.taskID, tk.Goal))
 	assert.Len(t, f.receipts(t), 1, "内容不变不写回执")
 
-	_, err = f.svc.Tasks.Abort(ctx, f.taskID, "停止")
+	_, err = f.svc.Tasks.Abort(ctx, f.taskID, task.EndingStopped, "停止")
 	require.NoError(t, err)
 	assert.ErrorIs(t, f.svc.AdjustGoal(ctx, f.taskID, "迟到的调整"), task.ErrNotActive)
 	assert.Len(t, f.receipts(t), 1)
@@ -163,7 +163,7 @@ func TestAssignAction(t *testing.T) {
 	assert.Equal(t, "复测登录接口的 SQL 注入", receipts[0].Content)
 	assert.Equal(t, id, metaOf(t, receipts[0])["action_id"])
 
-	_, err = f.svc.Tasks.Abort(ctx, f.taskID, "停止")
+	_, err = f.svc.Tasks.Abort(ctx, f.taskID, task.EndingStopped, "停止")
 	require.NoError(t, err)
 	_, err = f.svc.AssignAction(ctx, f.taskID, "x")
 	assert.ErrorIs(t, err, task.ErrNotActive)
@@ -190,7 +190,7 @@ func TestRejectAction(t *testing.T) {
 	assert.Len(t, f.receipts(t), 1, "被拒的操作不写回执")
 
 	pending := f.action(t, explorationgraph.StateOpen, explorationgraph.SourcePlanner)
-	_, err = f.svc.Tasks.Abort(ctx, f.taskID, "停止")
+	_, err = f.svc.Tasks.Abort(ctx, f.taskID, task.EndingStopped, "停止")
 	require.NoError(t, err)
 	assert.ErrorIs(t, f.svc.RejectAction(ctx, f.taskID, pending, "x"), task.ErrNotActive)
 }
@@ -230,7 +230,7 @@ func TestAppendRequirement(t *testing.T) {
 
 	t.Run("已结束则重开并起新 run", func(t *testing.T) {
 		f := newSteeringFixture(t)
-		require.NoError(t, f.svc.Tasks.Complete(ctx, f.taskID))
+		require.NoError(t, f.svc.Tasks.CompleteOnBudget(ctx, f.taskID))
 
 		require.NoError(t, f.svc.appendRequirement(ctx, f.taskID, "继续测越权", nil, 0))
 
@@ -247,7 +247,7 @@ func TestAppendRequirement(t *testing.T) {
 
 	t.Run("超长被拒且什么都不改", func(t *testing.T) {
 		f := newSteeringFixture(t)
-		require.NoError(t, f.svc.Tasks.Complete(ctx, f.taskID))
+		require.NoError(t, f.svc.Tasks.CompleteOnBudget(ctx, f.taskID))
 		err := f.svc.appendRequirement(ctx, f.taskID, strings.Repeat("测", task.MaxGoalRunes), nil, 0)
 		require.ErrorIs(t, err, errGoalTooLong)
 		tk, err := f.svc.Tasks.GetByID(ctx, f.taskID)

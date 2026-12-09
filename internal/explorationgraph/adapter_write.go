@@ -80,6 +80,9 @@ func (s *Store) nodeToGraphNode(node Node) *core.GraphNode {
 	if node.LeadClosed != nil {
 		graphNode.Metadata[metaLeadClosed] = typedToMetadata(node.LeadClosed)
 	}
+	if node.DirectionClosed != nil {
+		graphNode.Metadata[metaDirectionClosed] = typedToMetadata(node.DirectionClosed)
+	}
 
 	// 节点 Metadata 平铺合并（键不与类型化键冲突时等价于直接落库）
 	if len(node.Metadata) > 0 {

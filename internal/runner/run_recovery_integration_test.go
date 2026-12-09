@@ -257,7 +257,7 @@ func TestRunRecovery_ZombieIsRunWithoutHeartbeat(t *testing.T) {
 	if _, err := tasks.MarkPaused(ctx, pausedTask); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tasks.Abort(ctx, endedTask, "测试终止"); err != nil {
+	if _, err := tasks.Abort(ctx, endedTask, task.EndingStopped, "测试终止"); err != nil {
 		t.Fatal(err)
 	}
 

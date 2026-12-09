@@ -2,17 +2,13 @@ package planner
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/V3teran/liusha/internal/explorationgraph"
-	"github.com/V3teran/liusha/internal/framework/core"
 )
 
-// planActions 规划主流程：分析新 Result → 有待执行动作则跳过 → 生成新 Action →
-// 写图（零新增则走收敛判定）。
+// planActions 规划主流程：有待执行动作则跳过 → 生成新 Action → 写图（零新增则走收敛判定）。
 func (a *Agent) planActions(ctx context.Context) error {
 	return a.untilGoalStable(ctx, "常规规划", a.planRound)
 }
@@ -28,14 +24,15 @@ func (a *Agent) forcePlanActions(ctx context.Context, reasons []string) error {
 		if err != nil {
 			return err
 		}
+		a.reviews.observe(basis)
 		// 理由进规划提示，模型据此修订策略
 		outcome, err := a.planner.Plan(ctx, a.graph, a.taskID, PlanRequest{
-			FunctionTools: a.functionTools, ReplanReasons: reasons,
+			FunctionTools: a.functionTools, ReplanReasons: reasons, Objections: a.reviews.objections(),
 		})
 		if err != nil {
 			return fmt.Errorf("forced plan: %w", err)
 		}
-		a.logger.Info().Bool("stop", outcome.Stop).Int("action_count", len(outcome.Actions)).Strs("reasons", reasons).Msg("强制重规划完成")
+		a.logger.Info().Bool("wrap_up", outcome.WrapUp).Int("action_count", len(outcome.Actions)).Strs("reasons", reasons).Msg("强制重规划完成")
 		return a.applyOutcome(ctx, basis, view, outcome, "forced replan")
 	})
 }
@@ -56,7 +53,7 @@ func (a *Agent) untilGoalStable(ctx context.Context, phase string, round func(co
 	}
 }
 
-// planRound 是一轮常规规划：立方向、排动作、交代线索与方向，一次修订落图。
+// planRound 是一轮常规规划：立方向、排动作、交代线索与方向（或者收尾），一次修订落图。
 func (a *Agent) planRound(ctx context.Context) error {
 	// 0. 动作预算已用尽时不再规划新动作：执行者已停止认领，等在途动作与待验证假设落定后由完成检测器收尾
 	if a.actionBudgetReached(ctx) {
@@ -81,6 +78,7 @@ func (a *Agent) planRound(ctx context.Context) error {
 	if a.conclusion.holds(view) {
 		return a.handleNoActions(ctx, basis, "planning")
 	}
+	a.reviews.observe(basis)
 	outcome, err := a.generateNewActions(ctx)
 	if err != nil {
 		return err
@@ -124,9 +122,7 @@ func (a *Agent) planningBasis(ctx context.Context) (explorationgraph.GoalBasis, 
 }
 
 // applyOutcome 落定一次规划结论（常规规划与强制重规划共用）：
-//   - 停止探索：规划期间若图上长出了规划者没见过的新结果、新方向或新线索，这版停止决定已过时，
-//     不收回动作也不判收敛，下一轮按新图面重判；否则收回规划者排出、还没做完的动作（以 basis 为
-//     前置），记下结论，走收敛判定——余下的只有用户指派的动作、待验证假设，落定后即收敛；
+//   - 收尾：见 wrapUp；
 //   - 图面有了变化（立了方向、排了新动作、安排了线索的跟进，或关闭了线索与方向）：落图，
 //     此前的结论随之作废，下一轮按新图面重新规划；
 //   - 没有变化（「等待」）：规划期间图面任何进展（动作结束、新观察、新线索、新证伪、新结果、
@@ -134,22 +130,9 @@ func (a *Agent) planningBasis(ctx context.Context) (explorationgraph.GoalBasis, 
 //
 // 目标在规划期间被改写时返回 ErrGoalChanged，什么都不落。
 func (a *Agent) applyOutcome(ctx context.Context, basis explorationgraph.GoalBasis, view explorationgraph.Surface, outcome PlanOutcome, trigger string) error {
-	if outcome.Stop {
-		unseen, err := a.unseenProgress(ctx, view, true)
-		if err != nil {
-			return err
-		}
-		if unseen {
-			a.conclusion = &conclusion{stop: true, view: view}
-			return nil
-		}
-		withdrawn, err := a.graph.StopExploration(ctx, a.taskID, basis, stopReason)
-		if err != nil {
-			return fmt.Errorf("停止探索: %w", err)
-		}
-		a.logger.Info().Str("trigger", trigger).Strs("withdrawn", withdrawn).Msg("规划者停止探索，已收回未做完的规划动作")
-		a.conclusion = &conclusion{stop: true, view: view}
-		return a.handleNoActions(ctx, basis, trigger)
+	a.reviews.observe(basis) // 复核的结论按结论所依据的目标记账（规划开始时已同步过的，这里不变）
+	if outcome.WrapUp {
+		return a.wrapUp(ctx, basis, view, outcome, trigger)
 	}
 	changed, err := a.applyPlan(ctx, basis, outcome)
 	if err != nil {
@@ -170,20 +153,57 @@ func (a *Agent) applyOutcome(ctx context.Context, basis explorationgraph.GoalBas
 	return a.handleNoActions(ctx, basis, trigger)
 }
 
+// wrapUp 落定一次收尾提议：规划期间若图上长出了规划者没见过的新结果、新方向或新线索，这版收尾
+// 已过时，什么都不落，下一轮按新图面重判；否则交复核方审看（见 reviewClosings）——退回则什么
+// 都不落，异议标在条目上，下一轮重新规划；通过则关闭线索与方向、收回规划者排出还没做完的动作，
+// 同一次修订落图（以 basis 为前置），记下结论，走收敛判定——余下的只有用户指派的动作、待验证
+// 假设，落定后即收敛。
+func (a *Agent) wrapUp(ctx context.Context, basis explorationgraph.GoalBasis, view explorationgraph.Surface, outcome PlanOutcome, trigger string) error {
+	unseen, err := a.unseenProgress(ctx, view, true)
+	if err != nil {
+		return err
+	}
+	if unseen {
+		a.conclusion = nil
+		return nil
+	}
+	approved, err := a.reviewClosings(ctx, &outcome)
+	if err != nil {
+		return err
+	}
+	if !approved {
+		a.conclusion = nil
+		return nil
+	}
+	report, err := a.graph.RevisePlan(ctx, a.taskID, explorationgraph.PlanRevision{
+		Basis: basis, WrapUp: true, WrapUpReason: wrapUpReason,
+		ClosedDirections: outcome.ClosedDirections, ClosedLeads: outcome.Closings,
+	})
+	a.logRejected(report)
+	if err != nil {
+		return fmt.Errorf("收尾: %w", err)
+	}
+	a.wrapUpNote = convergenceNote(outcome.Reasoning, a.reviews.wrapUpObjection())
+	a.reviews.settle(report)
+	a.logger.Info().Str("trigger", trigger).Strs("withdrawn", report.WithdrawnActions).
+		Strs("leads_closed", report.ClosedLeads).Strs("directions_closed", report.ClosedDirections).
+		Msg("规划者收尾：线索与方向已逐条关闭，未做完的规划动作已收回")
+	a.conclusion = &conclusion{stop: true, view: view}
+	return a.handleNoActions(ctx, basis, trigger)
+}
+
 // unseenProgress 报告规划期间图上是否长出了规划者没见过的进展：
 //   - 目标已被改写（now.Goal != view.Goal）：返回 ErrGoalChanged，调用方立即按新目标重规划；
-//   - 停止探索（stop=true）：出现新坐实的结果、新方向或新线索（都是规划者理应重估是否继续的新证据）；
+//   - 收尾（stop=true）：出现新坐实的结果、新方向或新线索（都是规划者理应重估是否继续的新证据）；
 //   - 等待（stop=false）：图面任何变化（动作结束、新观察、新证伪、新结果、新方向）都让旧图面上的
 //     空决策过时，不能据此判收敛，须留给下一轮按新图面重规划。
 //
-// 读不到当前图面时保守视为没有（判定失败不拦收敛判定，与 pendingWork 的取向一致）。
+// 读不到当前图面时返回错误：这一轮的结论无从核对，不落定、不判收敛，按规划失败下一轮再来
+// ——宁可多规划一轮，也不按看不见的图面收掉任务。
 func (a *Agent) unseenProgress(ctx context.Context, view explorationgraph.Surface, stop bool) (bool, error) {
 	_, now, err := a.planningBasis(ctx)
 	if err != nil {
-		if ctx.Err() == nil {
-			a.logger.Warn().Err(err).Msg("读取图面失败，按规划时的图面判定收敛")
-		}
-		return false, nil
+		return false, fmt.Errorf("核对规划期间的进展: %w", err)
 	}
 	if now.Goal != view.Goal {
 		return false, explorationgraph.ErrGoalChanged
@@ -196,7 +216,7 @@ func (a *Agent) unseenProgress(ctx context.Context, view explorationgraph.Surfac
 			Int("results", now.Results-view.Results).
 			Int("objectives", now.Objectives-view.Objectives).
 			Int("leads", now.Leads-view.Leads).
-			Msg("规划期间图上有了新结果、新方向或新线索，停止探索的结论不据此落定，下一轮按新图面重判")
+			Msg("规划期间图上有了新结果、新方向或新线索，收尾不据此落定，下一轮按新图面重判")
 		return true, nil
 	}
 	if view == now {
@@ -211,40 +231,46 @@ func (a *Agent) unseenProgress(ctx context.Context, view explorationgraph.Surfac
 	return true, nil
 }
 
-// stopReason 是规划者停止探索时收回动作所记的原因。
-const stopReason = "规划者已停止探索，收回未做完的规划动作"
+// wrapUpReason 是规划者收尾时收回动作所记的原因。
+const wrapUpReason = "规划者已收尾，收回未做完的规划动作"
 
 // applyPlan 把规划结论以 basis 为前置原子落图，返回图面是否因此有了变化——立了方向、新增了
 // 动作、安排了线索的跟进，或关闭了线索与方向。什么都没有落，与「没有提案」是同一局面，由
-// 调用方走无动作处理。目标在规划期间被改写时返回 ErrGoalChanged，什么都不落。
+// 调用方走无动作处理。重复的提案在规划时已经剔除（见 Engine.admitActions）。目标在规划期间
+// 被改写时返回 ErrGoalChanged，什么都不落。
+//
+// 规划者在这里关闭了被复核方异议过的条目，就是对异议的回应：先交复核方再看一次（不挡落图），
+// 结论随关闭落图；被推进的条目，结论撤掉（见 reviewClosings）。
 func (a *Agent) applyPlan(ctx context.Context, basis explorationgraph.GoalBasis, outcome PlanOutcome) (bool, error) {
-	// 被去重拦下的动作不存在，它对线索的认领与所属的方向随之落空：线索本轮没有人跟进，
-	// 下一轮仍在；方向照常立着，下一轮照样要交代。
-	drafts := a.admitActions(ctx, outcome.Actions)
-
-	if len(drafts) == 0 && len(outcome.Closings) == 0 && len(outcome.Objectives) == 0 && len(outcome.ClosedDirections) == 0 {
+	if _, err := a.reviewClosings(ctx, &outcome); err != nil {
+		return false, err
+	}
+	rev := explorationgraph.PlanRevision{
+		Basis: basis, AddedObjectives: outcome.Objectives, ClosedDirections: outcome.ClosedDirections,
+		AddedActions: outcome.Actions, ClosedLeads: outcome.Closings,
+	}
+	if rev.IsEmpty() {
 		return false, nil
 	}
-	report, err := a.graph.RevisePlan(ctx, a.taskID, explorationgraph.PlanRevision{
-		Basis: basis, AddedObjectives: outcome.Objectives, ClosedDirections: outcome.ClosedDirections,
-		AddedActions: drafts, ClosedLeads: outcome.Closings,
-	})
-	for _, r := range report.Rejected {
-		a.logger.Warn().Str("field", string(r.Field)).Str("ref", r.ID).Str("reason", r.Reason).Msg("规划提案剔除无效引用")
-	}
+	report, err := a.graph.RevisePlan(ctx, a.taskID, rev)
+	a.logRejected(report)
 	if err != nil {
 		return false, fmt.Errorf("写入规划修订: %w", err)
+	}
+	a.reviews.settle(report)
+	if len(report.AddedActions)+len(report.AddedObjectives) > 0 {
+		a.wrapUpNote = ""
 	}
 	for _, id := range report.AddedActions {
 		a.eventBus.PublishActionProposed(a.taskID, id)
 	}
-	if n := len(report.AddedObjectives); n > 0 {
+	if len(report.AddedObjectives) > 0 {
 		a.logger.Info().Strs("objective_ids", report.AddedObjectives).Msg("新方向已落图")
 	}
-	if n := len(report.ClosedDirections); n > 0 {
+	if len(report.ClosedDirections) > 0 {
 		a.logger.Info().Strs("objective_ids", report.ClosedDirections).Msg("方向已关闭")
 	}
-	if n := len(report.WithdrawnActions); n > 0 {
+	if len(report.WithdrawnActions) > 0 {
 		a.logger.Info().Strs("action_ids", report.WithdrawnActions).Msg("所属方向已关闭，未做完的动作已收回")
 	}
 	if len(report.AddedActions) > 0 {
@@ -257,62 +283,11 @@ func (a *Agent) applyPlan(ctx context.Context, basis explorationgraph.GoalBasis,
 		len(report.AddedActions) > 0 || len(report.ClosedLeads) > 0, nil
 }
 
-// admitActions 过滤规划提案：指令级字面去重（见 admit）——空指令不可执行，与图上既有
-// 动作（已中止的除外）或本批更早提案 instruction 字面一致的是复读，两者都跳过（语义
-// 去重靠规划者看得到的已做、在途动作与待验证、已证伪的假设）。动作挂在它所属的目标下
-// （声明的方向，没声明的根目标）、溯源边 result → action 随动作落图（见 RevisePlan）。
-func (a *Agent) admitActions(ctx context.Context, actions []explorationgraph.ActionDraft) []explorationgraph.ActionDraft {
-	if len(actions) == 0 {
-		return nil
+// logRejected 记下修订剔除的无效引用。
+func (a *Agent) logRejected(report explorationgraph.RevisionReport) {
+	for _, r := range report.Rejected {
+		a.logger.Warn().Str("field", string(r.Field)).Str("ref", r.ID).Str("reason", r.Reason).Msg("规划提案剔除无效引用")
 	}
-	known, err := a.knownInstructions(ctx)
-	if err != nil {
-		a.logger.Warn().Err(err).Msg("读取既有动作指令失败（跳过去重，直接写入）")
-		known = map[string]bool{}
-	}
-
-	admitted := make([]explorationgraph.ActionDraft, 0, len(actions))
-	for _, draft := range actions {
-		var c struct {
-			Instruction string `json:"instruction"`
-		}
-		_ = json.Unmarshal(draft.Node.Content, &c)
-		if _, ok := admit(known, c.Instruction); !ok {
-			// 它认领的线索随之落空：本轮没有人跟进，下一轮仍在待深挖里——带着认领的被拦下要看得见
-			event := a.logger.Info().Str("instruction", c.Instruction)
-			if len(draft.Pursues) > 0 {
-				event = a.logger.Warn().Str("instruction", c.Instruction).Strs("pursues", draft.Pursues)
-			}
-			event.Msg("提案为空或与既有动作指令重复，跳过")
-			continue
-		}
-		admitted = append(admitted, draft)
-	}
-	return admitted
-}
-
-// knownInstructions 汇总图上动作的 instruction（去首尾空白后的字面去重集），已中止的除外。
-func (a *Agent) knownInstructions(ctx context.Context) (map[string]bool, error) {
-	all, err := a.graph.ListNodesByKind(ctx, a.taskID, core.KindAction)
-	if err != nil {
-		return nil, err
-	}
-	set := make(map[string]bool, len(all))
-	for _, action := range all {
-		// 已中止的动作没做完、也不含对错判断：按当前目标重提同一指令是正当的。
-		if action.State != nil && *action.State == explorationgraph.StateAborted {
-			continue
-		}
-		var c struct {
-			Instruction string `json:"instruction"`
-		}
-		if json.Unmarshal(action.Content, &c) == nil {
-			if instruction := strings.TrimSpace(c.Instruction); instruction != "" {
-				set[instruction] = true
-			}
-		}
-	}
-	return set, nil
 }
 
 // liveReplanReasons 取出仍然成立的重规划请求的理由。带着所见图面的请求，在此期间目标被

@@ -198,7 +198,7 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 	releaseLeftovers(ctx, bc, logger, chs)
 
 	// 5. 并发（≤concurrency）逐题求解。致命错误（token 失效 / 任务结束）取消全局。
-	// 通关任务交给收敛观察：规划者要做最后一轮规划并停止探索（分钟级），到点未收敛
+	// 通关任务交给收敛观察：规划者要做最后一轮规划并收尾（分钟级），到点未收敛
 	// 由观察者兜底终止，所以进程收尾前要等观察协程全部落地。
 	s := &solver{
 		bench: bc, liusha: lc, extractor: extractor, logger: logger,

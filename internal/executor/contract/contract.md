@@ -52,8 +52,9 @@
 | `behavior` | 环境受激后的反应与内在机制（输入如何被处理、状态如何迁移、限制与拦截） | 写入即终态 |
 | `note` | 以上都不合适的杂项（最后手段） | 写入即终态 |
 
-- **hypothesis** 必须带 `statement`、`reasoning`、`priority`（`low` / `medium` / `high` / `critical`）与 `repro`；`impact`、`suggestion` 按任务场景填写，不适用时省略；没有配方的假设无从验证，会被降级为 note
+- **hypothesis** 必须带 `statement`、`reasoning`、`priority`（`info` / `low` / `medium` / `high` / `critical`）与 `repro`；`impact`、`suggestion` 按任务场景填写，不适用时省略；没有配方的假设无从验证，会被降级为 note
 - `statement` 必须自包含：用一两句话写清得出了什么结论，以及经由什么关键入口或机制得出——不要只写一个孤立的值或代号
+- 否定或受限的结论（没有、不能、被拒、不存在、不可达）写明在什么条件下看到的：用的是哪个身份、经由哪个入口、给的是什么输入。「身份甲经入口 A 请求被拒」与「入口 A 不可访问」是两件事——前者只排除了这一种条件，后者把没试过的条件也一起排除了
 - 事实类（entity / access / structure / behavior / note）带 `statement` 与 `reasoning`，可另带 `lead`；不带 repro、priority、impact、suggestion
 - `lead` 是线索，可选：这条事实揭示了一个意外发现的方向——值得认领动作沿它推进、有希望带来重大进展（什么样的发现配得上线索见章程）。`next` 是沿它再走一步具体做什么，`question` 是走完要弄清的结论，`potential` 是走通了能换来什么；三样都写才是线索，缺任何一样按普通事实写入。仅事实类可带，hypothesis 不带
 - 分界：可交付的主张写 hypothesis，事实只陈述环境是什么样、怎么反应；单个对象的存在与属性记 entity，对象之间怎么连接、怎么组织记 structure

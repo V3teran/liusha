@@ -21,11 +21,13 @@ import (
 // DirectionClosureKind 是方向因何关闭。
 type DirectionClosureKind string
 
-// 关闭类别。三者在图上落成目标节点的三个终态（见 State）。
+// 关闭类别，全部由规划者判定（见 PlanRevision）。类别记在方向上（metaDirectionClosed），
+// 节点的终态只是它的投影（见 State）：已无必要与放弃都落 aborted，靠类别区分。
 const (
-	DirectionReached   DirectionClosureKind = "reached"   // 达成：这个方向要回答的问题已有坐实的结果
+	DirectionReached   DirectionClosureKind = "reached"   // 达成：这个方向要回答的问题已有坐实的结果（关闭时引用它们）
 	DirectionExhausted DirectionClosureKind = "exhausted" // 走到头：名下能做的都做了，没有新的待办
 	DirectionAbandoned DirectionClosureKind = "abandoned" // 放弃：价值够不上继续投入，或超出任务目标
+	DirectionMoot      DirectionClosureKind = "moot"      // 已无必要：任务目标已有答案，这个方向不再影响结论（只在收尾时可判）
 )
 
 // Valid 判断这一类是否是规划者可判定的关闭类别——规划修订只接受这些类别。
@@ -38,38 +40,35 @@ func (k DirectionClosureKind) State() State {
 		return StateCompleted
 	case DirectionExhausted:
 		return StateExhausted
-	case DirectionAbandoned:
+	case DirectionAbandoned, DirectionMoot:
 		return StateAborted
 	}
 	return ""
 }
 
-// closureKindOf 由目标节点所处的状态读出关闭类别（任务结束时随任务落定的方向同样读得出：
-// 未达成即走到头，任务被终止即放弃）；仍开着或状态无从识别时为空。
-func closureKindOf(state *State) DirectionClosureKind {
-	if state == nil {
-		return ""
-	}
-	for _, k := range []DirectionClosureKind{DirectionReached, DirectionExhausted, DirectionAbandoned} {
-		if k.State() == *state {
-			return k
-		}
-	}
-	return ""
+// WrapUpOnly 判断这一类关闭是否只在收尾时可判：「目标已有答案」是对整个任务的结论，只有
+// 收尾的那一次修订说得出它；继续探索时说「已无必要」自相矛盾。
+func (k DirectionClosureKind) WrapUpOnly() bool { return k == DirectionMoot }
+
+// DirectionClosure 是一个方向的关闭：类别、理由与（达成时）支撑它的结果。Objection 是监察者
+// 的异议——它看过规划者的回应仍不同意这条关闭，异议随关闭记下，交给人看（见 PlanRevision）。
+type DirectionClosure struct {
+	Kind      DirectionClosureKind `json:"kind"`
+	Reason    string               `json:"reason"`
+	Results   []string             `json:"results,omitempty"`
+	Objection string               `json:"objection,omitempty"`
 }
 
-// DirectionClosure 是一个方向的关闭：类别与理由。
-type DirectionClosure struct {
-	Kind   DirectionClosureKind
-	Reason string
-}
+// metaDirectionClosed 是方向上关闭决定的存储键：{"kind", "reason", "results"}，随关闭它的那次
+// 规划修订同事务写入。节点的终态由类别投影而来（见 DirectionClosureKind.State）。
+const metaDirectionClosed = "direction_closed"
 
 // Direction 是一个方向连同它由图推导出的处境。
 type Direction struct {
 	Node
 
 	Actions           int        // 名下动作（挂在这个方向下排出的）
-	InFlight          int        // 其中在办（待执行或执行中）
+	InFlight          int        // 其中在办（待执行、执行中或待批准）
 	OpenLeads         int        // 名下待深挖的线索（产出它的动作挂在这个方向下）
 	PendingHypotheses int        // 名下待验证的假设
 	Results           int        // 名下动作报出的假设里坐实的
@@ -115,22 +114,16 @@ func (s *Store) Directions(ctx context.Context, taskID string) ([]Direction, err
 	return directions, nil
 }
 
-// directionsOf 从任务的目标里取出方向（派生目标），按创建先后排列；已关闭的带上类别与理由。
+// directionsOf 从任务的目标里取出方向（派生目标），按创建先后排列；已关闭的带上规划者给的
+// 类别与理由。方向只由规划者关闭，开与关只看这一条批注——任务结束不改写方向（见
+// SyncWithTask），结束时仍开着的就是没有交代的。
 func directionsOf(objectives []Node) []Direction {
 	var directions []Direction
 	for _, obj := range objectives {
 		if !obj.IsDerivedObjective() {
 			continue
 		}
-		d := Direction{Node: obj}
-		if obj.State == nil || *obj.State != StateOpen {
-			reason := ""
-			if obj.StateReason != nil {
-				reason = *obj.StateReason
-			}
-			d.Closure = &DirectionClosure{Kind: closureKindOf(obj.State), Reason: reason}
-		}
-		directions = append(directions, d)
+		directions = append(directions, Direction{Node: obj, Closure: obj.DirectionClosed})
 	}
 	// 创建先后是推导的契约之一，不依赖存储的返回顺序；同一时刻创建的按 ID 定序，结果确定。
 	slices.SortStableFunc(directions, func(a, b Direction) int { return compareCreation(&a.Node, &b.Node) })

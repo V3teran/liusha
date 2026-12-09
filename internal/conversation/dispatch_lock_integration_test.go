@@ -94,7 +94,7 @@ func TestDeleteConversation(t *testing.T) {
 	if err := store.DeleteConversation(ctx, c.ID); !errors.Is(err, conversation.ErrTaskActive) {
 		t.Fatalf("任务进行中应拒删，得 %v", err)
 	}
-	if _, err := tasks.Abort(ctx, tk.ID, "停"); err != nil {
+	if _, err := tasks.Abort(ctx, tk.ID, task.EndingStopped, "停"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.DeleteConversation(ctx, c.ID); err != nil {
