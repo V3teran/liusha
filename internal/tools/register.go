@@ -6,15 +6,8 @@ import (
 	"github.com/V3teran/liusha/internal/registry"
 )
 
-// RegisterAll 向 reg 注入全部域工具（按 deps 中可用的依赖按需注册）。
-// 后端缺位的工具（sandbox、skill、知识库、网页检索……）跳过，不影响其余工具。
-func RegisterAll(reg *registry.ToolRegistry, deps Deps) {
-	for _, t := range BuildTools(deps, []string{allowlist.Wildcard}) {
-		reg.Register(t)
-	}
-}
-
-// BuildTools 按 deps 构造工具集，再按 names 白名单过滤（agent.function_tools 配置的
+// BuildTools 按 deps 构造工具集（后端缺位的工具——sandbox、skill、知识库、网页检索……——跳过，
+// 不影响其余工具），再按 names 白名单过滤（agent.function_tools 配置的
 // 运行时执行点）。names 为 nil = 拒绝；空 slice = 空集；["*"] = 全量；[...] = 白名单（严格白名单，与 cli_tools 语义
 // 一致，同 allowlist.Allows 的语义）；白名单里不存在的名字静默忽略（配置漂移
 // 不致命）。control/观察类工具（decision_publish、graph_read 等）在各角色包内自建，
