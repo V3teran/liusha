@@ -58,7 +58,7 @@ func (h *Handler) executeTask(
 				}
 				taskLogger.Warn().Err(runErr).Msg("超时 run 终态回写失败（由僵尸 run 回收兜底）")
 			}
-			h.finishTimedOutTask(writeCtx, taskLogger, p, taskID, cognition.Report{StopReason: cognition.StopReasonCancelled})
+			h.finishTimedOutTask(writeCtx, taskLogger, p, taskID)
 			return nil
 		case ctx.Err() != nil:
 			// 等沙盒期间停机：与停机中断同样收尾。
@@ -202,7 +202,7 @@ func (h *Handler) executeTask(
 	case runExitTerminated:
 		taskLogger.Info().Msg("任务已被停止：run 收尾不写任务行")
 	case runExitTimedOut:
-		h.finishTimedOutTask(doneCtx, taskLogger, p, taskID, report)
+		h.finishTimedOutTask(doneCtx, taskLogger, p, taskID)
 	default:
 		h.finishConvergedTask(doneCtx, taskLogger, p, taskID, report)
 	}
@@ -284,9 +284,11 @@ func (h *Handler) reclaimIfEnded(taskLogger zerolog.Logger, taskID, host string)
 const distillTimeout = 5 * time.Minute
 
 // finishTimedOutTask 处理 run 超时的任务终态与时间线：task 落 aborted。停止方或恢复监控可能
-// 已先行写了终态（CAS 先到者赢），Abort 随之幂等或被拒，此时不重复落节点。
-func (h *Handler) finishTimedOutTask(ctx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string, report cognition.Report) {
-	applied, err := h.Tasks.Abort(ctx, taskID, task.EndingTimeout, report.StopReason)
+// 已先行写了终态（CAS 先到者赢），Abort 随之幂等或被拒，此时不重复落节点。结束说明是给人看的：
+// 写明到了哪个上限、改哪个配置，不写认知循环内部的停止原因（超时时它只看到 ctx 被取消）。
+func (h *Handler) finishTimedOutTask(ctx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string) {
+	note := fmt.Sprintf("运行时长达到上限（%d 秒，配置项 runner.agent_run_timeout_seconds）", h.RunnerCfg.AgentRunTimeoutSeconds)
+	applied, err := h.Tasks.Abort(ctx, taskID, task.EndingTimeout, note)
 	if err != nil {
 		taskLogger.Warn().Err(err).Msg("task 终止迁移被拒（保持既有终态）")
 		return
