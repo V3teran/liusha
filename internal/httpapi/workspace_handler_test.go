@@ -219,3 +219,89 @@ func TestWorkspaceCreate_InvalidPathIs400(t *testing.T) {
 		t.Fatalf("穿越路径应回 400，得 %d", w.Code)
 	}
 }
+
+// 顶层的点前缀目录是系统自己的中转层（命令执行的暂存根、附件暂存区），文件接口对它们只读：
+// 新建、改写、建目录、删除一律 400、盘上原样；读与下载不拦（附件经下载通道取回）。此前经接口
+// 一次调用就能删掉 .exec——所有在途命令的暂存目录随之消失。
+func TestWorkspaceWrites_RefuseStagingDirs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	root := t.TempDir()
+	ws, err := workspace.NewStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Close() })
+	staged := filepath.Join(root, ".staging", "pending", "abc", "note.txt")
+	execFile := filepath.Join(root, ".exec", "out-1", "x.txt")
+	for _, f := range []string{staged, execFile} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("系统自己的文件"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := gin.New()
+	r.PUT("/workspaces/content", putWorkspaceFileHandler(ws))
+	r.POST("/workspaces/content", postWorkspaceFileHandler(ws))
+	r.DELETE("/workspaces", deleteWorkspacePathHandler(ws))
+	r.GET("/workspaces/content", getWorkspaceFileHandler(ws))
+	r.GET("/workspaces/raw", getWorkspaceRawHandler(ws))
+
+	for _, tc := range []struct{ method, target string }{
+		{http.MethodPut, "/workspaces/content?path=" + url.QueryEscape(".exec/x")},
+		{http.MethodPut, "/workspaces/content?path=" + url.QueryEscape(".exec/sub") + "&dir=1"},
+		{http.MethodPut, "/workspaces/content?path=" + url.QueryEscape(".staging/pending/abc/hijack.txt")},
+		{http.MethodPost, "/workspaces/content?path=" + url.QueryEscape(".staging/evil")},
+		{http.MethodDelete, "/workspaces?path=" + url.QueryEscape(".exec")},
+		{http.MethodDelete, "/workspaces?path=" + url.QueryEscape(".staging")},
+		{http.MethodDelete, "/workspaces?path=" + url.QueryEscape(".staging/pending/abc/note.txt")},
+		{http.MethodDelete, "/workspaces?path=" + url.QueryEscape(".EXEC/")},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(tc.method, tc.target, strings.NewReader("x")))
+		var body struct{ Error string }
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(body.Error, "不能新建、改写或删除") {
+			t.Errorf("%s %s 应回 400 并说明原因，得 %d: %s", tc.method, tc.target, w.Code, w.Body.String())
+		}
+	}
+	for _, f := range []string{staged, execFile} {
+		if b, err := os.ReadFile(f); err != nil || string(b) != "系统自己的文件" {
+			t.Errorf("被拒的操作不得改动 %s: %q %v", f, b, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, ".exec", "x")); !os.IsNotExist(err) {
+		t.Errorf("被拒的写入不得落文件: %v", err)
+	}
+
+	// 读与下载不拦：附件在暂存区，要经这两条通道取回
+	const rel = ".staging/pending/abc/note.txt"
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/workspaces/content?path="+url.QueryEscape(rel), nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "系统自己的文件") {
+		t.Fatalf("暂存区的文件应读得到，得 %d: %s", w.Code, w.Body.String())
+	}
+	if got := getRaw(r, rel); got.Code != http.StatusOK || got.Body.String() != "系统自己的文件" {
+		t.Fatalf("暂存区的文件应下载得到，得 %d: %q", got.Code, got.Body.String())
+	}
+
+	// 不以点开头的路径照常可写可删
+	if w := putContent(r, "批次/out/a.txt"); w.Code != http.StatusOK {
+		t.Fatalf("普通路径的写入应回 200，得 %d: %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/workspaces?path="+url.QueryEscape("批次"), nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("普通路径的删除应回 200，得 %d: %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "批次")); !os.IsNotExist(err) {
+		t.Errorf("普通路径应已被删除: %v", err)
+	}
+}
+
+func putContent(r *gin.Engine, rel string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/workspaces/content?path="+url.QueryEscape(rel), strings.NewReader("x")))
+	return w
+}
