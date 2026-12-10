@@ -29,7 +29,8 @@ var ViewProcesses = []string{"serve", "api", "proxy", "runner", "sandbox"}
 // defaultReadLimit 是 Limit 非法时的兜底值（handler 已 clamp，这里再守一道）。
 const defaultReadLimit = 500
 
-// instanceCap 是单进程实例枚举的上限：实例数正常是个位数，超限说明字段被滥用。
+// instanceCap 是单进程实例枚举的上限：日志页的实例下拉只列得下个位数；超出时留最近出现的
+// （见 recentInstances）——久不轮转的日志文件里，窗口内退出的旧实例可以远多于此。
 const instanceCap = 16
 
 // ProcessInfo 是进程日志文件概况。
@@ -243,7 +244,10 @@ func (r *Reader) readProcess(name string, q ReadQuery) (entries []Entry, next Cu
 	return entries, next, reset, truncated, nil
 }
 
-// recentInstances 扫文件尾 instanceWindow 窗口，按首次出现序收集去重实例。
+// recentInstances 扫文件尾 instanceWindow 窗口，留最近出现的至多 instanceCap 个实例，对外按
+// 出现的先后给。自尾向头收集：窗口里堆着很多早已退出的旧实例时，正在跑的那个一定在列——此前
+// 自头向尾收集、凑满上限就停，代理的日志文件久不轮转（它写得少），近 512 KiB 里有十七个旧实例，
+// 当前实例被挤出清单，日志页按实例筛选选不到它。
 func (r *Reader) recentInstances(name string) []string {
 	f, err := os.Open(r.filePath(name))
 	if err != nil {
@@ -266,24 +270,21 @@ func (r *Reader) recentInstances(name string) []string {
 	}
 	buf = buf[:n]
 
-	var out []string
+	// recent 自尾向头：下标越大越早出现。
+	var recent []string
 	seen := make(map[string]bool)
-	lineOff := 0
-	for i := 0; i <= len(buf); i++ {
-		if i != len(buf) && buf[i] != '\n' {
+	lines := bytes.Split(buf, []byte("\n"))
+	for i := len(lines) - 1; i >= 0 && len(recent) < instanceCap; i-- {
+		e := parseEntry(lines[i], 0, name)
+		if e == nil || e.Instance == "" || seen[e.Instance] {
 			continue
 		}
-		if i == len(buf) && lineOff == i {
-			break
-		}
-		if e := parseEntry(buf[lineOff:i], 0, name); e != nil && e.Instance != "" && !seen[e.Instance] {
-			seen[e.Instance] = true
-			out = append(out, e.Instance)
-			if len(out) >= instanceCap {
-				break
-			}
-		}
-		lineOff = i + 1
+		seen[e.Instance] = true
+		recent = append(recent, e.Instance)
+	}
+	out := make([]string, len(recent))
+	for i, inst := range recent {
+		out[len(recent)-1-i] = inst
 	}
 	return out
 }

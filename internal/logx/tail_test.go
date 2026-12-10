@@ -349,3 +349,36 @@ func TestProcessesInventory(t *testing.T) {
 		t.Errorf("无实例进程的 instances 应序列化为 []，得 %s", raw)
 	}
 }
+
+// 窗口里的实例超过上限：留最近出现的，正在跑的那个（写在最尾）一定在列。此前自头向尾收集、
+// 凑满即停——代理的日志文件久不轮转，当前实例被早已退出的旧实例挤出清单，日志页按实例筛选选不到它。
+func TestProcessesInventory_KeepsNewestInstances(t *testing.T) {
+	dir := t.TempDir()
+	var lines []string
+	for i := 1; i <= instanceCap+5; i++ {
+		lines = append(lines, logLine("2026-01-01T10:00:00Z", "info", "proxy", fmt.Sprintf("%d@host", i), "a.go:1", "x"))
+	}
+	// 最尾一个实例重复出现：去重后仍是它排在最后
+	lines = append(lines, logLine("2026-01-01T10:00:01Z", "info", "proxy", fmt.Sprintf("%d@host", instanceCap+5), "a.go:2", "y"))
+	writeLog(t, dir, "proxy", lines)
+
+	r := newTestReader(dir)
+	r.instanceWindow = 1 << 20 // 这组用例的行数超过测试替身收小的实例窗口
+	ps := r.LogProcesses()
+	if len(ps) != 1 || ps[0].Name != "proxy" {
+		t.Fatalf("应只列出 proxy: %+v", ps)
+	}
+	got := ps[0].Instances
+	if len(got) != instanceCap {
+		t.Fatalf("实例应截至 %d 个，得 %d: %v", instanceCap, len(got), got)
+	}
+	for i, inst := range got {
+		want := fmt.Sprintf("%d@host", i+6) // 最旧的 5 个被截掉，其余按出现先后
+		if inst != want {
+			t.Fatalf("第 %d 个实例应为 %s，得 %s（全部: %v）", i, want, inst, got)
+		}
+	}
+	if got[len(got)-1] != fmt.Sprintf("%d@host", instanceCap+5) {
+		t.Fatalf("最近出现的实例应排在最后: %v", got)
+	}
+}
