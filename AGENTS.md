@@ -451,7 +451,7 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 
 - 错误体统一为 `{"error": "<消息>"}`。面向操作者的消息用中文，可附额外字段（如 `task_active`）。
 - 路径 UUID 格式非法返回 400（路由组挂 `requireUUIDParam`）；资源不存在返回 404；唯一约束冲突返回 409；对终态任务做控制返回 409。
-- handler 透传 error 值时必须经 `respondErr`：它记结构化日志，并把客户端错误收敛为 4xx——`pgx.ErrNoRows` → 404，LLM 未配置 → 400，`override.ErrInvalid`（提交的配置不合法）→ 400，技能 / 场景标识冲突与对象类型不适用的操作（恢复自建的出厂内容、删除或停用被定时模板引用的场景、删除被审批规则点名的场景，`scenariostore.IsConflict`）→ 409；点名的场景不可用（`scenariostore.ErrUnavailable`）→ 400；约束与审批规则内容不合法（`constraint.ErrInvalid` / `approval.ErrInvalid`）→ 400。store 层必须用 `%w` 包装 `pgx.ErrNoRows`，否则 404 收敛失效。
+- handler 透传 error 值时必须经 `respondErr`：它记结构化日志，并把客户端错误收敛为 4xx——`pgx.ErrNoRows` → 404，LLM 未配置 → 400，`override.ErrInvalid`（提交的配置不合法）→ 400，技能 / 场景标识冲突与对象类型不适用的操作（恢复自建的出厂内容、删除或停用被定时模板引用的场景、删除被审批规则点名的场景，`scenariostore.IsConflict`）→ 409；点名的场景不可用（`scenariostore.ErrUnavailable`）→ 400；约束与审批规则内容不合法（`constraint.ErrInvalid` / `approval.ErrInvalid`）→ 400。store 层必须用 `%w` 包装 `pgx.ErrNoRows`，否则 404 收敛失效。一次错误响应只留一条痕，级别按最终状态定：请求被拒（4xx，含上面收敛出来的）记警告，5xx 才记错误——此前 4xx 一律记错误（实测开发库 88 条错误里 52 条是参数不合法、资源不存在这类预期之中的拒绝），而收敛成 4xx 的那几类反而不留痕。handler 自己不要再为同一次拒绝另记一条错误。
 - 用户输入在边界校验：消息类请求文本 TrimSpace 后为空且无附件即 400（空白消息会建空会话、白付一次 LLM 调用）；请求体用指针字段区分「缺失」与「零值」（如 `{"enabled": false}`）。
 - 新增路由在 `route_groups.go` 注册，依赖经 `Deps` 窄接口注入（nil 即不注册）；handler 测试用内存 fake 覆盖 400 / 404 / 成功路径。
 - 程序版本只有一个来源：`cmd/liusha` 的 `version`（构建注入，没注入是 `dev`），`liusha version` 打印它；api 组件经参数接到它（`Run(ctx, cfg, version)`）并经 `GET /version` 交给控制台侧栏显示。前端不自带版本号，取不到就不显示。
