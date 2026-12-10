@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -133,8 +134,19 @@ func (t *httpRequestTool) recordTraffic(ctx context.Context, req *http.Request, 
 
 // buildToolResult 构建工具返回结果。响应体原样交出，不在这里截：进上下文时由运行时的工具结果
 // 窗口统一留头尾（见 runtime.windowToolOutput），调用记录存的是完整的一份。
-func (t *httpRequestTool) buildToolResult(req *http.Request, resp *http.Response, a *httpRequestArgs, respBody []byte, durMs int, trafficID int64, applied []appliedCredential) registry.ToolResult {
+// truncated：响应体超过 httpRespMaxBytes，只读了前面这些。
+func (t *httpRequestTool) buildToolResult(req *http.Request, resp *http.Response, a *httpRequestArgs, respBody []byte, truncated bool, durMs int, trafficID int64, applied []appliedCredential) registry.ToolResult {
 	// 返回完整的 request/response 信息，供 executor 构造自包含的 repro
+	response := map[string]interface{}{
+		"status_code":  resp.StatusCode,
+		"headers":      flattenHeaders(resp.Header),
+		"body":         string(respBody),
+		"duration_ms":  durMs,
+		"content_type": resp.Header.Get("Content-Type"),
+	}
+	if truncated {
+		response["body_truncated"] = fmt.Sprintf("响应体超过 %d 字节，只读了前 %d 字节", httpRespMaxBytes, httpRespMaxBytes)
+	}
 	out, _ := json.Marshal(map[string]interface{}{
 		"traffic_id": trafficID,
 		"session": map[string]interface{}{
@@ -147,13 +159,7 @@ func (t *httpRequestTool) buildToolResult(req *http.Request, resp *http.Response
 			"headers": flattenHeaders(req.Header),
 			"body":    a.Body,
 		},
-		"response": map[string]interface{}{
-			"status_code":  resp.StatusCode,
-			"headers":      flattenHeaders(resp.Header),
-			"body":         string(respBody),
-			"duration_ms":  durMs,
-			"content_type": resp.Header.Get("Content-Type"),
-		},
+		"response": response,
 	})
 
 	return registry.ToolResult{Output: string(out)}
