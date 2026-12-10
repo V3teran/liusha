@@ -90,7 +90,7 @@ const escapeHtml = (s: string): string =>
 marked.use({ extensions: [strictAutolink], renderer: { html: ({ text }) => escapeHtml(text) } })
 marked.setOptions({ breaks: true, gfm: true })
 
-// renderMarkdown 把 markdown 文本转成安全 HTML 字符串（供 v-html）。
+// renderMarkdown 把 markdown 文本转成安全 HTML 字符串（供 dangerouslySetInnerHTML）。
 // 渲染后给每个代码块外包一层带「复制」按钮的容器（源码存 data-code，供 Markdown 组件事件委托读取），
 // 给每张表格外包一层横向滚动容器。
 export function renderMarkdown(src: string): string {
