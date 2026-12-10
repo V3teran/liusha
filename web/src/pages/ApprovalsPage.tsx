@@ -1,6 +1,4 @@
 import { useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { X } from 'lucide-react'
 import { errorText } from '@/api/client'
 import { PageHeader } from '@/components/PageHeader'
 import { FilterBar } from '@/components/FilterBar'
@@ -16,41 +14,28 @@ import { isActionable } from '@/features/governance/ApprovalPanel'
 import { ApprovalRow } from '@/features/governance/ApprovalRow'
 import { BatchApprove } from '@/features/governance/BatchApprove'
 import { useApprovals } from '@/features/governance/useGovernanceQueries'
-import { useTaskDetail } from '@/features/tasks/useTaskQueries'
+import { ScopeChip } from '@/features/relations/ScopeChip'
+import { useUrlFilterFields, useUrlPageState } from '@/hooks/useUrlPageState'
 
 // 「审批」页（/approvals）：执行者、评估者对外做事时比中审批规则被拦下的调用汇总在这里，跨任务
 // 处理（从任务页的「待批准 N」进来时带 ?task=，只看那个任务的）。要人批准的可以逐条批准 / 驳回，也可以勾选后
-// 一并批准；「全部」按时间列出处理过的与已收回的。
+// 一并批准；「全部」按时间列出处理过的与已收回的。页签、任务范围与分页都在地址栏里：刷新、后退、分享照旧。
 
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const CHECKBOX_CLASS = 'h-4 w-4 flex-shrink-0 cursor-pointer accent-[var(--accent)]'
 
 export function ApprovalsPage() {
-  const [searchParams, setSearchParams] = useSearchParams()
-  // 按任务限定（任务页「待批准 N」的落点）：地址栏是单一事实源，清掉参数即回到全部任务
-  const rawTask = searchParams.get('task') ?? ''
-  const taskId = TASK_ID.test(rawTask) ? rawTask : ''
-  const taskQ = useTaskDetail(taskId || null)
-  // 限定的那件事是任务：标签写它的目标。读不到时如实说读不到，不一直挂着「加载中」
-  const taskLabel = taskQ.data?.goal ?? (taskQ.isError ? '读取失败' : '加载中…')
-  const [tab, setTab] = useState<'pending' | 'all'>('pending')
-  const [page, setPage] = useState(1)
-  const [size, setSize] = useState(50)
+  // status 空 = 待批准（初始视图），all = 全部
+  const { filters, setFilters, resetFilters } = useUrlFilterFields({ status: 'status', task: 'task' })
+  const { page, size, setPage, setSize } = useUrlPageState()
+  const tab = filters.status === 'all' ? 'all' : 'pending'
+  const taskId = TASK_ID.test(filters.task) ? filters.task : ''
   const q = useApprovals({ status: tab, task: taskId || undefined, limit: size, offset: (page - 1) * size })
   const items = q.data?.approvals ?? []
   const total = q.data?.total ?? 0
-  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const notifications = useApprovalNotificationsEnabled()
 
-  const switchTab = (next: 'pending' | 'all') => {
-    setTab(next)
-    setPage(1)
-    setSelected(new Set())
-  }
-  const clearTask = () => {
-    setSearchParams({}, { replace: true })
-    setPage(1)
-    setSelected(new Set())
-  }
   const toggle = (id: string, on: boolean) =>
     setSelected((cur) => {
       const next = new Set(cur)
@@ -58,8 +43,10 @@ export function ApprovalsPage() {
       else next.delete(id)
       return next
     })
+  // 勾选只认这一页里还要人批准的（别处处理掉的、换了页的不留在选择里）
   const actionable = items.filter(isActionable)
-  const checked = [...selected].filter((id) => actionable.some((a) => a.id === id))
+  const checked = actionable.filter((a) => selected.has(a.id)).map((a) => a.id)
+  const allChecked = actionable.length > 0 && checked.length === actionable.length
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -83,12 +70,7 @@ export function ApprovalsPage() {
         label="审批筛选"
         canReset={tab !== 'pending' || taskId !== ''}
         // 重置回到初始视图：页签与任务限定一起清掉
-        onReset={() => {
-          if (taskId) setSearchParams({}, { replace: true })
-          setTab('pending')
-          setPage(1)
-          setSelected(new Set())
-        }}
+        onReset={resetFilters}
         trailing={
           <PaginationToolbar
             page={page}
@@ -96,10 +78,7 @@ export function ApprovalsPage() {
             total={total}
             totalPages={Math.ceil(total / size)}
             onPageChange={setPage}
-            onPageSizeChange={(s) => {
-              setSize(s)
-              setPage(1)
-            }}
+            onPageSizeChange={setSize}
             loading={q.isFetching}
           />
         }
@@ -108,26 +87,28 @@ export function ApprovalsPage() {
           aria-label="审批状态"
           className="w-36"
           value={tab}
-          onChange={(e) => switchTab(e.target.value === 'all' ? 'all' : 'pending')}
+          onChange={(e) => setFilters({ ...filters, status: e.target.value === 'all' ? 'all' : '' })}
         >
           <option value="pending">待批准</option>
           <option value="all">全部</option>
         </Select>
-        {taskId && (
-          <span className="inline-flex min-w-0 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 text-xs text-text-secondary">
-            <span className="min-w-0 truncate">任务：{taskLabel}</span>
-            <button
-              type="button"
-              onClick={clearTask}
-              aria-label="看全部任务的审批"
-              className="flex-shrink-0 rounded p-0.5 transition-colors hover:text-text"
-            >
-              <X aria-hidden className="h-3 w-3" />
-            </button>
-          </span>
-        )}
+        {taskId && <ScopeChip scope={{ kind: 'task', id: taskId }} onClear={() => setFilters({ ...filters, task: '' })} />}
         {tab === 'pending' && actionable.length > 0 && (
-          <BatchApprove ids={checked} onDone={() => setSelected(new Set())} />
+          <>
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+              <input
+                type="checkbox"
+                className={CHECKBOX_CLASS}
+                checked={allChecked}
+                ref={(el) => {
+                  if (el) el.indeterminate = checked.length > 0 && !allChecked
+                }}
+                onChange={(e) => setSelected(new Set(e.target.checked ? actionable.map((a) => a.id) : []))}
+              />
+              {checked.length > 0 ? `已选 ${checked.length} 条` : '全选'}
+            </label>
+            <BatchApprove ids={checked} onDone={() => setSelected(new Set())} />
+          </>
         )}
       </FilterBar>
       <div className="min-h-0 flex-1 overflow-y-auto">
