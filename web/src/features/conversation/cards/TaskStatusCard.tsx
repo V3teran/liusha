@@ -20,8 +20,8 @@ function statusShape(md: TimelineEventMeta): StatusShape {
     case 'completed':
       return { icon: CheckCircle2, label: '任务完成', color: 'var(--status-success)' }
     case 'aborted':
-      // 「停止」只说人停下的；超时、中断次数达上限是系统终止的
-      return { icon: Square, label: md.ending === 'stopped' ? '任务已停止' : '任务已终止', color: 'var(--status-neutral)' }
+      // 「停止」只说人停下的；超时、中断次数达上限是系统中止的（与任务状态「已中止」同一个词）
+      return { icon: Square, label: md.ending === 'stopped' ? '任务已停止' : '任务已中止', color: 'var(--status-neutral)' }
     case 'failed':
       return { icon: XCircle, label: '任务执行失败', color: 'var(--color-status-error)' }
     case 'paused':

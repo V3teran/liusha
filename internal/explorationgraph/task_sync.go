@@ -74,7 +74,7 @@ func SyncWithTask(ctx context.Context, db Execer, taskIDs []string, status TaskS
 		return fmt.Errorf("未知任务状态 %q", status)
 	}
 
-	reason := "任务已终止"
+	reason := "任务已中止"
 	if status == TaskCompleted {
 		reason = "任务已完成"
 	}

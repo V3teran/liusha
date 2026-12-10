@@ -73,7 +73,7 @@ describe('ApprovalPanel', () => {
     expect(screen.getByText(/系统执行这次调用，智能体接着做/)).toBeInTheDocument()
     await user.keyboard('{Escape}')
     await user.click(screen.getByRole('button', { name: '驳回' }))
-    expect(screen.getByText(/这次调用不执行.*评估者被驳回时，这条发现记为无定论/)).toBeInTheDocument()
+    expect(screen.getByText(/这次调用不执行.*评估者被驳回时，这条假设记为无定论/)).toBeInTheDocument()
   })
 
   it('批准可以不写批注；驳回必须写理由', async () => {

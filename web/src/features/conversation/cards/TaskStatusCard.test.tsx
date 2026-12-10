@@ -50,7 +50,7 @@ describe('TaskStatusCard', () => {
 
   it('运行超时的终止写明「运行超时」，不像是被谁停掉的', () => {
     render(<TaskStatusCard md={md({ status: 'aborted', ending: 'timeout' })} />)
-    expect(screen.getByText('任务已终止')).toBeTruthy()
+    expect(screen.getByText('任务已中止')).toBeTruthy()
     expect(screen.getByText(/运行超时/)).toBeTruthy()
   })
 
@@ -70,7 +70,7 @@ describe('TaskStatusCard', () => {
 
   it('aborted：携带原因', () => {
     render(<TaskStatusCard md={md({ status: 'aborted', ending: 'retries', reason: '连续中断' })} />)
-    expect(screen.getByText('任务已终止')).toBeTruthy()
+    expect(screen.getByText('任务已中止')).toBeTruthy()
     expect(screen.getByText(/连续中断/)).toBeTruthy()
   })
 

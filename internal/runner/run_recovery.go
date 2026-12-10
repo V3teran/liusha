@@ -326,7 +326,7 @@ func (m *RunRecoveryMonitor) abortAfterRetries(ctx context.Context, taskID, conv
 	}
 	if applied {
 		appendTaskStatus(ctx, m.conversations, m.publisher, m.logger, conversationID,
-			conversation.TaskStatusAborted, "任务已终止", map[string]any{"ending": string(task.EndingRetries), "reason": reason})
+			conversation.TaskStatusAborted, "任务已中止", map[string]any{"ending": string(task.EndingRetries), "reason": reason})
 	}
 }
 

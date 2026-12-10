@@ -27,7 +27,7 @@ const APPROVAL_STATUS: Record<ApprovalStatus, { label: string; color: string }> 
 
 /** 批准与驳回各自会发生什么（执行者与评估者同一套说法；评估者被驳回的后果另写一句）。 */
 const APPROVE_TEXT = '系统执行这次调用，智能体接着做。本任务里同样的操作不再问。'
-const REJECT_TEXT = '这次调用不执行，理由交给智能体。本任务里同样的操作不再做。评估者被驳回时，这条发现记为无定论。'
+const REJECT_TEXT = '这次调用不执行，理由交给智能体。本任务里同样的操作不再做。评估者被驳回时，这条假设记为无定论。'
 
 /** 要人批准 = 待批准且任务进行中（任务结束后挂着的审批不再需要人处理）。 */
 export function isActionable(a: ApprovalItem): boolean {

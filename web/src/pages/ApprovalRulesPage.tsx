@@ -6,16 +6,18 @@ import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
-import { RuleEditor } from '@/features/governance/ApprovalRuleEditor'
-import { BatchBar, DeletedBuiltins, RuleRow } from '@/features/governance/ApprovalRuleList'
+import { ApprovalRuleBatchBar } from '@/features/governance/ApprovalRuleBatchBar'
+import { ApprovalRuleEditor } from '@/features/governance/ApprovalRuleEditor'
+import { ApprovalRuleRow } from '@/features/governance/ApprovalRuleRow'
+import { DeletedBuiltinRules } from '@/features/governance/DeletedBuiltinRules'
 import { useEditingSlot } from '@/features/governance/useEditingSlot'
 import { useApprovalRules } from '@/features/governance/useGovernanceQueries'
 
 // 「审批规则」页（/approval-rules）：哪些操作做之前要先经人批准，逐条管理。每条有永久编号
 // （H1…）、说明（为什么要先问人）、触发条件（哪个工具、参数满足什么条件）与适用场景。执行者、
 // 评估者每次调用工具之前，系统拿规则逐条比，比中了就停下来问人——不调模型，只认规则里写明的。
-// 出厂规则写入时停用、由部署方按需启用；标「出厂」（改过的再标「已改」），删除后列在「已删除的
-// 出厂规则」里、可恢复。勾选几条（或全选）后可一次启用、停用、删除。改了从下一次调用起生效。
+// 内置（出厂）规则写入时停用、由部署方按需启用；标「内置」（改过的再标「已自定义」，与技能、场景
+// 同一套词），删除后列在「已删除的内置规则」里、可恢复。勾选几条（或全选）后可一次启用、停用、删除。改了从下一次调用起生效。
 
 export function ApprovalRulesPage() {
   const q = useApprovalRules()
@@ -46,7 +48,7 @@ export function ApprovalRulesPage() {
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-4xl flex-col gap-3 px-6 py-6">
-          {editing === 'new' && <RuleEditor rule={null} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />}
+          {editing === 'new' && <ApprovalRuleEditor rule={null} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />}
           {q.isLoading ? (
             <LoadingState className="py-12" />
           ) : q.isError ? (
@@ -60,7 +62,7 @@ export function ApprovalRulesPage() {
           ) : (
             <>
               {rules.length > 0 && (
-                <BatchBar
+                <ApprovalRuleBatchBar
                   rules={rules}
                   selected={selected}
                   onSelectAll={(on) => setChecked(new Set(on ? rules.map((r) => r.id) : []))}
@@ -69,9 +71,9 @@ export function ApprovalRulesPage() {
               )}
               {rules.map((r) =>
                 editing === r.id ? (
-                  <RuleEditor key={r.id} rule={r} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />
+                  <ApprovalRuleEditor key={r.id} rule={r} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />
                 ) : (
-                  <RuleRow
+                  <ApprovalRuleRow
                     key={r.id}
                     rule={r}
                     checked={checked.has(r.id)}
@@ -82,7 +84,7 @@ export function ApprovalRulesPage() {
               )}
             </>
           )}
-          {deleted.length > 0 && <DeletedBuiltins rules={deleted} />}
+          {deleted.length > 0 && <DeletedBuiltinRules rules={deleted} />}
         </div>
       </div>
     </div>

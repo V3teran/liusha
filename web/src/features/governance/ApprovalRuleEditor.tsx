@@ -15,7 +15,7 @@ const MAX_NAME = 40
 const MAX_DESCRIPTION = 300
 
 /** 一条审批规则的行内编辑器。onCancel 放弃（有改动时由调用方确认），onSaved 保存成功后收起。 */
-export function RuleEditor({
+export function ApprovalRuleEditor({
   rule,
   onCancel,
   onSaved,

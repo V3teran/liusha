@@ -297,7 +297,7 @@ func (h *Handler) finishTimedOutTask(ctx context.Context, taskLogger zerolog.Log
 		return // 停止方或恢复监控已先行写了终态及其时间线节点
 	}
 	h.appendTaskStatus(ctx, taskLogger, p.ConversationID,
-		conversation.TaskStatusAborted, "任务已终止",
+		conversation.TaskStatusAborted, "任务已中止",
 		h.completionFields(ctx, taskLogger, p.ConversationID, taskID, task.EndingTimeout))
 }
 

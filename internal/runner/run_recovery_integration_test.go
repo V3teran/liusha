@@ -100,7 +100,7 @@ func TestRunRecovery_AbortAfterRetriesWritesTimeline(t *testing.T) {
 		t.Errorf("终止节点应广播到对话 %s，得 %v", conv.ID, pub.sent)
 	}
 
-	// 再巡检一次：任务已终止，不重复落节点
+	// 再巡检一次：任务已中止，不重复落节点
 	if err := m.recoverOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
