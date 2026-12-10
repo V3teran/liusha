@@ -45,7 +45,7 @@ describe('TaskStatusCard', () => {
 
   it('动作预算用尽的完成写明原因：做完了与被迫停下读得出区别', () => {
     render(<TaskStatusCard md={md({ status: 'completed', ending: 'budget' })} />)
-    expect(screen.getByText(/达到动作上限/)).toBeTruthy()
+    expect(screen.getByText(/动作预算用尽/)).toBeTruthy()
   })
 
   it('运行超时的终止写明「运行超时」，不像是被谁停掉的', () => {

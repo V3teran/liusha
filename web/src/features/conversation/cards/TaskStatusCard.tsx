@@ -1,5 +1,6 @@
 import { CheckCircle2, XCircle, Rocket, Square, PauseCircle, PlayCircle, type LucideIcon } from 'lucide-react'
 import type { TimelineEventMeta } from '@/api/types'
+import { endingLabel } from '@/lib/taskEnding'
 
 interface TaskStatusCardProps {
   md: TimelineEventMeta
@@ -32,14 +33,9 @@ function statusShape(md: TimelineEventMeta): StatusShape {
   }
 }
 
-// 任务结束原因（ending，与任务行记下的同一组取值）的人读写法：它是「怎么结束的」的唯一来源——
+// 任务结束原因（ending，与任务行记下的同一组取值）写出来，标签与任务详情同一张表（lib/taskEnding）——
 // 不写的话规划收敛与动作预算用尽在时间线上一模一样。人停止的不另写（标签「任务已停止」已经说了），
-// 中断次数达上限的由原因说明（reason）承担。
-const ENDING_LABELS: Record<string, string> = {
-  converged: '规划收尾',
-  budget: '达到动作上限',
-  timeout: '运行超时',
-}
+// 执行出错与中断次数达上限的由原因说明（reason）承担。
 const ENDINGS_WITHOUT_LABEL = new Set(['stopped', 'failed', 'retries'])
 
 // 报告字段行：completed/aborted 携轮数、发现数、结束原因与遗留数，failed 携 reason。
@@ -49,7 +45,7 @@ function reportFields(md: TimelineEventMeta): string[] {
   const parts: string[] = []
   if (md.rounds && md.rounds > 0) parts.push(`${md.rounds} 轮`)
   if (md.findings !== undefined && md.findings > 0) parts.push(`${md.findings} 个发现`)
-  if (md.ending && !ENDINGS_WITHOUT_LABEL.has(md.ending)) parts.push(ENDING_LABELS[md.ending] ?? md.ending)
+  if (md.ending && !ENDINGS_WITHOUT_LABEL.has(md.ending)) parts.push(endingLabel(md.ending))
   if (md.outstanding && md.outstanding > 0) parts.push(`遗留 ${md.outstanding} 件`)
   if (md.reason) parts.push(md.reason)
   return parts

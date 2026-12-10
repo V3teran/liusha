@@ -4,18 +4,15 @@ import { CopyButton } from '@/components/CopyButton'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { dateOnly, clockTime } from '@/lib/format'
 import { HOST_COLUMN_SIZE } from '@/lib/tableLayout'
+import { taskStatusMeta } from '@/lib/taskStatus'
 import type { CredentialEntry } from '@/api/types'
 import type { CredentialRow } from './useCredentialQueries'
 
 const columnHelper = createColumnHelper<CredentialRow>()
 
-/** 会话任务状态 → 短标签（列表密度：一词，不占列宽）。 */
-const TASK_STATUS_SHORT: Record<string, string> = {
-  active: '进行中',
-  completed: '已完成',
-  aborted: '已终止',
-  failed: '失败',
-  gone: '任务已删',
+/** 会话身份归属任务的状态 → 短标签：任务行已不在（gone）时说「任务已删」，其余与全站同一套词。 */
+function taskStatusShort(status: string): string {
+  return status === 'gone' ? '任务已删' : taskStatusMeta(status).label
 }
 
 /** 凭证条目 → 原始 HTTP 形态行：headers 型是请求头原文（`Cookie: value`）；
@@ -131,7 +128,7 @@ const usernameCol = columnHelper.accessor('identity.username', {
           </span>
           {row.identity.task_status && (
             <span className="text-xs text-text-tertiary">
-              会话 · {TASK_STATUS_SHORT[row.identity.task_status] ?? row.identity.task_status}
+              会话 · {taskStatusShort(row.identity.task_status)}
             </span>
           )}
         </div>
@@ -400,4 +397,3 @@ function CopyableMono({ value }: { value: string }) {
   )
 }
 
-export { TASK_STATUS_SHORT }

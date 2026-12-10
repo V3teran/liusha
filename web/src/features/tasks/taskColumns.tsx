@@ -48,7 +48,7 @@ function buildTaskColumns(
       cell: (ctx) => {
         const s = ctx.getValue()
         const paused = ctx.row.original.paused
-        const meta = taskStatusMeta(s)
+        const meta = taskStatusMeta(s, paused)
         // 运行中色点呼吸（文字恒定，保对比度）——与对话列表的状态点同一视觉语法；
         // 暂停中是 active 的子状态：静态徽章，不呼吸。
         // 待批准与运行状态是两件事：有事等人批准时其余工作照常推进，只剩它们时运行才停驻，
@@ -56,8 +56,8 @@ function buildTaskColumns(
         const pending = s === 'active' ? ctx.row.original.pending_approvals : 0
         return (
           <span className="flex flex-col items-start gap-1">
-            <Badge dot pulse={s === 'active' && !paused} color={meta.color}>
-              {s === 'active' ? (paused ? '已暂停' : '运行中') : meta.label}
+            <Badge dot pulse={meta.key === 'active'} color={meta.color}>
+              {meta.label}
             </Badge>
             {pending > 0 && (
               <Badge size="sm" dot={false} color="var(--status-warning)">
