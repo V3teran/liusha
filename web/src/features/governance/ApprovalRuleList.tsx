@@ -65,7 +65,6 @@ export function BatchBar({
         <input
           type="checkbox"
           className={CHECKBOX_CLASS}
-          aria-label="全选"
           checked={all}
           ref={(el) => {
             if (el) el.indeterminate = some
@@ -140,11 +139,10 @@ export function RuleRow({
         checked={checked}
         onChange={(e) => onCheck(e.target.checked)}
       />
-      {/* 停用的规则内容压暗，勾选框与开关保持原样：它们正是要操作的东西 */}
-      <Badge variant="outline" size="sm" className={'mt-0.5 font-mono ' + (r.enabled ? '' : 'opacity-60')}>
+      <Badge variant="outline" size="sm" className="mt-0.5 font-mono">
         {r.code}
       </Badge>
-      <div className={'min-w-0 flex-1 ' + (r.enabled ? '' : 'opacity-60')}>
+      <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
           <p className="text-sm font-medium text-text">{r.name}</p>
           {r.builtin && (
@@ -155,6 +153,11 @@ export function RuleRow({
           {r.builtin && r.modified && (
             <Badge size="sm" color="var(--status-info)" dot={false}>
               已改
+            </Badge>
+          )}
+          {!r.enabled && (
+            <Badge variant="outline" size="sm">
+              已停用
             </Badge>
           )}
         </div>

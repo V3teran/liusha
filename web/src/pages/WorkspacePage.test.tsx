@@ -22,6 +22,7 @@ import {
   putWorkspaceFile,
 } from '@/api/workspaces'
 import { ConfirmHost } from '@/components/ui/confirm'
+import { Toaster } from '@/components/ui/toast'
 import { ApiError } from '@/api/client'
 
 
@@ -50,6 +51,7 @@ function renderPage() {
     <QueryClientProvider client={qc}>
       <WorkspacePage />
       <ConfirmHost />
+      <Toaster />
     </QueryClientProvider>,
   )
 }

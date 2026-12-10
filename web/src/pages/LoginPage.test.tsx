@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { LoginPage } from './LoginPage'
 import * as authApi from '@/api/auth'
+import { NetworkError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 
 vi.mock('@/api/auth', () => ({
@@ -67,7 +68,7 @@ describe('LoginPage', () => {
     expect(useAuthStore.getState().username).toBe('admin')
   })
   it('后端不可达时展示统一连接提示，不裸露浏览器报错', async () => {
-    mLogin.mockRejectedValue(new TypeError('Failed to fetch'))
+    mLogin.mockRejectedValue(new NetworkError())
     renderAtLogin()
 
     const user = userEvent.setup()
@@ -76,7 +77,7 @@ describe('LoginPage', () => {
     await user.type(screen.getByLabelText('密码'), 'whatever-x')
     await user.click(screen.getByRole('button', { name: '登录' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('无法连接到服务器')
+    expect(await screen.findByRole('alert')).toHaveTextContent('连不上服务')
   })
   // 守卫 / 会话过期跳来时带着原来要去的页面：登录后回到那里
   it('登录成功回到 ?next= 指向的站内页面', async () => {

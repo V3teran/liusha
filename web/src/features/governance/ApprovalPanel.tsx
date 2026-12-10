@@ -8,7 +8,7 @@ import { FormDialog } from '@/components/ui/FormDialog'
 import { TEXTAREA_CLASS } from '@/components/ui/control'
 import { toast } from '@/components/ui/toast'
 import { shortDateTime } from '@/lib/format'
-import { conversationPath } from '@/lib/source'
+import { taskJumps } from '@/features/relations/taskJumps'
 import { cn } from '@/lib/utils'
 import { operationFields, REQUESTER_LABEL } from './approvalText'
 import { useDecideApproval } from './useGovernanceQueries'
@@ -43,6 +43,13 @@ function pretty(v: unknown): string {
 }
 
 /** 决定的记录：谁批准或驳回、何时、批注或理由。收回没有决定人，只写收回的时刻。 */
+/** 审批所属任务的去处：它的对话，对话不在了去任务页（审批箱跨任务，点进去要能看到前因后果）。 */
+function taskLink(a: ApprovalItem): string {
+  const ctx = { taskId: a.task_id, conversationId: a.conversation_id ?? '', source: a.task_source, from: 'task' as const }
+  const [jump] = taskJumps(ctx, ['conversation']).concat(taskJumps(ctx, ['task']))
+  return jump.to
+}
+
 function decisionLine(a: ApprovalItem): string {
   if (a.status === 'withdrawn') return a.decided_at ? `已收回 · ${shortDateTime(a.decided_at)}` : '已收回'
   const head = `${actorLabel(a.decided_by)} ${a.status === 'approved' ? '批准' : '驳回'}`
@@ -76,13 +83,10 @@ export function ApprovalPanel({
       {showTask && (
         <p className="truncate text-xs text-text-secondary" title={a.task_goal}>
           任务：
-          {a.conversation_id ? (
-            <Link className="text-text underline-offset-2 hover:underline" to={conversationPath(a.task_source, a.conversation_id)}>
-              {a.task_goal}
-            </Link>
-          ) : (
-            a.task_goal
-          )}
+          {/* 去处：任务的对话；对话不在了（删除、代理捕获没建成）去任务页。规则见 taskJumps */}
+          <Link className="text-text underline-offset-2 hover:underline" to={taskLink(a)}>
+            {a.task_goal}
+          </Link>
         </p>
       )}
       {a.instruction && <p className="text-xs text-text-secondary">动作：{a.instruction}</p>}
@@ -169,6 +173,7 @@ function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
         submitLabel={rejecting ? '确认驳回' : '确认批准'}
         danger={rejecting}
         canSubmit={!rejecting || note.trim() !== ''}
+        dirty={note.trim() !== ''}
         pending={decide.isPending}
         error={decide.error ? errorText(decide.error, rejecting ? '驳回失败' : '批准失败') : undefined}
         onSubmit={submit}

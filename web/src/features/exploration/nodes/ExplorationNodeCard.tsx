@@ -66,7 +66,7 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
       <div
         className={cn(
           'exp-card group relative flex h-26 w-[264px] flex-col overflow-hidden rounded-xl border border-border',
-          'pl-3 shadow-xs transition-[background-color,border-color,box-shadow] duration-150',
+          'pl-3 shadow-xs transition-[background-color,border-color,box-shadow] duration-(--duration-fast)',
           'hover:border-border-strong hover:shadow-md',
           node.state === 'running' && 'exp-card-running',
           approval !== null && 'exp-card-approval',
@@ -92,7 +92,8 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
           <span className="text-2xs font-semibold tracking-wider text-text-secondary">{profile.label}</span>
           {chips.priority && (
             <span
-              className={cn('ml-auto rounded bg-surface-2 px-1 py-px font-mono text-2xs font-semibold', chips.priority.className)}
+              className="ml-auto rounded bg-surface-2 px-1 py-px font-mono text-2xs font-semibold"
+              style={{ color: chips.priority.color }}
               title="优先级（P0 关键 / P1 高 / P2 中 / P3 低）"
             >
               {chips.priority.code}

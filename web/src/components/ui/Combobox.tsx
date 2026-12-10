@@ -155,7 +155,7 @@ export function Combobox({
           }}
           className="absolute inset-y-0 right-0 flex w-9 cursor-pointer items-center justify-center rounded-r-lg text-text-tertiary transition-colors hover:text-text"
         >
-          <ChevronDown className={cn('h-4 w-4 transition-transform duration-150', expanded && 'rotate-180')} />
+          <ChevronDown className={cn('h-4 w-4 transition-transform duration-(--duration-fast)', expanded && 'rotate-180')} />
         </button>
       )}
       <ul

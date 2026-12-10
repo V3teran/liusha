@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { ApprovalItem } from '@/api/governance'
 import { decideApproval } from '@/api/governance'
+import { ConfirmHost } from '@/components/ui/confirm'
 import { ApprovalPanel } from './ApprovalPanel'
 
 // 只替换提交决定的接口；给决定人去前缀等纯函数（actorLabel）照常用真的
@@ -40,6 +41,7 @@ function renderPanel(a: ApprovalItem, showTask = false) {
     <QueryClientProvider client={qc}>
       <MemoryRouter>
         <ApprovalPanel approval={a} showTask={showTask} />
+        <ConfirmHost />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -95,6 +97,7 @@ describe('ApprovalPanel', () => {
     await user.click(screen.getByRole('button', { name: '驳回' }))
     await user.type(screen.getByRole('textbox'), '不允许改生产数据')
     await user.keyboard('{Escape}')
+    await user.click(await screen.findByRole('button', { name: '丢弃修改' }))
 
     await user.click(screen.getByRole('button', { name: '批准' }))
     const approveNote = screen.getByRole('textbox')

@@ -186,15 +186,20 @@ function ServiceRow({
   return (
     <li aria-label={`搜索服务 ${index + 1}：${s.label}`} className="group px-4 py-3">
       <div className="flex items-start gap-3">
-        <span className="mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-surface-2 text-[11px] tabular-nums text-text-secondary">
+        <span className="mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-surface-2 text-2xs tabular-nums text-text-secondary">
           {index + 1}
         </span>
-        <div className={cn('min-w-0 flex-1', !s.enabled && 'opacity-55')}>
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-sm font-medium text-text">{s.label}</span>
             {spec && (
               <Badge variant="outline" size="sm">
                 {protocolKind(spec)}
+              </Badge>
+            )}
+            {!s.enabled && (
+              <Badge variant="outline" size="sm">
+                已停用
               </Badge>
             )}
           </div>

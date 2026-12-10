@@ -15,6 +15,7 @@ import type { GraphNode, LeadClosure, LeadSpec, NodeKind, VerificationStatus } f
 import { operationLine, REQUESTER_LABEL } from '@/features/governance/approvalText'
 import { shortDateTime } from '@/lib/format'
 import { PRIORITY_META } from './priority'
+import { severityTextColor } from '@/lib/severity'
 
 export interface KindProfile {
   icon: LucideIcon
@@ -350,7 +351,7 @@ export interface NodeChips {
   /** 验证状态文字标签（仅假设观察） */
   verification?: string
   /** 高优先级（假设与结果的优先级即严重度；仅 P0/P1 上卡，避免噪音） */
-  priority?: { code: string; className: string }
+  priority?: { code: string; color: string } // color：等级色当裸文字的取色（severityTextColor）
   /** 加急（规划者标的，一轮至多一个）：空位不够时先派 */
   urgent?: true
   /** 线索（事实观察带的 lead）：卡片上的标记见 ExplorationNodeCard */
@@ -382,7 +383,7 @@ export function nodeChips(node: GraphNode): NodeChips {
   if (node.priority === 'critical' || node.priority === 'high') {
     chips.priority = {
       code: PRIORITY_META[node.priority].code,
-      className: node.priority === 'critical' ? 'text-sev-critical' : 'text-sev-high',
+      color: severityTextColor(node.priority),
     }
   }
 

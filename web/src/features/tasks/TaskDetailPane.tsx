@@ -21,6 +21,7 @@ import { BatchConstraintsDialog } from './BatchConstraintsDialog'
 import { Link } from 'react-router-dom'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { toast } from '@/components/ui/toast'
+import { errorText } from '@/api/client'
 
 interface TaskDetailPaneProps {
   task: TaskSummary | null
@@ -66,13 +67,18 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
   const [confirmTerminate, setConfirmTerminate] = useState(false)
   // 运行中引导（调整目标 / 指派动作）：只对进行中（含暂停中）的任务开放。
   const [steering, setSteering] = useState<'goal' | 'action' | 'constraints' | null>(null)
+  // 控制请求在途：控制钮禁用，不能连点（连点的第二次多半撞上状态已变，报一个莫名的失败）
+  const [controlling, setControlling] = useState(false)
   const doControl = async (action: 'pause' | 'resume' | 'terminate') => {
-    if (!task) return
+    if (!task || controlling) return
+    setControlling(true)
     try {
       await controlTask(task.id, action)
     } catch (e) {
-      toast.error(`操作失败：${(e as Error).message}`)
+      toast.error(errorText(e, '操作失败'))
       return
+    } finally {
+      setControlling(false)
     }
     onOperated?.()
   }
@@ -116,16 +122,16 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
           <div className="flex flex-col gap-5">
             {/* 跳转排在首位：从任务去对话、发现、探索图与模型调用是最先用到的出口（只看这个任务的）。 */}
             <section>
-              <h4 className="mb-2 text-2xs font-semibold uppercase tracking-wider text-text-secondary">跳转</h4>
+              <h2 className="mb-2 text-2xs font-semibold uppercase tracking-wider text-text-secondary">跳转</h2>
               <JumpLinks jumps={taskJumps(jumpContext(task, 'task'), ['conversation', 'findings', 'exploration', 'modelCall'])} />
             </section>
             <section>
-              <h4 className="mb-2 text-2xs font-semibold uppercase tracking-wider text-text-secondary">任务信息</h4>
+              <h2 className="mb-2 text-2xs font-semibold uppercase tracking-wider text-text-secondary">任务信息</h2>
               <dl>
                 <Kv k="状态">
                   <span className="inline-flex items-center gap-1.5 text-xs">
-                    <span aria-hidden className="h-2 w-2 rounded-full" style={{ background: taskStatusMeta(task.status).color }} />
-                    {task.status === 'active' ? (task.paused ? '已暂停' : '运行中') : taskStatusMeta(task.status).label}
+                    <span aria-hidden className="h-2 w-2 rounded-full" style={{ background: taskStatusMeta(task.status, task.paused).color }} />
+                    {taskStatusMeta(task.status, task.paused).label}
                   </span>
                 </Kv>
                 {task.ending && (
@@ -188,9 +194,9 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                 </Kv>
                 {task.pending_approvals > 0 && (
                   <Kv k="审批">
-                    {/* 落点按任务限定：只看这个任务的审批（与从对话、漏洞出发的跳转同一规则） */}
+                    {/* 落点按任务限定：只看这个任务的审批（跳转规则见 taskJumps） */}
                     <Link
-                      to={`/approvals?task=${task.id}`}
+                      to={taskJumps(jumpContext(task, 'task'), ['approvals'])[0].to}
                       className="text-xs text-status-warning underline-offset-2 hover:underline"
                     >
                       待批准 {task.pending_approvals}
@@ -224,7 +230,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                 </Kv>
                 <Kv k="进度">
                   <span className="font-mono text-xs">
-                    {task.round_count} 轮{task.status === 'active' ? (task.paused ? ' · 已暂停' : ' · 进行中') : ''}
+                    {task.round_count} 轮
                   </span>
                 </Kv>
                 <Kv k="创建时间">
@@ -262,7 +268,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                   variant="secondary"
                   size="sm"
                   className="flex-1"
-                  disabled={task.status !== 'active'}
+                  disabled={task.status !== 'active' || controlling}
                   onClick={() => void control(task.paused ? 'resume' : 'pause')}
                   title={task.status !== 'active' ? '任务已结束' : task.paused ? '继续（从探索图进度恢复执行）' : '暂停（保留进度，可随时继续）'}
                 >
@@ -273,7 +279,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                   variant="danger"
                   size="sm"
                   className="flex-1"
-                  disabled={task.status !== 'active'}
+                  disabled={task.status !== 'active' || controlling}
                   onClick={() => void control('terminate')}
                   title={task.status !== 'active' ? '任务已结束' : '停止（终态，可重新下发）'}
                 >
@@ -284,9 +290,9 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
             </section>
 
             <section aria-labelledby="task-goal-heading">
-              <h4 id="task-goal-heading" className="mb-2 text-2xs font-semibold uppercase tracking-wider text-text-secondary">
+              <h2 id="task-goal-heading" className="mb-2 text-2xs font-semibold uppercase tracking-wider text-text-secondary">
                 目标
-              </h4>
+              </h2>
               <div className="whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 px-3 py-2.5 text-xs leading-relaxed text-text-secondary">
                 {task.goal}
               </div>

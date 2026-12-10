@@ -25,7 +25,7 @@
 import dagre from '@dagrejs/dagre'
 import { MarkerType, type BuiltInEdge, type Edge, type Node } from '@xyflow/react'
 import type { ExplorationGraph, GraphEdge, GraphNode, Verification } from '@/api/explorationgraph'
-import { awaitingApproval } from './kindTheme'
+import { awaitingApproval, PURSUES_ACCENT } from './kindTheme'
 
 export const NODE_WIDTH = 264
 export const NODE_HEIGHT = 104 // h-26
@@ -84,7 +84,7 @@ export interface EdgeLookStyle {
 export const EDGE_LOOKS: Record<EdgeLook, EdgeLookStyle> = {
   generates: { color: '#64748b', width: 1.6, marker: 14 },
   triggers: { color: '#d97706', width: 1.6, dash: '6 4', marker: 14 },
-  pursues: { color: '#0d9488', width: 1.8, dash: '10 4 2 4', marker: 14 },
+  pursues: { color: PURSUES_ACCENT, width: 1.8, dash: '10 4 2 4', marker: 14 },
 }
 
 /** 图例的顺序。 */
@@ -205,18 +205,7 @@ export function buildFlowGraph(
       .map((n) => n.id),
   )
 
-  // pursues 边是认领的记录（认领即授权，动作结束边仍在）：
-  //   - 曾被认领（任一 pursues 边）→ 已关闭的线索留灰脚印，因果在图上看得见；
-  //   - 正被认领（认领它的动作还在开跑）→ 仍开着的线索换青脚印，青色与跟进连线同色。
-  // 没有认领边就关闭的（规划者判不值得 / 被别的动作覆盖的追认）不算走过，不留脚印。
-  const followedLeads = new Set<string>()
-  const activeLeads = new Set<string>()
-  for (const e of graph.edges) {
-    if (e.rel !== 'pursues') continue
-    followedLeads.add(e.dst_id)
-    const st = stateById.get(e.src_id)
-    if (st === 'open' || st === 'running') activeLeads.add(e.dst_id)
-  }
+  const { followed: followedLeads, active: activeLeads } = leadClaims(graph)
 
   const nodes: ExplorationFlowNode[] = graph.nodes
     .filter((n) => visible.has(n.id))
@@ -329,4 +318,38 @@ export function applyFocus(
       }
     }),
   }
+}
+
+/**
+ * 线索被认领的情况。pursues 边是认领的记录（认领即授权，动作结束边仍在）：
+ *   - 曾被认领（任一 pursues 边）→ 已关闭的线索留灰脚印，因果在图上看得见；
+ *   - 正被认领（认领它的动作还在开跑）→ 仍开着的线索换青脚印，青色与跟进连线同色。
+ * 没有认领边就关闭的（规划者判不值得 / 被别的动作覆盖的追认）不算走过，不留脚印。
+ */
+export function leadClaims(graph: { nodes: GraphNode[]; edges: GraphEdge[] }): { followed: Set<string>; active: Set<string> } {
+  const stateById = new Map(graph.nodes.map((n) => [n.id, n.state]))
+  const followed = new Set<string>()
+  const active = new Set<string>()
+  for (const e of graph.edges) {
+    if (e.rel !== 'pursues') continue
+    followed.add(e.dst_id)
+    const st = stateById.get(e.src_id)
+    if (st === 'open' || st === 'running') active.add(e.dst_id)
+  }
+  return { followed, active }
+}
+
+/** 线索此刻的状态（图例的词）：待深挖、跟进中、已走过；没被认领就关闭的是「已关闭」。 */
+export type LeadStatus = 'idle' | 'active' | 'walked' | 'closed'
+
+export function leadStatusOf(closed: boolean, id: string, claims: { followed: Set<string>; active: Set<string> }): LeadStatus {
+  if (closed) return claims.followed.has(id) ? 'walked' : 'closed'
+  return claims.active.has(id) ? 'active' : 'idle'
+}
+
+export const LEAD_STATUS_LABEL: Record<LeadStatus, string> = {
+  idle: '待深挖',
+  active: '跟进中',
+  walked: '已走过',
+  closed: '已关闭',
 }

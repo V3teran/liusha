@@ -85,7 +85,7 @@ export function TrafficDetailPane({ detail, loading, error, onRetry, onClose }: 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4 pt-1">
         {consumers.length > 0 && (
           <section>
-            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">消费任务</h3>
+            <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">消费任务</h2>
             <ul className="flex flex-col gap-2">
               {consumers.map((c) => (
                 <ConsumerRow key={c.task_id} c={c} />

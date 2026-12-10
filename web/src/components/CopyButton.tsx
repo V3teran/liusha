@@ -29,7 +29,7 @@ export function CopyButton({ copied, onClick, size = 'md', className }: CopyButt
       aria-label={copied ? '已复制' : '复制'}
       className={cn(
         'inline-flex items-center justify-center rounded-md',
-        'text-text-tertiary transition-colors duration-200',
+        'text-text-tertiary transition-colors duration-(--duration-fast)',
         'hover:bg-surface-2 hover:text-accent',
         copied && 'text-status-success',
         sizeClasses[size],

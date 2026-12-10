@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { errorText } from '@/api/client'
 import type { ApprovalRule } from '@/api/governance'
 import { Button } from '@/components/ui/Button'
@@ -14,7 +14,18 @@ import { useApprovalCatalog, useSaveApprovalRule } from './useGovernanceQueries'
 const MAX_NAME = 40
 const MAX_DESCRIPTION = 300
 
-export function RuleEditor({ rule, onDone }: { rule: ApprovalRule | null; onDone: () => void }) {
+/** 一条审批规则的行内编辑器。onCancel 放弃（有改动时由调用方确认），onSaved 保存成功后收起。 */
+export function RuleEditor({
+  rule,
+  onCancel,
+  onSaved,
+  onDirtyChange,
+}: {
+  rule: ApprovalRule | null
+  onCancel: () => void
+  onSaved: () => void
+  onDirtyChange: (dirty: boolean) => void
+}) {
   const save = useSaveApprovalRule()
   const scenarios = useScenarioOptions()
   const catalog = useApprovalCatalog()
@@ -26,6 +37,11 @@ export function RuleEditor({ rule, onDone }: { rule: ApprovalRule | null; onDone
   const togglePick = (code: string) =>
     setPicked((cur) => ((cur ?? []).includes(code) ? (cur ?? []).filter((c) => c !== code) : [...(cur ?? []), code]))
   const scoped = picked !== null
+  // 改动按提交时的写法比（去掉首尾空白、触发条件归一）：只挪了光标、加了个空行不算改过
+  const snapshot = JSON.stringify([name.trim(), description.trim(), fromDrafts(triggers), picked])
+  const [initial] = useState(snapshot)
+  const dirty = snapshot !== initial
+  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
   const problem = triggersProblem(triggers, catalog.data ?? [])
   const canSubmit = name.trim() !== '' && description.trim() !== '' && problem === null && (!scoped || picked.length > 0)
   const submit = () =>
@@ -43,7 +59,7 @@ export function RuleEditor({ rule, onDone }: { rule: ApprovalRule | null; onDone
       {
         onSuccess: () => {
           toast.success(rule ? `${rule.code} 已保存` : '审批规则已添加')
-          onDone()
+          onSaved()
         },
       },
     )
@@ -92,7 +108,7 @@ export function RuleEditor({ rule, onDone }: { rule: ApprovalRule | null; onDone
       </fieldset>
       <div className="flex items-center justify-end gap-2">
         {problem && <span className="mr-auto text-xs text-text-tertiary">{problem}</span>}
-        <Button size="sm" variant="ghost" onClick={onDone} disabled={save.isPending}>
+        <Button size="sm" variant="ghost" onClick={onCancel} disabled={save.isPending}>
           取消
         </Button>
         <Button size="sm" onClick={submit} disabled={save.isPending || !canSubmit}>

@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { loginPath } from '@/lib/loginRedirect'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Eye, EyeOff } from 'lucide-react'
 import { changePassword } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { byteLength, cn } from '@/lib/utils'
@@ -10,7 +9,9 @@ import { Button } from '@/components/ui/Button'
 import { FIELD_LABEL_CLASS, INPUT_CLASS } from '@/components/ui/control'
 import { DialogClose } from '@/components/ui/DialogClose'
 import { InlineError } from '@/components/ui/InlineError'
+import { RevealToggle } from '@/components/ui/RevealToggle'
 import { useReturnFocus } from '@/hooks/useReturnFocus'
+import { errorText } from '@/api/client'
 
 /**
  * 修改密码弹层。
@@ -20,14 +21,6 @@ import { useReturnFocus } from '@/hooks/useReturnFocus'
  */
 
 
-/**
- * 展示用错误文案：剥掉 client 层的状态码前缀；非 HTTP 错误给统一连接提示。
- *（与 LoginPage 各持一份：全站就近自包含的既有风格，抽象两处反而绕。）
- */
-function displayError(err: Error): string {
-  const m = err.message.match(/^(?:GET|POST|PUT|PATCH|DELETE) \d+(?:: )?/)
-  return m ? err.message.slice(m[0].length) : '无法连接到服务器，请检查网络或服务状态'
-}
 
 interface ChangePasswordDialogProps {
   open: boolean
@@ -95,7 +88,7 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
           navigate(loginPath(location.pathname + location.search), { replace: true })
         }, 1500)
       })
-      .catch((err: Error) => setError(displayError(err)))
+      .catch((err: Error) => setError(errorText(err, '修改密码失败')))
       .finally(() => setBusy(false))
   }
 
@@ -132,16 +125,7 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
                     onChange={(e) => setValue(e.target.value)}
                     placeholder={id === 'next' ? '至少 8 位' : undefined}
                   />
-                  {id === 'next' && (
-                    <button
-                      type="button"
-                      onClick={() => setReveal((v) => !v)}
-                      aria-label={reveal ? '隐藏密码' : '显示密码'}
-                      className="absolute inset-y-0 right-2.5 flex items-center text-text-tertiary transition-colors hover:text-text"
-                    >
-                      {reveal ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  )}
+                  {id === 'next' && <RevealToggle revealed={reveal} onToggle={() => setReveal((v) => !v)} noun="密码" />}
                 </div>
               </div>
             ))}

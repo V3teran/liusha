@@ -8,6 +8,7 @@ import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { RuleEditor } from '@/features/governance/ApprovalRuleEditor'
 import { BatchBar, DeletedBuiltins, RuleRow } from '@/features/governance/ApprovalRuleList'
+import { useEditingSlot } from '@/features/governance/useEditingSlot'
 import { useApprovalRules } from '@/features/governance/useGovernanceQueries'
 
 // 「审批规则」页（/approval-rules）：哪些操作做之前要先经人批准，逐条管理。每条有永久编号
@@ -18,7 +19,7 @@ import { useApprovalRules } from '@/features/governance/useGovernanceQueries'
 
 export function ApprovalRulesPage() {
   const q = useApprovalRules()
-  const [editing, setEditing] = useState<string | 'new' | null>(null)
+  const { editing, switchTo, finish, setDirty } = useEditingSlot()
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
   const all = q.data ?? []
   const rules = all.filter((r) => !r.deleted)
@@ -37,7 +38,7 @@ export function ApprovalRulesPage() {
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="审批规则">
         {editing !== 'new' && (
-          <Button size="sm" onClick={() => setEditing('new')}>
+          <Button size="sm" onClick={() => void switchTo('new')}>
             <Plus />
             新建
           </Button>
@@ -45,16 +46,17 @@ export function ApprovalRulesPage() {
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-4xl flex-col gap-3 px-6 py-6">
-          <p className="text-xs text-text-secondary">
-            执行者、评估者调用工具前逐条比对，比中即暂停、等你批准。同一任务里，同样的操作只问一次。出厂规则默认停用，按需启用。
-          </p>
-          {editing === 'new' && <RuleEditor rule={null} onDone={() => setEditing(null)} />}
+          {editing === 'new' && <RuleEditor rule={null} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />}
           {q.isLoading ? (
             <LoadingState className="py-12" />
           ) : q.isError ? (
             <ErrorState message={errorText(q.error, '读取审批规则失败')} onRetry={() => void q.refetch()} />
           ) : rules.length === 0 && editing !== 'new' ? (
-            <EmptyState kind="empty" noun="审批规则" hint="点「新建」添加。" />
+            <EmptyState
+              kind="empty"
+              noun="审批规则"
+              hint="执行者、评估者调用工具前逐条比对，比中即暂停、等你批准；同一任务里同样的操作只问一次。点「新建」添加。"
+            />
           ) : (
             <>
               {rules.length > 0 && (
@@ -67,14 +69,14 @@ export function ApprovalRulesPage() {
               )}
               {rules.map((r) =>
                 editing === r.id ? (
-                  <RuleEditor key={r.id} rule={r} onDone={() => setEditing(null)} />
+                  <RuleEditor key={r.id} rule={r} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />
                 ) : (
                   <RuleRow
                     key={r.id}
                     rule={r}
                     checked={checked.has(r.id)}
                     onCheck={(on) => toggleOne(r.id, on)}
-                    onEdit={() => setEditing(r.id)}
+                    onEdit={() => void switchTo(r.id)}
                   />
                 ),
               )}
