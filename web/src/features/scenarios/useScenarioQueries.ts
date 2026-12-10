@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getScenario, listDeletedScenarios, listScenarios } from '@/api/config'
 
 // 场景的服务端数据。键都在 ['scenarios'] 前缀下：场景页的列表、详情、下发入口的选择框共用一个
-// 失效口径——保存、删除、恢复出厂后失效该前缀，选择框随之刷新。
+// 失效口径——保存、恢复出厂后失效该前缀，选择框随之刷新（删除时不失效详情，见 ScenarioEditor）。
 
 export const SCENARIOS_KEY = ['scenarios'] as const
 
