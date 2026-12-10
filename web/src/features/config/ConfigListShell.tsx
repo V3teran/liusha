@@ -146,7 +146,6 @@ export function ConfigRow({
   right,
   leading,
   meta,
-  dimmed = false,
   active = false,
 }: {
   // 标题支持节点：如「中文名 + 英文标识后缀」的复合标题（字符串照旧）。
@@ -158,7 +157,6 @@ export function ConfigRow({
   meta?: ReactNode
   // 标题左侧的身份位（如图标/色环），可选——用于展示资源自身的视觉身份。
   leading?: ReactNode
-  dimmed?: boolean
   active?: boolean
 }) {
   return (
@@ -167,11 +165,10 @@ export function ConfigRow({
       onClick={onClick}
       className={cn(
         'group flex min-h-[130px] flex-col gap-3 rounded-xl border bg-surface p-5 text-left',
-        'transition-[color,background-color,border-color,box-shadow] duration-200',
+        'transition-[color,background-color,border-color,box-shadow] duration-(--duration-fast)',
         active
           ? 'row-selected shadow-md'
-          : 'border-border shadow-sm hover:border-accent/40 hover:bg-surface-2 hover:shadow-md hover:glow-accent',
-        dimmed && 'opacity-50'
+          : 'border-border shadow-sm hover:border-accent/40 hover:bg-surface-2 hover:shadow-md hover:glow-accent'
       )}
     >
       <div className="flex items-start justify-between gap-3">

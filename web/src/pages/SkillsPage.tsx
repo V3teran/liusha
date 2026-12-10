@@ -86,7 +86,7 @@ export function SkillsPage() {
         applyDetail(d)
         open(draftOf(d))
       })
-      .catch((e: unknown) => toast.error(e instanceof Error ? e.message : '加载失败'))
+      .catch((e: unknown) => toast.error(errorText(e, '加载失败')))
   }
 
   const openNew = () => {
@@ -141,7 +141,7 @@ export function SkillsPage() {
       closeDrawer()
       list.reload()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '保存失败')
+      toast.error(errorText(e, '保存失败'))
     } finally {
       setSaving(false)
     }
@@ -190,7 +190,7 @@ export function SkillsPage() {
         return merged
       })
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '恢复失败')
+      toast.error(errorText(e, '恢复失败'))
     } finally {
       setResetting(null)
     }
@@ -264,7 +264,6 @@ export function SkillsPage() {
             key={sk.code}
             name={sk.name}
             description={sk.description}
-            dimmed={!sk.enabled}
             onClick={() => openSkill(sk.code)}
             right={
               <div className="flex items-center gap-2">

@@ -65,7 +65,6 @@ export function ScenariosPage() {
             key={sc.code}
             name={sc.name}
             description={sc.description}
-            dimmed={!sc.enabled}
             onClick={() => select(sc.code)}
             right={
               <div className="flex items-center gap-2">
