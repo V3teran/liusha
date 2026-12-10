@@ -9,6 +9,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/bus"
+	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 )
 
@@ -114,7 +115,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		graph:         cfg.Graph,
 		planner:       cfg.Planner,
 		eventBus:      cfg.EventBus,
-		logger:        cfg.Logger.With().Str("agent", "planner").Logger(),
+		logger:        cfg.Logger.With().Str("agent", constants.AgentCodePlanner).Logger(),
 		functionTools: cfg.FunctionTools,
 		actionBudget:  cfg.ActionBudget,
 		activity:      cfg.Activity,

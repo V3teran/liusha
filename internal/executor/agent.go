@@ -88,7 +88,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		graph:        cfg.Graph,
 		executor:     cfg.Executor,
 		eventBus:     cfg.EventBus,
-		logger:       cfg.Logger.With().Str("agent", "executor").Logger(),
+		logger:       cfg.Logger.With().Str("agent", constants.AgentCodeExecutor).Logger(),
 		taskID:       cfg.TaskID,
 		agentRunID:   cfg.AgentRunID,
 		maxParallel:  cfg.MaxParallel,

@@ -117,9 +117,9 @@ func (l *reviewLedger) record(id string, v verdict) {
 
 // attach 把已定的结论记到对应的关闭上：仍不同意的，异议随关闭落图。
 func (l *reviewLedger) attach(outcome *PlanOutcome) {
-	for i := range outcome.Closings {
-		if v := l.verdicts[outcome.Closings[i].LeadID]; v.final {
-			outcome.Closings[i].Objection = v.objection
+	for i := range outcome.ClosedLeads {
+		if v := l.verdicts[outcome.ClosedLeads[i].LeadID]; v.final {
+			outcome.ClosedLeads[i].Objection = v.objection
 		}
 	}
 	for i := range outcome.ClosedDirections {
@@ -225,7 +225,7 @@ func (a *Agent) closingReview(ctx context.Context, outcome PlanOutcome) (Closing
 		}
 		review.Task = it
 	}
-	for _, c := range outcome.Closings {
+	for _, c := range outcome.ClosedLeads {
 		it, err := item(c.LeadID, string(c.Kind), c.Reason)
 		if err != nil {
 			return review, err

@@ -152,7 +152,7 @@ func TestApplyOutcome_DirectionsLandWithActionsInOneRevision(t *testing.T) {
 	a.onConverged = func(string, explorationgraph.GoalBasis) { converged = true }
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{
-		Objectives:       []explorationgraph.ObjectiveDraft{fresh},
+		AddedObjectives:  []explorationgraph.ObjectiveDraft{fresh},
 		ClosedDirections: []explorationgraph.DirectionClosing{{DirectionID: "d1", Kind: explorationgraph.DirectionReached, Reason: "已有坐实的结果", Results: []string{"r1"}}},
 		Actions:          []explorationgraph.ActionDraft{action},
 	}, "planning"))
@@ -278,7 +278,7 @@ func TestApplyOutcome_ProgressUnseenByThePlannerHoldsConvergence(t *testing.T) {
 
 	// 交代掉它们之后，图上什么都不剩即收敛
 	require.NoError(t, a.applyOutcome(ctx, basis, mustSurface(t, a), PlanOutcome{
-		Closings: []explorationgraph.LeadClosing{{LeadID: "l-unseen", Kind: explorationgraph.ClosureNotWorth, Reason: "不值得"}},
+		ClosedLeads: []explorationgraph.LeadClosing{{LeadID: "l-unseen", Kind: explorationgraph.ClosureNotWorth, Reason: "不值得"}},
 		ClosedDirections: []explorationgraph.DirectionClosing{
 			{DirectionID: "d1", Kind: explorationgraph.DirectionExhausted, Reason: "走到头"},
 			{DirectionID: "d2", Kind: explorationgraph.DirectionAbandoned, Reason: "放弃"},

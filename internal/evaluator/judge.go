@@ -15,6 +15,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/allowlist"
 	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/constraint"
 	evaluatorcontract "github.com/V3teran/liusha/internal/evaluator/contract"
 
@@ -71,7 +72,7 @@ type LLMJudge interface {
 type RouterJudge struct {
 	router             *llm.Router
 	logger             zerolog.Logger
-	thoughts           reasoning.Tap                     // 思考流出口（认知循环注入；nil=不流式）
+	narrator           reasoning.Tap                     // 讲述者（认知循环注入；nil = 不讲述）
 	functionTools      []string                          // function_tools 白名单（nil=拒绝；[]=空集；["*"]=全量；[...]=白名单）
 	extraTools         []registry.Tool                   // 装配层注入的额外工具（command_run 等白名单工具——跨包工具由 cognition 构造）
 	cliManifest        *manifest.ToolManifest            // CLI 工具目录（cli_tools 过滤后；渲染进 SystemPrompt 供 command_run 调用）
@@ -150,9 +151,9 @@ func (j *RouterJudge) WithApprovalRules(src approval.RuleSource) *RouterJudge {
 	return j
 }
 
-// WithThoughts 注入思考流出口（nil=不流式）。
-func (j *RouterJudge) WithThoughts(tap reasoning.Tap) *RouterJudge {
-	j.thoughts = tap
+// WithNarrator 注入讲述者（nil = 不讲述）。
+func (j *RouterJudge) WithNarrator(tap reasoning.Tap) *RouterJudge {
+	j.narrator = tap
 	return j
 }
 
@@ -270,8 +271,8 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		LLMProvider:                provider,
 		MaxIterations:              j.maxIt,    // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
 		MaxConsecutiveToolFailures: 12,         // 连续工具失败止损阈值（单机制：runtime 内置，评估链路容忍更高）
-		Narrator:                   j.thoughts, // 讲述过程（nil = 不讲述）
-		MessageModifierChain:       runtime.NewCompactionChain(j.contextBudget(ctx), "evaluator", j.distiller, j.compactionTimeouts),
+		Narrator:                   j.narrator, // 讲述过程（nil = 不讲述）
+		MessageModifierChain:       runtime.NewCompactionChain(j.contextBudget(ctx), constants.AgentCodeEvaluator, j.distiller, j.compactionTimeouts),
 		ToolOutputWindowBytes:      j.toolWindowBytes,
 		MiddlewareChain:            middlewareChain,
 		// 判定终稿的结构化输出契约（与 executor/planner 同机制）：不设防时终稿
@@ -298,10 +299,10 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		if err := json.Unmarshal(result.Suspension.Payload, &s); err != nil {
 			return Verdict{}, fmt.Errorf("judge: 解析挂起的内容: %w", err)
 		}
-		if j.thoughts != nil {
+		if j.narrator != nil {
 			round := reasoning.RoundOf(result)
 			round.Summary = "验证要做的一步要先经人批准，停在这里等人决定"
-			j.thoughts.Done(ctx, round)
+			j.narrator.Done(ctx, round)
 		}
 		return Verdict{}, &SuspendedError{Suspension: s, Checkpoint: result.Suspension.Checkpoint}
 	}
@@ -313,8 +314,8 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		v = settleDuplicate(v, in.Confirmed, j.logger)
 		round.Summary = verdictNarrative(v)
 	}
-	if j.thoughts != nil {
-		j.thoughts.Done(ctx, round)
+	if j.narrator != nil {
+		j.narrator.Done(ctx, round)
 	}
 	return v, verr
 }

@@ -135,8 +135,8 @@ func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.Goal
 	}
 	if st.OnlyAwaitingApproval() && a.onParked != nil {
 		a.logger.Info().Str("trigger", trigger).Int("awaiting_actions", st.AwaitingActions).
-			Int("awaiting_claims", st.AwaitingClaims).Msg("Planner 暂无新 Action，图上只剩等人批准的事——本轮运行停驻")
-		a.onParked(fmt.Sprintf("等人批准：动作 %d 个、假设 %d 条", st.AwaitingActions, st.AwaitingClaims))
+			Int("awaiting_hypotheses", st.AwaitingHypotheses).Msg("Planner 暂无新 Action，图上只剩等人批准的事——本轮运行停驻")
+		a.onParked(fmt.Sprintf("等人批准：动作 %d 个、假设 %d 条", st.AwaitingActions, st.AwaitingHypotheses))
 		return nil
 	}
 	if outstanding := st.Outstanding(); outstanding != "" {

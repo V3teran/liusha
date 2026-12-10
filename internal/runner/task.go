@@ -226,7 +226,7 @@ func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolo
 
 		// 经验沉淀（仅自然收敛触发；被终止任务的过程性结论可能误导后续任务）：投递为持久化的队列
 		// 任务，停机或失败都会重试；投递失败只告警，不影响任务交付。
-		if h.Distiller != nil && h.DistillQueue != nil {
+		if h.Lessons != nil && h.DistillQueue != nil {
 			if err := h.DistillQueue.EnqueueDistill(doneCtx, taskID, distillTimeout); err != nil {
 				taskLogger.Warn().Err(err).Msg("投递经验沉淀失败（本任务不沉淀经验）")
 			}

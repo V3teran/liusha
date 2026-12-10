@@ -1,7 +1,7 @@
 // scheduler.go 实现定时下发：轮询 cron_schedule.next_run_at 到点的模板 → 克隆一个新
 // assignment（source=direct，schedule_id 指回模板）→ 每个 brief 条目展开一个 task（建会话 +
 // enqueue，brief 即任务目标）→ 回写 last_run_at/next_run_at。
-// 模板条目恒为用户编写的 brief（唯一写入方 DispatchScheduled）。单副本够用；api 多副本时
+// 模板条目恒为用户编写的 brief（唯一写入方 CreateSchedule）。单副本够用；api 多副本时
 // 需另抽 leader 选举。
 
 package dispatch
@@ -106,7 +106,7 @@ func (s *Scheduler) fireOne(ctx context.Context, sched cronschedule.Schedule) er
 	}
 
 	scheduleID := sched.ID
-	// 模板条目是用户编写的目标描述（DispatchScheduled 是模板的唯一写入方），
+	// 模板条目是用户编写的目标描述（CreateSchedule 是模板的唯一写入方），
 	// 克隆批次的来源即人工下发。
 	asg, err := s.Assignments.Create(ctx, assignment.NewParams{
 		Source:      assignment.SourceDirect,

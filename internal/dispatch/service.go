@@ -92,7 +92,7 @@ type Service struct {
 	Enq           *worker.Client
 	Audit         *audit.Store        // 建任务写 task.create 审计事件；nil 跳过
 	Conversations *conversation.Store // 每个任务绑定一个会话：下发入口建会话并落用户 brief
-	Schedules     *cronschedule.Store // 任务模块「定时执行」：DispatchScheduled 建模板
+	Schedules     *cronschedule.Store // 任务模块「定时执行」：CreateSchedule 建模板
 
 	Router    *RoleRouter           // 多轮：意图分类 + 问答（inspector → simple 档，role→档→framework Router）
 	Findings  *finding.Store        // 问答读 task 的漏洞台账
@@ -266,10 +266,10 @@ func (s *Service) DispatchAssignment(ctx context.Context, b httpapi.Batch) (stri
 	return asg.ID, out, nil
 }
 
-// DispatchScheduled 满足 httpapi.TaskDispatchAPI：定时下发——建 cron_schedule 模板
+// CreateSchedule 满足 httpapi.TaskDispatchAPI：定时执行——只建 cron_schedule 模板
 // （含批次名/描述与目标清单），不立即执行；到点由 Scheduler 克隆 assignment 展开
 // （见 Scheduler.fireOne）。cron 表达式当场校验（cronschedule.NextRun）。
-func (s *Service) DispatchScheduled(ctx context.Context, b httpapi.Batch, cronExpr string) (string, time.Time, error) {
+func (s *Service) CreateSchedule(ctx context.Context, b httpapi.Batch, cronExpr string) (string, time.Time, error) {
 	briefs := b.Briefs
 	if err := validateBriefs(briefs); err != nil {
 		return "", time.Time{}, err

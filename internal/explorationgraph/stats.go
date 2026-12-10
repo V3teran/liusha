@@ -11,13 +11,13 @@ import (
 // TaskStats 是任务图的计数摘要：run 结局日志的统计口径、动作预算的计数口径，也是「还剩什么」
 // 的唯一判定口径（见 Outstanding、OnlyAwaitingApproval）。
 type TaskStats struct {
-	ExecutedActions   int // 执行过的动作（被认领过即算，不论结局）
-	OpenActions       int // 待执行的动作
-	RunningActions    int // 仍在执行中的动作（预算用尽时要等它们跑完，不半途腰斩）
-	AwaitingActions   int // 待批准的动作（等人决定，不由任何 run 持有）
-	PendingHypotheses int // 仍在待验证的假设（预算用尽时要等它们验完，不留悬空假设）
-	AwaitingClaims    int // 待批准的假设（复现配方等人批准，评估者不领取）
-	Results           int // 坐实的结果
+	ExecutedActions    int // 执行过的动作（被认领过即算，不论结局）
+	OpenActions        int // 待执行的动作
+	RunningActions     int // 仍在执行中的动作（预算用尽时要等它们跑完，不半途腰斩）
+	AwaitingActions    int // 待批准的动作（等人决定，不由任何 run 持有）
+	PendingHypotheses  int // 仍在待验证的假设（预算用尽时要等它们验完，不留悬空假设）
+	AwaitingHypotheses int // 待批准的假设（验证要做的一次调用被拦下、挂起等人决定，评估者不领取）
+	Results            int // 坐实的结果
 
 	// PendingLeads 是待深挖的线索（开着、没有在办的动作在跟进，口径同 Lead.Pending）；
 	// IdleDirections 是闲着的方向（开着、名下没有在办的动作，口径同 Direction.InFlight）。两者都在等规划者交代——推进或
@@ -36,7 +36,7 @@ func (st TaskStats) Outstanding() string {
 	switch {
 	case st.OpenActions+st.RunningActions+st.AwaitingActions > 0:
 		return "在途、待执行或待批准的动作"
-	case st.PendingHypotheses+st.AwaitingClaims > 0:
+	case st.PendingHypotheses+st.AwaitingHypotheses > 0:
 		return "待验证或待批准的假设"
 	case st.PendingLeads > 0:
 		return "待深挖的线索"
@@ -64,7 +64,7 @@ func (st TaskStats) AwaitsPlanner() bool {
 // 运行只是空等——规划者据此结束本轮运行（停驻），恢复监控据此不重投；人的决定再把任务唤醒。
 // 两处用同一个判定。还有线索或方向没交代时不停驻：那是规划者现在就能做的事。
 func (st TaskStats) OnlyAwaitingApproval() bool {
-	return st.AwaitingActions+st.AwaitingClaims > 0 && !st.Advancing() &&
+	return st.AwaitingActions+st.AwaitingHypotheses > 0 && !st.Advancing() &&
 		st.PendingLeads == 0 && st.IdleDirections == 0
 }
 
@@ -103,7 +103,7 @@ func (s *Store) Stats(ctx context.Context, taskID string) (TaskStats, error) {
 			case n.HasVerificationStatus(VerificationPending):
 				st.PendingHypotheses++
 			case n.HasVerificationStatus(VerificationAwaitingApproval):
-				st.AwaitingClaims++
+				st.AwaitingHypotheses++
 			}
 		case n.IsResult():
 			st.Results++

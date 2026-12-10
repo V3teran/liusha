@@ -17,7 +17,7 @@ func (overlongDispatch) DispatchAssignment(context.Context, Batch) (string, []Di
 	return "", nil, fmt.Errorf("第 2 行: %w", task.ErrGoalTooLong)
 }
 
-func (overlongDispatch) DispatchScheduled(context.Context, Batch, string) (string, time.Time, error) {
+func (overlongDispatch) CreateSchedule(context.Context, Batch, string) (string, time.Time, error) {
 	return "", time.Time{}, fmt.Errorf("第 1 行: %w", task.ErrGoalTooLong)
 }
 
@@ -40,7 +40,7 @@ func TestCreateTasks_OverlongGoalIs400(t *testing.T) {
 // scheduleStoreDown 模拟建定时模板时存储故障。
 type scheduleStoreDown struct{ overlongDispatch }
 
-func (scheduleStoreDown) DispatchScheduled(context.Context, Batch, string) (string, time.Time, error) {
+func (scheduleStoreDown) CreateSchedule(context.Context, Batch, string) (string, time.Time, error) {
 	return "", time.Time{}, errors.New("insert cron_schedule: connection refused")
 }
 

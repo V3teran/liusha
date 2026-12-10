@@ -7,12 +7,12 @@ import "context"
 
 type agentCtxKey struct{}
 
-// WithAgent 返回携带 agent 名的 ctx（agent 生命周期启动时注入，随 Run 全链透传）。
-func WithAgent(ctx context.Context, name string) context.Context {
-	return context.WithValue(ctx, agentCtxKey{}, name)
+// WithAgent 返回携带 agent 码（constants.AgentCode*）的 ctx（agent 生命周期启动时注入，随 Run 全链透传）。
+func WithAgent(ctx context.Context, code string) context.Context {
+	return context.WithValue(ctx, agentCtxKey{}, code)
 }
 
-// AgentFromContext 取 agent 名（未注入返回空串，事件按 assistant 归档兜底）。
+// AgentFromContext 取 agent 码（未注入返回空串，事件按 assistant 归档兜底）。
 func AgentFromContext(ctx context.Context) string {
 	if v, ok := ctx.Value(agentCtxKey{}).(string); ok {
 		return v

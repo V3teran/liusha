@@ -9,6 +9,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/allowlist"
 	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/constraint"
 	executorcontract "github.com/V3teran/liusha/internal/executor/contract"
 	"github.com/V3teran/liusha/internal/explorationgraph"
@@ -174,9 +175,9 @@ func (e *Engine) buildReActConfigWithMonitoring(
 		LLMProvider:                provider,
 		MaxIterations:              e.maxIt,
 		MaxConsecutiveToolFailures: 10,         // 连续工具失败止损阈值（单机制：runtime 内置，执行链路容忍中档）
-		Narrator:                   e.thoughts, // 讲述过程（nil = 不讲述）
+		Narrator:                   e.narrator, // 讲述过程（nil = 不讲述）
 		Temperature:                0.7,
-		MessageModifierChain:       runtime.NewCompactionChain(e.contextBudget(ctx), "executor", e.distiller, e.compactionTimeouts),
+		MessageModifierChain:       runtime.NewCompactionChain(e.contextBudget(ctx), constants.AgentCodeExecutor, e.distiller, e.compactionTimeouts),
 		ToolOutputWindowBytes:      e.toolOutputWindowBytes,
 		MiddlewareChain:            middlewareChain,
 		// Executor 的结构化输出格式
@@ -262,11 +263,11 @@ func (e *Engine) executeReActRuntime(
 	if err != nil {
 		return nil, fmt.Errorf("ReAct 执行失败: %w", err)
 	}
-	if e.thoughts != nil && result.Status == runtime.ReActStatusSuspended {
+	if e.narrator != nil && result.Status == runtime.ReActStatusSuspended {
 		round := reasoning.RoundOf(result)
 		round.Summary = "这次调用须人批准，运行停在这里等人决定"
-		e.thoughts.Done(ctx, round)
-	} else if e.thoughts != nil {
+		e.narrator.Done(ctx, round)
+	} else if e.narrator != nil {
 		// 终态叙述在解析边界完成：执行协议转人读摘要（谁解析谁叙述，原文由
 		// 审计面保存）。终稿里取得到输出 JSON 就按协议叙述——模型在 JSON 前写的
 		// 说明留在原文里；取不到的散文终稿原样留着，不被兜底摘要覆盖。
@@ -274,7 +275,7 @@ func (e *Engine) executeReActRuntime(
 		if output, ok := outputInText(result.FinalAnswer); ok {
 			round.Summary = outputNarrative(output)
 		}
-		e.thoughts.Done(ctx, round)
+		e.narrator.Done(ctx, round)
 	}
 
 	e.logger.Info().

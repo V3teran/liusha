@@ -16,6 +16,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/bus"
+	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/logx"
@@ -52,7 +53,7 @@ type Agent struct {
 	graph         *explorationgraph.Store // 探索图存储
 	approvals     approval.Gate           // 审批的门：机器预跑之前对配方里的请求把关（零值 = 没有规则）
 	onApproval    func(ctx context.Context, req approval.Request)
-	thoughts      reasoning.Tap // 输出流出口：没有复现就落定的那一轮由这里收尾（nil = 不流式）
+	narrator      reasoning.Tap // 讲述者：没有复现就落定的那一轮由这里收尾（nil = 不讲述）
 	logger        zerolog.Logger
 	maxConcurrent int
 	pollInterval  time.Duration // 轮询间隔
@@ -121,8 +122,8 @@ type AgentConfig struct {
 	Approvals approval.Gate
 	// OnApproval 在验证要做的一步被拦下、假设转给人之后通知人（对话时间线的审批卡片；nil = 不通知）。
 	OnApproval func(ctx context.Context, req approval.Request)
-	// Thoughts 是评估者的输出流出口：没有复现就落定的那一轮在这里收尾（nil = 不流式）。
-	Thoughts reasoning.Tap
+	// Narrator 是评估者的讲述者：没有复现就落定的那一轮在这里收尾（nil = 不讲述）。
+	Narrator reasoning.Tap
 }
 
 // NewAgent 创建 evaluator Agent。
@@ -142,8 +143,8 @@ func NewAgent(cfg AgentConfig) *Agent {
 		graph:         cfg.Graph,
 		approvals:     cfg.Approvals,
 		onApproval:    cfg.OnApproval,
-		thoughts:      cfg.Thoughts,
-		logger:        cfg.Logger.With().Str("agent", "evaluator").Logger(),
+		narrator:      cfg.Narrator,
+		logger:        cfg.Logger.With().Str("agent", constants.AgentCodeEvaluator).Logger(),
 		maxConcurrent: cfg.MaxConcurrent,
 		pollInterval:  cfg.PollInterval,
 
@@ -163,7 +164,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 
 	// 模型调用维度：判定调用归 task/本轮 run、角色 evaluator。
-	ctx = llm.WithCallMeta(ctx, llm.CallMeta{TaskID: a.taskID, AgentRunID: a.agentRunID, Role: "evaluator"})
+	ctx = llm.WithCallMeta(ctx, llm.CallMeta{TaskID: a.taskID, AgentRunID: a.agentRunID, Role: constants.AgentCodeEvaluator})
 
 	// 在途验证跑在派生 ctx 上：任一退出路径（ctx 取消 / 致命错误）都先取消、再等它们
 	// 落定后返回——生命周期只等待 Run，提前返回会让任务收尾与仍在跑的判定交错。
@@ -646,10 +647,10 @@ func (a *Agent) settleNotApproved(ctx context.Context, observationID string, cla
 
 // closeRound 给没有复现就落定的那一轮写终稿：时间线上评估者这一轮做了什么、结论是什么。
 func (a *Agent) closeRound(ctx context.Context, summary string) {
-	if a.thoughts == nil {
+	if a.narrator == nil {
 		return
 	}
-	a.thoughts.Done(ctx, reasoning.Round{Summary: summary})
+	a.narrator.Done(ctx, reasoning.Round{Summary: summary})
 }
 
 // suspend 把验证要做的一步被拦下的假设转给人：假设转为待批准、建审批（申请方记为评估者，带着被

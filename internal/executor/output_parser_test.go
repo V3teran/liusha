@@ -106,7 +106,7 @@ func finalAnswerConfig(provider llm.Provider) *runtime.ReActConfig {
 func TestExecute_SummaryBeforeJSONIsAcceptedInOneCall(t *testing.T) {
 	provider := &scriptedProvider{responses: []llm.Response{{Content: "验证完成——匿名 POST 成功触发数据库重置。\n\n```json\n" + outputJSON + "\n```"}}}
 	tap := &roundTap{}
-	e := &Engine{thoughts: tap, logger: zerolog.Nop()}
+	e := &Engine{narrator: tap, logger: zerolog.Nop()}
 
 	_, err := e.executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), "a1")
 	require.NoError(t, err)
@@ -123,7 +123,7 @@ func TestExecute_ProseFinalIsRestatedOnce(t *testing.T) {
 		{Content: outputJSON},
 	}}
 	tap := &roundTap{}
-	e := &Engine{thoughts: tap, logger: zerolog.Nop()}
+	e := &Engine{narrator: tap, logger: zerolog.Nop()}
 
 	result, err := e.executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), "a1")
 	require.NoError(t, err)
@@ -134,7 +134,7 @@ func TestExecute_ProseFinalIsRestatedOnce(t *testing.T) {
 
 	provider = &scriptedProvider{responses: []llm.Response{{Content: "都做完了，没有发现。"}, {Content: "还是没有 JSON。"}}}
 	tap = &roundTap{}
-	result, err = (&Engine{thoughts: tap, logger: zerolog.Nop()}).executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), "a1")
+	result, err = (&Engine{narrator: tap, logger: zerolog.Nop()}).executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), "a1")
 	require.NoError(t, err)
 	assert.Equal(t, "还是没有 JSON。", result.FinalAnswer)
 	assert.Equal(t, "还是没有 JSON。", tap.rounds[0].Summary, "散文终稿原样留着")

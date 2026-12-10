@@ -71,10 +71,10 @@ func (s *Store) SuspendAction(ctx context.Context, taskID, actionID, runID strin
 // SuspendVerification 把一条待验证的假设挂起等人批准：验证要做的一次调用被拦下，假设转为待批准，
 // 同一事务里建审批（检查点为空表示验证还没开始——复现之前的机器预跑被拦下，批准后从头验证）。
 // 假设已不在待验证（另一轮验证先落定了它）时返回 ErrHypothesisSettled，什么都不写。
-func (s *Store) SuspendVerification(ctx context.Context, taskID, claimID string, d approval.Draft) (approval.Request, error) {
-	req := newApprovalRequest(taskID, claimID, approval.RequestedByEvaluator, d)
+func (s *Store) SuspendVerification(ctx context.Context, taskID, hypothesisID string, d approval.Draft) (approval.Request, error) {
+	req := newApprovalRequest(taskID, hypothesisID, approval.RequestedByEvaluator, d)
 	changes := core.GraphChangeSet{Annotations: []core.GraphNodeAnnotation{{
-		TaskID: taskID, NodeID: claimID,
+		TaskID: taskID, NodeID: hypothesisID,
 		Metadata: map[string]interface{}{
 			metaVerification: string(VerificationAwaitingApproval),
 			metaApprovalID:   req.ID,
@@ -83,7 +83,7 @@ func (s *Store) SuspendVerification(ctx context.Context, taskID, claimID string,
 	}}}
 	if err := s.applyWithApproval(ctx, changes, req, d.Rule.ID, d.Checkpoint); err != nil {
 		if errors.Is(err, core.ErrGraphStateConflict) {
-			return approval.Request{}, fmt.Errorf("%w: %s", ErrHypothesisSettled, claimID)
+			return approval.Request{}, fmt.Errorf("%w: %s", ErrHypothesisSettled, hypothesisID)
 		}
 		return approval.Request{}, err
 	}
@@ -155,8 +155,8 @@ func (s *Store) heldByRun(ctx context.Context, actionID, runID string) bool {
 }
 
 // awaitingVerification 报告假设是否在待验证（人批准后回到这里，评估者照常领取）。
-func (s *Store) awaitingVerification(ctx context.Context, claimID string) bool {
-	n, err := s.GetNode(ctx, claimID)
+func (s *Store) awaitingVerification(ctx context.Context, hypothesisID string) bool {
+	n, err := s.GetNode(ctx, hypothesisID)
 	return err == nil && n.HasVerificationStatus(VerificationPending)
 }
 

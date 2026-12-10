@@ -200,8 +200,8 @@ func TestAgentLifecycle_ReportsUnexpectedExit(t *testing.T) {
 		got = append(got, name+":"+err.Error())
 	}
 	l := newAgentLifecycle(context.Background(), zerolog.Nop(), []agentSpec{
-		{name: "planner", start: func(context.Context) error { return errors.New("http 401") }},
-		{name: "executor", start: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }},
+		{code: "planner", start: func(context.Context) error { return errors.New("http 401") }},
+		{code: "executor", start: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }},
 	}, report)
 	l.Start()
 	deadline := time.Now().Add(time.Second)

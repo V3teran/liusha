@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/V3teran/liusha/internal/constants"
 	executorcontract "github.com/V3teran/liusha/internal/executor/contract"
 	"github.com/V3teran/liusha/internal/repro"
 
@@ -41,7 +42,7 @@ type Engine struct {
 	compactionTimeouts    runtime.CompactionTimeouts              // 压缩链的时间预算（由单步 LLM 上限推导）
 	toolOutputWindowBytes int                                     // 单条工具结果进上下文的窗口字节（0=不设窗口，仅测试）
 	agentRunID            string                                  // 本轮认知循环的 agent_run.id（模型调用归属）
-	thoughts              reasoning.Tap                           // 思考流出口（nil=不流式）
+	narrator              reasoning.Tap                           // 讲述者（nil = 不讲述）
 	activity              *ActivityTracker                        // 动作进展记录（每完成一步推理记一次，供看门狗判停摆）
 	repro                 *repro.Registry                         // 复现配方形状（配方落图时按形状归一化）
 	constraints           constraint.Source                       // 约束块（每次执行开始时现取；nil = 无约束）
@@ -73,8 +74,8 @@ type EngineConfig struct {
 	// ToolOutputWindowBytes 是单条工具结果进上下文的窗口字节（0=不设窗口，仅测试）。
 	ToolOutputWindowBytes int
 	AgentRunID            string // 本轮认知循环的 agent_run.id（模型调用归属；空 = 审计行不挂 run）
-	// Thoughts 是思考流出口（认知循环注入 reasoning.Tap；nil=不流式）。
-	Thoughts reasoning.Tap
+	// Narrator 是讲述者（认知循环注入 reasoning.Tap；nil = 不讲述）。
+	Narrator reasoning.Tap
 	// Activity 是动作进展记录（与执行者 Agent 共用同一个；nil = 不记录）。
 	Activity *ActivityTracker
 	// Repro 是可用的复现配方形状（nil = 只有内置的 steps 形状）。
@@ -102,7 +103,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		router:                cfg.Router,
 		graph:                 cfg.Graph,
 		registry:              cfg.Registry,
-		thoughts:              cfg.Thoughts,
+		narrator:              cfg.Narrator,
 		functionTools:         cfg.FunctionTools,
 		toolsManifest:         cfg.ToolsManifest,
 		skills:                cfg.Skills,
@@ -162,7 +163,7 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 	ctx = llm.WithCallMeta(ctx, llm.CallMeta{
 		TaskID:     action.TaskID,
 		AgentRunID: e.agentRunID,
-		Role:       "executor",
+		Role:       constants.AgentCodeExecutor,
 	})
 
 	// 3. 设置 action 上下文（供工具与遥测拦截器使用）。工具链上的审批门拦下比中规则的调用时

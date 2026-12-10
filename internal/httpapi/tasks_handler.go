@@ -52,8 +52,8 @@ type Batch struct {
 type TaskDispatchAPI interface {
 	// DispatchAssignment 立即下发：1 assignment(direct) → N task → N conversation。
 	DispatchAssignment(ctx context.Context, b Batch) (assignmentID string, items []DispatchedTask, err error)
-	// DispatchScheduled 建定时模板（不立即跑）；返回模板 id 与首次触发时间。
-	DispatchScheduled(ctx context.Context, b Batch, cronExpr string) (scheduleID string, nextRunAt time.Time, err error)
+	// CreateSchedule 建定时模板（不立即跑）；返回模板 id 与首次触发时间。
+	CreateSchedule(ctx context.Context, b Batch, cronExpr string) (scheduleID string, nextRunAt time.Time, err error)
 }
 
 // 任务列表分页默认值/上限（对齐 traffic 口径）。
@@ -197,7 +197,7 @@ func createTasksHandler(api TaskDispatchAPI) gin.HandlerFunc {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "cron 表达式非法: " + err.Error()})
 				return
 			}
-			scheduleID, nextRunAt, err := api.DispatchScheduled(c.Request.Context(), Batch{
+			scheduleID, nextRunAt, err := api.CreateSchedule(c.Request.Context(), Batch{
 				Title: strings.TrimSpace(req.Title), Description: strings.TrimSpace(req.Description),
 				Briefs: briefs, Scenario: req.Scenario, Constraints: req.Constraints,
 			}, cronExpr)

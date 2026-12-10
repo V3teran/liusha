@@ -298,7 +298,7 @@ func TestApprovalPostgres(t *testing.T) {
 		b := claim(rejectedClaim, "被驳回的主张")
 		st, err := store.Stats(ctx, taskID)
 		require.NoError(t, err)
-		assert.Equal(t, 2, st.AwaitingClaims)
+		assert.Equal(t, 2, st.AwaitingHypotheses)
 
 		_, err = decide(a.ID, ApprovalDecision{Approve: true, By: "user:admin"})
 		require.NoError(t, err)

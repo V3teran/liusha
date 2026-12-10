@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	monitorcontract "github.com/V3teran/liusha/internal/monitor/contract"
@@ -24,7 +25,7 @@ import (
 
 // ReviewClosings 实现 planner.ClosingReviewer。
 func (a *Agent) ReviewClosings(ctx context.Context, review planner.ClosingReview) (map[string]string, error) {
-	ctx = llm.WithCallMeta(ctx, llm.CallMeta{TaskID: a.taskID, AgentRunID: a.agentRunID, Role: "monitor"})
+	ctx = llm.WithCallMeta(ctx, llm.CallMeta{TaskID: a.taskID, AgentRunID: a.agentRunID, Role: constants.AgentCodeMonitor})
 	systemPrompt, err := a.buildSystemPrompt(ctx)
 	if err != nil {
 		return nil, err
@@ -50,20 +51,20 @@ func (a *Agent) ReviewClosings(ctx context.Context, review planner.ClosingReview
 		LLMProvider:           provider,
 		MaxIterations:         a.maxIt,
 		Temperature:           0.3,
-		MessageModifierChain:  runtime.NewCompactionChain(a.contextBudget(ctx), "monitor", a.distiller, a.compactionTimeouts),
+		MessageModifierChain:  runtime.NewCompactionChain(a.contextBudget(ctx), constants.AgentCodeMonitor, a.distiller, a.compactionTimeouts),
 		ToolOutputWindowBytes: a.toolOutputWindowBytes,
 		OutputFormatPrompt:    "你是监察者（Monitor），正在复核规划者对线索与方向的关闭。",
 		OutputFormatSchema:    monitorcontract.Text,
 		OutputCheck:           func(answer string) error { _, err := parseReview(answer, handles); return err },
 	}
-	config.Narrator = a.thoughts // 讲述过程（nil = 不讲述）
+	config.Narrator = a.narrator // 讲述过程（nil = 不讲述）
 	ctx = reasoning.BeginRound(ctx)
 	result, err := rt.Run(withSeenSurface(planner.WithTaskID(ctx, a.taskID)), config)
 	if err != nil {
 		return nil, fmt.Errorf("关闭复核: %w", err)
 	}
-	if a.thoughts != nil {
-		a.thoughts.Done(ctx, reasoning.RoundOf(result))
+	if a.narrator != nil {
+		a.narrator.Done(ctx, reasoning.RoundOf(result))
 	}
 	objections, err := parseReview(result.FinalAnswer, handles)
 	if err != nil {

@@ -24,18 +24,18 @@ type agentLifecycle struct {
 	cancel  context.CancelFunc
 	running bool
 	// onFatal 在 agent 非取消性退出时回调（agent 只在致命错误时主动返回）。
-	onFatal func(name string, err error)
+	onFatal func(code string, err error)
 }
 
-// agentSpec 是单个受管 agent 的启动入口。
+// agentSpec 是单个受管 agent 的启动入口（code 是 agent 码）。
 type agentSpec struct {
-	name  string
+	code  string
 	start func(ctx context.Context) error
 }
 
 // newAgentLifecycle 构造生命周期管理器，管理给定的 agent 集。
 func newAgentLifecycle(parent context.Context, logger zerolog.Logger, agents []agentSpec,
-	onFatal func(name string, err error)) *agentLifecycle {
+	onFatal func(code string, err error)) *agentLifecycle {
 	return &agentLifecycle{parent: parent, logger: logger, agents: agents, onFatal: onFatal}
 }
 
@@ -58,12 +58,12 @@ func (l *agentLifecycle) Start() {
 // 启动即注入 agent 身份：该 agent 全链路（含工具拦截器）可从 ctx 取到调用方归属。
 func (l *agentLifecycle) runAgent(agentCtx context.Context, ag agentSpec) {
 	l.wg.Add(1)
-	logx.Go(l.logger, ag.name+"-agent", func() {
+	logx.Go(l.logger, ag.code+"-agent", func() {
 		defer l.wg.Done()
-		if err := ag.start(WithAgent(agentCtx, ag.name)); err != nil && agentCtx.Err() == nil {
-			l.logger.Error().Err(err).Msg(ag.name + " agent 异常退出")
+		if err := ag.start(WithAgent(agentCtx, ag.code)); err != nil && agentCtx.Err() == nil {
+			l.logger.Error().Err(err).Msg(ag.code + " agent 异常退出")
 			if l.onFatal != nil {
-				l.onFatal(ag.name, err)
+				l.onFatal(ag.code, err)
 			}
 		}
 	})

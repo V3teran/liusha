@@ -14,7 +14,7 @@ import (
 )
 
 // CompletionDetector 判定一次 run 何时结束。按优先级：
-//  1. 人工中止（终止、暂停退出共用此通道）
+//  1. 外部叫停（任务被停止、暂停，本 run 被回收，共用此通道）
 //  2. 规划者宣告收敛（Converge，直接调用）
 //  3. 规划者判定只剩等人批准的事（Park，直接调用）：本轮运行停驻
 //  4. 动作预算用尽（执行过的动作数达到上限；0 = 不限）——待批准的事不再等，随任务结束收回
@@ -30,7 +30,7 @@ type CompletionDetector struct {
 	checkInterval time.Duration // 兜底检查间隔
 
 	startTime time.Time
-	// abortReason 非 nil 即已人工中止，指向中止原因。标志与原因必须是同一个原子值：
+	// abortReason 非 nil 即已被外部叫停，指向叫停的原因。标志与原因必须是同一个原子值：
 	// 拆成「先置标志、后存原因」两步时，并发的兜底检查会落在两步之间，看到已中止却
 	// 读不到原因，回落兜底值把调用方原因吞掉。
 	abortReason atomic.Pointer[string]
@@ -121,7 +121,7 @@ func (d *CompletionDetector) Start(ctx context.Context) Result {
 
 // checkCompletion 检查是否满足完成条件
 func (d *CompletionDetector) checkCompletion() (Result, bool) {
-	// 1. 人工中止（terminate / 暂停退出共用此通道，优先级最高）
+	// 1. 外部叫停（任务被停止、暂停，本 run 被回收，共用此通道，优先级最高）
 	if r := d.abortReason.Load(); r != nil {
 		reason := *r
 		if reason == "" {
@@ -244,6 +244,6 @@ func (d *CompletionDetector) Fail(err error) {
 // 登记之后不得再等一个检查周期，让动作预算之类的结局在这段空当里抢先落定。
 func (d *CompletionDetector) Abort(reason string) {
 	d.abortReason.Store(&reason)
-	d.logger.Info().Str("reason", reason).Msg("手动触发中止")
+	d.logger.Info().Str("reason", reason).Msg("本 run 被叫停")
 	d.nudge()
 }

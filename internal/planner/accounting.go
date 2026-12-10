@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	plannercontract "github.com/V3teran/liusha/internal/planner/contract"
@@ -117,7 +118,7 @@ func accountRound(taskID string, planCtx *PlanningContext, resp *PlanningRespons
 				handle:  "leads/directions",
 				message: "图上没有在办的动作与待验证的假设，本轮也没有排新动作或关闭任何事项，不能把线索或方向留待下一轮：排动作推进、按类别关闭，或者收尾（逐条关闭）",
 			})
-		case planCtx.Stats.AwaitingActions+planCtx.Stats.AwaitingClaims == 0:
+		case planCtx.Stats.AwaitingActions+planCtx.Stats.AwaitingHypotheses == 0:
 			problems = append(problems, planningProblem{
 				handle:  "should_continue",
 				message: "图上没有在办的工作，也没有开着的线索与方向，本轮又不排动作：要么排动作继续探索，要么把 should_continue 写成 false 收尾",
@@ -163,8 +164,8 @@ func (e *Engine) completeAccounting(
 		LLMProvider:           provider,
 		MaxIterations:         steps,
 		InitialHistory:        first.MessageHistory,
-		Narrator:              e.thoughts, // 讲述过程（nil = 不讲述）
-		MessageModifierChain:  runtime.NewCompactionChain(e.contextBudget(ctx), "planner", e.distiller, e.compactionTimeouts),
+		Narrator:              e.narrator, // 讲述过程（nil = 不讲述）
+		MessageModifierChain:  runtime.NewCompactionChain(e.contextBudget(ctx), constants.AgentCodePlanner, e.distiller, e.compactionTimeouts),
 		ToolOutputWindowBytes: e.toolOutputWindowBytes,
 		OutputFormatPrompt:    "你是规划者（Planner），需要输出下一批要执行的Action。",
 		OutputFormatSchema:    plannercontract.Text,
