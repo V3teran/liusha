@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -83,6 +84,14 @@ func (s *Service) RejectAction(ctx context.Context, taskID, actionID, reason str
 // requirementPrefix 标出对话里追加到目标的要求。
 const requirementPrefix = "补充要求："
 
+// requirementBody 是追加到目标里的正文：人自己以「补充要求：」开头的，去掉这一层——系统会再写一遍
+// 同名前缀，留着就成了「补充要求：补充要求：…」（实测里照着回执的写法发消息，目标与回执都叠了一层）。
+func requirementBody(content string) string {
+	body := strings.TrimSpace(content)
+	body = strings.TrimPrefix(body, requirementPrefix)
+	return strings.TrimSpace(body)
+}
+
 // errGoalTooLong 表示追加后任务目标超过长度契约（task.MaxGoalRunes），本次追加未写入。
 var errGoalTooLong = errors.New("追加后任务目标过长")
 
@@ -95,7 +104,7 @@ func (s *Service) appendRequirement(ctx context.Context, taskID, content string,
 	if err != nil {
 		return fmt.Errorf("read task: %w", err)
 	}
-	addition := requirementPrefix + content
+	addition := requirementPrefix + requirementBody(content)
 	// 先按现有目标预判长度，避免为注定被拒的追加搬动附件；事务内按锁定时的目标终判。
 	if len([]rune(tk.Goal))+len([]rune(addition))+2 > task.MaxGoalRunes {
 		return errGoalTooLong

@@ -228,6 +228,20 @@ func TestAppendRequirement(t *testing.T) {
 		assert.Equal(t, conversation.SteeringGoalAppended, metaOf(t, receipts[0])["op"])
 	})
 
+	// 人照着回执的写法自己写了「补充要求：」：系统不再叠一层同名前缀，目标与回执里都只有一层。
+	t.Run("人自己写了前缀不叠一层", func(t *testing.T) {
+		f := newSteeringFixture(t)
+
+		require.NoError(t, f.svc.appendRequirement(ctx, f.taskID, "补充要求：再测一下注册页", nil, 0))
+
+		tk, err := f.svc.Tasks.GetByID(ctx, f.taskID)
+		require.NoError(t, err)
+		assert.Equal(t, "测试 http://a.test 的登录页\n\n补充要求：再测一下注册页", tk.Goal)
+		receipts := f.receipts(t)
+		require.Len(t, receipts, 1)
+		assert.Equal(t, "补充要求：再测一下注册页", receipts[0].Content)
+	})
+
 	t.Run("已结束则重开并起新 run", func(t *testing.T) {
 		f := newSteeringFixture(t)
 		require.NoError(t, f.svc.Tasks.CompleteOnBudget(ctx, f.taskID))
