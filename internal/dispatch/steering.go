@@ -26,9 +26,9 @@ import (
 // withdrawReason 是目标调整时撤回未开始的规划动作所记的原因。
 const withdrawReason = "目标已调整，撤回未执行的规划"
 
-// AdjustGoal 调整进行中任务的目标：任务行与根目标一同改写（task.SetGoalTx），规划者排好
-// 但还没开始的动作撤回为已中止——它们按旧目标排出；用户指派的动作与执行中的动作不动
-// （执行中的由监察者按新目标复核）。内容不变什么都不做。任务已结束返回 task.ErrNotActive。
+// AdjustGoal 调整进行中任务的目标：任务行与根目标一同改写（task.SetGoalTx），规划者排好、
+// 还没开始或停在等批准的动作撤回为已中止——它们按旧目标排出（见 explorationgraph.WithdrawPlannedActions）；
+// 用户指派的动作与执行中的动作不动（执行中的由监察者按新目标复核）。内容不变什么都不做。任务已结束返回 task.ErrNotActive。
 func (s *Service) AdjustGoal(ctx context.Context, taskID, goal string) error {
 	defer s.wake(ctx, taskID)
 	return s.steer(ctx, taskID, func(tx pgx.Tx, convID string) (*conversation.Message, error) {
