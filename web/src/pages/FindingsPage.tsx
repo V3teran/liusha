@@ -26,6 +26,7 @@ import type { FindingFilters } from '@/api/types'
 import { useSearchDraft } from '@/hooks/useDebouncedSearch'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { toast } from '@/components/ui/toast'
+import { errorText } from '@/api/client'
 
 /**
  * 「任务」选择框的候选：有发现的任务，由服务端按目标关键词检索、限量（任务会持续增长，不一次
@@ -137,7 +138,7 @@ export function FindingsPage() {
   const hasFilter = Object.values(filters).some(Boolean)
 
   const listError = listQuery.isError
-    ? (listQuery.error instanceof Error ? listQuery.error.message : '加载失败')
+    ? (errorText(listQuery.error, '加载失败'))
     : ''
 
   const resetAll = () => {

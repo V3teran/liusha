@@ -6,7 +6,7 @@
  * 下载走 raw 通道（文件原样 / 目录 zip），同源 fetch 自动携带会话 Cookie。
  */
 
-import { API_BASE, del, get, raise } from './client'
+import { API_BASE, apiFetch, del, get, raise } from './client'
 
 export interface WorkspaceEntry {
   path: string
@@ -37,7 +37,7 @@ export async function getWorkspaceFile(path: string): Promise<WorkspaceFile> {
 
 /** 创建/覆盖文件（data 为原始字节；二进制安全）。 */
 export async function putWorkspaceFile(path: string, data: Uint8Array): Promise<void> {
-  const res = await fetch(`/api/workspaces/content?path=${encodeURIComponent(path)}`, {
+  const res = await apiFetch(`${API_BASE}/workspaces/content?path=${encodeURIComponent(path)}`, {
     method: 'PUT',
     body: data as BodyInit,
   })
@@ -50,13 +50,13 @@ export async function putWorkspaceFile(path: string, data: Uint8Array): Promise<
  */
 export async function createWorkspaceFile(path: string, data: Uint8Array): Promise<void> {
   const rel = `/workspaces/content?path=${encodeURIComponent(path)}`
-  const res = await fetch(API_BASE + rel, { method: 'POST', body: data as BodyInit })
+  const res = await apiFetch(API_BASE + rel, { method: 'POST', body: data as BodyInit })
   if (!res.ok) await raise(res, 'POST', rel)
 }
 
 /** 创建目录（父目录自动创建）。 */
 export async function mkdirWorkspace(path: string): Promise<void> {
-  const res = await fetch(`/api/workspaces/content?path=${encodeURIComponent(path)}&dir=1`, {
+  const res = await apiFetch(`${API_BASE}/workspaces/content?path=${encodeURIComponent(path)}&dir=1`, {
     method: 'PUT',
   })
   if (!res.ok) throw new Error(`mkdir ${path}: ${res.status}`)
@@ -68,7 +68,7 @@ export async function deleteWorkspacePath(path: string): Promise<void> {
 
 /** 下载（文件原样；目录 zip）。同源 fetch 自动携带会话 Cookie。 */
 export async function downloadWorkspacePath(path: string): Promise<void> {
-  const res = await fetch(`/api/workspaces/raw?path=${encodeURIComponent(path)}`)
+  const res = await apiFetch(`${API_BASE}/workspaces/raw?path=${encodeURIComponent(path)}`)
   if (!res.ok) throw new Error(`下载 ${path}: ${res.status}`)
   const blob = await res.blob()
   const base = path.split('/').pop() || path

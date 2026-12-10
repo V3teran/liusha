@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { FileText, Loader2, Paperclip, Send, X } from 'lucide-react'
-import { ApiError } from '@/api/client'
+import { ApiError, errorText } from '@/api/client'
 import { followUp, startConversation } from '@/api/conversations'
 import { uploadAttachment } from '@/api/attachments'
 import type { AttachmentRef } from '@/api/types'
@@ -78,7 +78,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
         const ref = await uploadAttachment(f, convId)
         if (convIdRef.current === convId) setAttachments((prev) => [...prev, ref])
       } catch (e) {
-        setBusyMsg((e as Error).message)
+        setBusyMsg(errorText(e, '上传失败'))
       } finally {
         setUploadingCount((n) => n - 1)
       }
@@ -145,7 +145,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
           focus 走 accent + 辉光；错误态整体转红。 */}
       <div
         className={cn(
-          'rounded-xl border bg-background transition-[border-color,box-shadow] duration-200',
+          'rounded-xl border bg-background transition-[border-color,box-shadow] duration-(--duration-fast)',
           'focus-within:border-accent focus-within:glow-accent',
           busyMsg ? 'border-status-error' : 'border-border'
         )}

@@ -12,6 +12,7 @@ import { PaginationToolbar } from '@/components/ui/PaginationToolbar'
 import { StatChip } from '@/components/StatChip'
 import { catColor } from '@/lib/categoricalColor'
 import { ErrorState } from '@/components/ui/ErrorState'
+import { errorText } from '@/api/client'
 
 export function ModelCallsPage() {
   // 打开的调用写在 URL（?selected=）：刷新、跳到任务 / 对话再后退都还原抽屉
@@ -105,7 +106,7 @@ export function ModelCallsPage() {
       <div className="min-h-0 flex-1 overflow-auto px-6 py-4">
         {searchQueryResult.isError ? (
           <ErrorState
-            message={searchQueryResult.error instanceof Error ? searchQueryResult.error.message : undefined}
+            message={errorText(searchQueryResult.error, '加载失败')}
             onRetry={() => void searchQueryResult.refetch()}
           />
         ) : (
@@ -124,7 +125,7 @@ export function ModelCallsPage() {
         open={selectedId != null}
         detail={detailQuery.data ?? null}
         loading={detailQuery.isPending && selectedId != null}
-        error={detailQuery.isError ? (detailQuery.error instanceof Error ? detailQuery.error.message : '加载详情失败') : ''}
+        error={detailQuery.isError ? (errorText(detailQuery.error, '加载详情失败')) : ''}
         onRetry={() => void detailQuery.refetch()}
         onOpenChange={(open) => {
           if (!open) select('')

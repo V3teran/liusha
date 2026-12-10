@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Crosshair, Pause, Play, Square } from 'lucide-react'
 import { listMessages } from '@/api/conversations'
 import { controlTask } from '@/api/tasks'
-import { ApiError } from '@/api/client'
+import { ApiError, errorText } from '@/api/client'
 import { taskKeys, useTaskDetail, useTaskUsage } from '@/features/tasks/useTaskQueries'
 import { conversationKeys, useConversation } from './useConversationQueries'
 import { useConversationStore } from '@/stores/conversation'
@@ -209,7 +209,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
     try {
       await controlTask(taskId, action)
     } catch (e) {
-      toast.error(`操作失败：${(e as Error).message}`)
+      toast.error(errorText(e, '操作失败'))
       return
     }
     await queryClient.invalidateQueries({ queryKey: taskKeys.detail(taskId) })

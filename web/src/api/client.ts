@@ -31,7 +31,7 @@ function redirectOnSessionExpired(path: string) {
 
 /**
  * API 错误：携带 HTTP 状态码，供调用方区分「资源不存在」(404) 与「服务故障」——
- * 两者的处置不同（前者不该提供重试）。message 形如 `GET 404: 资源不存在`，可直接展示。
+ * 两者的处置不同（前者不该提供重试）。message 形如 `GET 404: 资源不存在`，是排障格式；给人看的文案经 errorText。
  */
 export class ApiError extends Error {
   readonly status: number
@@ -59,12 +59,34 @@ export function retryable(e: unknown): boolean {
 }
 
 /**
- * 面向操作者的错误文案：后端给了中文原因就只展示原因，否则回退完整 message
- * （含方法与状态码，供排障）。
+ * 请求没能到达服务（连不上、断网、被代理拒绝）：fetch 自己抛的是浏览器的英文（「Failed to fetch」
+ * 「Load failed」），各浏览器还不一样，换成一句告诉人怎么办的中文。
+ */
+export class NetworkError extends Error {
+  constructor() {
+    super('连不上服务，请检查网络或服务是否在运行')
+    this.name = 'NetworkError'
+  }
+}
+
+/** 全部请求的出口：网络故障换成 NetworkError；调用方主动中止（AbortError）原样抛出。参数原样转给 fetch。 */
+export async function apiFetch(...args: [input: string, init?: RequestInit]): Promise<Response> {
+  try {
+    return await fetch(...args)
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') throw e
+    throw new NetworkError()
+  }
+}
+
+/**
+ * 面向操作者的错误文案：后端给了中文原因就只展示原因；没给原因（网关层错误等）说清是哪一步失败、
+ * 服务回了什么状态码；其余错误展示它自己的文案（连不上服务的是 NetworkError 的中文）。
+ * 页面一律经它展示错误，不直接展示 ApiError.message（那是「GET 500: …」的排障格式）。
  */
 export function errorText(e: unknown, fallback: string): string {
-  if (e instanceof ApiError && e.detail) return e.detail
-  return e instanceof Error ? e.message : fallback
+  if (e instanceof ApiError) return e.detail || `${fallback}（服务返回 ${e.status}）`
+  return e instanceof Error && e.message ? e.message : fallback
 }
 
 /**
@@ -94,7 +116,7 @@ export async function raise(res: Response, method: string, path: string): Promis
  * 导出供 config.ts 等同源模块复用（单一错误口径，不各自再拼请求）。
  */
 export async function get<T>(path: string): Promise<T> {
-  const res = await fetch(API_BASE + path)
+  const res = await apiFetch(API_BASE + path)
   if (!res.ok) await raise(res, 'GET', path)
   return res.json()
 }
@@ -104,7 +126,7 @@ export async function get<T>(path: string): Promise<T> {
  * 注意：/conversations/:id/messages 有 409 busy 特例语义，单独在 conversations.ts 实现。
  */
 export async function post<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(API_BASE + path, {
+  const res = await apiFetch(API_BASE + path, {
     method: 'POST',
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -117,7 +139,7 @@ export async function post<T>(path: string, body?: unknown): Promise<T> {
  * 发起 PUT 请求（JSON body），配置管理页 upsert-by-code 用。
  */
 export async function put<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(API_BASE + path, {
+  const res = await apiFetch(API_BASE + path, {
     method: 'PUT',
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -130,7 +152,7 @@ export async function put<T>(path: string, body?: unknown): Promise<T> {
  * 发起 PATCH 请求（单字段/局部更新，如 agent 改能力档）。
  */
 export async function patch<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(API_BASE + path, {
+  const res = await apiFetch(API_BASE + path, {
     method: 'PATCH',
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -144,7 +166,7 @@ export async function patch<T>(path: string, body?: unknown): Promise<T> {
  * 注意：DELETE /conversations/:id 有 409 哨兵特例语义，单独在 conversations.ts 实现。
  */
 export async function del<T>(path: string): Promise<T> {
-  const res = await fetch(API_BASE + path, { method: 'DELETE' })
+  const res = await apiFetch(API_BASE + path, { method: 'DELETE' })
   if (!res.ok) await raise(res, 'DELETE', path)
   // 204 无响应体：解析空体会抛异常，把已成功的删除误报成失败。
   if (res.status === 204) return undefined as T

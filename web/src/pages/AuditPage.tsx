@@ -5,6 +5,7 @@ import { AuditFilterBar } from '@/features/audit/AuditFilterBar'
 import { AuditTable } from '@/features/audit/AuditTable'
 import { useAuditFilters } from '@/features/audit/useAuditFilters'
 import { useAuditList } from '@/features/audit/useAuditQueries'
+import { errorText } from '@/api/client'
 
 /**
  * 「操作」页：系统级敏感操作的审计链（只读）——谁在何时做了什么。
@@ -49,7 +50,7 @@ export function AuditPage() {
       <div className="min-h-0 flex-1 overflow-auto px-6 py-4">
         {listQuery.isError ? (
           <ErrorState
-            message={listQuery.error instanceof Error ? listQuery.error.message : undefined}
+            message={errorText(listQuery.error, '加载失败')}
             onRetry={() => void listQuery.refetch()}
           />
         ) : (

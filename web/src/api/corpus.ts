@@ -5,7 +5,7 @@
  * 检索测试与 agent 的 corpus_search 是同一次检索，以某个场景下的任务视角执行。
  */
 
-import { API_BASE, del, get, patch, post, raise } from './client'
+import { API_BASE, apiFetch, del, get, patch, post, raise } from './client'
 
 export type CorpusSource = 'agent' | 'expert'
 export type CorpusMode = 'semantic' | 'lexical'
@@ -148,7 +148,7 @@ async function postImport<T>(files: File[], fields: Record<string, string>): Pro
   for (const f of files) form.append('files', f)
   for (const [k, v] of Object.entries(fields)) form.append(k, v)
   const path = '/corpus/import'
-  const res = await fetch(API_BASE + path, { method: 'POST', body: form })
+  const res = await apiFetch(API_BASE + path, { method: 'POST', body: form })
   if (!res.ok) await raise(res, 'POST', path)
   return res.json()
 }

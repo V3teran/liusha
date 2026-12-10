@@ -193,7 +193,7 @@ export function ProvidersView() {
         {isLoading ? (
           <LoadingState className="py-10" />
         ) : isError ? (
-          <ErrorState message={error instanceof Error ? error.message : undefined} onRetry={() => void refetch()} />
+          <ErrorState message={errorText(error, '加载失败')} onRetry={() => void refetch()} />
         ) : filtered.length === 0 && !isNew ? (
           query.trim() ? (
             <EmptyState kind="no-match" scope="search" noun="provider" />

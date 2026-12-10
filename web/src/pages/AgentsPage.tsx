@@ -32,6 +32,7 @@ import { COMPLEXITY_GROUPS } from '@/features/model/roles'
 import { toggleAll, toggleChecked } from '@/lib/override'
 import { toast } from '@/components/ui/toast'
 import { confirmAction, confirmDiscard } from '@/components/ui/confirm'
+import { errorText } from '@/api/client'
 
 // 智能体页（/agents）：四个固定角色。出厂配置随程序发布，这里编辑的是用户自定义：
 // 章程、调度摘要、每轮最多步数、档位与三份白名单。保存只提交改动的字段；与出厂相同的值不算
@@ -85,7 +86,7 @@ export function AgentsPage() {
       .then((d) => {
         if (openCodeRef.current === code) setDetail(d)
       })
-      .catch((e: unknown) => toast.error(e instanceof Error ? e.message : '加载失败'))
+      .catch((e: unknown) => toast.error(errorText(e, '加载失败')))
   }
 
   // 详情与候选目录都就绪后才生成草稿：「全部」模式要按目录全集展开勾选项。
@@ -112,7 +113,7 @@ export function AgentsPage() {
       closeDrawer()
       reload()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '保存失败')
+      toast.error(errorText(e, '保存失败'))
     } finally {
       setSaving(false)
     }
@@ -138,7 +139,7 @@ export function AgentsPage() {
       setDetail(fresh)
       rebase(newBaseline, (cur) => (field ? rebaseDraft(baseline, cur, newBaseline, field) : newBaseline))
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '恢复失败')
+      toast.error(errorText(e, '恢复失败'))
     } finally {
       setResetting(null)
     }
@@ -158,7 +159,7 @@ export function AgentsPage() {
       setDetail({ ...detail, prompt_archive: null })
       reload()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '删除失败')
+      toast.error(errorText(e, '删除失败'))
     }
   }
 

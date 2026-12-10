@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/Button'
 import { ErrorState } from '@/components/ui/ErrorState'
 import * as Dialog from '@radix-ui/react-dialog'
 import { useReturnFocus } from '@/hooks/useReturnFocus'
+import { errorText } from '@/api/client'
 
 // 任务模块：assignment（批次）→ task（执行实体）的列表视图。人工下发 1 assignment → N task，
 // 代理捕获 1 assignment → 1 task；每 task 绑一个对话（详情板跳转）。
@@ -60,13 +61,13 @@ export function TasksPage() {
   // 键盘导航（↑/↓ 移动选中、Esc 清除）——两页同构，抽 useListKeyboardNav
   const { onListKeyDown } = useListKeyboardNav(rows, selectedId, selectById)
 
-  const listError = listQuery.isError ? (listQuery.error instanceof Error ? listQuery.error.message : '加载失败') : ''
+  const listError = listQuery.isError ? (errorText(listQuery.error, '加载失败')) : ''
 
   const detailPane = (
     <TaskDetailPane
       task={detail}
       loading={detailQuery.isPending && !rowTask}
-      error={detailQuery.isError ? (detailQuery.error instanceof Error ? detailQuery.error.message : '加载详情失败') : ''}
+      error={detailQuery.isError ? (errorText(detailQuery.error, '加载详情失败')) : ''}
       onRetry={() => void detailQuery.refetch()}
       onClose={closeDetail}
       onOperated={() => {

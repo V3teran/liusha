@@ -4,6 +4,7 @@ import { listAgentsPaged, listScenariosPaged, listSkillsPaged } from '@/api/conf
 import type { AgentListItem, ScenarioListItem, SkillListItem } from '@/api/types'
 import { DEFAULT_PAGE_SIZE } from '@/lib/pageSize'
 import { useDebouncedSearchState } from '@/hooks/useDebouncedSearch'
+import { errorText } from '@/api/client'
 
 
 // usePagedQueryState 是分页列表的页码/条数/搜索词状态机（Agent/Skill 两页共用）：
@@ -91,7 +92,7 @@ function useResourcePagedList<T>(
       void q.refetch()
     },
     loading: q.isFetching,
-    error: q.error ? q.error.message : '',
+    error: q.error ? errorText(q.error, '加载失败') : '',
     reload: () => {
       void qc.invalidateQueries({ queryKey: [resource] })
     },

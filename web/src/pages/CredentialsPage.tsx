@@ -260,7 +260,7 @@ export function CredentialsPage() {
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-4">
         {query.isError ? (
           <ErrorState
-            message={query.error instanceof Error ? query.error.message : undefined}
+            message={errorText(query.error, '加载失败')}
             onRetry={() => void query.refetch()}
           />
         ) : (

@@ -6,7 +6,7 @@
  * 错误响应沿用全站中文错误体口径（{"error": "..."}），就地抛给 Composer 展示。
  */
 
-import { API_BASE } from './client'
+import { API_BASE, apiFetch } from './client'
 import type { AttachmentRef } from './types'
 
 export async function uploadAttachment(file: File, conversationId?: string): Promise<AttachmentRef> {
@@ -16,7 +16,7 @@ export async function uploadAttachment(file: File, conversationId?: string): Pro
   const path = conversationId
     ? `/conversations/${encodeURIComponent(conversationId)}/attachments`
     : '/attachments'
-  const res = await fetch(API_BASE + path, { method: 'POST', body: form })
+  const res = await apiFetch(API_BASE + path, { method: 'POST', body: form })
   if (!res.ok) {
     let detail = ''
     try {
