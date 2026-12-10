@@ -22,14 +22,14 @@ export interface StreamHandlers {
 }
 
 /**
- * connectEventStream 是订阅任意会话 SSE 流的底层原语：开 EventSource →
- * 断线自管重连（指数退避，上限 15s）。帧落地方式由回调决定——openEventStream 把它绑到
+ * connectEventStream 是订阅任意对话 SSE 流的底层原语：开 EventSource →
+ * 断线自管重连（指数退避，上限 15s）。帧落地方式由回调决定——openConversationStream 把它绑到
  * 对话 store（灌进 zustand 渲染消息列表）。
  *
  * 鉴权与普通端点同源同路径：登录会话 Cookie（liusha_session）随同源 EventSource
  * 自动携带，无需换取专用 token。
  *
- * @param convId 会话 ID
+ * @param convId 对话 ID
  * @param handlers 帧回调
  * @param onStatusChange 连接状态变化回调（驱动组件里的"重连中…"提示）
  * @returns 流句柄，调用 close() 关闭连接
@@ -106,15 +106,15 @@ function connectEventStream(
 }
 
 /**
- * 订阅某会话的 SSE 流，把帧灌进会话 store（聊天页用）。
- * 薄封装：把 connectEventStream 的通用回调绑到 store 的 ingest/appendReasoningDelta。
+ * 订阅某对话的 SSE 流，把帧灌进对话 store（对话页用）。
+ * 薄封装：把 connectEventStream 的通用回调绑到 store 的 ingest/appendLiveDelta。
  *
- * @param convId 会话 ID
- * @param store 会话 store（zustand getState() 快照）
+ * @param convId 对话 ID
+ * @param store 对话 store（zustand getState() 快照）
  * @param onStatusChange 连接状态变化回调（驱动组件里的"重连中…"提示）
  * @returns 流句柄，调用 close() 关闭连接
  */
-export function openEventStream(
+export function openConversationStream(
   convId: string,
   store: Store,
   onStatusChange?: (status: StreamStatus) => void,
@@ -123,7 +123,7 @@ export function openEventStream(
     convId,
     {
       onMessage: (msg) => store.ingest(msg),
-      onDelta: (text, agentName, channel) => store.appendReasoningDelta(text, agentName, channel),
+      onDelta: (text, agentName, channel) => store.appendLiveDelta(text, agentName, channel),
     },
     onStatusChange,
   )

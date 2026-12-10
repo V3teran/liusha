@@ -59,11 +59,11 @@ describe('ExplorationNodeCard 的线索标记', () => {
   it('已关闭且被认领过的线索（图上有 pursues 边）：脚印与描边同换次级文字色——这条路走过了', () => {
     const { card, container } = renderCard(
       fact({ lead: SPEC, lead_closed: { kind: 'exhausted', reason: '之前的动作已做过' } }),
-      { leadFollowed: true },
+      { leadStatus: 'walked' },
     )
 
     expect(card.classList.contains('exp-card-lead')).toBe(false)
-    expect(card.classList.contains('exp-card-lead-followed')).toBe(true)
+    expect(card.classList.contains('exp-card-lead-walked')).toBe(true)
     expect(card.style.getPropertyValue('--exp-lead').trim()).toBe('var(--text-secondary)')
     const mark = container.querySelector('.exp-card-mark') as HTMLElement
     expect(mark).not.toBeNull()

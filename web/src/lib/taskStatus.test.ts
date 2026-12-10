@@ -21,8 +21,8 @@ describe('taskStatusMeta', () => {
   })
 
   it('undefined/空/未知 → 会话（idle）', () => {
-    expect(taskStatusMeta(undefined).key).toBe('idle')
-    expect(taskStatusMeta('').key).toBe('idle')
-    expect(taskStatusMeta('weird').key).toBe('idle')
+    expect(taskStatusMeta(undefined).key).toBe('chat')
+    expect(taskStatusMeta('').key).toBe('chat')
+    expect(taskStatusMeta('weird').key).toBe('chat')
   })
 })

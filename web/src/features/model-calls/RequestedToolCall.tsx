@@ -1,13 +1,13 @@
 import { Settings2 } from 'lucide-react'
 import type { ToolCallView } from './toolCalls'
 
-interface ToolCallCardProps {
+interface RequestedToolCallProps {
   call: ToolCallView
 }
 
-// 单个工具调用卡片：工具名标题 + 美化参数。
+// 模型在一条消息里请求调用的一个工具：工具名标题 + 美化参数（只是请求，结果不在这里）。
 // 取代裸 JSON.stringify——审计/调试时一眼看清「调了哪个工具、传了什么参数」。
-export function ToolCallCard({ call }: ToolCallCardProps) {
+export function RequestedToolCall({ call }: RequestedToolCallProps) {
   return (
     <div className="mb-2 overflow-hidden rounded-lg border border-border last:mb-0">
       <div className="flex items-center gap-1.5 border-b border-border bg-accent/[0.09] px-2.5 py-1.5">

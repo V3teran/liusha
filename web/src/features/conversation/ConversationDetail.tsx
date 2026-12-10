@@ -7,7 +7,7 @@ import { ApiError, errorText } from '@/api/client'
 import { taskKeys, useTaskDetail, useTaskUsage } from '@/features/tasks/useTaskQueries'
 import { conversationKeys, useConversation } from './useConversationQueries'
 import { useConversationStore } from '@/stores/conversation'
-import { openEventStream, type StreamHandle, type StreamStatus } from '@/features/conversation/eventStream'
+import { openConversationStream, type StreamHandle, type StreamStatus } from '@/features/conversation/eventStream'
 import { useStopwatch } from '@/hooks/useStopwatch'
 import { clockDuration, fullTime, humanTokens } from '@/lib/format'
 import { TokenPair } from '@/components/TokenPair'
@@ -132,7 +132,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
       if (generationRef.current !== gen) return // 期间切了会话或已卸载→丢弃这批历史，不建连接
       setLoading(false)
       for (const m of history) store.ingest(m)
-      handleRef.current = openEventStream(convId, store, setStreamStatus)
+      handleRef.current = openConversationStream(convId, store, setStreamStatus)
     },
     [store],
   )

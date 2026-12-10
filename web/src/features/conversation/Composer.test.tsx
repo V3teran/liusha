@@ -279,7 +279,7 @@ describe('Composer 跨会话', () => {
   it('发送在途时切了对话：不补拉、不置思考、不清新输入', async () => {
     let resolve!: (v: { intent: 'action' }) => void
     vi.mocked(followUp).mockImplementation(() => new Promise((r) => (resolve = r)))
-    useConversationStore.setState({ thinking: false }) // reset() 刻意保留思考态，前面的用例会留下它
+    useConversationStore.setState({ awaitingReply: false }) // reset() 刻意保留思考态，前面的用例会留下它
     const onAppended = vi.fn()
     const { rerender } = render(<Composer convId="a" onStarted={vi.fn()} onAppended={onAppended} />)
     await userEvent.type(screen.getByPlaceholderText(/继续提问/), '在 A 里问')
@@ -292,7 +292,7 @@ describe('Composer 跨会话', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: '发送' })).toBeEnabled())
     expect(onAppended).not.toHaveBeenCalled()
-    expect(useConversationStore.getState().thinking).toBe(false)
+    expect(useConversationStore.getState().awaitingReply).toBe(false)
     expect(box).toHaveValue('在 B 里问')
   })
 })

@@ -42,3 +42,6 @@ export const FIELD_LABEL_CLASS = 'text-xs font-medium text-text-secondary'
 
 /** 多行文本域类名（高度由内容/调用方决定）。 */
 export const TEXTAREA_CLASS = cn(FRAME, 'w-full rounded-lg px-3 py-2 text-sm leading-relaxed')
+
+/** 列表行与全选的勾选框：16px、手型、强调色（规则页与审批页的批量操作共用）。 */
+export const CHECKBOX_CLASS = 'h-4 w-4 flex-shrink-0 cursor-pointer accent-[var(--accent)]'

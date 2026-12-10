@@ -12,8 +12,8 @@
  * 线索的标记有四态（线索是事实观察带的高价值延伸说明：意外发现、有希望带来重大进展的方向）：
  * 待深挖（开着、没人认领）——四边橙色描边（.exp-card-lead）+ 右上角橙色脚印（LeadMark）；跟进
  * 中（被开跑中的动作认领）——脚印与描边换跟进连线的青色（LeadMarkActive / .exp-card-lead-
- * active）；已走过（关闭且曾被认领）——脚印与描边换灰色（LeadMarkFollowed / .exp-card-lead-
- * followed，色取 --text-secondary）；没被认领就关闭——无任何标记，不值得走的东西不留脚印。脚印渲染在卡片外面：卡片
+ * active）；已走过（关闭且曾被认领）——脚印与描边换灰色（LeadMarkWalked / .exp-card-lead-
+ * walked，色取 --text-secondary）；没被认领就关闭——无任何标记，不值得走的东西不留脚印。脚印渲染在卡片外面：卡片
  * 裁切溢出内容，脚印要探出角上。描边与脚印的颜色由卡片写入的 --exp-lead 决定。关闭的类别与
  * 理由在详情面板。
  *
@@ -38,7 +38,7 @@ import {
   PURSUES_ACCENT,
 } from '../kindTheme'
 import type { ExplorationFlowNode } from '../layout'
-import { LeadMarkActive, LeadMarkFollowed, LeadMark } from '../LeadMark'
+import { LeadMarkActive, LeadMarkWalked, LeadMark } from '../LeadMark'
 import { ApprovalMark } from '../ApprovalMark'
 
 export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode>) => {
@@ -47,15 +47,10 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
   const Icon = profile.icon
   const title = nodeTitle(node) || '（无内容）'
   const chips = nodeChips(node)
-  const leadState = !chips.lead
-    ? 'none'
-    : chips.lead.closed
-      ? data.leadFollowed
-        ? 'walked'
-        : 'none'
-      : data.leadActive
-        ? 'active'
-        : 'idle'
+  // 线索状态由画布按认领边推导（leadStatusOf）；单独渲染卡片时（测试）按开关退回待深挖 / 已关闭。
+  // 已关闭且没被认领过的不留标记。
+  const leadStatus = chips.lead ? (data.leadStatus ?? (chips.lead.closed ? 'closed' : 'idle')) : 'closed'
+  const leadState = leadStatus === 'closed' ? 'none' : leadStatus
   const approval = approvalMark(node)
   const approvalTitle = approvalHint(node)
   // 右上角被角标占着（线索的脚印或审批的标记）：头部右侧给它让出位置
@@ -72,7 +67,7 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
           approval !== null && 'exp-card-approval',
           leadState === 'idle' && 'exp-card-lead',
           leadState === 'active' && 'exp-card-lead-active',
-          leadState === 'walked' && 'exp-card-lead-followed',
+          leadState === 'walked' && 'exp-card-lead-walked',
         )}
         style={
           {
@@ -143,7 +138,7 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
       </div>
       {leadState === 'idle' && <LeadMark title={leadHint({ closed: false, detail: '', spec: chips.lead!.spec })} />}
       {leadState === 'active' && <LeadMarkActive title={leadHint({ closed: false, detail: '', spec: chips.lead!.spec })} />}
-      {leadState === 'walked' && <LeadMarkFollowed title={`已走过的线索（${chips.lead!.detail}）`} />}
+      {leadState === 'walked' && <LeadMarkWalked title={`已走过的线索（${chips.lead!.detail}）`} />}
       {approval !== null && <ApprovalMark state={approval} title={approvalTitle} />}
     </>
   )

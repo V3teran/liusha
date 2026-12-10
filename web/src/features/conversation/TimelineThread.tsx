@@ -22,7 +22,7 @@ import { useExpansion } from './useExpansion'
 import { CommandBlock } from './cards/CommandBlock'
 import { CardHeader } from './cards/CardHeader'
 import { Markdown } from './cards/Markdown'
-import { LiveText, ReasoningCard, RoundHeader } from './cards/ReasoningCard'
+import { LiveText, RoundConclusion, RoundHeader } from './cards/Round'
 import { Fold, OpenFold } from './Fold'
 import { FindingCard } from './cards/FindingCard'
 import { TaskStatusCard } from './cards/TaskStatusCard'
@@ -66,7 +66,7 @@ export function TimelineThread({
   const messages = useConversationStore((s) => s.messages)
   const liveStreams = useConversationStore((s) => s.liveStreams)
   const liveOrder = useConversationStore((s) => s.liveOrder)
-  const thinking = useConversationStore((s) => s.thinking)
+  const awaitingReply = useConversationStore((s) => s.awaitingReply)
   const expansion = useExpansion()
   const elRef = useRef<HTMLDivElement>(null)
   const [atBottom, setAtBottom] = useState(true)
@@ -238,7 +238,7 @@ export function TimelineThread({
                 {tag === 'assistant' ? (
                   // 聊天回答与一轮同构：身份 → 内部思考（折叠）→ 正文
                   <>
-                    <CardHeader agentName={name} action="答复" />
+                    <CardHeader agentName={name} activity="答复" />
                     <div className="mt-2.5 flex flex-col gap-1.5">
                       {typeof r.msg.metadata?.thinking === 'string' && r.msg.metadata.thinking.trim() !== '' && (
                         <Fold
@@ -269,7 +269,7 @@ export function TimelineThread({
                       pairs={toolPairs}
                       ended={!active}
                       conclusion={
-                        <ReasoningCard
+                        <RoundConclusion
                           text={r.msg.metadata?.text || r.msg.content}
                           thinking={r.msg.metadata?.thinking}
                           foldKey={`msg-${r.msg.seq}`}
@@ -286,7 +286,7 @@ export function TimelineThread({
 
         {/* 指令发出、还没有任何回应：谁来回应此刻还不知道（聊天回答或下发成任务），不带头像，
             只占住回应将出现的位置（与智能体卡的气泡同一左缘、同一个样子） */}
-        {thinking && (
+        {awaitingReply && (
           <div className="pb-6 pl-10" role="status" aria-live="polite" data-thinking-node>
             <div className="inline-flex items-center gap-2.5 rounded-xl rounded-tl-md bg-surface px-4 py-3">
               <span className="flex items-center gap-1" aria-hidden>
@@ -307,7 +307,7 @@ export function TimelineThread({
           ) : (
             <div key={`live-${c.agent}`} data-live-node>
               <AgentCard agentName={c.agent}>
-                <StreamedThought agentName={c.agent} lane={liveStreams[c.agent]} />
+                <LiveLane agentName={c.agent} lane={liveStreams[c.agent]} />
               </AgentCard>
             </div>
           ),
@@ -329,7 +329,7 @@ export function TimelineThread({
 }
 
 /** 正在流式写的内部思考：开着的折叠，写完落定后换成收起的那一个。 */
-function ThinkingStream({ text }: { text: string }) {
+function LiveThinking({ text }: { text: string }) {
   const typed = useTypewriter(text)
   return <OpenFold icon={Brain} label="内部思考" status="思考中…" text={typed} />
 }
@@ -338,7 +338,7 @@ function ThinkingStream({ text }: { text: string }) {
  * 智能体正在流式输出的这一步：身份行在最前，其后是还在写的内部思考，再是还在写的正文——与落定的
  * 卡同一个骨架、同一套间距，落定时只是换成收起的折叠与定稿的正文。
  */
-function StreamedThought({
+function LiveLane({
   agentName,
   lane,
 }: {
@@ -349,12 +349,12 @@ function StreamedThought({
   return (
     <>
       {agentName === 'assistant' ? (
-        <CardHeader agentName={agentName} action="答复" />
+        <CardHeader agentName={agentName} activity="答复" />
       ) : (
         <RoundHeader agentName={agentName} phase="live" />
       )}
       <div className="mt-2.5 flex flex-col gap-1.5">
-        {lane.thinking.trim() !== '' && <ThinkingStream text={lane.thinking} />}
+        {lane.thinking.trim() !== '' && <LiveThinking text={lane.thinking} />}
         <LiveText text={typed} agentName={agentName} />
       </div>
     </>

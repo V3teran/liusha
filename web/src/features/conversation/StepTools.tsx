@@ -3,6 +3,7 @@ import type { Message } from '@/api/types'
 import { agentProfile } from '@/lib/agentColor'
 import { ToolCallCard, type ToolResultInfo } from './cards/ToolCallCard'
 import { FoldToggle } from './Fold'
+import type { ToolPairs } from './threadRows'
 import type { Expansion } from './useExpansion'
 
 interface StepToolsProps {
@@ -13,7 +14,7 @@ interface StepToolsProps {
   expansion: Expansion
   /** 执行中的调用：已发 tool_call 未见配对 tool_result（任务活跃时才有） */
   runningSeqs?: Set<number>
-  pairs?: { matched: Map<number, Message>; matchedResultSeqs: Set<number> }
+  pairs?: Pick<ToolPairs, 'matched' | 'matchedResultSeqs'>
   /** 任务已终态：悬挂 call（有 call 无 result）按「已中断」呈现而非脉冲点 */
   ended?: boolean
 }

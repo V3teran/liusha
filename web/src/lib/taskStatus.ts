@@ -4,9 +4,12 @@
 // 状态来自任务层真实态：active / completed / aborted / 空=会话（纯聊天无关联任务）。
 // active 有两种说法：知道暂停与否时说「运行中 / 已暂停」（暂停是 active 的子状态）；
 // 只知道 status 时说「进行中」——它同时涵盖运行与暂停，没有把握就不说成在跑。
+/** chat = 没有任务（纯聊天的对话）。 */
+export type TaskStatusKey = 'active' | 'paused' | 'completed' | 'aborted' | 'chat'
+
 export interface TaskStatusMeta {
   label: string
-  key: string // active / paused / completed / aborted / idle
+  key: TaskStatusKey
   color: string
 }
 
@@ -22,6 +25,6 @@ export function taskStatusMeta(status: string | undefined, paused?: boolean): Ta
     case 'aborted':
       return { label: '已中止', key: 'aborted', color: 'var(--status-neutral)' }
     default:
-      return { label: '对话', key: 'idle', color: 'var(--text-tertiary)' } // 空/纯聊天
+      return { label: '对话', key: 'chat', color: 'var(--text-tertiary)' } // 空/纯聊天
   }
 }

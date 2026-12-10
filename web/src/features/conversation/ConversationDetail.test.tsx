@@ -26,7 +26,7 @@ vi.mock('@/api/tasks', () => ({
 }))
 
 vi.mock('@/features/conversation/eventStream', () => ({
-  openEventStream: vi.fn(() => ({ close: vi.fn() })),
+  openConversationStream: vi.fn(() => ({ close: vi.fn() })),
 }))
 
 // 按智能体筛选的取舍由页面经属性交给详情：这些用例不关心它，统一给缺省（不筛）。
@@ -110,7 +110,7 @@ describe('ConversationDetail', () => {
     ])
     render(<Detail convId="c1" source="direct" onStarted={vi.fn()} onRunningChanged={vi.fn()} />)
     await waitFor(() => expect(apiClient.listMessages).toHaveBeenCalledWith('c1'))
-    expect(sseHook.openEventStream).toHaveBeenCalled()
+    expect(sseHook.openConversationStream).toHaveBeenCalled()
   })
 
   it('历史请求返回前组件已卸载：不得再建立 SSE 连接', async () => {
@@ -121,7 +121,7 @@ describe('ConversationDetail', () => {
     unmount()
     resolve([])
     await new Promise((r) => setTimeout(r, 0))
-    expect(sseHook.openEventStream).not.toHaveBeenCalled()
+    expect(sseHook.openConversationStream).not.toHaveBeenCalled()
   })
 
   it('历史加载失败显示错误重试卡', async () => {
@@ -308,7 +308,7 @@ describe('ConversationDetail', () => {
     render(<Detail convId="gone" source="direct" onStarted={vi.fn()} onRunningChanged={vi.fn()} />)
     expect(await screen.findByText('对话不存在')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
-    expect(sseHook.openEventStream).not.toHaveBeenCalled()
+    expect(sseHook.openConversationStream).not.toHaveBeenCalled()
   })
 
   it('其他加载失败（5xx / 网络）：保留重试入口', async () => {

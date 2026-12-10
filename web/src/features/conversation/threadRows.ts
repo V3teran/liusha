@@ -97,7 +97,7 @@ export function placeRounds(rows: ThreadRow[]): ThreadRow[] {
 
 /** 一轮的标识：取自这一轮的过程事件本身，这一轮从「在途」变成「已出终稿」时不变——卡与展开状态跟着它走。 */
 export function roundKey(process: Message[]): string {
-  return 'tools-' + (process[0]?.metadata?.round_id || process[0]?.seq)
+  return 'round-' + (process[0]?.metadata?.round_id || process[0]?.seq)
 }
 
 /** 一轮里的一步：模型这一步写下的思考（没写就没有），与它为此调起的工具。 */

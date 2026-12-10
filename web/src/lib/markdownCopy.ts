@@ -3,8 +3,8 @@
 // 成功态只切 .copied class（CSS 换 check 图标）+ 同步 aria-label/title，按钮本体始终无文字。
 import { copyText } from '@/lib/clipboard'
 
-// onMarkdownClick 可直接绑到 markdown 容器 onClick 的处理器。
-export function onMarkdownClick(ev: React.MouseEvent) {
+// handleCodeCopyClick 可直接绑到 markdown 容器 onClick 的处理器。
+export function handleCodeCopyClick(ev: React.MouseEvent) {
   const target = (ev.target as HTMLElement)?.closest('.code-copy') as HTMLButtonElement | null
   if (!target) return
   ev.preventDefault()

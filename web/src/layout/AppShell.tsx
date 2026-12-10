@@ -7,7 +7,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useAuthStore } from '@/stores/auth'
 import { cn } from '@/lib/utils'
 import { BrandMark, Sidebar } from './Sidebar'
-import { useApprovalNotifications } from '@/features/governance/approvalNotifications'
+import { useApprovalNotifications } from '@/features/governance/useApprovalNotifications'
 
 const RAIL_STORAGE_KEY = 'liusha-sidebar-collapsed'
 

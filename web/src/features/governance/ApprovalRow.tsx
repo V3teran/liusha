@@ -1,4 +1,5 @@
 import type { ApprovalItem } from '@/api/governance'
+import { CHECKBOX_CLASS } from '@/components/ui/control'
 import { ApprovalPanel, isActionable } from './ApprovalPanel'
 
 export function ApprovalRow({
@@ -19,7 +20,7 @@ export function ApprovalRow({
       {pickable && (
         <input
           type="checkbox"
-          className="mt-1 h-4 w-4 flex-shrink-0 accent-[var(--accent)]"
+          className={`${CHECKBOX_CLASS} mt-1`}
           aria-label={`选中审批 ${a.rule_code}：${a.instruction || a.statement || a.task_goal}`}
           checked={checked}
           onChange={(e) => onCheck(e.target.checked)}

@@ -8,8 +8,9 @@ import { LoadingState } from '@/components/ui/LoadingState'
 import { PaginationToolbar } from '@/components/ui/PaginationToolbar'
 import { Switch } from '@/components/ui/Switch'
 import { Select } from '@/components/ui/Select'
+import { CHECKBOX_CLASS } from '@/components/ui/control'
 import { toast } from '@/components/ui/toast'
-import { useApprovalNotificationsEnabled } from '@/features/governance/approvalNotifications'
+import { useApprovalNotificationSetting } from '@/features/governance/useApprovalNotifications'
 import { isActionable } from '@/features/governance/ApprovalPanel'
 import { ApprovalRow } from '@/features/governance/ApprovalRow'
 import { BatchApprove } from '@/features/governance/BatchApprove'
@@ -22,7 +23,6 @@ import { useUrlFilterFields, useUrlPageState } from '@/hooks/useUrlPageState'
 // 一并批准；「全部」按时间列出处理过的与已收回的。页签、任务范围与分页都在地址栏里：刷新、后退、分享照旧。
 
 const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const CHECKBOX_CLASS = 'h-4 w-4 flex-shrink-0 cursor-pointer accent-[var(--accent)]'
 
 export function ApprovalsPage() {
   // status 空 = 待批准（初始视图），all = 全部
@@ -33,11 +33,12 @@ export function ApprovalsPage() {
   const q = useApprovals({ status: tab, task: taskId || undefined, limit: size, offset: (page - 1) * size })
   const items = q.data?.approvals ?? []
   const total = q.data?.total ?? 0
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
-  const notifications = useApprovalNotificationsEnabled()
+  // 与审批规则页同一套词：checked 是勾过的编号，selected 是这一页里勾着、还要人批准的那几条
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
+  const notifications = useApprovalNotificationSetting()
 
   const toggle = (id: string, on: boolean) =>
-    setSelected((cur) => {
+    setChecked((cur) => {
       const next = new Set(cur)
       if (on) next.add(id)
       else next.delete(id)
@@ -45,8 +46,8 @@ export function ApprovalsPage() {
     })
   // 勾选只认这一页里还要人批准的（别处处理掉的、换了页的不留在选择里）
   const actionable = items.filter(isActionable)
-  const checked = actionable.filter((a) => selected.has(a.id)).map((a) => a.id)
-  const allChecked = actionable.length > 0 && checked.length === actionable.length
+  const selected = actionable.filter((a) => checked.has(a.id))
+  const allChecked = actionable.length > 0 && selected.length === actionable.length
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -101,13 +102,13 @@ export function ApprovalsPage() {
                 className={CHECKBOX_CLASS}
                 checked={allChecked}
                 ref={(el) => {
-                  if (el) el.indeterminate = checked.length > 0 && !allChecked
+                  if (el) el.indeterminate = selected.length > 0 && !allChecked
                 }}
-                onChange={(e) => setSelected(new Set(e.target.checked ? actionable.map((a) => a.id) : []))}
+                onChange={(e) => setChecked(new Set(e.target.checked ? actionable.map((a) => a.id) : []))}
               />
-              {checked.length > 0 ? `已选 ${checked.length} 条` : '全选'}
+              {selected.length > 0 ? `已选 ${selected.length} 条` : '全选'}
             </label>
-            <BatchApprove ids={checked} onDone={() => setSelected(new Set())} />
+            <BatchApprove ids={selected.map((a) => a.id)} onDone={() => setChecked(new Set())} />
           </>
         )}
       </FilterBar>
@@ -133,7 +134,7 @@ export function ApprovalsPage() {
                 key={a.id}
                 approval={a}
                 selectable={tab === 'pending'}
-                checked={selected.has(a.id)}
+                checked={checked.has(a.id)}
                 onCheck={(on) => toggle(a.id, on)}
               />
             ))

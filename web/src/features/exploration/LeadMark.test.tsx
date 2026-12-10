@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { LeadMarkFollowed, LeadMark } from './LeadMark'
+import { LeadMarkWalked, LeadMark } from './LeadMark'
 import { LEAD_ACCENT } from './kindTheme'
 
 // 浏览器把颜色序列化成 rgb()：拿一个设了同一颜色的探针来比，不写死格式。
@@ -43,9 +43,9 @@ describe('LeadMark', () => {
   })
 })
 
-describe('LeadMarkFollowed', () => {
+describe('LeadMarkWalked', () => {
   it('被跟进过且已关闭的线索保留脚印、换中性色：不再是线索自己的暖橙', () => {
-    const { container } = render(<LeadMarkFollowed title="已走过的线索（已走到头：之前的动作已做过）" />)
+    const { container } = render(<LeadMarkWalked title="已走过的线索（已走到头：之前的动作已做过）" />)
     const mark = container.querySelector('.exp-card-mark') as HTMLElement
     expect(mark.querySelector('.lucide-footprints')).not.toBeNull()
     expect(mark.classList.contains('text-text-secondary')).toBe(true)

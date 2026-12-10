@@ -123,7 +123,7 @@ describe('TimelineThread', () => {
     s.ingest(toolCallMsg(4, 'executor'))
     const { container } = render(<TimelineThread {...unfiltered} />)
     expect(container.querySelector('.pl-6')).toBeFalsy()
-    expect(screen.getAllByText('执行').length).toBeGreaterThan(0) // ReasoningCard 内 agent 领头
+    expect(screen.getAllByText('执行').length).toBeGreaterThan(0) // RoundConclusion 内 agent 领头
     expect(screen.getByText(/1 次工具调用/)).toBeTruthy()
   })
 
@@ -139,7 +139,7 @@ describe('TimelineThread', () => {
 
   it('流式思考道：增量到达时展示带 agent 配色的活动节点', () => {
     const s = useConversationStore.getState()
-    s.appendReasoningDelta('分析中…', 'evaluator')
+    s.appendLiveDelta('分析中…', 'evaluator')
     const { container } = render(<TimelineThread {...unfiltered} />)
     const card = container.querySelector('[data-card="reasoning"]')
     expect(card).toBeTruthy()
@@ -148,8 +148,8 @@ describe('TimelineThread', () => {
 
   it('多条思考道并发渲染（四 agent 并发场景）', () => {
     const s = useConversationStore.getState()
-    s.appendReasoningDelta('规划…', 'planner')
-    s.appendReasoningDelta('执行…', 'executor')
+    s.appendLiveDelta('规划…', 'planner')
+    s.appendLiveDelta('执行…', 'executor')
     const { container } = render(<TimelineThread {...unfiltered} />)
     expect(container.querySelectorAll('[data-live-node]')).toHaveLength(2)
     expect(screen.getAllByText('规划').length).toBeGreaterThan(0)
@@ -159,7 +159,7 @@ describe('TimelineThread', () => {
   it('流式活动道同样平铺（无主从缩进）', () => {
     const s = useConversationStore.getState()
     s.ingest(reasoningMsg(1, 'planner', '分派'))
-    s.appendReasoningDelta('分析中…', 'executor')
+    s.appendLiveDelta('分析中…', 'executor')
     const { container } = render(<TimelineThread {...unfiltered} />)
     const liveRow = container.querySelector('[data-live-node]')
     expect(liveRow?.querySelector('.pl-6')).toBeFalsy()
@@ -169,7 +169,7 @@ describe('TimelineThread', () => {
   // 整条思考道曾被 aria-hidden，键盘能 Tab 进读屏「不存在」的内容。
   it('流式思考道不对读屏隐藏，内含链接可正常访问', () => {
     const s = useConversationStore.getState()
-    s.appendReasoningDelta('访问 http://192.168.71.25:38080/search 观察回显', 'executor')
+    s.appendLiveDelta('访问 http://192.168.71.25:38080/search 观察回显', 'executor')
     const { container } = render(<TimelineThread {...unfiltered} />)
     const live = container.querySelector('[data-live-node]')!
     expect(live.closest('[aria-hidden="true"]')).toBeNull()
@@ -229,7 +229,7 @@ describe('task_status 节点渲染（renderCard 集成）', () => {
 
   it('aborted 节点渲染停止卡并清空全部活动道', async () => {
     const s = useConversationStore.getState()
-    s.appendReasoningDelta('执行中', 'executor')
+    s.appendLiveDelta('执行中', 'executor')
     s.ingest({
       ...base, seq: 2, role: 'assistant', kind: 'event',
       metadata: { kind: 'task_status', status: 'aborted', ending: 'stopped' } as TimelineEventMeta,
@@ -333,7 +333,7 @@ describe('一轮一张卡：工具调用归在它那一轮的结论名下', () =
   it('在途的轮与同一智能体的流式道各成一张卡，流式道在后', () => {
     const s = useConversationStore.getState()
     s.ingest(toolCallMsg(1, 'executor'))
-    s.appendReasoningDelta('正在探测目标…', 'executor')
+    s.appendLiveDelta('正在探测目标…', 'executor')
     const { container } = render(<TimelineThread {...unfiltered} active />)
     const live = container.querySelectorAll('[data-live-node]')
     expect(live).toHaveLength(1)
@@ -494,7 +494,7 @@ describe('按智能体筛选', () => {
     s.ingest(userMsg(1, '开始'))
     s.ingest(reasoningMsg(2, 'planner', '规划者的结论'))
     s.ingest(reasoningMsg(3, 'executor', '执行 A'))
-    s.appendReasoningDelta('评估中…', 'evaluator')
+    s.appendLiveDelta('评估中…', 'evaluator')
     render(<TimelineThread {...unfiltered} agents={['executor']} />)
     expect(screen.getByText('开始')).toBeTruthy()
     expect(screen.getByText(/执行 A/)).toBeTruthy()

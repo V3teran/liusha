@@ -154,12 +154,12 @@
 }
 
 /* 已走过的线索卡片：同款描边，色取次级文字色（卡片把 --exp-lead 写成 --text-secondary），与灰脚印同色 */
-.exp-card-lead-followed {
+.exp-card-lead-walked {
   border-width: 3px;
   border-color: var(--exp-lead);
 }
 
-.react-flow__node:is(.exp-path, .exp-selected, .exp-dimmed) .exp-card-lead-followed {
+.react-flow__node:is(.exp-path, .exp-selected, .exp-dimmed) .exp-card-lead-walked {
   border-width: 1px;
 }
 

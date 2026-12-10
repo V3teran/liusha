@@ -35,7 +35,7 @@ interface ComposerProps {
 const MAX_ATTACHMENTS = 10
 export function Composer({ convId, disabled = false, placeholder, scenarioControl, onStarted, onAppended }: ComposerProps) {
   const lastSeq = useConversationStore((s) => s.lastSeq)
-  const beginThinking = useConversationStore((s) => s.beginThinking)
+  const beginAwaitingReply = useConversationStore((s) => s.beginAwaitingReply)
   const [brief, setBrief] = useState('')
   const [busyMsg, setBusyMsg] = useState('')
   const [sending, setSending] = useState(false)
@@ -108,14 +108,14 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
         // （回到那个对话时整段重载，消息自然在）
         if (convIdRef.current !== convId) return
         setAttachments([])
-        beginThinking()
+        beginAwaitingReply()
         onAppended(beforeSeq)
       } else {
         const { conversation_id } = await startConversation(brief, attachments, scenario ?? undefined)
         startedConvRef.current = conversation_id
         setBrief('')
         setAttachments([])
-        beginThinking()
+        beginAwaitingReply()
         onStarted(conversation_id)
       }
     } catch (e) {

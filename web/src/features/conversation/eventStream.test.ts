@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { openEventStream } from './eventStream'
+import { openConversationStream } from './eventStream'
 import { useConversationStore } from '@/stores/conversation'
 
 // Mock EventSource，模拟浏览器 API（含 addEventListener / onopen / onerror）。
@@ -29,7 +29,7 @@ class MockES {
 // flush 等一个宏任务轮，保险起见让断言落在渲染之后。
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
-describe('openEventStream', () => {
+describe('openConversationStream', () => {
   beforeEach(() => {
     useConversationStore.getState().reset()
     vi.stubGlobal('EventSource', MockES as unknown as typeof EventSource)
@@ -37,7 +37,7 @@ describe('openEventStream', () => {
 
   it('用 withCredentials 订阅正确 URL，帧灌进 store', async () => {
     const store = useConversationStore.getState()
-    const handle = openEventStream('conv-1', store)
+    const handle = openConversationStream('conv-1', store)
     await flush()
 
     expect(MockES.last.url).toContain('/api/conversations/conv-1/stream')
@@ -67,7 +67,7 @@ describe('openEventStream', () => {
 
   it('坏帧（无效 JSON）应该被忽略', async () => {
     const store = useConversationStore.getState()
-    const handle = openEventStream('conv-2', store)
+    const handle = openConversationStream('conv-2', store)
     await flush()
 
     MockES.last.onmessage!({ data: 'not json', lastEventId: '1' })
@@ -78,7 +78,7 @@ describe('openEventStream', () => {
 
   it('多帧应该按 seq 有序插入 store', async () => {
     const store = useConversationStore.getState()
-    const handle = openEventStream('conv-3', store)
+    const handle = openConversationStream('conv-3', store)
     await flush()
 
     const frame = (seq: number) => ({
@@ -110,7 +110,7 @@ describe('openEventStream', () => {
   it('onopen 触发时状态回调为 open', async () => {
     const store = useConversationStore.getState()
     const onStatusChange = vi.fn()
-    const handle = openEventStream('conv-4', store, onStatusChange)
+    const handle = openConversationStream('conv-4', store, onStatusChange)
     await flush()
 
     expect(onStatusChange).toHaveBeenCalledWith('connecting')
@@ -122,7 +122,7 @@ describe('openEventStream', () => {
 
   it('event:delta 帧按 agent 分道累积进 store.liveStreams', async () => {
     const store = useConversationStore.getState()
-    const handle = openEventStream('conv-5', store)
+    const handle = openConversationStream('conv-5', store)
     await flush()
 
     MockES.last.listeners['delta']({
@@ -141,7 +141,7 @@ describe('openEventStream', () => {
 
   it('delta 坏帧（无效 JSON）被忽略，不影响 liveReasoning', async () => {
     const store = useConversationStore.getState()
-    const handle = openEventStream('conv-5b', store)
+    const handle = openConversationStream('conv-5b', store)
     await flush()
 
     MockES.last.listeners['delta']({ data: 'not json' })
@@ -154,7 +154,7 @@ describe('openEventStream', () => {
     vi.useFakeTimers()
     const store = useConversationStore.getState()
     const onStatusChange = vi.fn()
-    const handle = openEventStream('conv-6', store, onStatusChange)
+    const handle = openConversationStream('conv-6', store, onStatusChange)
     await vi.advanceTimersByTimeAsync(0)
 
     const firstES = MockES.last
@@ -174,7 +174,7 @@ describe('openEventStream', () => {
   it('close() 后阻止后续重连（closed 标记生效）', async () => {
     vi.useFakeTimers()
     const store = useConversationStore.getState()
-    const handle = openEventStream('conv-8', store)
+    const handle = openConversationStream('conv-8', store)
     await vi.advanceTimersByTimeAsync(0)
 
     const es = MockES.last

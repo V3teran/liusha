@@ -21,10 +21,10 @@ interface ConversationState {
   // 「正在思考」占位：用户消息发出 → 首个 AI 信号（增量帧或 assistant 消息落地）
   // 之间的空窗指示。空窗 = 异步意图分类 + 首 token 延迟（可达十几秒），
   // 无占位则用户无从区分「在干活」与「挂了」。
-  thinking: boolean
-  beginThinking(): void
+  awaitingReply: boolean
+  beginAwaitingReply(): void
   ingest(m: Message): void
-  appendReasoningDelta(chunk: string, agentName?: string, channel?: 'thinking' | 'text'): void
+  appendLiveDelta(chunk: string, agentName?: string, channel?: 'thinking' | 'text'): void
   reset(): void
 }
 
@@ -59,18 +59,18 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   lastSeq: 0,
   liveStreams: {},
   liveOrder: [],
-  thinking: false,
+  awaitingReply: false,
 
-  // beginThinking 在用户消息发出时置位（Composer 发送成功即调）；由首个 AI 信号
-  // 清除——appendReasoningDelta 的任何增量（聊天打字机 or agent 思考道）或 ingest
+  // beginAwaitingReply 在用户消息发出时置位（Composer 发送成功即调）；由首个 AI 信号
+  // 清除——appendLiveDelta 的任何增量（聊天打字机 or agent 思考道）或 ingest
   // 落地的 assistant 消息（回答终稿 / reasoning 终态 / 提示消息 / 扫描派发事件）。
   // 用户自己消息的 ingest（补拉）不清除。
-  beginThinking() {
-    set({ thinking: true })
+  beginAwaitingReply() {
+    set({ awaitingReply: true })
   },
 
   ingest(m: Message) {
-    const { seqSet, messages, liveStreams, liveOrder, thinking } = get()
+    const { seqSet, messages, liveStreams, liveOrder, awaitingReply } = get()
     // 重复消息直接返回（seq 去重）。
     if (seqSet.has(m.seq)) return
 
@@ -104,15 +104,15 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       seqSet: nextSeqSet,
       lastSeq: m.seq > get().lastSeq ? m.seq : get().lastSeq,
       // 任意 assistant 侧消息落地 = AI 已在时间线可见地干活，占位退场。
-      thinking: thinking && m.role === 'user',
+      awaitingReply: awaitingReply && m.role === 'user',
       ...lanes,
     })
   },
 
-  // appendReasoningDelta 累积一段增量到该 agent 的道的对应通道（channel ∈
+  // appendLiveDelta 累积一段增量到该 agent 的道的对应通道（channel ∈
   // {thinking, text}，缺省 text；无 agent_name 归 assistant）。thinking 通道驱动
   // 折叠思考区流式、text 通道驱动打字机；新道进 liveOrder 尾部。
-  appendReasoningDelta(chunk: string, agentName?: string, channel?: 'thinking' | 'text') {
+  appendLiveDelta(chunk: string, agentName?: string, channel?: 'thinking' | 'text') {
     if (!chunk) return
     const lane = agentName?.trim() || 'assistant'
     const ch: keyof LaneBuffers = channel === 'thinking' ? 'thinking' : 'text'
@@ -123,7 +123,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         liveStreams: { ...state.liveStreams, [lane]: { ...buf, [ch]: buf[ch] + chunk } },
         liveOrder: existed ? state.liveOrder : [...state.liveOrder, lane],
         // 首个增量到达：活动气泡本体已是「在干活」的证明，占位退场。
-        thinking: false,
+        awaitingReply: false,
       }
     })
   },
@@ -135,11 +135,11 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       lastSeq: 0,
       liveStreams: {},
       liveOrder: [],
-      // thinking 刻意保留：新会话发送链路里 onStarted → open() → reset() 会紧随
-      // beginThinking() 执行，清掉会让占位气泡闪没。跨会话清除由拉回历史的
+      // awaitingReply 刻意保留：新会话发送链路里 onStarted → open() → reset() 会紧随
+      // beginAwaitingReply() 执行，清掉会让占位气泡闪没。跨会话清除由拉回历史的
       // ingest 兜底——旧会话历史必含 assistant 侧消息，落一条即清；新发起会话
       // 历史只有 user 消息（不清），占位正确持续到首个 AI 信号。
-      thinking: get().thinking,
+      awaitingReply: get().awaitingReply,
     })
   },
 }))

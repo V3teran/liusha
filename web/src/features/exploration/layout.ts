@@ -33,10 +33,8 @@ export const NODE_HEIGHT = 104 // h-26
 export type ExplorationNodeData = {
   node: GraphNode
   verification?: Verification
-  /** 已关闭的线索是否被动作认领过（存在 pursues 边）：灰脚印与无标记的分界 */
-  leadFollowed?: boolean
-  /** 仍开着的线索是否正被开跑中的动作认领（存在认领动作的 pursues 边）：青脚印与橙脚印的分界 */
-  leadActive?: boolean
+  /** 线索此刻的状态（leadStatusOf）；不是线索的节点不带 */
+  leadStatus?: LeadStatus
 } & Record<string, unknown>
 
 export type ExplorationFlowNode = Node<ExplorationNodeData, 'exploration'>
@@ -205,7 +203,7 @@ export function buildFlowGraph(
       .map((n) => n.id),
   )
 
-  const { followed: followedLeads, active: activeLeads } = leadClaims(graph)
+  const claims = leadClaims(graph)
 
   const nodes: ExplorationFlowNode[] = graph.nodes
     .filter((n) => visible.has(n.id))
@@ -220,8 +218,7 @@ export function buildFlowGraph(
       data: {
         node: n,
         verification: verificationsByNode.get(n.id),
-        leadFollowed: followedLeads.has(n.id),
-        leadActive: activeLeads.has(n.id),
+        leadStatus: n.lead ? leadStatusOf(!!n.lead_closed, n.id, claims) : undefined,
       },
     }))
 
@@ -322,28 +319,33 @@ export function applyFocus(
 
 /**
  * 线索被认领的情况。pursues 边是认领的记录（认领即授权，动作结束边仍在）：
- *   - 曾被认领（任一 pursues 边）→ 已关闭的线索留灰脚印，因果在图上看得见；
- *   - 正被认领（认领它的动作还在开跑）→ 仍开着的线索换青脚印，青色与跟进连线同色。
+ *   - claimed：曾被认领（任一 pursues 边）——关闭之后就是「已走过」，留灰脚印，因果在图上看得见；
+ *   - active：正被认领（认领它的动作还在开跑）——仍开着的线索换青脚印，青色与跟进连线同色。
  * 没有认领边就关闭的（规划者判不值得 / 被别的动作覆盖的追认）不算走过，不留脚印。
  */
-export function leadClaims(graph: { nodes: GraphNode[]; edges: GraphEdge[] }): { followed: Set<string>; active: Set<string> } {
+export interface LeadClaims {
+  claimed: Set<string>
+  active: Set<string>
+}
+
+export function leadClaims(graph: { nodes: GraphNode[]; edges: GraphEdge[] }): LeadClaims {
   const stateById = new Map(graph.nodes.map((n) => [n.id, n.state]))
-  const followed = new Set<string>()
+  const claimed = new Set<string>()
   const active = new Set<string>()
   for (const e of graph.edges) {
     if (e.rel !== 'pursues') continue
-    followed.add(e.dst_id)
+    claimed.add(e.dst_id)
     const st = stateById.get(e.src_id)
     if (st === 'open' || st === 'running') active.add(e.dst_id)
   }
-  return { followed, active }
+  return { claimed, active }
 }
 
 /** 线索此刻的状态（图例的词）：待深挖、跟进中、已走过；没被认领就关闭的是「已关闭」。 */
 export type LeadStatus = 'idle' | 'active' | 'walked' | 'closed'
 
-export function leadStatusOf(closed: boolean, id: string, claims: { followed: Set<string>; active: Set<string> }): LeadStatus {
-  if (closed) return claims.followed.has(id) ? 'walked' : 'closed'
+export function leadStatusOf(closed: boolean, id: string, claims: LeadClaims): LeadStatus {
+  if (closed) return claims.claimed.has(id) ? 'walked' : 'closed'
   return claims.active.has(id) ? 'active' : 'idle'
 }
 

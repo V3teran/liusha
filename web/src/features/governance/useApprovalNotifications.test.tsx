@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { countPendingApprovals } from '@/api/governance'
 import { APPROVALS_KEY, usePendingApprovalCount } from './useGovernanceQueries'
-import { useApprovalNotifications } from './approvalNotifications'
+import { useApprovalNotifications } from './useApprovalNotifications'
 
 vi.mock('@/api/governance', () => ({ countPendingApprovals: vi.fn() }))
 const mCount = countPendingApprovals as unknown as ReturnType<typeof vi.fn>
