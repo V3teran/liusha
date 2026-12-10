@@ -299,4 +299,25 @@ describe('WorkspacePage', () => {
       expect(deleteWorkspacePath).toHaveBeenCalledWith('task-abc/work/poc.py')
     })
   })
+
+  it('删掉正打开着的文件：不再重取它的内容（文件已经没了，重取只会换回 404）', async () => {
+    mockedTree.mockResolvedValue([makeEntry('task-abc/work/poc.py')])
+    mockedFile.mockResolvedValue({
+      path: 'task-abc/work/poc.py', binary: false, content: 'old', size: 3,
+      truncated: false, mod_time: '2026-11-01T10:00:01Z',
+    })
+    ;(deleteWorkspacePath as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(undefined)
+    const user = userEvent.setup()
+    renderPage()
+    const reads = mockedFile.mock.calls.length // 本文件的调用计数跨用例累计，只比这一次里的增量
+
+    await user.click(await screen.findByText('poc.py'))
+    await screen.findByDisplayValue('old')
+    await waitFor(() => expect(mockedFile.mock.calls.length).toBe(reads + 1))
+    await user.click(screen.getByRole('button', { name: '删除' }))
+    await user.click(await screen.findByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(deleteWorkspacePath).toHaveBeenCalledWith('task-abc/work/poc.py'))
+    await waitFor(() => expect(screen.queryByDisplayValue('old')).toBeNull())
+    expect(mockedFile.mock.calls.length).toBe(reads + 1)
+  })
 })

@@ -205,7 +205,9 @@ export function WorkspacePage() {
         setDraft(null)
       }
       toast.success(`已删除 ${displayPath(path)}`)
-      refresh()
+      // 只刷新树，不连带文件内容：删掉的正是打开着的文件时，编辑器要等这次渲染才卸载，它的内容查询
+      // 此刻还挂着——连带失效会让它去读一个已经没了的文件，换回一个 404。
+      void qc.invalidateQueries({ queryKey: ['workspace', 'tree'] })
     } catch (e) {
       toast.error(`删除失败：${displayPath(path)}（${errorText(e, '服务出错')}）`)
     }
