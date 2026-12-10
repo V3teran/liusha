@@ -46,7 +46,10 @@ export const useConfirmStore = create<ConfirmStore>((set, get) => ({
 
 export function confirmAction(options: ConfirmOptions): Promise<boolean> {
   const active = document.activeElement
-  const returnFocus = active instanceof HTMLElement && active !== document.body ? active : null
+  // 发起时焦点不在任何元素上（如点了弹层的遮罩）：关闭后还到最上层打开着的弹层，不落回页面
+  const openDialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][data-state="open"]')
+  const returnFocus =
+    active instanceof HTMLElement && active !== document.body ? active : (openDialogs[openDialogs.length - 1] ?? null)
   return new Promise((resolve) => useConfirmStore.getState().open({ ...options, resolve, returnFocus }))
 }
 
