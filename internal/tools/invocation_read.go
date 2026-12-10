@@ -210,13 +210,8 @@ func (t *invocationReadTool) producingAction(ctx context.Context, nodeID string)
 	}
 	action, err := t.deps.Graph.ProducingAction(ctx, t.deps.TaskID, nodeID)
 	switch {
-	case errors.Is(err, explorationgraph.ErrNodeNotInTask):
-		return nil, registry.ToolResult{Error: fmt.Sprintf("%s: 本任务里没有节点 %s（填完整编号，或编号开头至少 %d 位）",
-			InvocationRead, nodeID, explorationgraph.MinNodeRefLen)}
-	case errors.Is(err, explorationgraph.ErrNodeRefAmbiguous):
-		return nil, registry.ToolResult{Error: fmt.Sprintf("%s: 本任务里不止一个节点的编号以 %s 开头，写全编号", InvocationRead, nodeID)}
 	case err != nil:
-		return nil, registry.ToolResult{Error: fmt.Sprintf("%s: 读取节点 %s 失败：%v", InvocationRead, nodeID, err)}
+		return nil, registry.ToolResult{Error: InvocationRead + ": " + explorationgraph.NodeRefMessage(nodeID, err)}
 	case action == nil:
 		return nil, registry.ToolResult{Output: fmt.Sprintf("节点 %s 不是由动作产出的，名下没有工具调用。", nodeID)}
 	}

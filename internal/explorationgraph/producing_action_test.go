@@ -2,6 +2,7 @@ package explorationgraph
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -79,4 +80,42 @@ func TestProducingAction_ByPrefix(t *testing.T) {
 		_, err := store.ProducingAction(ctx, revTask, ref)
 		assert.ErrorIs(t, err, ErrNodeNotInTask, ref)
 	}
+}
+
+// NodeByRef 是模型给出节点编号的读取共用的解析。实测 graph_read 的 260 次调用里 14 次只写了编号的前
+// 8 位（另有把 L1、H33 这类不是节点编号的代号当编号填的），拿它直接查库全部失败：数据库报「不是
+// 合法的编号」，每次还记一条错误日志。现在完整编号、本任务里唯一的前缀都认；编号不是 UUID 形式又
+// 不足 8 位的只认完全相同的；解析不了的不碰数据库。
+func TestNodeByRef(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	seedNode(t, store, plannedAction(paAction, StateCompleted))
+	seedNode(t, store, observation(paFact, "access", "探到一个入口"))
+	seedNode(t, store, observation(paHyp, "hypothesis", "这里可以绕过校验"))
+	seedNode(t, store, observation("lead-1", "access", "编号不是 UUID 形式的节点"))
+	other := plannedAction(paForeign, StateCompleted)
+	other.TaskID = "task-other"
+	seedNode(t, store, other)
+
+	for _, tc := range []struct{ ref, want string }{
+		{paAction, paAction}, {"bbbbbbbb", paAction}, {" BBBBBBBB-0000 ", paAction},
+		{"lead-1", "lead-1"}, {" LEAD-1 ", "lead-1"},
+	} {
+		got, err := store.NodeByRef(ctx, revTask, tc.ref)
+		require.NoError(t, err, tc.ref)
+		assert.Equal(t, tc.want, got.ID, tc.ref)
+	}
+	_, err := store.NodeByRef(ctx, revTask, paFact[:MinNodeRefLen])
+	assert.ErrorIs(t, err, ErrNodeRefAmbiguous, "前 8 位对应事实与假设两个节点")
+	for _, ref := range []string{"", "bbbbbbb", "lead", "lead-", paForeign, "ffffffff-0000-4000-8000-000000000009", "L1", "H33"} {
+		_, err := store.NodeByRef(ctx, revTask, ref)
+		assert.ErrorIs(t, err, ErrNodeNotInTask, ref)
+	}
+}
+
+// NodeRefMessage 把解析不了的编号写成给模型的说明：怎么改写才解析得了；其余失败如实带上原因。
+func TestNodeRefMessage(t *testing.T) {
+	assert.Equal(t, "本任务里不止一个节点的编号以 cccccccc 开头，写全编号", NodeRefMessage("cccccccc", ErrNodeRefAmbiguous))
+	assert.Equal(t, "本任务里没有节点 L1（填完整编号，或编号开头至少 8 位）", NodeRefMessage("L1", ErrNodeNotInTask))
+	assert.Equal(t, "读取节点 x 失败：boom", NodeRefMessage("x", errors.New("boom")))
 }
