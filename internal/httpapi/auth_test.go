@@ -83,6 +83,23 @@ func TestRequireAuth_Whitelist(t *testing.T) {
 	}
 }
 
+// TestRequireAuth_PathVariantsNeverReachProtected 验证：中间件按 URL.Path 判定要不要会话，路由按
+// 同一个路径匹配——两者对路径的理解必须一致。变形的路径（多余的斜杠、白名单后接 ..、大小写、
+// 编码过的斜杠）要么要会话，要么根本匹配不到受保护的端点；不能出现「中间件当它不在 /api 下放行、
+// 路由却把它交给受保护端点」。哪天给路由打开路径规整（RemoveExtraSlash、RedirectFixedPath、
+// UseRawPath），这里会先红。
+func TestRequireAuth_PathVariantsNeverReachProtected(t *testing.T) {
+	r := mountAuth(newFakeAuthStore())
+	for _, p := range []string{
+		"//api/things", "/./api/things", "/api/auth/login/../../things", "/api/auth/logout/../../things",
+		"/API/things", "/api%2Fthings", "/api/things/", "/api//things",
+	} {
+		if w := mwReq(r, p, nil); w.Code == 200 {
+			t.Errorf("%s 未登录就到达了受保护的端点", p)
+		}
+	}
+}
+
 // TestRequireAuth_SlidingRenewal 验证：剩余不足半程的会话被滑动续期并重发 Cookie；
 // 剩余充足的会话不产生写放大。
 func TestRequireAuth_SlidingRenewal(t *testing.T) {
