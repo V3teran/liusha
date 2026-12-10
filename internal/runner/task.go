@@ -307,7 +307,7 @@ func (h *Handler) completionFields(ctx context.Context, taskLogger zerolog.Logge
 	// 轮数 = 一个智能体的一次运行一轮（dispatched 后的 reasoning 终态数），与时间线卡片同口径。
 	rounds := 0
 	if conversationID != "" {
-		if n, cErr := h.Conversations.CountReasoningSinceDispatched(ctx, conversationID); cErr != nil {
+		if n, cErr := h.Conversations.CountRoundsSinceDispatched(ctx, conversationID); cErr != nil {
 			taskLogger.Warn().Err(cErr).Str("conv", conversationID).Msg("推理轮数统计失败（rounds 记 0）")
 		} else {
 			rounds = n

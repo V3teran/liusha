@@ -243,8 +243,8 @@ type Summary struct {
 	// FindingsBySeverity 是发现数按严重度的分布，只有不为 0 的档；FindingCount 是它各档之和。
 	FindingsBySeverity map[string]int
 	// RoundCount 是认知循环推理轮数（reasoning 终态数，最近一次 dispatched 之后）——
-	// 与对话时间线卡片的「第 N 轮」同一口径（一轮是一个智能体的一次运行，里面一步一步）。
-	// 会话没有推理轮（后台任务/旧数据）时回退探索图 action 节点数。
+	// 与对话时间线卡片的「第 N 轮」、任务完成节点的「N 轮」同一口径（一轮是一个智能体的一次
+	// 运行，里面一步一步）。轮记在对话里：没有对话（已删除、代理捕获没建成）就数不到，是 0。
 	RoundCount int
 	// TokensIn/TokensOut 是本任务累计 LLM 输入/输出 tokens（llm_invocation 全量
 	// SUM）——任务列表的消耗信号，拆双向与对话页同形式（输入=上下文成本、
@@ -259,15 +259,15 @@ type Summary struct {
 }
 
 // summaryRoundCount 是 RoundCount 的统一口径表达式：会话内最近一次 dispatched 之后的
-// reasoning 终态数，没有推理轮（后台任务/旧数据）回退探索图 action 节点数。
-const summaryRoundCount = `COALESCE(NULLIF((SELECT count(*) FROM message m
+// reasoning 终态数，与 conversation.Store.CountRoundsSinceDispatched 同一口径。此前没有推理轮
+// 时回退成探索图上的动作数，界面照样写「N 轮」——两种单位混在一个数里。
+const summaryRoundCount = `(SELECT count(*) FROM message m
 		WHERE m.conversation_id = c.id
 		  AND m.metadata->>'kind' = 'reasoning'
 		  AND m.seq > COALESCE((SELECT max(seq) FROM message
 		        WHERE conversation_id = c.id
 		          AND metadata->>'kind' = 'task_status'
-		          AND metadata->>'status' = 'dispatched'), 0)), 0),
-	(SELECT count(*) FROM exploration_node n WHERE n.task_id = t.id AND n.kind = 'action'))`
+		          AND metadata->>'status' = 'dispatched'), 0))`
 
 // summarySelect 是任务摘要（列表行与详情板）SELECT 的唯一事实源，与 scanSummary 一一对应。
 // 批次内序号与总数按整个批次计（关联子查询，走 task_assignment_idx）：窗口函数只在筛选后的

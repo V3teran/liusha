@@ -273,6 +273,27 @@ make dev-down             # 收工（-v 清数据）
 宿主上的组件由 `scripts/dev/env.sh` 按 `.env` 拼出连接串，经宿主端口访问容器；runner 经
 `127.0.0.1:58591` 调用容器里的沙盒，沙盒的浏览器流量回灌到 `host.docker.internal:8590`。
 
+## 从 0.20 升级
+
+不用改 `config.yaml` 和 `.env`，数据库迁移在启动时自动执行。控制台不受影响；自己写了脚本调接口的，看这几处：
+
+- **停止任务的接口取值改为 `stop`。** 人停止任务在各处只有一个名字：控制接口 `POST /tasks/:id/control` 的
+  action 原来是 `terminate`，现在是 `stop`（旧值返回 400），与结束原因 `stopped` 同名。操作审计里这类记录的
+  动作从 `task.abort` 改为 `task.stop`，已有的记录由迁移改写。
+- **结算接口的三个计数字段改名。** `GET /tasks/:id/exploration/settlement` 里 `leads` / `directions` 数的是已关闭的，
+  与 `outstanding.leads` / `outstanding.directions`（还开着的清单）同名却意思相反，改为写明是哪一种：
+
+  | 原来 | 现在 |
+  |---|---|
+  | `leads` | `closed_leads`（已关闭的线索按关闭类别计数） |
+  | `directions` | `closed_directions`（已关闭的方向按关闭类别计数） |
+  | `hypotheses` | `settled_hypotheses`（已出圈的假设按验证结论计数） |
+
+- **任务的 `round_count` 只数轮。** 对话里没有推理轮时（对话已删除、代理捕获没建成对话），原来回退成探索图上的
+  动作数、照样写作「N 轮」，现在是 0。
+- **超时结束的任务，结束说明写成人话。** 原来记的是 `context_cancelled` 这样的内部代码，现在写明到了哪个上限、
+  改哪个配置项；已有的由迁移改写。
+
 ## 从 0.19 升级
 
 不用改 `config.yaml` 和 `.env`，数据库迁移在启动时自动执行。要知道的几件事：

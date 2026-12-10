@@ -16,9 +16,9 @@ vi.mock('@/api/tasks', () => ({
 vi.mock('@/api/explorationgraph', () => ({
   getTaskSettlement: vi.fn(async () => ({
     results: 1,
-    leads: { moot: 2 },
-    directions: { reached: 1 },
-    hypotheses: null,
+    closed_leads: { moot: 2 },
+    closed_directions: { reached: 1 },
+    settled_hypotheses: null,
     disputed: [{ id: 'l9', statement: '上传目录可写', kind: 'moot', reason: '目标已有答案', objection: '目标要查全，这条还没走过' }],
     outstanding: { leads: [], directions: [{ id: 'd1', statement: '查文件上传' }], hypotheses: [], actions: [] },
   })),

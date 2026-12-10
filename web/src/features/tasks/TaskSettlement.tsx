@@ -36,8 +36,8 @@ export function TaskSettlement({ taskId, live }: { taskId: string; live: boolean
   if (!data) return <LoadingState className="justify-start px-0 py-2 text-xs" />
 
   const outstanding = OUTSTANDING_GROUPS.map((g) => ({ ...g, items: data.outstanding[g.key] })).filter((g) => g.items.length > 0)
-  const leads = tally(data.leads, LEAD_CLOSURE_META)
-  const directions = tally(data.directions, DIRECTION_CLOSURE_META)
+  const leads = tally(data.closed_leads, LEAD_CLOSURE_META)
+  const directions = tally(data.closed_directions, DIRECTION_CLOSURE_META)
   return (
     <div className="flex flex-col gap-1.5 text-xs">
       {directions && <div className="text-text-secondary">已关闭的方向：{directions}</div>}

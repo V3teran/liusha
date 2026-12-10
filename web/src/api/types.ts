@@ -758,7 +758,7 @@ export interface SettingsDetail<T> {
 //   - assignment_index/total：批内序号/总数（1 assignment → N task 的 fan-out 关系）
 //   - source：direct 人工下发 / proxy 代理捕获——定时克隆（scheduled=true）同归人工下发
 //   - scheduled/schedule_id/cron：定时模板触发标记 + 来源模板 id + cron 表达式（模板删除后三者回落为非定时）
-//   - round_count：认知循环推理轮数（与对话时间线「第 N 轮」同口径；没有推理轮时回退探索图 action 节点数）
+//   - round_count：认知循环推理轮数（与对话时间线「第 N 轮」同口径；没有对话就数不到，是 0）
 //   - conversation_id：1 task : 1 对话 的跳转链接（对话已删除或代理捕获没建成对话时为空）
 export interface TaskSummary {
   id: string

@@ -111,10 +111,10 @@ export interface SettlementItem {
 /** 任务的结算：各类事项的结局计数与还没交代的事（任务进行中读到的是此刻的账） */
 export interface Settlement {
   results: number
-  /** 已关闭的线索 / 方向按关闭类别计数；已出圈的假设按验证结论计数 */
-  leads: Record<string, number> | null
-  directions: Record<string, number> | null
-  hypotheses: Record<string, number> | null
+  /** 已关闭的线索 / 方向按关闭类别计数（还开着的在 outstanding）；已出圈的假设按验证结论计数 */
+  closed_leads: Record<string, number> | null
+  closed_directions: Record<string, number> | null
+  settled_hypotheses: Record<string, number> | null
   /** 有争议的关闭：监察者看过规划者的回应仍不同意的线索与方向 */
   disputed: SettlementItem[]
   outstanding: {

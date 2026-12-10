@@ -257,9 +257,9 @@ func TestConversationGraphRoutesRemoved(t *testing.T) {
 // 结算属于任务：按任务 ID 直接取；还没交代的事给空数组而不是 null。
 func TestGetTaskSettlement(t *testing.T) {
 	graph := &fakeExplorationGraph{settlement: explorationgraph.Settlement{
-		Results:     1,
-		Directions:  map[string]int{"moot": 2},
-		Outstanding: explorationgraph.Outstanding{Leads: []explorationgraph.SettlementItem{{ID: "l1", Statement: "还有一条路"}}},
+		Results:          1,
+		ClosedDirections: map[string]int{"moot": 2},
+		Outstanding:      explorationgraph.Outstanding{Leads: []explorationgraph.SettlementItem{{ID: "l1", Statement: "还有一条路"}}},
 	}}
 	w := getAuthed(t, newGraphServer(graph), "/api/tasks/"+graphTaskID+"/exploration/settlement")
 	if w.Code != http.StatusOK {
@@ -269,15 +269,15 @@ func TestGetTaskSettlement(t *testing.T) {
 		t.Errorf("按任务取结算，得 %q", graph.gotTask)
 	}
 	var got struct {
-		Results     int                               `json:"results"`
-		Directions  map[string]int                    `json:"directions"`
-		Disputed    []explorationgraph.SettlementItem `json:"disputed"`
-		Outstanding map[string][]explorationgraph.SettlementItem
+		Results          int                               `json:"results"`
+		ClosedDirections map[string]int                    `json:"closed_directions"`
+		Disputed         []explorationgraph.SettlementItem `json:"disputed"`
+		Outstanding      map[string][]explorationgraph.SettlementItem
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Results != 1 || got.Directions["moot"] != 2 || len(got.Outstanding["leads"]) != 1 {
+	if got.Results != 1 || got.ClosedDirections["moot"] != 2 || len(got.Outstanding["leads"]) != 1 {
 		t.Errorf("结算内容不对：%s", w.Body.String())
 	}
 	if got.Disputed == nil {
