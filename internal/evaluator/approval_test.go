@@ -37,17 +37,30 @@ func (r *countingReplayer) Replay(context.Context, json.RawMessage) (Result, err
 	return Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}, nil
 }
 
-// scriptedJudge 记下每次判定的输入；errs 按次序交回（如判定停在要先经人批准的一步上），用完之后坐实。
+// scriptedJudge 记下每次判定的输入与取走的决定（与真的判定一样，开始判定时才取）；errs 按次序
+// 交回（如判定停在要先经人批准的一步上），用完之后坐实。
 type scriptedJudge struct {
-	mu     sync.Mutex
-	inputs []JudgeInput
-	errs   []error // 按次序交回的错误，用完之后判定坐实
+	mu      sync.Mutex
+	inputs  []JudgeInput
+	resumes []*explorationgraph.Resumption // 每次判定取走的决定（没有要取的为 nil）
+	errs    []error                        // 按次序交回的错误，用完之后判定坐实
 }
 
-func (j *scriptedJudge) Judge(_ context.Context, in JudgeInput) (Verdict, error) {
+func (j *scriptedJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.inputs = append(j.inputs, in)
+	var resume *explorationgraph.Resumption
+	if in.TakeResume != nil {
+		r, err := in.TakeResume(ctx)
+		if err != nil {
+			return Verdict{}, err
+		}
+		if r != nil && len(r.Checkpoint) > 0 {
+			resume = r
+		}
+	}
+	j.resumes = append(j.resumes, resume)
 	if len(j.errs) > 0 {
 		err := j.errs[0]
 		j.errs = j.errs[1:]
@@ -63,6 +76,7 @@ type approvalFixture struct {
 	replayer *countingReplayer
 	judge    *scriptedJudge
 	notified []approval.Request
+	rulesErr error // 非 nil 时读审批规则失败（配置库不可达）
 }
 
 const approvalTask = "t-eval-approval"
@@ -75,7 +89,7 @@ func newApprovalFixture(t *testing.T, rules []approval.Rule, judgeErrs ...error)
 		TaskID: approvalTask, AgentRunID: "run-1", Gate: gate, EventBus: bus.New(context.Background()), Graph: f.graph,
 		Logger: zerolog.Nop(),
 		Approvals: approval.Gate{
-			Rules:     func(context.Context) ([]approval.Rule, error) { return rules, nil },
+			Rules:     func(context.Context) ([]approval.Rule, error) { return rules, f.rulesErr },
 			Approvals: func(ctx context.Context) ([]approval.Request, error) { return f.graph.TaskApprovals(ctx, approvalTask) },
 		},
 		OnApproval: func(_ context.Context, r approval.Request) { f.notified = append(f.notified, r) },
@@ -141,7 +155,7 @@ func TestScreenPrerun_AskThenApproved(t *testing.T) {
 	f.verify(t, id)
 	assert.EqualValues(t, 1, f.replayer.runs.Load(), "人批准过的预跑照常做")
 	require.Len(t, f.judge.inputs, 1)
-	assert.Nil(t, f.judge.inputs[0].Resume, "预跑之前被拦下的没有断点：从头判定")
+	assert.Nil(t, f.judge.resumes[0], "预跑之前被拦下的没有断点：从头判定")
 	assert.Equal(t, ops, f.judge.inputs[0].ReplayOps, "判定拿到一次重放会做的操作（重放工具据它过门）")
 	assert.True(t, f.node(t, id).HasVerificationStatus(explorationgraph.VerificationConfirmed))
 	assert.Len(t, f.notified, 1, "批准过的不再问")
@@ -209,12 +223,50 @@ func TestJudgeSuspension_ResumesFromCheckpoint(t *testing.T) {
 	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), req.ID, explorationgraph.ApprovalDecision{Approve: true, Note: "只删测试数据"}))
 	f.verify(t, id)
 	require.Len(t, f.judge.inputs, 2)
-	resume := f.judge.inputs[1].Resume
+	resume := f.judge.resumes[1]
 	require.NotNil(t, resume, "从断点继续")
 	assert.JSONEq(t, `{"v":1}`, string(resume.Checkpoint))
 	assert.Equal(t, req.ID, resume.Approval.ID)
 	assert.Equal(t, approval.StatusApproved, resume.Approval.Status)
 	assert.Equal(t, "只删测试数据", resume.Approval.Note)
+	assert.True(t, f.node(t, id).HasVerificationStatus(explorationgraph.VerificationConfirmed))
+}
+
+// 人批准之后再验证，复现前的核对读不到审批规则：这一轮不开始、不计失败，人的决定还挂在原处——
+// 下一轮照样从断点继续。此前先取走决定再核对，核对一失败决定就没了（续跑时刻已记、断点已清），
+// 人批准之前那次判定做到一半的工作全部作废，只能从头验证。
+func TestJudgeSuspension_DecisionSurvivesUnreadableRules(t *testing.T) {
+	suspended := &SuspendedError{
+		Suspension: approval.Suspension{
+			Rule: prerunRules[0], Reason: "比中 H1「改数据」", Call: approval.Call{Tool: "command_run", Arguments: json.RawMessage(`{"command":"curl -X DELETE x"}`)},
+			Operations: []registry.Operation{{Tool: "command_run", Fields: map[string]string{"command": "curl -X DELETE x"}}},
+		},
+		Checkpoint: json.RawMessage(`{"v":1}`),
+	}
+	f := newApprovalFixture(t, nil, suspended)
+	id := f.hypothesis(t, "h-1", "删除接口未鉴权")
+	f.verify(t, id)
+	require.Len(t, f.notified, 1)
+	req := f.notified[0]
+	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), req.ID, explorationgraph.ApprovalDecision{Approve: true}))
+
+	f.rulesErr = errors.New("配置库不可达")
+	node, err := f.graph.GetNode(context.Background(), id)
+	require.NoError(t, err)
+	claim, err := f.agent.claimFromHypothesis(*node)
+	require.NoError(t, err)
+	err = f.agent.verifyObservation(context.Background(), id, claim)
+	require.ErrorIs(t, err, ErrContextUnavailable, "读不到规则：这一轮不开始，不计失败")
+	all, err := f.graph.TaskApprovals(context.Background(), approvalTask)
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	assert.Nil(t, all[0].ResumedAt, "决定还挂在原处，没有被这一轮取走")
+
+	f.rulesErr = nil
+	f.verify(t, id)
+	resume := f.judge.resumes[len(f.judge.resumes)-1]
+	require.NotNil(t, resume, "下一轮从断点继续")
+	assert.JSONEq(t, `{"v":1}`, string(resume.Checkpoint))
 	assert.True(t, f.node(t, id).HasVerificationStatus(explorationgraph.VerificationConfirmed))
 }
 
@@ -245,10 +297,12 @@ func TestRouterJudge_SuspendsAndResumes(t *testing.T) {
 
 	approved.Store(true)
 	decidedAt := time.Now()
-	in.Resume = &explorationgraph.Resumption{
-		Approval: approval.Request{ID: "ap-1", Status: approval.StatusApproved, RuleCode: "H1", RuleName: "改数据", DecidedAt: &decidedAt,
-			Call: suspended.Suspension.Call, Operations: ops},
-		Checkpoint: suspended.Checkpoint,
+	in.TakeResume = func(context.Context) (*explorationgraph.Resumption, error) {
+		return &explorationgraph.Resumption{
+			Approval: approval.Request{ID: "ap-1", Status: approval.StatusApproved, RuleCode: "H1", RuleName: "改数据", DecidedAt: &decidedAt,
+				Call: suspended.Suspension.Call, Operations: ops},
+			Checkpoint: suspended.Checkpoint,
+		}, nil
 	}
 	srv2 := llmtest.New(t, llmtest.Text(`{"verdict":"confirmed","confidence":0.9,"reasoning":"重放坐实"}`))
 	v, err := NewRouterJudge(srv2.Router(), zerolog.Nop()).WithCharter("章程").WithFunctionTools([]string{"repro_replay"}).

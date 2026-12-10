@@ -219,3 +219,42 @@ func TestSettledTogether(t *testing.T) {
 		assert.Equal(t, tc.expected, SettledTogether(tc.decided, history, tc.pending), tc.name)
 	}
 }
+
+// 内存后端的审批与 PG 同样把关（DecideApprovalTx 与触发器 trg_expl_node_withdraw_approval）：
+// 节点离开待批准，它上面待批准的审批读出来就是已收回；已收回的、已决定过的再决定按已处理报，
+// 节点不动。不这样的话，用内存后端的测试能批准一条生产里早已收回的审批，测的是走不到的状态。
+func TestDecideApprovalInMemory_GuardsLikePostgres(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+	seedNode(t, store, actionNode("a1", SourcePlanner, StateOpen))
+	ok, err := store.ClaimAction(ctx, revTask, "a1", "run-1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	req, err := store.SuspendAction(ctx, revTask, "a1", "run-1", testDraft(`{"id":1}`, json.RawMessage(`{"v":1}`)))
+	require.NoError(t, err)
+
+	require.NoError(t, store.DecideApprovalInMemory(ctx, req.ID, ApprovalDecision{Approve: true}))
+	err = store.DecideApprovalInMemory(ctx, req.ID, ApprovalDecision{Approve: false, Note: "反悔"})
+	require.ErrorIs(t, err, approval.ErrSettled, "决定过的不能再决定")
+	got, err := store.Approval(ctx, req.ID)
+	require.NoError(t, err)
+	assert.Equal(t, approval.StatusApproved, got.Status, "第二次决定没有改动审批")
+
+	// 再挂起一次，节点经别的路径离开待批准（收回）：审批读出来是已收回，决定被拒，节点不动
+	ok, err = store.ClaimAction(ctx, revTask, "a1", "run-2")
+	require.NoError(t, err)
+	require.True(t, ok)
+	second, err := store.SuspendAction(ctx, revTask, "a1", "run-2", testDraft(`{"id":2}`, json.RawMessage(`{"v":2}`)))
+	require.NoError(t, err)
+	require.NoError(t, store.graphStore.ApplyChangeSet(ctx, core.GraphChangeSet{Transitions: []core.GraphStateTransition{{
+		TaskID: revTask, NodeID: "a1", From: string(StateAwaitingApproval), To: string(StateAborted),
+	}}}))
+	got, err = store.Approval(ctx, second.ID)
+	require.NoError(t, err)
+	assert.Equal(t, approval.StatusWithdrawn, got.Status, "节点离开待批准，审批随之收回")
+	err = store.DecideApprovalInMemory(ctx, second.ID, ApprovalDecision{Approve: true})
+	require.ErrorIs(t, err, approval.ErrSettled, "已收回的不能再批准")
+	n, err := store.GetNode(ctx, "a1")
+	require.NoError(t, err)
+	assert.Equal(t, StateAborted, *n.State, "被拒的决定不动节点")
+}

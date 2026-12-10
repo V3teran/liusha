@@ -161,7 +161,8 @@ func (s *Store) awaitingVerification(ctx context.Context, hypothesisID string) b
 }
 
 // sqlTakeDecision 取走节点上人已决定、还没续跑的审批：动作须正由本 run 持有（running 且认领者是
-// 它），假设须回到待验证。记下续跑时刻、清掉检查点，一并返回旧的检查点。
+// 它），假设须回到待验证。记下续跑时刻、清掉检查点，一并返回旧的检查点。只取最近决定的那一条：
+// 调用方只接得住一个决定，一次改掉多条而只交回其中一条，其余的断点就悄悄丢了。
 var sqlTakeDecision = `
 	WITH target AS (
 		SELECT ap.id, ap.checkpoint FROM approval ap
@@ -171,6 +172,8 @@ var sqlTakeDecision = `
 		                WHERE n.id = $2
 		                  AND ((n.kind = 'action' AND n.state = 'running' AND n.metadata->>'claimed_by' = $3)
 		                    OR (n.kind = 'observation' AND n.metadata->>'verification_status' = 'pending')))
+		 ORDER BY ap.decided_at DESC
+		 LIMIT 1
 		   FOR UPDATE OF ap
 	)
 	UPDATE approval ap SET resumed_at = now(), checkpoint = NULL
@@ -185,6 +188,7 @@ func (s *Store) TakeDecision(ctx context.Context, taskID, nodeID, runID string) 
 		if !s.heldByRun(ctx, nodeID, runID) && !s.awaitingVerification(ctx, nodeID) {
 			return nil, nil
 		}
+		s.memWithdrawStale(ctx, taskID)
 		return s.memApprovals.take(taskID, nodeID), nil
 	}
 	var res Resumption
@@ -208,6 +212,7 @@ func (s *Store) TakeDecision(ctx context.Context, taskID, nodeID, runID string) 
 // 操作决定过没有（approval.Assess），规划者据它知道哪些操作人驳回了（approval.RejectedInForce）。
 func (s *Store) TaskApprovals(ctx context.Context, taskID string) ([]approval.Request, error) {
 	if s.pool == nil {
+		s.memWithdrawStale(ctx, taskID)
 		return s.memApprovals.ofTask(taskID), nil
 	}
 	rows, err := s.pool.Query(ctx, `
@@ -236,10 +241,13 @@ func (s *Store) TaskApprovals(ctx context.Context, taskID string) ([]approval.Re
 // Approval 按 ID 读一次审批。不存在返回 approval.ErrNotFound。
 func (s *Store) Approval(ctx context.Context, id string) (approval.Request, error) {
 	if s.pool == nil {
-		if r, ok := s.memApprovals.get(id); ok {
-			return r, nil
+		r, ok := s.memApprovals.get(id)
+		if !ok {
+			return approval.Request{}, approval.ErrNotFound
 		}
-		return approval.Request{}, approval.ErrNotFound
+		s.memWithdrawStale(ctx, r.TaskID)
+		r, _ = s.memApprovals.get(id)
+		return r, nil
 	}
 	var r approval.Request
 	dest, decode := approval.ScanInto(&r)
@@ -259,6 +267,7 @@ func (s *Store) Approval(ctx context.Context, id string) (approval.Request, erro
 func (s *Store) NodeApprovals(ctx context.Context, taskID string) (map[string]approval.Request, error) {
 	out := make(map[string]approval.Request)
 	if s.pool == nil {
+		s.memWithdrawStale(ctx, taskID)
 		nodes, err := s.ListNodesByTask(ctx, taskID, "")
 		if err != nil {
 			return nil, err
@@ -432,34 +441,87 @@ func (l *memApprovalLog) decide(id string, status approval.Status, note string) 
 	}
 }
 
+// take 取走节点上最近决定、还没续跑的那一条（与 sqlTakeDecision 同一口径）。
 func (l *memApprovalLog) take(taskID, nodeID string) *Resumption {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for id, r := range l.byID {
-		if r.TaskID == taskID && r.NodeID == nodeID && r.Decided() && r.ResumedAt == nil {
-			now := time.Now()
-			r.ResumedAt = &now
-			l.byID[id] = r
-			cp := l.checkpoints[id]
-			delete(l.checkpoints, id)
-			return &Resumption{Approval: r, Checkpoint: cp}
+	pick := ""
+	for _, id := range l.order {
+		r := l.byID[id]
+		if r.TaskID != taskID || r.NodeID != nodeID || !r.Decided() || r.ResumedAt != nil {
+			continue
+		}
+		if pick == "" || r.DecidedAt.After(*l.byID[pick].DecidedAt) {
+			pick = id
 		}
 	}
-	return nil
+	if pick == "" {
+		return nil
+	}
+	r := l.byID[pick]
+	now := time.Now()
+	r.ResumedAt = &now
+	l.byID[pick] = r
+	cp := l.checkpoints[pick]
+	delete(l.checkpoints, pick)
+	return &Resumption{Approval: r, Checkpoint: cp}
+}
+
+// withdraw 把仍待批准的审批落成已收回。
+func (l *memApprovalLog) withdraw(id string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if r, ok := l.byID[id]; ok && r.Status == approval.StatusPending {
+		r.Status = approval.StatusWithdrawn
+		l.byID[id] = r
+	}
+}
+
+// memWithdrawStale 是内存后端对触发器 trg_expl_node_withdraw_approval 的对应：节点经任何路径离开
+// 待批准（收尾、关闭方向、目标调整撤回、任务结束），它上面待批准的审批就是已收回。触发器在写节点
+// 的同一事务里落定，内存后端在读审批之前补上——不补的话测试里收回过的审批还是待批准，能被批准、
+// 能被取走，测的是生产里走不到的状态。
+func (s *Store) memWithdrawStale(ctx context.Context, taskID string) {
+	for _, r := range s.memApprovals.ofTask(taskID) {
+		if r.Status != approval.StatusPending {
+			continue
+		}
+		if !s.memNodeAwaiting(ctx, r) {
+			s.memApprovals.withdraw(r.ID)
+		}
+	}
+}
+
+// memNodeAwaiting 报告审批的节点是否还在等批准：动作在 awaiting_approval，假设的验证状态是待批准。
+func (s *Store) memNodeAwaiting(ctx context.Context, r approval.Request) bool {
+	n, err := s.GetNode(ctx, r.NodeID)
+	if err != nil {
+		return false
+	}
+	if r.RequestedBy == approval.RequestedByEvaluator {
+		return n.HasVerificationStatus(VerificationAwaitingApproval)
+	}
+	return n.State != nil && *n.State == StateAwaitingApproval
 }
 
 // DecideApprovalInMemory 只用于内存后端的测试：模拟人的决定（动作回到待执行；假设批准回到
-// 待验证、驳回落为无定论）。
+// 待验证、驳回落为无定论）。与 DecideApprovalTx 同样把关：审批须仍待批准、节点须仍在等批准，
+// 否则按已处理报（approval.ErrSettled）、什么都不改；先改节点，节点改成了才记下决定——不留
+// 「审批已决定、节点没跟上」的半状态。
 func (s *Store) DecideApprovalInMemory(ctx context.Context, approvalID string, d ApprovalDecision) error {
 	r, ok := s.memApprovals.get(approvalID)
 	if !ok {
 		return approval.ErrNotFound
 	}
+	s.memWithdrawStale(ctx, r.TaskID)
+	if r, _ = s.memApprovals.get(approvalID); r.Status != approval.StatusPending {
+		return fmt.Errorf("%w：审批已不在待批准", approval.ErrSettled)
+	}
 	status := approval.StatusRejected
 	if d.Approve {
 		status = approval.StatusApproved
 	}
-	s.memApprovals.decide(approvalID, status, d.Note)
+	var change core.GraphChangeSet
 	if r.RequestedBy == approval.RequestedByEvaluator {
 		mark := map[string]interface{}{metaVerification: string(VerificationPending)}
 		if !d.Approve {
@@ -467,12 +529,18 @@ func (s *Store) DecideApprovalInMemory(ctx context.Context, approvalID string, d
 				metaVerification: string(VerificationInconclusive), "inconclusive_reason": InconclusiveNotApproved, "inconclusive_detail": d.Note,
 			}
 		}
-		return s.graphStore.ApplyChangeSet(ctx, core.GraphChangeSet{Annotations: []core.GraphNodeAnnotation{{
+		change.Annotations = []core.GraphNodeAnnotation{{
 			TaskID: r.TaskID, NodeID: r.NodeID, Metadata: mark,
 			Guard: map[string]string{metaVerification: string(VerificationAwaitingApproval)},
-		}}})
+		}}
+	} else {
+		change.Transitions = []core.GraphStateTransition{{
+			TaskID: r.TaskID, NodeID: r.NodeID, From: string(StateAwaitingApproval), To: string(StateOpen),
+		}}
 	}
-	return s.graphStore.ApplyChangeSet(ctx, core.GraphChangeSet{Transitions: []core.GraphStateTransition{{
-		TaskID: r.TaskID, NodeID: r.NodeID, From: string(StateAwaitingApproval), To: string(StateOpen),
-	}}})
+	if err := s.graphStore.ApplyChangeSet(ctx, change); err != nil {
+		return fmt.Errorf("%w：节点已不在等批准（%w）", approval.ErrSettled, err)
+	}
+	s.memApprovals.decide(approvalID, status, d.Note)
+	return nil
 }

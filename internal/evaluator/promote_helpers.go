@@ -130,7 +130,7 @@ func (g *PromotionGate) executeLLMJudge(
 		ReplayOps:  ops,
 		Goal:       jc.goal,
 		Confirmed:  jc.confirmed,
-		Resume:     a.Resume,
+		TakeResume: a.TakeResume,
 	})
 	var suspended *SuspendedError
 	if errors.As(err, &suspended) {

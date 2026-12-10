@@ -102,8 +102,9 @@ type Claim struct {
 	Priority string          // 优先级（取假设节点的）
 	// ApprovalID 是假设上最近一次审批：验证要做的一步被拦下、人批准之后回到待验证的假设带着它。
 	ApprovalID string
-	// Resume 是取走的那次决定与判定被拦下时存下的断点：判定从断点继续（nil = 从头判定）。
-	Resume *explorationgraph.Resumption
+	// TakeResume 取走人对上一次被拦下的验证的决定（nil = 没有要取的）：判定在一切就绪之后才调它，
+	// 有断点的从断点继续（见 JudgeInput.TakeResume）。
+	TakeResume func(context.Context) (*explorationgraph.Resumption, error)
 }
 
 // Verdict 是 LLM 判定的两态结论字面量。

@@ -524,15 +524,13 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 		return a.adoptPriorVerdict(ctx, observationID, claim, prev)
 	}
 
-	// 上一次验证被拦下、人批准之后回到待验证的：取走决定（每个决定至多续跑一次）。判定被拦下的
-	// 带着断点，从断点继续；机器预跑之前就被拦下的没有断点，从头验证——人批准过的请求门放行
+	// 上一次验证被拦下、人批准之后回到待验证的：判定在一切就绪之后取走决定（每个决定至多续跑一次）。
+	// 判定被拦下的带着断点，从断点继续；机器预跑之前就被拦下的没有断点，从头验证——人批准过的请求
+	// 门放行。取早了，这之后的核对、读约束与规则一失败，决定已经取走、断点已经清掉，人批准之前那次
+	// 判定做到一半的工作就作废了
 	if claim.ApprovalID != "" && a.graph != nil {
-		res, err := a.graph.TakeDecision(ctx, a.taskID, observationID, a.agentRunID)
-		if err != nil {
-			return fmt.Errorf("%w: 取走人对审批的决定: %w", ErrContextUnavailable, err)
-		}
-		if res != nil && len(res.Checkpoint) > 0 {
-			claim.Resume = res
+		claim.TakeResume = func(ctx context.Context) (*explorationgraph.Resumption, error) {
+			return a.graph.TakeDecision(ctx, a.taskID, observationID, a.agentRunID)
 		}
 	}
 	proceed, err := a.screenPrerun(ctx, observationID, claim)

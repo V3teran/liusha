@@ -48,8 +48,10 @@ type JudgeInput struct {
 	// ReplayOps 是一次重放会对外做的操作（重放工具据它过审批的门）。
 	ReplayOps []registry.Operation
 	Confirmed []ConfirmedResult
-	// Resume 是上一次判定被拦下时存下的断点与人的决定（nil = 从头判定）。
-	Resume *explorationgraph.Resumption
+	// TakeResume 取走人对上一次被拦下的判定的决定（nil = 没有要取的，从头判定）。取走即记下续跑、
+	// 清掉断点（每个决定至多续跑一次），所以判定在一切就绪之后才调它：模型、约束与审批规则读不到
+	// 时这一轮不开始，决定还挂在原处，下一轮照样从断点继续。
+	TakeResume func(context.Context) (*explorationgraph.Resumption, error)
 }
 
 // SuspendedError 标记这次判定停在一次被拦下的调用上：调用比中审批规则、人还没决定过。带着
@@ -266,6 +268,17 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 	if err != nil {
 		return Verdict{}, err
 	}
+	// 一切就绪，最后才取走人的决定（见 JudgeInput.TakeResume）
+	var resume *explorationgraph.Resumption
+	if in.TakeResume != nil {
+		r, err := in.TakeResume(ctx)
+		if err != nil {
+			return Verdict{}, fmt.Errorf("%w: 取走人对审批的决定: %w", ErrContextUnavailable, err)
+		}
+		if r != nil && len(r.Checkpoint) > 0 {
+			resume = r
+		}
+	}
 	config := &runtime.ReActConfig{
 		SystemPrompt:               systemPrompt,
 		LLMProvider:                provider,
@@ -284,9 +297,9 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		OutputFormatSchema: evaluatorcontract.Render(j.repro), // 收尾时重申输出契约（含已注册配方形状）
 		OutputCheck:        verdictOutputCheck,
 	}
-	if in.Resume != nil {
+	if resume != nil {
 		// 从断点继续：人的决定作为被拦下的那次调用的结果交回（目标已在挂起时的对话里）
-		config.Resume = &runtime.Resume{Checkpoint: in.Resume.Checkpoint, Result: decisionResult(ctx, react, in.Resume.Approval)}
+		config.Resume = &runtime.Resume{Checkpoint: resume.Checkpoint, Result: decisionResult(ctx, react, resume.Approval)}
 	} else {
 		config.Objective = j.buildObjective(in)
 	}
