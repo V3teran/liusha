@@ -129,11 +129,16 @@ const (
 // rule_code, rule_name}。卡片只引用审批，状态（待批准 / 已批准 / 已驳回 / 已收回）由前端按审批 ID
 // 现取——时间线消息写入后不改，决定另以回执记下。
 func ApprovalMeta(approvalID, requestedBy, nodeID, ruleCode, ruleName string) json.RawMessage {
-	b, _ := json.Marshal(map[string]any{
+	b, _ := json.Marshal(ApprovalMetaFields(approvalID, requestedBy, nodeID, ruleCode, ruleName))
+	return b
+}
+
+// ApprovalMetaFields 是 ApprovalMeta 的字段（时间线事件出口直接收 map，不必序列化再解回来）。
+func ApprovalMetaFields(approvalID, requestedBy, nodeID, ruleCode, ruleName string) map[string]any {
+	return map[string]any{
 		"kind": "approval", "approval_id": approvalID, "requested_by": requestedBy, "node_id": nodeID,
 		"rule_code": ruleCode, "rule_name": ruleName,
-	})
-	return b
+	}
 }
 
 // TaskStatusMeta 构造时间线任务状态节点的 metadata（单一契约源，五处迁移写者共用）：

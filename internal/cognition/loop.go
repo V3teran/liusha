@@ -101,8 +101,8 @@ type Deps struct {
 	VerificationParallelism int
 	MonitorInterval         time.Duration
 
-	// StepLLMTimeout 是单步 LLM 看门狗上限（系统配置 runtime 组快照），与工具超时上限
-	// 一起决定动作停摆的判定时长（executor.StallTimeout）、规划轮次预算与评估验证上限。
+	// StepLLMTimeout 是单步 LLM 看门狗上限（系统配置 runtime 组快照，配置与热改都校验为正）：
+	// 压缩链的时间预算由它推导，它与工具超时上限一起决定动作停摆的判定时长（executor.StallTimeout）。
 	StepLLMTimeout time.Duration
 
 	// RunActivity 把在途的工具调用与规划者的冷却登记到所属 run 的存活心跳（由调用方提供；
@@ -533,7 +533,7 @@ func (d *Deps) buildExecutorAgent(
 		// 动作预算在派发处封顶；完成检测器按同一预算等在途工作落定后收尾（MaxActions）
 		ActionBudget: d.MaxActionsPerTask,
 		Activity:     activity,
-		StallTimeout: executor.StallTimeout(d.stepLLMTimeout(),
+		StallTimeout: executor.StallTimeout(d.StepLLMTimeout,
 			time.Duration(d.ToolLimits.StepToolTimeoutSeconds)*time.Second),
 	})
 }
@@ -640,14 +640,6 @@ func skillCards(ctx context.Context, r skill.Reader, logger zerolog.Logger, agen
 // 新开始的 run 按新值算。
 func (d *Deps) compactionTimeouts() runtime.CompactionTimeouts {
 	return runtime.CompactionTimeoutsFor(d.StepLLMTimeout)
-}
-
-// stepLLMTimeout 返回单步 LLM 看门狗上限（未配置时取内置默认 300 秒，与配置默认值一致）。
-func (d *Deps) stepLLMTimeout() time.Duration {
-	if d.StepLLMTimeout > 0 {
-		return d.StepLLMTimeout
-	}
-	return 300 * time.Second
 }
 
 // monitorReviewer 把规划者的关闭交给监察者复核（两者互相引用，见 assembleStack）。复核在规划者
