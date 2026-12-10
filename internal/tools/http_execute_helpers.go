@@ -131,13 +131,9 @@ func (t *httpRequestTool) recordTraffic(ctx context.Context, req *http.Request, 
 	return trafficID
 }
 
-// buildToolResult 构建工具返回结果
+// buildToolResult 构建工具返回结果。响应体原样交出，不在这里截：进上下文时由运行时的工具结果
+// 窗口统一留头尾（见 runtime.windowToolOutput），调用记录存的是完整的一份。
 func (t *httpRequestTool) buildToolResult(req *http.Request, resp *http.Response, a *httpRequestArgs, respBody []byte, durMs int, trafficID int64, applied []appliedCredential) registry.ToolResult {
-	snippet := respBody
-	if len(snippet) > httpRespBodySnippet {
-		snippet = snippet[:httpRespBodySnippet]
-	}
-
 	// 返回完整的 request/response 信息，供 executor 构造自包含的 repro
 	out, _ := json.Marshal(map[string]interface{}{
 		"traffic_id": trafficID,
@@ -154,8 +150,7 @@ func (t *httpRequestTool) buildToolResult(req *http.Request, resp *http.Response
 		"response": map[string]interface{}{
 			"status_code":  resp.StatusCode,
 			"headers":      flattenHeaders(resp.Header),
-			"body":         string(snippet),
-			"truncated":    len(respBody) > len(snippet),
+			"body":         string(respBody),
 			"duration_ms":  durMs,
 			"content_type": resp.Header.Get("Content-Type"),
 		},

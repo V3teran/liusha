@@ -40,8 +40,7 @@ var httpRequestSchema = json.RawMessage(`{
 }`)
 
 const (
-	httpReqMaxTimeout   = 120
-	httpRespBodySnippet = 4096 // 回给 LLM 的响应体截断
+	httpReqMaxTimeout = 120
 	// httpToolOverhead 是请求之外的收尾时间（流量落库、会话写回凭证库）：工具的外层时限 =
 	// 单次请求上限 + 它，外层不先于请求自己的时限掐断合法的慢响应。
 	httpToolOverhead = 10 * time.Second
