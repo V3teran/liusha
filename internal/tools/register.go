@@ -1,10 +1,15 @@
 package tools
 
 import (
+	"time"
+
 	"github.com/V3teran/liusha/internal/allowlist"
 	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/registry"
 )
+
+// browserDriveTimeout 是 browser_drive 的注册表级超时（浏览器自动化比其余工具慢得多）。
+const browserDriveTimeout = 180 * time.Second
 
 // BuildTools 按 deps 构造工具集（后端缺位的工具——sandbox、skill、知识库、网页检索……——跳过，
 // 不影响其余工具），再按 names 白名单过滤（agent.function_tools 配置的
@@ -56,7 +61,7 @@ func BuildTools(deps Deps, names []string) []registry.Tool {
 	// sandbox（命令执行慢且不安全，浏览器更慢）
 	if deps.Sandbox != nil {
 		add(newCommandRunTool(deps, runCommandTimeout(deps))) // 注册表级超时 = runtime.step_tool_timeout_seconds（同源钳制）
-		add(newBrowserDriveTool(deps, constants.ToolTimeoutBrowser))
+		add(newBrowserDriveTool(deps, browserDriveTimeout))
 	}
 
 	// skill（读取技能文档，快速且安全）——Reader 是按 agent.skills 声明建的

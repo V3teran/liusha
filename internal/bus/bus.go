@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/logx"
 )
 
@@ -53,6 +52,12 @@ const (
 	opUnsubscribe
 )
 
+// 通道缓冲：订阅者的事件通道与订阅表操作队列各 32，发布队列 100。
+const (
+	subscriberBuffer = 32
+	publishBuffer    = 100
+)
+
 // taskSubOp 是 run() 内订阅表的操作请求（订阅表只在 run() 单 goroutine 变更，无竞争）。
 type taskSubOp struct {
 	kind taskSubOpKind
@@ -78,8 +83,8 @@ func New(ctx context.Context) *MemoryBus {
 	bus := &MemoryBus{
 		ctx:      ctx,
 		taskSubs: make(map[string]map[uint64]chan Event),
-		taskOps:  make(chan taskSubOp, constants.ChannelBufferLarge),
-		publish:  make(chan Event, constants.ChannelBufferVeryLarge),
+		taskOps:  make(chan taskSubOp, subscriberBuffer),
+		publish:  make(chan Event, publishBuffer),
 	}
 	go bus.run()
 	return bus
@@ -186,7 +191,7 @@ func (b *MemoryBus) SubscribeTask(taskID string) *TaskSubscription {
 		bus:    b,
 		id:     b.nextTaskSub.Add(1),
 		taskID: taskID,
-		events: make(chan Event, constants.ChannelBufferLarge),
+		events: make(chan Event, subscriberBuffer),
 	}
 	b.submit(taskSubOp{kind: opSubscribe, sub: sub})
 	return sub

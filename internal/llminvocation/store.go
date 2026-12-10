@@ -44,7 +44,7 @@ type Store struct {
 const (
 	bufferSize    = 1024
 	batchSize     = 100
-	flushInterval = constants.LogFlushInterval
+	flushInterval = time.Second
 	insertTimeout = constants.DBQueryTimeout
 )
 
