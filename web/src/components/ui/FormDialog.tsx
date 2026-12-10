@@ -2,6 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { AlertTriangle } from 'lucide-react'
 import type { FormEvent, ReactNode } from 'react'
 import { Button } from '@/components/ui/Button'
+import { confirmDiscard } from './confirm'
 import { DialogClose } from './DialogClose'
 import { InlineError } from './InlineError'
 import { useReturnFocus } from '@/hooks/useReturnFocus'
@@ -23,6 +24,8 @@ interface FormDialogProps {
   pending: boolean
   /** 提交失败的原因（后端中文原因，见 errorText）。 */
   error?: string
+  /** 填过内容：取消（Esc / 点遮罩 / 取消与关闭按钮）先确认丢弃，免得一下按掉写了半天的东西。 */
+  dirty?: boolean
   onSubmit: () => void
   children: ReactNode
 }
@@ -40,6 +43,7 @@ export function FormDialog({
   canSubmit,
   pending,
   error,
+  dirty,
   onSubmit,
   children,
 }: FormDialogProps) {
@@ -48,8 +52,13 @@ export function FormDialog({
     if (canSubmit && !pending) onSubmit()
   }
   const returnFocus = useReturnFocus(open)
+  const cancel = async () => {
+    if (pending) return
+    if (dirty && !(await confirmDiscard())) return
+    onOpenChange(false)
+  }
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
+    <Dialog.Root open={open} onOpenChange={(next) => (next ? onOpenChange(true) : void cancel())}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
         <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[520px] max-w-[calc(100vw-32px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onCloseAutoFocus={returnFocus}>
@@ -80,7 +89,7 @@ export function FormDialog({
               )}
             </div>
             <div className="flex items-center justify-end gap-2.5 border-t border-border bg-surface-2/50 px-5 py-3.5">
-              <Button type="button" variant="secondary" disabled={pending} onClick={() => onOpenChange(false)}>
+              <Button type="button" variant="secondary" disabled={pending} onClick={() => void cancel()}>
                 取消
               </Button>
               <Button

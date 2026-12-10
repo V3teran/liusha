@@ -35,6 +35,7 @@ export function BatchConstraintsDialog({
       description={`批次「${assignmentTitle}」的 ${assignmentTotal} 个任务共用这段约束，改了从下一次推理起生效。`}
       submitLabel="保存约束"
       canSubmit={text.trim() !== current.trim()}
+      dirty={text.trim() !== current.trim()}
       pending={update.isPending}
       error={update.error ? errorText(update.error, '保存失败') : undefined}
       onSubmit={() =>

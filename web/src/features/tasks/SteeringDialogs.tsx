@@ -45,6 +45,7 @@ export function AdjustGoalDialog({ task, open, onOpenChange }: SteeringDialogPro
       description="未开始的规划动作将撤回并按新目标重新规划；执行中的动作由监察者立即复核，越界的会被否决，你也可以在探索图里直接否决。"
       submitLabel="保存目标"
       canSubmit={trimmed !== '' && trimmed !== task.goal}
+      dirty={trimmed !== task.goal.trim()}
       pending={mutation.isPending}
       error={mutation.isError ? errorText(mutation.error, '调整目标失败') : undefined}
       onSubmit={() => mutation.mutate()}
@@ -81,6 +82,7 @@ export function AssignActionDialog({ task, open, onOpenChange }: SteeringDialogP
       description="只按指令执行这一步、不扩大范围，监察者不会否决它；先于规划者排出的动作被执行。"
       submitLabel="指派"
       canSubmit={instruction.trim() !== ''}
+      dirty={instruction.trim() !== ''}
       pending={mutation.isPending}
       error={mutation.isError ? errorText(mutation.error, '指派动作失败') : undefined}
       onSubmit={() => mutation.mutate()}

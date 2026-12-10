@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { errorText } from '@/api/client'
 import type { StandingConstraint } from '@/api/governance'
 import { Button } from '@/components/ui/Button'
@@ -9,16 +9,29 @@ import { useSaveConstraint } from './useGovernanceQueries'
 
 const MAX_BODY = 500
 
-export function ConstraintEditor({ constraint, onDone }: { constraint: StandingConstraint | null; onDone: () => void }) {
+/** 一条通用约束的行内编辑器。onCancel 放弃（有改动时由调用方确认），onSaved 保存成功后收起。 */
+export function ConstraintEditor({
+  constraint,
+  onCancel,
+  onSaved,
+  onDirtyChange,
+}: {
+  constraint: StandingConstraint | null
+  onCancel: () => void
+  onSaved: () => void
+  onDirtyChange: (dirty: boolean) => void
+}) {
   const save = useSaveConstraint()
   const [body, setBody] = useState(constraint?.body ?? '')
+  const dirty = body.trim() !== (constraint?.body ?? '').trim()
+  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
   const submit = () =>
     save.mutate(
       { id: constraint?.id, body: body.trim(), enabled: constraint?.enabled ?? true },
       {
         onSuccess: () => {
           toast.success(constraint ? `${constraint.code} 已保存` : '通用约束已添加')
-          onDone()
+          onSaved()
         },
       },
     )
@@ -41,7 +54,7 @@ export function ConstraintEditor({ constraint, onDone }: { constraint: StandingC
           {[...body].length} / {MAX_BODY}
         </span>
         <div className="flex gap-2">
-          <Button size="sm" variant="ghost" onClick={onDone} disabled={save.isPending}>
+          <Button size="sm" variant="ghost" onClick={onCancel} disabled={save.isPending}>
             取消
           </Button>
           <Button size="sm" onClick={submit} disabled={save.isPending || body.trim() === ''}>

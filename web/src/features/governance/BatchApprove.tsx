@@ -47,7 +47,14 @@ export function BatchApprove({ ids, onDone }: { ids: string[]; onDone: () => voi
       </Button>
       <FormDialog
         open={open}
-        onOpenChange={(next) => !next && setOpen(false)}
+        // 关掉即放弃这一次：批注与上次的失败原因不留到下一次打开
+        onOpenChange={(next) => {
+          if (next) return
+          setOpen(false)
+          setNote('')
+          setError(undefined)
+        }}
+        dirty={note.trim() !== ''}
         title={`批准 ${ids.length} 条审批`}
         description="系统逐条执行被拦下的调用，智能体接着做。本任务里同样的操作不再问。"
         submitLabel="确认批准"
