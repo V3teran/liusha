@@ -80,7 +80,7 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
             '--exp-accent': profile.accent,
             // 描边与脚印永远同色：待深挖取线索的暖橙，跟进中取跟进连线的青，已走过取中性灰
             '--exp-lead':
-              leadState === 'active' ? PURSUES_ACCENT : leadState === 'walked' ? 'var(--text)' : LEAD_ACCENT,
+              leadState === 'active' ? PURSUES_ACCENT : leadState === 'walked' ? 'var(--text-secondary)' : LEAD_ACCENT,
             // 审批的描边与手掌同色：三态只换颜色（见 APPROVAL_ACCENT）
             '--exp-approval': approval ? APPROVAL_ACCENT[approval] : undefined,
           } as CSSProperties
