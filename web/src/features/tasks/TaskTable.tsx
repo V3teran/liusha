@@ -8,7 +8,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { toast } from '@/components/ui/toast'
 import { errorText } from '@/api/client'
 
-type ControlAction = 'pause' | 'resume' | 'terminate'
+type ControlAction = 'pause' | 'resume' | 'stop'
 
 interface TaskTableProps {
   rows: TaskSummary[]
@@ -46,7 +46,7 @@ export function TaskTable({ rows, loading, hasFilter, offset, selectedId, onRowC
       .catch((e: Error) => toast.error(errorText(e, '操作失败')))
   }
   const handleControl = (task: TaskSummary, action: ControlAction) => {
-    if (action === 'terminate') {
+    if (action === 'stop') {
       setConfirmTarget(task)
       return
     }
@@ -85,7 +85,7 @@ export function TaskTable({ rows, loading, hasFilter, offset, selectedId, onRowC
         onConfirm={() => {
           const target = confirmTarget
           setConfirmTarget(null)
-          if (target) execute(target, 'terminate')
+          if (target) execute(target, 'stop')
         }}
       />
     </>

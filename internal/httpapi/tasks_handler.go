@@ -307,16 +307,16 @@ func isNoRows(err error) bool {
 
 // TaskControlAPI 是任务行操作的后端依赖：pause/resume 是 task.paused 标记的
 // CAS 迁移（暂停同步生效，循环在下一控制周期观察到并结束本 run；继续在 run
-// 已退出时重投全新 planner 从探索图续跑）；terminate 是 task 行 Abort 终态
+// 已退出时重投全新 planner 从探索图续跑）；stop 是 task 行 Abort 终态
 // （运行中的循环按行观察退出，与对话页「停止」同一语义）。api 组件注入
 // dispatch 侧适配器。
 type TaskControlAPI interface {
 	PauseTask(ctx context.Context, taskID string) error
 	ResumeTask(ctx context.Context, taskID string) error
-	TerminateTask(ctx context.Context, taskID string) error
+	StopTask(ctx context.Context, taskID string) error
 }
 
-// taskControlHandler 处理 POST /tasks/:id/control {"action":"pause|resume|terminate"}。
+// taskControlHandler 处理 POST /tasks/:id/control {"action":"pause|resume|stop"}。
 //
 // 控制是人对运行中任务的人工干预，成功即落审计（谁在什么时候对哪个任务做了什么）：停止是
 // 破坏性操作，操作审计里它是最有价值的一类事件。冲突（终态任务收到暂停/继续）没有发生状态
@@ -328,7 +328,7 @@ func taskControlHandler(api TaskControlAPI, aud TaskAudit) gin.HandlerFunc {
 			Action string `json:"action"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Action == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法（需 action: pause|resume|terminate）"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法（需 action: pause|resume|stop）"})
 			return
 		}
 		var err error
@@ -337,8 +337,8 @@ func taskControlHandler(api TaskControlAPI, aud TaskAudit) gin.HandlerFunc {
 			err = api.PauseTask(c.Request.Context(), id)
 		case "resume":
 			err = api.ResumeTask(c.Request.Context(), id)
-		case "terminate":
-			err = api.TerminateTask(c.Request.Context(), id)
+		case "stop":
+			err = api.StopTask(c.Request.Context(), id)
 		default:
 			c.JSON(http.StatusBadRequest, gin.H{"error": "未知 action: " + req.Action})
 			return
@@ -354,9 +354,9 @@ func taskControlHandler(api TaskControlAPI, aud TaskAudit) gin.HandlerFunc {
 			return
 		}
 		appendTaskAudit(c, aud, id, map[string]string{
-			"pause":     audit.ActionTaskPause,
-			"resume":    audit.ActionTaskResume,
-			"terminate": audit.ActionTaskAbort,
+			"pause":  audit.ActionTaskPause,
+			"resume": audit.ActionTaskResume,
+			"stop":   audit.ActionTaskStop,
 		}[req.Action])
 		c.JSON(http.StatusOK, gin.H{"ok": true, "action": req.Action})
 	}

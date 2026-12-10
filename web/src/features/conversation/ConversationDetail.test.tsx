@@ -182,14 +182,14 @@ describe('ConversationDetail', () => {
     await waitFor(() => expect(tasksClient.controlTask).toHaveBeenCalledWith('o1', 'resume'))
   })
 
-  it('点击停止任务经确认弹层后调用任务控制端点（terminate）', async () => {
+  it('点击停止任务经确认弹层后调用任务控制端点（stop）', async () => {
     withTask({ status: 'active' })
     vi.mocked(tasksClient.controlTask).mockResolvedValue(undefined)
     render(<Detail convId="c1" source="direct" onStarted={vi.fn()} onRunningChanged={vi.fn()} />)
     ;(await screen.findByRole('button', { name: '停止任务' })).click()
     expect(tasksClient.controlTask).not.toHaveBeenCalled()
     ;(await screen.findByRole('button', { name: '确认停止' })).click()
-    await waitFor(() => expect(tasksClient.controlTask).toHaveBeenCalledWith('o1', 'terminate'))
+    await waitFor(() => expect(tasksClient.controlTask).toHaveBeenCalledWith('o1', 'stop'))
   })
 
   it('停止任务在确认弹层取消时不调用端点', async () => {

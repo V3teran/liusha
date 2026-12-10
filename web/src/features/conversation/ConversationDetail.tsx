@@ -203,8 +203,8 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
   // 不完整的控制面。失败就地告警（全站无 toast 的就近反馈惯例）。
   // 暂停/继续是同一可逆状态转换的两个方向，合并为随状态翻转的单切换钮；
   // 只有不可逆的停止过确认弹层（原生 confirm 无法套 Token）。
-  const [confirmTerminate, setConfirmTerminate] = useState(false)
-  const doControl = async (action: 'pause' | 'resume' | 'terminate') => {
+  const [confirmStop, setConfirmStop] = useState(false)
+  const doControl = async (action: 'pause' | 'resume' | 'stop') => {
     if (!taskId) return
     try {
       await controlTask(taskId, action)
@@ -214,9 +214,9 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
     }
     await queryClient.invalidateQueries({ queryKey: taskKeys.detail(taskId) })
   }
-  const control = async (action: 'pause' | 'resume' | 'terminate') => {
-    if (action === 'terminate') {
-      setConfirmTerminate(true)
+  const control = async (action: 'pause' | 'resume' | 'stop') => {
+    if (action === 'stop') {
+      setConfirmStop(true)
       return
     }
     await doControl(action)
@@ -279,7 +279,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
                     variant="danger"
                     size="xs"
                     className="w-7 px-0"
-                    onClick={() => void control('terminate')}
+                    onClick={() => void control('stop')}
                     aria-label="停止任务"
                     title="停止（终态，可重新下发）"
                   >
@@ -353,13 +353,13 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
 
       {/* 停止确认：不可逆操作走 danger 形态；暂停/继续可逆不设确认。 */}
       <ConfirmDialog
-        open={confirmTerminate}
-        onOpenChange={setConfirmTerminate}
+        open={confirmStop}
+        onOpenChange={setConfirmStop}
         title="停止任务"
         danger
         confirmLabel="确认停止"
         message="任务将落终态，进行中的智能体立即退出（可重新下发）。"
-        onConfirm={() => void doControl('terminate')}
+        onConfirm={() => void doControl('stop')}
       />
     </section>
   )

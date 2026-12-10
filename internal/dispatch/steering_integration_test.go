@@ -258,11 +258,11 @@ func TestAppendRequirement(t *testing.T) {
 }
 
 // 重复停止（连点、或与恢复监控判死竞争）幂等，时间线只落一个「已停止」节点。
-func TestTerminateTask_RecordsStopOnce(t *testing.T) {
+func TestStopTask_RecordsStopOnce(t *testing.T) {
 	f := newSteeringFixture(t)
 	ctx := context.Background()
-	require.NoError(t, f.svc.TerminateTask(ctx, f.taskID))
-	require.NoError(t, f.svc.TerminateTask(ctx, f.taskID))
+	require.NoError(t, f.svc.StopTask(ctx, f.taskID))
+	require.NoError(t, f.svc.StopTask(ctx, f.taskID))
 
 	msgs, err := f.svc.Conversations.ListMessages(ctx, f.convID, 0, 100)
 	require.NoError(t, err)

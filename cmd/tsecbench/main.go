@@ -12,7 +12,7 @@
 //	go run ./cmd/tsecbench
 //
 // 流程：VPN 预检 → 登录 liusha → 列题 → 按难度升序逐题（并发≤3）：start 靶场 → 建
-// liusha task → 轮询产出提取并提交 flag → terminate+close → 汇总得分。
+// liusha task → 轮询产出提取并提交 flag → stop+close → 汇总得分。
 package main
 
 import (

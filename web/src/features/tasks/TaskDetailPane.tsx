@@ -64,12 +64,12 @@ function rolesInOrder(roles: RoleUsage[]): RoleUsage[] {
 export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOperated, onOpenSchedule }: TaskDetailPaneProps) {
   // 暂停/继续合并为随 paused 翻转的切换钮（可逆，直接执行）；
   // 只有不可逆的停止过确认弹层（danger 形态）。
-  const [confirmTerminate, setConfirmTerminate] = useState(false)
+  const [confirmStop, setConfirmStop] = useState(false)
   // 运行中引导（调整目标 / 指派动作）：只对进行中（含暂停中）的任务开放。
   const [steering, setSteering] = useState<'goal' | 'action' | 'constraints' | null>(null)
   // 控制请求在途：控制钮禁用，不能连点（连点的第二次多半撞上状态已变，报一个莫名的失败）
   const [controlling, setControlling] = useState(false)
-  const doControl = async (action: 'pause' | 'resume' | 'terminate') => {
+  const doControl = async (action: 'pause' | 'resume' | 'stop') => {
     if (!task || controlling) return
     setControlling(true)
     try {
@@ -82,10 +82,10 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
     }
     onOperated?.()
   }
-  const control = async (action: 'pause' | 'resume' | 'terminate') => {
+  const control = async (action: 'pause' | 'resume' | 'stop') => {
     if (!task) return
-    if (action === 'terminate') {
-      setConfirmTerminate(true)
+    if (action === 'stop') {
+      setConfirmStop(true)
       return
     }
     await doControl(action)
@@ -280,7 +280,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                   size="sm"
                   className="flex-1"
                   disabled={task.status !== 'active' || controlling}
-                  onClick={() => void control('terminate')}
+                  onClick={() => void control('stop')}
                   title={task.status !== 'active' ? '任务已结束' : '停止（终态，可重新下发）'}
                 >
                   <Square className="fill-current" />
@@ -347,8 +347,8 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
 
       {/* 停止确认：与对话页头部/表格操作列同一文案与语义。 */}
       <ConfirmDialog
-        open={confirmTerminate}
-        onOpenChange={setConfirmTerminate}
+        open={confirmStop}
+        onOpenChange={setConfirmStop}
         title="停止任务"
         danger
         confirmLabel="确认停止"
@@ -357,7 +357,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
             ? `任务「${goalHead(task.goal)}」将落终态，进行中的智能体立即退出（可重新下发）。`
             : ''
         }
-        onConfirm={() => void doControl('terminate')}
+        onConfirm={() => void doControl('stop')}
       />
     </div>
   )

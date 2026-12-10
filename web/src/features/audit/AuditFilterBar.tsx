@@ -5,6 +5,7 @@ import { Select } from '@/components/ui/Select'
 import { DateTimeRange } from '@/components/ui/DateTimeRange'
 import { SearchInput } from '@/components/SearchInput'
 import { useSearchDraft } from '@/hooks/useDebouncedSearch'
+import { actionLabel } from './auditColumns'
 
 interface AuditFilterBarProps {
   filters: AuditFilters
@@ -19,7 +20,7 @@ interface AuditFilterBarProps {
 }
 
 /**
- * AuditFilterBar - 审计筛选栏。全站统一筛选顺序：枚举下拉（动作）→ 关键词搜索（操作者）
+ * AuditFilterBar - 审计筛选栏。全站统一筛选顺序：枚举下拉（操作）→ 关键词搜索（操作者）
  * → 时间范围 → 清空 →（最右）分页。搜索框自带 300ms 防抖；时间范围在 URL 中保存
  * datetime-local 原值，由 API 层发送前换算为 ISO。
  */
@@ -33,12 +34,12 @@ export function AuditFilterBar({ filters, actions, search, onSearchChange, onCha
         value={filters.action}
         onChange={(e) => onChange({ ...filters, action: e.target.value })}
         className="w-36"
-        aria-label="按动作筛选"
+        aria-label="按操作筛选"
       >
-        <option value="">全部动作</option>
+        <option value="">全部操作</option>
         {actions.map((a) => (
           <option key={a} value={a}>
-            {a}
+            {actionLabel(a)}
           </option>
         ))}
       </Select>

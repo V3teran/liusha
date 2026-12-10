@@ -111,7 +111,7 @@ func playApprovalPass(ctx context.Context, p approvalPass, target, scenario stri
 	// 没收敛就收住：剧本失败也不留下持续消耗额度的任务
 	defer func() {
 		if status, serr := api.Status(context.WithoutCancel(ctx), taskID); serr == nil && status == "active" {
-			if _, terr := terminateAndAwait(context.WithoutCancel(ctx), api, taskID, &log); terr != nil && err == nil {
+			if _, terr := stopAndAwait(context.WithoutCancel(ctx), api, taskID, &log); terr != nil && err == nil {
 				err = terr
 			}
 		}

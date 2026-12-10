@@ -17,7 +17,7 @@ import (
 // Event 是 audit_log 表行的 Go 表示。
 //
 // Actor 示例: 'system' / 'user:admin' / 'runner' / 'anonymous'（HTTP 操作者经 audit.WithActor 传播）
-// Action 示例: 'task.abort' / 'task.create' / 'credential.set' / 'credential.delete' / 'auth.login'
+// Action 示例: 'task.stop' / 'task.create' / 'credential.set' / 'credential.delete' / 'auth.login'
 // TargetKind 示例: 'task' / 'credential'
 // TargetID 是 target 主键（uuid 字符串 / host key 等）
 type Event struct {
@@ -36,7 +36,7 @@ const (
 	ActorSystem = "system"
 	ActorRunner = "runner"
 
-	ActionTaskAbort        = "task.abort"
+	ActionTaskStop         = "task.stop"
 	ActionTaskPause        = "task.pause"
 	ActionTaskResume       = "task.resume"
 	ActionTaskCreate       = "task.create"
@@ -60,7 +60,7 @@ const (
 // 库里只存已发生过的事件，词表是「可能发生的动作」）。
 var FacetActions = []string{
 	ActionAuthLogin, ActionAuthLoginFailed, ActionAuthLogout, ActionAuthPassword,
-	ActionTaskCreate, ActionTaskPause, ActionTaskResume, ActionTaskAbort,
+	ActionTaskCreate, ActionTaskPause, ActionTaskResume, ActionTaskStop,
 	ActionCredentialSet, ActionCredentialDelete,
 	ActionApprovalApprove, ActionApprovalReject, ActionApprovalRuleSet, ActionApprovalRuleDelete,
 	ActionConstraintSet, ActionConstraintDelete, ActionBatchConstraintSet,

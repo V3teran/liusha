@@ -10,14 +10,16 @@ export interface AuditTableMeta {
   readonly startIndex: number
 }
 
-// 动作中文文案单点定义（与后端 audit 包词表一一对应；未登记的代码原样展示不丢信息）。
+// 操作的中文名单点定义（「动作」在探索图里专指智能体的动作节点，这里一律叫操作）（与后端 audit 包词表一一对应；未登记的代码原样展示不丢信息）。
 const ACTION_LABEL: Record<string, string> = {
   'auth.login': '登录',
   'auth.login_failed': '登录失败',
   'auth.logout': '退出',
   'auth.password_change': '修改密码',
   'task.create': '创建任务',
-  'task.abort': '中止任务',
+  'task.pause': '暂停任务',
+  'task.resume': '继续任务',
+  'task.stop': '停止任务',
   'credential.set': '写入凭证',
   'credential.delete': '删除凭证',
   'approval.approve': '批准审批',
@@ -50,7 +52,7 @@ export function targetLabel(kind: string): string {
 
 /**
  * 列定义单点声明列宽。列顺序（审计流水读法：时间→谁→做了什么→对谁→附注）：
- * # → 时间 → 操作者 → 动作 → 目标 → 详情。
+ * # → 时间 → 操作者 → 操作 → 目标 → 详情。
  * metadata 就地展示（量小、无需抽屉钻取）；无附注时显示 —。
  */
 export function buildAuditColumns() {
@@ -85,7 +87,7 @@ export function buildAuditColumns() {
       cell: (ctx) => <span className="font-mono text-xs text-text">{ctx.getValue()}</span>,
     }),
     columnHelper.accessor('action', {
-      header: '动作',
+      header: '操作',
       size: 110,
       cell: (ctx) => (
         <span
