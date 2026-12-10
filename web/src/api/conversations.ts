@@ -36,10 +36,8 @@ export async function listConversations({
   const q = new URLSearchParams({ limit: String(limit), offset: String(offset) })
   if (source) q.set('source', source)
   if (search.trim()) q.set('search', search.trim())
-  const res = await get<{ conversations: Conversation[] | null; has_more: boolean; total: number }>(`/conversations?${q}`)
-  // 后端无数据时 conversations 返回 null（Go 的 nil slice 序列化为 null 而非 []）——
-  // 归一为空数组，避免下游 items.length 等消费点炸。
-  return { conversations: res.conversations ?? [], hasMore: res.has_more, total: res.total ?? 0 }
+  const res = await get<{ conversations: Conversation[]; has_more: boolean; total: number }>(`/conversations?${q}`)
+  return { conversations: res.conversations, hasMore: res.has_more, total: res.total }
 }
 
 /**
@@ -57,11 +55,7 @@ export async function listMessages(convId: string, afterSeq = 0): Promise<Messag
   const all: Message[] = []
   let cursor = afterSeq
   for (;;) {
-    // 后端零消息时返回 null（Go nil slice）——归一为空数组，防下游 for-of 在 null 上炸
-    // （与 listConversations 的 null 归一同源防御；后端亦已归一，此处兜底旧响应）。
-    const page = (
-      await get<{ messages: Message[] | null }>(`/conversations/${convId}/messages?after_seq=${cursor}`)
-    ).messages ?? []
+    const page = (await get<{ messages: Message[] }>(`/conversations/${convId}/messages?after_seq=${cursor}`)).messages
     if (page.length === 0) break
     all.push(...page)
     cursor = page[page.length - 1].seq

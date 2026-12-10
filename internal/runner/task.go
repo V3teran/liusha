@@ -109,7 +109,7 @@ func (h *Handler) executeTask(
 	// 终态：run 行一落终态存活名额就空出来，暂停后立刻继续、续接都能马上建出后继 run，排在
 	// 后面的释放会结束后继已经起来的进程。唯一的例外是任务已有后继 run（本 run 已被回收）：
 	// 沙盒归它。这里先按数据库判定（见 sandboxHandedOver）；查完到释放之间后继 run 才开始执行
-	// 命令的窗口由沙盒按代际判定兜住——释放以本 run 的名义发出，本 run 在沙盒里已被接手就不
+	// 命令的窗口由沙盒的 run 栅栏兜住——释放以本 run 的名义发出，本 run 在沙盒里已被接手就不
 	// 结束任何东西（见 releaseSandbox）。
 	handedOver := h.sandboxHandedOver(taskLogger, taskID, p.AgentRunID)
 	if !handedOver {
@@ -249,7 +249,8 @@ func (h *Handler) completeTask(ctx context.Context, taskID string, report cognit
 // 没有后继（任务已暂停或被终止，只回收了 run 行）时由本 run 释放。读不到时按已移交处理：两种
 // 错的代价不对称——多留的进程下次释放同一任务时一并清理，错释放会打断后继 run 正在跑的工具、
 // 在探索图上留下假失败。查询与释放之间后继 run 才建出并开始执行命令的窗口这里看不到，由沙盒
-// 按代际判定兜住（见 releaseSandbox）；这道查询仍要留着：旧版沙盒不认 run。
+// 的 run 栅栏兜住（见 releaseSandbox）；这道查询仍要留着：栅栏只认已经到达沙盒的 run，后继 run
+// 建出之后、它的第一条命令到达沙盒之前，只有数据库知道它在。
 func (h *Handler) sandboxHandedOver(taskLogger zerolog.Logger, taskID, runID string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -282,7 +283,7 @@ func (h *Handler) reclaimIfEnded(taskLogger zerolog.Logger, taskID, host string)
 // distillTimeout 是单次经验沉淀的时限：提炼与整合两次 LLM 调用，加上检索近似条目与写入。
 const distillTimeout = 5 * time.Minute
 
-// finishTimedOutTask 处理 run 超时的任务终态与时间线：task 落 aborted。停止方或 reaper 可能
+// finishTimedOutTask 处理 run 超时的任务终态与时间线：task 落 aborted。停止方或恢复监控可能
 // 已先行写了终态（CAS 先到者赢），Abort 随之幂等或被拒，此时不重复落节点。
 func (h *Handler) finishTimedOutTask(ctx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string, report cognition.Report) {
 	applied, err := h.Tasks.Abort(ctx, taskID, task.EndingTimeout, report.StopReason)
@@ -443,10 +444,10 @@ func classifyRunExit(ctxErr, err error, stopReason string) runExit {
 	return runExitCompleted
 }
 
-// releaseSandbox 以 run 的名义（ID 与建行时刻）结束任务在沙盒里遗留的进程与浏览器会话
-// （best-effort，失败只告警：遗留进程不影响任务结局，下次释放同一任务时一并清理）。沙盒判定
-// 任务已被更新的 run 接手（比本 run 晚建、已在沙盒里执行过命令）时不结束任何东西：资源归接手
-// 的 run，由它收尾时释放。旧版沙盒不认 run，照旧无条件释放。
+// releaseSandbox 以 run 的名义（ID 与序号 run_seq）结束任务在沙盒里遗留的进程与浏览器会话
+// （best-effort，失败只告警：遗留进程不影响任务结局，下次释放同一任务时一并清理）。沙盒的
+// run 栅栏比本 run 新（序号更大的 run 已经接手）时不结束任何东西：资源归接手的 run，由它
+// 收尾时释放。
 func (h *Handler) releaseSandbox(taskLogger zerolog.Logger, taskID string, run sandbox.ReleaseRequest) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

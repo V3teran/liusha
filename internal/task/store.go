@@ -217,7 +217,7 @@ type ListFilter struct {
 }
 
 // Summary 是任务列表行：task 本体 + 派生列（JOIN assignment/cron_schedule/
-// conversation + finding/探索图步数计数）。列表页与详情板共用这一个形状。
+// conversation + finding/探索图轮数计数）。列表页与详情板共用这一个形状。
 type Summary struct {
 	ID              string
 	Goal            string
@@ -358,7 +358,7 @@ func scanSummary(r db.RowScanner, s *Summary) error {
 }
 
 // ListFiltered 按筛选分页列出任务（created_at DESC）。来源经 JOIN assignment
-// 解析，对话链接 LEFT JOIN conversation，步数/漏洞数为关联子查询。
+// 解析，对话链接 LEFT JOIN conversation，轮数/漏洞数为关联子查询。
 func (s *Store) ListFiltered(ctx context.Context, f ListFilter) ([]Summary, error) {
 	f.Limit = clampListLimit(f.Limit)
 	if f.Offset < 0 {

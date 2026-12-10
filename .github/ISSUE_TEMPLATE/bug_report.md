@@ -4,7 +4,7 @@ about: 功能行为与预期不符
 labels: bug
 ---
 
-**环境**：部署形态（compose.prod 全容器 / host 开发）+ 镜像 tag 或 commit
+**环境**：部署方式（二进制 / 单镜像 / 多镜像 / 本地开发）+ 版本号或 commit
 
 **复现步骤**：
 

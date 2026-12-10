@@ -62,11 +62,11 @@ const (
 	NodeStateFailed NodeState = "failed"
 
 	// NodeStateExhausted 已穷尽：action 是执行预算耗尽、经强制总结收尾；
-	// 派生 objective 是任务结束时方向仍未达成
+	// 派生 objective（方向）是规划者以「走到头」关闭
 	NodeStateExhausted NodeState = "exhausted"
 
 	// NodeStateAborted 已中止：没有做完就被收回，不含对错判断——任务结束时仍未完成，
-	// 或任务目标调整时撤回的未执行规划
+	// 或任务目标调整时撤回的未执行规划；方向是规划者以「放弃 / 已无必要」关闭
 	NodeStateAborted NodeState = "aborted"
 
 	// NodeStateRejected 已否决（action 专用）：监察者或用户判定这一步不该做，附原因；

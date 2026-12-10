@@ -40,14 +40,14 @@ function tool(name: string, kind: ToolKind, category: string, categoryName = cat
 }
 
 const FUNCTION_TOOLS = [tool('credential_read', 'function', 'credentials'), tool('credential_write', 'function', 'credentials')]
-const CLI_TOOLS = [tool('nmap', 'cli', 'recon'), tool('nuclei', 'cli', 'vulnscan')]
+const CLI_TOOLS = [tool('nmap', 'cli', 'scan'), tool('nuclei', 'cli', 'vulnscan')]
 
 function agent(o: Partial<Agent> = {}): Agent {
   return {
-    code: 'recon',
-    name: '侦察智能体',
+    code: 'executor',
+    name: '执行者',
     charter: '出厂章程',
-    description: '侦察排头兵',
+    description: '按动作取证',
     function_tools: ['credential_read'],
     cli_tools: [],
     skills: [],
@@ -91,7 +91,7 @@ function setup(d: AgentDetail, item: Partial<AgentListItem> = {}) {
 }
 
 async function openEditor() {
-  await userEvent.click(await screen.findByRole('button', { name: /侦察智能体/ }))
+  await userEvent.click(await screen.findByRole('button', { name: /执行者/ }))
   await screen.findByRole('dialog')
   await screen.findByLabelText('调度摘要', { exact: false })
 }
@@ -108,8 +108,8 @@ describe('AgentsPage', () => {
 
   it('列表卡片展示中文名、英文标识与自定义标记', async () => {
     setup(detail(), { customized: ['charter', 'skills'], has_prompt_archive: true })
-    const card = await screen.findByRole('button', { name: /侦察智能体/ })
-    expect(card.textContent).toContain('recon')
+    const card = await screen.findByRole('button', { name: /执行者/ })
+    expect(card.textContent).toContain('executor')
     expect(card.textContent).toContain('已自定义 2 项')
     expect(card.textContent).toContain('待处理的旧提示词')
   })
@@ -123,7 +123,7 @@ describe('AgentsPage', () => {
     await userEvent.type(summary, '新分工摘要')
     await userEvent.click(saveBtn())
     await waitFor(() => expect(mPatch).toHaveBeenCalled())
-    expect(mPatch.mock.calls[0]).toEqual(['recon', { description: '新分工摘要' }])
+    expect(mPatch.mock.calls[0]).toEqual(['executor', { description: '新分工摘要' }])
   })
 
   it('挑选模式勾选工具：提交 {on, off} 操作', async () => {
@@ -200,7 +200,7 @@ describe('AgentsPage', () => {
     await userEvent.type(summary, '未保存的摘要')
     await userEvent.click(screen.getByText('恢复默认'))
     await userEvent.click(await screen.findByRole('button', { name: '恢复出厂' }))
-    await waitFor(() => expect(mReset).toHaveBeenCalledWith('recon', 'complexity'))
+    await waitFor(() => expect(mReset).toHaveBeenCalledWith('executor', 'complexity'))
     await waitFor(() => expect(screen.queryByText('已自定义')).toBeNull())
     expect((screen.getByLabelText('调度摘要', { exact: false }) as HTMLInputElement).value).toBe('未保存的摘要')
   })
@@ -259,7 +259,7 @@ describe('AgentsPage', () => {
     expect(within(archive).getByText('升级前我写的提示词')).toBeTruthy()
     await userEvent.click(within(archive).getByText('我已处理，删除归档'))
     await userEvent.click(await screen.findByRole('button', { name: '确认删除' }))
-    await waitFor(() => expect(mDeleteArchive).toHaveBeenCalledWith('recon'))
+    await waitFor(() => expect(mDeleteArchive).toHaveBeenCalledWith('executor'))
     await waitFor(() => expect(screen.queryByRole('region', { name: '升级前的自定义提示词' })).toBeNull())
   })
 

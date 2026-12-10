@@ -184,7 +184,7 @@ func TestApplyOutcome_ClosingADirectionIsAGraphChange(t *testing.T) {
 
 // 收敛判定的唯一口径（TaskStats.Outstanding）：待验证的假设、非终态动作与没交代的方向阻止
 // 收敛，常规规划与 monitor 强制重规划两条路径一致；坐实的结果不是未完结工作。
-func TestHandleNoActions_PendingWorkBlocksConvergence(t *testing.T) {
+func TestHandleNoActions_OutstandingBlocksConvergence(t *testing.T) {
 	pending := explorationgraph.VerificationPending
 	closeDirections := func(t *testing.T, store *explorationgraph.Store) {
 		_, err := store.RevisePlan(context.Background(), revisionTask, explorationgraph.PlanRevision{Basis: basisOf(t, store),

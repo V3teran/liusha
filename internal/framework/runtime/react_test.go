@@ -354,8 +354,8 @@ func TestReActRuntime_ContextCancellation(t *testing.T) {
 	assert.Equal(t, ReActStatusCancelled, result.Status)
 }
 
-// TestReActRuntime_Callbacks 测试回调函数
-func TestReActRuntime_Callbacks(t *testing.T) {
+// TestReActRuntime_NarratorAndIteration 测试讲述者（Narrator）收到的过程与逐轮迭代回调
+func TestReActRuntime_NarratorAndIteration(t *testing.T) {
 	runtime := NewReActRuntime()
 
 	mockProvider := &mockLLMProvider{

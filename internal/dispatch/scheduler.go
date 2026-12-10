@@ -121,7 +121,7 @@ func (s *Scheduler) fireOne(ctx context.Context, sched cronschedule.Schedule) er
 	for _, item := range items {
 		// 与批量下发同一会话语义：每任务建独立会话并落用户 brief 消息（定时任务的执行
 		// 现场是可观测资产，哑巴任务只能看结果不能看过程）。expandItem 链会话，展开成功后
-		// 落 dispatched 节点（与立即下发同一口径：时间线的任务边界、推理步数都按它取）。
+		// 落 dispatched 节点（与立即下发同一口径：时间线的任务边界、推理轮数都按它取）。
 		var expandErr error
 		created, cerr := s.Conversations.CreateConversation(ctx, BriefTitle(item.Brief), "")
 		if cerr != nil {

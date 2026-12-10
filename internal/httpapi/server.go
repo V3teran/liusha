@@ -149,7 +149,7 @@ type Deps struct {
 	TaskReader TaskReader
 	// Tasks 为 nil 时任务模块读路由（GET /tasks 系列）不注册。
 	// 由 api 组件注入 *task.Store（自动满足 TasksAPI 窄接口）——列表/详情
-	// JOIN assignment（来源/批次）、conversation（对话链接）、finding/探索图步数派生列。
+	// JOIN assignment（来源/批次）、conversation（对话链接）、finding/探索图轮数派生列。
 	Tasks TasksAPI
 	// TaskDispatch 为 nil 时 POST /tasks 不注册（「新建任务」弹层的批量/定时下发）。
 	// 由 api 组件注入 *dispatch.Service（DispatchAssignment / DispatchScheduled）。

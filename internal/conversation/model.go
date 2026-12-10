@@ -79,7 +79,7 @@ type Message struct {
 const (
 	TaskStatusDispatched = "dispatched" // 任务已下发（api 入队成功后）
 	TaskStatusCompleted  = "completed"  // 认知循环自然收敛（runner）
-	TaskStatusAborted    = "aborted"    // 用户停止 / 判死（api / reaper）
+	TaskStatusAborted    = "aborted"    // 用户停止 / 运行超时 / 重投超限（api / runner / 恢复监控）
 	TaskStatusFailed     = "failed"     // 执行失败（runner failTask）
 	TaskStatusPaused     = "paused"     // 用户暂停（api，任务保持 active）
 	TaskStatusResumed    = "resumed"    // 用户继续（api，重投/原地续跑）

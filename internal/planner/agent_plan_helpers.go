@@ -110,8 +110,8 @@ func isRetriableError(err error) bool {
 // 强制重规划共用，trigger 标明来源）。
 //
 // "本轮无新计划" ≠ "任务收敛"：图上还剩东西（见 TaskStats.Outstanding）时，planner
-// 返回空只是对在途工作的等待——发布收敛会终止整个认知循环、掐断在途执行、判定与
-// 分析。只有图上什么都不剩——没有未落定的动作与假设，开着的线索与方向也都已交代——
+// 返回空只是对在途工作的等待——发布收敛会终止整个认知循环、掐断在途的执行、判定与
+// 巡查。只有图上什么都不剩——没有未落定的动作与假设，开着的线索与方向也都已交代——
 // 才是真正的收敛。剩下的只有等规划者交代的线索与方向时（收尾收回的动作在跟进的线索
 // 会重新开着），此前的结论不再成立：清掉它，下一轮立刻重新规划。剩下的只有等人批准
 // 的事时，智能体无事可做：本轮运行停驻（onParked），任务保持进行中，人的决定再唤醒
@@ -146,7 +146,7 @@ func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.Goal
 	}
 	current, err := a.graph.GoalBasis(ctx, a.taskID)
 	if err != nil {
-		// 判定失败保守不收敛（与 pendingWork 同一取向），下一轮再判
+		// 判定失败保守不收敛（与上面「还有没落定的事」同一取向），下一轮再判
 		logx.WarnUnlessCanceled(a.logger, err).Err(err).Msg("读取目标依据失败，本轮不收敛")
 		return nil
 	}

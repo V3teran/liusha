@@ -158,10 +158,9 @@ describe('kindTheme（线索与否决范围）', () => {
     expect(leadHasSpec({ ...legacy, question: 'q' })).toBe(true)
   })
 
-  it('卡片的线索徽章：开着标「线索」，关闭后标「已关闭」', () => {
-    expect(nodeChips(fact({ lead: SPEC })).lead).toEqual({ label: '线索', closed: false, detail: '', spec: SPEC })
+  it('卡片的线索标记：开着与关闭的都带三样，关闭的带上关闭类别与理由', () => {
+    expect(nodeChips(fact({ lead: SPEC })).lead).toEqual({ closed: false, detail: '', spec: SPEC })
     expect(nodeChips(fact({ lead: SPEC, lead_closed: { kind: 'dry', reason: '' } })).lead).toEqual({
-      label: '已关闭',
       closed: true,
       spec: SPEC,
       detail: '干涸',

@@ -67,19 +67,6 @@ describe('会话域 API', () => {
       expect(mockFetch).toHaveBeenCalledWith(expect.stringContaining('search=%E5%95%86%E5%9F%8E'))
     })
 
-    it('listConversations 把后端 null（Go nil slice）归一为空数组，不透传 null', async () => {
-      const mockFetch = vi.fn().mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ conversations: null, has_more: false }),
-      })
-      ;(globalThis as any).fetch = mockFetch
-
-      const result = await listConversations({ source: 'proxy' })
-
-      expect(result.conversations).toEqual([])
-      expect(result.conversations).toHaveLength(0)
-    })
-
     it('listMessages 接受 afterSeq 参数', async () => {
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,

@@ -52,10 +52,10 @@ export const STATE_META: Record<string, StateMeta> = {
   // 要做的调用比中审批规则，停下来等人决定（不由任何运行持有）
   awaiting_approval: { label: '待批准', dotClass: 'bg-status-warning' },
   completed: { label: '已完成', dotClass: 'bg-status-success' },
-  // action：执行预算耗尽；派生目标：走到头（规划者关闭，或任务结束时仍未达成）——两者都是「已穷尽」
+  // action：执行预算耗尽；派生目标：规划者以「走到头」关闭——两者都是「已穷尽」
   exhausted: { label: '已穷尽', dotClass: 'bg-status-warning' },
   failed: { label: '失败', dotClass: 'bg-status-error' },
-  // 没做完就被收回（任务结束、目标调整），不含对错判断
+  // 没做完就被收回（任务结束、目标调整），不含对错判断；方向是规划者以「放弃 / 已无必要」关闭
   aborted: { label: '已中止', dotClass: 'bg-status-neutral' },
   // 监察者或用户判定这一步不该做
   rejected: { label: '已否决', dotClass: 'bg-status-error' },
@@ -148,7 +148,7 @@ export const OBSERVATION_CATEGORY_META: Record<string, string> = {
 /* ========== 线索（事实观察上的信号） ========== */
 
 /**
- * 线索标记的颜色（卡片上沿的脊线与右上角的脚印）。亮暗两主题通用的固定色，取值以「两主题的
+ * 线索标记的颜色（卡片四边的描边与右上角的脚印）。亮暗两主题通用的固定色，取值以「两主题的
  * 画布底与卡片淡底上均 ≥3:1 图形对比度」为硬约束（浅色底 3.4、深色底 5.4）。图上的类别色与
  * 关系线都是冷色（蓝、绿、紫、青、灰），暖色里红归优先级、玫红归结果，橙色留给线索——整张图
  * 上只有线索用它。它刻意不取「跟进」线的颜色：线表达两个节点的关系，标记表达「这条路还没
@@ -355,7 +355,7 @@ export interface NodeChips {
   /** 加急（规划者标的，一轮至多一个）：空位不够时先派 */
   urgent?: true
   /** 线索（事实观察带的 lead）：卡片上的标记见 ExplorationNodeCard */
-  lead?: { label: string; closed: boolean; detail: string; spec: LeadSpec }
+  lead?: { closed: boolean; detail: string; spec: LeadSpec }
 }
 
 /** 卡片底部徽章行的取值（详情面板另有更全的展示） */
@@ -376,7 +376,7 @@ export function nodeChips(node: GraphNode): NodeChips {
   }
 
   const lead = leadMeta(node)
-  if (lead) chips.lead = { label: lead.closed ? '已关闭' : '线索', closed: lead.closed, detail: lead.detail, spec: lead.spec }
+  if (lead) chips.lead = { closed: lead.closed, detail: lead.detail, spec: lead.spec }
 
   if (node.kind === 'action' && node.urgent) chips.urgent = true
 

@@ -93,11 +93,9 @@ export interface Conversation {
 }
 
 /**
- * 会话用量合计（GET /conversations/:id/usage）
- * 权威口径：后端 SUM llm_invocation + tool_invocation（覆盖纯 tool_call 调用 + 缓存 token），
- * 非前端按 SSE 事件求和。小写键（Go gin.H DTO）。
+ * 任务的用量合计（GET /tasks/:id/usage）。权威口径：后端 SUM llm_invocation + tool_invocation
+ * （覆盖纯 tool_call 调用 + 缓存 token），非前端按 SSE 事件求和。状态与暂停见 TaskSummary。
  */
-/** 任务的用量合计（GET /tasks/:id/usage）。状态与暂停见 TaskSummary。 */
 // RoleUsage 是某一个调用方名下的用量：四个智能体，或历史压缩等不在认知循环里的调用方。
 export interface RoleUsage {
   role: string
@@ -114,7 +112,7 @@ export interface TaskUsage {
   llm_latency_ms: number // 各 LLM 调用耗时之和
   tool_calls: number
   tool_duration_ms: number // 各工具执行耗时之和
-  elapsed_ms: number // 墙钟：发起→结束（进行中到此刻），扣除续接前的停顿；子代理并发时小于上面两者之和
+  elapsed_ms: number // 墙钟：发起→结束（进行中到此刻），扣除续接前的停顿；动作与验证并行时小于上面两者之和
   by_role: RoleUsage[] // 同一批调用按调用方分开；各项之和等于上面的合计
 }
 
@@ -761,11 +759,11 @@ export interface SettingsDetail<T> {
 //   - source：direct 人工下发 / proxy 代理捕获——定时克隆（scheduled=true）同归人工下发
 //   - scheduled/schedule_id/cron：定时模板触发标记 + 来源模板 id + cron 表达式（模板删除后三者回落为非定时）
 //   - round_count：认知循环推理轮数（与对话时间线「第 N 轮」同口径；没有推理轮时回退探索图 action 节点数）
-//   - conversation_id：1 task : 1 对话 的跳转链接（旧数据可能为空）
+//   - conversation_id：1 task : 1 对话 的跳转链接（对话已删除或代理捕获没建成对话时为空）
 export interface TaskSummary {
   id: string
   goal: string // 任务目标（智能体看到的目标全文，可在运行中调整）
-  target_host: string // 目标里第一个 http(s) 目标的主机（目标的派生）
+  target_host: string // 目标的主机（目标的派生：网址优先，其次裸 IPv4 与带端口的主机名）
   status: string // active | completed | aborted
   paused: boolean // 暂停中（仅 active 有意义）
   assignment_id: string
