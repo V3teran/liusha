@@ -67,7 +67,7 @@ func TestTaskWatcher_ObservesLifecycle(t *testing.T) {
 		name     string
 		row      task.Task
 		err      error
-		stopWhy  string
+		stopWhy  StopReason
 		finished bool
 	}{
 		{"进行中", task.Task{Status: task.StatusActive}, nil, "", false},
@@ -78,12 +78,12 @@ func TestTaskWatcher_ObservesLifecycle(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var stopped string
+			var stopped StopReason
 			w := &taskWatcher{
 				taskID:  "t1",
 				tasks:   &fakeTaskReader{rows: []task.Task{tc.row}, err: tc.err},
 				runs:    runningRun(),
-				stopRun: func(reason string) { stopped = reason },
+				stopRun: func(reason StopReason) { stopped = reason },
 				logger:  zerolog.Nop(),
 			}
 			assert.Equal(t, tc.finished, w.observe(context.Background()))
@@ -105,7 +105,7 @@ func TestTaskWatcher_NotifiesGoalChange(t *testing.T) {
 		}},
 		goal:          "原目标",
 		runs:          runningRun(),
-		stopRun:       func(string) { t.Fatal("目标调整不应结束 run") },
+		stopRun:       func(StopReason) { t.Fatal("目标调整不应结束 run") },
 		onGoalChanged: func() { changes++ },
 		logger:        zerolog.Nop(),
 	}
@@ -125,12 +125,12 @@ func TestTaskWatcher_StopsWhenRunIsReclaimed(t *testing.T) {
 			{Status: task.StatusActive, Paused: true}, // 暂停中的任务只回收了 run 行
 			{Status: task.StatusAborted},              // 中断达上限：run 与任务都被恢复监控落定
 		} {
-			var stopped string
+			var stopped StopReason
 			w := &taskWatcher{
 				taskID:  "t1",
 				tasks:   &fakeTaskReader{rows: []task.Task{tk}},
 				runs:    &fakeRunReader{rows: []agentrun.Run{{ID: "r1", Status: status}}},
-				stopRun: func(reason string) { stopped = reason },
+				stopRun: func(reason StopReason) { stopped = reason },
 				logger:  zerolog.Nop(),
 			}
 			assert.True(t, w.observe(context.Background()), "run=%s task=%+v", status, tk.Status)
@@ -139,11 +139,11 @@ func TestTaskWatcher_StopsWhenRunIsReclaimed(t *testing.T) {
 	}
 
 	// 任务终态、run 行却仍在运行：照旧按任务终态收尾
-	var stopped string
+	var stopped StopReason
 	w := &taskWatcher{
 		tasks:   &fakeTaskReader{rows: []task.Task{{Status: task.StatusAborted}}},
 		runs:    runningRun(),
-		stopRun: func(reason string) { stopped = reason },
+		stopRun: func(reason StopReason) { stopped = reason },
 		logger:  zerolog.Nop(),
 	}
 	assert.True(t, w.observe(context.Background()))
@@ -154,7 +154,7 @@ func TestTaskWatcher_StopsWhenRunIsReclaimed(t *testing.T) {
 	w = &taskWatcher{
 		tasks:   &fakeTaskReader{rows: []task.Task{{Status: task.StatusActive}}},
 		runs:    &fakeRunReader{err: errors.New("db down")},
-		stopRun: func(reason string) { stopped = reason },
+		stopRun: func(reason StopReason) { stopped = reason },
 		logger:  zerolog.Nop(),
 	}
 	assert.False(t, w.observe(context.Background()))
@@ -164,14 +164,14 @@ func TestTaskWatcher_StopsWhenRunIsReclaimed(t *testing.T) {
 // run 行被回收后的下一个轮询周期内停 agents：曾有一轮 run 被判停摆并重投之后继续在进程里跑了
 // 四十分钟，与四轮后继 run 同时在同一个任务上规划。
 func TestTaskWatcher_StopsPromptlyAfterReclaim(t *testing.T) {
-	stopped := make(chan string, 1)
+	stopped := make(chan StopReason, 1)
 	runs := &fakeRunReader{rows: []agentrun.Run{{ID: "r1", Status: agentrun.StatusRunning}}}
 	w := &taskWatcher{
 		taskID:   "t1",
 		tasks:    &fakeTaskReader{rows: []task.Task{{Status: task.StatusActive}}},
 		runs:     runs,
 		interval: 5 * time.Millisecond,
-		stopRun:  func(reason string) { stopped <- reason },
+		stopRun:  func(reason StopReason) { stopped <- reason },
 		logger:   zerolog.Nop(),
 	}
 	stop := w.start(context.Background())

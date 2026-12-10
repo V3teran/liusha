@@ -35,16 +35,16 @@ type RunStateReader interface {
 // StopReasonPaused 是暂停退出的停止原因（导出供 runner 收尾分流）：
 // executeTask 据此识别——run 落 aborted、task 保持 active、目标保持 open、
 // 会话身份不回收（继续时复用）。
-const StopReasonPaused = "user_paused"
+const StopReasonPaused StopReason = "user_paused"
 
 // StopReasonTerminated 是任务终态退出的停止原因：任务行已被停止侧置为终态
 // （用户停止 / 判死），本 run 携此原因落 aborted，收尾不再写任务行。
-const StopReasonTerminated = "task_terminated"
+const StopReasonTerminated StopReason = "task_terminated"
 
 // StopReasonReclaimed 是本 run 被回收的停止原因：run 行已不是 running——恢复监控判它停摆
 // （存活心跳停止续约）并重投了后继 run，或任务暂停、终态时只回收了 run 行。本 run 携此原因
 // 退出，收尾不写 run 行与任务行，沙盒任务资源跟随后继 run（见 runner 的 executeTask）。
-const StopReasonReclaimed = "run_reclaimed"
+const StopReasonReclaimed StopReason = "run_reclaimed"
 
 // taskWatcher 轮询任务行与本 run 的行：终态、暂停或本 run 被回收即停 agents、携停止原因结束
 // 本 run；目标被调整即通知（规划者立即按新目标重规划、监察者立即复核在途动作）。通知只让
@@ -54,9 +54,9 @@ type taskWatcher struct {
 	runID         string // 本轮认知循环的 agent_run.id
 	tasks         TaskStateReader
 	runs          RunStateReader
-	goal          string              // 上次看到的目标（run 开始时的根目标）
-	stopRun       func(reason string) // 停 agents 并以 reason 结束本 run
-	onGoalChanged func()              // 目标被调整
+	goal          string                  // 上次看到的目标（run 开始时的根目标）
+	stopRun       func(reason StopReason) // 停 agents 并以 reason 结束本 run
+	onGoalChanged func()                  // 目标被调整
 	logger        zerolog.Logger
 	// interval 是轮询周期；零值取 taskWatchInterval（测试调小）。
 	interval time.Duration

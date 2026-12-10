@@ -141,7 +141,7 @@ type ToolLimits struct {
 
 // Report 是一次 run 的报告：调用方据此收尾，停止原因写入时间线终态节点。
 type Report struct {
-	StopReason string // 停止原因
+	StopReason StopReason // 停止原因
 	// GoalBasis 是收敛所依据的目标（仅自然收敛时有值）：任务以它为前置落 completed，
 	// 收敛之后目标被调整或又有了待执行动作则不结束（见 task.Store.CompleteConverged）。
 	GoalBasis explorationgraph.GoalBasis
@@ -213,7 +213,7 @@ func (d *Deps) run(ctx context.Context, taskID, conversationID string) (Report, 
 		tasks:  d.Tasks,
 		runs:   d.Runs,
 		goal:   root.Goal(),
-		stopRun: func(reason string) {
+		stopRun: func(reason StopReason) {
 			// 先登记停止原因再停 agents：停 agents 要等在途工作退出，这段时间里检测器若先按
 			// 别的结局（动作预算）结束，暂停或停止就被报成了另一种结局。
 			stack.detector.Abort(reason)
@@ -237,7 +237,7 @@ func (d *Deps) run(ctx context.Context, taskID, conversationID string) (Report, 
 		Int64("duration_ms", result.Duration.Milliseconds()).
 		Int("actions", result.Actions).
 		Int("results", result.Results).
-		Str("stop_reason", result.StopReason).
+		Str("stop_reason", string(result.StopReason)).
 		Msg("认知循环完成")
 
 	report := Report{

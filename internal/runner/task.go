@@ -103,6 +103,9 @@ func (h *Handler) executeTask(
 	report, err := loop(ctx, taskLogger, tk, p.AgentRunID, runSeq, virtualHost, p.ConversationID, installed)
 
 	exit := classifyRunExit(ctx.Err(), err, report.StopReason)
+	if exit == runExitFailed && err == nil {
+		err = fmt.Errorf("认知循环以未登记的停止原因 %q 结束", report.StopReason)
+	}
 
 	// run 无论以何种原因结束（收敛、终止、暂停、停机中断、出错），都结束本任务在沙盒里遗留
 	// 的进程与浏览器会话：续跑的 run 从探索图恢复，不依赖上一 run 的进程。先释放、再落 run
@@ -153,7 +156,7 @@ func (h *Handler) executeTask(
 		if runErr := h.AgentRuns.SetAborted(doneCtx, p.AgentRunID); runErr != nil {
 			taskLogger.Warn().Err(runErr).Str("agent_run_id", p.AgentRunID).Msg("停驻 run 终态回写失败（由僵尸 run 回收兜底）")
 		}
-		taskLogger.Info().Str("reason", report.StopReason).Msg("只剩等人批准的事：本轮运行停驻，任务保持进行中")
+		taskLogger.Info().Str("reason", string(report.StopReason)).Msg("只剩等人批准的事：本轮运行停驻，任务保持进行中")
 		return nil
 	}
 
@@ -234,9 +237,10 @@ func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolo
 	}
 }
 
-// completeTask 按停止原因落 completed，返回记下的结束原因：规划收敛以收敛依据为前置（依据失效返回
-// task.ErrStaleConvergence），规划者的说明记为结束说明；动作预算用尽则无条件完成——预算是硬上限，结束原因记为 budget，
-// 账上剩下的如实留在结算里。
+// completeTask 按停止原因落 completed（只有收敛与动作预算用尽走到这里，见 classifyRunExit），
+// 返回记下的结束原因：规划收敛以收敛依据为前置（依据失效返回 task.ErrStaleConvergence），规划者的
+// 说明记为结束说明；动作预算用尽则无条件完成——预算是硬上限，结束原因记为 budget，账上剩下的
+// 如实留在结算里。
 func (h *Handler) completeTask(ctx context.Context, taskID string, report cognition.Report) (task.Ending, error) {
 	if report.StopReason == cognition.StopReasonConverged {
 		return task.EndingConverged, h.Tasks.CompleteConverged(ctx, taskID, report.GoalBasis, report.Note)
@@ -416,7 +420,9 @@ const (
 // 紧接着续接会重开任务，旧 run 迟到的收尾若再写任务行，会把刚续接的任务又终止一次。
 // 被回收优先于一切：run 行已由恢复监控落定，再写只会被拒；恰逢停机也一样，没有可写的。
 // 暂停优先于中断：两者都不动任务，暂停还要保留 paused 标记交给继续操作。
-func classifyRunExit(ctxErr, err error, stopReason string) runExit {
+// 落 completed 的停止原因逐个列出（收敛、动作预算用尽），没列到的按出错收尾：新增停止原因
+// 而忘了在这里给出去向时，任务不会被悄悄当成「预算用尽」完成。
+func classifyRunExit(ctxErr, err error, stopReason cognition.StopReason) runExit {
 	if err == nil && stopReason == cognition.StopReasonReclaimed {
 		return runExitReclaimed
 	}
@@ -440,10 +446,14 @@ func classifyRunExit(ctxErr, err error, stopReason string) runExit {
 	if err != nil {
 		return runExitFailed
 	}
-	if stopReason == cognition.StopReasonCancelled {
+	switch stopReason {
+	case cognition.StopReasonCancelled:
 		return runExitTimedOut
+	case cognition.StopReasonConverged, cognition.StopReasonActionBudget:
+		return runExitCompleted
+	default:
+		return runExitFailed
 	}
-	return runExitCompleted
 }
 
 // releaseSandbox 以 run 的名义（ID 与序号 run_seq）结束任务在沙盒里遗留的进程与浏览器会话
