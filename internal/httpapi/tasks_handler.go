@@ -205,11 +205,12 @@ func createTasksHandler(api TaskDispatchAPI) gin.HandlerFunc {
 				respondErr(c, http.StatusInternalServerError, err) // 目标超长、场景不可用、模型未配置由 respondErr 收敛为 400
 				return
 			}
+			// 此刻只建了模板，一个任务都没建：响应里不带 task_count。同一个名字在下面的立即下发里
+			// 指「建了几个任务」，这里若带上模板里几条目标，读的人会以为任务已经建出来了。
 			c.JSON(http.StatusCreated, gin.H{
 				"scheduled":   true,
 				"schedule_id": scheduleID,
 				"next_run_at": nextRunAt,
-				"task_count":  len(briefs),
 			})
 			return
 		}

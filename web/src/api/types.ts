@@ -840,15 +840,16 @@ export interface TaskCreateRequest {
   constraints?: string // 批次约束：这一批任务要守住的边界（空 = 只遵守通用约束）
 }
 
-// TaskCreateResponse 两种形态按 scheduled 分流。
-export interface TaskCreateResponse {
-  scheduled: boolean
-  assignment_id?: string // 立即下发：批次 id
-  tasks?: { task_id: string; conversation_id: string }[]
-  task_count: number
-  schedule_id?: string // 定时：模板 id
-  next_run_at?: string // 定时：首次触发时间
-}
+// TaskCreateResponse 两种形态按 scheduled 分流，不合并成一个全是可选字段的结构：定时下发只建模板，
+// 此刻一个任务都没建，没有任务数与任务清单（曾经也带 task_count = 模板里几条目标，读的人以为任务已经建出来了）。
+export type TaskCreateResponse =
+  | { scheduled: true; schedule_id: string; next_run_at: string } // 定时：模板 id + 首次触发时间
+  | {
+      scheduled: false
+      assignment_id: string // 立即下发：批次 id
+      task_count: number // 建了几个任务
+      tasks: { task_id: string; conversation_id: string }[]
+    }
 
 // ── 日志查看 ─────────────────────────────────────────────────────────────
 
