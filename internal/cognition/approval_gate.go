@@ -63,8 +63,9 @@ func (g *approvalGate) interceptor() registry.Interceptor {
 			ops = []registry.Operation{op}
 		}
 		if err != nil {
-			// 参数取不出来，工具自己也执行不了：交给它按自己的写法报错
-			return next(ctx, tool, args)
+			// 参数取不出操作就比不了规则：这次调用不做。不交给工具自己报错——那要靠工具与门对参数
+			// 的解析始终一致，哪天工具宽容了一种门解不开的写法，这里就成了绕过审批的口子。
+			return registry.ToolResult{Error: fmt.Sprintf("这次调用没有执行：参数解析失败（%v）。", err)}, nil
 		}
 		a, err := g.gate.Assess(ctx, ops)
 		if err != nil {

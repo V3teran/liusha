@@ -219,9 +219,11 @@ func TestApprovalGateInterceptor(t *testing.T) {
 		}
 	})
 
-	t.Run("参数取不出操作：交给工具自己报错", func(t *testing.T) {
-		_, runs := callThrough(t, gateWithHistory(), constants.AgentCodeExecutor, actingEcho{}, `[1]`)
-		assert.EqualValues(t, 1, runs)
+	// 取不出操作就比不了规则：不做，也不交给工具自己报错（工具若宽容了门解不开的写法，就绕过了审批）
+	t.Run("参数取不出操作：不做", func(t *testing.T) {
+		res, runs := callThrough(t, gateWithHistory(), constants.AgentCodeExecutor, actingEcho{}, `[1]`)
+		assert.Zero(t, runs)
+		assert.Contains(t, res.Error, "参数解析失败")
 	})
 }
 
