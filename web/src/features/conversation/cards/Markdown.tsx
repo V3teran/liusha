@@ -1,5 +1,5 @@
 import { renderMarkdown } from '@/lib/markdown'
-import { onMarkdownClick } from '@/hooks/useCodeCopy'
+import { onMarkdownClick } from '@/lib/markdownCopy'
 import { cn } from '@/lib/utils'
 
 interface MarkdownProps {

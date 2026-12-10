@@ -2,22 +2,20 @@ import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { X } from 'lucide-react'
 import { errorText } from '@/api/client'
-import type { ApprovalItem } from '@/api/governance'
 import { PageHeader } from '@/components/PageHeader'
 import { FilterBar } from '@/components/FilterBar'
-import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
-import { FormDialog } from '@/components/ui/FormDialog'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { PaginationToolbar } from '@/components/ui/PaginationToolbar'
 import { Switch } from '@/components/ui/Switch'
 import { Select } from '@/components/ui/Select'
-import { TEXTAREA_CLASS } from '@/components/ui/control'
 import { toast } from '@/components/ui/toast'
-import { ApprovalPanel, isActionable } from '@/features/governance/ApprovalPanel'
 import { useApprovalNotificationsEnabled } from '@/features/governance/approvalNotifications'
-import { useApprovals, useDecideApproval } from '@/features/governance/useGovernanceQueries'
+import { isActionable } from '@/features/governance/ApprovalPanel'
+import { ApprovalRow } from '@/features/governance/ApprovalRow'
+import { BatchApprove } from '@/features/governance/BatchApprove'
+import { useApprovals } from '@/features/governance/useGovernanceQueries'
 import { useTaskDetail } from '@/features/tasks/useTaskQueries'
 
 // 「审批」页（/approvals）：执行者、评估者对外做事时比中审批规则被拦下的调用汇总在这里，跨任务
@@ -162,93 +160,5 @@ export function ApprovalsPage() {
         </div>
       </div>
     </div>
-  )
-}
-
-function ApprovalRow({
-  approval: a,
-  selectable,
-  checked,
-  onCheck,
-}: {
-  approval: ApprovalItem
-  // 勾选只为「批准所选」服务：只有列着要人批准的页签才有它（「全部」里勾了也没有去处）
-  selectable: boolean
-  checked: boolean
-  onCheck: (on: boolean) => void
-}) {
-  const pickable = selectable && isActionable(a)
-  return (
-    <article aria-label={`审批 ${a.rule_code}`} className="flex gap-3 rounded-lg border border-border bg-surface px-4 py-3">
-      {pickable && (
-        <input
-          type="checkbox"
-          className="mt-1 h-4 w-4 flex-shrink-0 accent-[var(--accent)]"
-          aria-label={`选中审批 ${a.rule_code}：${a.instruction || a.statement || a.task_goal}`}
-          checked={checked}
-          onChange={(e) => onCheck(e.target.checked)}
-        />
-      )}
-      <ApprovalPanel approval={a} showTask className="min-w-0 flex-1" />
-    </article>
-  )
-}
-
-/** 批准所选：逐条提交，同一条批注交给每一个被拦下的智能体。没能批准的留下原因（多半是已被处理或已收回）。 */
-function BatchApprove({ ids, onDone }: { ids: string[]; onDone: () => void }) {
-  const decide = useDecideApproval()
-  const [open, setOpen] = useState(false)
-  const [note, setNote] = useState('')
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string>()
-  const submit = async () => {
-    setPending(true)
-    setError(undefined)
-    let failed = 0
-    let firstReason = ''
-    for (const id of ids) {
-      try {
-        await decide.mutateAsync({ id, decision: 'approve', note: note.trim() })
-      } catch (e) {
-        failed++
-        if (!firstReason) firstReason = errorText(e, '批准失败')
-      }
-    }
-    setPending(false)
-    if (failed > 0) {
-      setError(
-        failed === ids.length
-          ? `${failed} 条都没能批准：${firstReason}`
-          : `${failed} 条没能批准，其余已批准。原因：${firstReason}`,
-      )
-      return
-    }
-    toast.success(`已批准 ${ids.length} 条`)
-    setOpen(false)
-    setNote('')
-    onDone()
-  }
-  return (
-    <>
-      <Button size="sm" variant="ghost" disabled={ids.length === 0} onClick={() => setOpen(true)}>
-        批准所选{ids.length > 0 ? `（${ids.length}）` : ''}
-      </Button>
-      <FormDialog
-        open={open}
-        onOpenChange={(next) => !next && setOpen(false)}
-        title={`批准 ${ids.length} 条审批`}
-        description="系统逐条执行被拦下的调用，智能体接着做。本任务里同样的操作不再问。"
-        submitLabel="确认批准"
-        canSubmit={ids.length > 0}
-        pending={pending}
-        error={error}
-        onSubmit={() => void submit()}
-      >
-        <label className="flex flex-col gap-1.5 text-xs font-medium text-text-secondary">
-          批注（可选）
-          <textarea className={TEXTAREA_CLASS} rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} />
-        </label>
-      </FormDialog>
-    </>
   )
 }

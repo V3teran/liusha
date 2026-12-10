@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { onMarkdownClick } from './useCodeCopy'
+import { onMarkdownClick } from './markdownCopy'
 
 function mkEvent(target: HTMLElement): React.MouseEvent {
   return {

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { openEventStream } from './useEventStream'
+import { openEventStream } from './eventStream'
 import { useConversationStore } from '@/stores/conversation'
 
 // Mock EventSource，模拟浏览器 API（含 addEventListener / onopen / onerror）。
@@ -29,7 +29,7 @@ class MockES {
 // flush 等一个宏任务轮，保险起见让断言落在渲染之后。
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
-describe('useEventStream', () => {
+describe('openEventStream', () => {
   beforeEach(() => {
     useConversationStore.getState().reset()
     vi.stubGlobal('EventSource', MockES as unknown as typeof EventSource)

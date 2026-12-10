@@ -110,7 +110,7 @@ const CODE_CHECK_ICON =
 // wrapBlocks 用 DOMParser 改写两类块（注入路径在 DOMPurify 消毒之后）：
 //   - <pre><code> 包进 .code-block 容器 + 注入复制按钮。按钮纯图标（与全局 CopyButton 同一形态，
 //     提示走 title/aria-label），悬浮代码块右上角；不带内联 handler（CSP 友好），复制逻辑由
-//     markdown 容器的事件委托处理（见 useCodeCopy）。
+//     markdown 容器的事件委托处理（见 markdownCopy.ts）。
 //   - <table> 包进 .table-scroll 横向滚动容器（见 markdown.css）。
 // 两种滚动区（长行的 pre、宽表格的容器）都可聚焦：键盘才能滚动横向溢出的内容（WCAG 2.1.1）。
 function wrapBlocks(html: string): string {

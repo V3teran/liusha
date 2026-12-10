@@ -7,11 +7,12 @@ import {
   patchAgent,
   resetAgent,
 } from '@/api/config'
-import type { AgentDetail, AgentListItem, SkillListItem, Tool } from '@/api/types'
+import type { AgentDetail, SkillListItem, Tool } from '@/api/types'
 import { Badge } from '@/components/ui/Badge'
 import { AutoTextarea } from '@/components/ui/AutoTextarea'
 import { INPUT_CLASS, NUMBER_INPUT_CLASS } from '@/components/ui/control'
 import { Select } from '@/components/ui/Select'
+import { AgentMeta } from '@/features/config/AgentMeta'
 import { ConfigDrawer, Field } from '@/features/config/ConfigDrawer'
 import { ConfigListShell, ConfigRow } from '@/features/config/ConfigListShell'
 import { OverrideStatus } from '@/features/config/OverrideStatus'
@@ -27,7 +28,7 @@ import {
 import { useAgentsPagedList } from '@/features/config/useConfigQueries'
 import { useDirtyDraft } from '@/hooks/useDirtyDraft'
 import { agentProfile } from '@/lib/agentColor'
-import { COMPLEXITY_GROUPS, groupMeta } from '@/features/model/roles'
+import { COMPLEXITY_GROUPS } from '@/features/model/roles'
 import { toggleAll, toggleChecked } from '@/lib/override'
 import { toast } from '@/components/ui/toast'
 import { confirmAction, confirmDiscard } from '@/components/ui/confirm'
@@ -378,32 +379,5 @@ export function AgentsPage() {
         }
       />
     </>
-  )
-}
-
-// 名单字段的规模：含「*」即全部（含以后新增），否则为成员数。
-function listSize(list: string[]): string {
-  return list.includes('*') ? '全部' : String(list.length)
-}
-
-// AgentMeta 是智能体卡片底部的配置概要：推理档位、可用工具与技能规模、每轮最多步数——
-// 不打开抽屉就能横向比较四个智能体的装配差异。
-function AgentMeta({ agent }: { agent: AgentListItem }) {
-  const items: [string, string][] = [
-    ['档位', groupMeta(agent.complexity || 'medium').label],
-    ['内部工具', listSize(agent.function_tools)],
-    ['外部工具', listSize(agent.cli_tools)],
-    ['技能', listSize(agent.skills)],
-    ['每轮步数', agent.max_iterations > 0 ? `至多 ${agent.max_iterations}` : '不限'],
-  ]
-  return (
-    <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-      {items.map(([k, v]) => (
-        <div key={k} className="flex items-baseline gap-1.5">
-          <dt className="text-text-tertiary">{k}</dt>
-          <dd className="font-medium tabular-nums text-text">{v}</dd>
-        </div>
-      ))}
-    </dl>
   )
 }

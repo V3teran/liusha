@@ -8,7 +8,7 @@ import { conversationKeys } from './useConversationQueries'
 import { useConversationStore } from '@/stores/conversation'
 import * as apiClient from '@/api/conversations'
 import * as tasksClient from '@/api/tasks'
-import * as sseHook from '@/hooks/useEventStream'
+import * as sseHook from '@/features/conversation/eventStream'
 import { ApiError } from '@/api/client'
 import type { Conversation, TaskSummary, TaskUsage } from '@/api/types'
 
@@ -25,7 +25,7 @@ vi.mock('@/api/tasks', () => ({
   getTaskUsage: vi.fn(),
 }))
 
-vi.mock('@/hooks/useEventStream', () => ({
+vi.mock('@/features/conversation/eventStream', () => ({
   openEventStream: vi.fn(() => ({ close: vi.fn() })),
 }))
 
