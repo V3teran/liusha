@@ -258,22 +258,28 @@ type agentConfigs struct {
 }
 
 // loadAgentConfigs 经 cfgStore 读四个 agent 的生效配置（用户层走三级缓存），工具名单收窄到
-// 当前环境可用的部分；读失败降级为空配置（章程为空，ReAct 启动即报错）。
-func (d *Deps) loadAgentConfigs(ctx context.Context) agentConfigs {
+// 当前环境可用的部分。读失败这一轮不开始，带着原错误交回：此前降级成空配置接着跑，章程为空
+// 的规划者按冷却撞满十次（约十一分钟）才终止、监察者每次评估都失败，任务最后以「章程为空」结束，
+// 真正的原因（库读失败）只留在一条告警日志里。
+func (d *Deps) loadAgentConfigs(ctx context.Context) (agentConfigs, error) {
+	var firstErr error
 	getCfg := func(code string) agent.Agent {
 		cfg, err := d.CfgStore.Agent(ctx, code)
 		if err != nil {
-			d.Logger.Warn().Err(err).Str("code", code).Msg("加载 agent 配置失败，使用空配置")
+			if firstErr == nil {
+				firstErr = fmt.Errorf("读取 %s 的配置: %w", code, err)
+			}
 			return agent.Agent{Code: code}
 		}
 		return d.restrictToAvailable(cfg)
 	}
-	return agentConfigs{
+	cfgs := agentConfigs{
 		executor:  getCfg(constants.AgentCodeExecutor),
 		planner:   getCfg(constants.AgentCodePlanner),
 		evaluator: getCfg(constants.AgentCodeEvaluator),
 		monitor:   getCfg(constants.AgentCodeMonitor),
 	}
+	return cfgs, firstErr
 }
 
 // cognitionStack 是一次认知循环装配的产物：四 Agent 与完成检测器。
@@ -288,7 +294,10 @@ type cognitionStack struct {
 
 // assembleStack 装配四 Agent：配置 → 工具栈 → 各 Agent 构造器。
 func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string) (*cognitionStack, error) {
-	cfgs := d.loadAgentConfigs(ctx)
+	cfgs, err := d.loadAgentConfigs(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	// 会话思考流：四 agent 的推理增量实时进时间线（无会话时 no-op）。
 	stream := reasoning.NewStream(d.EventPublisher, d.Conversations, conversationID, d.Logger)
