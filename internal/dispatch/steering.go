@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -95,14 +96,34 @@ func requirementBody(content string) string {
 // errGoalTooLong 表示追加后任务目标超过长度契约（task.MaxGoalRunes），本次追加未写入。
 var errGoalTooLong = errors.New("追加后任务目标过长")
 
+// errStoppedAfterMessage 表示人在消息发出之后停止了任务：这条要求不追加，也不把任务重新打开。
+var errStoppedAfterMessage = errors.New("任务在这条消息之后被停止")
+
+// stoppedAfter 判定任务是不是被人在 sentAt 这一刻之后停止的（见 appendRequirement）：只认人停止，
+// 其余结束原因不算；先后按任务结束时刻与消息落库时刻比，两者都是数据库时钟。sentAt 为零
+// （没有对应的消息）不判。
+func stoppedAfter(tk task.Task, sentAt time.Time) bool {
+	return !sentAt.IsZero() &&
+		tk.Ending == task.EndingStopped && tk.EndedAt != nil && !tk.EndedAt.Before(sentAt)
+}
+
 // appendRequirement 把对话里要执行的消息（连同附件清单）以「补充要求：…」追加到任务目标
 // 末尾——与调整目标同一语义（撤回尚未开始的规划动作、回执与变更同事务）：
 //   - 任务进行中（含暂停中）：原地追加，暂停保持；运行中的循环由任务行监视感知目标变化；
-//   - 任务已结束：同一事务里重开任务并追加，提交后起新一轮 run 从探索图续跑。
-func (s *Service) appendRequirement(ctx context.Context, taskID, content string, attachments []attachment.Ref, userMsgSeq int64) error {
+//   - 任务已结束：同一事务里重开任务并追加，提交后起新一轮 run 从探索图续跑；
+//   - 任务是被人在这条消息之后停止的：什么都不写，返回 errStoppedAfterMessage。消息的意图
+//     判定是异步的（见 dispatchFollowUp），人发出消息、几秒内又点了停止时，追加落在停止
+//     之后——不设这一条，慢一拍的追加会把刚停下的任务重新打开接着跑。
+//
+// sentAt 是这条消息落库的时刻。判定做两次：搬附件之前先按不锁行的读判一次（注定不追加的
+// 消息不为它搬附件），锁住任务行之后终判。
+func (s *Service) appendRequirement(ctx context.Context, taskID, content string, attachments []attachment.Ref, userMsgSeq int64, sentAt time.Time) error {
 	tk, err := s.Tasks.GetByID(ctx, taskID)
 	if err != nil {
 		return fmt.Errorf("read task: %w", err)
+	}
+	if stoppedAfter(tk, sentAt) {
+		return errStoppedAfterMessage
 	}
 	addition := requirementPrefix + requirementBody(content)
 	// 先按现有目标预判长度，避免为注定被拒的追加搬动附件；事务内按锁定时的目标终判。
@@ -124,6 +145,9 @@ func (s *Service) appendRequirement(ctx context.Context, taskID, content string,
 		locked, err := task.Lock(ctx, tx, taskID)
 		if err != nil {
 			return nil, err
+		}
+		if stoppedAfter(locked, sentAt) {
+			return nil, errStoppedAfterMessage
 		}
 		goal := locked.Goal + "\n\n" + addition
 		if len([]rune(goal)) > task.MaxGoalRunes {

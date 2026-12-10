@@ -573,7 +573,7 @@ func (s *Service) HandleMessage(ctx context.Context, conversationID, content str
 	if err != nil {
 		return "", err
 	}
-	go s.dispatchFollowUp(conversationID, fetched.TaskID, content, attachments, msg.Seq, sc) //nolint:gosec // G118：分发独立于请求生命周期
+	go s.dispatchFollowUp(conversationID, fetched.TaskID, content, attachments, msg.Seq, msg.CreatedAt, sc) //nolint:gosec // G118：分发独立于请求生命周期
 	return "accepted", nil
 }
 
@@ -581,7 +581,8 @@ func (s *Service) HandleMessage(ctx context.Context, conversationID, content str
 // 独立于请求生命周期（请求 ctx 会随响应返回被取消，不能用于 LLM/落库）。
 // attachments 随消息元数据已落库；分流到这里只决定它们的去向——
 // qa/chat 内联小文本进回答 prompt，action 随下发 / 追加要求收口进任务 inbox。
-func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attachments []attachment.Ref, userMsgSeq int64, sc *task.Scenario) {
+// sentAt 是这条消息落库的时刻：追加要求时据此判「人是不是在消息之后停了任务」（见 appendRequirement）。
+func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attachments []attachment.Ref, userMsgSeq int64, sentAt time.Time, sc *task.Scenario) {
 	ctx, cancel := context.WithTimeout(withConversation(context.Background(), conversationID), dispatchAnswerTimeout)
 	defer cancel()
 
@@ -629,7 +630,12 @@ func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attac
 	}
 	if isAction {
 		// 要执行的消息是对目标的补充：追加到任务目标（进行中原地生效，已结束则重开续接）。
-		if err := s.appendRequirement(ctx, taskID, content, attachments, userMsgSeq); err != nil {
+		if err := s.appendRequirement(ctx, taskID, content, attachments, userMsgSeq, sentAt); err != nil {
+			if errors.Is(err, errStoppedAfterMessage) {
+				// 人的两个动作的先后，不是故障：停止是更晚的决定，这条要求让位。
+				s.publishNotice(ctx, conversationID, "（任务在这条消息之后被停止，本条要求没有追加；要继续请重新发送）")
+				return
+			}
 			chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("追加任务要求失败")
 			if errors.Is(err, errGoalTooLong) {
 				s.publishNotice(ctx, conversationID, fmt.Sprintf("（追加后任务目标超过 %d 字上限，本条要求未写入；请精简后重发）", task.MaxGoalRunes))
