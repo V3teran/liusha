@@ -79,11 +79,15 @@ type Message struct {
 const (
 	TaskStatusDispatched = "dispatched" // 任务已下发（api 入队成功后）
 	TaskStatusCompleted  = "completed"  // 认知循环自然收敛（runner）
-	TaskStatusAborted    = "aborted"    // 用户停止 / 判死（api / reaper）
+	TaskStatusAborted    = "aborted"    // 用户停止 / 运行超时 / 重投超限（api / runner / 恢复监控）
 	TaskStatusFailed     = "failed"     // 执行失败（runner failTask）
 	TaskStatusPaused     = "paused"     // 用户暂停（api，任务保持 active）
 	TaskStatusResumed    = "resumed"    // 用户继续（api，重投/原地续跑）
 )
+
+// TaskDispatchedSummary 是「任务已下发」节点的说明：人工、定时、代理捕获三种下发同一个说法——
+// 时间线上一个任务从哪里开始，不因下发来源而缺这一个节点。
+const TaskDispatchedSummary = "任务已下发，智能体启动中…"
 
 // 运行中引导的回执（metadata.kind = steering，op 区分操作）：人在任务运行中修正方向的
 // 记录。消息正文是实际写入的内容（新目标全文 / 指派的指令 / 否决原因）。
@@ -129,11 +133,16 @@ const (
 // rule_code, rule_name}。卡片只引用审批，状态（待批准 / 已批准 / 已驳回 / 已收回）由前端按审批 ID
 // 现取——时间线消息写入后不改，决定另以回执记下。
 func ApprovalMeta(approvalID, requestedBy, nodeID, ruleCode, ruleName string) json.RawMessage {
-	b, _ := json.Marshal(map[string]any{
+	b, _ := json.Marshal(ApprovalMetaFields(approvalID, requestedBy, nodeID, ruleCode, ruleName))
+	return b
+}
+
+// ApprovalMetaFields 是 ApprovalMeta 的字段（时间线事件出口直接收 map，不必序列化再解回来）。
+func ApprovalMetaFields(approvalID, requestedBy, nodeID, ruleCode, ruleName string) map[string]any {
+	return map[string]any{
 		"kind": "approval", "approval_id": approvalID, "requested_by": requestedBy, "node_id": nodeID,
 		"rule_code": ruleCode, "rule_name": ruleName,
-	})
-	return b
+	}
 }
 
 // TaskStatusMeta 构造时间线任务状态节点的 metadata（单一契约源，五处迁移写者共用）：

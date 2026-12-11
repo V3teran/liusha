@@ -1,17 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  deletePromptArchive,
   getAgent,
   listSkillCandidates,
   listToolCandidates,
   patchAgent,
   resetAgent,
 } from '@/api/config'
-import type { AgentDetail, AgentListItem, SkillListItem, Tool } from '@/api/types'
+import type { AgentDetail, SkillListItem, Tool } from '@/api/types'
 import { Badge } from '@/components/ui/Badge'
 import { AutoTextarea } from '@/components/ui/AutoTextarea'
 import { INPUT_CLASS, NUMBER_INPUT_CLASS } from '@/components/ui/control'
 import { Select } from '@/components/ui/Select'
+import { AgentMeta } from '@/features/config/AgentMeta'
 import { ConfigDrawer, Field } from '@/features/config/ConfigDrawer'
 import { ConfigListShell, ConfigRow } from '@/features/config/ConfigListShell'
 import { OverrideStatus } from '@/features/config/OverrideStatus'
@@ -27,10 +27,11 @@ import {
 import { useAgentsPagedList } from '@/features/config/useConfigQueries'
 import { useDirtyDraft } from '@/hooks/useDirtyDraft'
 import { agentProfile } from '@/lib/agentColor'
-import { COMPLEXITY_GROUPS, groupMeta } from '@/features/model/roles'
+import { COMPLEXITY_GROUPS } from '@/features/model/roles'
 import { toggleAll, toggleChecked } from '@/lib/override'
 import { toast } from '@/components/ui/toast'
 import { confirmAction, confirmDiscard } from '@/components/ui/confirm'
+import { errorText } from '@/api/client'
 
 // 智能体页（/agents）：四个固定角色。出厂配置随程序发布，这里编辑的是用户自定义：
 // 章程、调度摘要、每轮最多步数、档位与三份白名单。保存只提交改动的字段；与出厂相同的值不算
@@ -84,7 +85,7 @@ export function AgentsPage() {
       .then((d) => {
         if (openCodeRef.current === code) setDetail(d)
       })
-      .catch((e: unknown) => toast.error(e instanceof Error ? e.message : '加载失败'))
+      .catch((e: unknown) => toast.error(errorText(e, '加载失败')))
   }
 
   // 详情与候选目录都就绪后才生成草稿：「全部」模式要按目录全集展开勾选项。
@@ -111,7 +112,7 @@ export function AgentsPage() {
       closeDrawer()
       reload()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '保存失败')
+      toast.error(errorText(e, '保存失败'))
     } finally {
       setSaving(false)
     }
@@ -137,27 +138,9 @@ export function AgentsPage() {
       setDetail(fresh)
       rebase(newBaseline, (cur) => (field ? rebaseDraft(baseline, cur, newBaseline, field) : newBaseline))
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '恢复失败')
+      toast.error(errorText(e, '恢复失败'))
     } finally {
       setResetting(null)
-    }
-  }
-
-  const onDismissArchive = async () => {
-    if (!detail) return
-    const ok = await confirmAction({
-      title: '删除提示词归档',
-      message: '确认已对照处理升级前的提示词？归档删除后无法找回。',
-      confirmLabel: '确认删除',
-      danger: true,
-    })
-    if (!ok) return
-    try {
-      await deletePromptArchive(detail.agent.code)
-      setDetail({ ...detail, prompt_archive: null })
-      reload()
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '删除失败')
     }
   }
 
@@ -234,7 +217,6 @@ export function AgentsPage() {
               onClick={() => openAgent(h.code)}
               right={
                 <div className="flex items-center gap-2">
-                  {h.has_prompt_archive && <Badge variant="outline">待处理的旧提示词</Badge>}
                   {h.customized.length > 0 && <Badge variant="outline">已自定义 {h.customized.length} 项</Badge>}
                 </div>
               }
@@ -312,30 +294,6 @@ export function AgentsPage() {
                   label: '章程',
                   content: (
                     <div className="flex flex-col gap-3">
-                      {detail.prompt_archive && (
-                        <section
-                          aria-label="升级前的自定义提示词"
-                          className="rounded-md border border-status-warning/50 bg-status-warning/5 px-3 py-2 text-xs"
-                        >
-                          <p className="text-text">
-                            升级前你自定义过这个智能体的提示词。新版把提示词拆成了可自定义的「章程」与随程序固定的
-                            「输出契约」，旧的整份提示词无法自动拆分，原文已归档。请对照后决定是否把其中的修改重新写进章程。
-                          </p>
-                          <details className="mt-2">
-                            <summary className="cursor-pointer text-text-secondary">查看归档原文</summary>
-                            <pre className="mt-1 whitespace-pre-wrap break-words rounded border border-border bg-background p-2 font-mono">
-                              {detail.prompt_archive.prompt}
-                            </pre>
-                          </details>
-                          <button
-                            type="button"
-                            className="mt-2 text-text-secondary underline-offset-2 hover:text-accent hover:underline"
-                            onClick={() => void onDismissArchive()}
-                          >
-                            我已处理，删除归档
-                          </button>
-                        </section>
-                      )}
                       {status('charter', true)}
                       <AutoTextarea
                         aria-label="章程"
@@ -378,32 +336,5 @@ export function AgentsPage() {
         }
       />
     </>
-  )
-}
-
-// 名单字段的规模：含「*」即全部（含以后新增），否则为成员数。
-function listSize(list: string[]): string {
-  return list.includes('*') ? '全部' : String(list.length)
-}
-
-// AgentMeta 是智能体卡片底部的配置概要：推理档位、可用工具与技能规模、每轮最多步数——
-// 不打开抽屉就能横向比较四个智能体的装配差异。
-function AgentMeta({ agent }: { agent: AgentListItem }) {
-  const items: [string, string][] = [
-    ['档位', groupMeta(agent.complexity || 'medium').label],
-    ['内部工具', listSize(agent.function_tools)],
-    ['外部工具', listSize(agent.cli_tools)],
-    ['技能', listSize(agent.skills)],
-    ['每轮步数', agent.max_iterations > 0 ? `至多 ${agent.max_iterations}` : '不限'],
-  ]
-  return (
-    <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-      {items.map(([k, v]) => (
-        <div key={k} className="flex items-baseline gap-1.5">
-          <dt className="text-text-tertiary">{k}</dt>
-          <dd className="font-medium tabular-nums text-text">{v}</dd>
-        </div>
-      ))}
-    </dl>
   )
 }

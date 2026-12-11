@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -471,11 +472,11 @@ func (t *DecisionPublishTool) Schema() json.RawMessage {
 			"evidence_ids": {
 				"type": "array",
 				"items": {"type": "string"},
-				"description": "支撑判断的节点 ID（动作、假设、结果），至少一个，取自本轮 task_survey 的态势"
+				"description": "支撑判断的节点 ID（动作、假设、结果），至少一个，取自本轮 task_survey 的态势。填完整编号，或编号开头至少 8 位"
 			},
 			"action_id": {
 				"type": "string",
-				"description": "被否决动作的 ID（reject_action 必填）"
+				"description": "被否决动作的 ID（reject_action 必填）。填完整编号，或编号开头至少 8 位"
 			},
 			"constraint": {
 				"type": "string",
@@ -497,13 +498,13 @@ func (t *DecisionPublishTool) Execute(ctx context.Context, args json.RawMessage)
 		return registry.ToolResult{Error: fmt.Sprintf("invalid arguments: %v", err)}, nil
 	}
 	seen := lastSeen(ctx)
-	if msg := t.validate(ctx, decision, seen); msg != "" {
+	if msg := t.validate(ctx, &decision, seen); msg != "" {
 		return registry.ToolResult{Error: msg}, nil
 	}
 
 	switch decision.Type {
 	case DecisionRejectAction:
-		if msg := t.rejectAction(ctx, decision); msg != "" {
+		if msg := t.rejectAction(ctx, &decision); msg != "" {
 			return registry.ToolResult{Error: msg}, nil
 		}
 	case DecisionRequestReplan:
@@ -523,12 +524,21 @@ func (t *DecisionPublishTool) Execute(ctx context.Context, args json.RawMessage)
 }
 
 // rejectAction 落一次否决，返回给模型的拒绝说明（空 = 已生效）。用户指派的动作是人的
-// 明确意图，监察者无权否决——只有用户自己能否决它。
-func (t *DecisionPublishTool) rejectAction(ctx context.Context, decision Decision) string {
-	node, err := t.graph.GetNode(ctx, decision.ActionID)
-	if err != nil || node.TaskID != t.taskID || node.Kind != core.KindAction {
-		return fmt.Sprintf("reject_action 拒绝：%s 不是本任务的动作", decision.ActionID)
+// 明确意图，监察者无权否决——只有用户能否决它。被否决的动作按完整编号解析并写回决策
+// （见 validate）。
+func (t *DecisionPublishTool) rejectAction(ctx context.Context, decision *Decision) string {
+	ref := decision.ActionID
+	node, err := t.graph.NodeByRef(ctx, t.taskID, ref)
+	if err != nil {
+		if errors.Is(err, explorationgraph.ErrNodeNotInTask) || errors.Is(err, explorationgraph.ErrNodeRefAmbiguous) {
+			return fmt.Sprintf("reject_action 拒绝：%s 不是本任务的动作", ref)
+		}
+		return fmt.Sprintf("reject_action 失败：%v", err)
 	}
+	if node.Kind != core.KindAction {
+		return fmt.Sprintf("reject_action 拒绝：%s 不是本任务的动作", ref)
+	}
+	decision.ActionID = node.ID
 	if node.SourceType == explorationgraph.SourceUser {
 		return fmt.Sprintf("reject_action 拒绝：动作 %s 是用户指派的，只有用户能否决", decision.ActionID)
 	}
@@ -570,8 +580,10 @@ func rejectionScope(problem string) explorationgraph.RejectScope {
 }
 
 // validate 校验决策有据可依，返回给模型的拒绝说明（空 = 可以生效）：本轮看过全局态势、
-// 指明了这种决策可针对的问题类别、引用了本任务里真实存在的证据节点。
-func (t *DecisionPublishTool) validate(ctx context.Context, d Decision, seen *explorationgraph.Surface) string {
+// 指明了这种决策可针对的问题类别、引用了本任务里真实存在的证据节点。模型引用节点时常只写编号的
+// 开头（见 explorationgraph.NodeByRef）：解析得出节点的证据，编号在这里换成完整编号——它要写进
+// 否决理由与重规划请求。
+func (t *DecisionPublishTool) validate(ctx context.Context, d *Decision, seen *explorationgraph.Surface) string {
 	problems, ok := decisionProblems[d.Type]
 	if !ok {
 		return "type must be reject_action or request_replan"
@@ -593,11 +605,12 @@ func (t *DecisionPublishTool) validate(ctx context.Context, d Decision, seen *ex
 			return msg
 		}
 	}
-	for _, id := range d.EvidenceIDs {
-		node, err := t.graph.GetNode(ctx, id)
-		if err != nil || node.TaskID != t.taskID {
-			return fmt.Sprintf("evidence_ids 中的 %s 不是本任务的节点", id)
+	for i, id := range d.EvidenceIDs {
+		node, err := t.graph.NodeByRef(ctx, t.taskID, id)
+		if err != nil {
+			return "evidence_ids 中：" + explorationgraph.NodeRefMessage(id, err)
 		}
+		d.EvidenceIDs[i] = node.ID
 	}
 	return ""
 }

@@ -252,6 +252,10 @@ func CheckRulesTotal(after []Rule) error {
 // 上的拦截每次调用前取来比对。规则改了从下一次起生效。
 type RuleSource func(ctx context.Context) ([]Rule, error)
 
+// HistorySource 取本任务的审批（人对哪些操作批准过、驳回过）：工具链上的门比中规则时读它，评估者
+// 每次判定开始时读它来列出人驳回的操作。装配时绑定到一个任务。
+type HistorySource func(ctx context.Context) ([]Request, error)
+
 // AppliesTo 报告规则是否适用于场景为 scenario（nil = 无场景）的任务：启用，且对全部任务
 // 生效或点名了这个场景。
 func (r Rule) AppliesTo(scenario *string) bool {

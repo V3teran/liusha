@@ -49,4 +49,20 @@ func TestProducingActionPostgres(t *testing.T) {
 	}
 	_, err = store.ProducingAction(ctx, taskID, uuid.NewString())
 	assert.ErrorIs(t, err, ErrNodeNotInTask, "不存在的完整编号")
+
+	// NodeByRef：本任务里唯一的前缀解析得出节点；不是节点编号的代号（实测里模型填过 L1、审批规则的
+	// 编号 H33）、太短的前缀、别的任务的前缀解析不了，也不拿它去查库——数据库对这样的编号报
+	// 「不是合法的编号」，每次还记一条错误日志。
+	foreign := "eeeeeeee-0000-4000-8000-000000000006"
+	_, err = store.CreateNode(ctx, Node{ID: foreign, TaskID: otherTask, Kind: core.KindAction, State: &open,
+		SourceType: SourcePlanner, Content: []byte(`{"instruction":"另一个任务的动作"}`), CreatedAt: time.Now()})
+	require.NoError(t, err)
+	got, err := store.NodeByRef(ctx, taskID, " "+factID[:MinNodeRefLen+3]+" ")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, factID, got.ID)
+	for _, ref := range []string{"L1", "H33", factID[:MinNodeRefLen-1], "eeeeeeee", ""} {
+		_, err := store.NodeByRef(ctx, taskID, ref)
+		assert.ErrorIs(t, err, ErrNodeNotInTask, ref)
+	}
 }

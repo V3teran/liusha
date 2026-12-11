@@ -22,6 +22,7 @@ import { useSelectedParam } from '@/hooks/useSelectedParam'
 import { CORPUS_SOURCE_OPTIONS, corpusScopeLabel } from '@/features/corpus/corpus'
 import { ModeChip } from '@/features/corpus/ModeChip'
 import { ErrorState } from '@/components/ui/ErrorState'
+import { errorText } from '@/api/client'
 
 /** 页面的两个视图：知识条目（缺省）与检索测试，写在 URL 的 ?view=。 */
 const VIEW_RETRIEVAL = 'retrieval'
@@ -219,7 +220,7 @@ export function CorpusPage() {
             )}
             {list.isError ? (
               <ErrorState
-                message={list.error instanceof Error ? list.error.message : undefined}
+                message={errorText(list.error, '加载失败')}
                 onRetry={() => void list.refetch()}
               />
             ) : (

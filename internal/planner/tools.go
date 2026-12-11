@@ -96,7 +96,7 @@ func (t *GraphReadTool) Schema() json.RawMessage {
 		"properties": {
 			"node_id": {
 				"type": "string",
-				"description": "查看单个节点的完整详情与相邻边（填此项时忽略其余筛选参数）"
+				"description": "查看单个节点的完整详情与相邻边（填此项时忽略其余筛选参数）。填节点完整编号，或编号开头至少 8 位"
 			},
 			"kind": {
 				"type": "string",
@@ -105,7 +105,7 @@ func (t *GraphReadTool) Schema() json.RawMessage {
 			},
 			"direction_id": {
 				"type": "string",
-				"description": "按方向（派生目标 ID）筛选该方向名下的动作与观察"
+				"description": "按方向（派生目标）筛选该方向名下的动作与观察。填完整编号，或编号开头至少 8 位"
 			},
 			"include_completed": {
 				"type": "boolean",
@@ -140,6 +140,14 @@ func (t *GraphReadTool) Execute(ctx context.Context, argsJSON json.RawMessage) (
 	if id := strings.TrimSpace(input.NodeID); id != "" {
 		return t.readNodeDetail(ctx, taskID, id), nil
 	}
+	// 方向编号与节点编号同一口径：模型常只写编号的开头，先解析成完整编号再按它筛选
+	if dir := strings.TrimSpace(input.DirectionID); dir != "" {
+		dirNode, err := t.graph.NodeByRef(ctx, taskID, dir)
+		if err != nil {
+			return registry.ToolResult{Error: "direction_id：" + explorationgraph.NodeRefMessage(dir, err)}, nil
+		}
+		input.DirectionID = dirNode.ID
+	}
 	if kind := strings.ToLower(strings.TrimSpace(input.Kind)); kind != "" {
 		return t.readByKind(ctx, taskID, kind, input), nil
 	}
@@ -147,13 +155,11 @@ func (t *GraphReadTool) Execute(ctx context.Context, argsJSON json.RawMessage) (
 }
 
 // readNodeDetail 读取单个节点的完整详情与其相邻边（所属方向、认领的线索、产出的观察/结果）。
+// nodeID 是完整编号或本任务里唯一的编号开头（explorationgraph.NodeByRef）。
 func (t *GraphReadTool) readNodeDetail(ctx context.Context, taskID, nodeID string) registry.ToolResult {
-	node, err := t.graph.GetNode(ctx, nodeID)
+	node, err := t.graph.NodeByRef(ctx, taskID, nodeID)
 	if err != nil {
-		return registry.ToolResult{Error: fmt.Sprintf("读取节点 %s 失败: %v", nodeID, err)}
-	}
-	if node == nil || node.TaskID != taskID {
-		return registry.ToolResult{Error: fmt.Sprintf("节点 %s 不属于当前任务", nodeID)}
+		return registry.ToolResult{Error: explorationgraph.NodeRefMessage(nodeID, err)}
 	}
 	edges, err := t.graph.ListEdgesByTask(ctx, taskID)
 	if err != nil {
@@ -196,12 +202,12 @@ func (t *GraphReadTool) readNodeDetail(ctx context.Context, taskID, nodeID strin
 
 	var incoming, outgoing []string
 	for _, e := range edges {
-		if e.DstID == nodeID {
+		if e.DstID == node.ID {
 			if src, ok := byID[e.SrcID]; ok {
 				incoming = append(incoming, fmt.Sprintf("[%s] (%s) %s —[%s]→ 本节点", src.ID, src.Kind, compactNodeText(src), e.Rel))
 			}
 		}
-		if e.SrcID == nodeID {
+		if e.SrcID == node.ID {
 			if dst, ok := byID[e.DstID]; ok {
 				outgoing = append(outgoing, fmt.Sprintf("本节点 —[%s]→ [%s] (%s) %s", e.Rel, dst.ID, dst.Kind, compactNodeText(dst)))
 			}

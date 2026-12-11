@@ -233,8 +233,8 @@ func TestFireOne_DisabledAfterListingNotFired(t *testing.T) {
 	}
 }
 
-// 定时展开的任务与立即下发同一口径落「任务已下发」边界：时间线的任务边界、推理步数的统计
-// 都按它取（缺了它，步数统计退回到整个对话）。
+// 定时展开的任务与立即下发同一口径落「任务已下发」边界：时间线的任务边界、推理轮数的统计
+// 都按它取（缺了它，轮数统计退回到整个对话）。
 func TestFireDue_WritesDispatchedBoundary(t *testing.T) {
 	r, pool := newTestScheduler(t)
 	ctx := context.Background()

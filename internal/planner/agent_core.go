@@ -2,6 +2,7 @@ package planner
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/bus"
+	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 )
 
@@ -114,7 +116,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		graph:         cfg.Graph,
 		planner:       cfg.Planner,
 		eventBus:      cfg.EventBus,
-		logger:        cfg.Logger.With().Str("agent", "planner").Logger(),
+		logger:        cfg.Logger.With().Str("agent", constants.AgentCodePlanner).Logger(),
 		functionTools: cfg.FunctionTools,
 		actionBudget:  cfg.ActionBudget,
 		activity:      cfg.Activity,
@@ -164,7 +166,9 @@ func (a *Agent) RequestReplan(reason string, seen *explorationgraph.Surface) {
 }
 
 // planningRound 跑一轮规划，期间登记它的取消函数。被目标改写取代的那一轮不算失败：
-// 带着新目标的下一轮（重规划请求已在队列里）紧接着开始。
+// 带着新目标的下一轮（重规划请求已在队列里）紧接着开始。只认取代带来的那两种结局——被取消，
+// 或落图时发现目标已改写；同一轮里别的失败（输入超长、模型配置错误……）照常交给 planFailure，
+// 不因恰好撞上目标改写就被吞掉。
 func (a *Agent) planningRound(ctx context.Context, round func(context.Context) error) error {
 	roundCtx, cancel := context.WithCancel(ctx)
 	a.roundMu.Lock()
@@ -181,7 +185,8 @@ func (a *Agent) planningRound(ctx context.Context, round func(context.Context) e
 	a.roundMu.Lock()
 	aborted := a.roundAborted
 	a.roundMu.Unlock()
-	if aborted && err != nil {
+	if aborted && ctx.Err() == nil &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, explorationgraph.ErrGoalChanged)) {
 		a.logger.Info().Err(err).Msg("任务目标已被调整，在途的这一轮规划作废")
 		return nil
 	}

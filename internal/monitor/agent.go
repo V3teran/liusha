@@ -14,6 +14,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/allowlist"
+	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
@@ -28,7 +29,7 @@ import (
 
 // Agent 是独立的监察 Agent。
 type Agent struct {
-	thoughts     reasoning.Tap // 思考流出口（nil=不流式）
+	narrator     reasoning.Tap // 讲述者（nil = 不讲述）
 	taskID       string
 	agentRunID   string // 本轮认知循环的 agent_run.id（模型调用归属）
 	graph        *explorationgraph.Store
@@ -119,7 +120,7 @@ type Config struct {
 	Scenario      string            // 任务场景块（scenario.Render；空 = 无场景），拼在系统提示词末尾
 	Constraints   constraint.Source // 约束块（每次评估现取，拼在场景块之后；否决违反约束的动作时据此核对引用）
 	MaxIterations int               // ReAct 迭代上限（agent.max_iterations；0=不设限）
-	Thoughts      reasoning.Tap     // 思考流出口（认知循环注入；nil=不流式）
+	Narrator      reasoning.Tap     // 讲述者（认知循环注入；nil = 不讲述）
 }
 
 // New 创建 Monitor Agent 实例。
@@ -176,7 +177,7 @@ func New(cfg Config) *Agent {
 		toolOutputWindowBytes: cfg.ToolOutputWindowBytes,
 		metricsCollector:      metricsCollector,
 		readers:               readers,
-		thoughts:              cfg.Thoughts,
+		narrator:              cfg.Narrator,
 		reviewCh:              make(chan struct{}, 1),
 	}
 }
@@ -214,7 +215,7 @@ func (a *Agent) hasSupervisableWork(ctx context.Context) bool {
 // Run 周期评估主循环（ctx 取消即停止）。
 func (a *Agent) Run(ctx context.Context) error {
 	// 模型调用维度：监察调用归 task/本轮 run、角色 monitor。
-	ctx = llm.WithCallMeta(ctx, llm.CallMeta{TaskID: a.taskID, AgentRunID: a.agentRunID, Role: "monitor"})
+	ctx = llm.WithCallMeta(ctx, llm.CallMeta{TaskID: a.taskID, AgentRunID: a.agentRunID, Role: constants.AgentCodeMonitor})
 
 	a.logger.Info().Dur("interval", a.interval).Msg("monitor agent starting")
 
@@ -306,7 +307,7 @@ func (a *Agent) evaluate(ctx context.Context, reviewReasons []string) error {
 		LLMProvider:           provider,
 		MaxIterations:         a.maxIt, // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
 		Temperature:           0.3,     // 较低温度，确保稳定性
-		MessageModifierChain:  runtime.NewCompactionChain(a.contextBudget(ctx), "monitor", a.distiller, a.compactionTimeouts),
+		MessageModifierChain:  runtime.NewCompactionChain(a.contextBudget(ctx), constants.AgentCodeMonitor, a.distiller, a.compactionTimeouts),
 		ToolOutputWindowBytes: a.toolOutputWindowBytes,
 		// 监察链路按「工具+参数」指纹拦截原地打转（连续工具失败止损由 runtime 内置）。
 		MiddlewareChain: runtime.NewMiddlewareChain(
@@ -322,7 +323,7 @@ func (a *Agent) evaluate(ctx context.Context, reviewReasons []string) error {
 	}
 
 	// 运行 ReAct 循环（有思考流出口时讲述过程）
-	config.Narrator = a.thoughts
+	config.Narrator = a.narrator
 	// 每轮评估一份所见记录：决策只能基于本轮经 task_survey 看到的态势
 	// 本轮的工具过程事件与终稿带同一个轮次标识
 	ctx = reasoning.BeginRound(ctx)
@@ -330,8 +331,8 @@ func (a *Agent) evaluate(ctx context.Context, reviewReasons []string) error {
 	if err != nil {
 		return fmt.Errorf("ReAct runtime execution: %w", err)
 	}
-	if a.thoughts != nil {
-		a.thoughts.Done(ctx, reasoning.RoundOf(result))
+	if a.narrator != nil {
+		a.narrator.Done(ctx, reasoning.RoundOf(result))
 	}
 
 	a.logger.Info().

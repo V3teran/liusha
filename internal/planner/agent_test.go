@@ -14,6 +14,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
+	"github.com/V3teran/liusha/internal/framework/runtime"
 )
 
 // 动作之间没有执行依赖：先后关系由增量规划表达（前一动作的观察落图后再提出后续
@@ -133,6 +134,19 @@ func TestRequestReplan_GoalChangeAbortsInFlightRound(t *testing.T) {
 	a.roundMu.Unlock()
 	if cancel != nil {
 		t.Fatal("一轮结束后不应还登记着它的取消函数")
+	}
+}
+
+// 被取代的那一轮只吞掉取代带来的结局：同一轮里别的失败（这里是输入超长）照常交还，
+// 不因恰好撞上目标改写就被当成「被取代」吞掉——那样一个确定性的失败会被一轮轮跳过。
+func TestPlanningRound_SupersedeKeepsRealFailure(t *testing.T) {
+	a := NewAgent(AgentConfig{TaskID: "t1"})
+	err := a.planningRound(context.Background(), func(context.Context) error {
+		a.RequestReplan("任务目标已被用户调整", nil)
+		return fmt.Errorf("拼装规划输入: %w", runtime.ErrMessageTooLong)
+	})
+	if !errors.Is(err, runtime.ErrMessageTooLong) {
+		t.Fatalf("真实的失败应原样交还，实际 %v", err)
 	}
 }
 

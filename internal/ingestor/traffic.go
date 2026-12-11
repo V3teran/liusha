@@ -107,6 +107,7 @@ type Traffic struct {
 	agentStore    *traffic.AgentStore // agent 自产流量落库
 	agentRuns     *agentrun.Store     // internal 流量反查 run→task_id
 	conversations ConversationCreator // 建代理捕获 task 会话流（nil 跳过）
+	publisher     MessagePublisher    // 广播会话消息（nil 只落库不广播）
 	scenarios     ScenarioResolver    // 代理捕获任务的场景（缺省场景；nil 只用于测试：不带场景）
 	enq           *worker.Client
 	logger        zerolog.Logger
@@ -122,9 +123,15 @@ type Deps struct {
 	AgentStore    *traffic.AgentStore
 	AgentRuns     *agentrun.Store
 	Conversations ConversationCreator
+	Publisher     MessagePublisher
 	Scenarios     ScenarioResolver
 	Enqueuer      *worker.Client
 	Logger        zerolog.Logger
+}
+
+// MessagePublisher 把落库的会话消息广播给对话的实时订阅者（*convstream.Publisher 满足）。
+type MessagePublisher interface {
+	PublishMessage(ctx context.Context, conversationID string, msg any) error
 }
 
 // ScenarioResolver 返回缺省场景（*configstore.Store 满足）；它被停用或删除时为 nil。
@@ -155,6 +162,7 @@ func NewTraffic(ctx context.Context, deps Deps) (*Traffic, error) {
 		agentStore:    deps.AgentStore,
 		agentRuns:     deps.AgentRuns,
 		conversations: deps.Conversations,
+		publisher:     deps.Publisher,
 		scenarios:     deps.Scenarios,
 		enq:           deps.Enqueuer,
 		logger:        deps.Logger,
@@ -398,6 +406,9 @@ func (t *Traffic) handleExternalSnap(ctx context.Context, snap *proxy.TrafficSna
 		ResponseRaw: snap.ResponseRaw(),
 		ContentType: snap.ContentType(),
 		RespLen:     int64(len(snap.ResponseBody)),
+
+		RequestBodyTruncatedAt:  snap.RequestBodyTruncatedAt,
+		ResponseBodyTruncatedAt: snap.ResponseBodyTruncatedAt,
 	}); err != nil {
 		return fmt.Errorf("proxy_traffic 落库失败（host=%s）: %w", snap.Host, err)
 	}
@@ -495,9 +506,31 @@ func (t *Traffic) spawnProxyTask(ctx context.Context, host string) {
 		conversationLogger.Warn().Err(err).Msg("代理捕获 task 入队失败")
 		return
 	}
+	t.appendDispatched(ctx, conversationLogger, conversationID)
 	conversationLogger.Info().
 		Str("host", host).Int64("traffic", claimed).
 		Msg("代理捕获 task 已建并入 executor 队列")
+}
+
+// appendDispatched 在会话时间线落「任务已下发」节点并广播：代理捕获的任务与人工下发、定时下发
+// 同一个任务边界——时间线上它从哪里开始、轮数从哪一条数起，都按这个节点取。best-effort：落不成
+// 只缺这一个节点，不影响分析与事件落会话。
+func (t *Traffic) appendDispatched(ctx context.Context, logger zerolog.Logger, conversationID string) {
+	if conversationID == "" || t.conversations == nil {
+		return
+	}
+	msg, err := t.conversations.AppendMessage(ctx, conversationID,
+		conversation.RoleAssistant, conversation.KindEvent,
+		conversation.TaskDispatchedSummary, conversation.TaskStatusMeta(conversation.TaskStatusDispatched, nil))
+	if err != nil {
+		logger.Warn().Err(err).Msg("「任务已下发」节点落库失败")
+		return
+	}
+	if t.publisher != nil {
+		if err := t.publisher.PublishMessage(ctx, conversationID, msg); err != nil {
+			logger.Warn().Err(err).Msg("「任务已下发」节点广播失败（已落库，重连补历史可见）")
+		}
+	}
 }
 
 // reopenForBacklog 在领满一批后为该 host 的剩余流量重开窗口（见 aggregator.reopen）：

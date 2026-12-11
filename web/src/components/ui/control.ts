@@ -16,7 +16,7 @@ export type ControlSize = 'sm' | 'md'
 // 无效态：取值违反控件自身约束（min / max / step / required，用户动过之后才判定）或调用方标了
 // aria-invalid 时边框转为错误色——约束由字段自己表达，不在标签旁常驻「须 >0」之类的说明。
 const FRAME =
-  'border border-border bg-surface text-text outline-none transition-[border-color,box-shadow] duration-150 ' +
+  'border border-border bg-surface text-text outline-none transition-[border-color,box-shadow] duration-(--duration-fast) ' +
   'placeholder:text-text-tertiary hover:border-border-strong focus:border-accent focus:glow-accent ' +
   'user-invalid:border-status-error aria-[invalid=true]:border-status-error ' +
   'disabled:cursor-not-allowed disabled:opacity-60 max-sm:text-base'
@@ -42,3 +42,6 @@ export const FIELD_LABEL_CLASS = 'text-xs font-medium text-text-secondary'
 
 /** 多行文本域类名（高度由内容/调用方决定）。 */
 export const TEXTAREA_CLASS = cn(FRAME, 'w-full rounded-lg px-3 py-2 text-sm leading-relaxed')
+
+/** 列表行与全选的勾选框：16px、手型、强调色（规则页与审批页的批量操作共用）。 */
+export const CHECKBOX_CLASS = 'h-4 w-4 flex-shrink-0 cursor-pointer accent-[var(--accent)]'

@@ -1,4 +1,4 @@
-import { JumpLink, type JumpLinkSize } from '@/components/JumpLink'
+import { JumpLink, type JumpLinkSize } from './JumpLink'
 import { useTaskDetail } from '@/features/tasks/useTaskQueries'
 import { jumpContext, taskJumps, type Jump, type JumpTarget, type TaskJumpContext } from './taskJumps'
 

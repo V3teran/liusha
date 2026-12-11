@@ -30,7 +30,6 @@ type fakeConfig struct {
 	}
 	patched     override.Document
 	resetFields []string
-	archiveGone string
 	patchErr    error
 }
 
@@ -67,11 +66,6 @@ func (f *fakeConfig) ToggleAgent(_ context.Context, code, field, elem string, on
 func (f *fakeConfig) ResetAgent(_ context.Context, code string, fields ...string) (agent.Agent, error) {
 	f.resetFields = fields
 	return agent.Agent{Code: code}, nil
-}
-
-func (f *fakeConfig) DeletePromptArchive(_ context.Context, code string) error {
-	f.archiveGone = code
-	return nil
 }
 
 type fakeToolCatalog struct{ tools []toolstore.Definition }

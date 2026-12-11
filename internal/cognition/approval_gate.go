@@ -63,8 +63,9 @@ func (g *approvalGate) interceptor() registry.Interceptor {
 			ops = []registry.Operation{op}
 		}
 		if err != nil {
-			// 参数取不出来，工具自己也执行不了：交给它按自己的写法报错
-			return next(ctx, tool, args)
+			// 参数取不出操作就比不了规则：这次调用不做。不交给工具自己报错——那要靠工具与门对参数
+			// 的解析始终一致，哪天工具宽容了一种门解不开的写法，这里就成了绕过审批的口子。
+			return registry.ToolResult{Error: fmt.Sprintf("这次调用没有执行：参数解析失败（%v）。", err)}, nil
 		}
 		a, err := g.gate.Assess(ctx, ops)
 		if err != nil {
@@ -77,9 +78,6 @@ func (g *approvalGate) interceptor() registry.Interceptor {
 		case approval.Denied:
 			g.logger.Info().Str("agent", agent).Str("tool", tool.Name()).Str("approval", a.Decision.ID).
 				Msg("人驳回过这个操作，这次调用不做")
-			if agent == constants.AgentCodePlanner {
-				return registry.ToolResult{Error: plannerDeniedNote(a)}, nil
-			}
 			return registry.ToolResult{Error: approval.DeniedNote(a)}, nil
 		}
 		if agent == constants.AgentCodePlanner {
@@ -99,18 +97,8 @@ func (g *approvalGate) interceptor() registry.Interceptor {
 	}
 }
 
-// 规划者交出的是规划，不是执行结果：交还它的说明落在「排不排动作」上，执行者与评估者的说明
-// （approval.AskNote / DeniedNote）落在本次运行怎么继续上。
-
-// plannerAskNote 是规划者的调用要先经人决定时交还模型的说明：这次不做，需要它就排成动作。
+// plannerAskNote 是规划者的调用要先经人决定时交还模型的说明：只陈述发生了什么（比中了哪条规则）
+// 与系统的处置（规划不停下来等）。需要它时排成动作这一条写在规划者章程里。
 func plannerAskNote(a approval.Assessment) string {
-	return fmt.Sprintf("这次调用没有执行：%s。这个操作要先经人决定，规划不停下来等；确实需要它，就把它排成动作，"+
-		"执行时会请人决定。", a.Reason)
-}
-
-// plannerDeniedNote 是规划者的调用因人驳回过同一个操作而不执行时交还模型的说明。
-func plannerDeniedNote(a approval.Assessment) string {
-	d := a.Decision
-	return fmt.Sprintf("这次调用没有执行：人驳回过这个操作（%s「%s」），理由：%s。这是人的决定；不要换个写法去做，"+
-		"也不要排出需要它或等效操作的动作。", d.RuleCode, d.RuleName, approval.Sentence(d.Note))
+	return fmt.Sprintf("这次调用没有执行：%s。这个操作要先经人决定，规划不停下来等。", a.Reason)
 }

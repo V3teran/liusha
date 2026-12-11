@@ -75,17 +75,21 @@ func isStatePath(rel string) bool {
 	return len(segs) >= 3 && segs[2] == StateDirName
 }
 
-// isHiddenPath 报告相对路径是否落在顶层点前缀子树（附件暂存区 .staging/）。
-// 点前缀顶层目录是控制面中转层（会话消息附件的下发前落点），不是任务工件：
-// 与 state 同判——文件面（树/下载/归档）整体排除，resolve 不拒绝（下载与
-// 搬家通道仍需可达）。
-func isHiddenPath(rel string) bool {
+// IsStagingPath 报告相对路径是否落在顶层的点前缀目录。那里只有系统自己的中转层——命令执行的
+// 暂存根（.exec/）、附件暂存区（.staging/）——不是任务工件：不出现在文件树上，操作员的文件接口
+// 对它们只读（下载通道要取得到附件），新建、改写、建目录、删除只由系统自己经本包做（见 httpapi
+// 的 workspaces 路由与 ErrStagingReadOnly）。
+func IsStagingPath(rel string) bool {
 	first := rel
 	if i := strings.IndexAny(first, "/\\"); i >= 0 {
 		first = first[:i]
 	}
 	return strings.HasPrefix(first, ".")
 }
+
+// ErrStagingReadOnly 表示操作员的文件接口要往顶层的点前缀目录里写或删。此前经接口一次调用就能
+// 删掉 .exec：所有在途命令的暂存目录随之消失，正在跑的命令丢了文件、产物发布失败。
+var ErrStagingReadOnly = errors.New("顶层以点开头的目录是系统自己的工作目录（命令执行的暂存、附件的暂存），只能下载，不能新建、改写或删除")
 
 // Entry 是文件树的一个节点（Path 为相对工作区根的斜杠路径，目录带尾
 // 斜杠便于前端区分；Depth 为缩进层级）。
@@ -119,8 +123,8 @@ func (s *Store) Tree() ([]Entry, error) {
 			}
 			return nil
 		}
-		// 顶层点前缀子树（附件暂存 .staging/）同样不属文件面：整枝跳过
-		if isHiddenPath(rel) {
+		// 顶层点前缀子树（命令暂存 .exec/、附件暂存 .staging/）同样不属文件面：整枝跳过
+		if IsStagingPath(rel) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -299,7 +303,7 @@ func (s *Store) ZipTo(rel string, w io.Writer) error {
 		// 目录归档与文件树同一口径排除会话状态子树与顶层暂存区（数据保留在盘，不进交付包）：
 		// 按工作区根的路径 p 判定——按下载目录的相对路径判，归档整个批次时看到的是
 		// <任务>/state，各任务的浏览器登录态会被打进可分享的 ZIP。
-		if p != clean && (isStatePath(p) || isHiddenPath(p)) {
+		if p != clean && (isStatePath(p) || IsStagingPath(p)) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}

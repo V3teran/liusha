@@ -115,10 +115,10 @@ func TestCompletionDetector_ReportStatsFromGraph(t *testing.T) {
 func TestCompletionDetector_AbortWins(t *testing.T) {
 	d, _ := newDetector(t, 0)
 
-	d.Abort("control-plane: terminate")
+	d.Abort(StopReasonTerminated)
 	res, done := d.checkCompletion()
-	require.True(t, done, "人工中止应立即判定完成")
-	assert.Equal(t, "control-plane: terminate", res.StopReason)
+	require.True(t, done, "外部叫停应立即判定完成")
+	assert.Equal(t, StopReasonTerminated, res.StopReason)
 }
 
 // 暂停退出复用中止通道，且优先于动作预算：停止原因必须原样透传给 runner 分流。
@@ -129,6 +129,18 @@ func TestCompletionDetector_AbortCarriesPauseReason(t *testing.T) {
 
 	res, done := d.checkCompletion()
 	require.True(t, done)
+	assert.Equal(t, StopReasonPaused, res.StopReason)
+}
+
+// 叫停与 ctx 取消同时到来（任务刚被暂停，run 超时或停机也到了）：叫停优先。报成「被打断」
+// 的话 runner 按停机收尾，恢复监控会续跑一个已经暂停的任务。
+func TestCompletionDetector_AbortBeatsCancellation(t *testing.T) {
+	d, _ := newDetector(t, 0)
+	d.Abort(StopReasonPaused)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	res := d.Start(ctx)
 	assert.Equal(t, StopReasonPaused, res.StopReason)
 }
 
@@ -200,8 +212,8 @@ func TestAgentLifecycle_ReportsUnexpectedExit(t *testing.T) {
 		got = append(got, name+":"+err.Error())
 	}
 	l := newAgentLifecycle(context.Background(), zerolog.Nop(), []agentSpec{
-		{name: "planner", start: func(context.Context) error { return errors.New("http 401") }},
-		{name: "executor", start: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }},
+		{code: "planner", start: func(context.Context) error { return errors.New("http 401") }},
+		{code: "executor", start: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }},
 	}, report)
 	l.Start()
 	deadline := time.Now().Add(time.Second)

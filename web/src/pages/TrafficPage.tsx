@@ -11,6 +11,7 @@ import { useTrafficContentTypes, useTrafficDetail, useTrafficList } from '@/feat
 import type { TrafficSummary } from '@/api/types'
 import { PaginationToolbar } from '@/components/ui/PaginationToolbar'
 import { ErrorState } from '@/components/ui/ErrorState'
+import { errorText } from '@/api/client'
 
 // 流量模块：代理捕获流量（proxy_traffic）全局只读浏览。按 host 归属、先于 task，是被分析的输入。
 // 布局：上下分栏——默认列表占满全高；选中一行后列表退到上方、下方拆出详情面板（整条请求/响应报文）。
@@ -56,7 +57,7 @@ export function TrafficPage() {
   // 键盘导航（↑/↓ 移动选中、Esc 清除）——两页同构，抽 useListKeyboardNav
   const { onListKeyDown } = useListKeyboardNav(rows, selectedId, selectById)
 
-  const listError = listQuery.isError ? (listQuery.error instanceof Error ? listQuery.error.message : '加载失败') : ''
+  const listError = listQuery.isError ? (errorText(listQuery.error, '加载失败')) : ''
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -112,7 +113,7 @@ export function TrafficPage() {
             <TrafficDetailPane
               detail={detailQuery.data ?? null}
               loading={detailQuery.isPending}
-              error={detailQuery.isError ? (detailQuery.error instanceof Error ? detailQuery.error.message : '加载详情失败') : ''}
+              error={detailQuery.isError ? (errorText(detailQuery.error, '加载详情失败')) : ''}
               onRetry={() => void detailQuery.refetch()}
               onClose={closeDetail}
             />

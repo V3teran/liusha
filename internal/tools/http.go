@@ -40,8 +40,10 @@ var httpRequestSchema = json.RawMessage(`{
 }`)
 
 const (
-	httpReqMaxTimeout   = 120
-	httpRespBodySnippet = 4096 // 回给 LLM 的响应体截断
+	httpReqMaxTimeout = 120
+	// httpRespMaxBytes 是一次至多读取的响应体字节数（与 web_fetch 同一上限）：目标可以回任意大的
+	// 响应，整读进内存会撑爆 runner；超出的部分不读，结果里标明读到哪里为止。
+	httpRespMaxBytes = 8 << 20
 	// httpToolOverhead 是请求之外的收尾时间（流量落库、会话写回凭证库）：工具的外层时限 =
 	// 单次请求上限 + 它，外层不先于请求自己的时限掐断合法的慢响应。
 	httpToolOverhead = 10 * time.Second
@@ -481,10 +483,14 @@ func (t *httpRequestTool) Execute(ctx context.Context, args json.RawMessage) (re
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	// 4. 读取响应体
-	respBody, err := io.ReadAll(resp.Body)
+	// 4. 读取响应体（有界）
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, httpRespMaxBytes+1))
 	if err != nil {
 		return registry.ToolResult{Error: "http_request: 读取响应失败: " + err.Error()}, nil
+	}
+	truncated := len(respBody) > httpRespMaxBytes
+	if truncated {
+		respBody = respBody[:httpRespMaxBytes]
 	}
 
 	// 5. 处理响应 Cookie
@@ -494,7 +500,7 @@ func (t *httpRequestTool) Execute(ctx context.Context, args json.RawMessage) (re
 	trafficID := t.recordTraffic(ctx, req, resp, &a, respBody, durMs)
 
 	// 7. 构建并返回结果
-	return t.buildToolResult(req, resp, &a, respBody, durMs, trafficID, applied), nil
+	return t.buildToolResult(req, resp, &a, respBody, truncated, durMs, trafficID, applied), nil
 }
 
 // flattenHeaders 把 http.Header 摊平成单值 map（多值取第一个）——agent_traffic 的

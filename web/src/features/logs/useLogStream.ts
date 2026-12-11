@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { readLogs } from '@/api/logs'
 import type { LogCursor, LogEntry, LogFilters } from '@/api/types'
+import { errorText } from '@/api/client'
 
 // 日志流取数 hook：冷读尾窗口 + live 时 3s 游标增量轮询，按进程分桶累积、
 // 上限 MAX_ENTRIES（超出丢最旧）。
@@ -81,7 +82,7 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
         setError(null)
       } catch (err) {
         if (!cancelled && myReq === reqIdRef.current) {
-          setError(err instanceof Error ? err.message : '加载失败')
+          setError(errorText(err, '加载失败'))
         }
       } finally {
         if (!cancelled && myReq === reqIdRef.current) setLoading(false)

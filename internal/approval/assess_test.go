@@ -3,6 +3,7 @@ package approval
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -108,11 +109,74 @@ func TestRejectedInForce(t *testing.T) {
 		{ID: "p", Status: StatusPending, Operations: []registry.Operation{reboot}},
 	}
 	var ids []string
+	still := map[string][]registry.Operation{}
 	for _, r := range RejectedInForce(history) {
 		ids = append(ids, r.ID)
+		still[r.ID] = r.Operations
 	}
 	assert.Equal(t, []string{"r2", "r3"}, ids)
+	assert.Equal(t, []registry.Operation{reboot}, still["r2"], "只带仍被这次决定驳回的操作：rm 后来又被批准，不再列入")
+	assert.Equal(t, []registry.Operation{reboot, rm}, history[2].Operations, "不改写传入的审批")
 	assert.Empty(t, RejectedInForce(nil))
+}
+
+// 连动作一起否决只对驳回执行者的申请成立。
+func TestDecisionValidate(t *testing.T) {
+	executorReq := Request{RequestedBy: RequestedByExecutor}
+	evaluatorReq := Request{RequestedBy: RequestedByEvaluator}
+	assert.NoError(t, Decision{VetoAction: true}.Validate(executorReq))
+	assert.NoError(t, Decision{Approve: true}.Validate(evaluatorReq), "不带它的决定用在哪种审批上都成立")
+	assert.ErrorIs(t, Decision{Approve: true, VetoAction: true}.Validate(executorReq), ErrVetoNotAllowed, "批准没有连动作一起否决")
+	assert.ErrorIs(t, Decision{VetoAction: true}.Validate(evaluatorReq), ErrVetoNotAllowed, "假设的申请驳回后本来就落为无定论")
+}
+
+// 人驳回的操作在执行者、评估者与规划者面前是同一种写法：说明句只陈述系统的处置，每条是被驳回的操作
+// （工具与参数，与门比对的是同一个写法；参数按名排序、过长的截断）、拦下它的规则与人的理由。
+func TestRejectedBlock(t *testing.T) {
+	assert.Empty(t, RejectedBlock(nil))
+	ops := []registry.Operation{
+		{Tool: "command_run", Fields: map[string]string{"command": "rm -rf  /tmp/x\n"}},
+		{Tool: "http_request", Fields: map[string]string{"url": "http://127.0.0.1/a", "method": "POST"}},
+	}
+	long := strings.Repeat("x", rejectedCallMaxRunes+20)
+	block := RejectedBlock([]Request{
+		{ID: "r1", Status: StatusRejected, RuleCode: "H1", RuleName: "删文件", Note: " 不许删。 ", Operations: ops},
+		{ID: "r2", Status: StatusRejected, RuleCode: "H2", RuleName: "写操作", Operations: []registry.Operation{
+			{Tool: "http_request", Fields: map[string]string{"body": long}},
+		}},
+	})
+	want := RejectedNote + "\n" +
+		"- command_run（command：rm -rf /tmp/x）；http_request（method：POST，url：http://127.0.0.1/a）（H1「删文件」），理由：不许删\n" +
+		"- http_request（body：" + strings.Repeat("x", rejectedCallMaxRunes-len([]rune("http_request（body："))) + "…（截断）（H2「写操作」），理由：\n"
+	assert.Equal(t, want, block)
+	for _, guidance := range []string{"不要", "不得", "不许换"} {
+		assert.NotContains(t, strings.ReplaceAll(block, "不许删", ""), guidance, "只陈述数据，不带指导语")
+	}
+}
+
+// 超过逐条上限时只列最新的那些、更早的折叠成一行计数：清单拼在执行者的输入与评估者的系统提示里，
+// 条数要有界。
+func TestRejectedBlock_FoldsOlder(t *testing.T) {
+	rejected := make([]Request, rejectedShown+3)
+	for i := range rejected {
+		rejected[i] = Request{ID: fmt.Sprintf("r%d", i), Status: StatusRejected, RuleCode: "H1", RuleName: "写操作", Operations: []registry.Operation{
+			{Tool: "http_request", Fields: map[string]string{"url": fmt.Sprintf("/u%d", i)}},
+		}}
+	}
+	block := RejectedBlock(rejected)
+	if !strings.Contains(block, fmt.Sprintf("\n- （更早的 %d 条人驳回的操作已折叠）\n", 3)) {
+		t.Fatalf("应折叠更早的 3 条:\n%s", block)
+	}
+	if strings.Contains(block, "/u0）") || !strings.Contains(block, fmt.Sprintf("/u%d）", len(rejected)-1)) {
+		t.Fatalf("应只列最新的那些:\n%s", block)
+	}
+	if strings.Count(block, "\n- http_request") != rejectedShown {
+		t.Fatalf("逐条列出的应当恰好 %d 条:\n%s", rejectedShown, block)
+	}
+	exact := RejectedBlock(rejected[3:])
+	if strings.Contains(exact, "已折叠") {
+		t.Fatalf("恰好到上限时不折叠:\n%s", exact)
+	}
 }
 
 // 门：没有比中规则时不读人的决定；比中了才读。读不到规则或决定时返回错误（不知道该不该问人，就不做）。

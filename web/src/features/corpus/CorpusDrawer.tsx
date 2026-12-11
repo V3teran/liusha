@@ -6,6 +6,7 @@ import type { CorpusDraft, CorpusEntry } from '@/api/corpus'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { confirmDiscard } from '@/components/ui/confirm'
 import { JumpLinks } from '@/features/relations/TaskJumpLinks'
 import { taskJumps } from '@/features/relations/taskJumps'
 import { corpusScopeLabel, corpusSourceColor, corpusSourceLabel } from './corpus'
@@ -58,8 +59,6 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
   const draft = edit.draft
   const editing = draft !== null
   const [confirmDelete, setConfirmDelete] = useState(false)
-  // 有未保存的修改时要离开编辑（关闭抽屉或取消）：先确认，确认后执行 leave
-  const [leave, setLeave] = useState<(() => void) | null>(null)
   const scopeId = useId()
 
   // 换了条目就退出编辑（草稿属于上一条）
@@ -84,13 +83,17 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
     update.mutate({ id: entry.id, changes }, { onSuccess: () => edit.close() })
   }
 
-  const guard = (action: () => void) => () => (edit.isDirty ? setLeave(() => action) : action())
+  // 有未保存的修改时要离开编辑（关闭抽屉或取消）：先确认丢弃，确认后才离开
+  const guard = (action: () => void) => async () => {
+    if (edit.isDirty && !(await confirmDiscard())) return
+    action()
+  }
   const cancelEdit = guard(() => edit.close())
   const close = guard(onClose)
 
   const returnFocus = useReturnFocus(id !== '')
   return (
-    <Dialog.Root open={id !== ''} onOpenChange={(open) => !open && close()}>
+    <Dialog.Root open={id !== ''} onOpenChange={(open) => !open && void close()}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
         <Dialog.Content
@@ -224,18 +227,6 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
             </div>
           )}
 
-          <ConfirmDialog
-            open={leave !== null}
-            onOpenChange={(open) => !open && setLeave(null)}
-            danger
-            title="放弃修改"
-            message="有尚未保存的修改，放弃后不可恢复。"
-            confirmLabel="确认放弃"
-            onConfirm={() => {
-              edit.close()
-              leave?.()
-            }}
-          />
           <ConfirmDialog
             open={confirmDelete}
             onOpenChange={setConfirmDelete}

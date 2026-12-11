@@ -39,18 +39,18 @@ describe('TaskStatusCard', () => {
     expect(screen.getByText('任务完成')).toBeTruthy()
     expect(screen.getByText(/22 轮/)).toBeTruthy()
     expect(screen.getByText(/1 个发现/)).toBeTruthy()
-    expect(screen.getByText(/规划收尾/)).toBeTruthy()
+    expect(screen.getByText(/规划收敛/)).toBeTruthy()
     expect(screen.queryByText(/converged/)).toBeNull()
   })
 
   it('动作预算用尽的完成写明原因：做完了与被迫停下读得出区别', () => {
     render(<TaskStatusCard md={md({ status: 'completed', ending: 'budget' })} />)
-    expect(screen.getByText(/达到动作上限/)).toBeTruthy()
+    expect(screen.getByText(/动作预算用尽/)).toBeTruthy()
   })
 
   it('运行超时的终止写明「运行超时」，不像是被谁停掉的', () => {
     render(<TaskStatusCard md={md({ status: 'aborted', ending: 'timeout' })} />)
-    expect(screen.getByText('任务已终止')).toBeTruthy()
+    expect(screen.getByText('任务已中止')).toBeTruthy()
     expect(screen.getByText(/运行超时/)).toBeTruthy()
   })
 
@@ -70,7 +70,7 @@ describe('TaskStatusCard', () => {
 
   it('aborted：携带原因', () => {
     render(<TaskStatusCard md={md({ status: 'aborted', ending: 'retries', reason: '连续中断' })} />)
-    expect(screen.getByText('任务已终止')).toBeTruthy()
+    expect(screen.getByText('任务已中止')).toBeTruthy()
     expect(screen.getByText(/连续中断/)).toBeTruthy()
   })
 

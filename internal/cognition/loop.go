@@ -101,8 +101,8 @@ type Deps struct {
 	VerificationParallelism int
 	MonitorInterval         time.Duration
 
-	// StepLLMTimeout 是单步 LLM 看门狗上限（系统配置 runtime 组快照），与工具超时上限
-	// 一起决定动作停摆的判定时长（executor.StallTimeout）、规划轮次预算与评估验证上限。
+	// StepLLMTimeout 是单步 LLM 看门狗上限（系统配置 runtime 组快照，配置与热改都校验为正）：
+	// 压缩链的时间预算由它推导，它与工具超时上限一起决定动作停摆的判定时长（executor.StallTimeout）。
 	StepLLMTimeout time.Duration
 
 	// RunActivity 把在途的工具调用与规划者的冷却登记到所属 run 的存活心跳（由调用方提供；
@@ -141,7 +141,7 @@ type ToolLimits struct {
 
 // Report 是一次 run 的报告：调用方据此收尾，停止原因写入时间线终态节点。
 type Report struct {
-	StopReason string // 停止原因
+	StopReason StopReason // 停止原因
 	// GoalBasis 是收敛所依据的目标（仅自然收敛时有值）：任务以它为前置落 completed，
 	// 收敛之后目标被调整或又有了待执行动作则不结束（见 task.Store.CompleteConverged）。
 	GoalBasis explorationgraph.GoalBasis
@@ -190,17 +190,17 @@ func (d *Deps) run(ctx context.Context, taskID, conversationID string) (Report, 
 		return Report{}, err
 	}
 	// 思考流随循环关闭：冲刷未发增量（终态消息由各 agent 的 Done 落）。
-	defer stack.thoughts.Close()
+	defer stack.stream.Close()
 
 	// 启动四个 Agent（异步；启停封装成 agentLifecycle，主流程收尾与任务行监视共用 Stop）
 	lifecycle := newAgentLifecycle(ctx, d.Logger, []agentSpec{
-		{name: "planner", start: stack.plannerAgent.Run},
-		{name: "executor", start: stack.executorAgent.Run},
-		{name: "evaluator", start: stack.evaluatorAgent.Run},
-		{name: "monitor", start: stack.monitorAgent.Run},
-	}, func(name string, err error) {
+		{code: constants.AgentCodePlanner, start: stack.plannerAgent.Run},
+		{code: constants.AgentCodeExecutor, start: stack.executorAgent.Run},
+		{code: constants.AgentCodeEvaluator, start: stack.evaluatorAgent.Run},
+		{code: constants.AgentCodeMonitor, start: stack.monitorAgent.Run},
+	}, func(code string, err error) {
 		// agent 主动返回 = 致命失败（各 agent 的瞬时故障在内部自愈）：终结任务并上报原因。
-		stack.detector.Fail(fmt.Errorf("%s agent: %w", name, err))
+		stack.detector.Fail(fmt.Errorf("%s agent: %w", code, err))
 	})
 
 	lifecycle.Start()
@@ -213,7 +213,7 @@ func (d *Deps) run(ctx context.Context, taskID, conversationID string) (Report, 
 		tasks:  d.Tasks,
 		runs:   d.Runs,
 		goal:   root.Goal(),
-		stopRun: func(reason string) {
+		stopRun: func(reason StopReason) {
 			// 先登记停止原因再停 agents：停 agents 要等在途工作退出，这段时间里检测器若先按
 			// 别的结局（动作预算）结束，暂停或停止就被报成了另一种结局。
 			stack.detector.Abort(reason)
@@ -237,7 +237,7 @@ func (d *Deps) run(ctx context.Context, taskID, conversationID string) (Report, 
 		Int64("duration_ms", result.Duration.Milliseconds()).
 		Int("actions", result.Actions).
 		Int("results", result.Results).
-		Str("stop_reason", result.StopReason).
+		Str("stop_reason", string(result.StopReason)).
 		Msg("认知循环完成")
 
 	report := Report{
@@ -258,27 +258,33 @@ type agentConfigs struct {
 }
 
 // loadAgentConfigs 经 cfgStore 读四个 agent 的生效配置（用户层走三级缓存），工具名单收窄到
-// 当前环境可用的部分；读失败降级为空配置（章程为空，ReAct 启动即报错）。
-func (d *Deps) loadAgentConfigs(ctx context.Context) agentConfigs {
+// 当前环境可用的部分。读失败这一轮不开始，带着原错误交回：此前降级成空配置接着跑，章程为空
+// 的规划者按冷却撞满十次（约十一分钟）才终止、监察者每次评估都失败，任务最后以「章程为空」结束，
+// 真正的原因（库读失败）只留在一条告警日志里。
+func (d *Deps) loadAgentConfigs(ctx context.Context) (agentConfigs, error) {
+	var firstErr error
 	getCfg := func(code string) agent.Agent {
 		cfg, err := d.CfgStore.Agent(ctx, code)
 		if err != nil {
-			d.Logger.Warn().Err(err).Str("code", code).Msg("加载 agent 配置失败，使用空配置")
+			if firstErr == nil {
+				firstErr = fmt.Errorf("读取 %s 的配置: %w", code, err)
+			}
 			return agent.Agent{Code: code}
 		}
 		return d.restrictToAvailable(cfg)
 	}
-	return agentConfigs{
+	cfgs := agentConfigs{
 		executor:  getCfg(constants.AgentCodeExecutor),
 		planner:   getCfg(constants.AgentCodePlanner),
 		evaluator: getCfg(constants.AgentCodeEvaluator),
 		monitor:   getCfg(constants.AgentCodeMonitor),
 	}
+	return cfgs, firstErr
 }
 
 // cognitionStack 是一次认知循环装配的产物：四 Agent 与完成检测器。
 type cognitionStack struct {
-	thoughts       *reasoning.Stream // 会话思考流（Close 冲刷残留增量）
+	stream         *reasoning.Stream // 会话思考流（Close 冲刷残留增量）
 	detector       *CompletionDetector
 	executorAgent  *executor.Agent
 	evaluatorAgent *evaluator.Agent
@@ -288,10 +294,13 @@ type cognitionStack struct {
 
 // assembleStack 装配四 Agent：配置 → 工具栈 → 各 Agent 构造器。
 func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string) (*cognitionStack, error) {
-	cfgs := d.loadAgentConfigs(ctx)
+	cfgs, err := d.loadAgentConfigs(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	// 会话思考流：四 agent 的推理增量实时进时间线（无会话时 no-op）。
-	thoughts := reasoning.NewStream(d.EventPublisher, d.Conversations, conversationID, d.Logger)
+	stream := reasoning.NewStream(d.EventPublisher, d.Conversations, conversationID, d.Logger)
 
 	d.Logger.Info().
 		Strs("cli_tools", cfgs.executor.CliTools).
@@ -329,12 +338,12 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 
 	// executor：Engine（ReAct）→ Agent
 	executorAgent := d.buildExecutorAgent(ctx, taskID, agentRunID, cfgs.executor,
-		filteredManifest, executorSkillView, executor.NewRegistry(reg), reproReg, thoughts.TapFor("executor"), activity,
+		filteredManifest, executorSkillView, executor.NewRegistry(reg), reproReg, stream.TapFor(constants.AgentCodeExecutor), activity,
 		d.approvalCard(conversationID))
 
 	// evaluator：评估者（ReAct judge）→ 复现晋升门 → Agent
 	evaluatorAgent := d.buildEvaluatorAgent(ctx, taskID, agentRunID, cfgs.evaluator,
-		evaluatorSkillView, reg, reproReg, thoughts.TapFor("evaluator"), d.approvalCard(conversationID),
+		evaluatorSkillView, reg, reproReg, stream.TapFor(constants.AgentCodeEvaluator), d.approvalCard(conversationID),
 		gate)
 
 	// planner：白名单先与规划安全工具集求交——规划者不做执行面动作，白名单误配 "*" 不得把
@@ -365,7 +374,7 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 		WithCompactionTimeouts(d.compactionTimeouts()).
 		WithToolOutputWindowBytes(d.ToolLimits.ToolOutputWindowBytes).
 		WithExtraTools(plannerTools).
-		WithThoughts(thoughts.TapFor("planner")).
+		WithNarrator(stream.TapFor(constants.AgentCodePlanner)).
 		WithToolWrapper(reg.WrapTool) // 引擎自有的图读工具入共享审计链（plannerTools 上面已包装）
 
 	// 完成检测器先于规划者构造：规划者宣告收敛时直接通知它。
@@ -378,8 +387,8 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 	})
 
 	// 规划者与监察者互相引用：重规划请求从监察者到规划者，关闭复核从规划者到监察者。规划者
-	// 先建，复核经 closingReview 在监察者建好之后接上。
-	review := &closingReview{}
+	// 先建，复核经 monitorReviewer 在监察者建好之后接上。
+	review := &monitorReviewer{}
 	plannerAgent := planner.NewAgent(planner.AgentConfig{
 		TaskID:        taskID,
 		AgentRunID:    agentRunID,
@@ -401,7 +410,7 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 		Distiller:             newCompactionDistiller(d.Router, taskID, agentRunID, d.Logger),
 		CompactionTimeouts:    d.compactionTimeouts(),
 		ToolOutputWindowBytes: d.ToolLimits.ToolOutputWindowBytes,
-		Thoughts:              thoughts.TapFor("monitor"),
+		Narrator:              stream.TapFor(constants.AgentCodeMonitor),
 		TaskID:                taskID,
 		AgentRunID:            agentRunID,
 		FunctionTools:         cfgs.monitor.FunctionTools,
@@ -421,7 +430,7 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 	review.monitor = monitorAgent
 
 	return &cognitionStack{
-		thoughts:       thoughts,
+		stream:         stream,
 		detector:       detector,
 		executorAgent:  executorAgent,
 		evaluatorAgent: evaluatorAgent,
@@ -483,7 +492,7 @@ func (d *Deps) buildExecutorAgent(
 	skillsView skill.Reader,
 	execRegistry *executor.Registry,
 	reproReg *repro.Registry,
-	thoughts reasoning.Tap,
+	narrator reasoning.Tap,
 	activity *executor.ActivityTracker,
 	onApproval func(context.Context, approval.Request),
 ) *executor.Agent {
@@ -492,18 +501,18 @@ func (d *Deps) buildExecutorAgent(
 		Graph:                 d.Graph,    // observation 落图与持有核对依赖；nil 会在产出观察时空指针崩溃
 		AgentRunID:            agentRunID, // 模型调用归属本轮 run
 		Registry:              execRegistry,
-		FunctionTools:         cfg.FunctionTools,                                 // function_tools 白名单（nil=拒绝，["*"]=全量）
-		ToolsManifest:         filteredManifest,                                  // CLI 工具清单（白名单过滤后）
-		Skills:                skillCards(ctx, skillsView, d.Logger, "executor"), // Tier 1 skill 索引（正文按需 skill_read）
-		Charter:               cfg.Charter,                                       // 角色章程（生效值）
-		Scenario:              d.Scenario,                                        // 任务场景块（拼在系统提示词末尾）
-		Complexity:            cfg.Complexity,                                    // LLM 档位（agent 生效配置）
-		MaxIterations:         cfg.MaxIterations,                                 // ReAct 迭代上限（0=不设限）
-		ContextRatio:          d.ContextRatios.Executor,                          // 上下文历史预算占比（系统配置 compaction 组）
+		FunctionTools:         cfg.FunctionTools,                                                  // function_tools 白名单（nil=拒绝，["*"]=全量）
+		ToolsManifest:         filteredManifest,                                                   // CLI 工具清单（白名单过滤后）
+		Skills:                skillCards(ctx, skillsView, d.Logger, constants.AgentCodeExecutor), // Tier 1 skill 索引（正文按需 skill_read）
+		Charter:               cfg.Charter,                                                        // 角色章程（生效值）
+		Scenario:              d.Scenario,                                                         // 任务场景块（拼在系统提示词末尾）
+		Complexity:            cfg.Complexity,                                                     // LLM 档位（agent 生效配置）
+		MaxIterations:         cfg.MaxIterations,                                                  // ReAct 迭代上限（0=不设限）
+		ContextRatio:          d.ContextRatios.Executor,                                           // 上下文历史预算占比（系统配置 compaction 组）
 		Distiller:             newCompactionDistiller(d.Router, taskID, agentRunID, d.Logger),
 		CompactionTimeouts:    d.compactionTimeouts(),
 		ToolOutputWindowBytes: d.ToolLimits.ToolOutputWindowBytes, // 单条工具结果进上下文的窗口（运行时收口）
-		Thoughts:              thoughts,                           // 思考流（nil=不流式）
+		Narrator:              narrator,                           // 讲述者（nil = 不讲述）
 		Activity:              activity,                           // 每完成一步推理记一次进展
 		Repro:                 reproReg,
 		Constraints:           d.Constraints,
@@ -524,7 +533,7 @@ func (d *Deps) buildExecutorAgent(
 		// 动作预算在派发处封顶；完成检测器按同一预算等在途工作落定后收尾（MaxActions）
 		ActionBudget: d.MaxActionsPerTask,
 		Activity:     activity,
-		StallTimeout: executor.StallTimeout(d.stepLLMTimeout(),
+		StallTimeout: executor.StallTimeout(d.StepLLMTimeout,
 			time.Duration(d.ToolLimits.StepToolTimeoutSeconds)*time.Second),
 	})
 }
@@ -540,7 +549,7 @@ func (d *Deps) approvalGate(taskID string) approval.Gate {
 }
 
 // buildEvaluatorAgent 组装评估者（ReAct judge）→ 复现晋升门 → Evaluator Agent。gate 在复现之前对
-// 机器预跑要发的请求过审批的门；onApproval 在把假设转给人批准之后通知人；thoughts 是评估者的输出流。
+// 机器预跑要发的请求过审批的门；onApproval 在把假设转给人批准之后通知人；narrator 是评估者的讲述者。
 func (d *Deps) buildEvaluatorAgent(
 	ctx context.Context,
 	taskID, agentRunID string,
@@ -548,7 +557,7 @@ func (d *Deps) buildEvaluatorAgent(
 	skillsView skill.Reader,
 	reg *registry.ToolRegistry,
 	reproReg *repro.Registry,
-	thoughts reasoning.Tap,
+	narrator reasoning.Tap,
 	onApproval func(context.Context, approval.Request),
 	gate approval.Gate,
 ) *evaluator.Agent {
@@ -567,18 +576,19 @@ func (d *Deps) buildEvaluatorAgent(
 	judge := evaluator.NewRouterJudge(d.Router, d.Logger).
 		WithFunctionTools(cfg.FunctionTools).
 		WithCLIManifest(evaluatorCLImanifest).
-		WithSkills(skillCards(ctx, skillsView, d.Logger, "evaluator")).
+		WithSkills(skillCards(ctx, skillsView, d.Logger, constants.AgentCodeEvaluator)).
 		WithCharter(cfg.Charter).
 		WithScenario(d.Scenario).
 		WithConstraints(d.Constraints).
 		WithApprovalRules(d.ApprovalRules).
+		WithApprovals(gate.Approvals).
 		WithComplexity(cfg.Complexity).
 		WithMaxIterations(cfg.MaxIterations).
 		WithContextRatio(d.ContextRatios.Evaluator).
 		WithDistiller(newCompactionDistiller(d.Router, taskID, agentRunID, d.Logger)).
 		WithCompactionTimeouts(d.compactionTimeouts()).
 		WithToolOutputWindowBytes(d.ToolLimits.ToolOutputWindowBytes).
-		WithThoughts(thoughts).
+		WithNarrator(narrator).
 		WithRepro(reproReg).
 		WithToolWrapper(reg.WrapTool). // judge 自有的 repro_replay 同入审计链
 		WithExtraTools(extraTools)
@@ -601,7 +611,7 @@ func (d *Deps) buildEvaluatorAgent(
 		PollInterval:  5 * time.Second, // 每 5 秒轮询一次待验证假设
 		Approvals:     gate,
 		OnApproval:    onApproval,
-		Thoughts:      thoughts,
+		Narrator:      narrator,
 	})
 }
 
@@ -633,19 +643,11 @@ func (d *Deps) compactionTimeouts() runtime.CompactionTimeouts {
 	return runtime.CompactionTimeoutsFor(d.StepLLMTimeout)
 }
 
-// stepLLMTimeout 返回单步 LLM 看门狗上限（未配置时取内置默认 300 秒，与配置默认值一致）。
-func (d *Deps) stepLLMTimeout() time.Duration {
-	if d.StepLLMTimeout > 0 {
-		return d.StepLLMTimeout
-	}
-	return 300 * time.Second
-}
-
-// closingReview 把规划者的关闭交给监察者复核（两者互相引用，见 assembleStack）。复核在规划者
+// monitorReviewer 把规划者的关闭交给监察者复核（两者互相引用，见 assembleStack）。复核在规划者
 // 的那一轮里同步发生，ctx 带的是规划者的身份：换成监察者的，复核里的工具调用才在审计与时间线上
 // 记在监察者名下。
-type closingReview struct{ monitor planner.ClosingReviewer }
+type monitorReviewer struct{ monitor planner.ClosingReviewer }
 
-func (r *closingReview) ReviewClosings(ctx context.Context, review planner.ClosingReview) (map[string]string, error) {
-	return r.monitor.ReviewClosings(WithAgent(ctx, "monitor"), review)
+func (r *monitorReviewer) ReviewClosings(ctx context.Context, review planner.ClosingReview) (map[string]string, error) {
+	return r.monitor.ReviewClosings(WithAgent(ctx, constants.AgentCodeMonitor), review)
 }

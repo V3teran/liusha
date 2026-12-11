@@ -177,7 +177,7 @@ func (a *Agent) wrapUp(ctx context.Context, basis explorationgraph.GoalBasis, vi
 	}
 	report, err := a.graph.RevisePlan(ctx, a.taskID, explorationgraph.PlanRevision{
 		Basis: basis, WrapUp: true, WrapUpReason: wrapUpReason,
-		ClosedDirections: outcome.ClosedDirections, ClosedLeads: outcome.Closings,
+		ClosedDirections: outcome.ClosedDirections, ClosedLeads: outcome.ClosedLeads,
 	})
 	a.logRejected(report)
 	if err != nil {
@@ -246,8 +246,8 @@ func (a *Agent) applyPlan(ctx context.Context, basis explorationgraph.GoalBasis,
 		return false, err
 	}
 	rev := explorationgraph.PlanRevision{
-		Basis: basis, AddedObjectives: outcome.Objectives, ClosedDirections: outcome.ClosedDirections,
-		AddedActions: outcome.Actions, ClosedLeads: outcome.Closings,
+		Basis: basis, AddedObjectives: outcome.AddedObjectives, ClosedDirections: outcome.ClosedDirections,
+		AddedActions: outcome.Actions, ClosedLeads: outcome.ClosedLeads,
 	}
 	if rev.IsEmpty() {
 		return false, nil

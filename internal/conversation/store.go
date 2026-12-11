@@ -126,10 +126,10 @@ func (s *Store) ResolveConversationByTask(ctx context.Context, taskID string) (s
 	return conversationID, nil
 }
 
-// CountReasoningSinceDispatched 统计本会话最近一次任务下发（dispatched 状态节点）
-// 之后的 reasoning 终态数——与前端时间线卡片的步号同一口径（一次 agent 推理=一步），
-// 完成节点的「N 步」由此而来，不再与动作计数混用。无下发节点时统计全会话。
-func (s *Store) CountReasoningSinceDispatched(ctx context.Context, conversationID string) (int, error) {
+// CountRoundsSinceDispatched 统计本会话最近一次任务下发（dispatched 状态节点）
+// 之后的 reasoning 终态数——与前端时间线卡片的「第 N 轮」同一口径（一轮 = 一份终稿），
+// 完成节点的「N 轮」由此而来，不与动作计数混用。无下发节点时统计全会话。
+func (s *Store) CountRoundsSinceDispatched(ctx context.Context, conversationID string) (int, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `
 		SELECT count(*) FROM message m

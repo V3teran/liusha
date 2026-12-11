@@ -118,7 +118,7 @@ func (m *RunRecoveryMonitor) recoverOnce(ctx context.Context) error {
 		SELECT ar.id::text, ar.task_id::text, t.paused, t.status::text,
 		       COALESCE((SELECT c.id::text FROM conversation c WHERE c.task_id = t.id LIMIT 1), ''),
 		       (SELECT count(*) FROM agent_run a2
-		         WHERE a2.task_id = ar.task_id AND a2.status = 'error')
+		         WHERE a2.task_id = ar.task_id AND a2.status = 'error' AND a2.seq > t.retry_floor_seq)
 		FROM agent_run ar
 		JOIN task t ON t.id = ar.task_id
 		WHERE ar.status = 'running'
@@ -184,7 +184,8 @@ func (m *RunRecoveryMonitor) recoverOnce(ctx context.Context) error {
 			continue
 		}
 
-		// 尝试上限：连续中断防崩溃循环（每次重投都从 planner 重新规划）。
+		// 尝试上限：反复中断防崩溃循环（每次重投都从 planner 重新规划）。次数从任务最近一次续接
+		// 数起（task.retry_floor_seq）。
 		if z.attempts >= m.maxAttempts {
 			m.abortAfterRetries(ctx, z.taskID, z.conversationID, z.attempts)
 			continue
@@ -249,7 +250,7 @@ func (m *RunRecoveryMonitor) recoverStranded(ctx context.Context) error {
 		SELECT t.id::text,
 		       COALESCE((SELECT c.id::text FROM conversation c WHERE c.task_id = t.id LIMIT 1), ''),
 		       (SELECT count(*) FROM agent_run a2
-		         WHERE a2.task_id = t.id AND a2.status = 'error')
+		         WHERE a2.task_id = t.id AND a2.status = 'error' AND a2.seq > t.retry_floor_seq)
 		FROM task t
 		WHERE t.status = 'active'
 		  AND NOT t.paused
@@ -316,7 +317,7 @@ func (m *RunRecoveryMonitor) parked(ctx context.Context, taskID string) bool {
 // 运行出错同一口径——否则对话停在「工作中」的最后一条消息，看不出任务已被终止
 // 及原因）。节点只由真正完成迁移的一方落，任务已被别处终止时不重复。
 func (m *RunRecoveryMonitor) abortAfterRetries(ctx context.Context, taskID, conversationID string, attempts int) {
-	reason := "runner 连续中断 " + strconv.Itoa(attempts) + " 次，已停止自动恢复；请手动重新下发任务"
+	reason := "运行中断 " + strconv.Itoa(attempts) + " 次，已停止自动恢复；排除原因后可在对话里续接任务"
 	m.logger.Warn().Str("task_id", taskID).Int("attempts", attempts).Int("limit", m.maxAttempts).
 		Msg("中断次数达上限，任务落 aborted（请手动重新触发）")
 	applied, err := m.tasks.Abort(ctx, taskID, task.EndingRetries, reason)
@@ -326,7 +327,7 @@ func (m *RunRecoveryMonitor) abortAfterRetries(ctx context.Context, taskID, conv
 	}
 	if applied {
 		appendTaskStatus(ctx, m.conversations, m.publisher, m.logger, conversationID,
-			conversation.TaskStatusAborted, "任务已终止", map[string]any{"ending": string(task.EndingRetries), "reason": reason})
+			conversation.TaskStatusAborted, "任务已中止", map[string]any{"ending": string(task.EndingRetries), "reason": reason})
 	}
 }
 

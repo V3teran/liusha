@@ -36,7 +36,7 @@ export function RoundHeader({
   return (
     <CardHeader
       agentName={agentName}
-      action={PHASE_LABEL[phase]}
+      activity={PHASE_LABEL[phase]}
       extras={
         <>
           {!!round && (
@@ -110,7 +110,7 @@ export function StepThought({
 }
 
 /** 一轮的结论：最后一步的内部思考（折叠）与正文。身份行与前面各步由时间线排在它之前。 */
-export function ReasoningCard({
+export function RoundConclusion({
   text,
   thinking,
   foldKey,

@@ -17,6 +17,8 @@ type bodyCapture struct {
 	mu    sync.Mutex
 	limit int // 还要不要采：discard 之后为 0
 	buf   []byte
+	// over 记下见过落在上限之外的字节：消息体确实比采到的长。
+	over bool
 }
 
 // newBodyCapture 包住 src；limit <= 0 时什么也不采（只转发），不会退化成无上限采集。
@@ -56,6 +58,21 @@ func (c *bodyCapture) full() bool {
 	return c.limit > 0 && len(c.buf) >= c.limit
 }
 
+// truncatedAt 报告采到的副本是不是被上限截断了：是则返回上限（只采了前这么多字节），否则返回 0。
+// 见过上限之外的字节就是截断；采满上限而后面的字节还没读到（响应采满即发布快照）时也按截断
+// 报——之后的内容即使有也没有采集，宁可多说一句「可能不完整」，不让截了的报文冒充完整的。
+func (c *bodyCapture) truncatedAt() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.limit > 0 && (c.over || len(c.buf) >= c.limit) {
+		return c.limit
+	}
+	return 0
+}
+
 // discard 停止采集并释放已采的副本（流量被判定丢弃时），转发不受影响。
 func (c *bodyCapture) discard() {
 	if c == nil {
@@ -70,6 +87,9 @@ func (c *bodyCapture) record(chunk []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	room := c.limit - len(c.buf)
+	if c.limit > 0 && len(chunk) > room {
+		c.over = true
+	}
 	if room <= 0 {
 		return
 	}

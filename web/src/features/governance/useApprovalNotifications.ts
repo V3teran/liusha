@@ -22,7 +22,7 @@ function subscribe(fn: () => void) {
 }
 
 /** 桌面通知是否开着（浏览器已授权且人打开了它）。 */
-export function useApprovalNotificationsEnabled(): { supported: boolean; enabled: boolean; set: (on: boolean) => Promise<boolean> } {
+export function useApprovalNotificationSetting(): { supported: boolean; enabled: boolean; set: (on: boolean) => Promise<boolean> } {
   const enabled = useSyncExternalStore(subscribe, read, () => false)
   const set = async (on: boolean) => {
     if (!supported()) return false
@@ -40,7 +40,7 @@ export function useApprovalNotificationsEnabled(): { supported: boolean; enabled
 /** 挂在外壳上：待批准数变多、标签页在后台时弹一条系统通知。 */
 export function useApprovalNotifications() {
   const { data: count } = usePendingApprovalCount()
-  const { enabled } = useApprovalNotificationsEnabled()
+  const { enabled } = useApprovalNotificationSetting()
   const last = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (count === undefined) return

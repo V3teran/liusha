@@ -24,7 +24,7 @@ export function ToggleChip({ pressed, busy = false, mono = false, disabled, clas
       aria-busy={busy || undefined}
       disabled={disabled || busy}
       className={cn(
-        'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 transition-colors duration-150',
+        'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 transition-colors duration-(--duration-fast)',
         // 选中且不可再点（单选归属：已在此档）是确定态而非不可用态，不降透明度。
         pressed ? 'disabled:cursor-default' : 'disabled:cursor-not-allowed disabled:opacity-60',
         mono ? 'font-mono text-xs' : 'text-sm',

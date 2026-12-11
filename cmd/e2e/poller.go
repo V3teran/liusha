@@ -14,12 +14,12 @@ import (
 // 只影响真正的死亡编排的检出延迟。
 const stallWindowTicks = 40 // 40 tick × 15s = 10 分钟
 
-// terminateWaitInterval/terminateGracePeriod 是验收通过后优雅终止的等待节奏
+// stopWaitInterval/stopGracePeriod 是验收通过后优雅停止的等待节奏
 // 与上限：认知循环每 5s 读一次任务行，四 agent 退出 + 终态落库在其之上
 // 再加余量。超时未落终态判 FAIL——验收包含停机路径，挂死的任务不许溜过。
 const (
-	terminateWaitInterval = 5 * time.Second
-	terminateGracePeriod  = 3 * time.Minute
+	stopWaitInterval = 5 * time.Second
+	stopGracePeriod  = 3 * time.Minute
 )
 
 // heartbeatIdleWindow 是判定「存活 run 的心跳已停」的时长。心跳是 runner 恢复监控判定一轮 run
@@ -40,14 +40,14 @@ func runIdle(ctx context.Context, api taskAPI, taskID string, logger *zerolog.Lo
 	return live && time.Since(run.HeartbeatAt) >= heartbeatIdleWindow
 }
 
-// terminateAndAwait 走公开 API 下发 terminate 并等待停机完成（见 awaitStopped），返回最终状态。
+// stopAndAwait 走公开 API 下发 stop 并等待停机完成（见 awaitStopped），返回最终状态。
 // 下发与前端同一控制端点（验收路径 = 用户路径）。
-func terminateAndAwait(ctx context.Context, api taskAPI, taskID string, logger *zerolog.Logger) (string, error) {
-	if err := controlTask(api.base, api.session, taskID, "terminate"); err != nil {
-		return "", fmt.Errorf("下发 terminate 失败: %w", err)
+func stopAndAwait(ctx context.Context, api taskAPI, taskID string, logger *zerolog.Logger) (string, error) {
+	if err := controlTask(api.base, api.session, taskID, "stop"); err != nil {
+		return "", fmt.Errorf("下发 stop 失败: %w", err)
 	}
-	logger.Info().Str("task_id", taskID).Msg("已下发 terminate，等待优雅停机")
-	return awaitStopped(ctx, api, taskID, terminateGracePeriod, terminateWaitInterval, logger)
+	logger.Info().Str("task_id", taskID).Msg("已下发 stop，等待优雅停机")
+	return awaitStopped(ctx, api, taskID, stopGracePeriod, stopWaitInterval, logger)
 }
 
 // awaitStopped 等到任务落终态、且没有存活的 run。停止接口同步写任务行，runner 之后才经任务行
@@ -80,7 +80,7 @@ func awaitStopped(ctx context.Context, api taskAPI, taskID string, grace, interv
 	return status, fmt.Errorf("任务在 %v 内未停下（状态 %q，或 run 仍在途：停机链路卡死）", grace, status)
 }
 
-// pollTaskWithGraphStats 轮询任务直到满足验收标准，随后经控制 API 优雅终止
+// pollTaskWithGraphStats 轮询任务直到满足验收标准，随后经控制 API 优雅停止
 // 任务并等待终态（验收包含停机路径——"挖到漏洞"和"收得住"都是验收项）。
 func pollTaskWithGraphStats(
 	ctx context.Context,
@@ -155,18 +155,18 @@ func pollTaskWithGraphStats(
 					Msg("✓ 任务完成，满足验收标准")
 
 				// 验收通过 ≠ 万事大吉：认知循环仍在烧 LLM。经控制 API 下发
-				// terminate（而不是直接改 task.status）——同时验证优雅停机
+				// stop（而不是直接改 task.status）——同时验证优雅停机
 				// 路径：任务行终态 → 循环观察到 → 四 agent 中止 → run 收尾落库。
-				finalStatus, err := terminateAndAwait(ctx, api, taskID, logger)
+				finalStatus, err := stopAndAwait(ctx, api, taskID, logger)
 				if err != nil {
-					return fmt.Errorf("优雅终止失败: %w", err)
+					return fmt.Errorf("优雅停止失败: %w", err)
 				}
 				// 验收达标即主动停（不再烧 token 等自然收敛），主动停的终态
 				// 就是 aborted——"收得住"验收的是能停，不是停成什么样。
 				if finalStatus != "aborted" {
 					return fmt.Errorf("任务终态为 %q，期望 aborted", finalStatus)
 				}
-				logger.Info().Str("final_status", finalStatus).Msg("✓ 任务已优雅终止")
+				logger.Info().Str("final_status", finalStatus).Msg("✓ 任务已优雅停止")
 				return nil
 			}
 		}

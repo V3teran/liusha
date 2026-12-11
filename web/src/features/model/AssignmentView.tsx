@@ -93,7 +93,7 @@ export function AssignmentView() {
           <LoadingState className="py-10" />
         ) : loadError ? (
           <ErrorState
-            message={loadError instanceof Error ? loadError.message : undefined}
+            message={errorText(loadError, '加载失败')}
             onRetry={() => {
               void providersQuery.refetch()
               void routingQuery.refetch()

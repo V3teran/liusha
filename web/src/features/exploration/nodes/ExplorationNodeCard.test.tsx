@@ -56,15 +56,15 @@ describe('ExplorationNodeCard 的线索标记', () => {
     expect(lead.style.background).not.toContain(LEAD_ACCENT)
   })
 
-  it('已关闭且被认领过的线索（图上有 pursues 边）：脚印与描边都换正文色——这条路走过了', () => {
+  it('已关闭且被认领过的线索（图上有 pursues 边）：脚印与描边同换次级文字色——这条路走过了', () => {
     const { card, container } = renderCard(
       fact({ lead: SPEC, lead_closed: { kind: 'exhausted', reason: '之前的动作已做过' } }),
-      { leadFollowed: true },
+      { leadStatus: 'walked' },
     )
 
     expect(card.classList.contains('exp-card-lead')).toBe(false)
-    expect(card.classList.contains('exp-card-lead-followed')).toBe(true)
-    expect(card.style.getPropertyValue('--exp-lead').trim()).toBe('var(--text)')
+    expect(card.classList.contains('exp-card-lead-walked')).toBe(true)
+    expect(card.style.getPropertyValue('--exp-lead').trim()).toBe('var(--text-secondary)')
     const mark = container.querySelector('.exp-card-mark') as HTMLElement
     expect(mark).not.toBeNull()
     expect(card.contains(mark)).toBe(false)
@@ -252,14 +252,14 @@ describe('ExplorationNodeCard 的审批标记', () => {
     expect(title).toContain('理由：不允许改生产数据')
   })
 
-  it('评估者被驳回的假设：悬停说明写明这次调用不执行、这条发现记为无定论', () => {
+  it('评估者被驳回的假设：悬停说明写明这次调用不执行、这条假设记为无定论', () => {
     const { container } = renderCard(
       hypothesis({
         verification_status: 'inconclusive',
         approval: approval({ requested_by: 'evaluator', status: 'rejected', decided_by: 'user:admin', note: '不允许' }),
       }),
     )
-    expect((markOf(container)!.getAttribute('title') ?? '')).toContain('人已驳回——这次调用不执行，这条发现记为无定论')
+    expect((markOf(container)!.getAttribute('title') ?? '')).toContain('人已驳回——这次调用不执行，这条假设记为无定论')
   })
 
   it('审批已收回（目标调整、方向关闭、任务结束）：不留任何标记，也不占角上的位置', () => {

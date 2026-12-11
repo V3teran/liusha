@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
 // 尺寸：md 36px / sm 32px 与表单控件同档（同一行内底边对齐）；xs 28px 用于行内、
 // 卡片内、确认条里的紧凑操作。
 export const buttonVariants = cva(
-  'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap font-semibold transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:shrink-0',
+  'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap font-semibold transition-colors duration-(--duration-fast) disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:shrink-0',
   {
     variants: {
       variant: {

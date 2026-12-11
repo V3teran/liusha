@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { onMarkdownClick } from './useCodeCopy'
+import { handleCodeCopyClick } from './markdownCopy'
 
 function mkEvent(target: HTMLElement): React.MouseEvent {
   return {
@@ -9,7 +9,7 @@ function mkEvent(target: HTMLElement): React.MouseEvent {
   } as unknown as React.MouseEvent
 }
 
-describe('onMarkdownClick', () => {
+describe('handleCodeCopyClick', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -18,7 +18,7 @@ describe('onMarkdownClick', () => {
   it('非 .code-copy 目标不处理', () => {
     const div = document.createElement('div')
     const ev = mkEvent(div)
-    onMarkdownClick(ev)
+    handleCodeCopyClick(ev)
     expect(ev.preventDefault).not.toHaveBeenCalled()
   })
 
@@ -36,7 +36,7 @@ describe('onMarkdownClick', () => {
     document.body.appendChild(btn)
 
     const ev = mkEvent(btn)
-    onMarkdownClick(ev)
+    handleCodeCopyClick(ev)
     expect(ev.preventDefault).toHaveBeenCalled()
     expect(ev.stopPropagation).toHaveBeenCalled()
 
@@ -62,7 +62,7 @@ describe('onMarkdownClick', () => {
     btn.setAttribute('data-code', 'x')
     document.body.appendChild(btn)
 
-    onMarkdownClick(mkEvent(btn))
+    handleCodeCopyClick(mkEvent(btn))
     await vi.waitFor(() => expect(btn.getAttribute('aria-label')).toBe('复制失败'))
     expect(btn.classList.contains('copied')).toBe(false)
   })
@@ -80,7 +80,7 @@ describe('onMarkdownClick', () => {
     btn.appendChild(icon)
     document.body.appendChild(btn)
 
-    onMarkdownClick(mkEvent(icon))
+    handleCodeCopyClick(mkEvent(icon))
     await vi.waitFor(() => expect(btn.classList.contains('copied')).toBe(true))
   })
 
@@ -97,14 +97,14 @@ describe('onMarkdownClick', () => {
     document.body.appendChild(btn)
 
     // 用 advanceTimersByTimeAsync(0) 做确定性的微任务刷新，假时间轴完全可控。
-    onMarkdownClick(mkEvent(btn)) // click1：timer1 @ t=1400
+    handleCodeCopyClick(mkEvent(btn)) // click1：timer1 @ t=1400
     await vi.advanceTimersByTimeAsync(0)
     expect(btn.classList.contains('copied')).toBe(true)
 
     await vi.advanceTimersByTimeAsync(1000) // t=1000，timer1 未到
     expect(btn.classList.contains('copied')).toBe(true)
 
-    onMarkdownClick(mkEvent(btn)) // click2：清掉 timer1，timer2 @ t=2400
+    handleCodeCopyClick(mkEvent(btn)) // click2：清掉 timer1，timer2 @ t=2400
     await vi.advanceTimersByTimeAsync(0)
     vi.advanceTimersByTime(1000) // t=2000：若无重置，timer1 早在 1400 清掉 copied
     expect(btn.classList.contains('copied')).toBe(true)

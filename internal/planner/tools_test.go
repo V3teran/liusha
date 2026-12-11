@@ -100,3 +100,52 @@ func TestGraphReadTool_OnDemandDeepInspection(t *testing.T) {
 	assert.Contains(t, res.Output, "待深挖线索 (1)")
 	assert.Contains(t, res.Output, "已证伪 1")
 }
+
+// 模型引用节点时常只写编号的开头（实测 260 次调用里 14 次，另有把规则的编号当代号填的）：node_id 与
+// direction_id 认本任务里唯一的前缀，相邻边按解析出的完整编号找；解析不了的给出怎么改写的说明，
+// 不把数据库的报错交给模型。
+func TestGraphReadTool_NodeByPrefix(t *testing.T) {
+	store := explorationgraph.NewMemoryStore()
+	ctx := WithTaskID(context.Background(), "t-prefix")
+	done, open := explorationgraph.StateCompleted, explorationgraph.StateOpen
+	now := time.Now()
+	dir := "11111111-aaaa-4000-8000-000000000001"
+	action := "22222222-bbbb-4000-8000-000000000002"
+	sibling := "22222222-cccc-4000-8000-000000000003" // 与 action 共享前 8 位
+	seed := func(n explorationgraph.Node, edges ...explorationgraph.Edge) {
+		t.Helper()
+		n.TaskID = "t-prefix"
+		for i := range edges {
+			edges[i].TaskID, edges[i].CreatedAt = "t-prefix", now
+		}
+		require.NoError(t, store.CreateNodeWithEdges(ctx, n, edges))
+	}
+	seed(explorationgraph.Node{ID: dir, Kind: core.KindObjective, State: &open, SourceType: explorationgraph.SourcePlanner, Content: []byte(`{"description":"排查权限边界"}`)})
+	seed(explorationgraph.Node{ID: action, Kind: core.KindAction, State: &done, SourceType: explorationgraph.SourcePlanner, Content: []byte(`{"instruction":"步骤一：读配置"}`)},
+		explorationgraph.Edge{SrcID: dir, Rel: explorationgraph.RelGenerates, DstID: action})
+	seed(explorationgraph.Node{ID: sibling, Kind: core.KindAction, State: &done, SourceType: explorationgraph.SourcePlanner, Content: []byte(`{"instruction":"步骤二：查接口"}`)})
+	tool := NewGraphReadTool(store)
+
+	res, err := tool.Execute(ctx, json.RawMessage(`{"node_id":"22222222-bbbb"}`))
+	require.NoError(t, err)
+	require.Empty(t, res.Error)
+	assert.Contains(t, res.Output, "## 节点详情 ["+action+"]")
+	assert.Contains(t, res.Output, "上游来路", "相邻边按解析出的完整编号找")
+	assert.Contains(t, res.Output, "排查权限边界")
+
+	res, err = tool.Execute(ctx, json.RawMessage(`{"kind":"action","direction_id":"11111111"}`))
+	require.NoError(t, err)
+	require.Empty(t, res.Error)
+	assert.Contains(t, res.Output, "步骤一：读配置")
+	assert.NotContains(t, res.Output, "步骤二：查接口")
+
+	for _, tc := range []struct{ args, want string }{
+		{`{"node_id":"22222222"}`, "本任务里不止一个节点的编号以 22222222 开头，写全编号"},
+		{`{"node_id":"H33"}`, "本任务里没有节点 H33（填完整编号，或编号开头至少 8 位）"},
+		{`{"kind":"action","direction_id":"H33"}`, "direction_id：本任务里没有节点 H33（填完整编号，或编号开头至少 8 位）"},
+	} {
+		res, err := tool.Execute(ctx, json.RawMessage(tc.args))
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, res.Error, tc.args)
+	}
+}

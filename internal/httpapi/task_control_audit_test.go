@@ -31,14 +31,14 @@ func doControl(t *testing.T, url, body string) *http.Response {
 }
 
 // 控制面的人工操作要落审计：谁在什么时候对哪个任务做了暂停/继续/停止。停止是破坏性操作，
-// 此前词表里有 task.abort 却没有任何写入点——操作审计里最有价值的一类事件恰恰缺席。
+// 此前词表里有任务停止的动作却没有任何写入点——操作审计里最有价值的一类事件恰恰缺席。
 func TestTaskControl_Audited(t *testing.T) {
 	for _, tc := range []struct {
 		action, wantAction string
 	}{
 		{"pause", "task.pause"},
 		{"resume", "task.resume"},
-		{"terminate", "task.abort"},
+		{"stop", "task.stop"},
 	} {
 		fake := &fakeTaskControl{}
 		aud := &fakeTaskAudit{}

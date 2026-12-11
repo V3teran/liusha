@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { safeNextPath } from '@/lib/loginRedirect'
-import { Eye, EyeOff } from 'lucide-react'
 import * as authApi from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/Button'
 import { FIELD_LABEL_CLASS, INPUT_CLASS } from '@/components/ui/control'
 import { InlineError } from '@/components/ui/InlineError'
+import { RevealToggle } from '@/components/ui/RevealToggle'
+import { errorText } from '@/api/client'
 
 /**
  * 登录页（AppShell 之外的独立路由）。
@@ -19,14 +20,6 @@ import { InlineError } from '@/components/ui/InlineError'
  */
 
 
-/**
- * 展示用错误文案：剥掉 client 层的状态码前缀；非 HTTP 错误（网络不可达/
- * 后端未启动）给统一提示，不把浏览器原生报错裸露给用户。
- */
-function displayError(err: Error): string {
-  const m = err.message.match(/^(?:GET|POST|PUT|PATCH|DELETE) \d+(?:: )?/)
-  return m ? err.message.slice(m[0].length) : '无法连接到服务器，请检查网络或服务状态'
-}
 
 export function LoginPage() {
   const navigate = useNavigate()
@@ -70,7 +63,7 @@ export function LoginPage() {
         setAccount(me.username)
         navigate(next, { replace: true })
       })
-      .catch((err: Error) => setError(displayError(err)))
+      .catch((err: Error) => setError(errorText(err, '登录失败')))
       .finally(() => setBusy(false))
   }
 
@@ -125,14 +118,7 @@ export function LoginPage() {
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="密码"
               />
-              <button
-                type="button"
-                onClick={() => setReveal((v) => !v)}
-                aria-label={reveal ? '隐藏密码' : '显示密码'}
-                className="absolute inset-y-0 right-2.5 flex items-center text-text-tertiary transition-colors hover:text-text"
-              >
-                {reveal ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
+              <RevealToggle revealed={reveal} onToggle={() => setReveal((v) => !v)} noun="密码" />
             </div>
           </div>
 

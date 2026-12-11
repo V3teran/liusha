@@ -26,7 +26,6 @@ export function RowHeader({
       className={cn(
         'flex min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2',
         expanded && 'bg-surface-2/60',
-        !p.enabled && 'opacity-55',
         className,
       )}
     >

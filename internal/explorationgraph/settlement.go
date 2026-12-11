@@ -17,12 +17,12 @@ import (
 type Settlement struct {
 	Results int `json:"results"` // 坐实的结果
 
-	// Leads 与 Directions 是已关闭的线索与方向按关闭类别的计数。
-	Leads      map[string]int `json:"leads"`
-	Directions map[string]int `json:"directions"`
+	// ClosedLeads 与 ClosedDirections 是已关闭的线索与方向按关闭类别的计数（还开着的在 Outstanding）。
+	ClosedLeads      map[string]int `json:"closed_leads"`
+	ClosedDirections map[string]int `json:"closed_directions"`
 
-	// Hypotheses 是已出圈的假设按验证结论的计数（confirmed / refuted / inconclusive）。
-	Hypotheses map[string]int `json:"hypotheses"`
+	// SettledHypotheses 是已出圈的假设按验证结论的计数（confirmed / refuted / inconclusive）。
+	SettledHypotheses map[string]int `json:"settled_hypotheses"`
 
 	// Disputed 是有争议的关闭：监察者看过规划者的回应仍不同意的线索与方向，带着关闭的类别、
 	// 理由与异议。分歧留在账上交给人看，这里逐条列出，不必一个个节点去翻。
@@ -63,7 +63,7 @@ func (s *Store) Settlement(ctx context.Context, taskID string) (Settlement, erro
 	if err != nil {
 		return Settlement{}, fmt.Errorf("结算任务图: %w", err)
 	}
-	st := Settlement{Leads: map[string]int{}, Directions: map[string]int{}, Hypotheses: map[string]int{}}
+	st := Settlement{ClosedLeads: map[string]int{}, ClosedDirections: map[string]int{}, SettledHypotheses: map[string]int{}}
 	var objectives, actions, observations []Node
 	for i := range nodes {
 		n := nodes[i]
@@ -82,7 +82,7 @@ func (s *Store) Settlement(ctx context.Context, taskID string) (Settlement, erro
 			case VerificationPending, VerificationAwaitingApproval:
 				st.Outstanding.Hypotheses = append(st.Outstanding.Hypotheses, SettlementItem{ID: n.ID, Statement: statementOf(n)})
 			default:
-				st.Hypotheses[string(status)]++
+				st.SettledHypotheses[string(status)]++
 			}
 		case n.IsResult():
 			st.Results++
@@ -92,7 +92,7 @@ func (s *Store) Settlement(ctx context.Context, taskID string) (Settlement, erro
 	}
 	for _, lead := range deriveLeads(observations, actions, edges) {
 		if c := lead.Closure; c != nil {
-			st.Leads[string(c.Kind)]++
+			st.ClosedLeads[string(c.Kind)]++
 			if c.Objection != "" {
 				st.Disputed = append(st.Disputed, SettlementItem{ID: lead.ID, Statement: lead.Statement(), Kind: string(c.Kind), Reason: c.Reason, Objection: c.Objection})
 			}
@@ -106,7 +106,7 @@ func (s *Store) Settlement(ctx context.Context, taskID string) (Settlement, erro
 			continue
 		}
 		c := d.Closure
-		st.Directions[string(c.Kind)]++
+		st.ClosedDirections[string(c.Kind)]++
 		if c.Objection != "" {
 			st.Disputed = append(st.Disputed, SettlementItem{ID: d.ID, Statement: d.Goal(), Kind: string(c.Kind), Reason: c.Reason, Objection: c.Objection})
 		}

@@ -116,7 +116,12 @@ export function ScenarioEditor({ code, onClose }: ScenarioEditorProps) {
     nameRunes > MAX_NAME_RUNES ||
     bodyRunes > MAX_BODY_RUNES
 
+  // 失效场景这一族查询：列表、选择框、已删除的内置、打开着的详情。
   const invalidate = () => qc.invalidateQueries({ queryKey: SCENARIOS_KEY })
+  // 删除后用，不动详情：删掉的那一条已经没了，抽屉此刻还没卸载，重取它的详情只会换回一个 404；
+  // 别的场景的详情不因这一条被删而变，下次打开时照常重取。
+  const invalidateExceptDetails = () =>
+    qc.invalidateQueries({ queryKey: SCENARIOS_KEY, predicate: (query) => query.queryKey[1] !== 'detail' })
 
   const onSave = async () => {
     if (!draft) return
@@ -146,7 +151,7 @@ export function ScenarioEditor({ code, onClose }: ScenarioEditorProps) {
     try {
       await deleteScenario(draft.code)
       setConfirmDelete(false)
-      void invalidate()
+      void invalidateExceptDetails()
       if (alive.current) onClose({ replace: true })
     } catch (e) {
       setConfirmDelete(false)

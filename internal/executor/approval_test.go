@@ -120,7 +120,8 @@ func (n *notifiedApprovals) record(_ context.Context, r approval.Request) { n.go
 func newApprovalEngine(t *testing.T, graph *explorationgraph.Store, notified *notifiedApprovals) *Engine {
 	t.Helper()
 	return NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop(),
-		OnApproval: notified.record})
+		OnApproval:    notified.record,
+		ApprovalRules: func(context.Context) ([]approval.Rule, error) { return testRules, nil }})
 }
 
 // rejectedInForce 列出本任务仍然作数的驳回（规划者看到的「人驳回的操作」）。
@@ -161,7 +162,7 @@ func TestSuspendApproveResume(t *testing.T) {
 		"审批存下比中规则的操作：人决定的就是它")
 
 	// 人批准（批注随结果交还），动作回到待执行；新一次执行认领它
-	require.NoError(t, graph.DecideApprovalInMemory(ctx, req.ID, explorationgraph.ApprovalDecision{Approve: true, Note: "只改这一条。"}))
+	require.NoError(t, graph.DecideApprovalInMemory(ctx, req.ID, approval.Decision{Approve: true, Note: "只改这一条。"}))
 	action, err = graph.GetNode(ctx, "act-1")
 	require.NoError(t, err)
 	assert.Equal(t, explorationgraph.StateOpen, *action.State)
@@ -223,8 +224,8 @@ func TestApprovedCall_DeniedOnResumeByLaterRejection(t *testing.T) {
 		require.NoError(t, e.suspend(ctx, *action, suspendedOnApproval(t, graph, taskID, "")))
 	}
 	require.Len(t, notified.got, 2)
-	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified.got[0].ID, explorationgraph.ApprovalDecision{Approve: true}))
-	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified.got[1].ID, explorationgraph.ApprovalDecision{Note: "改主意了"}))
+	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified.got[0].ID, approval.Decision{Approve: true}))
+	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified.got[1].ID, approval.Decision{Note: "改主意了"}))
 
 	holdAction(t, graph, taskID, "act-1")
 	action, err := graph.GetNode(ctx, "act-1")
@@ -252,7 +253,7 @@ func TestSuspendRejectResume(t *testing.T) {
 	require.NoError(t, e.suspend(ctx, *action, suspendedOnApproval(t, graph, taskID, "")))
 	require.Len(t, notified.got, 1)
 
-	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified.got[0].ID, explorationgraph.ApprovalDecision{Note: "不许再改。"}))
+	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified.got[0].ID, approval.Decision{Note: "不许再改。"}))
 	action, err := graph.GetNode(ctx, "act-1")
 	require.NoError(t, err)
 	assert.Equal(t, explorationgraph.StateOpen, *action.State, "驳回不结束动作")
@@ -286,10 +287,10 @@ func TestSuspendRejectResume(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, ac.decision, "每个决定至多续跑一次")
 	require.NotNil(t, ac.interrupted)
-	note := interruptedApprovalNote(*ac.interrupted)
-	assert.Contains(t, note, "被人驳回的调用")
-	assert.Contains(t, note, "理由：不许再改。不要执行")
-	assert.NotContains(t, note, "。。")
+	// 被驳回的调用不另写说明（那次续跑被中断对它没有别的含义）：它列在「人驳回的操作」里，带着人的理由
+	assert.Empty(t, interruptedApprovalNote(*ac.interrupted))
+	assert.Contains(t, rejectedOperationsNote(ac.rejected), "理由：不许再改\n")
+	assert.NotContains(t, rejectedOperationsNote(ac.rejected), "。。")
 }
 
 // 读执行上下文不取走决定：约束、线索读不到时动作交还待执行，下一次认领照常续跑。取走只发生在
@@ -302,7 +303,7 @@ func TestApprovalContext_DoesNotConsumeTheDecision(t *testing.T) {
 	notified := &notifiedApprovals{}
 	e := newApprovalEngine(t, graph, notified)
 	require.NoError(t, e.suspend(ctx, *action, suspendedOnApproval(t, graph, taskID, "")))
-	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified.got[0].ID, explorationgraph.ApprovalDecision{Approve: true}))
+	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified.got[0].ID, approval.Decision{Approve: true}))
 	action, err := graph.GetNode(ctx, "act-1")
 	require.NoError(t, err)
 	holdAction(t, graph, taskID, "act-1")
@@ -340,10 +341,10 @@ func TestRejectedCalls_LaterApprovalLiftsTheRejection(t *testing.T) {
 	}
 	require.Len(t, notified.got, 2)
 
-	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified.got[0].ID, explorationgraph.ApprovalDecision{Note: "先不做"}))
+	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified.got[0].ID, approval.Decision{Note: "先不做"}))
 	require.Len(t, rejectedInForce(t, graph, taskID), 1, "驳回之后列在人驳回的操作里")
 
-	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified.got[1].ID, explorationgraph.ApprovalDecision{Approve: true}))
+	require.NoError(t, graph.DecideApprovalInMemory(ctx, notified.got[1].ID, approval.Decision{Approve: true}))
 	assert.Empty(t, rejectedInForce(t, graph, taskID), "同一个操作后来又被批准：先前的驳回不再作数")
 }
 
@@ -369,7 +370,7 @@ func TestHypothesisIsReportedPending(t *testing.T) {
 }
 
 // 本任务里人驳回过的调用列进别的动作的输入：门只认一模一样的操作，换个写法拦不住，执行者要知道
-// 人已经说了不。批准过的、没有审批规则时都不列。
+// 人已经说了不——拦下它的规则后来一条都不剩时照样列。批准过的、没有审批的门时都不列。
 func TestRejectedOperationsListedForOtherActions(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
 	ctx := context.Background()
@@ -381,7 +382,7 @@ func TestRejectedOperationsListedForOtherActions(t *testing.T) {
 		Operations: []registry.Operation{{Tool: "echo", Fields: map[string]string{"id": "7"}}},
 	}})
 	require.NoError(t, err)
-	require.NoError(t, graph.DecideApprovalInMemory(ctx, req.ID, explorationgraph.ApprovalDecision{Note: "不许改这一条。"}))
+	require.NoError(t, graph.DecideApprovalInMemory(ctx, req.ID, approval.Decision{Note: "不许改这一条。"}))
 
 	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop(),
 		ApprovalRules: func(context.Context) ([]approval.Rule, error) { return testRules, nil }})
@@ -389,13 +390,23 @@ func TestRejectedOperationsListedForOtherActions(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ac.rejected, 1)
 	note := rejectedOperationsNote(ac.rejected)
-	for _, want := range []string{"## 人驳回的操作", "echo", `{"id":7}`, "H1「写操作」", "理由：不许改这一条", "不要换个写法"} {
+	// 只陈述数据：被驳回的操作（与门比对的是同一个写法）、规则、人的理由，以及系统的处置范围；人说了不
+	// 之后怎么做写在章程里，这里没有指导语
+	for _, want := range []string{"## 人驳回的操作", "- echo（id：7）（H1「写操作」），理由：不许改这一条\n", "工具与参数都与它们相同的操作，系统不再执行"} {
 		assert.Contains(t, note, want)
 	}
+	assert.NotContains(t, note, "不要")
 	assert.NotContains(t, note, "。。")
+
+	// 拦下它的规则后来一条都不剩：门不再挡这个操作，人说过的话却不作废，照样列
+	ruleless := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop(),
+		ApprovalRules: func(context.Context) ([]approval.Rule, error) { return nil, nil }})
+	ac, err = ruleless.prepareApproval(ctx, explorationgraph.Node{ID: "a-new", TaskID: taskID})
+	require.NoError(t, err)
+	assert.Len(t, ac.rejected, 1, "规则都不剩时，仍然作数的驳回照样列")
 
 	none := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
 	ac, err = none.prepareApproval(ctx, explorationgraph.Node{ID: "a-new", TaskID: taskID})
 	require.NoError(t, err)
-	assert.Empty(t, rejectedOperationsNote(ac.rejected), "没有审批规则时不读也不列")
+	assert.Empty(t, rejectedOperationsNote(ac.rejected), "没有审批的门时不读也不列")
 }

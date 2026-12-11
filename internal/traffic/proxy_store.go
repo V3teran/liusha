@@ -23,11 +23,11 @@ func NewProxyStore(pool *pgxpool.Pool) *ProxyStore {
 }
 
 const proxyCols = "id, host, method, url, path, status_code, " +
-	"request_raw, response_raw, content_type, resp_len, captured_at"
+	"request_raw, response_raw, content_type, resp_len, request_body_truncated_at, response_body_truncated_at, captured_at"
 
 // proxyColsP 是 proxyCols 的 p. 前缀版（JOIN traffic_task 时消歧义列名）。
 const proxyColsP = "p.id, p.host, p.method, p.url, p.path, p.status_code, " +
-	"p.request_raw, p.response_raw, p.content_type, p.resp_len, p.captured_at"
+	"p.request_raw, p.response_raw, p.content_type, p.resp_len, p.request_body_truncated_at, p.response_body_truncated_at, p.captured_at"
 
 // Append 单条落库（body 已在拼 raw 前截断），返回 bigserial id。host / path 缺省时从 url 抽取。
 func (s *ProxyStore) Append(ctx context.Context, f ProxyTraffic) (int64, error) {
@@ -43,11 +43,13 @@ func (s *ProxyStore) Append(ctx context.Context, f ProxyTraffic) (int64, error) 
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO proxy_traffic
 			(host, method, url, path, status_code,
-			 request_raw, response_raw, content_type, resp_len)
-		VALUES ($1,$2,$3,$4,$5, $6,$7,$8,$9)
+			 request_raw, response_raw, content_type, resp_len,
+			 request_body_truncated_at, response_body_truncated_at)
+		VALUES ($1,$2,$3,$4,$5, $6,$7,$8,$9, $10,$11)
 		RETURNING id`,
 		host, f.Method, f.URL, path, f.StatusCode,
 		f.RequestRaw, f.ResponseRaw, f.ContentType, f.RespLen,
+		f.RequestBodyTruncatedAt, f.ResponseBodyTruncatedAt,
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("append proxy_traffic: %w", err)
@@ -355,7 +357,8 @@ func (s *ProxyStore) ListByTask(ctx context.Context, taskID string) ([]ProxyTraf
 }
 func scanProxy(r db.RowScanner, f *ProxyTraffic) error {
 	return r.Scan(&f.ID, &f.Host, &f.Method, &f.URL, &f.Path, &f.StatusCode,
-		&f.RequestRaw, &f.ResponseRaw, &f.ContentType, &f.RespLen, &f.CapturedAt)
+		&f.RequestRaw, &f.ResponseRaw, &f.ContentType, &f.RespLen,
+		&f.RequestBodyTruncatedAt, &f.ResponseBodyTruncatedAt, &f.CapturedAt)
 }
 
 // CountSince 返回 since 之后捕获的代理流量条数（概览的代理一项：近期流量）。

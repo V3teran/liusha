@@ -4,9 +4,11 @@ package executor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/V3teran/liusha/internal/constants"
 	executorcontract "github.com/V3teran/liusha/internal/executor/contract"
 	"github.com/V3teran/liusha/internal/repro"
 
@@ -41,7 +43,7 @@ type Engine struct {
 	compactionTimeouts    runtime.CompactionTimeouts              // 压缩链的时间预算（由单步 LLM 上限推导）
 	toolOutputWindowBytes int                                     // 单条工具结果进上下文的窗口字节（0=不设窗口，仅测试）
 	agentRunID            string                                  // 本轮认知循环的 agent_run.id（模型调用归属）
-	thoughts              reasoning.Tap                           // 思考流出口（nil=不流式）
+	narrator              reasoning.Tap                           // 讲述者（nil = 不讲述）
 	activity              *ActivityTracker                        // 动作进展记录（每完成一步推理记一次，供看门狗判停摆）
 	repro                 *repro.Registry                         // 复现配方形状（配方落图时按形状归一化）
 	constraints           constraint.Source                       // 约束块（每次执行开始时现取；nil = 无约束）
@@ -73,8 +75,8 @@ type EngineConfig struct {
 	// ToolOutputWindowBytes 是单条工具结果进上下文的窗口字节（0=不设窗口，仅测试）。
 	ToolOutputWindowBytes int
 	AgentRunID            string // 本轮认知循环的 agent_run.id（模型调用归属；空 = 审计行不挂 run）
-	// Thoughts 是思考流出口（认知循环注入 reasoning.Tap；nil=不流式）。
-	Thoughts reasoning.Tap
+	// Narrator 是讲述者（认知循环注入 reasoning.Tap；nil = 不讲述）。
+	Narrator reasoning.Tap
 	// Activity 是动作进展记录（与执行者 Agent 共用同一个；nil = 不记录）。
 	Activity *ActivityTracker
 	// Repro 是可用的复现配方形状（nil = 只有内置的 steps 形状）。
@@ -102,7 +104,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		router:                cfg.Router,
 		graph:                 cfg.Graph,
 		registry:              cfg.Registry,
-		thoughts:              cfg.Thoughts,
+		narrator:              cfg.Narrator,
 		functionTools:         cfg.FunctionTools,
 		toolsManifest:         cfg.ToolsManifest,
 		skills:                cfg.Skills,
@@ -162,7 +164,7 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 	ctx = llm.WithCallMeta(ctx, llm.CallMeta{
 		TaskID:     action.TaskID,
 		AgentRunID: e.agentRunID,
-		Role:       "executor",
+		Role:       constants.AgentCodeExecutor,
 	})
 
 	// 3. 设置 action 上下文（供工具与遥测拦截器使用）。工具链上的审批门拦下比中规则的调用时
@@ -187,11 +189,21 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 	if err != nil {
 		return OutcomeDone, err
 	}
+	// 人连动作一起否决，而上一次的收尾一轮被打断了（决定已经续跑过）：不再跑，直接以否决结束
+	if a := ac.interrupted; a != nil && a.VetoAction {
+		return e.finishRejected(ctx, action, *a, nil, nil)
+	}
+	// 人连动作一起否决的决定：这一轮不装配工具，只为交回已经查明的事实（见 finishRejected）
+	vetoed := ac.vetoed()
 
 	// 7. 创建 ReAct Runtime、注册工具、构建配置
 	reactRuntime := runtime.NewReActRuntime()
-	if err := e.registerReActTools(reactRuntime, reactTools, action.ID); err != nil {
-		return OutcomeDone, err
+	if vetoed == nil {
+		if err := e.registerReActTools(reactRuntime, reactTools, action.ID); err != nil {
+			return OutcomeDone, err
+		}
+	} else {
+		reactTools = nil
 	}
 	reactConfig, err := e.buildReActConfigWithMonitoring(ctx, action, actionContent, root.Goal(), reactTools, own, ac)
 	if err != nil {
@@ -206,9 +218,13 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 	}
 
 	// 8. 执行 ReAct 循环（被收回导致的退出如实报告为收回，不报成执行错误）
-	result, err := e.executeReActRuntime(ctx, reactRuntime, reactConfig, action.ID)
+	result, err := e.executeReActRuntime(ctx, reactRuntime, reactConfig, action.ID, vetoed != nil)
 	if own.Lost() {
 		return OutcomeDone, e.confirmHeld(context.WithoutCancel(ctx), action.ID)
+	}
+	// 被人否决的动作：收尾一轮无论怎么收场，都以否决结束
+	if vetoed != nil {
+		return e.finishRejected(ctx, action, *vetoed, result, err)
 	}
 	if err != nil {
 		return OutcomeDone, err
@@ -271,17 +287,19 @@ func (e *Engine) buildSystemPrompt(registered []registry.Tool) string {
 	b.WriteString(executorcontract.Render(e.repro))
 	b.WriteString("\n\n**可用工具**（只能用这些，其余名字不可用）：\n")
 	if len(registered) == 0 {
-		b.WriteString("（无可用工具——function_tools 白名单为空）\n")
+		b.WriteString("（无可用工具）\n")
 	}
 	for _, t := range registered {
 		b.WriteString("- " + t.Name() + ": " + t.ShortDesc() + "\n")
 	}
 
-	if e.toolsManifest != nil && len(e.toolsManifest.Tools) > 0 {
+	// CLI 工具只能经 command_run 调用：它不在场就不列目录——人连动作一起否决的收尾一轮不装配工具，
+	// 白名单没放行 command_run 的运行也调不了；列了模型只能徒劳调用
+	if e.toolsManifest != nil && len(e.toolsManifest.Tools) > 0 && slices.ContainsFunc(registered, func(t registry.Tool) bool { return t.Name() == "command_run" }) {
 		b.WriteString("\n")
 		b.WriteString(renderCLICatalog(e.toolsManifest.ByCategory(), e.toolsManifest))
 	} else {
-		e.logger.Warn().Msg("没有可用的 CLI 工具（cli_tools 未配置或为空）")
+		e.logger.Warn().Msg("没有可用的 CLI 工具（cli_tools 未配置、为空，或 command_run 不在可用工具里）")
 	}
 
 	// Tier 1 skill 索引（渐进式加载：索引常驻 prompt，正文按需 skill_read）。仅在

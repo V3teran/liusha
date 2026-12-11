@@ -202,7 +202,7 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		EventPublisher: convstream.NewPublisher(rdb),
 		Graph:          st.graph,
 		EventBus:       bus.New(ctx),
-		Distiller:      distill.New(router, st.graph, st.tasks, kb, logger),
+		Lessons:        distill.New(router, st.graph, st.tasks, kb, logger),
 		DistillQueue:   wc,
 	}
 
@@ -223,6 +223,7 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		AgentStore:    st.agentStore,
 		AgentRuns:     st.agentRuns,
 		Conversations: st.conversations,
+		Publisher:     convstream.NewPublisher(rdb),
 		Scenarios:     cfgStore,
 		Enqueuer:      wc,
 		Logger:        logger,

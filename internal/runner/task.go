@@ -58,7 +58,7 @@ func (h *Handler) executeTask(
 				}
 				taskLogger.Warn().Err(runErr).Msg("超时 run 终态回写失败（由僵尸 run 回收兜底）")
 			}
-			h.finishTimedOutTask(writeCtx, taskLogger, p, taskID, cognition.Report{StopReason: cognition.StopReasonCancelled})
+			h.finishTimedOutTask(writeCtx, taskLogger, p, taskID)
 			return nil
 		case ctx.Err() != nil:
 			// 等沙盒期间停机：与停机中断同样收尾。
@@ -87,12 +87,12 @@ func (h *Handler) executeTask(
 	// 旧沙盒的盘点响应里没有 protocol_version 字段（解码得零值）：写「未报告」而不是「沙盒 0」，
 	// 后者会被误读成真有一个 0 版协议。
 	if installed.ProtocolVersion != sandbox.ProtocolVersion {
-		sandboxVer := fmt.Sprintf("%d", installed.ProtocolVersion)
+		sandboxVer := fmt.Sprintf("沙盒是第 %d 版", installed.ProtocolVersion)
 		if installed.ProtocolVersion == 0 {
-			sandboxVer = "未报告（旧版沙盒）"
+			sandboxVer = "沙盒没有报告版本，是旧版"
 		}
 		return h.failTask(ctx, taskLogger, p.AgentRunID, taskID, p.ConversationID,
-			fmt.Errorf("沙盒程序与主程序协议版本不一致（沙盒 %s，主程序 %d），需重建沙盒镜像",
+			fmt.Errorf("沙盒程序与主程序的协议版本不一致（%s，主程序是第 %d 版），需重建沙盒镜像",
 				sandboxVer, sandbox.ProtocolVersion))
 	}
 	// 执行四Agent认知循环（测试以 runLoop 替身指定循环的结局）
@@ -103,13 +103,16 @@ func (h *Handler) executeTask(
 	report, err := loop(ctx, taskLogger, tk, p.AgentRunID, runSeq, virtualHost, p.ConversationID, installed)
 
 	exit := classifyRunExit(ctx.Err(), err, report.StopReason)
+	if exit == runExitFailed && err == nil {
+		err = fmt.Errorf("认知循环以未登记的停止原因 %q 结束", report.StopReason)
+	}
 
 	// run 无论以何种原因结束（收敛、终止、暂停、停机中断、出错），都结束本任务在沙盒里遗留
 	// 的进程与浏览器会话：续跑的 run 从探索图恢复，不依赖上一 run 的进程。先释放、再落 run
 	// 终态：run 行一落终态存活名额就空出来，暂停后立刻继续、续接都能马上建出后继 run，排在
 	// 后面的释放会结束后继已经起来的进程。唯一的例外是任务已有后继 run（本 run 已被回收）：
 	// 沙盒归它。这里先按数据库判定（见 sandboxHandedOver）；查完到释放之间后继 run 才开始执行
-	// 命令的窗口由沙盒按代际判定兜住——释放以本 run 的名义发出，本 run 在沙盒里已被接手就不
+	// 命令的窗口由沙盒的 run 栅栏兜住——释放以本 run 的名义发出，本 run 在沙盒里已被接手就不
 	// 结束任何东西（见 releaseSandbox）。
 	handedOver := h.sandboxHandedOver(taskLogger, taskID, p.AgentRunID)
 	if !handedOver {
@@ -153,7 +156,7 @@ func (h *Handler) executeTask(
 		if runErr := h.AgentRuns.SetAborted(doneCtx, p.AgentRunID); runErr != nil {
 			taskLogger.Warn().Err(runErr).Str("agent_run_id", p.AgentRunID).Msg("停驻 run 终态回写失败（由僵尸 run 回收兜底）")
 		}
-		taskLogger.Info().Str("reason", report.StopReason).Msg("只剩等人批准的事：本轮运行停驻，任务保持进行中")
+		taskLogger.Info().Str("reason", string(report.StopReason)).Msg("只剩等人批准的事：本轮运行停驻，任务保持进行中")
 		return nil
 	}
 
@@ -202,7 +205,7 @@ func (h *Handler) executeTask(
 	case runExitTerminated:
 		taskLogger.Info().Msg("任务已被停止：run 收尾不写任务行")
 	case runExitTimedOut:
-		h.finishTimedOutTask(doneCtx, taskLogger, p, taskID, report)
+		h.finishTimedOutTask(doneCtx, taskLogger, p, taskID)
 	default:
 		h.finishConvergedTask(doneCtx, taskLogger, p, taskID, report)
 	}
@@ -226,7 +229,7 @@ func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolo
 
 		// 经验沉淀（仅自然收敛触发；被终止任务的过程性结论可能误导后续任务）：投递为持久化的队列
 		// 任务，停机或失败都会重试；投递失败只告警，不影响任务交付。
-		if h.Distiller != nil && h.DistillQueue != nil {
+		if h.Lessons != nil && h.DistillQueue != nil {
 			if err := h.DistillQueue.EnqueueDistill(doneCtx, taskID, distillTimeout); err != nil {
 				taskLogger.Warn().Err(err).Msg("投递经验沉淀失败（本任务不沉淀经验）")
 			}
@@ -234,9 +237,10 @@ func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolo
 	}
 }
 
-// completeTask 按停止原因落 completed，返回记下的结束原因：规划收敛以收敛依据为前置（依据失效返回
-// task.ErrStaleConvergence），规划者的说明记为结束说明；动作预算用尽则无条件完成——预算是硬上限，结束原因记为 budget，
-// 账上剩下的如实留在结算里。
+// completeTask 按停止原因落 completed（只有收敛与动作预算用尽走到这里，见 classifyRunExit），
+// 返回记下的结束原因：规划收敛以收敛依据为前置（依据失效返回 task.ErrStaleConvergence），规划者的
+// 说明记为结束说明；动作预算用尽则无条件完成——预算是硬上限，结束原因记为 budget，账上剩下的
+// 如实留在结算里。
 func (h *Handler) completeTask(ctx context.Context, taskID string, report cognition.Report) (task.Ending, error) {
 	if report.StopReason == cognition.StopReasonConverged {
 		return task.EndingConverged, h.Tasks.CompleteConverged(ctx, taskID, report.GoalBasis, report.Note)
@@ -249,7 +253,8 @@ func (h *Handler) completeTask(ctx context.Context, taskID string, report cognit
 // 没有后继（任务已暂停或被终止，只回收了 run 行）时由本 run 释放。读不到时按已移交处理：两种
 // 错的代价不对称——多留的进程下次释放同一任务时一并清理，错释放会打断后继 run 正在跑的工具、
 // 在探索图上留下假失败。查询与释放之间后继 run 才建出并开始执行命令的窗口这里看不到，由沙盒
-// 按代际判定兜住（见 releaseSandbox）；这道查询仍要留着：旧版沙盒不认 run。
+// 的 run 栅栏兜住（见 releaseSandbox）；这道查询仍要留着：栅栏只认已经到达沙盒的 run，后继 run
+// 建出之后、它的第一条命令到达沙盒之前，只有数据库知道它在。
 func (h *Handler) sandboxHandedOver(taskLogger zerolog.Logger, taskID, runID string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -282,10 +287,12 @@ func (h *Handler) reclaimIfEnded(taskLogger zerolog.Logger, taskID, host string)
 // distillTimeout 是单次经验沉淀的时限：提炼与整合两次 LLM 调用，加上检索近似条目与写入。
 const distillTimeout = 5 * time.Minute
 
-// finishTimedOutTask 处理 run 超时的任务终态与时间线：task 落 aborted。停止方或 reaper 可能
-// 已先行写了终态（CAS 先到者赢），Abort 随之幂等或被拒，此时不重复落节点。
-func (h *Handler) finishTimedOutTask(ctx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string, report cognition.Report) {
-	applied, err := h.Tasks.Abort(ctx, taskID, task.EndingTimeout, report.StopReason)
+// finishTimedOutTask 处理 run 超时的任务终态与时间线：task 落 aborted。停止方或恢复监控可能
+// 已先行写了终态（CAS 先到者赢），Abort 随之幂等或被拒，此时不重复落节点。结束说明是给人看的：
+// 写明到了哪个上限、改哪个配置，不写认知循环内部的停止原因（超时时它只看到 ctx 被取消）。
+func (h *Handler) finishTimedOutTask(ctx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string) {
+	note := fmt.Sprintf("运行时长达到上限（%d 秒，配置项 runner.agent_run_timeout_seconds）", h.RunnerCfg.AgentRunTimeoutSeconds)
+	applied, err := h.Tasks.Abort(ctx, taskID, task.EndingTimeout, note)
 	if err != nil {
 		taskLogger.Warn().Err(err).Msg("task 终止迁移被拒（保持既有终态）")
 		return
@@ -294,7 +301,7 @@ func (h *Handler) finishTimedOutTask(ctx context.Context, taskLogger zerolog.Log
 		return // 停止方或恢复监控已先行写了终态及其时间线节点
 	}
 	h.appendTaskStatus(ctx, taskLogger, p.ConversationID,
-		conversation.TaskStatusAborted, "任务已终止",
+		conversation.TaskStatusAborted, "任务已中止",
 		h.completionFields(ctx, taskLogger, p.ConversationID, taskID, task.EndingTimeout))
 }
 
@@ -304,7 +311,7 @@ func (h *Handler) completionFields(ctx context.Context, taskLogger zerolog.Logge
 	// 轮数 = 一个智能体的一次运行一轮（dispatched 后的 reasoning 终态数），与时间线卡片同口径。
 	rounds := 0
 	if conversationID != "" {
-		if n, cErr := h.Conversations.CountReasoningSinceDispatched(ctx, conversationID); cErr != nil {
+		if n, cErr := h.Conversations.CountRoundsSinceDispatched(ctx, conversationID); cErr != nil {
 			taskLogger.Warn().Err(cErr).Str("conv", conversationID).Msg("推理轮数统计失败（rounds 记 0）")
 		} else {
 			rounds = n
@@ -413,7 +420,9 @@ const (
 // 紧接着续接会重开任务，旧 run 迟到的收尾若再写任务行，会把刚续接的任务又终止一次。
 // 被回收优先于一切：run 行已由恢复监控落定，再写只会被拒；恰逢停机也一样，没有可写的。
 // 暂停优先于中断：两者都不动任务，暂停还要保留 paused 标记交给继续操作。
-func classifyRunExit(ctxErr, err error, stopReason string) runExit {
+// 落 completed 的停止原因逐个列出（收敛、动作预算用尽），没列到的按出错收尾：新增停止原因
+// 而忘了在这里给出去向时，任务不会被悄悄当成「预算用尽」完成。
+func classifyRunExit(ctxErr, err error, stopReason cognition.StopReason) runExit {
 	if err == nil && stopReason == cognition.StopReasonReclaimed {
 		return runExitReclaimed
 	}
@@ -437,16 +446,20 @@ func classifyRunExit(ctxErr, err error, stopReason string) runExit {
 	if err != nil {
 		return runExitFailed
 	}
-	if stopReason == cognition.StopReasonCancelled {
+	switch stopReason {
+	case cognition.StopReasonCancelled:
 		return runExitTimedOut
+	case cognition.StopReasonConverged, cognition.StopReasonActionBudget:
+		return runExitCompleted
+	default:
+		return runExitFailed
 	}
-	return runExitCompleted
 }
 
-// releaseSandbox 以 run 的名义（ID 与建行时刻）结束任务在沙盒里遗留的进程与浏览器会话
-// （best-effort，失败只告警：遗留进程不影响任务结局，下次释放同一任务时一并清理）。沙盒判定
-// 任务已被更新的 run 接手（比本 run 晚建、已在沙盒里执行过命令）时不结束任何东西：资源归接手
-// 的 run，由它收尾时释放。旧版沙盒不认 run，照旧无条件释放。
+// releaseSandbox 以 run 的名义（ID 与序号 run_seq）结束任务在沙盒里遗留的进程与浏览器会话
+// （best-effort，失败只告警：遗留进程不影响任务结局，下次释放同一任务时一并清理）。沙盒的
+// run 栅栏比本 run 新（序号更大的 run 已经接手）时不结束任何东西：资源归接手的 run，由它
+// 收尾时释放。
 func (h *Handler) releaseSandbox(taskLogger zerolog.Logger, taskID string, run sandbox.ReleaseRequest) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

@@ -22,7 +22,7 @@ import { useExpansion } from './useExpansion'
 import { CommandBlock } from './cards/CommandBlock'
 import { CardHeader } from './cards/CardHeader'
 import { Markdown } from './cards/Markdown'
-import { LiveText, ReasoningCard, RoundHeader } from './cards/ReasoningCard'
+import { LiveText, RoundConclusion, RoundHeader } from './cards/Round'
 import { Fold, OpenFold } from './Fold'
 import { FindingCard } from './cards/FindingCard'
 import { TaskStatusCard } from './cards/TaskStatusCard'
@@ -66,7 +66,7 @@ export function TimelineThread({
   const messages = useConversationStore((s) => s.messages)
   const liveStreams = useConversationStore((s) => s.liveStreams)
   const liveOrder = useConversationStore((s) => s.liveOrder)
-  const thinking = useConversationStore((s) => s.thinking)
+  const awaitingReply = useConversationStore((s) => s.awaitingReply)
   const expansion = useExpansion()
   const elRef = useRef<HTMLDivElement>(null)
   const [atBottom, setAtBottom] = useState(true)
@@ -170,127 +170,123 @@ export function TimelineThread({
     <div className="relative flex min-h-0 flex-1 flex-col">
       {activity.length > 0 && <AgentFilter agents={activity} value={selected} onChange={onAgentsChange} />}
 
-      <div
-        ref={elRef}
-        className="flex-1 overflow-y-auto py-4 pl-2 pr-4"
-        role="log"
-        aria-live="polite"
-        aria-relevant="additions"
-        aria-label="执行轨迹"
-        onScroll={onScroll}
-      >
-        {settled.map((r) => {
-          if (r.kind === 'round') return renderRound(r.key, r.agent, r.process)
-          if (r.kind === 'divider') {
-            return (
-              <div key={r.key} className="ml-10 my-2.5 flex items-center gap-3 text-xs text-text-secondary">
-                <span className="h-px flex-1 bg-border" />
-                <span className="flex-shrink-0 font-mono tracking-wide">{r.label}</span>
-                <span className="h-px flex-1 bg-border" />
-              </div>
-            )
-          }
-          const tag = classifyMessage(r.msg)
-          if (tag === 'user') {
-            return (
-              <CommandBlock
-                key={r.key}
-                content={r.msg.content}
-                createdAt={r.msg.created_at}
-                attachments={r.msg.metadata?.attachments}
-                copied={copiedKey === String(r.msg.seq)}
-                onCopy={() => copy(String(r.msg.seq), r.msg.content)}
-              />
-            )
-          }
-          if (tag === 'task-status') {
-            // 任务生命周期节点 → 居中系统窄条（系统判定无归属）
-            return <TaskStatusCard key={r.key} md={r.msg.metadata!} />
-          }
-          if (tag === 'steering') {
-            // 运行中引导的回执 → 同为居中系统窄条（人的操作，不归属任何 agent）
-            return <SteeringCard key={r.key} msg={r.msg} />
-          }
-          if (tag === 'approval') {
-            // 要人批准的审批（执行者或评估者要做的调用比中审批规则被拦下）→ 系统节点，就地可批准 / 驳回（状态按审批 ID 现取）
-            return <ApprovalCard key={r.key} msg={r.msg} />
-          }
-          if (tag === 'finding') {
-            // 坐实的发现 → 系统节点，按严重度着色。它带着评估者的 agent_name 只因为经评估者坐实：
-            // 套上 agent 卡会顶着一个「评估」的头像，看起来像评估者的发言
-            return (
-              <div key={r.key} className="max-w-4xl pb-6 pl-10">
-                <FindingCard
-                  summary={typeof r.msg.metadata?.summary === 'string' ? r.msg.metadata.summary : ''}
-                  severity={typeof r.msg.metadata?.severity === 'string' ? r.msg.metadata.severity : 'info'}
-                  host={typeof r.msg.metadata?.host === 'string' ? r.msg.metadata.host : undefined}
-                  target={typeof r.msg.metadata?.target === 'string' ? r.msg.metadata.target : undefined}
+      <div ref={elRef} className="flex-1 overflow-y-auto py-4 pl-2 pr-4" role="region" aria-label="执行轨迹" onScroll={onScroll}>
+        {/* 播报区只放落定的行：新落定一行读屏播报一次。还在长的（推理中的轮、流式的那一道）放在区外——
+            打字机每一帧都重写正文，放在区内会被当成源源不断的新增内容刷屏 */}
+        <div role="log" aria-live="polite" aria-relevant="additions" aria-label="执行记录">
+          {settled.map((r) => {
+            if (r.kind === 'round') return renderRound(r.key, r.agent, r.process)
+            if (r.kind === 'divider') {
+              return (
+                <div key={r.key} className="ml-10 my-2.5 flex items-center gap-3 text-xs text-text-secondary">
+                  <span className="h-px flex-1 bg-border" />
+                  <span className="flex-shrink-0 font-mono tracking-wide">{r.label}</span>
+                  <span className="h-px flex-1 bg-border" />
+                </div>
+              )
+            }
+            const tag = classifyMessage(r.msg)
+            if (tag === 'user') {
+              return (
+                <CommandBlock
+                  key={r.key}
+                  content={r.msg.content}
+                  createdAt={r.msg.created_at}
+                  attachments={r.msg.metadata?.attachments}
+                  copied={copiedKey === String(r.msg.seq)}
+                  onCopy={() => copy(String(r.msg.seq), r.msg.content)}
                 />
-              </div>
+              )
+            }
+            if (tag === 'task-status') {
+              // 任务生命周期节点 → 居中系统窄条（系统判定无归属）
+              return <TaskStatusCard key={r.key} md={r.msg.metadata!} />
+            }
+            if (tag === 'steering') {
+              // 运行中引导的回执 → 同为居中系统窄条（人的操作，不归属任何 agent）
+              return <SteeringCard key={r.key} msg={r.msg} />
+            }
+            if (tag === 'approval') {
+              // 要人批准的审批（执行者或评估者要做的调用比中审批规则被拦下）→ 系统节点，就地可批准 / 驳回（状态按审批 ID 现取）
+              return <ApprovalCard key={r.key} msg={r.msg} />
+            }
+            if (tag === 'finding') {
+              // 坐实的发现 → 系统节点，按严重度着色。它带着评估者的 agent_name 只因为经评估者坐实：
+              // 套上 agent 卡会顶着一个「评估」的头像，看起来像评估者的发言
+              return (
+                <div key={r.key} className="max-w-4xl pb-6 pl-10">
+                  <FindingCard
+                    summary={typeof r.msg.metadata?.summary === 'string' ? r.msg.metadata.summary : ''}
+                    severity={typeof r.msg.metadata?.severity === 'string' ? r.msg.metadata.severity : 'info'}
+                    host={typeof r.msg.metadata?.host === 'string' ? r.msg.metadata.host : undefined}
+                    target={typeof r.msg.metadata?.target === 'string' ? r.msg.metadata.target : undefined}
+                  />
+                </div>
+              )
+            }
+            // 聊天回答与任务 agent 的结论同一张卡：头像色环标识身份 + 卡内折叠思考 + 正文
+            const name = authorOf(r.msg)
+            const copyText = cardCopyText(r)
+            return (
+              <AgentCard
+                key={r.key}
+                agentName={name}
+                createdAt={r.msg.created_at}
+                copied={copiedKey === String(r.msg.seq)}
+                onCopy={copyText ? () => copy(String(r.msg.seq), copyText) : undefined}
+              >
+                {tag === 'assistant' ? (
+                  // 聊天回答与一轮同构：身份 → 内部思考（折叠）→ 正文
+                  <>
+                    <CardHeader agentName={name} activity="答复" />
+                    <div className="mt-2.5 flex flex-col gap-1.5">
+                      {typeof r.msg.metadata?.thinking === 'string' && r.msg.metadata.thinking.trim() !== '' && (
+                        <Fold
+                          icon={Brain}
+                          label="内部思考"
+                          text={r.msg.metadata.thinking}
+                          foldKey={`msg-${r.msg.seq}:thinking`}
+                          expansion={expansion}
+                        />
+                      )}
+                      <Markdown content={r.msg.content} className="text-text" />
+                    </div>
+                  </>
+                ) : (
+                  // 一轮由外到内：身份 → 一步一步（想了什么 → 为此调了哪些工具）→ 得出什么
+                  <>
+                    <RoundHeader
+                      agentName={name}
+                      round={r.round}
+                      inTokens={r.msg.metadata?.in_tokens}
+                      outTokens={r.msg.metadata?.out_tokens}
+                      latencyMs={r.msg.metadata?.latency_ms}
+                    />
+                    <RoundSteps
+                      process={r.process ?? []}
+                      expansion={expansion}
+                      runningSeqs={runningTools}
+                      pairs={toolPairs}
+                      ended={!active}
+                      conclusion={
+                        <RoundConclusion
+                          text={r.msg.metadata?.text || r.msg.content}
+                          thinking={r.msg.metadata?.thinking}
+                          foldKey={`msg-${r.msg.seq}`}
+                          expansion={expansion}
+                        />
+                      }
+                    />
+                  </>
+                )}
+              </AgentCard>
             )
-          }
-          // 聊天回答与任务 agent 的结论同一张卡：头像色环标识身份 + 卡内折叠思考 + 正文
-          const name = authorOf(r.msg)
-          const copyText = cardCopyText(r)
-          return (
-            <AgentCard
-              key={r.key}
-              agentName={name}
-              createdAt={r.msg.created_at}
-              copied={copiedKey === String(r.msg.seq)}
-              onCopy={copyText ? () => copy(String(r.msg.seq), copyText) : undefined}
-            >
-              {tag === 'assistant' ? (
-                // 聊天回答与一轮同构：身份 → 内部思考（折叠）→ 正文
-                <>
-                  <CardHeader agentName={name} action="答复" />
-                  <div className="mt-2.5 flex flex-col gap-1.5">
-                    {typeof r.msg.metadata?.thinking === 'string' && r.msg.metadata.thinking.trim() !== '' && (
-                      <Fold
-                        icon={Brain}
-                        label="内部思考"
-                        text={r.msg.metadata.thinking}
-                        foldKey={`msg-${r.msg.seq}:thinking`}
-                        expansion={expansion}
-                      />
-                    )}
-                    <Markdown content={r.msg.content} className="text-text" />
-                  </div>
-                </>
-              ) : (
-                // 一轮由外到内：身份 → 一步一步（想了什么 → 为此调了哪些工具）→ 得出什么
-                <>
-                  <RoundHeader
-                    agentName={name}
-                    round={r.round}
-                    inTokens={r.msg.metadata?.in_tokens}
-                    outTokens={r.msg.metadata?.out_tokens}
-                    latencyMs={r.msg.metadata?.latency_ms}
-                  />
-                  <RoundSteps
-                    process={r.process ?? []}
-                    expansion={expansion}
-                    runningSeqs={runningTools}
-                    pairs={toolPairs}
-                    ended={!active}
-                    conclusion={
-                      <ReasoningCard
-                        text={r.msg.metadata?.text || r.msg.content}
-                        thinking={r.msg.metadata?.thinking}
-                        foldKey={`msg-${r.msg.seq}`}
-                        expansion={expansion}
-                      />
-                    }
-                  />
-                </>
-              )}
-            </AgentCard>
-          )
-        })}
+          })}
+        </div>
 
         {/* 指令发出、还没有任何回应：谁来回应此刻还不知道（聊天回答或下发成任务），不带头像，
             只占住回应将出现的位置（与智能体卡的气泡同一左缘、同一个样子） */}
-        {thinking && (
+        {awaitingReply && (
           <div className="pb-6 pl-10" role="status" aria-live="polite" data-thinking-node>
             <div className="inline-flex items-center gap-2.5 rounded-xl rounded-tl-md bg-surface px-4 py-3">
               <span className="flex items-center gap-1" aria-hidden>
@@ -303,15 +299,15 @@ export function TimelineThread({
           </div>
         )}
 
-        {/* 流式思考道是用户可见的正文（Markdown 里的 URL 是可聚焦链接），不对读屏隐藏；
-            它不是 live region，逐字增量不会被播报，读屏按需浏览即可。 */}
+        {/* 推理中的轮与流式思考道是用户可见的正文（Markdown 里的 URL 是可聚焦链接），不对读屏隐藏；
+            它们在播报区之外，逐字增量不会被播报，读屏按需浏览即可。 */}
         {pending.map((c) =>
           c.kind === 'round' ? (
             renderRound(c.key, c.agent, c.process)
           ) : (
             <div key={`live-${c.agent}`} data-live-node>
               <AgentCard agentName={c.agent}>
-                <StreamedThought agentName={c.agent} lane={liveStreams[c.agent]} />
+                <LiveLane agentName={c.agent} lane={liveStreams[c.agent]} />
               </AgentCard>
             </div>
           ),
@@ -333,7 +329,7 @@ export function TimelineThread({
 }
 
 /** 正在流式写的内部思考：开着的折叠，写完落定后换成收起的那一个。 */
-function ThinkingStream({ text }: { text: string }) {
+function LiveThinking({ text }: { text: string }) {
   const typed = useTypewriter(text)
   return <OpenFold icon={Brain} label="内部思考" status="思考中…" text={typed} />
 }
@@ -342,7 +338,7 @@ function ThinkingStream({ text }: { text: string }) {
  * 智能体正在流式输出的这一步：身份行在最前，其后是还在写的内部思考，再是还在写的正文——与落定的
  * 卡同一个骨架、同一套间距，落定时只是换成收起的折叠与定稿的正文。
  */
-function StreamedThought({
+function LiveLane({
   agentName,
   lane,
 }: {
@@ -353,12 +349,12 @@ function StreamedThought({
   return (
     <>
       {agentName === 'assistant' ? (
-        <CardHeader agentName={agentName} action="答复" />
+        <CardHeader agentName={agentName} activity="答复" />
       ) : (
         <RoundHeader agentName={agentName} phase="live" />
       )}
       <div className="mt-2.5 flex flex-col gap-1.5">
-        {lane.thinking.trim() !== '' && <ThinkingStream text={lane.thinking} />}
+        {lane.thinking.trim() !== '' && <LiveThinking text={lane.thinking} />}
         <LiveText text={typed} agentName={agentName} />
       </div>
     </>

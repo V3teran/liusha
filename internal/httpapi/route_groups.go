@@ -73,7 +73,6 @@ func registerAgentConfigRoutes(r gin.IRouter, d Deps) {
 	r.PATCH("/agents/:code", patchAgentHandler(d.ConfigStore))
 	r.DELETE("/agents/:code/overrides", resetAgentHandler(d.ConfigStore))
 	r.DELETE("/agents/:code/overrides/:field", resetAgentHandler(d.ConfigStore))
-	r.DELETE("/agents/:code/prompt-archive", deletePromptArchiveHandler(d.ConfigStore))
 }
 
 // registerScenarioRoutes 注册场景路由

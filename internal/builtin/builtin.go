@@ -29,6 +29,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/constants"
 )
 
 //go:embed agents/*.md
@@ -167,7 +168,7 @@ func Agents() []Agent {
 
 // agentOrder 是智能体的呈现顺序：工作流的先后（规划 → 执行 → 评估），监察者在旁监督排最后。
 // 配置页、团队名册等按它排列，而不是按标识的字母序。
-var agentOrder = []string{"planner", "executor", "evaluator", "monitor"}
+var agentOrder = []string{constants.AgentCodePlanner, constants.AgentCodeExecutor, constants.AgentCodeEvaluator, constants.AgentCodeMonitor}
 
 func agentRank(code string) int {
 	if i := slices.Index(agentOrder, code); i >= 0 {

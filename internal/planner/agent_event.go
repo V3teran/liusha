@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/V3teran/liusha/internal/bus"
+	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	"github.com/V3teran/liusha/internal/logx"
@@ -18,7 +19,7 @@ import (
 // 永远停在 active。
 func (a *Agent) Run(ctx context.Context) error {
 	// 模型调用维度：规划调用归 task/本轮 run、角色 planner。
-	ctx = llm.WithCallMeta(ctx, llm.CallMeta{TaskID: a.taskID, AgentRunID: a.agentRunID, Role: "planner"})
+	ctx = llm.WithCallMeta(ctx, llm.CallMeta{TaskID: a.taskID, AgentRunID: a.agentRunID, Role: constants.AgentCodePlanner})
 
 	a.logger.Info().Msg("Agent 启动")
 

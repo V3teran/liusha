@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { ApiError, errorText, get, post } from './client'
+import { ApiError, apiFetch, errorText, get, NetworkError, post } from './client'
 
 // fetch 污染治理：本文件多处替换 globalThis.fetch（甚至置 undefined）——泄漏会让
 // 同一次全量运行中排在本文件之后的页面测试全部打到残留 mock 上。每个用例后
@@ -133,12 +133,26 @@ describe('API 客户端内核', () => {
   })
 })
 
+describe('apiFetch', () => {
+  it('请求没能到达服务时换成中文的 NetworkError，不把浏览器的英文报错交给页面', async () => {
+    ;(globalThis as any).fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+    const err = await get('/findings').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(NetworkError)
+    expect(errorText(err, '加载失败')).toBe('连不上服务，请检查网络或服务是否在运行')
+  })
+  it('调用方主动中止的原样抛出', async () => {
+    const abort = new DOMException('aborted', 'AbortError')
+    ;(globalThis as any).fetch = vi.fn().mockRejectedValue(abort)
+    await expect(apiFetch('/api/x')).rejects.toBe(abort)
+  })
+})
+
 describe('errorText', () => {
   it('后端给了中文原因时只展示原因，不带方法与状态码', () => {
     expect(errorText(new ApiError('POST', 502, '鉴权失败'), '兜底')).toBe('鉴权失败')
   })
-  it('无原因时回退完整 message；非 Error 回退兜底文案', () => {
-    expect(errorText(new ApiError('GET', 500), '兜底')).toBe('GET 500')
+  it('无原因时说哪一步失败、服务回了什么状态码，不露「GET 500」的排障格式；非 Error 回退兜底文案', () => {
+    expect(errorText(new ApiError('GET', 500), '加载失败')).toBe('加载失败（服务返回 500）')
     expect(errorText(new Error('网络断开'), '兜底')).toBe('网络断开')
     expect(errorText('x', '兜底')).toBe('兜底')
   })

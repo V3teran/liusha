@@ -30,7 +30,7 @@ const MinNodeRefLen = 8
 //
 // 动作做过的工具调用记在动作名下，从一条观察或结果找到它背后的调用，就是先找到这个动作。
 func (s *Store) ProducingAction(ctx context.Context, taskID, ref string) (*Node, error) {
-	node, err := s.resolveNodeRef(ctx, taskID, ref)
+	node, err := s.NodeByRef(ctx, taskID, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -65,8 +65,12 @@ func (s *Store) ProducingAction(ctx context.Context, taskID, ref string) (*Node,
 	return nil, nil
 }
 
-// resolveNodeRef 按完整编号或本任务里唯一的编号前缀找到节点。
-func (s *Store) resolveNodeRef(ctx context.Context, taskID, ref string) (*Node, error) {
+// NodeByRef 按完整编号或本任务里唯一的编号前缀找到节点。模型引用节点时常只写编号的开头（实测
+// graph_read 的 260 次调用里 14 次只写了前 8 位，拿它直接查库全部失败），凡是模型给出节点编号的
+// 读取都经它解析。节点不存在或不属于这个任务返回 ErrNodeNotInTask；前缀对应不止一个节点返回
+// ErrNodeRefAmbiguous。前缀至少 MinNodeRefLen 位；不是完整编号又不足这个长度的，只认与本任务某个
+// 节点的编号完全相同（编号不是 UUID 形式时用得上）。
+func (s *Store) NodeByRef(ctx context.Context, taskID, ref string) (*Node, error) {
 	ref = strings.ToLower(strings.TrimSpace(ref))
 	if _, err := uuid.Parse(ref); err == nil {
 		node, err := s.GetNode(ctx, ref)
@@ -81,16 +85,14 @@ func (s *Store) resolveNodeRef(ctx context.Context, taskID, ref string) (*Node, 
 		}
 		return node, nil
 	}
-	if len(ref) < MinNodeRefLen {
-		return nil, ErrNodeNotInTask
-	}
 	nodes, err := s.ListNodesByTask(ctx, taskID, "")
 	if err != nil {
 		return nil, fmt.Errorf("列出本任务的节点: %w", err)
 	}
 	var found *Node
 	for i := range nodes {
-		if !strings.HasPrefix(nodes[i].ID, ref) {
+		id := strings.ToLower(nodes[i].ID)
+		if id != ref && (len(ref) < MinNodeRefLen || !strings.HasPrefix(id, ref)) {
 			continue
 		}
 		if found != nil {
@@ -102,4 +104,16 @@ func (s *Store) resolveNodeRef(ctx context.Context, taskID, ref string) (*Node, 
 		return nil, ErrNodeNotInTask
 	}
 	return found, nil
+}
+
+// NodeRefMessage 把 NodeByRef 与 ProducingAction 解析不了编号的失败写成给模型的说明（编号怎么改写
+// 才解析得了）；其余失败（读库出错）如实带上原因。
+func NodeRefMessage(ref string, err error) string {
+	switch {
+	case errors.Is(err, ErrNodeRefAmbiguous):
+		return fmt.Sprintf("本任务里不止一个节点的编号以 %s 开头，写全编号", ref)
+	case errors.Is(err, ErrNodeNotInTask):
+		return fmt.Sprintf("本任务里没有节点 %s（填完整编号，或编号开头至少 %d 位）", ref, MinNodeRefLen)
+	}
+	return fmt.Sprintf("读取节点 %s 失败：%v", ref, err)
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { inconclusiveDetail, leadHasSpec, leadHint, leadMeta, nodeTitle, nodeChips, rejectionScope, resultClassLabel, stateOptions } from './kindTheme'
+import { approvalHint, inconclusiveDetail, leadHasSpec, leadHint, leadMeta, nodeTitle, nodeChips, rejectionScope, resultClassLabel, stateOptions } from './kindTheme'
 import type { LeadSpec, GraphNode } from '@/api/explorationgraph'
+import type { ApprovalRecord } from '@/api/governance'
 
 const SPEC: LeadSpec = { next: '用 admin 会话测其余模块', question: 'low 下是否同样可利用', potential: '每多一个模块多一条主张' }
 
@@ -158,10 +159,9 @@ describe('kindTheme（线索与否决范围）', () => {
     expect(leadHasSpec({ ...legacy, question: 'q' })).toBe(true)
   })
 
-  it('卡片的线索徽章：开着标「线索」，关闭后标「已关闭」', () => {
-    expect(nodeChips(fact({ lead: SPEC })).lead).toEqual({ label: '线索', closed: false, detail: '', spec: SPEC })
+  it('卡片的线索标记：开着与关闭的都带三样，关闭的带上关闭类别与理由', () => {
+    expect(nodeChips(fact({ lead: SPEC })).lead).toEqual({ closed: false, detail: '', spec: SPEC })
     expect(nodeChips(fact({ lead: SPEC, lead_closed: { kind: 'dry', reason: '' } })).lead).toEqual({
-      label: '已关闭',
       closed: true,
       spec: SPEC,
       detail: '干涸',
@@ -174,6 +174,40 @@ describe('kindTheme（线索与否决范围）', () => {
     expect(rejectionScope(action())).toBe('step')
     expect(rejectionScope(action({ metadata: { rejected_scope: 'lead' } }))).toBe('lead')
     expect(rejectionScope(action({ state: 'running' }))).toBeNull()
+  })
+})
+
+// 审批标记的悬停说明：人驳回之后这次调用的去向，执行者与评估者不同；连动作一起否决的写明动作被否决。
+describe('approvalHint', () => {
+  const decided: ApprovalRecord = {
+    id: 'ap-1',
+    task_id: 't-1',
+    node_id: 'n-act',
+    requested_by: 'executor',
+    rule_code: 'H1',
+    rule_name: '删文件',
+    reason: '比中 H1「删文件」',
+    status: 'rejected',
+    note: '别删',
+    decided_by: 'user:admin',
+    decided_at: '2026-06-10T00:00:00Z',
+    created_at: '2026-06-10T00:00:00Z',
+  }
+  const rejected = (over: Partial<ApprovalRecord>) => node({ id: 'n-act', kind: 'action', state: 'rejected', approval: { ...decided, ...over } })
+
+  it('执行者被驳回：这次调用不执行，动作的其余部分照做；带着规则、决定人与理由', () => {
+    const hint = approvalHint(rejected({}))
+    expect(hint).toContain('审批：人已驳回——这次调用不执行，动作的其余部分照做（admin，')
+    expect(hint).toContain('规则：H1「删文件」')
+    expect(hint).toContain('理由：别删')
+  })
+
+  it('连动作一起否决：写明动作被否决，智能体只交回已经查明的事实', () => {
+    expect(approvalHint(rejected({ veto_action: true }))).toContain('审批：人已驳回——动作被否决，其余步骤不做，智能体只交回已经查明的事实')
+  })
+
+  it('评估者被驳回：这条假设记为无定论', () => {
+    expect(approvalHint(rejected({ requested_by: 'evaluator' }))).toContain('审批：人已驳回——这次调用不执行，这条假设记为无定论')
   })
 })
 

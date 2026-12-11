@@ -8,15 +8,16 @@ import { FormDialog } from '@/components/ui/FormDialog'
 import { TEXTAREA_CLASS } from '@/components/ui/control'
 import { toast } from '@/components/ui/toast'
 import { shortDateTime } from '@/lib/format'
-import { conversationPath } from '@/lib/source'
+import { taskJumps } from '@/features/relations/taskJumps'
 import { cn } from '@/lib/utils'
 import { operationFields, REQUESTER_LABEL } from './approvalText'
 import { useDecideApproval } from './useGovernanceQueries'
 
 // 一次审批的展示与决定：谁被拦下（执行者 / 评估者）、比中的规则与原因、要做的操作、状态；待批准
-// 的可以批准（批注可空）或驳回（理由必填）。收件箱、对话时间线与探索图详情共用。执行者与评估者
-// 拦法一样：系统停在要做的那次调用之前问人，批准后系统先执行这一次调用，智能体再从停下的地方
-// 接着做。人对一个操作的决定在本任务里一直作数，同样的操作不再问第二遍。
+// 的可以批准（批注可空）或驳回（理由必填），驳回执行者的申请时还可以连动作一起否决。收件箱、对话
+// 时间线与探索图详情共用。执行者与评估者拦法一样：系统停在要做的那次调用之前问人，批准后系统先
+// 执行这一次调用，智能体再从停下的地方接着做。人对一个操作的决定在本任务里一直作数，同样的操作
+// 不再问第二遍。
 
 const APPROVAL_STATUS: Record<ApprovalStatus, { label: string; color: string }> = {
   pending: { label: '待批准', color: 'var(--status-warning)' },
@@ -25,9 +26,15 @@ const APPROVAL_STATUS: Record<ApprovalStatus, { label: string; color: string }> 
   withdrawn: { label: '已收回', color: 'var(--status-neutral)' },
 }
 
-/** 批准与驳回各自会发生什么（执行者与评估者同一套说法；评估者被驳回的后果另写一句）。 */
+/** 系统拦得住的范围：工具和参数都相同的操作。换写法、换工具的做法由智能体照人的理由自己守。 */
+const SCOPE_TEXT = '系统只拦工具和参数都相同的操作；换写法、换工具的做法由智能体照理由不做，要硬拦另加审批规则。'
+/** 批准、驳回与连动作一起否决各自会发生什么（执行者与评估者同一套说法；评估者被驳回的后果另写一句）。 */
 const APPROVE_TEXT = '系统执行这次调用，智能体接着做。本任务里同样的操作不再问。'
-const REJECT_TEXT = '这次调用不执行，理由交给智能体。本任务里同样的操作不再做。评估者被驳回时，这条发现记为无定论。'
+const REJECT_TEXT = `这次调用不执行，理由交给智能体，动作的其余部分照常做完。${SCOPE_TEXT}评估者被驳回时，这条假设记为无定论。`
+const VETO_TEXT = `这个动作整个不做：这次调用与其余步骤都不执行，智能体只把已经查明的事实交回来，理由交给它。${SCOPE_TEXT}`
+
+/** 一次决定：approve 批准；reject 驳回这一次调用；veto 驳回并否决整个动作（只对执行者的申请成立）。 */
+type DecisionKind = 'approve' | 'reject' | 'veto'
 
 /** 要人批准 = 待批准且任务进行中（任务结束后挂着的审批不再需要人处理）。 */
 export function isActionable(a: ApprovalItem): boolean {
@@ -43,9 +50,16 @@ function pretty(v: unknown): string {
 }
 
 /** 决定的记录：谁批准或驳回、何时、批注或理由。收回没有决定人，只写收回的时刻。 */
+/** 审批所属任务的去处：它的对话，对话不在了去任务页（审批箱跨任务，点进去要能看到前因后果）。 */
+function taskLink(a: ApprovalItem): string {
+  const ctx = { taskId: a.task_id, conversationId: a.conversation_id ?? '', source: a.task_source, from: 'task' as const }
+  const [jump] = taskJumps(ctx, ['conversation']).concat(taskJumps(ctx, ['task']))
+  return jump.to
+}
+
 function decisionLine(a: ApprovalItem): string {
   if (a.status === 'withdrawn') return a.decided_at ? `已收回 · ${shortDateTime(a.decided_at)}` : '已收回'
-  const head = `${actorLabel(a.decided_by)} ${a.status === 'approved' ? '批准' : '驳回'}`
+  const head = `${actorLabel(a.decided_by)} ${a.status === 'approved' ? '批准' : a.veto_action ? '驳回并否决动作' : '驳回'}`
   const at = a.decided_at ? `于 ${shortDateTime(a.decided_at)}` : ''
   return [head + at, a.note].filter(Boolean).join('：')
 }
@@ -76,13 +90,10 @@ export function ApprovalPanel({
       {showTask && (
         <p className="truncate text-xs text-text-secondary" title={a.task_goal}>
           任务：
-          {a.conversation_id ? (
-            <Link className="text-text underline-offset-2 hover:underline" to={conversationPath(a.task_source, a.conversation_id)}>
-              {a.task_goal}
-            </Link>
-          ) : (
-            a.task_goal
-          )}
+          {/* 去处：任务的对话；对话不在了（删除、代理捕获没建成）去任务页。规则见 taskJumps */}
+          <Link className="text-text underline-offset-2 hover:underline" to={taskLink(a)}>
+            {a.task_goal}
+          </Link>
         </p>
       )}
       {a.instruction && <p className="text-xs text-text-secondary">动作：{a.instruction}</p>}
@@ -129,10 +140,10 @@ function OperationList({ operations }: { operations: Operation[] }) {
   )
 }
 
-/** 批准（批注可空）与驳回（理由必填）。 */
+/** 批准（批注可空）、驳回（理由必填）与连动作一起否决（理由必填，只对执行者的申请成立）。 */
 function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
   const decide = useDecideApproval()
-  const [open, setOpen] = useState<'approve' | 'reject' | null>(null)
+  const [open, setOpen] = useState<DecisionKind | null>(null)
   const [note, setNote] = useState('')
   // 关掉弹层即放弃写了一半的批注：驳回写的理由不能留到下一次批准里当批注提交
   const close = () => {
@@ -143,45 +154,56 @@ function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
   const submit = () => {
     if (!open) return
     decide.mutate(
-      { id: a.id, decision: open, note: note.trim() },
+      { id: a.id, decision: open === 'approve' ? 'approve' : 'reject', note: note.trim(), vetoAction: open === 'veto' },
       {
         onSuccess: () => {
           close()
-          toast.success(open === 'approve' ? '已批准' : '已驳回')
+          toast.success(open === 'approve' ? '已批准' : open === 'veto' ? '已否决动作' : '已驳回')
         },
       },
     )
   }
-  const rejecting = open === 'reject'
+  const approving = open === 'approve'
+  const vetoing = open === 'veto'
   return (
     <div className="flex justify-end gap-2">
       <Button size="sm" variant="ghost" onClick={() => setOpen('reject')}>
         驳回
       </Button>
+      {a.requested_by === 'executor' && (
+        <Button size="sm" variant="ghost" onClick={() => setOpen('veto')}>
+          否决动作
+        </Button>
+      )}
       <Button size="sm" onClick={() => setOpen('approve')}>
         批准
       </Button>
       <FormDialog
         open={open !== null}
         onOpenChange={(next) => !next && close()}
-        title={rejecting ? `驳回 ${a.rule_code}「${a.rule_name}」` : `批准 ${a.rule_code}「${a.rule_name}」`}
-        description={rejecting ? REJECT_TEXT : APPROVE_TEXT}
-        submitLabel={rejecting ? '确认驳回' : '确认批准'}
-        danger={rejecting}
-        canSubmit={!rejecting || note.trim() !== ''}
+        title={
+          approving
+            ? `批准 ${a.rule_code}「${a.rule_name}」`
+            : `${vetoing ? '否决动作' : '驳回'} ${a.rule_code}「${a.rule_name}」`
+        }
+        description={approving ? APPROVE_TEXT : vetoing ? VETO_TEXT : REJECT_TEXT}
+        submitLabel={approving ? '确认批准' : vetoing ? '确认否决' : '确认驳回'}
+        danger={!approving}
+        canSubmit={approving || note.trim() !== ''}
+        dirty={note.trim() !== ''}
         pending={decide.isPending}
-        error={decide.error ? errorText(decide.error, rejecting ? '驳回失败' : '批准失败') : undefined}
+        error={decide.error ? errorText(decide.error, approving ? '批准失败' : vetoing ? '否决失败' : '驳回失败') : undefined}
         onSubmit={submit}
       >
         <label className="flex flex-col gap-1.5 text-xs font-medium text-text-secondary">
-          {rejecting ? '驳回理由（必填）' : '批注（可选）'}
+          {approving ? '批注（可选）' : vetoing ? '否决理由（必填）' : '驳回理由（必填）'}
           <textarea
             className={TEXTAREA_CLASS}
             rows={3}
             value={note}
             maxLength={1000}
             onChange={(e) => setNote(e.target.value)}
-            placeholder={rejecting ? '为什么不允许' : '如：只做这一次，做完先汇报'}
+            placeholder={approving ? '如：只做这一次，做完先汇报' : vetoing ? '为什么这个动作不要做' : '为什么不允许'}
           />
         </label>
       </FormDialog>

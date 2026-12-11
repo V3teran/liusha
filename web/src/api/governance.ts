@@ -105,6 +105,8 @@ export interface ApprovalRecord {
   operations?: Operation[]
   status: ApprovalStatus
   note: string
+  /** 人驳回执行者的申请时连动作一起否决了：动作的其余部分不再做，智能体只交回已经查明的事实。 */
+  veto_action?: boolean
   decided_by?: string
   decided_at?: string
   created_at: string
@@ -213,9 +215,10 @@ export async function getApproval(id: string): Promise<ApprovalItem> {
   return (await get<{ approval: ApprovalItem }>(`/approvals/${encodeURIComponent(id)}`)).approval
 }
 
-/** 人的决定：approve 批准（批注可空）；reject 驳回这一次调用（理由必填，交给智能体；本任务里同样的操作不再做）。 */
-export async function decideApproval(id: string, decision: 'approve' | 'reject', note: string): Promise<void> {
-  await post<{ approval: unknown }>(`/approvals/${encodeURIComponent(id)}/decision`, { decision, note })
+/** 人的决定：approve 批准（批注可空）；reject 驳回这一次调用（理由必填，交给智能体）；vetoAction 连动作
+ *  一起否决（只对执行者的申请成立）：这次调用与其余步骤都不做，智能体只交回已经查明的事实。 */
+export async function decideApproval(id: string, decision: 'approve' | 'reject', note: string, vetoAction = false): Promise<void> {
+  await post<{ approval: unknown }>(`/approvals/${encodeURIComponent(id)}/decision`, { decision, note, veto_action: vetoAction })
 }
 
 // ── 批次约束 ─────────────────────────────────────────────────────────

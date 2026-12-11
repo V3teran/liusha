@@ -92,8 +92,9 @@ describe('ApprovalsPage（审批收件箱）', () => {
     await user.click(screen.getByRole('button', { name: '确认批准' }))
 
     await waitFor(() => expect(mDecide).toHaveBeenCalledTimes(2))
-    expect(mDecide).toHaveBeenCalledWith('ap-1', 'approve', '只改测试数据')
-    expect(mDecide).toHaveBeenCalledWith('ap-2', 'approve', '只改测试数据')
+    // 批量批准只是批准：不连动作一起否决（第四个参数为 false）
+    expect(mDecide).toHaveBeenCalledWith('ap-1', 'approve', '只改测试数据', false)
+    expect(mDecide).toHaveBeenCalledWith('ap-2', 'approve', '只改测试数据', false)
   })
 
   it('任务已结束的申请不要人处理：不给勾选，也不给决定按钮', async () => {
@@ -155,10 +156,10 @@ describe('ApprovalsPage（审批收件箱）', () => {
     expect(await screen.findByText('任务：登录页越权排查')).toBeTruthy()
     expect(mList).toHaveBeenCalledWith({ status: 'pending', task: TASK, limit: 50, offset: 0 })
 
-    await user.click(screen.getByRole('button', { name: '看全部任务的审批' }))
+    await user.click(screen.getByRole('button', { name: /^清除范围/ }))
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(''))
     await waitFor(() => expect(mList).toHaveBeenLastCalledWith(expect.objectContaining({ task: undefined })))
-    await waitFor(() => expect(screen.queryByRole('button', { name: '看全部任务的审批' })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^清除范围/ })).toBeNull())
   })
 
   it('限定了任务又切到「全部」：一次「清空筛选」把两样都清掉，回到全部任务的待批准', async () => {

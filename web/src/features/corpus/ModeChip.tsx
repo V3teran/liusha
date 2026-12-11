@@ -1,4 +1,5 @@
 import type { CorpusStatus } from '@/api/corpus'
+import { fullTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 /** 检索方式标识：语义检索启用与否一眼可见；悬停看启用的模型与待补向量的条目。
@@ -9,7 +10,7 @@ export function ModeChip({ status }: { status: CorpusStatus | undefined }) {
   const semantic = status.mode === 'semantic'
   const degraded = semantic && !!status.degraded
   const title = degraded
-    ? `最近一次语义检索失败（${status.degraded_at ? new Date(status.degraded_at).toLocaleString() : '时间未知'}）：${status.degraded}。期间实际按词元字面检索，修复后自动恢复语义。`
+    ? `最近一次语义检索失败（${status.degraded_at ? fullTime(status.degraded_at) : '时间未知'}）：${status.degraded}。期间实际按词元字面检索，修复后自动恢复语义。`
     : semantic
       ? `向量模型 ${status.embedding_model} · 重排模型 ${status.rerank_model}${status.pending ? ` · ${status.pending} 条待建索引` : ''}`
       : status.unavailable

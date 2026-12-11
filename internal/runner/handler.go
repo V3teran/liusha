@@ -83,9 +83,9 @@ type Handler struct {
 	Graph    *explorationgraph.Store
 	EventBus bus.EventBus // 统一事件总线
 
-	// Distiller 是任务自然收敛后的经验沉淀；nil = 不沉淀。
-	Distiller *distill.Service
-	// DistillQueue 投递经验沉淀（持久化队列任务，由 HandleDistill 消费）；与 Distiller 同时装配。
+	// Lessons 是任务自然收敛后的经验沉淀；nil = 不沉淀。
+	Lessons *distill.Service
+	// DistillQueue 投递经验沉淀（持久化队列任务，由 HandleDistill 消费）；与 Lessons 同时装配。
 	DistillQueue DistillQueue
 }
 
@@ -97,7 +97,7 @@ type DistillQueue interface {
 // HandleDistill 消费一个任务的经验沉淀。返回错误即由队列重试（停机中断同样如此）：整合对同一
 // 任务幂等，重试不会写出重复知识。
 func (h *Handler) HandleDistill(ctx context.Context, taskID string) error {
-	out, err := h.Distiller.DistillTask(ctx, taskID)
+	out, err := h.Lessons.DistillTask(ctx, taskID)
 	if err != nil {
 		h.Logger.Warn().Err(err).Str("task_id", taskID).Msg("任务经验沉淀失败（队列稍后重试）")
 		return err

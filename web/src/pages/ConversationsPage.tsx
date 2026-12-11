@@ -1,5 +1,6 @@
 import { PageHeader } from '@/components/PageHeader'
 import { useCallback, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import type { HistoryOptions } from '@/hooks/useSelectedParam'
 import { ChevronLeft } from 'lucide-react'
@@ -8,6 +9,7 @@ import { PaneToggle } from '@/components/ui/PaneToggle'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { ConversationDetail } from '@/features/conversation/ConversationDetail'
 import { ConversationList, type ConversationListHandle } from '@/features/conversation/ConversationList'
+import { conversationKeys } from '@/features/conversation/useConversationQueries'
 import { PROXY_SETUP_HINT } from '@/lib/source'
 import { cn } from '@/lib/utils'
 import { ProxyAccess } from '@/features/proxy/ProxyAccess'
@@ -105,7 +107,10 @@ export function ConversationsPage({ source }: ConversationsPageProps) {
     void convListRef.current?.refresh()
   }
   // 删除的若是当前打开会话→清空选中（改写当前历史，后退不再回到已删除的对话）；删别的不影响当前视图。
+  // 缓存里它的详情一并丢掉：留着的话任何一次失效都会替一个已经不在的对话再发请求。
+  const queryClient = useQueryClient()
   const onConvDeleted = (convId: string) => {
+    queryClient.removeQueries({ queryKey: conversationKeys.detail(convId) })
     if (convId === currentConv) setCurrentConv('', { replace: true })
   }
 

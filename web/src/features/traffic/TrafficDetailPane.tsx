@@ -1,6 +1,6 @@
 import type { TrafficConsumer, TrafficDetail } from '@/api/types'
 import { Badge } from '@/components/ui/Badge'
-import { fullTime } from '@/lib/format'
+import { fullTime, humanBytes } from '@/lib/format'
 import { taskStatusMeta } from '@/lib/taskStatus'
 import { JumpLinks } from '@/features/relations/TaskJumpLinks'
 import { taskJumps } from '@/features/relations/taskJumps'
@@ -51,6 +51,7 @@ export function TrafficDetailPane({ detail, loading, error, onRetry, onClose }: 
 
   // 边界防御：consumed_by 来自外部 API，形状不可信（旧后端/异常响应可能缺字段）。
   const consumers = detail.consumed_by ?? []
+  const truncation = truncationNote(detail.request_body_truncated_at, detail.response_body_truncated_at)
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -85,13 +86,19 @@ export function TrafficDetailPane({ detail, loading, error, onRetry, onClose }: 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4 pt-1">
         {consumers.length > 0 && (
           <section>
-            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">消费任务</h3>
+            <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">消费任务</h2>
             <ul className="flex flex-col gap-2">
               {consumers.map((c) => (
                 <ConsumerRow key={c.task_id} c={c} />
               ))}
             </ul>
           </section>
+        )}
+
+        {truncation && (
+          <p role="note" className="rounded-md border border-status-warning/40 px-3 py-2 text-xs text-status-warning">
+            {truncation}
+          </p>
         )}
 
         {/* 请求/响应：默认左右并排便于对照；仅极窄屏（<md）纵向堆叠避免字段截断。 */}
@@ -102,4 +109,15 @@ export function TrafficDetailPane({ detail, loading, error, onRetry, onClose }: 
       </div>
     </div>
   )
+}
+
+/**
+ * 消息体被采集上限截断时的说明：截断后的报文看上去仍是完整的，不写明的话会把开头当成全部。
+ * 都没截断（或旧后端没给）时为空。
+ */
+function truncationNote(reqCut?: number, respCut?: number): string {
+  const parts: string[] = []
+  if (reqCut) parts.push(`请求体只采集了前 ${humanBytes(reqCut)}`)
+  if (respCut) parts.push(`响应体只采集了前 ${humanBytes(respCut)}`)
+  return parts.length ? `${parts.join('，')}，之后的内容没有采集。` : ''
 }

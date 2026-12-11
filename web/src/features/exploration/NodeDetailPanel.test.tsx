@@ -136,10 +136,10 @@ describe('NodeDetailPanel 线索', () => {
     ...over,
   })
 
-  it('开着的线索：详情标出「线索：待跟进」，并列出三样', () => {
+  it('开着的线索：详情标出「线索：待深挖」，并列出三样', () => {
     render(<NodeDetailPanel node={lead()} onClose={vi.fn()} />)
     expect(screen.getByText('线索')).toBeTruthy()
-    expect(screen.getByText('待跟进')).toBeTruthy()
+    expect(screen.getByText('待深挖')).toBeTruthy()
     expect(screen.queryByText(/线索已关闭/)).toBeNull()
     const spec = screen.getByRole('region', { name: '线索' })
     expect(within(spec).getByText('下一步').nextElementSibling?.textContent).toBe(SPEC.next)
@@ -149,7 +149,7 @@ describe('NodeDetailPanel 线索', () => {
 
   it('线索成为结构化字段之前落图的没有三样：详情里不列空的三样', () => {
     render(<NodeDetailPanel node={lead({}, { next: '', question: '', potential: '' })} onClose={vi.fn()} />)
-    expect(screen.getByText('待跟进')).toBeTruthy()
+    expect(screen.getByText('待深挖')).toBeTruthy()
     expect(screen.queryByRole('region', { name: '线索' })).toBeNull()
   })
 

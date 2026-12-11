@@ -11,7 +11,7 @@ import { contentToText, extractReasoning, msgColor, toMsgView } from './llmMessa
 import { modelCallStatus } from './modelCallStatus'
 import { throughputLabel } from './llmTiming'
 import { toToolCalls } from './toolCalls'
-import { ToolCallCard } from './ToolCallCard'
+import { RequestedToolCall } from './RequestedToolCall'
 import { DialogClose } from '@/components/ui/DialogClose'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
@@ -196,7 +196,7 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
                         </pre>
                       )}
                       {inputDelta.calls.map((tc) => (
-                        <ToolCallCard key={tc.id} call={tc} />
+                        <RequestedToolCall key={tc.id} call={tc} />
                       ))}
                       {!inputDelta.text && inputDelta.calls.length === 0 && <div className="text-sm text-text-tertiary">(空)</div>}
                     </div>
@@ -243,7 +243,7 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
                     <>
                       <p className="my-2 text-xs text-text-secondary">工具调用 · {resultCalls.length}</p>
                       {resultCalls.map((tc) => (
-                        <ToolCallCard key={tc.id} call={tc} />
+                        <RequestedToolCall key={tc.id} call={tc} />
                       ))}
                     </>
                   )}

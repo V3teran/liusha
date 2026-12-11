@@ -114,7 +114,7 @@ describe('ApprovalRulesPage', () => {
     await waitFor(() => expect(mBatch).toHaveBeenLastCalledWith(['r-1', 'r-2', 'r-3'], 'delete'))
   })
 
-  it('列表：出厂规则标「出厂」，改过的再标「已改」；触发条件读成一行；删除的出厂规则单列，可恢复', async () => {
+  it('列表：内置规则标「内置」，改过的再标「已自定义」；触发条件读成一行；删除的内置规则单列，可恢复', async () => {
     const user = userEvent.setup()
     mList.mockResolvedValue([
       rule(),
@@ -134,21 +134,21 @@ describe('ApprovalRulesPage', () => {
     renderPage()
 
     const h1 = await screen.findByRole('article', { name: '审批规则 H1' })
-    expect(within(h1).getByText('出厂')).toBeInTheDocument()
-    expect(within(h1).queryByText('已改')).toBeNull()
+    expect(within(h1).getByText('内置')).toBeInTheDocument()
+    expect(within(h1).queryByText('已自定义')).toBeNull()
     expect(within(h1).getByText('command_run 的 command 匹配正则 shutdown 或 reboot')).toBeInTheDocument()
 
     const h2 = screen.getByRole('article', { name: '审批规则 H2' })
-    expect(within(h2).getByText('已改')).toBeInTheDocument()
+    expect(within(h2).getByText('已自定义')).toBeInTheDocument()
     expect(within(h2).getByText('任意工具 的 任意参数 匹配正则 (?i)drop table；或 http_request 的 method 是 DELETE')).toBeInTheDocument()
 
     const h3 = screen.getByRole('article', { name: '审批规则 H3' })
-    expect(within(h3).queryByText('出厂')).toBeNull()
+    expect(within(h3).queryByText('内置')).toBeNull()
     expect(within(h3).getByText('web_fetch 的每一次操作')).toBeInTheDocument()
 
-    // 删除的出厂规则不在正常列表里，单列在「已删除的出厂规则」
+    // 删除的内置规则不在正常列表里，单列在「已删除的内置规则」
     expect(screen.queryByRole('article', { name: '审批规则 H4' })).toBeNull()
-    const deleted = screen.getByRole('region', { name: '已删除的出厂规则' })
+    const deleted = screen.getByRole('region', { name: '已删除的内置规则' })
     await user.click(within(deleted).getByRole('button', { name: '恢复' }))
     await waitFor(() => expect(mRestore).toHaveBeenCalledWith('r-4'))
   })

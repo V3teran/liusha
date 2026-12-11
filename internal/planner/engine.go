@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/V3teran/liusha/internal/allowlist"
+	"github.com/V3teran/liusha/internal/constants"
 	plannercontract "github.com/V3teran/liusha/internal/planner/contract"
 
 	"github.com/google/uuid"
@@ -41,7 +42,7 @@ type Engine struct {
 	scenario    string            // 任务场景块（scenario.Render；空 = 无场景）
 	constraints constraint.Source // 约束块（每轮现取；nil = 无约束）
 	complexity  llm.Complexity    // LLM 档位（agent 生效配置的 complexity）
-	thoughts    reasoning.Tap     // 思考流出口（认知循环注入；nil=不流式）
+	narrator    reasoning.Tap     // 讲述者（认知循环注入；nil = 不讲述）
 	maxIt       int               // ReAct 迭代上限（agent.max_iterations；0=不设限）
 	// contextRatio 是上下文历史预算占 provider.context_window 的比例（系统配置
 	// compaction 组，任务开始时快照；0=压缩器内置兜底预算）。
@@ -83,7 +84,7 @@ func (e *Engine) WithAgentRoster(roster []AgentBrief) *Engine {
 func NewEngine(router *llm.Router, logger zerolog.Logger) *Engine {
 	return &Engine{
 		router: router,
-		logger: logger.With().Str("component", "planner_intelligence").Logger(),
+		logger: logger.With().Str("component", "planner_engine").Logger(),
 	}
 }
 
@@ -163,9 +164,9 @@ func (e *Engine) contextBudget(ctx context.Context) int {
 	return int(float64(cw) * e.contextRatio)
 }
 
-// WithThoughts 注入思考流出口（认知循环的会话流实现；nil=不流式）。
-func (e *Engine) WithThoughts(tap reasoning.Tap) *Engine {
-	e.thoughts = tap
+// WithNarrator 注入讲述者（认知循环的会话流实现；nil = 不讲述）。
+func (e *Engine) WithNarrator(tap reasoning.Tap) *Engine {
+	e.narrator = tap
 	return e
 }
 
@@ -244,7 +245,7 @@ type PlanningContext struct {
 	FailedActions     []explorationgraph.Node      // 失败的 Action
 	AbortedActions    []explorationgraph.Node      // 已中止的 Action（任务收口或目标调整时未执行完；无对错判断，相关的可重提）
 	RejectedActions   []explorationgraph.Node      // 已否决的 Action（监察者或用户判定不该做；含原因与否决方，禁止等效重提）
-	RejectedCalls     []approval.Request           // 人驳回的调用（比中审批规则、被驳回且仍然作数的；动作照常做完，不再安排需要它或等效操作的动作）
+	RejectedCalls     []approval.Request           // 人驳回的调用（比中审批规则、被驳回且仍然作数的，只带仍被驳回的操作）
 	RefutedHypotheses []RefutedHypothesis          // 已被复现门证伪的假设（含反驳原因，防止复读）
 	// InconclusiveHypotheses 是没被检验就出圈的假设（含原因，人不允许复现的不得原方向重提）
 	InconclusiveHypotheses []InconclusiveHypothesis
@@ -327,17 +328,17 @@ type PlanningResponse struct {
 // PlanOutcome 是一次常规规划的结论。
 type PlanOutcome struct {
 	// WrapUp 为真表示规划者提议收尾（契约的 should_continue=false）：这是对任务的结论，不是
-	// 「本轮没有新动作」——开轮时待深挖的线索与进行中的方向逐条关闭（Closings、ClosedDirections），
+	// 「本轮没有新动作」——开轮时待深挖的线索与进行中的方向逐条关闭（ClosedLeads、ClosedDirections），
 	// 经监察者复核后与收回规划者尚未做完的动作同一次修订落图，等其余工作落定后收敛。WrapUp 时
 	// 没有新方向与新动作。Reasoning 是规划者写的收尾理由。
 	WrapUp    bool
 	Reasoning string
-	// Objectives 是新立的方向，ClosedDirections 是规划层关闭的方向。
-	Objectives       []explorationgraph.ObjectiveDraft
+	// AddedObjectives 是新立的方向，ClosedDirections 是规划层关闭的方向。
+	AddedObjectives  []explorationgraph.ObjectiveDraft
 	ClosedDirections []explorationgraph.DirectionClosing
-	// Actions 是新提议的动作，带着各自认领的线索与所属的方向；Closings 是规划层关闭的线索。
-	Actions  []explorationgraph.ActionDraft
-	Closings []explorationgraph.LeadClosing
+	// Actions 是新提议的动作，带着各自认领的线索与所属的方向；ClosedLeads 是规划层关闭的线索。
+	Actions     []explorationgraph.ActionDraft
+	ClosedLeads []explorationgraph.LeadClosing
 	// SingleLine 为真表示本轮在办与新排的动作都在同一条路线上；SingleLineReason 是规划者
 	// 给的说明（追问之后仍没有时为空）。
 	SingleLine       bool
@@ -459,8 +460,8 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 		LLMProvider:                provider,
 		MaxIterations:              e.maxIt,    // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
 		MaxConsecutiveToolFailures: 8,          // 连续工具失败止损阈值（单机制：runtime 内置，随装配按角色调参）
-		Narrator:                   e.thoughts, // 讲述过程（nil = 不讲述）
-		MessageModifierChain:       runtime.NewCompactionChain(e.contextBudget(ctx), "planner", e.distiller, e.compactionTimeouts),
+		Narrator:                   e.narrator, // 讲述过程（nil = 不讲述）
+		MessageModifierChain:       runtime.NewCompactionChain(e.contextBudget(ctx), constants.AgentCodePlanner, e.distiller, e.compactionTimeouts),
 		ToolOutputWindowBytes:      e.toolOutputWindowBytes,
 		MiddlewareChain:            middlewareChain,
 		// Planner 的结构化输出格式
@@ -527,8 +528,8 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 		Msg("智能规划完成")
 	return PlanOutcome{
 		WrapUp: !response.ShouldContinue, Reasoning: strings.TrimSpace(response.Reasoning),
-		Objectives: directions.objectives, ClosedDirections: directions.closings,
-		Actions: drafts, Closings: leads.closings,
+		AddedObjectives: directions.objectives, ClosedDirections: directions.closings,
+		Actions: drafts, ClosedLeads: leads.closings,
 		SingleLine: directions.singleLine, SingleLineReason: directions.reason,
 	}, nil
 }
@@ -567,12 +568,12 @@ func (e *Engine) admitActions(resp *PlanningResponse, planCtx *PlanningContext) 
 
 // finishRound 结束时间线上的这一轮：summary 是终稿能解析时的规划叙述，为空时正文回退原文。
 func (e *Engine) finishRound(ctx context.Context, result *runtime.ReActResult, summary string) {
-	if e.thoughts == nil {
+	if e.narrator == nil {
 		return
 	}
 	round := reasoning.RoundOf(result)
 	round.Summary = summary
-	e.thoughts.Done(ctx, round)
+	e.narrator.Done(ctx, round)
 }
 
 // gatherContext 收集规划所需的上下文信息：目标与方向、动作、证据（结果、事实、假设）、线索。

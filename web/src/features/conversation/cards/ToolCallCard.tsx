@@ -63,7 +63,7 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
         className={cn(
           'group/tool inline-flex w-full items-center gap-2.5 rounded-lg border-l-2 border-r border-y',
           'bg-surface px-3 py-2 text-sm text-text',
-          'transition-colors duration-200',
+          'transition-colors duration-(--duration-fast)',
           failed
             ? 'border-r-status-error border-y-status-error bg-status-error/5 hover:bg-status-error/10'
             : 'border-r-border border-y-border hover:border-r-accent/40 hover:border-y-accent/40 hover:bg-surface-2',
@@ -73,7 +73,7 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
         {/* 展开指示器 */}
         <ChevronRight
           className={cn(
-            'h-3.5 w-3.5 flex-shrink-0 text-text-tertiary transition-transform duration-200',
+            'h-3.5 w-3.5 flex-shrink-0 text-text-tertiary transition-transform duration-(--duration-fast)',
             open && 'rotate-90'
           )}
         />

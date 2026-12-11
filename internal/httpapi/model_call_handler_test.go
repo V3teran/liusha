@@ -82,6 +82,27 @@ func TestLLMInvocationsHandler_Detail(t *testing.T) {
 		}
 	})
 
+	// 编号段不是正整数、或查无此条：一律 404「模型调用记录不存在」
+	t.Run("编号段不是正整数或查无此条：404", func(t *testing.T) {
+		srv := newTestServer(t, Deps{ModelCalls: &fakeModelCalls{byID: map[int64]llminvocation.Invocation{}}})
+		defer srv.Close()
+		for _, seg := range []string{"abc", "0", "999"} {
+			req, _ := http.NewRequest("GET", srv.URL+"/api/model-calls/"+seg, nil)
+			req.AddCookie(testSessionCookie())
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body struct {
+				Error string `json:"error"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != 404 || body.Error != "模型调用记录不存在" {
+				t.Errorf("%s：应 404「模型调用记录不存在」，得 %d %q", seg, resp.StatusCode, body.Error)
+			}
+		}
+	})
 }
 
 func TestLLMInvocationsHandler_SearchStat(t *testing.T) {

@@ -30,7 +30,7 @@ func TestListAudit_HappyPath(t *testing.T) {
 		Items: []audit.Event{
 			{ID: 7, Actor: "user:admin", Action: audit.ActionTaskCreate, TargetKind: "task", TargetID: "t1",
 				Metadata: json.RawMessage(`{"source":"direct"}`), CreatedAt: now},
-			{ID: 6, Actor: "runner", Action: audit.ActionTaskAbort, TargetKind: "task", TargetID: "t2",
+			{ID: 6, Actor: "runner", Action: audit.ActionTaskStop, TargetKind: "task", TargetID: "t2",
 				Metadata: json.RawMessage(`{}`), CreatedAt: now.Add(-time.Minute)},
 		},
 		Total: 12,

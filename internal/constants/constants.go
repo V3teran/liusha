@@ -19,12 +19,6 @@ const (
 
 	// ToolTimeoutLong 工具执行超时（长工具：图查询/重放）
 	ToolTimeoutLong = 30 * time.Second
-
-	// ToolTimeoutBrowser 工具执行超时（浏览器自动化）
-	ToolTimeoutBrowser = 180 * time.Second
-
-	// LogFlushInterval 日志刷新周期
-	LogFlushInterval = 1 * time.Second
 )
 
 // Agent 码：出厂 agent（internal/builtin/agents/<code>.md）的身份键——agent_override.agent_code
@@ -34,13 +28,4 @@ const (
 	AgentCodePlanner   = "planner"
 	AgentCodeEvaluator = "evaluator"
 	AgentCodeMonitor   = "monitor"
-)
-
-// 容量类常量。
-const (
-	// ChannelBufferLarge 通道缓冲（事件总线订阅/操作队列）
-	ChannelBufferLarge = 32
-
-	// ChannelBufferVeryLarge 通道缓冲（事件总线发布队列）
-	ChannelBufferVeryLarge = 100
 )

@@ -415,6 +415,10 @@ func (s *Store) merge(ctx context.Context, keep Entry, absorbed []Entry, f field
 		current[id] = at
 	}
 	rows.Close()
+	// 读到一半失败（如锁等待超时）时 current 不全：不查的话会被当成条目已被改动、报成 ErrStale
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("合并知识条目: %w", err)
+	}
 	for _, e := range all {
 		if at, ok := current[e.ID]; !ok || !at.Equal(e.UpdatedAt) {
 			return ErrStale

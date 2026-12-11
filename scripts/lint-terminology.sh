@@ -235,6 +235,26 @@ FORBIDDEN=(
   '/config/(agents|scenarios|tools|skills|models|system)([^A-Za-z]|$)'
   'llm-audit'
   'LlmAudit'
+  # 人停止任务各层只叫 stop（控制接口的 action、dispatch.StopTask、审计动作 task.stop，与结束原因
+  #   stopped 同名；迁移 0288 改写了存量审计记录）。旧名不得回流；升级说明里写着旧值，豁免见下。
+  'TerminateTask'
+  'ActionTaskAbort'
+  'task\.abort'
+  '"terminate"'
+  # 命名统一（各条的理由见提交说明）：建定时模板不叫 Dispatch；等批准的是假设不是 claim；轮数的计数
+  #   与任务摘要同名；规划者的日志组件与执行者对称；一轮的结论不是一张卡；流式增量不只是推理；
+  #   已走过的线索只叫 walked；代码块复制、对话流、审批通知设置各用说得出做什么的名字。
+  'DispatchScheduled'
+  'AwaitingClaims'
+  'CountReasoningSinceDispatched'
+  'planner_intelligence'
+  'ReasoningCard'
+  'appendReasoningDelta'
+  'LeadMarkFollowed'
+  'exp-card-lead-followed'
+  'onMarkdownClick'
+  'openEventStream'
+  'useApprovalNotificationsEnabled'
   'llmaudit'
   # 线索机制定名前的名字不得回流：认领线索经图上的 pursues 边，规划与监察视图统一叫
   # OpenLead；「排过就从清单消失」的一次性水位（deeper_planned）已被 pursues 边加图结构推导取代。
@@ -337,6 +357,8 @@ FORBIDDEN=(
 #   （Event handler drive_browser.browser…），Go 代码靠匹配它识别浏览器退化。它与旧工具名
 #   恰好同形，不是本项目的概念。git grep -E 是 POSIX 正则，表达不了「后面不跟点」，所以在这里豁免。
 FORBIDDEN_EXEMPT=(
+  # 0.20 的升级说明写着审计动作的旧值。
+  'task\.abort||动作从 `task.abort` 改为 `task.stop`'
   "drive_browser||Event handler drive_browser.browser"
   # 升级文档里写着旧版本怎么接入网页检索、升级时删掉哪个变量：说的就是旧名，不算残留。
   'LIUSHA_WEB_SEARCH||里的 `LIUSHA_WEB_SEARCH_API_KEY` 不再使用'

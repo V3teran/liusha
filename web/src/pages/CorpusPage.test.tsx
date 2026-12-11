@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { CorpusPage } from './CorpusPage'
 import { ApiError } from '@/api/client'
+import { ConfirmHost } from '@/components/ui/confirm'
 import {
   createCorpusEntry,
   deleteCorpusEntry,
@@ -65,6 +66,7 @@ function renderPage(initial = '/corpus') {
       <MemoryRouter initialEntries={[initial]}>
         <CorpusPage />
         <LocationProbe />
+        <ConfirmHost />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -192,17 +194,17 @@ describe('CorpusPage', () => {
     expect(screen.getByText('0.42'), '关闭详情后检索结果还在').toBeInTheDocument()
   })
 
-  it('编辑中途关闭要先确认放弃修改', async () => {
+  it('编辑中途关闭要先确认丢弃修改', async () => {
     renderPage('/corpus?selected=e1')
     const drawer = await screen.findByRole('dialog')
     await userEvent.click(await within(drawer).findByRole('button', { name: '编辑' }))
     await userEvent.type(within(drawer).getByLabelText('标题'), '改')
     await userEvent.keyboard('{Escape}')
-    const confirm = await screen.findByRole('alertdialog', { name: '放弃修改' })
+    const confirm = await screen.findByRole('alertdialog', { name: '丢弃未保存的修改' })
     await userEvent.click(within(confirm).getByRole('button', { name: '取消' }))
     expect(within(drawer).getByLabelText('标题')).toHaveValue('显眼位置的 flag 串先当诱饵再验证改')
     await userEvent.click(within(drawer).getByRole('button', { name: '取消' }))
-    await userEvent.click(await screen.findByRole('button', { name: '确认放弃' }))
+    await userEvent.click(await screen.findByRole('button', { name: '丢弃修改' }))
     expect(await within(drawer).findByRole('button', { name: '编辑' })).toBeInTheDocument()
     expect(mocked(updateCorpusEntry)).not.toHaveBeenCalled()
   })

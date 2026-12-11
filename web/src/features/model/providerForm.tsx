@@ -1,10 +1,11 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { Eye, EyeOff, KeyRound, RefreshCw } from 'lucide-react'
+import { KeyRound, RefreshCw } from 'lucide-react'
 import type { AuthScheme, OutputLimitParam, ProviderConfig, ProviderType, ReasoningEffort } from '@/api/types'
 import { Switch } from '@/components/ui/Switch'
 import { Field } from '@/features/config/ConfigDrawer'
 import { FIELD_LABEL_CLASS, INPUT_CLASS, NUMBER_INPUT_CLASS } from '@/components/ui/control'
 import { Select } from '@/components/ui/Select'
+import { RevealToggle } from '@/components/ui/RevealToggle'
 import { cn } from '@/lib/utils'
 import {
   baseUrlError,
@@ -236,15 +237,7 @@ function ApiKeyField({
           placeholder={isNew ? '粘贴密钥…' : rotating ? '粘贴新密钥…' : '尚未设置'}
           onChange={(e) => patch({ api_key: e.target.value })}
         />
-        <button
-          type="button"
-          onClick={() => setReveal((v) => !v)}
-          aria-label={reveal ? '隐藏密钥' : '显示密钥'}
-          // 点击区 32px 宽（图标只有 14px）：WCAG 2.2 要求点击目标至少 24×24
-          className="absolute inset-y-0 right-0 flex w-8 items-center justify-center text-text-tertiary transition-colors hover:text-text-secondary"
-        >
-          {reveal ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-        </button>
+        <RevealToggle revealed={reveal} onToggle={() => setReveal((v) => !v)} noun="密钥" />
       </div>
       {missing && (
         <p role="alert" className="mt-1 text-xs text-status-error">

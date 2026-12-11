@@ -58,7 +58,7 @@ func tryLogin(base, user, pass string) (*http.Cookie, int, error) {
 	return nil, resp.StatusCode, nil
 }
 
-// controlTask 走公开 API 下发任务控制指令（pause/resume/terminate）——与前端同一入口。
+// controlTask 走公开 API 下发任务控制指令（pause/resume/stop）——与前端同一入口。
 func controlTask(base string, session *http.Cookie, taskID, action string) error {
 	body, _ := json.Marshal(map[string]string{"action": action})
 	req, err := http.NewRequest(http.MethodPost, base+"/api/tasks/"+taskID+"/control", bytes.NewReader(body))

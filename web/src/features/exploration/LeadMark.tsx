@@ -40,7 +40,7 @@ export function LeadMarkActive({ title, className, ...rest }: HTMLAttributes<HTM
  * 走过了」的留痕；描边同款换灰。没有认领边就关闭的线索（不值得走，或已被别的动作覆盖）没
  * 有标记，类别与理由在详情面板。
  */
-export function LeadMarkFollowed({ title, className, ...rest }: HTMLAttributes<HTMLSpanElement>) {
+export function LeadMarkWalked({ title, className, ...rest }: HTMLAttributes<HTMLSpanElement>) {
   return (
     <span
       {...rest}

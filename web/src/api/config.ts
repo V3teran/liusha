@@ -43,7 +43,7 @@ export async function listAgentsPaged(
   return get<{ agents: AgentListItem[]; total: number }>(`/agents?${params}`)
 }
 
-/** 智能体详情：生效配置、出厂值、自定义状态、提示词归档与只读输出契约。 */
+/** 智能体详情：生效配置、出厂值、自定义状态与只读输出契约。 */
 export async function getAgent(code: string): Promise<AgentDetail> {
   return get<AgentDetail>(`/agents/${enc(code)}`)
 }
@@ -70,11 +70,6 @@ export async function patchAgent(code: string, changes: AgentPatch): Promise<Age
 export async function resetAgent(code: string, field?: string): Promise<AgentDetail> {
   const suffix = field ? `/${enc(field)}` : ''
   return del<AgentDetail>(`/agents/${enc(code)}/overrides${suffix}`)
-}
-
-/** 删除升级前的提示词归档（用户已对照处理）。 */
-export async function deletePromptArchive(code: string): Promise<void> {
-  await del(`/agents/${enc(code)}/prompt-archive`)
 }
 
 // ── 技能 ────────────────────────────────────────────────────────────

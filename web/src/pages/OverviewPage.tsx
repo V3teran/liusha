@@ -13,6 +13,7 @@ import { FindingsTrend, UsageTrend } from '@/features/overview/Trends'
 import { useActiveTasks, useLogProcessOf, useOverviewHealth, useOverviewSnapshot } from '@/features/overview/useOverviewQueries'
 import { RANGE_DAYS } from '@/features/overview/RangePills'
 import { clockTime } from '@/lib/format'
+import { errorText } from '@/api/client'
 
 // 概览页（/overview）：平台此刻的全貌——组件能不能干活、有多少问题待处理、集中在哪些类型、
 // 哪个目标最需要先看、什么在跑、近期产出与消耗。每块回答一个别处回答不了的问题，不重复。只读，停在页面上时定时刷新；每块都链到承载完整数据的页面。
@@ -64,7 +65,7 @@ export function OverviewPage() {
             <LoadingState className="py-20" />
           ) : snapshot.isError || !snap ? (
             <ErrorState
-              message={snapshot.error instanceof Error ? snapshot.error.message : undefined}
+              message={errorText(snapshot.error, '加载失败')}
               onRetry={() => void snapshot.refetch()}
               className="py-20"
             />

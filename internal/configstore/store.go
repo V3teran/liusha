@@ -106,10 +106,9 @@ func (s *Store) skillRecords(ctx context.Context) ([]skillstore.Record, error) {
 
 // AgentDetail 是 agent 配置页需要的全部信息。
 type AgentDetail struct {
-	Agent         agent.Agent               `json:"agent"`
-	Defaults      agent.Config              `json:"defaults"`
-	Overrides     map[string]override.State `json:"overrides"`
-	PromptArchive *agent.PromptArchive      `json:"prompt_archive"`
+	Agent     agent.Agent               `json:"agent"`
+	Defaults  agent.Config              `json:"defaults"`
+	Overrides map[string]override.State `json:"overrides"`
 }
 
 // Agent 返回一个 agent 的生效配置（runner 每个任务经此装配四个 agent，热路径）。
@@ -150,18 +149,13 @@ func (s *Store) Agents(ctx context.Context) ([]agent.Agent, error) {
 	return out, nil
 }
 
-// AgentDetails 返回全部 agent 的生效配置、出厂值、各已自定义字段状态与提示词归档
-// （按工作流顺序，见 builtin.Agents）。
+// AgentDetails 返回全部 agent 的生效配置、出厂值与各已自定义字段状态（按工作流顺序，见 builtin.Agents）。
 func (s *Store) AgentDetails(ctx context.Context) ([]AgentDetail, error) {
 	ovs, err := s.agentOverrides(ctx)
 	if err != nil {
 		return nil, err
 	}
 	catalog, err := s.agentCatalog(ctx)
-	if err != nil {
-		return nil, err
-	}
-	archives, err := s.agents.PromptArchives(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -176,9 +170,6 @@ func (s *Store) AgentDetails(ctx context.Context) ([]AgentDetail, error) {
 			Agent:     p,
 			Defaults:  agent.Defaults(b),
 			Overrides: override.Describe(schema, agent.DefaultsDocument(b), ovs[b.Code]),
-		}
-		if a, ok := archives[b.Code]; ok {
-			d.PromptArchive = &a
 		}
 		out = append(out, d)
 	}
@@ -224,14 +215,6 @@ func (s *Store) ResetAgent(ctx context.Context, code string, fields ...string) (
 		}
 		return override.Reset(cur, fields...), nil
 	})
-}
-
-// DeletePromptArchive 删除 agent 的提示词归档（用户已对照处理）。
-func (s *Store) DeletePromptArchive(ctx context.Context, code string) error {
-	if _, ok := builtin.AgentByCode(code); !ok {
-		return fmt.Errorf("agent %q %w", code, ErrNotFound)
-	}
-	return s.agents.DeletePromptArchive(ctx, code)
 }
 
 type agentEdit func(schema override.Schema, defaults override.Document, cur override.Overrides) (override.Overrides, error)

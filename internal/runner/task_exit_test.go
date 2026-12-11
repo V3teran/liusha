@@ -18,10 +18,13 @@ func TestClassifyRunExit(t *testing.T) {
 		name       string
 		ctxErr     error
 		err        error
-		stopReason string
+		stopReason cognition.StopReason
 		want       runExit
 	}{
-		{"自然收敛", nil, nil, "objective_completed", runExitCompleted},
+		{"自然收敛", nil, nil, cognition.StopReasonConverged, runExitCompleted},
+		{"动作预算用尽", nil, nil, cognition.StopReasonActionBudget, runExitCompleted},
+		// 没登记去向的停止原因按出错收尾，不悄悄当成完成
+		{"未登记的停止原因", nil, nil, "objective_completed", runExitFailed},
 		// 用户停止时任务行已由停止方写成终态：run 收尾不再写任务行——停止后紧接着在对话里
 		// 续接，任务已被重开，旧 run 迟到的收尾不得把它再终止一次。
 		{"用户停止（任务行已终态）", nil, nil, cognition.StopReasonTerminated, runExitTerminated},
@@ -31,7 +34,7 @@ func TestClassifyRunExit(t *testing.T) {
 		{"被回收", nil, nil, cognition.StopReasonReclaimed, runExitReclaimed},
 		{"被回收且恰逢停机", context.Canceled, nil, cognition.StopReasonReclaimed, runExitReclaimed},
 		{"执行出错", nil, errors.New("agent 故障"), "", runExitFailed},
-		{"进程停机：handler ctx 取消", context.Canceled, nil, "context_cancelled", runExitInterrupted},
+		{"进程停机：handler ctx 取消", context.Canceled, nil, cognition.StopReasonCancelled, runExitInterrupted},
 		{"进程停机且循环带出取消错误", context.Canceled, fmt.Errorf("cognition: %w", context.Canceled), "", runExitInterrupted},
 		{"停机与暂停同时发生：按暂停（任务同样不动）", context.Canceled, nil, cognition.StopReasonPaused, runExitPaused},
 		// run 自身的截止时间到了，循环带着截止错误返回（初始化期间到期）：仍是超时，不是执行出错

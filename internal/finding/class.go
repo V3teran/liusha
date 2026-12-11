@@ -55,7 +55,8 @@ func Classes() []ClassInfo {
 	return append([]ClassInfo(nil), classes...)
 }
 
-// ClassCodes 返回发现类型词表的全部取值（按定义顺序），报错文案与校验用。
+// ClassCodes 返回发现类型词表的全部取值（按定义顺序）。校验走 ValidClass；它给测试核对迁移里的库约束
+// 与词表一致。
 func ClassCodes() []string {
 	codes := make([]string, 0, len(classes))
 	for _, c := range classes {

@@ -11,9 +11,12 @@ import { Button } from '@/components/ui/Button'
 import { FIELD_LABEL_CLASS, INPUT_CLASS, TEXTAREA_CLASS } from '@/components/ui/control'
 import { ScenarioSelect } from '@/features/scenarios/ScenarioSelect'
 import { DialogClose } from '@/components/ui/DialogClose'
+import { confirmDiscard } from '@/components/ui/confirm'
 import { InlineError } from '@/components/ui/InlineError'
 import { toast } from '@/components/ui/toast'
 import { useReturnFocus } from '@/hooks/useReturnFocus'
+import { errorText } from '@/api/client'
+import { fullTime } from '@/lib/format'
 
 interface NewTaskDialogProps {
   open: boolean
@@ -120,11 +123,11 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
       onOpenChange(false)
       toast.success(
         resp.scheduled
-          ? `已创建定时模板，首次触发：${resp.next_run_at ? new Date(resp.next_run_at).toLocaleString() : '—'}`
+          ? `已创建定时模板，首次触发：${resp.next_run_at ? fullTime(resp.next_run_at) : '—'}`
           : `已创建批次，${resp.task_count} 个任务各自绑定独立对话`,
       )
     },
-    onError: (e: Error) => setError(e.message || '创建失败'),
+    onError: (e: Error) => setError(errorText(e, '创建失败')),
   })
 
   const submit = () => {
@@ -133,9 +136,17 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
     mutation.mutate()
   }
 
+  // 填过内容再关（Esc、点遮罩、取消、关闭按钮）先确认丢弃：一批目标与约束敲了半天，一下按掉不该就没了
+  const dirty = [title, description, briefsText, constraints].some((s) => s.trim() !== '')
+  const cancel = async () => {
+    if (mutation.isPending) return
+    if (dirty && !(await confirmDiscard())) return
+    onOpenChange(false)
+  }
+
   const returnFocus = useReturnFocus(open)
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root open={open} onOpenChange={(next) => (next ? onOpenChange(true) : void cancel())}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
         <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[620px] max-w-[calc(100vw-48px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onCloseAutoFocus={returnFocus}>
@@ -231,9 +242,9 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
             <span className="mr-auto text-2xs text-text-tertiary">
               {briefs.length > 0 && `共 ${briefs.length} 个任务`}
             </span>
-            <Dialog.Close asChild>
-              <Button variant="secondary">取消</Button>
-            </Dialog.Close>
+            <Button variant="secondary" onClick={() => void cancel()}>
+              取消
+            </Button>
             <Button onClick={submit} aria-keyshortcuts="Meta+Enter Control+Enter" disabled={briefs.length === 0 || mutation.isPending}>
               {mutation.isPending ? '创建中…' : '创建'}
             </Button>

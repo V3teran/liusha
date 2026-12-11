@@ -123,7 +123,7 @@ function SidebarLink({ item, rail, active, onNavigate }: { item: NavItem; rail: 
       // NavLink 只按自身 to 精确判定 aria-current，会漏掉聚合子路由。
       aria-current={active ? 'page' : undefined}
       className={cn(
-        'group flex items-center rounded-lg text-sm font-medium transition-colors duration-150',
+        'group flex items-center rounded-lg text-sm font-medium transition-colors duration-(--duration-fast)',
         rail ? 'h-9 justify-center' : 'gap-3 px-3 py-1.5',
         active
           ? // 当前页用正文主色 + 中性底：「你在这里」是导航里对比最高的一项；其余项是次级灰，悬停转主色

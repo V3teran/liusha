@@ -201,7 +201,7 @@ func TestRunExit_ReleasesSandboxBeforeHandingOver(t *testing.T) {
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
 
-	for name, stop := range map[string]string{
+	for name, stop := range map[string]cognition.StopReason{
 		"暂停": cognition.StopReasonPaused,
 		"收敛": cognition.StopReasonActionBudget,
 	} {

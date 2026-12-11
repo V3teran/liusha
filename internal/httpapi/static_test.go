@@ -82,6 +82,18 @@ func TestStatic_HashedAssets(t *testing.T) {
 	}
 }
 
+// 末段带扩展名、又不存在的路径是在要一个文件：404，不回落入口页（浏览器会拿一页 HTML 当图标）。
+func TestStatic_MissingFileNotFallback(t *testing.T) {
+	srv := newTestServer(t, Deps{WebUI: testSite()})
+	defer srv.Close()
+
+	for _, p := range []string{"/favicon.ico", "/robots.txt", "/brand/gone.png"} {
+		if resp, body := get(t, srv.URL+p, nil); resp.StatusCode != http.StatusNotFound || strings.Contains(string(body), "<title>liusha</title>") {
+			t.Fatalf("%s: 应 404 且不是入口页，got %d %q", p, resp.StatusCode, body)
+		}
+	}
+}
+
 // 可压缩且足够大的文件按 Accept-Encoding 返回 gzip，两种表示的 ETag 不同；小文件不压缩。
 func TestStatic_Gzip(t *testing.T) {
 	site := testSite()

@@ -38,6 +38,7 @@ export function RejectActionDialog({ action, onOpenChange }: RejectActionDialogP
       }
       submitLabel="确认否决"
       canSubmit={reason.trim() !== ''}
+      dirty={reason.trim() !== ''}
       pending={mutation.isPending}
       error={mutation.isError ? errorText(mutation.error, '否决失败') : undefined}
       onSubmit={() => mutation.mutate()}

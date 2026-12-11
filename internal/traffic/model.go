@@ -37,7 +37,11 @@ type ProxyTraffic struct {
 	ResponseRaw []byte // 完整响应报文文本（status-line + 头 + body，body 已解压/截断）
 	ContentType string // 响应 Content-Type 主类型（前端 Pretty 判定）
 	RespLen     int64  // 响应体字节数（已解压/截断后），前端「长度」列
-	CapturedAt  time.Time
+	// RequestBodyTruncatedAt / ResponseBodyTruncatedAt 是消息体被采集上限截断处：报文里的消息体只是
+	// 前这么多字节；0 = 采全了。
+	RequestBodyTruncatedAt  int
+	ResponseBodyTruncatedAt int
+	CapturedAt              time.Time
 	// ConsumedBy 是消费本条流量的代理捕获 task 列表（M:N）；仅 GetByID JOIN 装填，其余读为空。
 	ConsumedBy []ConsumerTask
 }
@@ -70,8 +74,12 @@ type AgentTraffic struct {
 	RequestBody     []byte
 	ResponseHeaders json.RawMessage
 	ResponseBody    []byte
-	DurationMs      int
-	CreatedAt       time.Time
+	// RequestBodyTruncatedAt / ResponseBodyTruncatedAt 是消息体被截断处（存储上限，见 AgentStore）：
+	// 存下的只是前这么多字节；0 = 存全了。由 Append 判定，调用方不填。
+	RequestBodyTruncatedAt  int
+	ResponseBodyTruncatedAt int
+	DurationMs              int
+	CreatedAt               time.Time
 }
 
 // AgentSummary 是 agent_traffic 的瘦行（traffic_list 用）：不含 body / headers，避免大 payload。

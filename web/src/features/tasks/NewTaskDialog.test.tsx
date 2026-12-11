@@ -39,7 +39,7 @@ describe('NewTaskDialog', () => {
 
   it('定时执行时才出现模板描述，并随模板提交', async () => {
     const user = userEvent.setup()
-    mCreate.mockResolvedValue({ scheduled: true, task_count: 1, next_run_at: '2026-11-23T01:00:00Z' })
+    mCreate.mockResolvedValue({ scheduled: true, schedule_id: 'sch-1', next_run_at: '2026-11-23T01:00:00Z' })
     renderDialog()
     await user.click(screen.getByRole('checkbox', { name: '定时执行' }))
     await user.type(screen.getByLabelText('模板描述'), '每周复扫')

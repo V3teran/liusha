@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useExpansion } from '../useExpansion'
-import { LiveText, ReasoningCard, RoundHeader } from './ReasoningCard'
+import { LiveText, RoundConclusion, RoundHeader } from './Round'
 
 // 身份行：一轮是谁的、第几轮、走到哪了、用了多少。时间线把它排在各步与结论之前。
 describe('RoundHeader', () => {
@@ -55,10 +55,10 @@ describe('RoundHeader', () => {
 
 // 结论：内部思考（折叠）与正文。它不带身份行。折叠的展开状态由时间线持有，单测时用一个最小的持态外壳。
 function Conclusion(props: { text: string; thinking?: unknown }) {
-  return <ReasoningCard {...props} foldKey="msg-1" expansion={useExpansion()} />
+  return <RoundConclusion {...props} foldKey="msg-1" expansion={useExpansion()} />
 }
 
-describe('ReasoningCard', () => {
+describe('RoundConclusion', () => {
   it('渲染 markdown 正文', () => {
     const { container } = render(<Conclusion text="**重点**内容" />)
     expect(container.querySelector('strong')?.textContent).toBe('重点')

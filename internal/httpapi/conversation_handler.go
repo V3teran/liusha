@@ -92,7 +92,7 @@ func startConversationHandler(api ChatAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req ChatRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid json"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不是合法的 JSON"})
 			return
 		}
 		if isEmptyMessage(req.Brief, req.Attachments) {
@@ -132,7 +132,7 @@ func followUpHandler(api FollowUpAPI) gin.HandlerFunc {
 		conversationID := c.Param("id")
 		var req FollowUpRequest
 		if err := c.ShouldBindJSON(&req); err != nil || isEmptyMessage(req.Content, req.Attachments) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "content required"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "消息内容不能为空"})
 			return
 		}
 		if len(req.Attachments) > maxAttachmentsPerMessage {

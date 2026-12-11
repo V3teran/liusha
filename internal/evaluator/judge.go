@@ -15,6 +15,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/allowlist"
 	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/constraint"
 	evaluatorcontract "github.com/V3teran/liusha/internal/evaluator/contract"
 
@@ -47,8 +48,10 @@ type JudgeInput struct {
 	// ReplayOps 是一次重放会对外做的操作（重放工具据它过审批的门）。
 	ReplayOps []registry.Operation
 	Confirmed []ConfirmedResult
-	// Resume 是上一次判定被拦下时存下的断点与人的决定（nil = 从头判定）。
-	Resume *explorationgraph.Resumption
+	// TakeResume 取走人对上一次被拦下的判定的决定（nil = 没有要取的，从头判定）。取走即记下续跑、
+	// 清掉断点（每个决定至多续跑一次），所以判定在一切就绪之后才调它：模型、约束与审批规则读不到
+	// 时这一轮不开始，决定还挂在原处，下一轮照样从断点继续。
+	TakeResume func(context.Context) (*explorationgraph.Resumption, error)
 }
 
 // SuspendedError 标记这次判定停在一次被拦下的调用上：调用比中审批规则、人还没决定过。带着
@@ -71,7 +74,7 @@ type LLMJudge interface {
 type RouterJudge struct {
 	router             *llm.Router
 	logger             zerolog.Logger
-	thoughts           reasoning.Tap                     // 思考流出口（认知循环注入；nil=不流式）
+	narrator           reasoning.Tap                     // 讲述者（认知循环注入；nil = 不讲述）
 	functionTools      []string                          // function_tools 白名单（nil=拒绝；[]=空集；["*"]=全量；[...]=白名单）
 	extraTools         []registry.Tool                   // 装配层注入的额外工具（command_run 等白名单工具——跨包工具由 cognition 构造）
 	cliManifest        *manifest.ToolManifest            // CLI 工具目录（cli_tools 过滤后；渲染进 SystemPrompt 供 command_run 调用）
@@ -80,6 +83,7 @@ type RouterJudge struct {
 	scenario           string                            // 任务场景块（scenario.Render；空 = 无场景）
 	constraints        constraint.Source                 // 约束块（每次判定现取；nil = 无约束）
 	approvalRules      approval.RuleSource               // 适用于本任务的审批规则（拼进系统提示词；配方之外的取证不越过它们）
+	approvals          approval.HistorySource            // 本任务的审批（每次判定现取；人驳回的操作拼进系统提示词）
 	complexity         llm.Complexity                    // LLM 档位（agent 生效配置的 complexity）
 	maxIt              int                               // ReAct 迭代上限（agent.max_iterations；0=不设限）
 	contextRatio       float64                           // 上下文历史预算占 provider.context_window 的比例（0=压缩器内置兜底）
@@ -150,9 +154,16 @@ func (j *RouterJudge) WithApprovalRules(src approval.RuleSource) *RouterJudge {
 	return j
 }
 
-// WithThoughts 注入思考流出口（nil=不流式）。
-func (j *RouterJudge) WithThoughts(tap reasoning.Tap) *RouterJudge {
-	j.thoughts = tap
+// WithApprovals 注入本任务的审批：每次判定开始时现取，人驳回、仍然作数的操作拼进系统提示词——
+// 执行者做过、人驳回过的操作，评估者换一种写法取证时同样不越过它（见章程）。
+func (j *RouterJudge) WithApprovals(src approval.HistorySource) *RouterJudge {
+	j.approvals = src
+	return j
+}
+
+// WithNarrator 注入讲述者（nil = 不讲述）。
+func (j *RouterJudge) WithNarrator(tap reasoning.Tap) *RouterJudge {
+	j.narrator = tap
 	return j
 }
 
@@ -265,13 +276,24 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 	if err != nil {
 		return Verdict{}, err
 	}
+	// 一切就绪，最后才取走人的决定（见 JudgeInput.TakeResume）
+	var resume *explorationgraph.Resumption
+	if in.TakeResume != nil {
+		r, err := in.TakeResume(ctx)
+		if err != nil {
+			return Verdict{}, fmt.Errorf("%w: 取走人对审批的决定: %w", ErrContextUnavailable, err)
+		}
+		if r != nil && len(r.Checkpoint) > 0 {
+			resume = r
+		}
+	}
 	config := &runtime.ReActConfig{
 		SystemPrompt:               systemPrompt,
 		LLMProvider:                provider,
 		MaxIterations:              j.maxIt,    // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
 		MaxConsecutiveToolFailures: 12,         // 连续工具失败止损阈值（单机制：runtime 内置，评估链路容忍更高）
-		Narrator:                   j.thoughts, // 讲述过程（nil = 不讲述）
-		MessageModifierChain:       runtime.NewCompactionChain(j.contextBudget(ctx), "evaluator", j.distiller, j.compactionTimeouts),
+		Narrator:                   j.narrator, // 讲述过程（nil = 不讲述）
+		MessageModifierChain:       runtime.NewCompactionChain(j.contextBudget(ctx), constants.AgentCodeEvaluator, j.distiller, j.compactionTimeouts),
 		ToolOutputWindowBytes:      j.toolWindowBytes,
 		MiddlewareChain:            middlewareChain,
 		// 判定终稿的结构化输出契约（与 executor/planner 同机制）：不设防时终稿
@@ -283,9 +305,9 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		OutputFormatSchema: evaluatorcontract.Render(j.repro), // 收尾时重申输出契约（含已注册配方形状）
 		OutputCheck:        verdictOutputCheck,
 	}
-	if in.Resume != nil {
+	if resume != nil {
 		// 从断点继续：人的决定作为被拦下的那次调用的结果交回（目标已在挂起时的对话里）
-		config.Resume = &runtime.Resume{Checkpoint: in.Resume.Checkpoint, Result: decisionResult(ctx, react, in.Resume.Approval)}
+		config.Resume = &runtime.Resume{Checkpoint: resume.Checkpoint, Result: decisionResult(ctx, react, resume.Approval)}
 	} else {
 		config.Objective = j.buildObjective(in)
 	}
@@ -298,10 +320,10 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		if err := json.Unmarshal(result.Suspension.Payload, &s); err != nil {
 			return Verdict{}, fmt.Errorf("judge: 解析挂起的内容: %w", err)
 		}
-		if j.thoughts != nil {
+		if j.narrator != nil {
 			round := reasoning.RoundOf(result)
 			round.Summary = "验证要做的一步要先经人批准，停在这里等人决定"
-			j.thoughts.Done(ctx, round)
+			j.narrator.Done(ctx, round)
 		}
 		return Verdict{}, &SuspendedError{Suspension: s, Checkpoint: result.Suspension.Checkpoint}
 	}
@@ -313,8 +335,8 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		v = settleDuplicate(v, in.Confirmed, j.logger)
 		round.Summary = verdictNarrative(v)
 	}
-	if j.thoughts != nil {
-		j.thoughts.Done(ctx, round)
+	if j.narrator != nil {
+		j.narrator.Done(ctx, round)
 	}
 	return v, verr
 }
@@ -386,10 +408,10 @@ func (j *RouterJudge) buildObjective(in JudgeInput) string {
 //	+ skill 索引（有声明且 skill_read 在白名单时渲染）
 //	+ CLI 目录（有 CLI 白名单时渲染，供独立复核经 command_run 调用）
 //	+ 任务场景块（scenario.Render，任务建立时快照；无场景时没有）
-//	+ 约束块与审批规则块（现取；没有时没有）
+//	+ 约束块、审批规则块与人驳回的操作块（现取；没有时没有）
 //
 // 章程为空时返回空串让 ReAct.Run 报错——自定义层在写入时已拒绝空章程，此处只是兜底。读不到
-// 约束或规则返回 ErrContextUnavailable：不在不知道约束的情况下取证，这次验证不计入失败。
+// 约束、规则或人的决定返回 ErrContextUnavailable：不在不知道约束的情况下取证，这次验证不计入失败。
 func (j *RouterJudge) systemPrompt(ctx context.Context) (string, error) {
 	charter := strings.TrimSpace(j.charter)
 	if charter == "" {
@@ -425,10 +447,20 @@ func (j *RouterJudge) systemPrompt(ctx context.Context) (string, error) {
 			prompt += "\n\n" + block
 		}
 	}
+	if j.approvals != nil {
+		all, err := j.approvals(ctx)
+		if err != nil {
+			return "", fmt.Errorf("%w: 读取人对操作的决定: %w", ErrContextUnavailable, err)
+		}
+		if block := approval.RejectedBlock(approval.RejectedInForce(all)); block != "" {
+			prompt += "\n\n<rejected_operations>\n" + block + "</rejected_operations>"
+		}
+	}
 	return prompt, nil
 }
 
-// ErrContextUnavailable 标记判定开始前读不到约束或审批规则：这次验证没有开始，不计入失败上限。
+// ErrContextUnavailable 标记判定开始前读不到约束、审批规则或人对操作的决定：这次验证没有开始，
+// 不计入失败上限。
 var ErrContextUnavailable = errors.New("读不到判定所需的约束与审批规则")
 
 // verdictJSON 是判定契约的形状：verdict 的取值合法与否见 verdictOutputCheck；duplicate_of 是

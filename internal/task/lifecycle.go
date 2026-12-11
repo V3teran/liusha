@@ -148,6 +148,9 @@ func (s *Store) terminalOrConflict(ctx context.Context, id string, want Status) 
 //
 // 累计停顿：复活前把「上次 ended_at → 现在」的用户停顿累加进 paused_ms（PG UPDATE 表达式用行旧值），
 // Task.Elapsed 据此扣除停顿。ended_at 为空则不累加（COALESCE 兜底 0）。
+//
+// 中断次数从续接这一刻重新数起（retry_floor_seq 推到当时最大的 run 序号，见恢复监控）：因中断达
+// 上限被中止的任务，续接之后不能第一次中断就又被中止。
 func ReopenTx(ctx context.Context, tx pgx.Tx, id string) error {
 	if _, err := tx.Exec(ctx, `
 		UPDATE task SET
@@ -156,7 +159,8 @@ func ReopenTx(ctx context.Context, tx pgx.Tx, id string) error {
 			paused_ms = paused_ms + COALESCE((EXTRACT(EPOCH FROM (now() - ended_at)) * 1000)::bigint, 0),
 			ended_at=NULL,
 			ending='',
-			ending_note=''
+			ending_note='',
+			retry_floor_seq = (SELECT COALESCE(max(seq), 0) FROM agent_run WHERE task_id = $1)
 		WHERE id=$1`, id); err != nil {
 		return fmt.Errorf("reopen task %s: %w", id, err)
 	}

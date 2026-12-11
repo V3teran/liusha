@@ -5,7 +5,7 @@ import { conversationPath } from '@/lib/source'
 import { scopeQuery, type Scope } from './scope'
 
 /** 任务相关跳转的目标：任务名下的视图。 */
-export type JumpTarget = 'task' | 'conversation' | 'findings' | 'exploration' | 'modelCall'
+export type JumpTarget = 'task' | 'conversation' | 'approvals' | 'findings' | 'exploration' | 'modelCall'
 
 /** 一个跳转按钮：名字与图标取侧栏导航（同一个目的地的两种入口），to 已按范围限定。 */
 export interface Jump {
@@ -42,11 +42,12 @@ export function jumpContext(task: TaskSummary, from: TaskJumpContext['from']): T
 }
 
 /** 目标的固定顺序与侧栏导航一致。 */
-const ORDER: readonly JumpTarget[] = ['task', 'conversation', 'findings', 'exploration', 'modelCall']
+const ORDER: readonly JumpTarget[] = ['task', 'conversation', 'approvals', 'findings', 'exploration', 'modelCall']
 
 const NAV_PATH: Record<JumpTarget, string> = {
   task: '/tasks',
   conversation: '/conversations/direct',
+  approvals: '/approvals',
   findings: '/findings',
   exploration: '/exploration-graph',
   modelCall: '/model-calls',
@@ -89,6 +90,8 @@ export function taskJumps(ctx: TaskJumpContext, targets: readonly JumpTarget[]):
     // 任务页：列表收窄到这一个任务并打开它的详情
     task: hasTask ? `/tasks?${scopeQuery(scope)}&selected=${encodeURIComponent(ctx.taskId)}` : null,
     conversation: ctx.conversationId ? conversationPath(ctx.source, ctx.conversationId) : null,
+    // 审批页只按任务限定（审批属于任务，对话只是它的入口）
+    approvals: hasTask ? `/approvals?task=${encodeURIComponent(ctx.taskId)}` : null,
     findings: hasTask && (ctx.findingCount ?? 0) > 0 ? `/findings?${scopeQuery(scope)}` : null,
     exploration: hasTask
       ? `/exploration-graph?${scopeQuery(scope)}${ctx.explorationNode ? `&selected=${encodeURIComponent(ctx.explorationNode)}` : ''}`

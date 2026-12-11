@@ -23,7 +23,7 @@ func validateFlusher(c *gin.Context, conversationID string) (http.Flusher, bool)
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
 		sseLog.Error().Str("conv", conversationID).Msg("SSE: ResponseWriter 不支持 Flusher")
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "streaming unsupported"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "服务端不支持流式响应"})
 		return nil, false
 	}
 	// SSE 长连接：清除 http.Server.WriteTimeout，否则数十秒后连接被切断
@@ -42,10 +42,14 @@ func replayHistory(ctx context.Context, c *gin.Context, convs ConversationsAPI, 
 	for {
 		page, err := convs.ListMessages(ctx, conversationID, lastSeq, replayPageSize)
 		if err != nil {
-			sseLog.Error().Err(err).Str("conv", conversationID).Int64("after_seq", lastSeq).Msg("SSE: 补历史失败")
 			if total == 0 {
+				// 一条历史都没发出：按错误响应收尾，痕留在 respondErr 里（级别随最终状态——
+				// 订阅不存在的会话是 404，不是故障）。
 				respondErr(c, http.StatusInternalServerError, err)
+				return lastSeq, err
 			}
+			sseLog.Error().Err(err).Str("conv", conversationID).Int64("after_seq", lastSeq).
+				Msg("SSE: 补历史中途失败（已发出的历史收不回，连接就此截断）")
 			return lastSeq, err
 		}
 		for _, m := range page {

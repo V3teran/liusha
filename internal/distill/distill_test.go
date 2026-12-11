@@ -151,7 +151,7 @@ func TestCollect_DeniedByHumanIsNoDetour(t *testing.T) {
 			Operations: []registry.Operation{{Tool: "echo", Fields: map[string]string{"id": id}}},
 		}})
 		require.NoError(t, err)
-		require.NoError(t, g.DecideApprovalInMemory(ctx, req.ID, explorationgraph.ApprovalDecision{Approve: approve, Note: "人的批注"}))
+		require.NoError(t, g.DecideApprovalInMemory(ctx, req.ID, approval.Decision{Approve: approve, Note: "人的批注"}))
 		ok, err = g.ClaimAction(ctx, "t", id, "run-2")
 		require.NoError(t, err)
 		require.True(t, ok)

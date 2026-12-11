@@ -32,4 +32,16 @@ describe('SteeringCard', () => {
     render(<SteeringCard msg={msg('超出授权范围', { op: 'action_rejected' })} />)
     expect(screen.getByText('原因：超出授权范围')).toBeTruthy()
   })
+
+  it('驳回审批：正文是理由；连动作一起否决的在标题里写明', () => {
+    render(<SteeringCard msg={msg('不允许改生产数据', { op: 'approval_rejected' })} />)
+    expect(screen.getByText('已驳回审批')).toBeTruthy()
+    expect(screen.getByText('理由：不允许改生产数据')).toBeTruthy()
+  })
+
+  it('连动作一起否决：标题写明驳回了审批并否决了动作', () => {
+    render(<SteeringCard msg={msg('这个动作不要做', { op: 'approval_rejected', veto_action: true })} />)
+    expect(screen.getByText('已驳回审批并否决动作')).toBeTruthy()
+    expect(screen.getByText('理由：这个动作不要做')).toBeTruthy()
+  })
 })

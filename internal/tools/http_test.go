@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -588,4 +589,34 @@ func TestSyncSessionToStore_SlowOlderWriteDoesNotRollBack(t *testing.T) {
 		return
 	}
 	t.Fatal("应写入本任务的会话身份")
+}
+
+// 响应体有界读取：目标可以回任意大的响应，整读进内存会撑爆 runner。超过上限只读前面这些，
+// 结果里写明读到哪里为止；没超的原样交出、不带这条说明。
+func TestHTTPTool_ResponseBodyBounded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/small" {
+			_, _ = w.Write([]byte("ok"))
+			return
+		}
+		_, _ = w.Write(bytes.Repeat([]byte("a"), httpRespMaxBytes+1024))
+	}))
+	defer srv.Close()
+	tool := newHTTPToolForTest()
+
+	big := runHTTPTool(t, tool, `{"url":"`+srv.URL+`/big"}`)["response"].(map[string]interface{})
+	if body := big["body"].(string); len(body) != httpRespMaxBytes {
+		t.Fatalf("超限的响应体应只读前 %d 字节，实际 %d", httpRespMaxBytes, len(body))
+	}
+	if note, _ := big["body_truncated"].(string); !strings.Contains(note, "只读了前") {
+		t.Fatalf("超限时应写明读到哪里为止，实际 %q", note)
+	}
+
+	small := runHTTPTool(t, tool, `{"url":"`+srv.URL+`/small"}`)["response"].(map[string]interface{})
+	if small["body"] != "ok" {
+		t.Fatalf("没超限的响应体应原样交出，实际 %v", small["body"])
+	}
+	if _, has := small["body_truncated"]; has {
+		t.Fatal("没超限时不应带截断说明")
+	}
 }

@@ -214,17 +214,21 @@ describe('ScenariosPage', () => {
     await waitFor(() => expect(screen.getByDisplayValue('原说明')).toBeTruthy())
   })
 
-  it('自建场景经确认对话框删除，删除后关闭抽屉', async () => {
+  it('自建场景经确认对话框删除，删除后关闭抽屉、不再重取这一条的详情', async () => {
     const mine = sc({ code: 'audit', name: '代码审计', is_builtin: false, is_default: false })
     mList.mockResolvedValue({ scenarios: [item(mine)], total: 1 })
     mGet.mockResolvedValue(detail(mine))
     mDelete.mockResolvedValue()
     const user = userEvent.setup()
     renderPage('/scenarios?selected=audit')
+    await screen.findByDisplayValue('代码审计')
+    const reads = mGet.mock.calls.length
     await user.click(await screen.findByText('删除'))
     await user.click(await screen.findByRole('button', { name: '确认删除' }))
     await waitFor(() => expect(mDelete).toHaveBeenCalledWith('audit'))
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe(''))
+    // 抽屉卸载前按前缀失效会连带重取这一条的详情：它已经删了，重取只会换回一个 404
+    expect(mGet.mock.calls.length).toBe(reads)
   })
 
   it('新建：名称与正文必填（标识由服务端生成），超长不可保存', async () => {

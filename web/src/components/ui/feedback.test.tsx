@@ -58,6 +58,23 @@ describe('confirmAction', () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger))
   })
 
+  it('发起时焦点不在任何元素上（点了弹层遮罩）：关闭后还到打开着的弹层，不落回页面', async () => {
+    render(
+      <>
+        <div role="dialog" data-state="open" tabIndex={-1} aria-label="新建任务" />
+        <ConfirmHost />
+      </>,
+    )
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    let result: Promise<boolean>
+    act(() => {
+      result = confirmAction(OPTS)
+    })
+    await userEvent.click(await screen.findByRole('button', { name: '取消' }))
+    await expect(result!).resolves.toBe(false)
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('dialog', { name: '新建任务' })))
+  })
+
   it('新的确认请求到来时，上一个按取消处理', async () => {
     render(<ConfirmHost />)
     let first: Promise<boolean>

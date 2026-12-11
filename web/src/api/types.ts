@@ -49,6 +49,7 @@ export interface TimelineEventMeta {
   action_id: string // steering/action_*：被指派或否决的动作
   approval_id: string // approval：审批 ID（状态按它现取）；steering/approval_*：被决定的审批
   rule_code: string // approval / steering/approval_*：引用的审批规则编号
+  veto_action?: boolean // steering/approval_rejected：人驳回时连动作一起否决了
 }
 
 /**
@@ -93,11 +94,9 @@ export interface Conversation {
 }
 
 /**
- * 会话用量合计（GET /conversations/:id/usage）
- * 权威口径：后端 SUM llm_invocation + tool_invocation（覆盖纯 tool_call 调用 + 缓存 token），
- * 非前端按 SSE 事件求和。小写键（Go gin.H DTO）。
+ * 任务的用量合计（GET /tasks/:id/usage）。权威口径：后端 SUM llm_invocation + tool_invocation
+ * （覆盖纯 tool_call 调用 + 缓存 token），非前端按 SSE 事件求和。状态与暂停见 TaskSummary。
  */
-/** 任务的用量合计（GET /tasks/:id/usage）。状态与暂停见 TaskSummary。 */
 // RoleUsage 是某一个调用方名下的用量：四个智能体，或历史压缩等不在认知循环里的调用方。
 export interface RoleUsage {
   role: string
@@ -114,7 +113,7 @@ export interface TaskUsage {
   llm_latency_ms: number // 各 LLM 调用耗时之和
   tool_calls: number
   tool_duration_ms: number // 各工具执行耗时之和
-  elapsed_ms: number // 墙钟：发起→结束（进行中到此刻），扣除续接前的停顿；子代理并发时小于上面两者之和
+  elapsed_ms: number // 墙钟：发起→结束（进行中到此刻），扣除续接前的停顿；动作与验证并行时小于上面两者之和
   by_role: RoleUsage[] // 同一批调用按调用方分开；各项之和等于上面的合计
 }
 
@@ -171,23 +170,15 @@ export interface Agent {
 // AgentConfig 是可自定义的字段（出厂值 defaults 与之同形）。
 export type AgentConfig = Omit<Agent, 'code' | 'name'>
 
-// AgentListItem 是列表项：生效配置 + 已自定义字段名 + 是否有待处理的提示词归档。
+// AgentListItem 是列表项：生效配置 + 已自定义字段名。
 export interface AgentListItem extends Agent {
   customized: string[]
-  has_prompt_archive: boolean
-}
-
-// PromptArchive 是升级前用户自定义过的整份提示词（提示词拆分为章程与契约后无法自动拆分）。
-export interface PromptArchive {
-  prompt: string
-  archived_at: string
 }
 
 export interface AgentDetail {
   agent: Agent
   defaults: AgentConfig
   overrides: Overrides
-  prompt_archive: PromptArchive | null
   contract: string // 输出契约原文（只读；随程序版本）
 }
 
@@ -646,6 +637,9 @@ export interface TrafficConsumer {
 export interface TrafficDetail extends TrafficSummary {
   request_raw: string // 整条请求报文原文（唯一存储，无冗余拆分字段）
   response_raw: string // 整条响应报文原文
+  // 消息体被采集上限截断处：报文里的消息体只是前这么多字节；0 = 采全了
+  request_body_truncated_at: number
+  response_body_truncated_at: number
   consumed_by: TrafficConsumer[] // 消费本条的代理捕获 task；空数组=未消费
 }
 export interface TrafficListResponse {
@@ -760,12 +754,12 @@ export interface SettingsDetail<T> {
 //   - assignment_index/total：批内序号/总数（1 assignment → N task 的 fan-out 关系）
 //   - source：direct 人工下发 / proxy 代理捕获——定时克隆（scheduled=true）同归人工下发
 //   - scheduled/schedule_id/cron：定时模板触发标记 + 来源模板 id + cron 表达式（模板删除后三者回落为非定时）
-//   - round_count：认知循环推理轮数（与对话时间线「第 N 轮」同口径；没有推理轮时回退探索图 action 节点数）
-//   - conversation_id：1 task : 1 对话 的跳转链接（旧数据可能为空）
+//   - round_count：认知循环推理轮数（与对话时间线「第 N 轮」同口径；没有对话就数不到，是 0）
+//   - conversation_id：1 task : 1 对话 的跳转链接（对话已删除或代理捕获没建成对话时为空）
 export interface TaskSummary {
   id: string
   goal: string // 任务目标（智能体看到的目标全文，可在运行中调整）
-  target_host: string // 目标里第一个 http(s) 目标的主机（目标的派生）
+  target_host: string // 目标的主机（目标的派生：网址优先，其次裸 IPv4 与带端口的主机名）
   status: string // active | completed | aborted
   paused: boolean // 暂停中（仅 active 有意义）
   assignment_id: string
@@ -842,15 +836,16 @@ export interface TaskCreateRequest {
   constraints?: string // 批次约束：这一批任务要守住的边界（空 = 只遵守通用约束）
 }
 
-// TaskCreateResponse 两种形态按 scheduled 分流。
-export interface TaskCreateResponse {
-  scheduled: boolean
-  assignment_id?: string // 立即下发：批次 id
-  tasks?: { task_id: string; conversation_id: string }[]
-  task_count: number
-  schedule_id?: string // 定时：模板 id
-  next_run_at?: string // 定时：首次触发时间
-}
+// TaskCreateResponse 两种形态按 scheduled 分流，不合并成一个全是可选字段的结构：定时下发只建模板，
+// 此刻一个任务都没建，没有任务数与任务清单（曾经也带 task_count = 模板里几条目标，读的人以为任务已经建出来了）。
+export type TaskCreateResponse =
+  | { scheduled: true; schedule_id: string; next_run_at: string } // 定时：模板 id + 首次触发时间
+  | {
+      scheduled: false
+      assignment_id: string // 立即下发：批次 id
+      task_count: number // 建了几个任务
+      tasks: { task_id: string; conversation_id: string }[]
+    }
 
 // ── 日志查看 ─────────────────────────────────────────────────────────────
 

@@ -273,12 +273,43 @@ make dev-down             # 收工（-v 清数据）
 宿主上的组件由 `scripts/dev/env.sh` 按 `.env` 拼出连接串，经宿主端口访问容器；runner 经
 `127.0.0.1:58591` 调用容器里的沙盒，沙盒的浏览器流量回灌到 `host.docker.internal:8590`。
 
+## 从 0.20 升级
+
+不用改 `config.yaml` 和 `.env`，数据库迁移在启动时自动执行。控制台不受影响；自己写了脚本调接口的，看这几处：
+
+- **停止任务的接口取值改为 `stop`。** 人停止任务在各处只有一个名字：控制接口 `POST /tasks/:id/control` 的
+  action 原来是 `terminate`，现在是 `stop`（旧值返回 400），与结束原因 `stopped` 同名。操作审计里这类记录的
+  动作从 `task.abort` 改为 `task.stop`，已有的记录由迁移改写。
+- **结算接口的三个计数字段改名。** `GET /tasks/:id/exploration/settlement` 里 `leads` / `directions` 数的是已关闭的，
+  与 `outstanding.leads` / `outstanding.directions`（还开着的清单）同名却意思相反，改为写明是哪一种：
+
+  | 原来 | 现在 |
+  |---|---|
+  | `leads` | `closed_leads`（已关闭的线索按关闭类别计数） |
+  | `directions` | `closed_directions`（已关闭的方向按关闭类别计数） |
+  | `hypotheses` | `settled_hypotheses`（已出圈的假设按验证结论计数） |
+
+- **任务的 `round_count` 只数轮。** 对话里没有推理轮时（对话已删除、代理捕获没建成对话），原来回退成探索图上的
+  动作数、照样写作「N 轮」，现在是 0。
+- **超时结束的任务，结束说明写成人话。** 原来记的是 `context_cancelled` 这样的内部代码，现在写明到了哪个上限、
+  改哪个配置项；已有的由迁移改写。
+- **带 cron 的 `POST /tasks` 不再返回 `task_count`。** 定时下发此刻只建了模板、一个任务都没建，响应只有
+  `scheduled`、`schedule_id`、`next_run_at`；立即下发的响应照旧带 `task_count` 与 `tasks`。
+- **升级前自定义提示词的归档删除。** 迁移 0201 留给人对照的旧提示词归档（「智能体」页的那块面板）连同表一起删除，
+  接口 `DELETE /agents/:code/prompt-archive` 与字段 `has_prompt_archive`、`prompt_archive` 不再有。还有没处理的
+  归档、需要留底的，升级前到「智能体」页复制保存。
+- **流量与模型调用的编号不是正整数时回 404。** `GET /traffic/:id`、`GET /model-calls/:id` 的编号段写成 `abc`、`0`
+  这类，原来回 400，现在与查无此条同样是 404。
+- **代理不再整笔丢弃大的交换。** 声明长度超过 `proxy.max_request_body_bytes` / `max_response_body_bytes` 的交换
+  原来整笔不采，现在照样采集、消息体截断到上限；流量详情新增 `request_body_truncated_at`、
+  `response_body_truncated_at`（只采了前这么多字节，0 = 采全了）。
+
 ## 从 0.19 升级
 
 不用改 `config.yaml` 和 `.env`，数据库迁移在启动时自动执行。要知道的几件事：
 
 - **任务「怎么结束的」换了记法，接口字段跟着改名。** 此前只有被终止的任务记一段原因，正常结束的什么都不记，
-  「做完了」与「动作数到了被迫停下」分不开。现在每个结束的任务都有一个结束原因（`converged` 规划收尾、
+  「做完了」与「动作数到了被迫停下」分不开。现在每个结束的任务都有一个结束原因（`converged` 规划收敛、
   `budget` 达到动作上限、`timeout` 运行超时、`stopped` 人停止、`failed` 执行出错、`retries` 中断次数达上限）
   和一段说明。控制台不受影响；自己写脚本读这几处的，按新名读：
 

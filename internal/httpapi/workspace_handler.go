@@ -37,6 +37,17 @@ type WorkspaceLabelsAPI interface {
 
 const maxUploadBytes = 8 << 20 // 8 MiB：写入口的内容上限
 
+// refuseStaging 拦下往顶层的点前缀目录里写的操作（新建、改写、建目录、删除），回 400。
+// 那里是系统自己的中转层（命令执行的暂存根、附件暂存区），操作员的文件接口对它们只读：
+// 读与下载不拦——附件经下载通道取回；系统自己经 workspace.Store 照常读写。
+func refuseStaging(c *gin.Context) bool {
+	if !workspace.IsStagingPath(c.Query("path")) {
+		return false
+	}
+	respondErr(c, http.StatusBadRequest, workspace.ErrStagingReadOnly)
+	return true
+}
+
 // treeEntry 是目录树的一项：工作区条目 + 显示名（批次目录 = 批次标题，任务目录 = 任务目标；
 // 其余为空）。显示名随树下发，前端据此显示与搜索，不必为了取名字另拉全量任务。
 type treeEntry struct {
@@ -161,6 +172,9 @@ func getWorkspaceRawHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 // 文件（body 为原始字节；query dir=1 时创建目录）。
 func putWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if refuseStaging(c) {
+			return
+		}
 		rel := c.Query("path")
 		if c.Query("dir") == "1" {
 			if err := api.Mkdir(rel); err != nil {
@@ -191,6 +205,9 @@ func putWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 // 与 PUT 的创建或覆盖不同，同名文件或目录已存在即 409、原内容不动——页面的「新建文件」走这里。
 func postWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if refuseStaging(c) {
+			return
+		}
 		rel := c.Query("path")
 		data, err := io.ReadAll(io.LimitReader(c.Request.Body, maxUploadBytes+1))
 		if err != nil {
@@ -217,6 +234,9 @@ func postWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 // （目录递归；工作区根目录受保护）。
 func deleteWorkspacePathHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if refuseStaging(c) {
+			return
+		}
 		if err := api.Delete(c.Query("path")); err != nil {
 			respondErr(c, http.StatusBadRequest, err)
 			return

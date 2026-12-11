@@ -25,7 +25,8 @@ import { InlineError } from '@/components/ui/InlineError'
 import { displayPath } from '@/features/workspace/displayPath'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
-import { confirmAction } from '@/components/ui/confirm'
+import { confirmAction, confirmDiscard } from '@/components/ui/confirm'
+import { toast } from '@/components/ui/toast'
 
 // 文件树工具栏的方形图标按钮（28px 热区，图标居中）。
 const TOOL_ICON = 'w-7 px-0'
@@ -93,13 +94,21 @@ export function WorkspacePage() {
   const [newName, setNewName] = useState('')
   // 新建失败的就地提示（贴在输入框下）：重名时输入保留，改名即清除
   const [createError, setCreateError] = useState('')
-  const [notice, setNotice] = useState('')
+  const [createBusy, setCreateBusy] = useState(false)
 
   const dirty = fileQuery.data ? draft !== null && draft !== fileQuery.data.content : false
   const editing = draft !== null
 
   function refresh() {
     void qc.invalidateQueries({ queryKey: ['workspace'] })
+  }
+
+  // 换去看别的文件：编辑器里有没保存的改动先确认丢弃，免得一点树就没了
+  async function selectFile(p: string) {
+    if (p === selected) return
+    if (dirty && !(await confirmDiscard())) return
+    setSelected(p)
+    setDraft(null)
   }
 
   // 保存：捕获发起时的文件与草稿快照。请求期间用户可能切到别的文件或继续输入——
@@ -116,10 +125,10 @@ export function WorkspacePage() {
       if (selectedRef.current === path) {
         setDraft((cur) => (cur === snapshot ? null : cur))
       }
-      setNotice(`已保存 ${displayPath(path)}`)
+      toast.success(`已保存 ${displayPath(path)}`)
       refresh()
     } catch (e) {
-      setNotice(`保存失败：${displayPath(path)}（${(e as Error).message}），草稿已保留`)
+      toast.error(`保存失败：${displayPath(path)}（${errorText(e, '服务出错')}），草稿已保留`)
     } finally {
       setSaving(false)
     }
@@ -139,17 +148,17 @@ export function WorkspacePage() {
   // 新建流统一提交：file 独占创建空文件（建完打开编辑；重名不覆盖，就地提示），dir 建目录（父级自动创建）。
   function commitCreate() {
     const p = newName.trim()
-    if (!p || !creating) return
+    if (!p || !creating || createBusy) return
     setCreateError('')
+    setCreateBusy(true)
     if (creating === 'file') {
       createWorkspaceFile(p, new Uint8Array())
         .then(() => {
-          setNotice(`已创建 ${displayPath(p)}`)
+          toast.success(`已创建 ${displayPath(p)}`)
           setNewName('')
-          setSelected(p)
-          setDraft(null)
           closeCreate()
           refresh()
+          void selectFile(p)
         })
         .catch((e) => {
           if (e instanceof ApiError && e.status === 409) {
@@ -158,24 +167,26 @@ export function WorkspacePage() {
           }
           setCreateError(`创建失败：${errorText(e, '未知错误')}`)
         })
+        .finally(() => setCreateBusy(false))
     } else {
       mkdirWorkspace(p)
         .then(() => {
-          setNotice(`已创建目录 ${displayPath(p)}`)
+          toast.success(`已创建目录 ${displayPath(p)}`)
           setNewName('')
           closeCreate()
           refresh()
         })
         .catch((e) => setCreateError(`创建失败：${errorText(e, '未知错误')}`))
+        .finally(() => setCreateBusy(false))
     }
   }
 
   async function download(path: string) {
     try {
       await downloadWorkspacePath(path)
-      setNotice(`已下载 ${displayPath(path)}`)
+      toast.success(`已下载 ${displayPath(path)}`)
     } catch (e) {
-      setNotice(`下载失败：${displayPath(path)}（${(e as Error).message}）`)
+      toast.error(`下载失败：${displayPath(path)}（${errorText(e, '服务出错')}）`)
     }
   }
 
@@ -193,10 +204,12 @@ export function WorkspacePage() {
         setSelected(null)
         setDraft(null)
       }
-      setNotice(`已删除 ${displayPath(path)}`)
-      refresh()
+      toast.success(`已删除 ${displayPath(path)}`)
+      // 只刷新树，不连带文件内容：删掉的正是打开着的文件时，编辑器要等这次渲染才卸载，它的内容查询
+      // 此刻还挂着——连带失效会让它去读一个已经没了的文件，换回一个 404。
+      void qc.invalidateQueries({ queryKey: ['workspace', 'tree'] })
     } catch (e) {
-      setNotice(`删除失败：${displayPath(path)}（${(e as Error).message}）`)
+      toast.error(`删除失败：${displayPath(path)}（${errorText(e, '服务出错')}）`)
     }
   }
 
@@ -224,11 +237,6 @@ export function WorkspacePage() {
           placeholder="搜索批次、目标、文件…"
           ariaLabel="搜索工作区"
         />
-        {notice && (
-          <span role="status" className="text-xs text-text-secondary">
-            {notice}
-          </span>
-        )}
       </FilterBar>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
@@ -283,7 +291,7 @@ export function WorkspacePage() {
                 aria-label="新建路径"
                 className={controlClass('sm', 'min-w-0 flex-1 font-mono')}
               />
-              <Button size="sm" onClick={commitCreate} aria-label="确认新建" title="确认">
+              <Button size="sm" onClick={commitCreate} disabled={createBusy} aria-label="确认新建" title="确认">
                 <Check />
               </Button>
               <Button variant="ghost" size="sm" className="w-8 px-0" onClick={closeCreate} aria-label="取消新建" title="取消">
@@ -306,10 +314,7 @@ export function WorkspacePage() {
             selected={selected}
             collapsed={collapsed}
             onToggleDir={toggleDir}
-            onSelect={(p) => {
-              setSelected(p)
-              setDraft(null)
-            }}
+            onSelect={(p) => void selectFile(p)}
             onDownload={(p) => void download(p)}
             onDelete={(p) => void remove(p)}
           />

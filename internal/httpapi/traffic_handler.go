@@ -137,15 +137,16 @@ func trafficContentTypesHandler(api TrafficAPI) gin.HandlerFunc {
 func trafficDetailHandler(api TrafficAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
+		// 编号是自增的正整数：不是正整数的段指不到任何一条流量，与查无此条同一个答复
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		if err != nil || id <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "id required"})
+			c.JSON(http.StatusNotFound, gin.H{"error": "流量不存在", "id": c.Param("id")})
 			return
 		}
 		v, err := api.GetByID(ctx, id)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				c.JSON(http.StatusNotFound, gin.H{"error": "traffic not found", "id": id})
+				c.JSON(http.StatusNotFound, gin.H{"error": "流量不存在", "id": c.Param("id")})
 				return
 			}
 			respondErr(c, http.StatusInternalServerError, err)
@@ -175,8 +176,11 @@ func trafficDetailHandler(api TrafficAPI) gin.HandlerFunc {
 			"content_type": v.ContentType,
 			"request_raw":  string(v.RequestRaw),
 			"response_raw": string(v.ResponseRaw),
-			"consumed_by":  consumers,
-			"captured_at":  v.CapturedAt,
+			// 消息体被采集上限截断处（只采了前这么多字节；0 = 采全了）：截断的报文看上去仍完整
+			"request_body_truncated_at":  v.RequestBodyTruncatedAt,
+			"response_body_truncated_at": v.ResponseBodyTruncatedAt,
+			"consumed_by":                consumers,
+			"captured_at":                v.CapturedAt,
 		})
 	}
 }

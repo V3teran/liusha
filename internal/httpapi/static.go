@@ -22,7 +22,9 @@ import (
 //   - /assets/ 下是带内容哈希的构建产物：一年 + immutable 长缓存；缺失即 404（不回落，
 //     否则浏览器拿 HTML 当脚本执行）。
 //   - 其余文件（index.html、图标）每次协商（no-cache + ETag），发版后立即生效。
-//   - 不存在的其他路径回落 index.html，由前端路由处理（history 模式）。
+//   - 不存在的其他路径回落 index.html，由前端路由处理（history 模式）。只回落像页面地址的路径：
+//     末段带扩展名的（/favicon.ico、/robots.txt）是在要一个文件，不存在就是 404——回落的话
+//     浏览器拿到一页 HTML 当图标、爬虫拿到一页 HTML 当规则。前端路由的地址都不带扩展名。
 //   - 可压缩类型按 Accept-Encoding 返回 gzip；压缩结果按文件缓存（嵌入资源不可变）。
 //   - /api 下的路径一律不由这里处理：未注册的接口返回 JSON 404，不被前端页面遮挡。
 
@@ -66,7 +68,7 @@ func (s *staticSite) handle(c *gin.Context) {
 		name = "index.html"
 	}
 	f, err := s.load(name)
-	if errors.Is(err, fs.ErrNotExist) && !strings.HasPrefix(name, assetsDir) {
+	if errors.Is(err, fs.ErrNotExist) && !strings.HasPrefix(name, assetsDir) && path.Ext(name) == "" {
 		name = "index.html"
 		f, err = s.load(name)
 	}

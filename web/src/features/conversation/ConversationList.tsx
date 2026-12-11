@@ -17,6 +17,7 @@ import { ErrorState } from '@/components/ui/ErrorState'
 import { toast } from '@/components/ui/toast'
 import { confirmAction } from '@/components/ui/confirm'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '@/lib/pageSize'
+import { ApiError, errorText } from '@/api/client'
 
 export interface ConversationListHandle {
   refresh: () => Promise<void>
@@ -119,7 +120,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
         } catch (e) {
           if (seq !== reqSeqRef.current) return
           // 拉取失败必须与「暂无对话」区分——否则网络抖动伪装成空列表
-          setLoadError(e instanceof Error ? e.message : '加载失败')
+          setLoadError(errorText(e, '加载失败'))
         } finally {
           if (seq === reqSeqRef.current) setLoading(false)
         }
@@ -191,7 +192,8 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
         setItems((prev) => prev.filter((x) => x.id !== c.id))
         onDeleted(c.id)
       } catch (e) {
-        toast.error(e instanceof Error && e.message === 'TASK_ACTIVE' ? TASK_ACTIVE_HINT : '删除对话失败，请重试')
+        // 任务在列表刷新之后才开跑时，服务端回 409：与上面同一句提示；其余失败照服务端给的原因说
+        toast.error(e instanceof ApiError && e.status === 409 ? TASK_ACTIVE_HINT : errorText(e, '删除对话失败'))
       } finally {
         setDeleting('')
       }
@@ -279,7 +281,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
         {items.length === 0 ? null : (
         <ul className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pr-0.5">
           {items.map((c) => {
-            const meta = taskStatusMeta(c.run_status)
+            const meta = taskStatusMeta(c.run_status, c.run_status === 'active' ? !!c.run_paused : undefined)
             return (
               <li
                 key={c.id}
@@ -292,8 +294,8 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
                 <span
                   className={cn(
                     'mt-[7px] h-2 w-2 flex-shrink-0 rounded-full',
-                    // 进行中只让状态点呼吸；文字胶囊恒定不透明（脉冲会把文字对比度拉到 AA 以下）
-                    meta.key === 'active' && !c.run_paused && 'motion-safe:animate-pulse',
+                    // 运行中只让状态点呼吸；文字胶囊恒定不透明（脉冲会把文字对比度拉到 AA 以下）
+                    meta.key === 'active' && 'motion-safe:animate-pulse',
                   )}
                   style={{ background: meta.color }}
                   title={meta.label}

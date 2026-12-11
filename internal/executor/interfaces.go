@@ -29,4 +29,7 @@ const (
 	// OutcomeSuspended 执行者要执行的调用须人批准，动作已转入待批准（落图在引擎里完成）：不结束动作，
 	// 等人决定。
 	OutcomeSuspended Outcome = "suspended"
+	// OutcomeRejected 人连动作一起否决了这个动作上被拦下的调用：这一轮只为交回已经查明的事实（不装配
+	// 工具），动作已以被人否决结束（落图在引擎里完成），这里不再结束。
+	OutcomeRejected Outcome = "rejected"
 )

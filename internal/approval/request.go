@@ -52,8 +52,11 @@ type Request struct {
 	Operations []registry.Operation `json:"operations"`
 	Status     Status               `json:"status"`
 	Note       string               `json:"note"`
-	DecidedBy  *string              `json:"decided_by,omitempty"`
-	DecidedAt  *time.Time           `json:"decided_at,omitempty"`
+	// VetoAction 记下人驳回执行者的这次申请时连动作一起否决了：动作的其余部分不再做，执行者认领后
+	// 只把已经查明的事实交回来（见 executor）。只在已驳回的审批上有意义。
+	VetoAction bool       `json:"veto_action"`
+	DecidedBy  *string    `json:"decided_by,omitempty"`
+	DecidedAt  *time.Time `json:"decided_at,omitempty"`
 	// ResumedAt 是被拦下的运行取走决定、从断点继续的时刻：每个决定至多续跑一次。
 	ResumedAt *time.Time `json:"resumed_at,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
@@ -62,6 +65,25 @@ type Request struct {
 // Decided 报告审批是否已由人决定（批准或驳回）。
 func (r Request) Decided() bool {
 	return r.Status == StatusApproved || r.Status == StatusRejected
+}
+
+// Decision 是人对一次审批的决定。
+type Decision struct {
+	Approve bool
+	By      string // 决定人
+	Note    string // 批准时的批注（可空）；驳回时的理由（必填，调用方校验）
+	// VetoAction：人驳回执行者的这次申请时连动作一起否决——动作的其余部分不再做，执行者认领后
+	// 只交回已经查明的事实，动作以被人否决收尾（见 executor）。只有驳回执行者的申请可以这样
+	// （Validate：ErrVetoNotAllowed）；假设的申请驳回后本来就落为无定论。
+	VetoAction bool
+}
+
+// Validate 核对决定用在这份审批上是否成立：连动作一起否决只对驳回执行者的申请成立。
+func (d Decision) Validate(r Request) error {
+	if d.VetoAction && (d.Approve || r.RequestedBy != RequestedByExecutor) {
+		return ErrVetoNotAllowed
+	}
+	return nil
 }
 
 // Covers 报告这次审批决定的操作里有没有 op。
@@ -100,8 +122,12 @@ var (
 	// ErrSettled 标记审批已经不在待批准：已被决定，或节点已不在等批准（已收回）——接口层
 	// 映射为 409。
 	ErrSettled = errors.New("审批已处理或已收回")
-	// ErrNoteRequired 标记驳回没写理由：智能体据此避开等效的做法，理由不可省（接口层映射为 400）。
+	// ErrNoteRequired 标记驳回没写理由：理由是人对智能体的指示，没有它智能体只知道这一调用不能做、
+	// 不知道接下来怎么做（接口层映射为 400）。
 	ErrNoteRequired = errors.New("驳回要写明理由")
+	// ErrVetoNotAllowed 标记连动作一起否决用在了不适用的审批上：只有驳回执行者的申请可以，假设的
+	// 申请驳回后本来就落为无定论（接口层映射为 400）。
+	ErrVetoNotAllowed = errors.New("只有驳回执行者的申请时才能连动作一起否决")
 )
 
 // NormalizeNote 校验人的批注（可空）。

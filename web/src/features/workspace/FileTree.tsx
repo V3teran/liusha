@@ -81,7 +81,7 @@ export function FileTree({
               <span className="hover-reveal flex flex-shrink-0 items-center">
                 <button
                   type="button"
-                  aria-label={`下载 ${e.path}`}
+                  aria-label={`下载 ${rowTitle(e)}`}
                   title={`下载${e.is_dir ? '（zip）' : ''}`}
                   onClick={(ev) => {
                     ev.stopPropagation()
@@ -93,7 +93,7 @@ export function FileTree({
                 </button>
                 <button
                   type="button"
-                  aria-label={`删除 ${e.path}`}
+                  aria-label={`删除 ${rowTitle(e)}`}
                   title="删除"
                   onClick={(ev) => {
                     ev.stopPropagation()

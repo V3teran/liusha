@@ -92,7 +92,7 @@ type Service struct {
 	Enq           *worker.Client
 	Audit         *audit.Store        // 建任务写 task.create 审计事件；nil 跳过
 	Conversations *conversation.Store // 每个任务绑定一个会话：下发入口建会话并落用户 brief
-	Schedules     *cronschedule.Store // 任务模块「定时执行」：DispatchScheduled 建模板
+	Schedules     *cronschedule.Store // 任务模块「定时执行」：CreateSchedule 建模板
 
 	Router    *RoleRouter           // 多轮：意图分类 + 问答（inspector → simple 档，role→档→framework Router）
 	Findings  *finding.Store        // 问答读 task 的漏洞台账
@@ -206,8 +206,7 @@ func (s *Service) createTask(ctx context.Context, brief, conversationID string, 
 		return "", "", err
 	}
 	if conversationID != "" {
-		s.appendTaskStatus(ctx, conversationID, conversation.TaskStatusDispatched,
-			"任务已下发，智能体启动中…", nil)
+		s.appendTaskStatus(ctx, conversationID, conversation.TaskStatusDispatched, conversation.TaskDispatchedSummary, nil)
 	}
 	return taskID, runID, nil
 }
@@ -254,7 +253,7 @@ func (s *Service) DispatchAssignment(ctx context.Context, b httpapi.Batch) (stri
 		if err != nil {
 			return asg.ID, out, err
 		}
-		s.appendTaskStatus(ctx, created.ID, conversation.TaskStatusDispatched, "任务已下发，智能体启动中…", nil)
+		s.appendTaskStatus(ctx, created.ID, conversation.TaskStatusDispatched, conversation.TaskDispatchedSummary, nil)
 		go s.genTitle(created.ID, brief) //nolint:gosec // G118：标题生成独立生命周期
 		out = append(out, httpapi.DispatchedTask{TaskID: taskID, ConversationID: created.ID})
 		dispatchLog.Info().
@@ -266,10 +265,10 @@ func (s *Service) DispatchAssignment(ctx context.Context, b httpapi.Batch) (stri
 	return asg.ID, out, nil
 }
 
-// DispatchScheduled 满足 httpapi.TaskDispatchAPI：定时下发——建 cron_schedule 模板
+// CreateSchedule 满足 httpapi.TaskDispatchAPI：定时执行——只建 cron_schedule 模板
 // （含批次名/描述与目标清单），不立即执行；到点由 Scheduler 克隆 assignment 展开
 // （见 Scheduler.fireOne）。cron 表达式当场校验（cronschedule.NextRun）。
-func (s *Service) DispatchScheduled(ctx context.Context, b httpapi.Batch, cronExpr string) (string, time.Time, error) {
+func (s *Service) CreateSchedule(ctx context.Context, b httpapi.Batch, cronExpr string) (string, time.Time, error) {
 	briefs := b.Briefs
 	if err := validateBriefs(briefs); err != nil {
 		return "", time.Time{}, err
@@ -503,13 +502,13 @@ func (s *Service) ResumeTask(ctx context.Context, taskID string) error {
 	return nil
 }
 
-// TerminateTask 按 taskID 停止（任务页与对话页的「停止」同此入口），两件事一体：
+// StopTask 按 taskID 停止（任务页与对话页的「停止」同此入口），两件事一体：
 //  1. task 置 aborted（DB 终态，幂等/守卫见 task.Store.Abort）；
 //  2. 真正完成迁移时，关联会话时间线落 aborted 节点（用户可见的停止边界；重复停止不重复落）。
 //
 // 运行中的循环由任务行观察停摆（≤一个控制轮询周期）——行状态与 API 响应同事务生效，
 // 没有事件投递失败的停摆缺口。
-func (s *Service) TerminateTask(ctx context.Context, taskID string) error {
+func (s *Service) StopTask(ctx context.Context, taskID string) error {
 	applied, err := s.Tasks.Abort(ctx, taskID, task.EndingStopped, "")
 	if err != nil || !applied {
 		return err
@@ -573,7 +572,12 @@ func (s *Service) HandleMessage(ctx context.Context, conversationID, content str
 	if err != nil {
 		return "", err
 	}
-	go s.dispatchFollowUp(conversationID, fetched.TaskID, content, attachments, msg.Seq, sc) //nolint:gosec // G118：分发独立于请求生命周期
+	// 人的消息同样经实时流推给这个对话的其它订阅者（另一个标签页、另一个人）：不推的话那边要
+	// 刷新才看得见，而紧随其后的回答却推过去了。发出它的那一页按序号去重，重复收到不多显示。
+	if err := s.Publisher.PublishMessage(ctx, conversationID, msg); err != nil {
+		chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("人的消息广播失败（已落库，刷新可见）")
+	}
+	go s.dispatchFollowUp(conversationID, fetched.TaskID, content, attachments, msg.Seq, msg.CreatedAt, sc) //nolint:gosec // G118：分发独立于请求生命周期
 	return "accepted", nil
 }
 
@@ -581,7 +585,8 @@ func (s *Service) HandleMessage(ctx context.Context, conversationID, content str
 // 独立于请求生命周期（请求 ctx 会随响应返回被取消，不能用于 LLM/落库）。
 // attachments 随消息元数据已落库；分流到这里只决定它们的去向——
 // qa/chat 内联小文本进回答 prompt，action 随下发 / 追加要求收口进任务 inbox。
-func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attachments []attachment.Ref, userMsgSeq int64, sc *task.Scenario) {
+// sentAt 是这条消息落库的时刻：追加要求时据此判「人是不是在消息之后停了任务」（见 appendRequirement）。
+func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attachments []attachment.Ref, userMsgSeq int64, sentAt time.Time, sc *task.Scenario) {
 	ctx, cancel := context.WithTimeout(withConversation(context.Background(), conversationID), dispatchAnswerTimeout)
 	defer cancel()
 
@@ -629,7 +634,12 @@ func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attac
 	}
 	if isAction {
 		// 要执行的消息是对目标的补充：追加到任务目标（进行中原地生效，已结束则重开续接）。
-		if err := s.appendRequirement(ctx, taskID, content, attachments, userMsgSeq); err != nil {
+		if err := s.appendRequirement(ctx, taskID, content, attachments, userMsgSeq, sentAt); err != nil {
+			if errors.Is(err, errStoppedAfterMessage) {
+				// 人的两个动作的先后，不是故障：停止是更晚的决定，这条要求让位。
+				s.publishNotice(ctx, conversationID, "（任务在这条消息之后被停止，本条要求没有追加；要继续请重新发送）")
+				return
+			}
 			chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("追加任务要求失败")
 			if errors.Is(err, errGoalTooLong) {
 				s.publishNotice(ctx, conversationID, fmt.Sprintf("（追加后任务目标超过 %d 字上限，本条要求未写入；请精简后重发）", task.MaxGoalRunes))

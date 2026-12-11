@@ -117,7 +117,7 @@ func TestApplyOutcome_ClosingLeadsIsAGraphChange(t *testing.T) {
 		onConverged: func(string, explorationgraph.GoalBasis) { converged++ }}
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{
-		Closings: []explorationgraph.LeadClosing{{LeadID: "lead-1", Kind: explorationgraph.ClosureOutOfScope, Reason: "超出任务目标"}},
+		ClosedLeads: []explorationgraph.LeadClosing{{LeadID: "lead-1", Kind: explorationgraph.ClosureOutOfScope, Reason: "超出任务目标"}},
 	}, "planning"))
 
 	lead, err := store.GetNode(ctx, "lead-1")

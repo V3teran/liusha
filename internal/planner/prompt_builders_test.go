@@ -15,6 +15,7 @@ import (
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	plannercontract "github.com/V3teran/liusha/internal/planner/contract"
+	"github.com/V3teran/liusha/internal/registry"
 )
 
 // TestRefuteReasonHint_EveryReasonHasExplicitMeaning：每个证伪原因与无定论原因都要有专属的
@@ -89,19 +90,27 @@ func TestBuildRejectedActionsSection_NamesRejecterAndMeaning(t *testing.T) {
 	}
 }
 
-// 人驳回的操作：规划者看到规则、被驳回的那一次调用与人的理由（不得再安排等效操作的纪律在章程）。
+// 人驳回的操作：规划者看到的与执行者、评估者同一种写法——被驳回的操作（与门比对的是同一个写法）、
+// 规则与人的理由，小标题只陈述这是什么（不再安排等效操作的纪律在章程）。
 func TestBuildRejectedCallsSection_ShowsCallAndReason(t *testing.T) {
 	if buildRejectedCallsSection(nil) != "" {
 		t.Fatal("没有驳回时不渲染")
 	}
 	section := buildRejectedCallsSection([]approval.Request{{
-		RuleCode: "H1", RuleName: "提交表单", Note: "一次成功登录已足够",
-		Call: approval.Call{Tool: "http_request", Arguments: []byte(`{"method":"POST","url":"/login"}`)},
+		RuleCode: "H1", RuleName: "提交表单", Note: "一次成功登录已足够。",
+		Operations: []registry.Operation{{Tool: "http_request", Fields: map[string]string{"method": "POST", "url": "http://target.local/login"}}},
 	}})
-	for _, want := range []string{"人驳回的操作", "H1「提交表单」", "http_request", `"method":"POST"`, "一次成功登录已足够"} {
+	for _, want := range []string{
+		"## 人驳回的操作（比中审批规则、被人驳回的调用）",
+		approval.RejectedNote,
+		"- http_request（method：POST，url：http://target.local/login）（H1「提交表单」），理由：一次成功登录已足够\n",
+	} {
 		if !strings.Contains(section, want) {
 			t.Fatalf("缺少 %q:\n%s", want, section)
 		}
+	}
+	if strings.Contains(section, "不得") || strings.Contains(section, "不要") {
+		t.Fatalf("小标题与清单只陈述数据，不带指导语:\n%s", section)
 	}
 }
 

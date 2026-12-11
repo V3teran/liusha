@@ -4,7 +4,7 @@
  * 复用 client.ts 的 fetch 封装（同源携带会话 Cookie）。
  */
 
-import { API_BASE, get, patch, post } from './client'
+import { API_BASE, apiFetch, get, patch, post } from './client'
 import type {
   TaskCreateRequest,
   TaskCreateResponse,
@@ -49,10 +49,10 @@ export async function createTasks(req: TaskCreateRequest): Promise<TaskCreateRes
   return post<TaskCreateResponse>('/tasks', req)
 }
 
-/** 任务行操作：pause=原地暂停（保留状态）/ resume=继续 / terminate=停止（终态）。
- *  三个操作都只写任务行，运行中的循环按行观察；terminate 与对话页「停止」同链路。 */
-export async function controlTask(taskId: string, action: 'pause' | 'resume' | 'terminate'): Promise<void> {
-  const res = await fetch(`${API_BASE}/tasks/${taskId}/control`, {
+/** 任务行操作：pause=原地暂停（保留状态）/ resume=继续 / stop=停止（终态）。
+ *  三个操作都只写任务行，运行中的循环按行观察；stop 与对话页「停止」同链路。 */
+export async function controlTask(taskId: string, action: 'pause' | 'resume' | 'stop'): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/tasks/${taskId}/control`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action }),

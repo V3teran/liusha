@@ -8,15 +8,15 @@ import (
 // defaultMaxBody 是 body 截断阈值（32 KiB），AgentStore.Append 使用。
 const defaultMaxBody = 32 * 1024
 
-// truncate 把超出 max 的 byte 切片截到 max；max<=0 表示禁用截断。
-// 返回前 max 字节的副本，避免持有 caller 大切片的底层数组。
-func truncate(b []byte, limit int) []byte {
+// truncate 把超出 limit 的 byte 切片截到 limit，并报告截断处（没截返回 0）；limit<=0 表示禁用截断。
+// 返回前 limit 字节的副本，避免持有 caller 大切片的底层数组。
+func truncate(b []byte, limit int) ([]byte, int) {
 	if limit <= 0 || len(b) <= limit {
-		return b
+		return b, 0
 	}
 	out := make([]byte, limit)
 	copy(out, b[:limit])
-	return out
+	return out, limit
 }
 
 // normalizeHeaders 把空 RawMessage 折成 jsonb 空对象，避免列默认值与显式 NULL 的歧义。

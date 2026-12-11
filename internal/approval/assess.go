@@ -89,19 +89,24 @@ func LatestDecision(history []Request, op registry.Operation) (Request, bool) {
 	return latest, found
 }
 
-// RejectedInForce 从 history 里挑出仍然作数的驳回（按建立的先后）：它驳回的操作里，至少有一个
-// 人最近一次的决定仍是它。规划者据此知道哪些操作人不允许。
+// RejectedInForce 从 history 里挑出仍然作数的驳回（按建立的先后）：它驳回的操作里，人最近一次的
+// 决定仍是它的那些。返回的是审批的副本，Operations 只留仍被这次决定驳回的操作——同一次申请里
+// 别的操作后来又被人批准的不再列入。执行者、评估者与规划者据此知道人对哪些操作说了不。
 func RejectedInForce(history []Request) []Request {
 	var out []Request
 	for _, r := range history {
 		if r.Status != StatusRejected {
 			continue
 		}
+		var still []registry.Operation
 		for _, op := range r.Operations {
 			if last, ok := LatestDecision(history, op); ok && last.ID == r.ID {
-				out = append(out, r)
-				break
+				still = append(still, op)
 			}
+		}
+		if len(still) > 0 {
+			r.Operations = still
+			out = append(out, r)
 		}
 	}
 	return out

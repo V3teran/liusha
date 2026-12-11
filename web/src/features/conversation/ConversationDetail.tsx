@@ -3,11 +3,11 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Crosshair, Pause, Play, Square } from 'lucide-react'
 import { listMessages } from '@/api/conversations'
 import { controlTask } from '@/api/tasks'
-import { ApiError } from '@/api/client'
+import { ApiError, errorText } from '@/api/client'
 import { taskKeys, useTaskDetail, useTaskUsage } from '@/features/tasks/useTaskQueries'
 import { conversationKeys, useConversation } from './useConversationQueries'
 import { useConversationStore } from '@/stores/conversation'
-import { openEventStream, type StreamHandle, type StreamStatus } from '@/hooks/useEventStream'
+import { openConversationStream, type StreamHandle, type StreamStatus } from '@/features/conversation/eventStream'
 import { useStopwatch } from '@/hooks/useStopwatch'
 import { clockDuration, fullTime, humanTokens } from '@/lib/format'
 import { TokenPair } from '@/components/TokenPair'
@@ -61,6 +61,17 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
   // 所属任务（纯聊天为空；聊天转为执行时中途关联上，见下方的事件驱动刷新）
   const convQuery = useConversation(convId ?? '')
   const taskId = convQuery.data?.task_id || ''
+  // 打开着的对话在别处被删掉（另一个标签页、接口）：刷新对话时服务端回 404。与打开时就不存在
+  // 同一个结局——关掉实时流（它连的是已经不在的对话），显示「对话不存在」，不再替它发请求。
+  const convGone = convQuery.error instanceof ApiError && convQuery.error.status === 404
+  useEffect(() => {
+    if (!convGone) return
+    generationRef.current++
+    handleRef.current?.close()
+    handleRef.current = null
+    setLoading(false)
+    setLoadError('missing')
+  }, [convGone])
   const task = useTaskDetail(taskId || null).data
   // 场景控件：新对话、或已加载且尚未绑定任务的对话由用户选；绑定了任务则只读展示
   // 任务建时快照的场景（进行中与已完成的任务都不能改场景，但控件不消失）。
@@ -132,7 +143,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
       if (generationRef.current !== gen) return // 期间切了会话或已卸载→丢弃这批历史，不建连接
       setLoading(false)
       for (const m of history) store.ingest(m)
-      handleRef.current = openEventStream(convId, store, setStreamStatus)
+      handleRef.current = openConversationStream(convId, store, setStreamStatus)
     },
     [store],
   )
@@ -144,6 +155,9 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
     return () => {
       generationRef.current++
       handleRef.current?.close()
+      // 还没到点的刷新是为这个对话排的：切走（含删掉了它、卸载）之后不再替它发请求
+      if (refreshDebounceRef.current) clearTimeout(refreshDebounceRef.current)
+      refreshDebounceRef.current = undefined
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [convId])
@@ -159,13 +173,6 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
     if (prevScanningRef.current !== scanning) onRunningChanged()
     prevScanningRef.current = scanning
   }, [scanning, onRunningChanged])
-
-  useEffect(
-    () => () => {
-      if (refreshDebounceRef.current) clearTimeout(refreshDebounceRef.current)
-    },
-    [],
-  )
 
   const tokenTotal = usage ? usage.tokens.in + usage.tokens.out : 0
   const tokenTip = usage
@@ -203,20 +210,20 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
   // 不完整的控制面。失败就地告警（全站无 toast 的就近反馈惯例）。
   // 暂停/继续是同一可逆状态转换的两个方向，合并为随状态翻转的单切换钮；
   // 只有不可逆的停止过确认弹层（原生 confirm 无法套 Token）。
-  const [confirmTerminate, setConfirmTerminate] = useState(false)
-  const doControl = async (action: 'pause' | 'resume' | 'terminate') => {
+  const [confirmStop, setConfirmStop] = useState(false)
+  const doControl = async (action: 'pause' | 'resume' | 'stop') => {
     if (!taskId) return
     try {
       await controlTask(taskId, action)
     } catch (e) {
-      toast.error(`操作失败：${(e as Error).message}`)
+      toast.error(errorText(e, '操作失败'))
       return
     }
     await queryClient.invalidateQueries({ queryKey: taskKeys.detail(taskId) })
   }
-  const control = async (action: 'pause' | 'resume' | 'terminate') => {
-    if (action === 'terminate') {
-      setConfirmTerminate(true)
+  const control = async (action: 'pause' | 'resume' | 'stop') => {
+    if (action === 'stop') {
+      setConfirmStop(true)
       return
     }
     await doControl(action)
@@ -279,7 +286,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
                     variant="danger"
                     size="xs"
                     className="w-7 px-0"
-                    onClick={() => void control('terminate')}
+                    onClick={() => void control('stop')}
                     aria-label="停止任务"
                     title="停止（终态，可重新下发）"
                   >
@@ -353,13 +360,13 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
 
       {/* 停止确认：不可逆操作走 danger 形态；暂停/继续可逆不设确认。 */}
       <ConfirmDialog
-        open={confirmTerminate}
-        onOpenChange={setConfirmTerminate}
+        open={confirmStop}
+        onOpenChange={setConfirmStop}
         title="停止任务"
         danger
         confirmLabel="确认停止"
         message="任务将落终态，进行中的智能体立即退出（可重新下发）。"
-        onConfirm={() => void doControl('terminate')}
+        onConfirm={() => void doControl('stop')}
       />
     </section>
   )

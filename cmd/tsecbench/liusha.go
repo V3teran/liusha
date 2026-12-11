@@ -107,7 +107,7 @@ func (c *liushaClient) createTask(ctx context.Context, title, brief string) (str
 	if len(out.Tasks) > 1 {
 		var errs []error
 		for _, t := range out.Tasks {
-			if err := c.control(ctx, t.TaskID, "terminate"); err != nil {
+			if err := c.control(ctx, t.TaskID, "stop"); err != nil {
 				errs = append(errs, fmt.Errorf("终止多建的任务 %s: %w", t.TaskID, err))
 			}
 		}
@@ -146,7 +146,7 @@ func (c *liushaClient) usage(ctx context.Context, taskID string) (int, error) {
 	return out.LLMInvocationCount + out.ToolInvocationCount, nil
 }
 
-// control 下发任务控制指令（pause/resume/terminate）。
+// control 下发任务控制指令（pause/resume/stop）。
 func (c *liushaClient) control(ctx context.Context, taskID, action string) error {
 	body := map[string]string{"action": action}
 	return c.req(ctx, http.MethodPost, taskPath(taskID, "/control"), body, nil)

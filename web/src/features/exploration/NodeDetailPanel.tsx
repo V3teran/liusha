@@ -11,6 +11,8 @@ import { Button } from '@/components/ui/Button'
 import { CopyButton } from '@/components/CopyButton'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { buildVerificationEvidenceView, hasEvidenceContent, tierLabel } from '@/lib/evidence'
+import { fullTime } from '@/lib/format'
+import { severityTextColor } from '@/lib/severity'
 import { cn } from '@/lib/utils'
 import type { GraphNode, Verification } from '@/api/explorationgraph'
 import { priorityMeta } from './priority'
@@ -30,6 +32,7 @@ import {
   VERIFICATION_META,
 } from './kindTheme'
 import { RejectActionDialog } from './RejectActionDialog'
+import { LEAD_STATUS_LABEL, type LeadStatus } from './layout'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { ApprovalPanel } from '@/features/governance/ApprovalPanel'
@@ -76,11 +79,13 @@ function LeadRow({ label, text }: { label: string; text: string }) {
   )
 }
 
-function MetaChip({ label, value, valueClass }: { label: string; value: string; valueClass?: string }) {
+function MetaChip({ label, value, valueColor }: { label: string; value: string; valueColor?: string }) {
   return (
     <span className="inline-flex items-center gap-1 rounded-lg bg-surface-2 px-2 py-1 text-xs text-text-secondary">
       {label}
-      <span className={cn('font-medium text-text', valueClass)}>{value}</span>
+      <span className="font-medium text-text" style={valueColor ? { color: valueColor } : undefined}>
+        {value}
+      </span>
     </span>
   )
 }
@@ -123,10 +128,13 @@ export function NodeDetailPanel({
   corroborationCount = 0,
   sourceHypothesis,
   direction,
+  leadStatus,
   onSelectNode,
   onClose,
 }: {
   node: GraphNode
+  /** 线索此刻的状态（与卡片上的脚印同一推导，见 leadClaims）；不是线索时不传 */
+  leadStatus?: LeadStatus
   verification?: Verification
   /** 被折叠为本结果佐证的再次确认次数（仅 result 节点有） */
   corroborationCount?: number
@@ -200,7 +208,7 @@ export function NodeDetailPanel({
             <MetaChip
               label="优先级"
               value={`${priorityMeta(node.priority)!.code} ${priorityMeta(node.priority)!.label}`}
-              valueClass={node.priority === 'critical' ? 'text-sev-critical' : node.priority === 'high' ? 'text-sev-high' : undefined}
+              valueColor={node.priority === 'critical' || node.priority === 'high' ? severityTextColor(node.priority) : undefined}
             />
           )}
           {node.complexity && COMPLEXITY_META[node.complexity] && (
@@ -209,9 +217,9 @@ export function NodeDetailPanel({
           {verificationText && <MetaChip label="验证" value={verificationText} />}
           {ev.tier && <MetaChip label="档位" value={tierLabel(ev.tier)} />}
           {corroborationCount > 0 && <MetaChip label="佐证" value={`另有 ${corroborationCount} 次确认`} />}
-          {lead && <MetaChip label="线索" value={lead.closed ? '已关闭' : '待跟进'} />}
+          {lead && <MetaChip label="线索" value={LEAD_STATUS_LABEL[leadStatus ?? (lead.closed ? 'closed' : 'idle')]} />}
           <MetaChip label="来源" value={SOURCE_LABELS[node.source_type] ?? node.source_type} />
-          <MetaChip label="创建" value={new Date(node.created_at).toLocaleString()} />
+          <MetaChip label="创建" value={fullTime(node.created_at)} />
         </div>
 
         {rejectable && (
@@ -283,7 +291,7 @@ export function NodeDetailPanel({
 
         {showVerification && (
           <section className="space-y-3">
-            <h4 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">
+            <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">
               复现与验证
               {verification && (
                 <span
@@ -299,7 +307,7 @@ export function NodeDetailPanel({
                   {outcomeLabel}
                 </span>
               )}
-            </h4>
+            </h2>
 
             {ev.reproText && (
               <div className="rounded-lg border border-border bg-surface-2 p-3">
@@ -397,7 +405,7 @@ export function NodeDetailPanel({
             {verification && !beforeReplay && (
               <div className="space-y-1 text-xs text-text-secondary">
                 <div>
-                  验证时刻：<span className="font-mono">{new Date(verification.created_at).toLocaleString()}</span>
+                  验证时刻：<span className="font-mono">{fullTime(verification.created_at)}</span>
                 </div>
                 {verification.duration_ms > 0 && <div>复现耗时：{verification.duration_ms} ms</div>}
               </div>
@@ -424,7 +432,7 @@ export function NodeDetailPanel({
 
         {(contentEntries.length > 0 || !hasRichSections) && (
           <section>
-            <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">内容</h4>
+            <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">内容</h2>
             {contentEntries.length === 0 ? (
               <p className="text-xs text-text-tertiary">（无其他字段）</p>
             ) : (

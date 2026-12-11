@@ -143,7 +143,7 @@
   border-width: 1px;
 }
 
-/* 已走过的线索卡片：同款描边，色取正文色（卡片把 --exp-lead 写成 --text）。脚印同样让位 */
+/* 跟进中的线索卡片：同款描边，色取跟进连线的青（卡片把 --exp-lead 写成 PURSUES_ACCENT） */
 .exp-card-lead-active {
   border-width: 3px;
   border-color: var(--exp-lead);
@@ -153,12 +153,13 @@
   border-width: 1px;
 }
 
-.exp-card-lead-followed {
+/* 已走过的线索卡片：同款描边，色取次级文字色（卡片把 --exp-lead 写成 --text-secondary），与灰脚印同色 */
+.exp-card-lead-walked {
   border-width: 3px;
   border-color: var(--exp-lead);
 }
 
-.react-flow__node:is(.exp-path, .exp-selected, .exp-dimmed) .exp-card-lead-followed {
+.react-flow__node:is(.exp-path, .exp-selected, .exp-dimmed) .exp-card-lead-walked {
   border-width: 1px;
 }
 

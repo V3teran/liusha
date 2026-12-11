@@ -65,7 +65,7 @@ func uploadAttachmentHandler(up AttachmentUploader, ctx AttachmentContext, sizeC
 				})
 				return
 			}
-			c.JSON(http.StatusBadRequest, gin.H{"error": "file required（multipart 字段 file）"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少上传的文件（multipart 字段 file）"})
 			return
 		}
 

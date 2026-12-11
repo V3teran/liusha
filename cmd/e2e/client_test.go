@@ -105,7 +105,7 @@ func TestAwaitStopped_RequiresRunToExit(t *testing.T) {
 	api := fakeAPI(t, run)
 
 	if _, err := awaitStopped(ctx, api, "t1", 30*time.Millisecond, 5*time.Millisecond, &logger); err == nil {
-		t.Fatal("任务已终止但 run 仍在途，不应判为停机完成")
+		t.Fatal("任务已中止但 run 仍在途，不应判为停机完成")
 	}
 	run.live = false
 	status, err := awaitStopped(ctx, api, "t1", time.Second, 5*time.Millisecond, &logger)

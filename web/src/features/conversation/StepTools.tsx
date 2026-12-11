@@ -3,6 +3,7 @@ import type { Message } from '@/api/types'
 import { agentProfile } from '@/lib/agentColor'
 import { ToolCallCard, type ToolResultInfo } from './cards/ToolCallCard'
 import { FoldToggle } from './Fold'
+import type { ToolPairs } from './threadRows'
 import type { Expansion } from './useExpansion'
 
 interface StepToolsProps {
@@ -13,7 +14,7 @@ interface StepToolsProps {
   expansion: Expansion
   /** 执行中的调用：已发 tool_call 未见配对 tool_result（任务活跃时才有） */
   runningSeqs?: Set<number>
-  pairs?: { matched: Map<number, Message>; matchedResultSeqs: Set<number> }
+  pairs?: Pick<ToolPairs, 'matched' | 'matchedResultSeqs'>
   /** 任务已终态：悬挂 call（有 call 无 result）按「已中断」呈现而非脉冲点 */
   ended?: boolean
 }
@@ -55,7 +56,7 @@ export function StepTools({ tools, foldKey, expansion, runningSeqs, pairs, ended
     // 不带外边距：它与这一步的思考、与下一步之间的间隔由 RoundSteps 给
     <div>
       <FoldToggle open={expanded} onToggle={() => expansion.toggleFold(foldKey)}>
-        {running && <Loader2 className="h-3 w-3 flex-none animate-spin text-accent" aria-label="执行中" />}
+        {running && <Loader2 className="h-3 w-3 flex-none motion-safe:animate-spin text-accent" aria-hidden />}
         {/* 次数与状态是组头的要义，不收缩、不折行；空间不够时只让工具名预览截断——
             中文任意两字之间都能断行，可收缩的中文片段会先被压成逐字竖排 */}
         <span className="flex-none whitespace-nowrap font-semibold">{callCount} 次工具调用</span>

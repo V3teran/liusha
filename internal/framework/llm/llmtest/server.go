@@ -45,7 +45,6 @@ func Calls(calls ...Call) Reply {
 // Server 是假模型服务。并发安全。
 type Server struct {
 	replies []Reply
-	status  int // 非 200 时每个请求都回这个状态码（见 Fail）
 
 	mu       sync.Mutex
 	served   int
@@ -63,7 +62,7 @@ type Request struct {
 // New 起一个假模型服务：三个档位都路由到它，回复按 replies 的顺序给；用完之后或 replies 为空时，
 // 之后的请求回 500。
 func New(t testing.TB, replies ...Reply) *Server {
-	s := &Server{replies: replies, status: http.StatusOK}
+	s := &Server{replies: replies}
 	s.httptest = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var req Request
@@ -75,10 +74,9 @@ func New(t testing.TB, replies ...Reply) *Server {
 		if i < len(s.replies) {
 			s.served++
 		}
-		status := s.status
 		s.mu.Unlock()
 
-		if status != http.StatusOK || i >= len(s.replies) {
+		if i >= len(s.replies) {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"error":{"message":"fake model has no reply"}}`))
 			return
@@ -115,13 +113,6 @@ func openAIResponse(r Reply) map[string]any {
 		}},
 		"usage": map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
 	}
-}
-
-// Fail 让之后的请求都回 status（模拟上游故障）；status 为 0 恢复正常回放。
-func (s *Server) Fail(status int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.status = status
 }
 
 // Router 返回三个档位都指向本服务的 Router：不重试、不限在途数。

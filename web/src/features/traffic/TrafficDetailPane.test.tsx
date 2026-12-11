@@ -17,6 +17,8 @@ function makeDetail(overrides: Partial<TrafficDetail> = {}): TrafficDetail {
     content_type: 'application/json',
     request_raw: 'POST /v1/login HTTP/1.1\r\nHost: api.example.com\r\nContent-Type: application/json\r\n\r\n{"user":"alice"}',
     response_raw: 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"ok":true}',
+    request_body_truncated_at: 0,
+    response_body_truncated_at: 0,
     consumed_by: [],
     ...overrides,
   }
@@ -50,6 +52,16 @@ describe('TrafficDetailPane', () => {
     expect(screen.queryByText('HTTP/1.1', { selector: 'span' })).toBeNull()
     // 关闭按钮保留（独占右对齐细行）：
     expect(screen.getByLabelText('关闭详情')).toBeTruthy()
+  })
+
+  it('消息体被采集上限截断时写明只采了前多少，采全了不提', () => {
+    renderPane({ detail: makeDetail({ response_body_truncated_at: 8 * 1024 * 1024 }) })
+    expect(screen.getByRole('note').textContent).toBe('响应体只采集了前 8.0 MB，之后的内容没有采集。')
+  })
+
+  it('采全了的报文不带截断说明', () => {
+    renderPane()
+    expect(screen.queryByRole('note')).toBeNull()
   })
 
   it('渲染整条请求/响应报文', () => {

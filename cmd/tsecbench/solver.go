@@ -21,7 +21,7 @@ type challengeResult struct {
 	CumulativeScore int
 }
 
-// solver 驱动单题求解：start 靶场 → 建 liusha task → 轮询产出提取并提交 flag → 收敛交接 / terminate / close。
+// solver 驱动单题求解：start 靶场 → 建 liusha task → 轮询产出提取并提交 flag → 收敛交接 / stop / close。
 type solver struct {
 	bench     *benchClient
 	liusha    *liushaClient
@@ -127,17 +127,17 @@ func (s *solver) solve(ctx context.Context, ch challenge) (challengeResult, erro
 		return res, nil
 	}
 	// 其余结局（单题超时、活动停摆、出错）立即终止：目标没有达成，没有等收敛的价值。
-	s.terminate(&log, taskID)
+	s.stopTask(&log, taskID)
 	return res, err
 }
 
-// terminate 终止 liusha 任务。409 = 已是终态（含任务恰好自然收敛），正常。
-func (s *solver) terminate(log *zerolog.Logger, taskID string) {
+// stopTask 停止 liusha 任务。409 = 已是终态（含任务恰好自然收敛），正常。
+func (s *solver) stopTask(log *zerolog.Logger, taskID string) {
 	tctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := s.liusha.control(tctx, taskID, "terminate"); err != nil &&
+	if err := s.liusha.control(tctx, taskID, "stop"); err != nil &&
 		!strings.Contains(err.Error(), "HTTP 409") {
-		log.Warn().Err(err).Msg("terminate liusha 任务失败")
+		log.Warn().Err(err).Msg("停止 liusha 任务失败")
 	}
 }
 
@@ -159,13 +159,13 @@ func (s *solver) watchConvergence(ctx context.Context, log *zerolog.Logger, task
 		select {
 		case <-ctx.Done():
 			log.Info().Msg("全局停止，终止未收敛的通关任务")
-			s.terminate(log, taskID)
+			s.stopTask(log, taskID)
 			return
 		case <-time.After(s.convergePoll):
 		}
 		if time.Now().After(deadline) {
 			log.Info().Msg("通关任务超时未自然收敛，兜底终止")
-			s.terminate(log, taskID)
+			s.stopTask(log, taskID)
 			return
 		}
 	}

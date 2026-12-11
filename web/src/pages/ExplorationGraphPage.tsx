@@ -8,6 +8,8 @@ import {
   applyFocus,
   buildFlowGraph,
   indexVerificationsByNode,
+  leadClaims,
+  leadStatusOf,
   owningDirection,
   sourceHypothesisOf,
   type GraphStats,
@@ -22,6 +24,7 @@ import { TaskJumpLinks } from '@/features/relations/TaskJumpLinks'
 import { useSelectedParam } from '@/hooks/useSelectedParam'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
+import { errorText } from '@/api/client'
 
 
 const EMPTY_STATS: GraphStats = { total: 0, edgeCount: 0, byKind: {}, byState: {} }
@@ -96,7 +99,7 @@ export function ExplorationGraphPage() {
   const resolvingLatest = shouldResolveLatest && !scope && latestQuery.isPending
   const loading = (scope?.kind === 'conversation' && conversationQuery.isPending) || (taskId !== '' && graphQuery.isPending)
   const failed = conversationQuery.isError ? conversationQuery.error : taskId !== '' && graphQuery.isError ? graphQuery.error : null
-  const error = failed ? (failed instanceof Error ? failed.message : '加载失败') : ''
+  const error = failed ? (errorText(failed, '加载失败')) : ''
   // 从纯聊天对话进来：没有任务，也就没有探索图
   const chatOnly = scope?.kind === 'conversation' && conversationQuery.isSuccess && !taskId
   const hasGraph = (graph?.nodes.length ?? 0) > 0
@@ -108,6 +111,9 @@ export function ExplorationGraphPage() {
     () => (graph && selectedNodeId ? owningDirection(graph, selectedNodeId) : undefined),
     [graph, selectedNodeId],
   )
+  const claims = useMemo(() => (graph ? leadClaims(graph) : null), [graph])
+  const selectedLeadStatus =
+    selectedNode?.lead && claims ? leadStatusOf(!!selectedNode.lead_closed, selectedNode.id, claims) : undefined
   const selectedSourceHypothesis = useMemo(
     () => (graph && selectedNodeId ? sourceHypothesisOf(graph, selectedNodeId) : undefined),
     [graph, selectedNodeId],
@@ -169,6 +175,7 @@ export function ExplorationGraphPage() {
             corroborationCount={corroborationCounts.get(selectedNode.id) ?? 0}
             sourceHypothesis={selectedSourceHypothesis}
             direction={selectedDirection}
+            leadStatus={selectedLeadStatus}
             onSelectNode={selectNode}
             onClose={() => selectNode('')}
           />

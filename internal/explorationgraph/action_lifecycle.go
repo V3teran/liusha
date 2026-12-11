@@ -10,7 +10,9 @@ import (
 )
 
 // 动作的执行生命周期：open →(认领)→ running →(结束)→ completed/exhausted/failed，
-// 或 running →(交还)→ open；open / running 都可被否决（→ rejected）。
+// 或 running →(交还)→ open；open / running 都可被否决（→ rejected）。人连动作一起否决的申请
+// 落定后动作同样回到 open，由执行者认领、交回已经查明的事实，再以 rejected 收尾
+// （RejectHeldAction）。
 //
 // 认领记下执行它的 run（metaClaimedBy），结束与交还都以「仍由我认领」为前置：同一
 // 任务的新旧 run 可能短暂重叠（恢复重投、僵尸回收），新 run 回收并重新认领后，旧 run
@@ -127,6 +129,28 @@ func (s *Store) ReleaseAction(ctx context.Context, taskID, actionID, runID strin
 	})
 }
 
+// rejection 是一次否决落在动作上的记录：原因、否决方与范围（见 Node.RejectedBy / RejectionScope /
+// StateReason）。
+type rejection struct {
+	by     SourceType
+	scope  RejectScope
+	reason string
+}
+
+// annotation 是这次否决写在动作上的元数据；范围没给按只否决这一步。
+func (r rejection) annotation(taskID, actionID string) core.GraphNodeAnnotation {
+	scope := r.scope
+	if scope == "" {
+		scope = RejectStep
+	}
+	return core.GraphNodeAnnotation{
+		TaskID: taskID, NodeID: actionID,
+		Metadata: map[string]interface{}{
+			"state_reason": r.reason, metaRejectedBy: string(r.by), metaRejectedScope: string(scope),
+		},
+	}
+}
+
 // RejectAction 否决一个待执行或执行中的动作（→ rejected），记下否决方、范围与原因。
 // 范围为空按只否决这一步。执行中的动作由执行方的取消开关感知后中断，其迟到的结束因
 // 认领前置不成立而落空。动作已结束返回 false；不是本任务的动作返回 ErrActionNotFound。
@@ -138,15 +162,7 @@ func (s *Store) RejectAction(ctx context.Context, taskID, actionID string, by So
 	if node.TaskID != taskID || node.Kind != core.KindAction {
 		return false, fmt.Errorf("%w: %s", ErrActionNotFound, actionID)
 	}
-	if scope == "" {
-		scope = RejectStep
-	}
-	annotation := core.GraphNodeAnnotation{
-		TaskID: taskID, NodeID: actionID,
-		Metadata: map[string]interface{}{
-			"state_reason": reason, metaRejectedBy: string(by), metaRejectedScope: string(scope),
-		},
-	}
+	annotation := rejection{by: by, scope: scope, reason: reason}.annotation(taskID, actionID)
 	// 两次 CAS 覆盖并发认领：open 在两次尝试之间被认领，第二次按 running 命中；
 	// 两次都落空即动作已结束。
 	for _, from := range []State{StateOpen, StateRunning} {
@@ -161,6 +177,18 @@ func (s *Store) RejectAction(ctx context.Context, taskID, actionID string, by So
 		}
 	}
 	return false, nil
+}
+
+// RejectHeldAction 让本 run 持有的动作以被人否决结束（running → rejected），记下否决方、范围与
+// 原因：人在审批处连动作一起否决（approval.Decision.VetoAction）之后，动作回到待执行，由执行者
+// 重新认领、交回已经查明的事实，经它收尾——与被人直接否决的动作同一个终态、同一套记录，规划者
+// 同样不得重提。动作已不由该 run 认领（任务收口、被新 run 回收）时返回 false：外部决定已经落图，
+// 迟到的收尾不覆盖它。
+func (s *Store) RejectHeldAction(ctx context.Context, taskID, actionID, runID string, by SourceType, scope RejectScope, reason string) (bool, error) {
+	return s.applyActionChange(ctx, core.GraphChangeSet{
+		Transitions: []core.GraphStateTransition{ownedTransition(taskID, actionID, runID, StateRejected)},
+		Annotations: []core.GraphNodeAnnotation{rejection{by: by, scope: scope, reason: reason}.annotation(taskID, actionID)},
+	})
 }
 
 // ReclaimRunningActions 把任务中仍为 running 的动作交还 open，返回交还数。新 run 开始

@@ -73,14 +73,14 @@ func TestLiushaClient_CreateTaskErrors(t *testing.T) {
 // TestLiushaClient_CreateTaskRejectsSplit 验证一个 brief 建出多个任务时（brief 含换行被按行拆）
 // 报错，并把建出的任务全部终止——否则未被跟踪的任务会在后台持续消耗 LLM 额度。
 func TestLiushaClient_CreateTaskRejectsSplit(t *testing.T) {
-	var terminated []string
+	var stopped []string
 	url := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/tasks":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"tasks":[{"task_id":"a"},{"task_id":"b"}]}`))
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/control"):
-			terminated = append(terminated, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/tasks/"), "/control"))
+			stopped = append(stopped, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/tasks/"), "/control"))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -90,8 +90,8 @@ func TestLiushaClient_CreateTaskRejectsSplit(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "2 个任务") {
 		t.Fatalf("err=%v，期望报告建出了 2 个任务", err)
 	}
-	if !slices.Equal(terminated, []string{"a", "b"}) {
-		t.Fatalf("应终止全部建出的任务，实际终止 %v", terminated)
+	if !slices.Equal(stopped, []string{"a", "b"}) {
+		t.Fatalf("应停止全部建出的任务，实际停止 %v", stopped)
 	}
 }
 

@@ -1,6 +1,9 @@
-import { useQuery } from '@tanstack/react-query'
-import { getTaskSettlement, type SettlementItem } from '@/api/explorationgraph'
+import { errorText } from '@/api/client'
+import type { SettlementItem } from '@/api/explorationgraph'
+import { ErrorState } from '@/components/ui/ErrorState'
+import { LoadingState } from '@/components/ui/LoadingState'
 import { DIRECTION_CLOSURE_META, LEAD_CLOSURE_META } from '@/features/exploration/kindTheme'
+import { useTaskSettlement } from './useTaskQueries'
 
 // 任务的结算：图上每一件进过账的事各自落到了哪里，还有哪些没有交代。停下来不等于做完了——
 // 任务结束时还开着的线索、方向与没落定的假设、动作在这里一件件列出来；监察者看过规划者的回应
@@ -26,17 +29,15 @@ function tally(counts: Record<string, number> | null, labels: Record<string, str
 
 /** 任务的结算面板：任务进行中 10 秒刷新一次（此刻的账），结束后静态。 */
 export function TaskSettlement({ taskId, live }: { taskId: string; live: boolean }) {
-  const { data, error } = useQuery({
-    queryKey: ['tasks', 'settlement', taskId],
-    queryFn: () => getTaskSettlement(taskId),
-    refetchInterval: live ? 10_000 : false,
-  })
-  if (error) return <span className="text-xs text-text-tertiary">结算读取失败</span>
-  if (!data) return <span className="text-xs text-text-tertiary">加载中…</span>
+  const { data, error, refetch } = useTaskSettlement(taskId, live)
+  if (!data && error) {
+    return <ErrorState title="结算读取失败" message={errorText(error, '读取失败')} onRetry={() => void refetch()} className="py-4" />
+  }
+  if (!data) return <LoadingState className="justify-start px-0 py-2 text-xs" />
 
   const outstanding = OUTSTANDING_GROUPS.map((g) => ({ ...g, items: data.outstanding[g.key] })).filter((g) => g.items.length > 0)
-  const leads = tally(data.leads, LEAD_CLOSURE_META)
-  const directions = tally(data.directions, DIRECTION_CLOSURE_META)
+  const leads = tally(data.closed_leads, LEAD_CLOSURE_META)
+  const directions = tally(data.closed_directions, DIRECTION_CLOSURE_META)
   return (
     <div className="flex flex-col gap-1.5 text-xs">
       {directions && <div className="text-text-secondary">已关闭的方向：{directions}</div>}

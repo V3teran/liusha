@@ -188,8 +188,7 @@ func (d *Deps) approvalCard(conversationID string) func(context.Context, approva
 // approvalEvent 是审批卡片的元数据：引用审批，记在审批的申请方名下（agent_name 取申请方——
 // 执行者与评估者的取值同各自的角色名）。
 func approvalEvent(req approval.Request) map[string]any {
-	var meta map[string]any
-	_ = json.Unmarshal(conversation.ApprovalMeta(req.ID, string(req.RequestedBy), req.NodeID, req.RuleCode, req.RuleName), &meta)
+	meta := conversation.ApprovalMetaFields(req.ID, string(req.RequestedBy), req.NodeID, req.RuleCode, req.RuleName)
 	meta["agent_name"] = string(req.RequestedBy)
 	return meta
 }

@@ -165,12 +165,13 @@ func TestApprovalGateInterceptor(t *testing.T) {
 		assert.Contains(t, res.Error, "别删")
 	})
 
-	t.Run("规划者比中规则、人没决定过：不挂起也不执行，提示排成动作", func(t *testing.T) {
+	t.Run("规划者比中规则、人没决定过：不挂起也不执行，交还比中的规则与系统的处置", func(t *testing.T) {
 		res, runs := callThrough(t, gateWithHistory(), constants.AgentCodePlanner, actingEcho{}, `{"command":"rm -f a"}`)
 		assert.Zero(t, runs)
 		assert.Empty(t, res.Suspend, "规划不停下来等人决定")
 		assert.Contains(t, res.Error, "比中 H1「删文件」")
-		assert.Contains(t, res.Error, "排成动作")
+		assert.Contains(t, res.Error, "规划不停下来等")
+		assert.NotContains(t, res.Error, "排成动作", "需要它就排成动作写在规划者章程里，交还的说明只陈述数据与机制")
 	})
 
 	t.Run("规划者：人批准过照常执行，驳回过不执行并交还理由", func(t *testing.T) {
@@ -181,9 +182,11 @@ func TestApprovalGateInterceptor(t *testing.T) {
 		res, runs = callThrough(t, gateWithHistory(rejected), constants.AgentCodePlanner, actingEcho{}, `{"command":"rm -f a"}`)
 		assert.Zero(t, runs)
 		assert.Empty(t, res.Suspend)
+		// 与执行者、评估者拿到的是同一句：只陈述人的决定与理由，不排出需要它的动作这一条写在规划者章程里
+		assert.Equal(t, approval.DeniedNote(approval.Assessment{Outcome: approval.Denied, Decision: &rejected}), res.Error)
 		assert.Contains(t, res.Error, "人驳回过这个操作")
 		assert.Contains(t, res.Error, "别删")
-		assert.Contains(t, res.Error, "不要排出需要它")
+		assert.NotContains(t, res.Error, "不要")
 	})
 
 	t.Run("规划者的只读调用同样过门：规则写到的工具谁调都拦", func(t *testing.T) {
@@ -219,9 +222,11 @@ func TestApprovalGateInterceptor(t *testing.T) {
 		}
 	})
 
-	t.Run("参数取不出操作：交给工具自己报错", func(t *testing.T) {
-		_, runs := callThrough(t, gateWithHistory(), constants.AgentCodeExecutor, actingEcho{}, `[1]`)
-		assert.EqualValues(t, 1, runs)
+	// 取不出操作就比不了规则：不做，也不交给工具自己报错（工具若宽容了门解不开的写法，就绕过了审批）
+	t.Run("参数取不出操作：不做", func(t *testing.T) {
+		res, runs := callThrough(t, gateWithHistory(), constants.AgentCodeExecutor, actingEcho{}, `[1]`)
+		assert.Zero(t, runs)
+		assert.Contains(t, res.Error, "参数解析失败")
 	})
 }
 

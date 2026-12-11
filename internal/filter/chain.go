@@ -239,28 +239,3 @@ func (f *StatusCodeFilter) ShouldProcess(_ *http.Request, resp *http.Response) (
 	}
 	return true, ""
 }
-
-// SizeFilter 请求体/响应体大小上限（0=不限）。
-type SizeFilter struct {
-	maxRequestBodyBytes  int
-	maxResponseBodyBytes int
-}
-
-// NewSizeFilter 构造 body 大小过滤器（超上限丢弃，防大响应撑爆存储）。
-func NewSizeFilter(maxRequestBodyBytes, maxResponseBodyBytes int) *SizeFilter {
-	return &SizeFilter{
-		maxRequestBodyBytes:  maxRequestBodyBytes,
-		maxResponseBodyBytes: maxResponseBodyBytes,
-	}
-}
-
-// ShouldProcess 判定响应 body 是否超尺寸上限。
-func (f *SizeFilter) ShouldProcess(req *http.Request, resp *http.Response) (bool, string) {
-	if f.maxRequestBodyBytes > 0 && req.ContentLength > 0 && int(req.ContentLength) > f.maxRequestBodyBytes {
-		return false, fmt.Sprintf("request body too large: %d > %d", req.ContentLength, f.maxRequestBodyBytes)
-	}
-	if f.maxResponseBodyBytes > 0 && resp != nil && resp.ContentLength > 0 && int(resp.ContentLength) > f.maxResponseBodyBytes {
-		return false, fmt.Sprintf("response body too large: %d > %d", resp.ContentLength, f.maxResponseBodyBytes)
-	}
-	return true, ""
-}

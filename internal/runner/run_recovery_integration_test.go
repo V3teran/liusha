@@ -14,6 +14,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/agentrun"
@@ -100,12 +101,88 @@ func TestRunRecovery_AbortAfterRetriesWritesTimeline(t *testing.T) {
 		t.Errorf("终止节点应广播到对话 %s，得 %v", conv.ID, pub.sent)
 	}
 
-	// 再巡检一次：任务已终止，不重复落节点
+	// 再巡检一次：任务已中止，不重复落节点
 	if err := m.recoverOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if len(pub.sent) != 1 {
 		t.Errorf("已终止的任务不应重复落节点，得 %d 次广播", len(pub.sent))
+	}
+}
+
+// 中断次数从续接那一刻数起：因中断达上限被中止的任务续接之后，旧的次数不再算——此前续接后第一次
+// 中断就又被中止。续接之后的中断照常计数，再达上限照样中止。
+func TestRunRecovery_RetriesCountFromReopen(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.NewPgPool(t)
+	tasks := task.NewStore(pool)
+	runs := agentrun.NewStore(pool)
+	wc := worker.NewClient(asynq.RedisClientOpt{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = wc.Close() })
+	m := &RunRecoveryMonitor{
+		pool: pool, wc: wc, agentRuns: runs, tasks: tasks, conversations: conversation.NewStore(pool), publisher: &recordingPublisher{},
+		logger: zerolog.New(io.Discard), timeout: 1, maxAttempts: 2,
+	}
+	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failRun := func() {
+		t.Helper()
+		id, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runs.SetError(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func() task.Status {
+		t.Helper()
+		got, err := tasks.GetByID(ctx, tk.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Status
+	}
+
+	failRun()
+	failRun()
+	if err := m.recoverOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(); s != task.StatusAborted {
+		t.Fatalf("达上限应中止，得 %s", s)
+	}
+
+	// 在对话里续接：旧的两次中断不再算，搁浅时照常重投
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return task.ReopenTx(ctx, tx, tk.ID) }); err != nil {
+		t.Fatal(err)
+	}
+	failRun()
+	if err := m.recoverOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(); s != task.StatusActive {
+		t.Fatalf("续接后只中断了 1 次，应重投而不是中止，得 %s", s)
+	}
+	latest, err := runs.LatestByTask(ctx, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest.Status != agentrun.StatusPending {
+		t.Fatalf("应重投出一轮 pending run，得 %s", latest.Status)
+	}
+
+	// 续接之后再中断到上限：照样中止
+	if err := runs.SetError(ctx, latest.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.recoverOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(); s != task.StatusAborted {
+		t.Fatalf("续接后再中断 2 次应中止，得 %s", s)
 	}
 }
 

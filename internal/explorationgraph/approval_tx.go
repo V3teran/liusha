@@ -35,7 +35,7 @@ func readApproval(ctx context.Context, tx pgx.Tx, taskID, approvalID string) (ap
 	dest, decode := approval.ScanInto(&r)
 	err := tx.QueryRow(ctx, `
 		SELECT id, task_id, node_id, requested_by, rule_code, rule_name, reason, call, operations,
-		       status, note, decided_by, decided_at, resumed_at, created_at
+		       status, note, veto_action, decided_by, decided_at, resumed_at, created_at
 		  FROM approval WHERE id::text = $1 AND task_id = $2`, approvalID, taskID).
 		Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -68,16 +68,16 @@ func nodeAwaiting(ctx context.Context, tx pgx.Tx, r approval.Request) (bool, err
 // 以生效的先后为准——人对同一个操作最近一次的决定据此判断（approval.LatestDecision），而两个决定
 // 并发时事务开始的先后可能与生效的先后相反（它们在任务行锁上串行，写入有先后）。检查点留着：
 // 批准与动作上的驳回都从断点继续（见 TakeDecision）。
-func markDecided(ctx context.Context, tx pgx.Tx, r approval.Request, status approval.Status, d ApprovalDecision) (approval.Request, error) {
+func markDecided(ctx context.Context, tx pgx.Tx, r approval.Request, status approval.Status, d approval.Decision) (approval.Request, error) {
 	var out approval.Request
 	dest, decode := approval.ScanInto(&out)
 	err := tx.QueryRow(ctx, `
 		UPDATE approval
-		   SET status = $2, note = $3, decided_by = $4, decided_at = clock_timestamp()
+		   SET status = $2, note = $3, veto_action = $5, decided_by = $4, decided_at = clock_timestamp()
 		 WHERE id = $1 AND status = 'pending'
 		RETURNING id, task_id, node_id, requested_by, rule_code, rule_name, reason, call, operations,
-		          status, note, decided_by, decided_at, resumed_at, created_at`,
-		r.ID, string(status), d.Note, d.By).
+		          status, note, veto_action, decided_by, decided_at, resumed_at, created_at`,
+		r.ID, string(status), d.Note, d.By, d.VetoAction).
 		Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return approval.Request{}, fmt.Errorf("%w：审批已不在待批准", approval.ErrSettled)
@@ -89,7 +89,9 @@ func markDecided(ctx context.Context, tx pgx.Tx, r approval.Request, status appr
 }
 
 // 节点跟随决定的三种写法（见 DecideApprovalTx）：动作无论批准还是驳回都回到待执行，由执行者
-// 重新认领后从断点继续——决定只改变交还给它的那条工具结果；假设批准回到待验证，驳回落为无定论。
+// 重新认领后从断点继续——决定只改变交还给它的那条工具结果（人连动作一起否决的，执行者认领后只
+// 交回已经查明的事实，动作以被人否决收尾，见 RejectHeldAction）；假设批准回到待验证，驳回落为
+// 无定论。
 const (
 	sqlResumeAction = `UPDATE exploration_node SET state = 'open' WHERE id = $1 AND state = 'awaiting_approval'`
 	sqlApproveClaim = `UPDATE exploration_node SET metadata = metadata || jsonb_build_object('verification_status', $2::text)
@@ -100,7 +102,7 @@ const (
 )
 
 // applyDecisionToNode 让节点跟随决定（见 DecideApprovalTx）。
-func applyDecisionToNode(ctx context.Context, tx pgx.Tx, r approval.Request, d ApprovalDecision) error {
+func applyDecisionToNode(ctx context.Context, tx pgx.Tx, r approval.Request, d approval.Decision) error {
 	var sql string
 	var args []any
 	switch {

@@ -84,7 +84,8 @@ func TestResetAgentAndArchive(t *testing.T) {
 	if w := serve(r, http.MethodDelete, "/agents/planner/overrides", ""); w.Code != http.StatusOK || len(cfg.resetFields) != 0 {
 		t.Fatalf("全部恢复应不带字段: %d %v", w.Code, cfg.resetFields)
 	}
-	if w := serve(r, http.MethodDelete, "/agents/planner/prompt-archive", ""); w.Code != http.StatusNoContent || cfg.archiveGone != "planner" {
-		t.Fatalf("删除归档: %d %q", w.Code, cfg.archiveGone)
+	// 提示词归档已随迁移 0291 删除：这个地址不再有路由
+	if w := serve(r, http.MethodDelete, "/agents/planner/prompt-archive", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("已删除的归档接口应 404: %d %q", w.Code, w.Body.String())
 	}
 }

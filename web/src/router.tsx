@@ -40,7 +40,7 @@ function withSuspense(el: React.ReactNode) {
 // 路由表：登录页与 AppShell 外壳并列挂在根路由下，各业务页是外壳的子路由，一律是资源名的一级路径
 // （与后端接口的资源同名：/agents、/models、/settings……），不按侧边栏分组再加一层前缀——分组是看的方式，
 // 页面的地址只说明它是哪个资源。
-// 对话：按来源分两个 tab——人工下发（source=direct，用户下 brief → AI planner 自主派子代理作战）
+// 对话：按来源分两个 tab——人工下发（source=direct，用户下 brief → 规划者排动作、执行者执行）
 // 与代理捕获（source=proxy，挂代理收流量 → AI 逐批分析挖洞）。来源轴与场景/引擎正交。
 // path 对齐后端 assignment.source：两个子路由都等于 source 枚举值。
 // 页面出错时要有自己的错误页，不能落到路由库自带的英文默认页（它还会连外壳一起换掉）。错误边界挂两级，

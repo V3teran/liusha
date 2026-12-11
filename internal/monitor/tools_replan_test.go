@@ -142,3 +142,53 @@ func TestDecisionPublish_RejectActionRefusesForeignOrNonAction(t *testing.T) {
 		assert.Equal(t, explorationgraph.StateOpen, *node.State, "被拒节点状态不得改变")
 	}
 }
+
+// 模型引用节点时常只写编号的开头：证据与被否决的动作按本任务里唯一的前缀解析，写进重规划请求、
+// 否决理由与回执的是完整编号；不是节点编号的（如审批规则的编号）说明怎么改写。
+func TestDecisionPublish_ResolvesAbbreviatedNodeRefs(t *testing.T) {
+	graph := newGraphWithActions(t)
+	ctx := context.Background()
+	open := explorationgraph.StateOpen
+	action := "abcdef12-0000-4000-8000-000000000001"
+	fact := "12345678-0000-4000-8000-000000000002"
+	_, err := graph.CreateNode(ctx, explorationgraph.Node{
+		ID: action, TaskID: "t1", Kind: core.KindAction, State: &open, SourceType: explorationgraph.SourcePlanner,
+		Content: []byte(`{"instruction":"do something"}`),
+	})
+	require.NoError(t, err)
+	_, err = graph.CreateNode(ctx, explorationgraph.Node{
+		ID: fact, TaskID: "t1", Kind: core.KindObservation, SourceType: explorationgraph.SourceExecutor,
+		Content: []byte(`{"category":"access","statement":"探到一个入口"}`),
+	})
+	require.NoError(t, err)
+	observed := observedCtx(t, graph, "t1")
+	planner := &replanRecorder{}
+	tool := NewDecisionPublishTool(graph, planner, "t1", nil)
+
+	out, err := tool.Execute(observed, decisionArgs(t, Decision{
+		Type: DecisionRequestReplan, Problem: ProblemStalled, EvidenceIDs: []string{"12345678"}, Reason: "原地打转",
+	}))
+	require.NoError(t, err)
+	require.Empty(t, out.Error)
+	require.Len(t, planner.reasons, 1)
+	assert.Equal(t, "探索停滞：原地打转（证据："+fact+"）", planner.reasons[0], "重规划请求里写完整编号")
+
+	out, err = tool.Execute(observed, decisionArgs(t, Decision{
+		Type: DecisionRejectAction, Problem: ProblemDuplicate, EvidenceIDs: []string{"12345678"},
+		ActionID: "ABCDEF12-0000", Reason: "与已完成动作做同一件事",
+	}))
+	require.NoError(t, err)
+	require.Empty(t, out.Error)
+	assert.Contains(t, out.Output, action, "回执里是完整编号")
+	node, err := graph.GetNode(ctx, action)
+	require.NoError(t, err)
+	assert.Equal(t, explorationgraph.StateRejected, *node.State)
+	assert.Equal(t, "重复：与已完成动作做同一件事（证据："+fact+"）", *node.StateReason)
+
+	out, err = tool.Execute(observed, decisionArgs(t, Decision{
+		Type: DecisionRequestReplan, Problem: ProblemStalled, EvidenceIDs: []string{"H41"}, Reason: "原地打转",
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, "evidence_ids 中：本任务里没有节点 H41（填完整编号，或编号开头至少 8 位）", out.Error)
+	assert.Len(t, planner.reasons, 1, "无效决策不生效")
+}

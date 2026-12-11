@@ -8,7 +8,7 @@ import { conversationKeys } from './useConversationQueries'
 import { useConversationStore } from '@/stores/conversation'
 import * as apiClient from '@/api/conversations'
 import * as tasksClient from '@/api/tasks'
-import * as sseHook from '@/hooks/useEventStream'
+import * as sseHook from '@/features/conversation/eventStream'
 import { ApiError } from '@/api/client'
 import type { Conversation, TaskSummary, TaskUsage } from '@/api/types'
 
@@ -25,8 +25,8 @@ vi.mock('@/api/tasks', () => ({
   getTaskUsage: vi.fn(),
 }))
 
-vi.mock('@/hooks/useEventStream', () => ({
-  openEventStream: vi.fn(() => ({ close: vi.fn() })),
+vi.mock('@/features/conversation/eventStream', () => ({
+  openConversationStream: vi.fn(() => ({ close: vi.fn() })),
 }))
 
 // 按智能体筛选的取舍由页面经属性交给详情：这些用例不关心它，统一给缺省（不筛）。
@@ -104,13 +104,37 @@ describe('ConversationDetail', () => {
     expect(await screen.findByText('未选择代理批次')).toBeTruthy()
   })
 
+  it('打开着的对话在别处被删掉：刷新时回 404，关掉实时流、显示「对话不存在」', async () => {
+    vi.useFakeTimers()
+    try {
+      const close = vi.fn()
+      vi.mocked(sseHook.openConversationStream).mockReturnValue({ close } as never)
+      vi.mocked(apiClient.listMessages).mockResolvedValue([
+        { seq: 1, conversation_id: 'c1', role: 'user', kind: 'message', content: 'hi', metadata: null, created_at: '' },
+      ])
+      render(<Detail convId="c1" source="direct" onStarted={vi.fn()} onRunningChanged={vi.fn()} />)
+      await settleUnderFakeTimers()
+      expect(screen.queryByText('对话不存在')).toBeNull()
+      // 有消息落定，防抖刷新已排上；刷新之前对话被删掉了
+      vi.mocked(apiClient.getConversation).mockRejectedValue(new ApiError('GET', 404, '对话不存在'))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      await settleUnderFakeTimers()
+      expect(screen.getByText('对话不存在')).toBeTruthy()
+      expect(close).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('有 convId 时拉取历史消息并订阅 SSE', async () => {
     vi.mocked(apiClient.listMessages).mockResolvedValue([
       { seq: 1, conversation_id: 'c1', role: 'user', kind: 'message', content: 'hi', metadata: null, created_at: '' },
     ])
     render(<Detail convId="c1" source="direct" onStarted={vi.fn()} onRunningChanged={vi.fn()} />)
     await waitFor(() => expect(apiClient.listMessages).toHaveBeenCalledWith('c1'))
-    expect(sseHook.openEventStream).toHaveBeenCalled()
+    expect(sseHook.openConversationStream).toHaveBeenCalled()
   })
 
   it('历史请求返回前组件已卸载：不得再建立 SSE 连接', async () => {
@@ -121,7 +145,7 @@ describe('ConversationDetail', () => {
     unmount()
     resolve([])
     await new Promise((r) => setTimeout(r, 0))
-    expect(sseHook.openEventStream).not.toHaveBeenCalled()
+    expect(sseHook.openConversationStream).not.toHaveBeenCalled()
   })
 
   it('历史加载失败显示错误重试卡', async () => {
@@ -182,14 +206,14 @@ describe('ConversationDetail', () => {
     await waitFor(() => expect(tasksClient.controlTask).toHaveBeenCalledWith('o1', 'resume'))
   })
 
-  it('点击停止任务经确认弹层后调用任务控制端点（terminate）', async () => {
+  it('点击停止任务经确认弹层后调用任务控制端点（stop）', async () => {
     withTask({ status: 'active' })
     vi.mocked(tasksClient.controlTask).mockResolvedValue(undefined)
     render(<Detail convId="c1" source="direct" onStarted={vi.fn()} onRunningChanged={vi.fn()} />)
     ;(await screen.findByRole('button', { name: '停止任务' })).click()
     expect(tasksClient.controlTask).not.toHaveBeenCalled()
     ;(await screen.findByRole('button', { name: '确认停止' })).click()
-    await waitFor(() => expect(tasksClient.controlTask).toHaveBeenCalledWith('o1', 'terminate'))
+    await waitFor(() => expect(tasksClient.controlTask).toHaveBeenCalledWith('o1', 'stop'))
   })
 
   it('停止任务在确认弹层取消时不调用端点', async () => {
@@ -308,7 +332,7 @@ describe('ConversationDetail', () => {
     render(<Detail convId="gone" source="direct" onStarted={vi.fn()} onRunningChanged={vi.fn()} />)
     expect(await screen.findByText('对话不存在')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
-    expect(sseHook.openEventStream).not.toHaveBeenCalled()
+    expect(sseHook.openConversationStream).not.toHaveBeenCalled()
   })
 
   it('其他加载失败（5xx / 网络）：保留重试入口', async () => {

@@ -7,6 +7,7 @@ import {
   deleteConversation,
   renameConversation,
 } from './conversations'
+import { ApiError } from './client'
 
 // fetch 污染治理：每个用例后强制还原原生 fetch（对齐 client.test.ts 的口径）。
 const nativeFetch = globalThis.fetch
@@ -65,19 +66,6 @@ describe('会话域 API', () => {
       await listConversations({ search: ' 商城 ' })
 
       expect(mockFetch).toHaveBeenCalledWith(expect.stringContaining('search=%E5%95%86%E5%9F%8E'))
-    })
-
-    it('listConversations 把后端 null（Go nil slice）归一为空数组，不透传 null', async () => {
-      const mockFetch = vi.fn().mockResolvedValue({
-        ok: true,
-        json: vi.fn().mockResolvedValue({ conversations: null, has_more: false }),
-      })
-      ;(globalThis as any).fetch = mockFetch
-
-      const result = await listConversations({ source: 'proxy' })
-
-      expect(result.conversations).toEqual([])
-      expect(result.conversations).toHaveLength(0)
     })
 
     it('listMessages 接受 afterSeq 参数', async () => {
@@ -154,7 +142,7 @@ describe('会话域 API', () => {
 
   describe('会话管理', () => {
     it('deleteConversation DELETE 到 /conversations/:id', async () => {
-      const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200 })
+      const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({ deleted: true }) })
       ;(globalThis as any).fetch = mockFetch
 
       await deleteConversation('c1')
@@ -162,10 +150,17 @@ describe('会话域 API', () => {
       expect(mockFetch).toHaveBeenCalledWith('/api/conversations/c1', expect.objectContaining({ method: 'DELETE' }))
     })
 
-    it('deleteConversation 409 抛 TASK_ACTIVE 哨兵', async () => {
-      ;(globalThis as any).fetch = vi.fn().mockResolvedValue({ ok: false, status: 409 })
+    it('deleteConversation 失败抛 ApiError，带状态码与服务端给的原因', async () => {
+      ;(globalThis as any).fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 409,
+        json: () => Promise.resolve({ error: '对话关联的任务仍在进行，先停止再删除', task_active: true }),
+      })
 
-      await expect(deleteConversation('c1')).rejects.toThrow('TASK_ACTIVE')
+      const err = await deleteConversation('c1').catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(ApiError)
+      expect((err as ApiError).status).toBe(409)
+      expect((err as ApiError).detail).toBe('对话关联的任务仍在进行，先停止再删除')
     })
 
     it('renameConversation PATCH title', async () => {

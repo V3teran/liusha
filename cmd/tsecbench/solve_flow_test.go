@@ -62,9 +62,9 @@ func TestSolve_FlagFromResultCompletesAndCleansUp(t *testing.T) {
 	}
 }
 
-// TestSolve_UnconvergedAfterWindowFallsBackToTerminate 通关任务在收敛窗口内没有自然收敛
+// TestSolve_UnconvergedAfterWindowFallsBackToStop 通关任务在收敛窗口内没有自然收敛
 // （引擎迟迟不收尾）时，观察者兜底终止，不给死靶场上的空转留时间。
-func TestSolve_UnconvergedAfterWindowFallsBackToTerminate(t *testing.T) {
+func TestSolve_UnconvergedAfterWindowFallsBackToStop(t *testing.T) {
 	f := newFakeStack(t)
 	f.flags["web_01"] = []string{"flag{abc}"}
 	f.nodesFn = func(int) []graphNode {
@@ -81,7 +81,7 @@ func TestSolve_UnconvergedAfterWindowFallsBackToTerminate(t *testing.T) {
 	}
 	s.watchWG.Wait()
 	_, _, _, controls, _ := f.snapshot()
-	if len(controls) != 1 || !strings.Contains(controls[0], `"terminate"`) {
+	if len(controls) != 1 || !strings.Contains(controls[0], `"stop"`) {
 		t.Fatalf("收敛窗口耗尽应兜底终止，controls=%v", controls)
 	}
 }

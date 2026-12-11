@@ -8,7 +8,7 @@ export const TITLE_CLASS = 'text-xs font-semibold tracking-wide'
  * 智能体卡的身份行：谁（身份色，与卡外头像同色）在做什么（弱化在名字之后），后面跟元信息小标签。
  * 不带外边距，它与下方内容的间隔由排它的容器给。
  */
-export function CardHeader({ agentName, action, extras }: { agentName?: string; action: string; extras?: ReactNode }) {
+export function CardHeader({ agentName, activity, extras }: { agentName?: string; activity: string; extras?: ReactNode })  {
   const profile = agentProfile(agentName)
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -17,7 +17,7 @@ export function CardHeader({ agentName, action, extras }: { agentName?: string; 
           {profile.label}
         </span>
       )}
-      <span className="text-xs font-medium text-text-secondary">{action}</span>
+      <span className="text-xs font-medium text-text-secondary">{activity}</span>
       {extras}
     </div>
   )

@@ -180,8 +180,8 @@ func (f *fakeTaskControl) ResumeTask(_ context.Context, _ string) error {
 	return f.err
 }
 
-func (f *fakeTaskControl) TerminateTask(_ context.Context, _ string) error {
-	f.called = append(f.called, "terminate")
+func (f *fakeTaskControl) StopTask(_ context.Context, _ string) error {
+	f.called = append(f.called, "stop")
 	return f.err
 }
 

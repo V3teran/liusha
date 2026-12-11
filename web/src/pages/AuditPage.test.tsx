@@ -59,17 +59,21 @@ describe('AuditPage', () => {
   it('渲染标题、筛选栏与事件行；动作显示中文文案、metadata 就地展示', async () => {
     renderPage()
     expect(screen.getByRole('heading', { name: '操作' })).toBeTruthy()
-    expect(await screen.findByText('创建任务')).toBeInTheDocument()
+    // 表格里的那一格（筛选下拉的选项同样写中文名）
+    expect((await screen.findAllByText('创建任务')).some((el) => el.tagName !== 'OPTION')).toBe(true)
     expect(screen.getByText('登录失败')).toBeInTheDocument()
     expect(screen.getByText(/"source":\s*"direct"/)).toBeInTheDocument()
     // 动作下拉来自后端词表（与写入方同源）
-    expect(screen.getByLabelText('按动作筛选')).toBeInTheDocument()
-    expect((screen.getByLabelText('按动作筛选') as HTMLSelectElement).options.length).toBe(3)
+    expect(screen.getByLabelText('按操作筛选')).toBeInTheDocument()
+    const options = (screen.getByLabelText('按操作筛选') as HTMLSelectElement).options
+    expect(options.length).toBe(3)
+    // 下拉与表格同一套中文名，不露出代码
+    expect([...options].every((o) => !o.text.includes('.'))).toBe(true)
   })
 
   it('无附注的事件显示 —（不渲染空对象）', async () => {
     renderPage()
-    await screen.findByText('创建任务')
+    await screen.findAllByText('创建任务')
     const dashes = screen.getAllByText('—')
     expect(dashes.length).toBeGreaterThan(0)
   })

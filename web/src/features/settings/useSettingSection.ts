@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { getSettings, patchSettings, resetSettings, type SettingsPatch } from '@/api/settings'
 import type { SettingsByGroup, SettingsDetail, SettingsGroup } from '@/api/types'
 import { listChangeOf } from '@/lib/override'
+import { errorText } from '@/api/client'
 
 /** 草稿相对已保存值的改动 → PATCH 载荷：数值为新值，名单为 {on, off}。 */
 export function settingsPatchOf<T extends object>(saved: T, draft: T): SettingsPatch<T> {
@@ -70,7 +71,7 @@ export function useSettingSection<G extends SettingsGroup>(
         setDetail(d)
         setDraft(d.values)
       })
-      .catch((e: unknown) => alive && setError(e instanceof Error ? e.message : '加载失败'))
+      .catch((e: unknown) => alive && setError(errorText(e, '加载失败')))
       .finally(() => alive && setLoading(false))
     return () => {
       alive = false
@@ -99,7 +100,7 @@ export function useSettingSection<G extends SettingsGroup>(
       setSaved(true)
       onSaved?.()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '保存失败')
+      setError(errorText(e, '保存失败'))
     } finally {
       setSaving(false)
     }
@@ -127,7 +128,7 @@ export function useSettingSection<G extends SettingsGroup>(
         })
         onSaved?.()
       } catch (e) {
-        setError(e instanceof Error ? e.message : '恢复失败')
+        setError(errorText(e, '恢复失败'))
       } finally {
         setResetting(null)
       }

@@ -79,10 +79,10 @@ describe('config API 客户端', () => {
   })
 
   it('assignTool 打 PUT /tools/:name/agents/:code 带 involved', async () => {
-    const fn = mockFetch(200, { code: 'recon', involved: true })
-    await assignTool('credential_write', 'recon', true)
+    const fn = mockFetch(200, { code: 'executor', involved: true })
+    await assignTool('credential_write', 'executor', true)
     const [url, init] = fn.mock.calls[0]
-    expect(url).toBe('/api/tools/credential_write/agents/recon')
+    expect(url).toBe('/api/tools/credential_write/agents/executor')
     expect(init.method).toBe('PUT')
     expect(JSON.parse(init.body).involved).toBe(true)
   })

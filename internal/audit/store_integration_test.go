@@ -37,7 +37,7 @@ func TestListPostgres(t *testing.T) {
 	}
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
 	mk("user:admin", ActionTaskCreate, "t1", base)
-	mk("user:admin", ActionTaskAbort, "t2", base.Add(time.Minute))
+	mk("user:admin", ActionTaskStop, "t2", base.Add(time.Minute))
 	mk("runner", ActionCredentialDelete, "t3", base.Add(2*time.Minute))
 	mk("user:100%_x", ActionTaskCreate, "t4", base.Add(3*time.Minute)) // LIKE 元字符按字面
 
