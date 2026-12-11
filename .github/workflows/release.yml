@@ -8,10 +8,9 @@ name: release
 # 发版链：conventional commits → release-please 维护版本 PR → 合并出 Release → 本 workflow。
 # 手动重建某版本：gh workflow run release.yml --ref vX.Y.Z（只接受 tag ref）。
 #
-# 上传之前，linux 的发布包先真跑一遍（scripts/ci/release-smoke.sh）：全新安装、上一版升级到这一版，amd64 与
-# arm64 各一遍；有一项不过，压缩包不上传，镜像也不推送。其余平台的包这一步跑不到：windows 每次推送另有真机
-# 从源码构建后冒烟（ci.yml），跑的不是发布包；GitHub 的 macOS 机器上没有 Docker、起不了冒烟要的库，darwin 的包
-# 发版后在 macOS 上手工跑一遍同一个脚本。
+# 打包 → 六个包各在自己的平台上真跑一遍（scripts/release/smoke：全新安装、上一版升级到这一版）→ 都过了才
+# 上传压缩包、推送镜像。GitHub 的 macOS 机器偶尔排不上、作业被平台取消：gh run rerun <run> --failed 重跑，
+# 冒烟过了，上传与镜像接着跑。
 
 on:
   release:
@@ -28,37 +27,16 @@ permissions:
   packages: write
 
 jobs:
-  binaries:
+  package:
+    # 只从版本 tag 构建：误在分支上手动触发直接跳过，杜绝未发版代码占用 latest。
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
-    # 冒烟用的库与缓存，和开发栈是同一组镜像。全新安装要从空库开始，升级前的那一版也要从空库装起，
-    # 所以四种跑法各用各的库（下面现建）与 Redis 库号。就绪检查走 TCP：空库首次启动时先起一个只听本机
-    # 套接字的临时实例，走套接字的检查会在它换成正式实例之前就通过。
-    services:
-      postgres:
-        image: pgvector/pgvector:pg17
-        env:
-          POSTGRES_USER: liusha
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 55432:5432
-        options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U liusha"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      redis:
-        image: redis:8
-        ports:
-          - 56379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      previous: ${{ steps.previous.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       # Go 取最新稳定版，与 CI 测试的同一个版本。go.mod 的 go 行只是能编译的最低版本，拿它来
@@ -75,70 +53,142 @@ jobs:
         env:
           CI: "true"
         run: pnpm install --frozen-lockfile
+      - name: Version
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Package
-        run: scripts/release/package.sh "${GITHUB_REF_NAME#v}" dist
-      # amd64 的机器靠它直接运行 arm64 的发布包：两种架构的包都要真跑一遍。
-      - uses: docker/setup-qemu-action@v3
+        run: scripts/release/package.sh "${{ steps.version.outputs.version }}" dist
       - name: Find previous release
         id: previous
         env:
-          CURRENT: ${{ github.ref_name }}
+          CURRENT: ${{ steps.version.outputs.version }}
         run: |
           # 上一版 = 版本号低于本版的最高一个正式发布（草稿、预发布不算）。
           prev="$(gh release list --limit 100 --json tagName,isDraft,isPrerelease --jq '
             [ .[] | select(.isDraft | not) | select(.isPrerelease | not)
               | .tagName | ltrimstr("v") | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
               | split(".") | map(tonumber) ]
-            | map(select(. < ($ENV.CURRENT | ltrimstr("v") | split(".") | map(tonumber))))
+            | map(select(. < ($ENV.CURRENT | split(".") | map(tonumber))))
             | if length == 0 then "" else (sort | last | map(tostring) | join(".")) end')"
           echo "version=$prev" >> "$GITHUB_OUTPUT"
-      - name: Download previous release packages
-        if: steps.previous.outputs.version != ''
-        env:
-          PREVIOUS: ${{ steps.previous.outputs.version }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          retention-days: 7
+
+  smoke:
+    # 每个包在自己的平台上照部署说明装一遍、用一遍，数据库与 Redis 也按各平台的部署说明在机器上起：
+    # Linux 用容器，macOS 用 Homebrew，Windows 用原生版本、liusha 注册成服务启停。
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, arch: amd64, runner: ubuntu-latest }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
+          - { os: darwin, arch: arm64, runner: macos-latest }
+          # Intel 版在 Apple 芯片上经 Rosetta 跑（GitHub 的 macOS 机器都是 Apple 芯片）
+          - { os: darwin, arch: amd64, runner: macos-latest }
+          - { os: windows, arch: amd64, runner: windows-latest }
+          - { os: windows, arch: arm64, runner: windows-11-arm }
+    name: smoke (${{ matrix.os }}/${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.package.outputs.version }}
+      PREVIOUS: ${{ needs.package.outputs.previous }}
+      PG: postgres://liusha@127.0.0.1:55432
+      REDIS: redis://127.0.0.1:56379
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Packages
         run: |
-          for arch in amd64 arm64; do
-            gh release download "v$PREVIOUS" -p "liusha_${PREVIOUS}_linux_${arch}.tar.gz" -D previous
-          done
-      - name: Create smoke databases
-        env:
-          PG: ${{ job.services.postgres.id }}
+          ext=tar.gz; [ "${{ matrix.os }}" = windows ] && ext=zip
+          echo "PKG=dist/liusha_${VERSION}_${{ matrix.os }}_${{ matrix.arch }}.$ext" >> "$GITHUB_ENV"
+          prev="liusha_${PREVIOUS}_${{ matrix.os }}_${{ matrix.arch }}.$ext"
+          # 上一版没有这个平台的包（新加的平台）时只跑全新安装，并在结果里写明
+          if [ -n "$PREVIOUS" ] && gh release view "v$PREVIOUS" --json assets --jq '.assets[].name' | grep -qx "$prev"; then
+            gh release download "v$PREVIOUS" -p "$prev" -D previous
+            echo "PREV_PKG=previous/$prev" >> "$GITHUB_ENV"
+          else
+            echo "::warning::上一版（${PREVIOUS:-无}）没有 ${{ matrix.os }}/${{ matrix.arch }} 的包，上一版升级到这一版没有跑"
+          fi
+
+      - name: Database (Linux)
+        if: runner.os == 'Linux'
         run: |
-          for name in fresh_amd64 upgrade_amd64 fresh_arm64 upgrade_arm64; do
-            docker exec "$PG" createdb -U liusha "liusha_$name"
-          done
-      - name: Smoke test the packages
-        env:
-          VERSION: ${{ github.ref_name }}
-          PREVIOUS: ${{ steps.previous.outputs.version }}
+          docker run -d --name pg -p 55432:5432 -e POSTGRES_USER=liusha -e POSTGRES_HOST_AUTH_METHOD=trust pgvector/pgvector:pg17
+          docker run -d --name redis -p 56379:6379 redis:8
+          # 就绪检查走 TCP：空库首次启动时先起一个只听本机套接字的临时实例，走套接字的检查会提前通过
+          for i in $(seq 1 60); do docker exec pg pg_isready -h 127.0.0.1 -U liusha >/dev/null 2>&1 && break; sleep 1; done
+          for db in fresh upgrade; do docker exec pg createdb -h 127.0.0.1 -U liusha "$db"; done
+      - name: Database (macOS)
+        if: runner.os == 'macOS'
         run: |
-          # 拿打好的包照部署说明真跑一遍，不过即失败：后面的上传不会发生，镜像作业也等着它。
-          ver="${VERSION#v}"
-          n=0
-          for arch in amd64 arm64; do
-            pkg="dist/liusha_${ver}_linux_${arch}.tar.gz"
-            LIUSHA_SMOKE_POSTGRES_URL="postgres://liusha@127.0.0.1:55432/liusha_fresh_${arch}?sslmode=disable" \
-            LIUSHA_SMOKE_REDIS_URL="redis://127.0.0.1:56379/$n" \
-              scripts/ci/release-smoke.sh fresh "$pkg" "$ver"
-            n=$((n + 1))
-            if [ -n "$PREVIOUS" ]; then
-              LIUSHA_SMOKE_POSTGRES_URL="postgres://liusha@127.0.0.1:55432/liusha_upgrade_${arch}?sslmode=disable" \
-              LIUSHA_SMOKE_REDIS_URL="redis://127.0.0.1:56379/$n" \
-                scripts/ci/release-smoke.sh upgrade "$pkg" "$ver" \
-                  "previous/liusha_${PREVIOUS}_linux_${arch}.tar.gz" "$PREVIOUS"
-              n=$((n + 1))
-            else
-              echo "::warning::没有版本号更低的正式发布，上一版升级到这一版没有跑"
-            fi
-          done
+          # 与部署说明同一做法（Homebrew 的 pgvector 只装给 PostgreSQL 18 起的版本）
+          brew install postgresql@18 pgvector redis
+          pg="$(brew --prefix postgresql@18)/bin"
+          "$pg/initdb" -D "$RUNNER_TEMP/pg" -U liusha -A trust -E UTF8 >/dev/null
+          "$pg/pg_ctl" -D "$RUNNER_TEMP/pg" -o "-p 55432" -l "$RUNNER_TEMP/pg.log" -w start
+          for db in fresh upgrade; do "$pg/createdb" -h 127.0.0.1 -p 55432 -U liusha "$db"; done
+          redis-server --port 56379 --daemonize yes
+      - name: Rosetta (macOS Intel package)
+        if: runner.os == 'macOS' && matrix.arch == 'amd64'
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+      - uses: ./.github/actions/windows-postgres-redis
+        if: runner.os == 'Windows'
+      - name: Database (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "$env:PG_BIN\initdb.exe" -D "$env:RUNNER_TEMP\pgdata" -U liusha -A trust -E UTF8 | Out-Null
+          & "$env:PG_BIN\pg_ctl.exe" -D "$env:RUNNER_TEMP\pgdata" -o '"-p 55432"' -l "$env:RUNNER_TEMP\pg.log" -w -t 120 start
+          if ($LASTEXITCODE -ne 0) { Get-Content "$env:RUNNER_TEMP\pg.log" -Tail 30; exit 1 }
+          foreach ($db in 'fresh', 'upgrade') { & "$env:PG_BIN\createdb.exe" -h 127.0.0.1 -p 55432 -U liusha $db; if ($LASTEXITCODE -ne 0) { exit 1 } }
+          # Redis 经 WMI 起：步骤里直接起的进程随步骤结束被回收，后面的冒烟就连不上（pg_ctl 自己会脱离）
+          $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$env:REDIS_DIR\redis-server.exe`" --port 56379"; CurrentDirectory = $env:REDIS_DIR }
+          if ($r.ReturnValue -ne 0) { throw "启动 Redis 失败（$($r.ReturnValue)）" }
+          for ($i = 0; $i -lt 30; $i++) { if ((& "$env:REDIS_DIR\redis-cli.exe" -p 56379 ping) -eq 'PONG') { exit 0 }; Start-Sleep -Seconds 1 }
+          throw 'Redis 30 秒内没有就绪'
+
+      - name: Smoke test
+        run: |
+          # 两种情形各用各的库与 Redis 库号；任何一项不过即失败，后面的上传与镜像都不会发生
+          go run -mod=vendor ./scripts/release/smoke -mode fresh -pkg "$PKG" -version "$VERSION" \
+            -postgres "$PG/fresh?sslmode=disable" -redis "$REDIS/0"
+          if [ -n "${PREV_PKG:-}" ]; then
+            go run -mod=vendor ./scripts/release/smoke -mode upgrade -pkg "$PKG" -version "$VERSION" \
+              -prev-pkg "$PREV_PKG" -prev-version "$PREVIOUS" -postgres "$PG/upgrade?sslmode=disable" -redis "$REDIS/1"
+          fi
+
+  upload:
+    needs: [package, smoke]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
       - name: Upload to release
-        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
 
   image:
-    # 只从版本 tag 构建：误在分支上手动触发直接跳过，杜绝未发版代码占用 latest。
-    # 等 binaries：发布包没通过冒烟，镜像也不推。
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: binaries
+    # 等冒烟：发布包没通过，镜像也不推。
+    needs: smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

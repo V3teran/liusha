@@ -165,7 +165,7 @@ WantedBy=multi-user.target
 
 ### macOS
 
-- 依赖可用 Homebrew 安装：`brew install postgresql@17 pgvector redis`，工具同样（`brew install nmap …`）。
+- 依赖可用 Homebrew 安装：`brew install postgresql@18 pgvector redis`（Homebrew 的 pgvector 只装给 PostgreSQL 18 起的版本），工具同样（`brew install nmap …`）。
 - 程序未经 Apple 公证：用浏览器下载的压缩包带隔离属性，解压后执行一次
   `xattr -d com.apple.quarantine liusha`（用 curl 下载则没有）。
 - launchd 托管（`~/Library/LaunchAgents/liusha.plist`，`launchctl load` 后随登录启动）：
