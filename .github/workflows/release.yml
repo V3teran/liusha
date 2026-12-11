@@ -9,7 +9,8 @@ name: release
 # 手动重建某版本：gh workflow run release.yml --ref vX.Y.Z（只接受 tag ref）。
 #
 # 打包 → 六个包各在自己的平台上真跑一遍（scripts/release/smoke：全新安装、上一版升级到这一版）→ 都过了才
-# 上传压缩包、推送镜像。
+# 上传压缩包、推送镜像。GitHub 的 macOS 机器偶尔排不上、作业被平台取消：gh run rerun <run> --failed 重跑，
+# 冒烟过了，上传与镜像接着跑。
 
 on:
   release:
