@@ -39,7 +39,7 @@ describe('TaskStatusCard', () => {
     expect(screen.getByText('任务完成')).toBeTruthy()
     expect(screen.getByText(/22 轮/)).toBeTruthy()
     expect(screen.getByText(/1 个发现/)).toBeTruthy()
-    expect(screen.getByText(/规划收尾/)).toBeTruthy()
+    expect(screen.getByText(/规划收敛/)).toBeTruthy()
     expect(screen.queryByText(/converged/)).toBeNull()
   })
 

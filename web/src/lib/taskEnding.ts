@@ -4,7 +4,7 @@
 import type { TaskEnding } from '@/api/types'
 
 const ENDING_LABELS: Record<Exclude<TaskEnding, ''>, string> = {
-  converged: '规划收尾',
+  converged: '规划收敛',
   budget: '动作预算用尽',
   timeout: '运行超时',
   stopped: '手动停止',

@@ -189,11 +189,11 @@ describe('TaskDetailPane 运行中引导', () => {
     expect(screen.getByText('运行超时')).toBeTruthy()
     expect(screen.getByText('context_cancelled')).toBeTruthy()
     unmount()
-    // 规划收尾的说明是规划者的收尾理由：单独一行，悬停看全文
+    // 规划收敛的说明是规划者的收尾理由：单独一行，悬停看全文
     const converged = renderPane(
       makeTask({ status: 'completed', ended_at: '2026-01-01T01:00:00Z', ending: 'converged', ending_note: '目标要的产品与版本已坐实' }),
     )
-    expect(screen.getByText('规划收尾')).toBeTruthy()
+    expect(screen.getByText('规划收敛')).toBeTruthy()
     expect(screen.getByTitle('目标要的产品与版本已坐实').textContent).toBe('目标要的产品与版本已坐实')
     converged.unmount()
     const budget = renderPane(makeTask({ status: 'completed', ended_at: '2026-01-01T01:00:00Z', ending: 'budget' }))
