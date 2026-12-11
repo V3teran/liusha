@@ -200,11 +200,13 @@ func TestMigration0201_SeparatesUserChangesFromDefaults(t *testing.T) {
 	}
 	mon, _ := cfg.Agent(ctx, "monitor")
 	if mon.Charter != curMonitor.Charter {
-		t.Error("monitor 生效章程应为当前出厂章程（旧提示词已归档）")
+		t.Error("monitor 生效章程应为当前出厂章程（整份旧提示词拆不进章程，不保留）")
 	}
-	detail, _ := cfg.AgentDetail(ctx, "monitor")
-	if detail.PromptArchive == nil {
-		t.Error("monitor 详情应带提示词归档")
+	// 0201 把拆不开的旧提示词归档待用户对照；归档功能其后删除（迁移 0291），迁移到最新之后表已不在
+	var archiveTable bool
+	_ = pool.QueryRow(ctx, "SELECT to_regclass('public.agent_prompt_archive') IS NOT NULL").Scan(&archiveTable)
+	if archiveTable {
+		t.Error("提示词归档表应已删除")
 	}
 	sk, _ := cfg.Skill(ctx, "bac")
 	if sk.Body != "我改过的 BAC 正文" || sk.Enabled || sk.Name != bac.Name {

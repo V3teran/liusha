@@ -170,23 +170,15 @@ export interface Agent {
 // AgentConfig 是可自定义的字段（出厂值 defaults 与之同形）。
 export type AgentConfig = Omit<Agent, 'code' | 'name'>
 
-// AgentListItem 是列表项：生效配置 + 已自定义字段名 + 是否有待处理的提示词归档。
+// AgentListItem 是列表项：生效配置 + 已自定义字段名。
 export interface AgentListItem extends Agent {
   customized: string[]
-  has_prompt_archive: boolean
-}
-
-// PromptArchive 是升级前用户自定义过的整份提示词（提示词拆分为章程与契约后无法自动拆分）。
-export interface PromptArchive {
-  prompt: string
-  archived_at: string
 }
 
 export interface AgentDetail {
   agent: Agent
   defaults: AgentConfig
   overrides: Overrides
-  prompt_archive: PromptArchive | null
   contract: string // 输出契约原文（只读；随程序版本）
 }
 

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  deletePromptArchive,
   getAgent,
   listSkillCandidates,
   listToolCandidates,
@@ -145,24 +144,6 @@ export function AgentsPage() {
     }
   }
 
-  const onDismissArchive = async () => {
-    if (!detail) return
-    const ok = await confirmAction({
-      title: '删除提示词归档',
-      message: '确认已对照处理升级前的提示词？归档删除后无法找回。',
-      confirmLabel: '确认删除',
-      danger: true,
-    })
-    if (!ok) return
-    try {
-      await deletePromptArchive(detail.agent.code)
-      setDetail({ ...detail, prompt_archive: null })
-      reload()
-    } catch (e) {
-      toast.error(errorText(e, '删除失败'))
-    }
-  }
-
   const status = (field: keyof AgentDraft, long = false) =>
     detail && (
       <OverrideStatus
@@ -236,7 +217,6 @@ export function AgentsPage() {
               onClick={() => openAgent(h.code)}
               right={
                 <div className="flex items-center gap-2">
-                  {h.has_prompt_archive && <Badge variant="outline">待处理的旧提示词</Badge>}
                   {h.customized.length > 0 && <Badge variant="outline">已自定义 {h.customized.length} 项</Badge>}
                 </div>
               }
@@ -314,30 +294,6 @@ export function AgentsPage() {
                   label: '章程',
                   content: (
                     <div className="flex flex-col gap-3">
-                      {detail.prompt_archive && (
-                        <section
-                          aria-label="升级前的自定义提示词"
-                          className="rounded-md border border-status-warning/50 bg-status-warning/5 px-3 py-2 text-xs"
-                        >
-                          <p className="text-text">
-                            升级前你自定义过这个智能体的提示词。新版把提示词拆成了可自定义的「章程」与随程序固定的
-                            「输出契约」，旧的整份提示词无法自动拆分，原文已归档。请对照后决定是否把其中的修改重新写进章程。
-                          </p>
-                          <details className="mt-2">
-                            <summary className="cursor-pointer text-text-secondary">查看归档原文</summary>
-                            <pre className="mt-1 whitespace-pre-wrap break-words rounded border border-border bg-background p-2 font-mono">
-                              {detail.prompt_archive.prompt}
-                            </pre>
-                          </details>
-                          <button
-                            type="button"
-                            className="mt-2 text-text-secondary underline-offset-2 hover:text-accent hover:underline"
-                            onClick={() => void onDismissArchive()}
-                          >
-                            我已处理，删除归档
-                          </button>
-                        </section>
-                      )}
                       {status('charter', true)}
                       <AutoTextarea
                         aria-label="章程"

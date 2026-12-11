@@ -1,11 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AgentsPage } from './AgentsPage'
 import {
-  deletePromptArchive,
   getAgent,
   listAgentsPaged,
   listSkillCandidates,
@@ -24,14 +23,12 @@ vi.mock('@/api/config', () => ({
   getAgent: vi.fn(),
   patchAgent: vi.fn(),
   resetAgent: vi.fn(),
-  deletePromptArchive: vi.fn(),
 }))
 
 const mList = listAgentsPaged as unknown as ReturnType<typeof vi.fn>
 const mGet = getAgent as unknown as ReturnType<typeof vi.fn>
 const mPatch = patchAgent as unknown as ReturnType<typeof vi.fn>
 const mReset = resetAgent as unknown as ReturnType<typeof vi.fn>
-const mDeleteArchive = deletePromptArchive as unknown as ReturnType<typeof vi.fn>
 const mListCandidates = listToolCandidates as unknown as ReturnType<typeof vi.fn>
 const mListSkills = listSkillCandidates as unknown as ReturnType<typeof vi.fn>
 
@@ -61,13 +58,12 @@ function agent(o: Partial<Agent> = {}): Agent {
 function detail(o: Partial<Agent> = {}, extra: Partial<AgentDetail> = {}): AgentDetail {
   const a = agent(o)
   const { code: _c, name: _n, ...editable } = a
-  return { agent: a, defaults: editable, overrides: {}, prompt_archive: null, contract: '输出契约原文', ...extra }
+  return { agent: a, defaults: editable, overrides: {}, contract: '输出契约原文', ...extra }
 }
 
 const listItem = (a: Agent, o: Partial<AgentListItem> = {}): AgentListItem => ({
   ...a,
   customized: [],
-  has_prompt_archive: false,
   ...o,
 })
 
@@ -100,18 +96,17 @@ const saveBtn = () => screen.getByText('保存').closest('button') as HTMLButton
 
 describe('AgentsPage', () => {
   beforeEach(() => {
-    for (const m of [mList, mGet, mPatch, mReset, mDeleteArchive, mListCandidates, mListSkills]) m.mockReset()
+    for (const m of [mList, mGet, mPatch, mReset, mListCandidates, mListSkills]) m.mockReset()
     mListCandidates.mockImplementation((kind: ToolKind) => Promise.resolve(kind === 'function' ? FUNCTION_TOOLS : CLI_TOOLS))
     mListSkills.mockResolvedValue([])
     mPatch.mockResolvedValue(detail())
   })
 
   it('列表卡片展示中文名、英文标识与自定义标记', async () => {
-    setup(detail(), { customized: ['charter', 'skills'], has_prompt_archive: true })
+    setup(detail(), { customized: ['charter', 'skills'] })
     const card = await screen.findByRole('button', { name: /执行者/ })
     expect(card.textContent).toContain('executor')
     expect(card.textContent).toContain('已自定义 2 项')
-    expect(card.textContent).toContain('待处理的旧提示词')
   })
 
   it('编辑调度摘要后保存：只提交改动字段，按 code 寻址', async () => {
@@ -249,18 +244,11 @@ describe('AgentsPage', () => {
     expect(screen.getAllByText('− 旧出厂章程').length).toBeGreaterThan(0)
   })
 
-  it('章程页：只读展示输出契约；提示词归档可查看并删除', async () => {
-    setup(detail({}, { prompt_archive: { prompt: '升级前我写的提示词', archived_at: '2026-11-09T00:00:00Z' } }))
-    mDeleteArchive.mockResolvedValue(undefined)
+  it('章程页：只读展示输出契约', async () => {
+    setup(detail())
     await openEditor()
     await userEvent.click(screen.getByRole('tab', { name: '章程' }))
     expect(screen.getByText('输出契约原文')).toBeTruthy()
-    const archive = screen.getByRole('region', { name: '升级前的自定义提示词' })
-    expect(within(archive).getByText('升级前我写的提示词')).toBeTruthy()
-    await userEvent.click(within(archive).getByText('我已处理，删除归档'))
-    await userEvent.click(await screen.findByRole('button', { name: '确认删除' }))
-    await waitFor(() => expect(mDeleteArchive).toHaveBeenCalledWith('executor'))
-    await waitFor(() => expect(screen.queryByRole('region', { name: '升级前的自定义提示词' })).toBeNull())
   })
 
   it('有未保存更改时关闭需确认：拒绝则留、确认则弃', async () => {

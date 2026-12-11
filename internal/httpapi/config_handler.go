@@ -32,7 +32,6 @@ type ConfigAPI interface {
 	PatchAgent(ctx context.Context, code string, changes override.Document) (agent.Agent, error)
 	ToggleAgent(ctx context.Context, code, field, elem string, on bool) (agent.Agent, error)
 	ResetAgent(ctx context.Context, code string, fields ...string) (agent.Agent, error)
-	DeletePromptArchive(ctx context.Context, code string) error
 }
 
 const (
@@ -53,7 +52,7 @@ var contracts = map[string]string{
 }
 
 // listAgentsHandler 处理 GET /agents?search=&page=&size= → {agents, total}。
-// 每项为生效配置，附已自定义字段名与是否有待处理的提示词归档；未带 page 返回全部。
+// 每项为生效配置，附已自定义字段名；未带 page 返回全部。
 func listAgentsHandler(api ConfigAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		all, err := api.AgentDetails(c.Request.Context())
@@ -75,7 +74,7 @@ func listAgentsHandler(api ConfigAPI) gin.HandlerFunc {
 	}
 }
 
-// getAgentHandler 处理 GET /agents/:code → 生效配置、出厂值、自定义状态、提示词归档与只读契约。
+// getAgentHandler 处理 GET /agents/:code → 生效配置、出厂值、自定义状态与只读契约。
 func getAgentHandler(api ConfigAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		d, err := api.AgentDetail(c.Request.Context(), c.Param("code"))
@@ -125,18 +124,6 @@ func resetAgentHandler(api ConfigAPI) gin.HandlerFunc {
 	}
 }
 
-// deletePromptArchiveHandler 处理 DELETE /agents/:code/prompt-archive：用户对照处理完升级前的
-// 自定义提示词后清除归档。
-func deletePromptArchiveHandler(api ConfigAPI) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if err := api.DeletePromptArchive(c.Request.Context(), c.Param("code")); err != nil {
-			respondErr(c, http.StatusInternalServerError, err)
-			return
-		}
-		c.Status(http.StatusNoContent)
-	}
-}
-
 func respondAgentDetail(c *gin.Context, api ConfigAPI, code string) {
 	d, err := api.AgentDetail(c.Request.Context(), code)
 	if err != nil {
@@ -149,17 +136,15 @@ func respondAgentDetail(c *gin.Context, api ConfigAPI, code string) {
 func agentListItem(d configstore.AgentDetail) gin.H {
 	item := agentJSON(d.Agent)
 	item["customized"] = customizedFields(d.Overrides)
-	item["has_prompt_archive"] = d.PromptArchive != nil
 	return item
 }
 
 func agentDetailJSON(d configstore.AgentDetail) gin.H {
 	return gin.H{
-		"agent":          agentJSON(d.Agent),
-		"defaults":       d.Defaults,
-		"overrides":      d.Overrides,
-		"prompt_archive": d.PromptArchive,
-		"contract":       contracts[d.Agent.Code],
+		"agent":     agentJSON(d.Agent),
+		"defaults":  d.Defaults,
+		"overrides": d.Overrides,
+		"contract":  contracts[d.Agent.Code],
 	}
 }
 

@@ -17,7 +17,7 @@ function detail(): AgentDetail {
     complexity: 'complex',
   }
   const { code: _c, name: _n, ...defaults } = agent
-  return { agent, defaults, overrides: {}, prompt_archive: null, contract: '' }
+  return { agent, defaults, overrides: {}, contract: '' }
 }
 
 describe('agentsEditor', () => {

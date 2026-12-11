@@ -60,7 +60,6 @@ function agent(code: string, name: string, complexity: string): AgentListItem {
     max_iterations: 10,
     complexity,
     customized: [],
-    has_prompt_archive: false,
   }
 }
 
