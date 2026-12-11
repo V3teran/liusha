@@ -293,6 +293,16 @@ make dev-down             # 收工（-v 清数据）
   动作数、照样写作「N 轮」，现在是 0。
 - **超时结束的任务，结束说明写成人话。** 原来记的是 `context_cancelled` 这样的内部代码，现在写明到了哪个上限、
   改哪个配置项；已有的由迁移改写。
+- **带 cron 的 `POST /tasks` 不再返回 `task_count`。** 定时下发此刻只建了模板、一个任务都没建，响应只有
+  `scheduled`、`schedule_id`、`next_run_at`；立即下发的响应照旧带 `task_count` 与 `tasks`。
+- **升级前自定义提示词的归档删除。** 迁移 0201 留给人对照的旧提示词归档（「智能体」页的那块面板）连同表一起删除，
+  接口 `DELETE /agents/:code/prompt-archive` 与字段 `has_prompt_archive`、`prompt_archive` 不再有。还有没处理的
+  归档、需要留底的，升级前到「智能体」页复制保存。
+- **流量与模型调用的编号不是正整数时回 404。** `GET /traffic/:id`、`GET /model-calls/:id` 的编号段写成 `abc`、`0`
+  这类，原来回 400，现在与查无此条同样是 404。
+- **代理不再整笔丢弃大的交换。** 声明长度超过 `proxy.max_request_body_bytes` / `max_response_body_bytes` 的交换
+  原来整笔不采，现在照样采集、消息体截断到上限；流量详情新增 `request_body_truncated_at`、
+  `response_body_truncated_at`（只采了前这么多字节，0 = 采全了）。
 
 ## 从 0.19 升级
 
