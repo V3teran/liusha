@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -74,6 +74,26 @@ describe('ApprovalPanel', () => {
     await user.keyboard('{Escape}')
     await user.click(screen.getByRole('button', { name: '驳回' }))
     expect(screen.getByText(/这次调用不执行.*系统只拦工具和参数都相同的操作.*评估者被驳回时，这条假设记为无定论/)).toBeInTheDocument()
+  })
+
+  it('决定弹层写明决定的是哪一次调用：动作或验证的假设与要做的操作；跨任务列出时还写任务。焦点在理由框里', async () => {
+    const user = userEvent.setup()
+    renderPanel(item(), true)
+    await user.click(screen.getByRole('button', { name: '驳回' }))
+    const dialog = screen.getByRole('dialog', { name: '驳回 H1「删除类请求」' })
+    expect(within(dialog).getByText('任务：测试本地靶机')).toBeInTheDocument()
+    expect(within(dialog).getByText('动作：验证删除接口的鉴权')).toBeInTheDocument()
+    expect(within(dialog).getByText('要做的操作')).toBeInTheDocument()
+    expect(within(dialog).getByText('http://target.local/item/7')).toBeInTheDocument()
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole('textbox')))
+    await user.keyboard('{Escape}')
+
+    // 对话与探索图里任务就是当前页：不再写任务；评估者的申请写它在验证的假设
+    renderPanel(item({ id: 'ap-2', requested_by: 'evaluator', instruction: undefined, statement: '删除接口未鉴权' }))
+    await user.click(screen.getAllByRole('button', { name: '批准' })[1])
+    const approve = screen.getByRole('dialog', { name: '批准 H1「删除类请求」' })
+    expect(within(approve).getByText('验证：删除接口未鉴权')).toBeInTheDocument()
+    expect(within(approve).queryByText(/^任务：/)).toBeNull()
   })
 
   it('批准可以不写批注；驳回必须写理由', async () => {

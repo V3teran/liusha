@@ -111,7 +111,35 @@ export function ApprovalPanel({
       {a.status !== 'pending' && (a.note || a.decided_by || a.status === 'withdrawn') && (
         <p className="whitespace-pre-wrap text-xs text-text-secondary">{decisionLine(a)}</p>
       )}
-      {isActionable(a) && <DecisionButtons approval={a} />}
+      {isActionable(a) && <DecisionButtons approval={a} showTask={showTask} />}
+    </div>
+  )
+}
+
+/**
+ * 决定的是哪一件事，在弹层里再写一遍：弹层盖住了后面那一行，标题只有规则名，同一条规则拦下的几次
+ * 调用分不开。任务只在跨任务列出时写（对话与探索图里任务就是当前页）；纯文本、各占一行，长的截断，
+ * 悬停看全文。
+ */
+export function ApprovalSubject({ approval: a, showTask }: { approval: ApprovalItem; showTask: boolean }) {
+  if (!showTask && !a.instruction && !a.statement) return null
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5 text-xs text-text-secondary">
+      {showTask && (
+        <p className="truncate" title={a.task_goal}>
+          任务：{a.task_goal}
+        </p>
+      )}
+      {a.instruction && (
+        <p className="truncate" title={a.instruction}>
+          动作：{a.instruction}
+        </p>
+      )}
+      {a.statement && (
+        <p className="truncate" title={a.statement}>
+          验证：{a.statement}
+        </p>
+      )}
     </div>
   )
 }
@@ -141,7 +169,7 @@ function OperationList({ operations }: { operations: Operation[] }) {
 }
 
 /** 批准（批注可空）、驳回（理由必填）与连动作一起否决（理由必填，只对执行者的申请成立）。 */
-function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
+function DecisionButtons({ approval: a, showTask }: { approval: ApprovalItem; showTask: boolean }) {
   const decide = useDecideApproval()
   const [open, setOpen] = useState<DecisionKind | null>(null)
   const [note, setNote] = useState('')
@@ -195,6 +223,8 @@ function DecisionButtons({ approval: a }: { approval: ApprovalItem }) {
         error={decide.error ? errorText(decide.error, approving ? '批准失败' : vetoing ? '否决失败' : '驳回失败') : undefined}
         onSubmit={submit}
       >
+        <ApprovalSubject approval={a} showTask={showTask} />
+        {(a.operations?.length ?? 0) > 0 && <OperationList operations={a.operations!} />}
         <label className="flex flex-col gap-1.5 text-xs font-medium text-text-secondary">
           {approving ? '批注（可选）' : vetoing ? '否决理由（必填）' : '驳回理由（必填）'}
           <textarea
