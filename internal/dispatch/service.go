@@ -572,6 +572,11 @@ func (s *Service) HandleMessage(ctx context.Context, conversationID, content str
 	if err != nil {
 		return "", err
 	}
+	// 人的消息同样经实时流推给这个对话的其它订阅者（另一个标签页、另一个人）：不推的话那边要
+	// 刷新才看得见，而紧随其后的回答却推过去了。发出它的那一页按序号去重，重复收到不多显示。
+	if err := s.Publisher.PublishMessage(ctx, conversationID, msg); err != nil {
+		chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("人的消息广播失败（已落库，刷新可见）")
+	}
 	go s.dispatchFollowUp(conversationID, fetched.TaskID, content, attachments, msg.Seq, msg.CreatedAt, sc) //nolint:gosec // G118：分发独立于请求生命周期
 	return "accepted", nil
 }
