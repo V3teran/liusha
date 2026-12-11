@@ -150,7 +150,8 @@ func (e *Engine) buildReActConfigWithMonitoring(
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
 	}
-	if ac != nil {
+	// 规则块说的是哪些调用做之前要先问人：这一轮没有工具，就没有要过门的调用，不拼
+	if ac != nil && len(tools) > 0 {
 		if block := approval.RenderRules(ac.rules); block != "" && systemPrompt != "" {
 			systemPrompt += "\n\n" + block
 		}
@@ -248,12 +249,14 @@ func (e *Engine) registerReActTools(
 }
 
 // executeReActRuntime 执行 ReAct runtime。失败即如实返回错误，动作按失败结束：没有
-// 工具结果就没有可报告的观察，不凭任务目标推测假设充数。
+// 工具结果就没有可报告的观察，不凭任务目标推测假设充数。vetoed 为真是人连动作一起否决之后的
+// 收尾一轮：终稿的叙述写明动作被人否决，而不是「执行完成」。
 func (e *Engine) executeReActRuntime(
 	ctx context.Context,
 	reactRuntime runtime.ReActRuntime,
 	config *runtime.ReActConfig,
 	actionID string,
+	vetoed bool,
 ) (*runtime.ReActResult, error) {
 	e.logger.Info().
 		Str("action_id", actionID).
@@ -273,7 +276,7 @@ func (e *Engine) executeReActRuntime(
 		// 说明留在原文里；取不到的散文终稿原样留着，不被兜底摘要覆盖。
 		round := reasoning.RoundOf(result)
 		if output, ok := outputInText(result.FinalAnswer); ok {
-			round.Summary = outputNarrative(output)
+			round.Summary = outputNarrative(output, vetoed)
 		}
 		e.narrator.Done(ctx, round)
 	}
@@ -433,9 +436,12 @@ func (e *Engine) harvestObservation(
 
 // outputNarrative 把执行协议转成时间线人读叙述：状态 + 观察数 + 总结。
 // 协议原文随 Round.Raw 折叠可查——叙述只在此处发生一次，前端不做协议解释。
-func outputNarrative(o *Output) string {
+func outputNarrative(o *Output, vetoed bool) string {
 	status := "执行完成"
-	if o.Status == "failed" {
+	switch {
+	case vetoed:
+		status = "动作被人否决，交回已经查明的事实"
+	case o.Status == "failed":
 		status = "执行失败"
 	}
 	head := fmt.Sprintf("%s · %d 条观察", status, len(o.Observations))

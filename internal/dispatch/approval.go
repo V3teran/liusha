@@ -22,14 +22,17 @@ import (
 
 // DecideApproval 落定人对一次审批的决定（见 explorationgraph.DecideApprovalTx），返回决定后的
 // 审批。人对一个操作的决定在本任务里作数：同一个操作的别的申请（两个动作卡在同一个操作上）一并
-// 落定，不再问第二遍（见 explorationgraph.SettledTogether）。任务已结束返回 task.ErrNotActive；
-// 审批不存在返回 approval.ErrNotFound；已决定或已收回返回 approval.ErrSettled。
-func (s *Service) DecideApproval(ctx context.Context, taskID, approvalID string, approve bool, by, note string) (approval.Request, error) {
-	note, err := approval.NormalizeNote(note)
+// 落定，不再问第二遍（见 explorationgraph.SettledTogether）——连动作一起否决只落在人看着的这一
+// 次申请上，一并落定的那几个只驳回调用，它们的动作照常做完。任务已结束返回 task.ErrNotActive；
+// 审批不存在返回 approval.ErrNotFound；已决定或已收回返回 approval.ErrSettled；连动作一起否决
+// 用在了批准或假设的申请上返回 approval.ErrVetoNotAllowed。
+func (s *Service) DecideApproval(ctx context.Context, taskID, approvalID string, d approval.Decision) (approval.Request, error) {
+	note, err := approval.NormalizeNote(d.Note)
 	if err != nil {
 		return approval.Request{}, err
 	}
-	if !approve && note == "" {
+	d.Note = note
+	if !d.Approve && note == "" {
 		return approval.Request{}, approval.ErrNoteRequired
 	}
 	var decided approval.Request
@@ -37,7 +40,6 @@ func (s *Service) DecideApproval(ctx context.Context, taskID, approvalID string,
 		if _, err := task.LockActive(ctx, tx, taskID); err != nil {
 			return nil, err
 		}
-		d := explorationgraph.ApprovalDecision{Approve: approve, By: by, Note: note}
 		r, err := explorationgraph.DecideApprovalTx(ctx, tx, taskID, approvalID, d)
 		if err != nil {
 			return nil, err
@@ -48,16 +50,20 @@ func (s *Service) DecideApproval(ctx context.Context, taskID, approvalID string,
 			return nil, err
 		}
 		op, content := conversation.SteeringApprovalRejected, note
-		if approve {
+		fields := map[string]any{"approval_id": r.ID, "rule_code": r.RuleCode}
+		if d.Approve {
 			op = conversation.SteeringApprovalApproved
 			if content == "" {
 				content = "批准（" + r.RuleCode + "「" + r.RuleName + "」）"
 			}
 		}
+		if r.VetoAction {
+			fields["veto_action"] = true
+		}
 		if together > 0 {
 			content += fmt.Sprintf("（同一操作的另外 %d 个申请一并处理）", together)
 		}
-		return s.receipt(ctx, tx, convID, content, op, map[string]any{"approval_id": r.ID, "rule_code": r.RuleCode})
+		return s.receipt(ctx, tx, convID, content, op, fields)
 	})
 	if err != nil {
 		return approval.Request{}, err
@@ -68,8 +74,9 @@ func (s *Service) DecideApproval(ctx context.Context, taskID, approvalID string,
 
 // decideTogether 在同一事务里落定随这次决定一并落定的申请，返回落定了几个。任务行已锁：本任务的
 // 决定都排在这把锁后面，此刻读到的（连接池上已提交的）审批不会被别的决定改动；刚落定的这一次还没
-// 提交，单独补进来。期间已被收回的跳过。
-func (s *Service) decideTogether(ctx context.Context, tx pgx.Tx, decided approval.Request, d explorationgraph.ApprovalDecision) (int, error) {
+// 提交，单独补进来。期间已被收回的跳过。一并落定的申请不连动作一起否决：人否决的是他看着的
+// 那一个动作，其余的动作只被告知这个操作不能做。
+func (s *Service) decideTogether(ctx context.Context, tx pgx.Tx, decided approval.Request, d approval.Decision) (int, error) {
 	if s.Approvals == nil {
 		return 0, nil
 	}
@@ -87,9 +94,10 @@ func (s *Service) decideTogether(ctx context.Context, tx pgx.Tx, decided approva
 			pending = append(pending, r)
 		}
 	}
+	d.VetoAction = false
 	n := 0
 	for id, approve := range explorationgraph.SettledTogether(decided, history, pending) {
-		_, err := explorationgraph.DecideApprovalTx(ctx, tx, decided.TaskID, id, explorationgraph.ApprovalDecision{
+		_, err := explorationgraph.DecideApprovalTx(ctx, tx, decided.TaskID, id, approval.Decision{
 			Approve: approve, By: d.By, Note: d.Note,
 		})
 		if errors.Is(err, approval.ErrSettled) {

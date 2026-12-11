@@ -66,14 +66,14 @@ describe('ApprovalPanel', () => {
     expect(screen.getByRole('link', { name: '测试本地靶机' })).toHaveAttribute('href', '/conversations/direct?conversation=c-1')
   })
 
-  it('批准与驳回的说明：批准后系统先执行这一次调用、同样的操作不再问；驳回后不执行、评估者被驳回时记为无定论', async () => {
+  it('批准与驳回的说明：批准后系统先执行这一次调用、同样的操作不再问；驳回后不执行、写明系统拦得住的范围，评估者被驳回时记为无定论', async () => {
     const user = userEvent.setup()
     renderPanel(item())
     await user.click(screen.getByRole('button', { name: '批准' }))
     expect(screen.getByText(/系统执行这次调用，智能体接着做/)).toBeInTheDocument()
     await user.keyboard('{Escape}')
     await user.click(screen.getByRole('button', { name: '驳回' }))
-    expect(screen.getByText(/这次调用不执行.*评估者被驳回时，这条假设记为无定论/)).toBeInTheDocument()
+    expect(screen.getByText(/这次调用不执行.*系统只拦工具和参数都相同的操作.*评估者被驳回时，这条假设记为无定论/)).toBeInTheDocument()
   })
 
   it('批准可以不写批注；驳回必须写理由', async () => {
@@ -84,11 +84,34 @@ describe('ApprovalPanel', () => {
     expect(reject).toBeDisabled()
     await user.type(screen.getByRole('textbox'), '不允许改生产数据')
     await user.click(reject)
-    await waitFor(() => expect(mDecide).toHaveBeenCalledWith('ap-1', 'reject', '不允许改生产数据'))
+    await waitFor(() => expect(mDecide).toHaveBeenCalledWith('ap-1', 'reject', '不允许改生产数据', false))
 
     await user.click(screen.getByRole('button', { name: '批准' }))
     await user.click(screen.getByRole('button', { name: '确认批准' }))
-    await waitFor(() => expect(mDecide).toHaveBeenCalledWith('ap-1', 'approve', ''))
+    await waitFor(() => expect(mDecide).toHaveBeenCalledWith('ap-1', 'approve', '', false))
+  })
+
+  it('连动作一起否决（只对执行者的申请给）：理由必填，提交的是驳回加上否决动作', async () => {
+    const user = userEvent.setup()
+    renderPanel(item())
+    await user.click(screen.getByRole('button', { name: '否决动作' }))
+    expect(screen.getByText(/这个动作整个不做.*智能体只把已经查明的事实交回来/)).toBeInTheDocument()
+    const veto = screen.getByRole('button', { name: '确认否决' })
+    expect(veto).toBeDisabled()
+    await user.type(screen.getByRole('textbox'), '这个数据一律不动')
+    await user.click(veto)
+    await waitFor(() => expect(mDecide).toHaveBeenCalledWith('ap-1', 'reject', '这个数据一律不动', true))
+
+    // 评估者的申请驳回后本来就落为无定论：没有「否决动作」
+    renderPanel(item({ id: 'ap-2', requested_by: 'evaluator', statement: '删除接口未鉴权', instruction: undefined }))
+    expect(screen.getAllByRole('button', { name: '驳回' })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: '否决动作' })).toHaveLength(1)
+  })
+
+  it('连动作一起否决之后，记录写明驳回并否决动作', () => {
+    renderPanel(item({ status: 'rejected', veto_action: true, note: '这个动作不要做', decided_by: 'user:admin', decided_at: '2026-12-05T08:05:00Z' }))
+    expect(screen.getByText(/^admin 驳回并否决动作于 .+：这个动作不要做$/)).toBeInTheDocument()
+    expect(screen.getByText('已驳回')).toBeInTheDocument()
   })
 
   it('驳回写了一半的理由不串用：关掉弹层再点批准，批注是空的，也不能拿它顶替必填的驳回理由', async () => {
@@ -103,7 +126,7 @@ describe('ApprovalPanel', () => {
     const approveNote = screen.getByRole('textbox')
     expect(approveNote).toHaveValue('')
     await user.click(screen.getByRole('button', { name: '确认批准' }))
-    await waitFor(() => expect(mDecide).toHaveBeenCalledWith('ap-1', 'approve', ''))
+    await waitFor(() => expect(mDecide).toHaveBeenCalledWith('ap-1', 'approve', '', false))
   })
 
   it('决定的记录写明谁批准或驳回、何时、批注或理由（决定人不带 user: 前缀）；收回没有决定人，只写时刻', () => {

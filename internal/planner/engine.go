@@ -245,7 +245,7 @@ type PlanningContext struct {
 	FailedActions     []explorationgraph.Node      // 失败的 Action
 	AbortedActions    []explorationgraph.Node      // 已中止的 Action（任务收口或目标调整时未执行完；无对错判断，相关的可重提）
 	RejectedActions   []explorationgraph.Node      // 已否决的 Action（监察者或用户判定不该做；含原因与否决方，禁止等效重提）
-	RejectedCalls     []approval.Request           // 人驳回的调用（比中审批规则、被驳回且仍然作数的；动作照常做完，不再安排需要它或等效操作的动作）
+	RejectedCalls     []approval.Request           // 人驳回的调用（比中审批规则、被驳回且仍然作数的，只带仍被驳回的操作）
 	RefutedHypotheses []RefutedHypothesis          // 已被复现门证伪的假设（含反驳原因，防止复读）
 	// InconclusiveHypotheses 是没被检验就出圈的假设（含原因，人不允许复现的不得原方向重提）
 	InconclusiveHypotheses []InconclusiveHypothesis

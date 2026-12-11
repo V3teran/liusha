@@ -49,6 +49,7 @@ export interface TimelineEventMeta {
   action_id: string // steering/action_*：被指派或否决的动作
   approval_id: string // approval：审批 ID（状态按它现取）；steering/approval_*：被决定的审批
   rule_code: string // approval / steering/approval_*：引用的审批规则编号
+  veto_action?: boolean // steering/approval_rejected：人驳回时连动作一起否决了
 }
 
 /**

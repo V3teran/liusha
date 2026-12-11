@@ -145,7 +145,7 @@ func Columns(alias string) string {
 		p = alias + "."
 	}
 	cols := []string{"id", "task_id", "node_id", "requested_by", "rule_code", "rule_name", "reason", "call", "operations",
-		"status", "note", "decided_by", "decided_at", "resumed_at", "created_at"}
+		"status", "note", "veto_action", "decided_by", "decided_at", "resumed_at", "created_at"}
 	for i, c := range cols {
 		cols[i] = p + c
 	}
@@ -157,7 +157,7 @@ func Columns(alias string) string {
 func ScanInto(r *Request) (dest []any, decode func() error) {
 	var call, ops []byte
 	dest = []any{&r.ID, &r.TaskID, &r.NodeID, &r.RequestedBy, &r.RuleCode, &r.RuleName, &r.Reason, &call, &ops,
-		&r.Status, &r.Note, &r.DecidedBy, &r.DecidedAt, &r.ResumedAt, &r.CreatedAt}
+		&r.Status, &r.Note, &r.VetoAction, &r.DecidedBy, &r.DecidedAt, &r.ResumedAt, &r.CreatedAt}
 	return dest, func() error {
 		if err := json.Unmarshal(call, &r.Call); err != nil {
 			return fmt.Errorf("审批 %s 的调用无法解析: %w", r.ID, err)

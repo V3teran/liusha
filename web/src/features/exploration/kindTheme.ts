@@ -275,9 +275,11 @@ export function approvalMark(node: GraphNode): ApprovalMarkState | null {
   return status === 'approved' || status === 'rejected' ? status : null
 }
 
-/** 人驳回之后这次调用的去向：执行者跳过它、做完动作的其余部分；评估者少了验证要的一步，假设记为无定论。 */
+/** 人驳回之后这次调用的去向：执行者跳过它、做完动作的其余部分（连动作一起否决的，其余步骤也不做，智能体
+ *  只交回已经查明的事实）；评估者少了验证要的一步，假设记为无定论。 */
 function rejectedConsequence(a?: ApprovalRecord): string {
-  return a?.requested_by === 'evaluator' ? '这次调用不执行，这条假设记为无定论' : '这次调用不执行，动作的其余部分照做'
+  if (a?.requested_by === 'evaluator') return '这次调用不执行，这条假设记为无定论'
+  return a?.veto_action ? '动作被否决，其余步骤不做，智能体只交回已经查明的事实' : '这次调用不执行，动作的其余部分照做'
 }
 
 /**

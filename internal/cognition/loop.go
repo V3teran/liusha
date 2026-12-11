@@ -581,6 +581,7 @@ func (d *Deps) buildEvaluatorAgent(
 		WithScenario(d.Scenario).
 		WithConstraints(d.Constraints).
 		WithApprovalRules(d.ApprovalRules).
+		WithApprovals(gate.Approvals).
 		WithComplexity(cfg.Complexity).
 		WithMaxIterations(cfg.MaxIterations).
 		WithContextRatio(d.ContextRatios.Evaluator).

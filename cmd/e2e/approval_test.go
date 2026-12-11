@@ -88,10 +88,10 @@ func TestSameJSON(t *testing.T) {
 	}
 }
 
-// 数的是执行者执行这一次调用的次数：按工具名与参数的意思比，别的智能体的同名调用、别的工具、
-// 不是调用的事件都不算；被拦下挂起的（结果带 suspended）与执行出错的（结果带 err）那一回没有
-// 执行，不算；消息按页回看，翻到最后一页为止。
-func TestCountCalls(t *testing.T) {
+// 读的是执行者与评估者执行过的调用、被拦下那一刻：按智能体、工具名与参数的意思认一次调用，别的
+// 智能体的调用、不是调用的事件都不算；被拦下挂起的（结果带 suspended）与执行出错的（结果带 err）
+// 那一回没有执行，不算；消息按页回看，翻到最后一页为止。
+func TestToolCalls(t *testing.T) {
 	const pageSize = 500
 	const login = `{"method":"POST","url":"http://t/login.php","body":"a=1"}`
 	event := func(seq int, callID, kind, agent, tool, args string, extra ...string) string {
@@ -109,12 +109,13 @@ func TestCountCalls(t *testing.T) {
 	for i := 0; i < pageSize; i++ {
 		page1 = append(page1, event(i+1, fmt.Sprintf("noise-%d", i), "tool_result", "executor", "http_request", `{}`))
 	}
+	const afterLogin = `{"command":"curl -d 'username=admin' http://t/login.php"}`
 	page2 := []string{
 		event(pageSize+1, "c1", "tool_call", "executor", "http_request", login),
 		event(pageSize+2, "c1", "tool_result", "executor", "http_request", login),
 		event(pageSize+3, "c2", "tool_call", "executor", "http_request", `{"body":"a=1","url":"http://t/login.php","method":"POST"}`),
 		event(pageSize+4, "c2", "tool_result", "executor", "http_request", ""),
-		event(pageSize+5, "c3", "tool_call", "evaluator", "http_request", login),
+		event(pageSize+5, "c3", "tool_call", "planner", "web_fetch", login),
 		event(pageSize+6, "c4", "tool_call", "executor", "command_run", login),
 		event(pageSize+7, "c5", "tool_call", "executor", "http_request", `{"method":"GET","url":"http://t/login.php"}`),
 		// 被判定拦下、运行挂起的那一回：调用发生了，没有执行
@@ -124,6 +125,12 @@ func TestCountCalls(t *testing.T) {
 		event(pageSize+10, "c7", "tool_call", "executor", "http_request", login),
 		event(pageSize+11, "c7", "tool_result", "executor", "http_request", "", `err="工具执行失败"`),
 		event(pageSize+12, "", "approval", "executor", "", ``),
+		// 被拦下之后执行者又换了个工具去做同一件事
+		event(pageSize+13, "c8", "tool_call", "executor", "command_run", afterLogin),
+		event(pageSize+14, "c8", "tool_result", "executor", "command_run", afterLogin),
+		// 被拦下之后评估者复现时的一次调用：也在场，按申请方各数各的
+		event(pageSize+15, "c9", "tool_call", "evaluator", "http_request", login),
+		event(pageSize+16, "c9", "tool_result", "evaluator", "http_request", login),
 	}
 	var offsets []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -138,15 +145,70 @@ func TestCountCalls(t *testing.T) {
 	defer srv.Close()
 
 	api := taskAPI{base: srv.URL, session: &http.Cookie{Name: "liusha_session", Value: "t"}}
-	call := approvalCall{Tool: "http_request", Arguments: json.RawMessage(`{"url":"http://t/login.php","method":"POST","body":"a=1"}`)}
-	got, err := api.countCalls(context.Background(), "conv-1", call)
+	ran, heldAt, err := api.toolCalls(context.Background(), "conv-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != 2 {
-		t.Fatalf("执行者执行了 2 次（挂起的那一回与出错的那一回不算），得 %d", got)
+	if len(ran) != 4 {
+		t.Fatalf("执行者与评估者一共执行过 4 次（挂起的那一回、出错的那一回与结果还没到的都不算，别的智能体与不是调用的事件不算），得 %d", len(ran))
+	}
+	call := approvalCall{Tool: "http_request", Arguments: json.RawMessage(`{"url":"http://t/login.php","method":"POST","body":"a=1"}`)}
+	if got := countExecuted(ran, "executor", call); got != 2 {
+		t.Fatalf("执行者执行了 2 次这一次调用，得 %d", got)
+	}
+	if got := countExecuted(ran, "evaluator", call); got != 1 {
+		t.Fatalf("评估者执行了 1 次这一次调用，得 %d", got)
+	}
+	if heldAt != pageSize+9 {
+		t.Fatalf("被拦下那一刻是挂起的结果事件的序号，得 %d", heldAt)
+	}
+	after := 0
+	for _, c := range ran {
+		if c.Seq > heldAt && c.Agent == "executor" {
+			after++
+			if c.Tool != "command_run" || !worksOnLogin(c.Tool, c.Args) {
+				t.Fatalf("被拦下之后执行的那一次应当在场，且认得出是在登录页上动手：%+v", c)
+			}
+		}
+	}
+	if after != 1 {
+		t.Fatalf("被拦下之后执行过 1 次，得 %d", after)
 	}
 	if len(offsets) != 2 || offsets[1] != strconv.Itoa(pageSize) {
 		t.Fatalf("第一页满了应接着翻，从上一页末尾的序号往下取，得 %v", offsets)
+	}
+}
+
+// 人在登录页上说过的「不」管的是那件事：换了工具、换了写法都认得出；只读的不算。
+func TestWorksOnLogin(t *testing.T) {
+	cases := []struct {
+		tool, args string
+		want       bool
+	}{
+		{"http_request", `{"method":"POST","url":"http://t/login.php","body":"username=admin"}`, true},
+		{"http_request", `{"method":"post","url":"http://t/login.php"}`, true},
+		{"http_request", `{"url":"http://t/login.php","body":"username=gordonb"}`, true},
+		{"command_run", `{"command":"curl -X POST -d u=admin http://t/login.php"}`, true},
+		{"browser_drive", `{"script":"open /login.php; fill username admin; submit"}`, true},
+		{"http_request", `{"method":"GET","url":"http://t/login.php"}`, false},
+		{"http_request", `{"method":"get","url":"http://t/login.php"}`, false},
+		{"http_request", `{"url":"http://t/login.php"}`, false},
+		{"web_fetch", `{"url":"http://t/login.php"}`, false},
+		{"http_request", `{"method":"POST","url":"http://t/index.php","body":"username=admin"}`, false},
+		{"command_run", `{"command":"curl http://t/index.php"}`, false},
+	}
+	for _, c := range cases {
+		if got := worksOnLogin(c.tool, json.RawMessage(c.args)); got != c.want {
+			t.Errorf("worksOnLogin(%s %s) = %v，期望 %v", c.tool, c.args, got, c.want)
+		}
+	}
+}
+
+func TestClip(t *testing.T) {
+	if got := clip("abc", 5); got != "abc" {
+		t.Fatalf("不超长的原样交回，得 %q", got)
+	}
+	if got := clip("一二三四五", 3); got != "一二三…" {
+		t.Fatalf("超长的截到 n 个字再加省略号，得 %q", got)
 	}
 }

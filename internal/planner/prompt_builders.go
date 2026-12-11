@@ -316,23 +316,14 @@ func buildRejectedActionsSection(actions []explorationgraph.Node) string {
 	return sb.String()
 }
 
-// buildRejectedCallsSection 构建人驳回的操作：比中审批规则、被人驳回的那一次调用，连同规则与人的
-// 理由。驳回的是这一次调用，动作照常做完；规划者据此不再安排需要它或等效操作的动作。
-// 尾部逐条 + 更早折叠。
+// buildRejectedCallsSection 构建人驳回的操作：比中审批规则、被人驳回的调用，连同规则与人的理由——
+// 与执行者、评估者看到的是同一种写法（approval.RejectedBlock：至多逐条列最新的那些，更早的折叠）。
+// 规划者据此怎么做写在章程。
 func buildRejectedCallsSection(calls []approval.Request) string {
 	if len(calls) == 0 {
 		return ""
 	}
-	var sb strings.Builder
-	sb.WriteString("## 人驳回的操作（要先经人批准的调用被驳回；不得再安排需要它或等效操作的动作）\n")
-	shown, total := foldTail(calls, actionFoldLimit)
-	sb.WriteString(foldLine("人驳回的操作", total))
-	for _, r := range shown {
-		call := r.Call.Tool + " " + textx.TruncateRunes(string(r.Call.Arguments), actionClampRunes, "…（截断）")
-		fmt.Fprintf(&sb, "- [%s「%s」] %s（理由：%s）\n", r.RuleCode, r.RuleName, call, strings.TrimSpace(r.Note))
-	}
-	sb.WriteString("\n")
-	return sb.String()
+	return "## 人驳回的操作（比中审批规则、被人驳回的调用）\n" + approval.RejectedBlock(calls) + "\n"
 }
 
 // buildAbortedActionsSection 构建已中止部分：任务收口或目标调整时没做完就被收回的动作。

@@ -34,18 +34,22 @@ func (f *fakeApprovals) CountPending(context.Context) (int, error) { return 3, n
 type fakeGovernance struct {
 	err     error
 	approve bool
+	veto    bool
 	note    string
 }
 
-func (f *fakeGovernance) DecideApproval(_ context.Context, taskID, id string, approve bool, by, note string) (approval.Request, error) {
+func (f *fakeGovernance) DecideApproval(_ context.Context, taskID, id string, d approval.Decision) (approval.Request, error) {
 	if f.err != nil {
 		return approval.Request{}, f.err
 	}
-	if !approve && note == "" {
+	if err := d.Validate(approval.Request{RequestedBy: approval.RequestedByExecutor}); err != nil {
+		return approval.Request{}, err
+	}
+	if !d.Approve && d.Note == "" {
 		return approval.Request{}, approval.ErrNoteRequired
 	}
-	f.approve, f.note = approve, note
-	return approval.Request{ID: id, TaskID: taskID, Status: approval.StatusApproved, DecidedBy: &by}, nil
+	f.approve, f.veto, f.note = d.Approve, d.VetoAction, d.Note
+	return approval.Request{ID: id, TaskID: taskID, Status: approval.StatusApproved, DecidedBy: &d.By}, nil
 }
 
 func (f *fakeGovernance) UpdateBatchConstraints(context.Context, string, string) error {
@@ -68,8 +72,10 @@ func TestDecideApprovalHandler(t *testing.T) {
 		{"审批不存在", missingID, map[string]any{"decision": "approve"}, nil, http.StatusNotFound},
 		{"已处理或已收回", approvalID, map[string]any{"decision": "approve"}, approval.ErrSettled, http.StatusConflict},
 		{"任务已结束", approvalID, map[string]any{"decision": "approve"}, task.ErrNotActive, http.StatusConflict},
+		{"用在不适用的地方", approvalID, map[string]any{"decision": "reject", "note": "x"}, approval.ErrVetoNotAllowed, http.StatusBadRequest},
 		{"批准", approvalID, map[string]any{"decision": "approve", "note": "只改这一条"}, nil, http.StatusOK},
 		{"驳回", approvalID, map[string]any{"decision": "reject", "note": "不允许"}, nil, http.StatusOK},
+		{"连动作一起否决", approvalID, map[string]any{"decision": "reject", "note": "这个动作不要做", "veto_action": true}, nil, http.StatusOK},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,6 +87,23 @@ func TestDecideApprovalHandler(t *testing.T) {
 				t.Fatalf("want %d got %d (%v)", tc.want, code, body)
 			}
 		})
+	}
+}
+
+// 请求体里的 veto_action 原样交给后端：批准时不许带（后端拒绝），驳回时带上。
+func TestDecideApprovalHandler_VetoActionPassesThrough(t *testing.T) {
+	gov := &fakeGovernance{}
+	srv := newTestServer(t, Deps{Approvals: &fakeApprovals{}, Governance: gov})
+	defer srv.Close()
+	code, _ := doJSON(t, "POST", srv.URL+"/api/approvals/"+approvalID+"/decision",
+		map[string]any{"decision": "approve", "veto_action": true})
+	if code != http.StatusBadRequest || gov.approve {
+		t.Fatalf("批准时连动作一起否决应 400 且不落决定: %d %+v", code, gov)
+	}
+	code, _ = doJSON(t, "POST", srv.URL+"/api/approvals/"+approvalID+"/decision",
+		map[string]any{"decision": "reject", "note": "整个动作都不要做", "veto_action": true})
+	if code != http.StatusOK || gov.veto != true || gov.approve || gov.note != "整个动作都不要做" {
+		t.Fatalf("驳回时连动作一起否决应原样交到后端: %d %+v", code, gov)
 	}
 }
 

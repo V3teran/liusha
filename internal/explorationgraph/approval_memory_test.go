@@ -56,7 +56,7 @@ func TestTakeDecision_MemoryRequiresHoldingTheAction(t *testing.T) {
 	_, err = store.SuspendAction(ctx, revTask, "a1", "run-1", testDraft(`{"id":7}`, nil))
 	assert.ErrorIs(t, err, ErrActionNotHeld, "已不由本 run 持有的动作不能再挂起")
 
-	require.NoError(t, store.DecideApprovalInMemory(ctx, req.ID, ApprovalDecision{Approve: true, By: "user:admin", Note: "只改这一条"}))
+	require.NoError(t, store.DecideApprovalInMemory(ctx, req.ID, approval.Decision{Approve: true, By: "user:admin", Note: "只改这一条"}))
 
 	// 动作回到待执行、还没被认领：没有 run 持有它
 	res, err := store.TakeDecision(ctx, revTask, "a1", "run-1")
@@ -125,7 +125,7 @@ func TestSuspendVerification_Memory(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, res, "人还没决定、假设不在待验证：取不到")
 
-	require.NoError(t, store.DecideApprovalInMemory(ctx, req.ID, ApprovalDecision{Approve: true, By: "user:admin"}))
+	require.NoError(t, store.DecideApprovalInMemory(ctx, req.ID, approval.Decision{Approve: true, By: "user:admin"}))
 	n, err = store.GetNode(ctx, "h1")
 	require.NoError(t, err)
 	assert.True(t, n.HasVerificationStatus(VerificationPending), "批准：回到待验证")
@@ -137,7 +137,7 @@ func TestSuspendVerification_Memory(t *testing.T) {
 
 	rej, err := store.SuspendVerification(ctx, revTask, "h2", testDraft(`{"id":2}`, nil))
 	require.NoError(t, err)
-	require.NoError(t, store.DecideApprovalInMemory(ctx, rej.ID, ApprovalDecision{By: "user:admin", Note: "不允许"}))
+	require.NoError(t, store.DecideApprovalInMemory(ctx, rej.ID, approval.Decision{By: "user:admin", Note: "不允许"}))
 	n, err = store.GetNode(ctx, "h2")
 	require.NoError(t, err)
 	assert.True(t, n.HasVerificationStatus(VerificationInconclusive), "驳回：主张没被检验，不是被证伪")
@@ -233,8 +233,8 @@ func TestDecideApprovalInMemory_GuardsLikePostgres(t *testing.T) {
 	req, err := store.SuspendAction(ctx, revTask, "a1", "run-1", testDraft(`{"id":1}`, json.RawMessage(`{"v":1}`)))
 	require.NoError(t, err)
 
-	require.NoError(t, store.DecideApprovalInMemory(ctx, req.ID, ApprovalDecision{Approve: true}))
-	err = store.DecideApprovalInMemory(ctx, req.ID, ApprovalDecision{Approve: false, Note: "反悔"})
+	require.NoError(t, store.DecideApprovalInMemory(ctx, req.ID, approval.Decision{Approve: true}))
+	err = store.DecideApprovalInMemory(ctx, req.ID, approval.Decision{Approve: false, Note: "反悔"})
 	require.ErrorIs(t, err, approval.ErrSettled, "决定过的不能再决定")
 	got, err := store.Approval(ctx, req.ID)
 	require.NoError(t, err)
@@ -252,7 +252,7 @@ func TestDecideApprovalInMemory_GuardsLikePostgres(t *testing.T) {
 	got, err = store.Approval(ctx, second.ID)
 	require.NoError(t, err)
 	assert.Equal(t, approval.StatusWithdrawn, got.Status, "节点离开待批准，审批随之收回")
-	err = store.DecideApprovalInMemory(ctx, second.ID, ApprovalDecision{Approve: true})
+	err = store.DecideApprovalInMemory(ctx, second.ID, approval.Decision{Approve: true})
 	require.ErrorIs(t, err, approval.ErrSettled, "已收回的不能再批准")
 	n, err := store.GetNode(ctx, "a1")
 	require.NoError(t, err)

@@ -127,12 +127,12 @@ export function useRestoreApprovalRule() {
 
 // 一次决定落定之后要刷新的查询：审批本身（收件箱、角标、时间线卡片、探索图节点上的留痕），连同
 // 它改动的东西——任务（停驻的任务被唤醒）、对话列表与时间线、探索图、概览。逐条批准与批准所选
-// 都走这一个 mutation，刷新的范围只有这一处。
+// 都走这一个 mutation，刷新的范围只有这一处。连动作一起否决（vetoAction，只对执行者的申请成立）也走它。
 export function useDecideApproval() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, decision, note }: { id: string; decision: 'approve' | 'reject'; note: string }) =>
-      decideApproval(id, decision, note),
+    mutationFn: ({ id, decision, note, vetoAction }: { id: string; decision: 'approve' | 'reject'; note: string; vetoAction: boolean }) =>
+      decideApproval(id, decision, note, vetoAction),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: APPROVALS_KEY })
       void qc.invalidateQueries({ queryKey: ['tasks'] })

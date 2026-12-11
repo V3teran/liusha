@@ -149,7 +149,7 @@ func TestScreenPrerun_AskThenApproved(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ops, req.Operations)
 
-	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), req.ID, explorationgraph.ApprovalDecision{Approve: true}))
+	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), req.ID, approval.Decision{Approve: true}))
 	require.True(t, f.node(t, id).HasVerificationStatus(explorationgraph.VerificationPending))
 
 	f.verify(t, id)
@@ -172,7 +172,7 @@ func TestScreenPrerun_DeniedSettlesInconclusive(t *testing.T) {
 	f.verify(t, first)
 	require.Len(t, f.notified, 1)
 	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), f.notified[0].ID,
-		explorationgraph.ApprovalDecision{Note: "不允许改数据"}))
+		approval.Decision{Note: "不允许改数据"}))
 	assert.True(t, f.node(t, first).HasVerificationStatus(explorationgraph.VerificationInconclusive))
 
 	second := f.hypothesis(t, "h-2", "改名接口可越权修改他人资料")
@@ -220,7 +220,7 @@ func TestJudgeSuspension_ResumesFromCheckpoint(t *testing.T) {
 	assert.Equal(t, "command_run", req.Call.Tool)
 	assert.Equal(t, ops, req.Operations)
 
-	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), req.ID, explorationgraph.ApprovalDecision{Approve: true, Note: "只删测试数据"}))
+	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), req.ID, approval.Decision{Approve: true, Note: "只删测试数据"}))
 	f.verify(t, id)
 	require.Len(t, f.judge.inputs, 2)
 	resume := f.judge.resumes[1]
@@ -248,7 +248,7 @@ func TestJudgeSuspension_DecisionSurvivesUnreadableRules(t *testing.T) {
 	f.verify(t, id)
 	require.Len(t, f.notified, 1)
 	req := f.notified[0]
-	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), req.ID, explorationgraph.ApprovalDecision{Approve: true}))
+	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), req.ID, approval.Decision{Approve: true}))
 
 	f.rulesErr = errors.New("配置库不可达")
 	node, err := f.graph.GetNode(context.Background(), id)

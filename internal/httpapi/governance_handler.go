@@ -63,7 +63,7 @@ type ApprovalsAPI interface {
 // GovernanceAPI 落定人对审批的决定、改写批次约束（*dispatch.Service 满足）：与运行中引导同一
 // 写法——锁任务行、连同时间线回执一个事务，提交后唤醒没有在跑的任务。
 type GovernanceAPI interface {
-	DecideApproval(ctx context.Context, taskID, approvalID string, approve bool, by, note string) (approval.Request, error)
+	DecideApproval(ctx context.Context, taskID, approvalID string, d approval.Decision) (approval.Request, error)
 	UpdateBatchConstraints(ctx context.Context, assignmentID, text string) error
 }
 
@@ -423,10 +423,13 @@ func getApprovalHandler(api ApprovalsAPI) gin.HandlerFunc {
 	}
 }
 
-// decisionBody 是人对一次审批的决定：approve 批准（批注可空），reject 驳回（理由必填）。
+// decisionBody 是人对一次审批的决定：decision 为 approve（批注可空）或 reject（理由必填）；
+// veto_action 为真时连动作一起否决——只对执行者的申请成立（这个操作在本任务里不再执行，动作的
+// 其余部分也不做）。
 type decisionBody struct {
-	Decision string `json:"decision"`
-	Note     string `json:"note"`
+	Decision   string `json:"decision"`
+	Note       string `json:"note"`
+	VetoAction bool   `json:"veto_action"`
 }
 
 func decideApprovalHandler(api ApprovalsAPI, gov GovernanceAPI, aud TaskAudit) gin.HandlerFunc {
@@ -455,9 +458,10 @@ func decideApprovalHandler(api ApprovalsAPI, gov GovernanceAPI, aud TaskAudit) g
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		decided, err := gov.DecideApproval(ctx, it.TaskID, it.ID, approve, actorName(c), b.Note)
+		d := approval.Decision{Approve: approve, VetoAction: b.VetoAction, By: actorName(c), Note: b.Note}
+		decided, err := gov.DecideApproval(ctx, it.TaskID, it.ID, d)
 		switch {
-		case errors.Is(err, approval.ErrNoteRequired), errors.Is(err, approval.ErrInvalid):
+		case errors.Is(err, approval.ErrNoteRequired), errors.Is(err, approval.ErrInvalid), errors.Is(err, approval.ErrVetoNotAllowed):
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		case errors.Is(err, approval.ErrNotFound):
@@ -479,6 +483,7 @@ func decideApprovalHandler(api ApprovalsAPI, gov GovernanceAPI, aud TaskAudit) g
 		}
 		appendOpAudit(c, aud, action, "approval", decided.ID, gin.H{
 			"task_id": decided.TaskID, "rule_code": decided.RuleCode, "requested_by": decided.RequestedBy, "note": decided.Note,
+			"veto_action": decided.VetoAction,
 		})
 		c.JSON(http.StatusOK, gin.H{"approval": decided})
 	}

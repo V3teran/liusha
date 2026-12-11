@@ -312,6 +312,10 @@ func (a *Agent) loopFailure(err error, phase string) error {
 	return nil
 }
 
+// graphWriteTimeout 是执行收尾时写图的时间上限：落图用独立短时 ctx（见 executeAction）——run 被打断时
+// 执行期 ctx 已取消，拿它写图必然失败。
+const graphWriteTimeout = 10 * time.Second
+
 // executeAction 执行单个 Action
 func (a *Agent) executeAction(
 	ctx context.Context,
@@ -337,13 +341,18 @@ func (a *Agent) executeAction(
 	untrack()
 
 	// 落图用独立短时 ctx：run 被打断时执行期 ctx 已取消，用它写图必然失败。
-	markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), graphWriteTimeout)
 	defer cancel()
 
 	// 动作在执行途中被收回（否决、任务收口、被新 run 回收）：外部决定已落图，放弃本次
 	// 结果，不改写动作状态，也不算执行失败。
 	if errors.Is(execErr, ErrActionRevoked) {
 		a.logger.Info().Str("action_id", action.ID).Err(execErr).Msg("动作已被收回，放弃本次执行结果")
+		return nil
+	}
+
+	// 人连动作一起否决：动作已在引擎里以否决结束（收尾一轮无论怎么收场），这里不再结束
+	if outcome == OutcomeRejected {
 		return nil
 	}
 

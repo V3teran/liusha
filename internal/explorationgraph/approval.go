@@ -25,9 +25,10 @@ const InconclusiveNotApproved = "not_approved"
 // ApprovalID 返回动作或假设最近一次审批的 ID（没有为空）。
 func (n *Node) ApprovalID() string { return metadataString(n.Metadata, metaApprovalID) }
 
-// Reviewed 报告动作是否经人审过、还没做完：带着审批 ID、不在待批准，也没有结束——待批准的
-// 动作只有人的决定（批准或驳回）能迁回待执行，执行者从断点继续。人看过这个动作、让它往下做，
-// 监察者不能否决它；它带着断点在等，派发与用户指派的动作同档。
+// Reviewed 报告动作是否经人审过、还没做完：带着审批 ID、不在待批准，也没有结束——人决定过它
+// 被拦下的调用，执行者从断点继续（批准，或只驳回那一调用；连动作一起否决的回到待执行，交回
+// 已经查明的事实后以否决收尾，同样只认人的决定）。人看过这个动作，监察者不能否决它；它带着
+// 断点在等，派发与用户指派的动作同档。
 func (n *Node) Reviewed() bool {
 	return n.IsAction() && n.ApprovalID() != "" && n.State != nil &&
 		*n.State != StateAwaitingApproval && !n.State.IsTerminal()
@@ -39,13 +40,6 @@ func (n *Node) Reviewed() bool {
 // 连同挂起前查明的事实一起收回了）。
 func (n *Node) WithdrawableByPlanner() bool {
 	return n.SourceType == SourcePlanner && !n.Reviewed()
-}
-
-// ApprovalDecision 是人对一次审批的决定。
-type ApprovalDecision struct {
-	Approve bool
-	By      string // 决定人
-	Note    string // 批准时的批注（可空）；驳回时的理由（必填，调用方校验）
 }
 
 // SuspendAction 把本 run 持有的动作挂起等人批准：running → awaiting_approval，记下审批 ID，同一
@@ -209,7 +203,8 @@ func (s *Store) TakeDecision(ctx context.Context, taskID, nodeID, runID string) 
 }
 
 // TaskApprovals 返回任务的全部审批（按建立的先后）。工具链上的拦截据其中已决定的那些判断人对同一个
-// 操作决定过没有（approval.Assess），规划者据它知道哪些操作人驳回了（approval.RejectedInForce）。
+// 操作决定过没有（approval.Assess）；执行者、评估者与规划者据它知道哪些操作人驳回了
+// （approval.RejectedInForce）。
 func (s *Store) TaskApprovals(ctx context.Context, taskID string) ([]approval.Request, error) {
 	if s.pool == nil {
 		s.memWithdrawStale(ctx, taskID)
@@ -310,24 +305,28 @@ func (s *Store) NodeApprovals(ctx context.Context, taskID string) (map[string]ap
 //
 //   - 动作（批准或驳回）：awaiting_approval → open，由执行者重新认领后从断点继续——批准则原样
 //     执行被拦下的调用、交还它的结果，驳回则不执行、交还人的理由。驳回的是那一次调用而不是
-//     动作：动作已经做的不丢，其余部分照常做完；
+//     动作：动作已经做的不丢，其余部分照常做完；人连动作一起否决的（VetoAction）记在审批上，
+//     执行者认领后据此只交回已查明的事实（见 executor）；
 //   - 假设批准：验证状态 → pending，评估者领取后从断点继续（没有断点的从头验证）；
 //   - 假设驳回：→ inconclusive（not_approved）：验证要的正是这一步，主张没有被检验，不是被证伪。
 //
 // 审批不存在或不属于该任务返回 approval.ErrNotFound；已决定、已收回或节点已不在等批准返回
-// approval.ErrSettled。
+// approval.ErrSettled；连动作一起否决用在了批准或假设的申请上返回 approval.ErrVetoNotAllowed。
 //
 // 拿锁的顺序是先节点行、再审批行，与收回的路径一致：收回是「节点状态变化 → 触发器把审批落成
 // 已收回」，先拿节点行的锁、再去改审批行。规划者的收尾与关闭方向不经过任务行锁，可以和人的
 // 决定并发；两边锁序相反时撞上就互相等死锁，数据库会中止其中一方。所以这里读审批时不加行锁
 // （readApproval），先锁节点（nodeAwaiting），审批行的锁留给落决定的那次更新（markDecided）。
-func DecideApprovalTx(ctx context.Context, tx pgx.Tx, taskID, approvalID string, d ApprovalDecision) (approval.Request, error) {
+func DecideApprovalTx(ctx context.Context, tx pgx.Tx, taskID, approvalID string, d approval.Decision) (approval.Request, error) {
 	cur, err := readApproval(ctx, tx, taskID, approvalID)
 	if err != nil {
 		return approval.Request{}, err
 	}
 	if cur.Status != approval.StatusPending {
 		return approval.Request{}, fmt.Errorf("%w（%s）", approval.ErrSettled, cur.Status)
+	}
+	if err := d.Validate(cur); err != nil {
+		return approval.Request{}, err
 	}
 	awaiting, err := nodeAwaiting(ctx, tx, cur)
 	if err != nil {
@@ -427,7 +426,7 @@ func (l *memApprovalLog) ofTask(taskID string) []approval.Request {
 
 // decide 改内存审批的状态（测试模拟人的决定）。决定的时刻严格递增，与真实后端同一口径：先后
 // 以生效的先后为准——时钟粒度粗的平台（Windows）上连续两次取到的时刻可能相同。
-func (l *memApprovalLog) decide(id string, status approval.Status, note string) {
+func (l *memApprovalLog) decide(id string, status approval.Status, note string, vetoAction bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if r, ok := l.byID[id]; ok {
@@ -436,7 +435,7 @@ func (l *memApprovalLog) decide(id string, status approval.Status, note string) 
 			now = l.lastDecided.Add(time.Nanosecond)
 		}
 		l.lastDecided = &now
-		r.Status, r.Note, r.DecidedAt = status, note, &now
+		r.Status, r.Note, r.DecidedAt, r.VetoAction = status, note, &now, vetoAction
 		l.byID[id] = r
 	}
 }
@@ -508,7 +507,7 @@ func (s *Store) memNodeAwaiting(ctx context.Context, r approval.Request) bool {
 // 待验证、驳回落为无定论）。与 DecideApprovalTx 同样把关：审批须仍待批准、节点须仍在等批准，
 // 否则按已处理报（approval.ErrSettled）、什么都不改；先改节点，节点改成了才记下决定——不留
 // 「审批已决定、节点没跟上」的半状态。
-func (s *Store) DecideApprovalInMemory(ctx context.Context, approvalID string, d ApprovalDecision) error {
+func (s *Store) DecideApprovalInMemory(ctx context.Context, approvalID string, d approval.Decision) error {
 	r, ok := s.memApprovals.get(approvalID)
 	if !ok {
 		return approval.ErrNotFound
@@ -516,6 +515,9 @@ func (s *Store) DecideApprovalInMemory(ctx context.Context, approvalID string, d
 	s.memWithdrawStale(ctx, r.TaskID)
 	if r, _ = s.memApprovals.get(approvalID); r.Status != approval.StatusPending {
 		return fmt.Errorf("%w：审批已不在待批准", approval.ErrSettled)
+	}
+	if err := d.Validate(r); err != nil {
+		return err
 	}
 	status := approval.StatusRejected
 	if d.Approve {
@@ -541,6 +543,6 @@ func (s *Store) DecideApprovalInMemory(ctx context.Context, approvalID string, d
 	if err := s.graphStore.ApplyChangeSet(ctx, change); err != nil {
 		return fmt.Errorf("%w：节点已不在等批准（%w）", approval.ErrSettled, err)
 	}
-	s.memApprovals.decide(approvalID, status, d.Note)
+	s.memApprovals.decide(approvalID, status, d.Note, d.VetoAction)
 	return nil
 }

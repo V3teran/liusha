@@ -74,7 +74,7 @@ func TestApprovalPostgres(t *testing.T) {
 		}
 		return false
 	}
-	decide := func(id string, d ApprovalDecision) (approval.Request, error) {
+	decide := func(id string, d approval.Decision) (approval.Request, error) {
 		var out approval.Request
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			r, err := DecideApprovalTx(ctx, tx, taskID, id, d)
@@ -124,11 +124,11 @@ func TestApprovalPostgres(t *testing.T) {
 		assert.Equal(t, draft(`{"id":7}`, nil).Operations, got.Operations, "比中规则的操作原样落库")
 		assert.JSONEq(t, `{"id":7}`, string(got.Call.Arguments))
 
-		decided, err := decide(req.ID, ApprovalDecision{Approve: true, By: "user:admin", Note: "只改这一条"})
+		decided, err := decide(req.ID, approval.Decision{Approve: true, By: "user:admin", Note: "只改这一条"})
 		require.NoError(t, err)
 		assert.Equal(t, approval.StatusApproved, decided.Status)
 		assert.Equal(t, StateOpen, state(id))
-		_, err = decide(req.ID, ApprovalDecision{Approve: true})
+		_, err = decide(req.ID, approval.Decision{Approve: true})
 		assert.ErrorIs(t, err, approval.ErrSettled, "已决定的审批不能再决定")
 
 		ok, err := store.ClaimAction(ctx, taskID, id, "run-next")
@@ -154,7 +154,7 @@ func TestApprovalPostgres(t *testing.T) {
 		const id = "6c2f6a9e-2222-4222-8222-000000000002"
 		action(id, SourcePlanner)
 		req := suspend(id)
-		decided, err := decide(req.ID, ApprovalDecision{By: "user:admin", Note: "不允许改生产数据"})
+		decided, err := decide(req.ID, approval.Decision{By: "user:admin", Note: "不允许改生产数据"})
 		require.NoError(t, err)
 		assert.Equal(t, approval.StatusRejected, decided.Status)
 		n, err := store.GetNode(ctx, id)
@@ -178,6 +178,44 @@ func TestApprovalPostgres(t *testing.T) {
 		assert.Nil(t, again, "每个决定至多续跑一次")
 	})
 
+	t.Run("连动作一起否决：只对驳回执行者的申请成立，记在审批上，动作由执行者交回事实后以否决收尾", func(t *testing.T) {
+		const id = "6c2f6a9e-2222-4222-8222-000000000004"
+		action(id, SourcePlanner)
+		req := suspend(id)
+		_, err := decide(req.ID, approval.Decision{Approve: true, VetoAction: true, By: "user:admin"})
+		assert.ErrorIs(t, err, approval.ErrVetoNotAllowed, "批准没有「连动作一起否决」")
+		assert.Equal(t, StateAwaitingApproval, state(id), "被拒的决定不动节点")
+
+		decided, err := decide(req.ID, approval.Decision{VetoAction: true, By: "user:admin", Note: "整个动作都不要做"})
+		require.NoError(t, err)
+		assert.True(t, decided.VetoAction)
+		assert.Equal(t, StateOpen, state(id), "动作回到待执行，等执行者交回已查明的事实")
+		got, err := store.Approval(ctx, req.ID)
+		require.NoError(t, err)
+		assert.True(t, got.VetoAction, "读出来的审批带着它")
+
+		ok, err := store.ClaimAction(ctx, taskID, id, "run-next")
+		require.NoError(t, err)
+		require.True(t, ok)
+		res, err := store.TakeDecision(ctx, taskID, id, "run-next")
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.True(t, res.Approval.VetoAction, "续跑时取走的决定带着它：这一轮只交回已查明的事实")
+		ok, err = store.RejectHeldAction(ctx, taskID, id, "run-next", SourceUser, RejectStep, res.Approval.Note)
+		require.NoError(t, err)
+		require.True(t, ok, "执行者交回事实之后，动作以被人否决结束")
+		n, err := store.GetNode(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, StateRejected, *n.State)
+		assert.Equal(t, SourceUser, n.RejectedBy())
+		assert.Equal(t, RejectStep, n.RejectionScope())
+		require.NotNil(t, n.StateReason)
+		assert.Equal(t, "整个动作都不要做", *n.StateReason)
+		ok, err = store.RejectHeldAction(ctx, taskID, id, "run-next", SourceUser, RejectStep, "再来一次")
+		require.NoError(t, err)
+		assert.False(t, ok, "已结束的动作不再迁移")
+	})
+
 	t.Run("人的最新决定作数：同一个操作后来又被批准，先前的驳回不再列", func(t *testing.T) {
 		const (
 			first  = "6c2f6a9e-2222-4222-8222-000000000011"
@@ -195,7 +233,7 @@ func TestApprovalPostgres(t *testing.T) {
 			return req
 		}
 		// 决定逐个落下：后一个决定在前一个生效之后才写入，决定时刻（写入时的时钟）必然更晚
-		decideLater := func(id string, d ApprovalDecision) approval.Request {
+		decideLater := func(id string, d approval.Decision) approval.Request {
 			t.Helper()
 			r, err := decide(id, d)
 			require.NoError(t, err)
@@ -204,25 +242,25 @@ func TestApprovalPostgres(t *testing.T) {
 
 		// 同一个操作：先驳回、后批准
 		turnedDown := suspendCall(first, SourcePlanner, `{"id":81}`)
-		decideLater(turnedDown.ID, ApprovalDecision{By: "user:admin", Note: "先不做"})
+		decideLater(turnedDown.ID, approval.Decision{By: "user:admin", Note: "先不做"})
 		assert.True(t, listed(turnedDown), "驳回之后列在人驳回的操作里")
 		allowed := suspendCall(second, SourceUser, `{"id":81}`)
-		decideLater(allowed.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		decideLater(allowed.ID, approval.Decision{Approve: true, By: "user:admin"})
 		assert.False(t, listed(turnedDown), "后来又被批准：先前的驳回不再作数")
 
 		// 批准的是另一个操作（参数不同）：解除不了驳回
 		turnedDown = suspendCall(third, SourcePlanner, `{"id":82}`)
-		decideLater(turnedDown.ID, ApprovalDecision{By: "user:admin", Note: "不做"})
+		decideLater(turnedDown.ID, approval.Decision{By: "user:admin", Note: "不做"})
 		other := suspendCall(fourth, SourceUser, `{"id":820}`)
-		decideLater(other.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		decideLater(other.ID, approval.Decision{Approve: true, By: "user:admin"})
 		assert.True(t, listed(turnedDown), "批准的是另一个操作：驳回照旧作数")
 
 		// 反过来：批准之后同一个操作又被驳回，以最后一次为准
 		approved := suspendCall(fifth, SourceUser, `{"id":83}`)
-		decideLater(approved.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		decideLater(approved.ID, approval.Decision{Approve: true, By: "user:admin"})
 		assert.False(t, listed(approved), "批准不是驳回")
 		overruled := suspendCall(sixth, SourcePlanner, `{"id":83}`)
-		decideLater(overruled.ID, ApprovalDecision{By: "user:admin", Note: "改主意了"})
+		decideLater(overruled.ID, approval.Decision{By: "user:admin", Note: "改主意了"})
 		assert.True(t, listed(overruled), "后来的驳回作数")
 
 		// 两个决定并发：先后以生效的先后为准，不以事务开始的先后。先开始的事务迟迟不写，
@@ -235,8 +273,8 @@ func TestApprovalPostgres(t *testing.T) {
 		quick := suspendCall(eighth, SourceUser, `{"id":84}`)
 		held, err := pool.Begin(ctx)
 		require.NoError(t, err)
-		decideLater(quick.ID, ApprovalDecision{Approve: true, By: "user:admin"})
-		_, err = DecideApprovalTx(ctx, held, taskID, slowpoke.ID, ApprovalDecision{By: "user:admin", Note: "改主意了"})
+		decideLater(quick.ID, approval.Decision{Approve: true, By: "user:admin"})
+		_, err = DecideApprovalTx(ctx, held, taskID, slowpoke.ID, approval.Decision{By: "user:admin", Note: "改主意了"})
 		require.NoError(t, err)
 		require.NoError(t, held.Commit(ctx))
 		assert.True(t, listed(slowpoke), "后生效的驳回是人的最新决定，作数")
@@ -257,7 +295,7 @@ func TestApprovalPostgres(t *testing.T) {
 		var cleared bool
 		require.NoError(t, pool.QueryRow(ctx, `SELECT checkpoint IS NULL FROM approval WHERE id = $1`, req.ID).Scan(&cleared))
 		assert.True(t, cleared, "收回后检查点清空：不会再有人从它续跑")
-		_, err = decide(req.ID, ApprovalDecision{Approve: true})
+		_, err = decide(req.ID, approval.Decision{Approve: true})
 		assert.ErrorIs(t, err, approval.ErrSettled)
 	})
 
@@ -272,10 +310,10 @@ func TestApprovalPostgres(t *testing.T) {
 				return err
 			}
 			// 另一个事务先把决定落下并提交了
-			if _, err := decide(req.ID, ApprovalDecision{Approve: true, By: "user:admin"}); err != nil {
+			if _, err := decide(req.ID, approval.Decision{Approve: true, By: "user:admin"}); err != nil {
 				return err
 			}
-			_, err = markDecided(ctx, tx, cur, approval.StatusRejected, ApprovalDecision{By: "user:admin", Note: "改主意了"})
+			_, err = markDecided(ctx, tx, cur, approval.StatusRejected, approval.Decision{By: "user:admin", Note: "改主意了"})
 			return err
 		})
 		assert.ErrorIs(t, err, approval.ErrSettled, "审批已不在待批准：那一次更新改不到任何一行")
@@ -300,14 +338,14 @@ func TestApprovalPostgres(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 2, st.AwaitingHypotheses)
 
-		_, err = decide(a.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		_, err = decide(a.ID, approval.Decision{Approve: true, By: "user:admin"})
 		require.NoError(t, err)
 		n, err := store.GetNode(ctx, approvedClaim)
 		require.NoError(t, err)
 		assert.True(t, n.HasVerificationStatus(VerificationPending))
 		assert.Equal(t, a.ID, n.ApprovalID())
 
-		_, err = decide(b.ID, ApprovalDecision{By: "user:admin", Note: "不允许"})
+		_, err = decide(b.ID, approval.Decision{By: "user:admin", Note: "不允许"})
 		require.NoError(t, err)
 		n, err = store.GetNode(ctx, rejectedClaim)
 		require.NoError(t, err)
@@ -355,7 +393,7 @@ func TestApprovalPostgres(t *testing.T) {
 		_, err = store.SuspendVerification(ctx, taskID, claimID, draft(`{}`, nil))
 		assert.ErrorIs(t, err, ErrHypothesisSettled, "已不在待验证的假设不能再挂起")
 
-		_, err = decide(req.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		_, err = decide(req.ID, approval.Decision{Approve: true, By: "user:admin"})
 		require.NoError(t, err)
 		res, err := store.TakeDecision(ctx, taskID, claimID, "")
 		require.NoError(t, err)
@@ -383,7 +421,7 @@ func TestApprovalPostgres(t *testing.T) {
 				decided <- err
 				return
 			}
-			_, err = DecideApprovalTx(ctx, tx, taskID, req.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+			_, err = DecideApprovalTx(ctx, tx, taskID, req.ID, approval.Decision{Approve: true, By: "user:admin"})
 			decided <- errors.Join(err, tx.Rollback(ctx))
 		}()
 		waitForLockWait(t, ctx)
@@ -398,7 +436,7 @@ func TestApprovalPostgres(t *testing.T) {
 		// 验证它拿得到锁），这里把审批落定，不给后面的用例留待批准的审批
 		require.NoError(t, planner.Rollback(ctx))
 		require.NoError(t, <-decided)
-		_, err = decide(req.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		_, err = decide(req.ID, approval.Decision{Approve: true, By: "user:admin"})
 		require.NoError(t, err)
 	})
 
@@ -410,7 +448,7 @@ func TestApprovalPostgres(t *testing.T) {
 		action(bare, SourcePlanner)
 		action(id, SourcePlanner)
 		first := suspend(id)
-		_, err := decide(first.ID, ApprovalDecision{By: "user:admin", Note: "先不做"})
+		_, err := decide(first.ID, approval.Decision{By: "user:admin", Note: "先不做"})
 		require.NoError(t, err)
 		ok, err := store.ClaimAction(ctx, taskID, id, "run-next")
 		require.NoError(t, err)
@@ -425,7 +463,7 @@ func TestApprovalPostgres(t *testing.T) {
 		assert.Equal(t, approval.StatusPending, byNode[id].Status)
 		assert.Equal(t, "echo", byNode[id].Call.Tool)
 		assert.NotContains(t, byNode, bare, "没有审批的节点不在结果里")
-		_, err = decide(second.ID, ApprovalDecision{Approve: true, By: "user:admin"})
+		_, err = decide(second.ID, approval.Decision{Approve: true, By: "user:admin"})
 		require.NoError(t, err)
 	})
 

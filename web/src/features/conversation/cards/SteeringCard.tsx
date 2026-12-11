@@ -12,7 +12,7 @@ interface SteeringShape {
   lead?: string
 }
 
-function steeringShape(op: string): SteeringShape {
+function steeringShape(op: string, vetoAction = false): SteeringShape {
   switch (op) {
     case 'goal_adjusted':
       return { icon: PencilLine, label: '目标已调整' }
@@ -25,7 +25,8 @@ function steeringShape(op: string): SteeringShape {
     case 'approval_approved':
       return { icon: Check, label: '已批准审批' }
     case 'approval_rejected':
-      return { icon: X, label: '已驳回审批', lead: '理由：' }
+      // 连动作一起否决的：这一个动作的其余步骤也不做，智能体只交回已经查明的事实
+      return { icon: X, label: vetoAction ? '已驳回审批并否决动作' : '已驳回审批', lead: '理由：' }
     case 'constraints_updated':
       return { icon: Fence, label: '批次约束已更新' }
     default:
@@ -38,7 +39,7 @@ function steeringShape(op: string): SteeringShape {
 // 窄条形态，正文保留换行——目标被覆盖改写后，时间线是变更唯一的历史。
 export function SteeringCard({ msg }: SteeringCardProps) {
   const md = msg.metadata
-  const shape = steeringShape(md?.op ?? '')
+  const shape = steeringShape(md?.op ?? '', md?.veto_action === true)
   const Icon = shape.icon
   const notes: string[] = []
   if (md?.withdrawn && md.withdrawn > 0) notes.push(`撤回 ${md.withdrawn} 个未开始的规划动作`)

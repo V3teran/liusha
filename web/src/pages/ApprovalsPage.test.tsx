@@ -92,8 +92,9 @@ describe('ApprovalsPage（审批收件箱）', () => {
     await user.click(screen.getByRole('button', { name: '确认批准' }))
 
     await waitFor(() => expect(mDecide).toHaveBeenCalledTimes(2))
-    expect(mDecide).toHaveBeenCalledWith('ap-1', 'approve', '只改测试数据')
-    expect(mDecide).toHaveBeenCalledWith('ap-2', 'approve', '只改测试数据')
+    // 批量批准只是批准：不连动作一起否决（第四个参数为 false）
+    expect(mDecide).toHaveBeenCalledWith('ap-1', 'approve', '只改测试数据', false)
+    expect(mDecide).toHaveBeenCalledWith('ap-2', 'approve', '只改测试数据', false)
   })
 
   it('任务已结束的申请不要人处理：不给勾选，也不给决定按钮', async () => {

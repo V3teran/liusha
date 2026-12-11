@@ -20,7 +20,7 @@ export function BatchApprove({ ids, onDone }: { ids: string[]; onDone: () => voi
     let firstReason = ''
     for (const id of ids) {
       try {
-        await decide.mutateAsync({ id, decision: 'approve', note: note.trim() })
+        await decide.mutateAsync({ id, decision: 'approve', note: note.trim(), vetoAction: false })
       } catch (e) {
         failed++
         if (!firstReason) firstReason = errorText(e, '批准失败')
