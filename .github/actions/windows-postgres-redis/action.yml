@@ -1,0 +1,37 @@
+name: windows-postgres-redis
+description: >-
+  Windows 上二进制部署要的 PostgreSQL（含 pgvector）与 Redis，装好后把 PG_BIN、REDIS_DIR 写进作业环境。
+  x64 机器用镜像自带的 PostgreSQL；ARM 机器没有现成的，用官方的 x64 版（由系统转译运行，与部署文档给
+  ARM 用户的 Python 同一做法）。pgvector 按官方步骤用 MSVC 编译安装，Redis 用 Windows 原生构建。
+
+runs:
+  using: composite
+  steps:
+    - name: PostgreSQL
+      shell: pwsh
+      run: |
+        if ($env:RUNNER_ARCH -eq 'X64') {
+          "PGROOT=$(Split-Path $env:PGBIN)" >> $env:GITHUB_ENV
+        } else {
+          curl.exe -fsSL -o "$env:RUNNER_TEMP\pg.zip" https://get.enterprisedb.com/postgresql/postgresql-17.12-1-windows-x64-binaries.zip
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Expand-Archive "$env:RUNNER_TEMP\pg.zip" "$env:RUNNER_TEMP\pg"
+          "PGROOT=$env:RUNNER_TEMP\pg\pgsql" >> $env:GITHUB_ENV
+        }
+    - name: pgvector
+      shell: cmd
+      run: |
+        if "%RUNNER_ARCH%"=="X64" (set VCVARS=vcvars64.bat) else (set VCVARS=vcvarsarm64_amd64.bat)
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\%VCVARS%"
+        git clone --depth 1 --branch v0.8.7 https://github.com/pgvector/pgvector.git "%RUNNER_TEMP%\pgvector" || exit /b 1
+        cd /d "%RUNNER_TEMP%\pgvector"
+        nmake /NOLOGO /F Makefile.win || exit /b 1
+        nmake /NOLOGO /F Makefile.win install || exit /b 1
+        echo PG_BIN=%PGROOT%\bin>>"%GITHUB_ENV%"
+    - name: Redis
+      shell: pwsh
+      run: |
+        curl.exe -fsSL -o "$env:RUNNER_TEMP\redis.zip" https://github.com/redis-windows/redis-windows/releases/download/8.10.3/Redis-8.10.3-Windows-x64-msys2.zip
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        Expand-Archive "$env:RUNNER_TEMP\redis.zip" "$env:RUNNER_TEMP\redis"
+        "REDIS_DIR=$((Get-ChildItem -Directory "$env:RUNNER_TEMP\redis" | Select-Object -First 1).FullName)" >> $env:GITHUB_ENV

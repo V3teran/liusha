@@ -1,0 +1,364 @@
+package main
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"compress/gzip"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// install 是解开的一个发布包（压缩包里唯一的顶层目录）。
+type install struct {
+	dir string
+}
+
+// packageFiles 是发布包里应当有的文件（package.sh 打进去的）。
+func packageFiles() []string {
+	return []string{exeName(), "config.yaml", ".env.example", "LICENSE", "THIRD_PARTY_NOTICES"}
+}
+
+func exeName() string {
+	if runtime.GOOS == "windows" {
+		return "liusha.exe"
+	}
+	return "liusha"
+}
+
+func (in *install) exe() string     { return filepath.Join(in.dir, exeName()) }
+func (in *install) envFile() string { return filepath.Join(in.dir, ".env") }
+
+// unpack 把 .tar.gz / .zip 解到 dest，要求里面只有一个顶层目录。条目路径越出 dest 的拒绝。
+func unpack(archive, dest string) (*install, error) {
+	if err := os.MkdirAll(dest, 0o750); err != nil {
+		return nil, err
+	}
+	var err error
+	switch {
+	case strings.HasSuffix(archive, ".tar.gz"):
+		err = untar(archive, dest)
+	case strings.HasSuffix(archive, ".zip"):
+		err = unzip(archive, dest)
+	default:
+		return nil, fmt.Errorf("不认识的压缩包：%s（只认 .tar.gz 与 .zip）", archive)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("解压 %s：%w", filepath.Base(archive), err)
+	}
+	entries, err := os.ReadDir(dest)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) != 1 || !entries[0].IsDir() {
+		return nil, fmt.Errorf("压缩包里应当只有一个顶层目录：%s", filepath.Base(archive))
+	}
+	return &install{dir: filepath.Join(dest, entries[0].Name())}, nil
+}
+
+// target 把条目名换成 dest 下的路径；绝对路径、带 .. 的拒绝。
+func target(dest, name string) (string, error) {
+	clean := path.Clean(strings.ReplaceAll(name, `\`, "/"))
+	if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("条目路径越界：%s", name)
+	}
+	return filepath.Join(dest, filepath.FromSlash(clean)), nil
+}
+
+func untar(archive, dest string) error {
+	f, err := os.Open(archive) // #nosec G304 // 命令行给的发布包
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		to, err := target(dest, h.Name)
+		if err != nil {
+			return err
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			err = os.MkdirAll(to, 0o750)
+		case tar.TypeReg:
+			err = writeEntry(to, tr, os.FileMode(h.Mode).Perm()) // #nosec G115 // tar 头里的权限位
+		default:
+			err = fmt.Errorf("发布包里不该有这种条目：%s", h.Name)
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func unzip(archive, dest string) error {
+	zr, err := zip.OpenReader(archive)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = zr.Close() }()
+	for _, f := range zr.File {
+		to, err := target(dest, f.Name)
+		if err != nil {
+			return err
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(to, 0o750); err != nil {
+				return err
+			}
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		err = writeEntry(to, rc, f.Mode().Perm())
+		_ = rc.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeEntry 写出一个文件；发布包是自己打的、大小有数，不设上限。
+func writeEntry(to string, r io.Reader, perm os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(to), 0o750); err != nil {
+		return err
+	}
+	w, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm) // #nosec G304 // 解压目标已校验不越界
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(w, r); err != nil { // #nosec G110 // 自己打的发布包
+		_ = w.Close()
+		return err
+	}
+	return w.Close()
+}
+
+func copyFile(from, to string) error {
+	b, err := os.ReadFile(from) // #nosec G304 // 冒烟自己的安装目录
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(to, b, 0o600) // #nosec G703 // 冒烟自己的安装目录
+}
+
+// envFill 是照部署说明要在 .env 里填的东西。
+type envFill struct {
+	postgres, redis, dataDir string
+	portOffset               int
+}
+
+// writeEnv 照部署说明填 .env：包里的 .env.example 去掉要填的几项，再接上填好的值（新的随机密钥与管理员
+// 密码、冒烟专用的库、数据目录；挪端口时再加上四个组件的地址）。返回管理员密码。
+func (in *install) writeEnv(fill envFill) (string, error) {
+	template, err := os.ReadFile(filepath.Join(in.dir, ".env.example")) // #nosec G304 // 解开的发布包
+	if err != nil {
+		return "", err
+	}
+	password := randomHex(16)
+	values := [][2]string{
+		{"LIUSHA_SANDBOX_TOKEN", randomHex(32)},
+		{"LIUSHA_LLM_ENCRYPTION_KEY", randomHex(32)},
+		{"LIUSHA_ADMIN_INITIAL_PASSWORD", password},
+		{"LIUSHA_POSTGRES_URL", quote(fill.postgres)},
+		{"LIUSHA_REDIS_URL", quote(fill.redis)},
+		{"LIUSHA_DATA_DIR", quote(filepath.ToSlash(fill.dataDir))},
+	}
+	if fill.portOffset != 0 {
+		overrides, err := in.addressOverrides(fill.portOffset)
+		if err != nil {
+			return "", err
+		}
+		values = append(values, overrides...)
+	}
+	keys := make([]string, len(values))
+	for i, v := range values {
+		keys[i] = regexp.QuoteMeta(v[0])
+	}
+	filled := regexp.MustCompile(`^#?(` + strings.Join(keys, "|") + `)=`)
+	var b strings.Builder
+	for _, line := range strings.Split(strings.TrimRight(string(template), "\n"), "\n") {
+		if !filled.MatchString(strings.TrimSpace(line)) {
+			b.WriteString(line + "\n")
+		}
+	}
+	for _, v := range values {
+		b.WriteString(v[0] + "=" + v[1] + "\n")
+	}
+	return password, os.WriteFile(in.envFile(), []byte(b.String()), 0o600)
+}
+
+// quote 写成单引号值（.env 里原样读出，连接串里的 ? & 不用转义）。
+func quote(s string) string { return "'" + s + "'" }
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // 系统随机源不可用，没法继续
+	}
+	return hex.EncodeToString(b)
+}
+
+// layout 是包里 config.yaml 写的四个组件地址（与程序读的是同一份）。
+type layout struct {
+	API struct {
+		ListenAddr string `yaml:"listen_addr"`
+	} `yaml:"api"`
+	Proxy struct {
+		ListenAddr string `yaml:"listen_addr"`
+	} `yaml:"proxy"`
+	Runner struct {
+		ListenAddr string `yaml:"listen_addr"`
+		URL        string `yaml:"url"`
+	} `yaml:"runner"`
+	Sandbox struct {
+		ListenAddr string `yaml:"listen_addr"`
+		URL        string `yaml:"url"`
+	} `yaml:"sandbox"`
+}
+
+// endpoints 是从本机访问各组件的地址。
+type endpoints struct {
+	api, proxy, runner, sandbox string
+}
+
+func (in *install) layout(offset int) (layout, error) {
+	var l layout
+	b, err := os.ReadFile(filepath.Join(in.dir, "config.yaml")) // #nosec G304 // 解开的发布包
+	if err != nil {
+		return l, err
+	}
+	if err := yaml.Unmarshal(b, &l); err != nil {
+		return l, fmt.Errorf("读 config.yaml：%w", err)
+	}
+	for _, p := range []*string{&l.API.ListenAddr, &l.Proxy.ListenAddr, &l.Runner.ListenAddr, &l.Sandbox.ListenAddr} {
+		if *p, err = shiftAddr(*p, offset); err != nil {
+			return l, err
+		}
+	}
+	for _, p := range []*string{&l.Runner.URL, &l.Sandbox.URL} {
+		if *p, err = shiftURL(*p, offset); err != nil {
+			return l, err
+		}
+	}
+	return l, nil
+}
+
+// addressOverrides 是挪端口时写进 .env 的地址（配置键的环境变量覆盖，部署方改端口也是这么写）。
+func (in *install) addressOverrides(offset int) ([][2]string, error) {
+	l, err := in.layout(offset)
+	if err != nil {
+		return nil, err
+	}
+	return [][2]string{
+		{"LIUSHA_API_LISTEN_ADDR", l.API.ListenAddr},
+		{"LIUSHA_PROXY_LISTEN_ADDR", l.Proxy.ListenAddr},
+		{"LIUSHA_RUNNER_LISTEN_ADDR", l.Runner.ListenAddr},
+		{"LIUSHA_RUNNER_URL", l.Runner.URL},
+		{"LIUSHA_SANDBOX_LISTEN_ADDR", l.Sandbox.ListenAddr},
+		{"LIUSHA_SANDBOX_URL", l.Sandbox.URL},
+	}, nil
+}
+
+func (in *install) endpoints(offset int) (endpoints, error) {
+	l, err := in.layout(offset)
+	if err != nil {
+		return endpoints{}, err
+	}
+	return endpoints{
+		api:     "http://" + localAddr(l.API.ListenAddr),
+		proxy:   "http://" + localAddr(l.Proxy.ListenAddr),
+		runner:  strings.TrimRight(l.Runner.URL, "/"),
+		sandbox: strings.TrimRight(l.Sandbox.URL, "/"),
+	}, nil
+}
+
+func shiftAddr(addr string, offset int) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("config.yaml 里的地址 %q：%w", addr, err)
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil {
+		return "", fmt.Errorf("config.yaml 里的端口 %q：%w", addr, err)
+	}
+	return net.JoinHostPort(host, strconv.Itoa(p+offset)), nil
+}
+
+func shiftURL(raw string, offset int) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("config.yaml 里的地址 %q：%w", raw, err)
+	}
+	if u.Host, err = shiftAddr(u.Host, offset); err != nil {
+		return "", err
+	}
+	return u.String(), nil
+}
+
+// localAddr 把监听地址换成从本机访问的地址：「所有网卡」（0.0.0.0、::、空主机）换成 127.0.0.1。
+func localAddr(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return listen
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// checkLayout 核对包里该有的文件都在、程序可执行。
+func (r *run) checkLayout() (string, error) {
+	for _, f := range packageFiles() {
+		st, err := os.Stat(filepath.Join(r.pkg.dir, f))
+		if err != nil {
+			return "", fmt.Errorf("包里缺 %s", f)
+		}
+		if f == exeName() && runtime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0 {
+			return "", fmt.Errorf("包里的 %s 不可执行", f)
+		}
+	}
+	return strings.Join(packageFiles(), "、") + " 都在", nil
+}
+
+// checkVersion 核对 liusha version 打印的版本。
+func (r *run) checkVersion(want string) (string, error) {
+	out, err := exec.Command(r.pkg.exe(), "version").CombinedOutput() // #nosec G204 // 解开的发布包里的程序
+	got := strings.TrimSpace(string(out))
+	if err != nil {
+		return "", fmt.Errorf("liusha version 跑不起来：%w %s", err, got)
+	}
+	if got != want {
+		return "", fmt.Errorf("打印的是「%s」，应为「%s」", got, want)
+	}
+	return got, nil
+}
