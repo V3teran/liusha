@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.1](https://github.com/V3teran/liusha/compare/v0.21.0...v0.21.1) (2026-12-11)
+
+
+### 问题修复
+
+* **ui:** 审批弹层写明决定的是哪一次调用 ([ee9a7ca](https://github.com/V3teran/liusha/commit/ee9a7ca2cb39a184fd4059b109c27536e5eac27b))
+* **ui:** 表单弹层打开时焦点落在第一个输入框 ([58acac1](https://github.com/V3teran/liusha/commit/58acac18672883bc0d33c7ff7960432bc313cbe7))
+
 ## [0.21.0](https://github.com/V3teran/liusha/compare/v0.20.0...v0.21.0) (2026-12-11)
 
 
