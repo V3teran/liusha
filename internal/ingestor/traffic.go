@@ -406,6 +406,9 @@ func (t *Traffic) handleExternalSnap(ctx context.Context, snap *proxy.TrafficSna
 		ResponseRaw: snap.ResponseRaw(),
 		ContentType: snap.ContentType(),
 		RespLen:     int64(len(snap.ResponseBody)),
+
+		RequestBodyTruncatedAt:  snap.RequestBodyTruncatedAt,
+		ResponseBodyTruncatedAt: snap.ResponseBodyTruncatedAt,
 	}); err != nil {
 		return fmt.Errorf("proxy_traffic 落库失败（host=%s）: %w", snap.Host, err)
 	}

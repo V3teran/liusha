@@ -112,6 +112,7 @@ proxy:
   exclude_content_types: []          # 支持 image/* 通配
   # 原始流量为 4xx/5xx 表示业务异常，测试无意义
   exclude_status_codes: [400, 401, 403, 404, 405, 408, 409, 410, 413, 414, 415, 422, 429, 500, 501, 502, 503, 504]
+  # 消息体的采集上限：大的交换照样采集，消息体只存前这么多字节，截断处随流量记下（流量页与智能体都看得到）
   max_request_body_bytes: 2097152    # 2 MiB
   max_response_body_bytes: 8388608   # 8 MiB
 

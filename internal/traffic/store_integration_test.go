@@ -49,6 +49,8 @@ func TestProxyStore_Append_RawRoundtrip(t *testing.T) {
 		RequestRaw:  reqRaw,
 		ResponseRaw: respRaw,
 		ContentType: "application/json",
+
+		ResponseBodyTruncatedAt: 8,
 	})
 	if err != nil {
 		t.Fatalf("append: %v", err)
@@ -69,6 +71,9 @@ func TestProxyStore_Append_RawRoundtrip(t *testing.T) {
 	}
 	if got.ContentType != "application/json" || got.URL != "http://test.example.com/api/x" {
 		t.Fatalf("meta fields mismatch: %+v", got)
+	}
+	if got.RequestBodyTruncatedAt != 0 || got.ResponseBodyTruncatedAt != 8 {
+		t.Fatalf("截断处应原样存取（0 / 8），实际 %d / %d", got.RequestBodyTruncatedAt, got.ResponseBodyTruncatedAt)
 	}
 }
 
@@ -242,6 +247,16 @@ func TestAgentStore_Append_TruncatesLargeBody(t *testing.T) {
 	}
 	if got.TaskID != taskID || got.Tool != "curl" || got.StatusCode != 500 {
 		t.Fatalf("scalar fields mismatch: %+v", got)
+	}
+	if got.RequestBodyTruncatedAt != defaultMaxBody || got.ResponseBodyTruncatedAt != defaultMaxBody {
+		t.Fatalf("截断处应记为 %d，实际 %d / %d", defaultMaxBody, got.RequestBodyTruncatedAt, got.ResponseBodyTruncatedAt)
+	}
+	small, err := s.Append(ctx, AgentTraffic{TaskID: taskID, Method: "GET", URL: "http://test.example.com/s", ResponseBody: []byte("ok")})
+	if err != nil {
+		t.Fatalf("append small: %v", err)
+	}
+	if g, _ := s.GetByID(ctx, small); g.RequestBodyTruncatedAt != 0 || g.ResponseBodyTruncatedAt != 0 {
+		t.Fatalf("存全了的截断处应为 0，实际 %d / %d", g.RequestBodyTruncatedAt, g.ResponseBodyTruncatedAt)
 	}
 }
 

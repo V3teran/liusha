@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -237,8 +238,46 @@ func TestProxy_RequestBodyCapturedAsBoundedPrefix(t *testing.T) {
 	if want := fmt.Sprintf("%d:%x", len(payload), sha256.Sum256(payload)); string(got) != want {
 		t.Fatalf("上游收到的请求体应与原始一致：期望 %s，实际 %s", want, got)
 	}
-	if snap := pub.next(t); !bytes.Equal(snap.RequestBody, payload[:1024]) {
+	snap := pub.next(t)
+	if !bytes.Equal(snap.RequestBody, payload[:1024]) {
 		t.Fatalf("快照请求体应为前 1024 字节，实际 %d 字节", len(snap.RequestBody))
+	}
+	if snap.RequestBodyTruncatedAt != 1024 || snap.ResponseBodyTruncatedAt != 0 {
+		t.Fatalf("请求体截断处应记为 1024、响应体采全了，实际 %d / %d", snap.RequestBodyTruncatedAt, snap.ResponseBodyTruncatedAt)
+	}
+}
+
+// 声明长度超过采集上限的交换照样采集：消息体截断到上限、截断处记下。曾经它整笔不采，而分块传输
+// 的同样大小只截前一段——同一件事两种结局，大上传整笔不入库。
+func TestProxy_DeclaredOversizeExchangeCapturedTruncated(t *testing.T) {
+	big := bytes.Repeat([]byte("B"), 4096)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Length", strconv.Itoa(len(big)))
+		_, _ = w.Write(big)
+	}))
+	t.Cleanup(backend.Close)
+	cfg := defaultCfg()
+	cfg.MaxRequestBodyBytes = 100
+	cfg.MaxResponseBodyBytes = 200
+	pub := newFakePublisher()
+	_, addr := startProxy(t, cfg, pub)
+
+	resp, err := proxyClient(addr, nil).Post(backend.URL+"/upload", "application/octet-stream", bytes.NewReader(big))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !bytes.Equal(got, big) {
+		t.Fatalf("转发的响应应完整 %d 字节，实际 %d", len(big), len(got))
+	}
+	snap := pub.next(t)
+	if len(snap.RequestBody) != 100 || len(snap.ResponseBody) != 200 {
+		t.Fatalf("快照应截断到上限：请求体 100、响应体 200，实际 %d / %d", len(snap.RequestBody), len(snap.ResponseBody))
+	}
+	if snap.RequestBodyTruncatedAt != 100 || snap.ResponseBodyTruncatedAt != 200 {
+		t.Fatalf("截断处应记为 100 / 200，实际 %d / %d", snap.RequestBodyTruncatedAt, snap.ResponseBodyTruncatedAt)
 	}
 }
 
@@ -504,8 +543,8 @@ func TestProxy_ResponseTruncatedOnlyInSnapshot(t *testing.T) {
 	if !bytes.Equal(got, full) {
 		t.Fatalf("转发体应完整 20 字节，实际 %d", len(got))
 	}
-	if snap := pub.next(t); len(snap.ResponseBody) != 10 {
-		t.Fatalf("快照应截断到 10 字节，实际 %d", len(snap.ResponseBody))
+	if snap := pub.next(t); len(snap.ResponseBody) != 10 || snap.ResponseBodyTruncatedAt != 10 {
+		t.Fatalf("快照应截断到 10 字节并记下截断处，实际 %d 字节、截断处 %d", len(snap.ResponseBody), snap.ResponseBodyTruncatedAt)
 	}
 }
 

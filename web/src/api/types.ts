@@ -637,6 +637,9 @@ export interface TrafficConsumer {
 export interface TrafficDetail extends TrafficSummary {
   request_raw: string // 整条请求报文原文（唯一存储，无冗余拆分字段）
   response_raw: string // 整条响应报文原文
+  // 消息体被采集上限截断处：报文里的消息体只是前这么多字节；0 = 采全了
+  request_body_truncated_at: number
+  response_body_truncated_at: number
   consumed_by: TrafficConsumer[] // 消费本条的代理捕获 task；空数组=未消费
 }
 export interface TrafficListResponse {

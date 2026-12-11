@@ -17,7 +17,11 @@ type TrafficFilter struct {
 // NewTrafficFilter 按给定 ProxyConfig 一次性组装责任链。
 //
 //	链顺序（任一拒绝即终止）：
-//	  Method → Protocol → Host(白+黑) → Suffix → ContentType → StatusCode → Size
+//	  Method → Protocol → Host(白+黑) → Suffix → ContentType → StatusCode
+//
+// 消息体大小不在链上：大的交换照样采集，消息体按采集上限截断，截断处随快照记下（见 proxy 的
+// bodyCapture）。曾经声明长度超限的整笔交换都不采，而分块传输的同样大小只截前一段——同一件事
+// 两种结局，大上传因此整笔不入库。
 func NewTrafficFilter(cfg config.ProxyConfig) *TrafficFilter {
 	chain := NewChain()
 	if len(cfg.ExcludeMethods) > 0 {
@@ -37,7 +41,6 @@ func NewTrafficFilter(cfg config.ProxyConfig) *TrafficFilter {
 	if len(cfg.ExcludeStatusCodes) > 0 {
 		chain.Add(NewStatusCodeFilter(cfg.ExcludeStatusCodes))
 	}
-	chain.Add(NewSizeFilter(cfg.MaxRequestBodyBytes, cfg.MaxResponseBodyBytes))
 
 	return &TrafficFilter{chain: chain}
 }

@@ -37,6 +37,8 @@ function detail(o: Partial<TrafficDetail> = {}): TrafficDetail {
     ...summary(),
     request_raw: 'GET /login.php HTTP/1.1\r\nHost: dvwa.local\r\n\r\n',
     response_raw: 'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<form ...>',
+    request_body_truncated_at: 0,
+    response_body_truncated_at: 0,
     consumed_by: [],
     ...o,
   }

@@ -176,8 +176,11 @@ func trafficDetailHandler(api TrafficAPI) gin.HandlerFunc {
 			"content_type": v.ContentType,
 			"request_raw":  string(v.RequestRaw),
 			"response_raw": string(v.ResponseRaw),
-			"consumed_by":  consumers,
-			"captured_at":  v.CapturedAt,
+			// 消息体被采集上限截断处（只采了前这么多字节；0 = 采全了）：截断的报文看上去仍完整
+			"request_body_truncated_at":  v.RequestBodyTruncatedAt,
+			"response_body_truncated_at": v.ResponseBodyTruncatedAt,
+			"consumed_by":                consumers,
+			"captured_at":                v.CapturedAt,
 		})
 	}
 }

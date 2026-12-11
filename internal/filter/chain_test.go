@@ -191,38 +191,6 @@ func TestStatusCodeFilter(t *testing.T) {
 	})
 }
 
-func TestSizeFilter(t *testing.T) {
-	f := NewSizeFilter(100, 200)
-	cases := []struct {
-		name    string
-		reqLen  int64
-		respLen int64
-		want    bool
-	}{
-		{"都在限内", 50, 100, true},
-		{"req 超限", 200, 50, false},
-		{"resp 超限", 50, 300, false},
-		{"零=不计入", 0, 0, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			req := mkReq("POST", "x.com", "/", nil, tc.reqLen)
-			resp := mkResp(200, "", tc.respLen)
-			ok, _ := f.ShouldProcess(req, resp)
-			if ok != tc.want {
-				t.Fatalf("got %v want %v", ok, tc.want)
-			}
-		})
-	}
-	t.Run("max=0 不限", func(t *testing.T) {
-		f0 := NewSizeFilter(0, 0)
-		ok, _ := f0.ShouldProcess(mkReq("POST", "x.com", "/", nil, 999999), mkResp(200, "", 999999))
-		if !ok {
-			t.Fatalf("max=0 应不限")
-		}
-	})
-}
-
 // ---------- Chain 整体 ----------
 
 func TestChain_AddBuilder(t *testing.T) {

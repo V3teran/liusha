@@ -33,3 +33,20 @@ func TestAgentTrafficView_BinaryBody(t *testing.T) {
 	v := agentTrafficView(traffic.AgentTraffic{ID: 1, ResponseBody: []byte{0xff, 0xd8, 0xff, 0xe0}})
 	assert.Equal(t, "（二进制内容，4 字节）", v.ResponseBody)
 }
+
+// 截断的消息体要写明只存了前多少：截断后的报文看上去仍完整。都没截断时不写。
+func TestTruncationNote(t *testing.T) {
+	if got := truncationNote(0, 0); got != "" {
+		t.Fatalf("都没截断时为空，得 %q", got)
+	}
+	if got, want := truncationNote(1024, 0), "请求体只存了前 1024 字节，之后的内容没有存下。"; got != want {
+		t.Fatalf("得 %q，期望 %q", got, want)
+	}
+	if got, want := truncationNote(10, 20), "请求体只存了前 10 字节；响应体只存了前 20 字节，之后的内容没有存下。"; got != want {
+		t.Fatalf("得 %q，期望 %q", got, want)
+	}
+	v := agentTrafficView(traffic.AgentTraffic{ResponseBodyTruncatedAt: 32768})
+	if v.Truncated == "" {
+		t.Fatal("agent 流量的视图应带截断说明")
+	}
+}

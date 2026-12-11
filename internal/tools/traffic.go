@@ -202,7 +202,7 @@ func newTrafficViewTool(deps Deps, timeout time.Duration) *trafficViewTool {
 func (t *trafficViewTool) Name() string      { return "traffic_view" }
 func (t *trafficViewTool) ShortDesc() string { return "查看单条历史流量完整内容" }
 func (t *trafficViewTool) Desc() string {
-	return "取单条历史流量的完整 raw HTTP 请求+响应（headers/body 全量）。"
+	return "取单条历史流量的 raw HTTP 请求与响应（头与正文）。正文超过采集上限的只存了开头，结果的 truncated 写明截断处。"
 }
 func (t *trafficViewTool) Schema() json.RawMessage { return viewTrafficSchema }
 
@@ -248,11 +248,13 @@ func (t *trafficViewTool) Execute(ctx context.Context, args json.RawMessage) (re
 			StatusCode  int    `json:"status_code"`
 			RequestRaw  string `json:"request_raw"`
 			ResponseRaw string `json:"response_raw"`
+			Truncated   string `json:"truncated,omitempty"`
 		}
 		v := proxyView{
 			ID: rec.ID, Method: rec.Method, URL: rec.URL, StatusCode: rec.StatusCode,
 			RequestRaw:  string(rec.RequestRaw),
 			ResponseRaw: string(rec.ResponseRaw),
+			Truncated:   truncationNote(rec.RequestBodyTruncatedAt, rec.ResponseBodyTruncatedAt),
 		}
 		b, _ := json.MarshalIndent(v, "", "  ")
 		return registry.ToolResult{Output: string(b)}, nil
@@ -291,6 +293,7 @@ type agentTrafficViewRecord struct {
 	RequestBody     string          `json:"request_body"`
 	ResponseHeaders json.RawMessage `json:"response_headers,omitempty"`
 	ResponseBody    string          `json:"response_body"`
+	Truncated       string          `json:"truncated,omitempty"`
 	DurationMs      int             `json:"duration_ms"`
 	CreatedAt       time.Time       `json:"created_at"`
 }
@@ -303,8 +306,25 @@ func agentTrafficView(rec traffic.AgentTraffic) agentTrafficViewRecord {
 		Method: rec.Method, URL: rec.URL, StatusCode: rec.StatusCode,
 		RequestHeaders: rec.RequestHeaders, RequestBody: bodyText(rec.RequestBody),
 		ResponseHeaders: rec.ResponseHeaders, ResponseBody: bodyText(rec.ResponseBody),
+		Truncated:  truncationNote(rec.RequestBodyTruncatedAt, rec.ResponseBodyTruncatedAt),
 		DurationMs: rec.DurationMs, CreatedAt: rec.CreatedAt,
 	}
+}
+
+// truncationNote 写明消息体在哪里被截断（只存了前多少字节）：截断后的报文看上去仍是一份完整的
+// 报文，不写明的话读的一方会把开头当成全部。都没截断时为空。
+func truncationNote(reqCut, respCut int) string {
+	var parts []string
+	if reqCut > 0 {
+		parts = append(parts, fmt.Sprintf("请求体只存了前 %d 字节", reqCut))
+	}
+	if respCut > 0 {
+		parts = append(parts, fmt.Sprintf("响应体只存了前 %d 字节", respCut))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "；") + "，之后的内容没有存下。"
 }
 
 func bodyText(b []byte) string {

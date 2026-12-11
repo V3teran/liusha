@@ -53,8 +53,10 @@ import (
 //	RequestHeaders  请求头（key 小写化；多值用 "," join — HTTP/1.1 请求头无多 header 行场景）
 //	ResponseHeaders 响应头（key 小写化；保留 []string 多值切片，与 http.Header 原 shape 对齐，
 //	                正确处理 Set-Cookie 等 RFC 6265 强制独立多行的 header）
-//	RequestBody     请求体（已截断到 MaxRequestBodyBytes）
-//	ResponseBody    响应体（已截断到 MaxResponseBodyBytes）
+//	RequestBody     请求体（至多采集上限 MaxRequestBodyBytes）
+//	ResponseBody    响应体（至多采集上限 MaxResponseBodyBytes，已解压）
+//	RequestBodyTruncatedAt / ResponseBodyTruncatedAt
+//	                消息体被采集上限截断处（只采了前这么多字节）；0 = 采全了
 //	Duration        请求-响应耗时——external 路径不填（恒 0），仅 internal 路径由沙盒
 //	                  浏览器服务填
 //	Timestamp       捕获时间（host 本地时钟，UTC）
@@ -77,8 +79,12 @@ type TrafficSnapshot struct {
 	ResponseHeaders map[string][]string `json:"response_headers,omitempty"`
 	RequestBody     []byte              `json:"request_body,omitempty"`
 	ResponseBody    []byte              `json:"response_body,omitempty"`
-	Duration        time.Duration       `json:"duration_ns,omitempty"`
-	Timestamp       time.Time           `json:"timestamp"`
+	// RequestBodyTruncatedAt / ResponseBodyTruncatedAt 是消息体被采集上限截断处：报文里的消息体只是
+	// 前这么多字节。0 = 采全了。
+	RequestBodyTruncatedAt  int           `json:"request_body_truncated_at,omitempty"`
+	ResponseBodyTruncatedAt int           `json:"response_body_truncated_at,omitempty"`
+	Duration                time.Duration `json:"duration_ns,omitempty"`
+	Timestamp               time.Time     `json:"timestamp"`
 }
 
 // protoOrDefault 返回协议版本 token，空则兜底 HTTP/1.1（拆解自解析结构时协议不可得）。

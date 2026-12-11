@@ -34,7 +34,7 @@ func exchangeOf(ctx context.Context) *exchange {
 
 // forward 把 r 转发到 target（scheme + host 是实际连接的目标，路径与查询取自 r）。
 //
-// 请求侧的过滤规则（方法、主机、后缀、协议升级、声明的请求体大小）在转发前就判定：被过滤的
+// 请求侧的过滤规则（方法、主机、后缀、协议升级）在转发前就判定：被过滤的
 // 交换原样转发，不包采集、不改请求头。响应侧的规则在响应头到达时判定（modifyResponse）。
 func (s *Server) forward(w http.ResponseWriter, r *http.Request, target *url.URL) {
 	fs := s.filterState.Load()
@@ -95,11 +95,11 @@ func (s *Server) modifyResponse(res *http.Response) error {
 	status, header := res.StatusCode, res.Header.Clone()
 	if res.StatusCode == http.StatusSwitchingProtocols {
 		// 升级后的 Body 是双向连接本身，ReverseProxy 靠它转发升级后的字节，不能替换；快照没有响应体。
-		s.publish(ex, status, header, nil)
+		s.publish(ex, status, header, nil, 0)
 		return nil
 	}
 	tap := &responseTap{bodyCapture: newBodyCapture(res.Body, ex.fs.maxResponseBodyBytes)}
-	tap.publish = func(body []byte) { s.publish(ex, status, header, body) }
+	tap.publish = func(body []byte, truncatedAt int) { s.publish(ex, status, header, body, truncatedAt) }
 	res.Body = tap
 	return nil
 }
@@ -109,7 +109,7 @@ func (s *Server) modifyResponse(res *http.Response) error {
 type responseTap struct {
 	*bodyCapture
 	once    sync.Once
-	publish func(body []byte)
+	publish func(body []byte, truncatedAt int)
 }
 
 func (t *responseTap) Read(p []byte) (int, error) {
@@ -126,7 +126,7 @@ func (t *responseTap) Close() error {
 	return err
 }
 
-func (t *responseTap) finish() { t.once.Do(func() { t.publish(t.Bytes()) }) }
+func (t *responseTap) finish() { t.once.Do(func() { t.publish(t.Bytes(), t.truncatedAt()) }) }
 
 // forwardError 处理连不上目标、上游中断之类的转发失败：客户端已离开（ctx 取消）就不再应答。
 func (s *Server) forwardError(w http.ResponseWriter, r *http.Request, err error) {
@@ -141,12 +141,14 @@ func (s *Server) forwardError(w http.ResponseWriter, r *http.Request, err error)
 	w.WriteHeader(http.StatusBadGateway)
 }
 
-// publish 组装并发布一条快照；发布失败只告警，不影响转发。请求体取此刻已采到的部分。
-func (s *Server) publish(ex *exchange, status int, respHeader http.Header, respBody []byte) {
+// publish 组装并发布一条快照；发布失败只告警，不影响转发。请求体取此刻已采到的部分。respCut 是
+// 响应体被采集上限截断处（0 = 采全了）：截断的消息体在快照里如实标出，不冒充完整的报文。
+func (s *Server) publish(ex *exchange, status int, respHeader http.Header, respBody []byte, respCut int) {
 	// 快照侧按 Content-Encoding 解压——避免压缩字节（含 \x00）被原样塞进 user prompt 后写 jsonb
 	// 时被 PG 拒收。改的只是快照的头部副本，转发的响应原样不动。
 	if encoding := respHeader.Get("Content-Encoding"); encoding != "" {
-		decoded, ok, err := decompressIfEncoded(respBody, encoding, decompressLimit(ex.fs.maxResponseBodyBytes))
+		limit := decompressLimit(ex.fs.maxResponseBodyBytes)
+		decoded, ok, err := decompressIfEncoded(respBody, encoding, limit)
 		switch {
 		case err != nil:
 			s.logger.Warn().Err(err).Str("encoding", encoding).Msg("解压响应失败，快照保留原始字节与编码头")
@@ -154,6 +156,10 @@ func (s *Server) publish(ex *exchange, status int, respHeader http.Header, respB
 			respBody = decoded
 			respHeader.Del("Content-Encoding") // 快照正文已是明文
 			respHeader.Del("Content-Length")   // 长度已变
+			// 解压后的明文同样受上限约束：解到上限就是截断（压缩体本身没采全时同理）
+			if int64(len(decoded)) >= limit {
+				respCut = int(limit)
+			}
 		}
 		// 不支持的编码：正文是原字节，编码头照实保留——剥掉它，压缩字节会被当成明文
 	}
@@ -164,6 +170,8 @@ func (s *Server) publish(ex *exchange, status int, respHeader http.Header, respB
 	}
 	snap := buildSnapshot(req, status, respHeader, ex.reqBody.Bytes(), respBody)
 	snap.Source = s.source
+	snap.RequestBodyTruncatedAt = ex.reqBody.truncatedAt()
+	snap.ResponseBodyTruncatedAt = respCut
 
 	ctx, cancel := context.WithTimeout(context.Background(), publishTimeout)
 	defer cancel()

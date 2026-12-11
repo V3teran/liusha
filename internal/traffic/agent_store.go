@@ -24,14 +24,17 @@ func NewAgentStore(pool *pgxpool.Pool) *AgentStore {
 
 const agentCols = "id, task_id::text, COALESCE(agent_run_id::text, ''), " +
 	"COALESCE(identity, ''), COALESCE(tool, ''), host, method, url, path, " +
-	"request_headers, request_body, status_code, response_headers, response_body, duration_ms, created_at"
+	"request_headers, request_body, status_code, response_headers, response_body, " +
+	"request_body_truncated_at, response_body_truncated_at, duration_ms, created_at"
 
 const agentSummaryCols = "id, task_id::text, COALESCE(agent_run_id::text, ''), " +
 	"COALESCE(identity, ''), COALESCE(tool, ''), host, method, url, path, " +
 	"status_code, duration_ms, created_at"
 
-// Append 单条落库（带截断），返回 bigserial id。host / path 缺省时从 url 抽取。
+// Append 单条落库（带截断，截断处随行记下），返回 bigserial id。host / path 缺省时从 url 抽取。
 func (s *AgentStore) Append(ctx context.Context, f AgentTraffic) (int64, error) {
+	reqBody, reqCut := truncate(f.RequestBody, s.maxReqBody)
+	respBody, respCut := truncate(f.ResponseBody, s.maxRespBody)
 	host := f.Host
 	if host == "" {
 		host = extractHost(f.URL)
@@ -44,13 +47,14 @@ func (s *AgentStore) Append(ctx context.Context, f AgentTraffic) (int64, error) 
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO agent_traffic
 			(task_id, agent_run_id, identity, tool, host, method, url, path, status_code,
-			 request_headers, request_body, response_headers, response_body, duration_ms)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			 request_headers, request_body, response_headers, response_body,
+			 request_body_truncated_at, response_body_truncated_at, duration_ms)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		RETURNING id`,
 		f.TaskID, nullIfEmpty(f.AgentRunID), nullIfEmpty(f.Identity), nullIfEmpty(f.Tool),
 		host, f.Method, f.URL, path, f.StatusCode,
-		normalizeHeaders(f.RequestHeaders), truncate(f.RequestBody, s.maxReqBody),
-		normalizeHeaders(f.ResponseHeaders), truncate(f.ResponseBody, s.maxRespBody), f.DurationMs,
+		normalizeHeaders(f.RequestHeaders), reqBody,
+		normalizeHeaders(f.ResponseHeaders), respBody, reqCut, respCut, f.DurationMs,
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("append agent_traffic: %w", err)
@@ -132,7 +136,8 @@ func scanAgent(r db.RowScanner, f *AgentTraffic) error {
 	var reqH, respH []byte
 	if err := r.Scan(&f.ID, &f.TaskID, &f.AgentRunID, &f.Identity, &f.Tool,
 		&f.Host, &f.Method, &f.URL, &f.Path,
-		&reqH, &f.RequestBody, &f.StatusCode, &respH, &f.ResponseBody, &f.DurationMs, &f.CreatedAt); err != nil {
+		&reqH, &f.RequestBody, &f.StatusCode, &respH, &f.ResponseBody,
+		&f.RequestBodyTruncatedAt, &f.ResponseBodyTruncatedAt, &f.DurationMs, &f.CreatedAt); err != nil {
 		return err
 	}
 	f.RequestHeaders = reqH
