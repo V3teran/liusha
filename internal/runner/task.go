@@ -87,12 +87,12 @@ func (h *Handler) executeTask(
 	// 旧沙盒的盘点响应里没有 protocol_version 字段（解码得零值）：写「未报告」而不是「沙盒 0」，
 	// 后者会被误读成真有一个 0 版协议。
 	if installed.ProtocolVersion != sandbox.ProtocolVersion {
-		sandboxVer := fmt.Sprintf("%d", installed.ProtocolVersion)
+		sandboxVer := fmt.Sprintf("沙盒是第 %d 版", installed.ProtocolVersion)
 		if installed.ProtocolVersion == 0 {
-			sandboxVer = "未报告（旧版沙盒）"
+			sandboxVer = "沙盒没有报告版本，是旧版"
 		}
 		return h.failTask(ctx, taskLogger, p.AgentRunID, taskID, p.ConversationID,
-			fmt.Errorf("沙盒程序与主程序协议版本不一致（沙盒 %s，主程序 %d），需重建沙盒镜像",
+			fmt.Errorf("沙盒程序与主程序的协议版本不一致（%s，主程序是第 %d 版），需重建沙盒镜像",
 				sandboxVer, sandbox.ProtocolVersion))
 	}
 	// 执行四Agent认知循环（测试以 runLoop 替身指定循环的结局）
