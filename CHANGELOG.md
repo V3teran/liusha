@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.21.0](https://github.com/V3teran/liusha/compare/v0.20.0...v0.21.0) (2026-12-11)
+
+
+### ⚠ 破坏性变更
+
+控制台不受影响；自己写脚本调接口的看这几处，新旧对照见[升级文档](https://github.com/V3teran/liusha/blob/v0.21.0/deployments/README.md#从-020-升级)。
+
+* 人停止任务各处只有一个名字：控制接口 `POST /tasks/:id/control` 的 action 从 `terminate` 改为 `stop`（旧值返回 400），操作审计里的动作从 `task.abort` 改为 `task.stop`（存量由迁移改写） ([52f4ec0](https://github.com/V3teran/liusha/commit/52f4ec0b6f8c8e6031dc8f88c104ff38b4c2aa90))
+* 结算接口里数的是已关闭的那三个计数改了名：`leads`、`directions`、`hypotheses` 改为 `closed_leads`、`closed_directions`、`settled_hypotheses`；没有对话的任务 `round_count` 是 0，不再回退成动作数 ([686076e](https://github.com/V3teran/liusha/commit/686076e67896691f17c21c385689cc7905c4c9e2))
+* 带 cron 的 `POST /tasks` 只建模板、不建任务，响应不再带 `task_count` ([2161f33](https://github.com/V3teran/liusha/commit/2161f33d653043dc1b36cd905bcdf5385fd4852e))
+* 升级前自定义提示词的归档（「智能体」页的那块面板）连同表一起删除；还有没处理的、要留底的，升级前复制保存 ([9c1691a](https://github.com/V3teran/liusha/commit/9c1691aaaf3f854bc590e325d43f4967444431a9))
+
+
+### 新功能
+
+* 驳回分两种：审批时可以只驳回这一次调用（动作接着做完），也可以连动作一起否决（智能体只交回已经查明的事实，动作以被人否决结束）。人驳回过的操作连同理由交给执行、验证、规划三个智能体，它们不换写法、不换工具再做同一件事；理由里另有安排的照安排做 ([2cfb356](https://github.com/V3teran/liusha/commit/2cfb356e66fb0871fa3b27f2c57cf95b6d8a5eb3))
+
+
+### 问题修复
+
+审批与任务运行：
+
+* 人对审批的决定在验证真正开始时才取走、取最近一次；读不出调用要做什么时不做这次调用 ([962f67c](https://github.com/V3teran/liusha/commit/962f67c06360d4217658e477ba13311d593c616a), [6beceee](https://github.com/V3teran/liusha/commit/6beceee6ffbd25e7d82752511a40bffb84b57682))
+* 读不到智能体配置时这一轮不开始、带着原因结束；叫停优先于取消；中断次数从最近一次续接数起 ([cc44086](https://github.com/V3teran/liusha/commit/cc440866fccc5a521b502ff88d18103313949227), [949498e](https://github.com/V3teran/liusha/commit/949498efe340f28e5caf0a9a7756f60aca00e30c), [b0661f3](https://github.com/V3teran/liusha/commit/b0661f3c2d995953a3edca36d0ee95776c046e3e))
+* 运行超时、沙盒与主程序版本不一致时，结束说明写成人话（到了哪个上限、改哪个配置项、要重建沙盒镜像） ([8169ce8](https://github.com/V3teran/liusha/commit/8169ce8e9778fda211dc48c55c57dce0c44dea98), [74ecef8](https://github.com/V3teran/liusha/commit/74ecef807d646c1ce518f383b7d95a74dcc4b631))
+* 先在对话里发消息、紧接着又停止任务的，迟到的追加不再把任务重新打开；照着回执写「补充要求：…」不再叠成两层 ([da132a7](https://github.com/V3teran/liusha/commit/da132a7ecea531f665e8039202c73c5918ee09cc), [76bb088](https://github.com/V3teran/liusha/commit/76bb0887eb1b278811a73aba3c4ed82d970d13d9))
+* 智能体只写了节点编号的前 8 位也查得到，不再报「不是合法的编号」 ([033303f](https://github.com/V3teran/liusha/commit/033303f1c9bbb855f274e75e5256004dd2a748bf))
+* 改目标时被取代的那一轮规划只丢掉它自己的结局 ([6e0eb53](https://github.com/V3teran/liusha/commit/6e0eb539d9484cb149577337cc22159a68138905))
+* 寒暄、致谢、问平台能做什么不再被当成测试指令建出任务 ([f2a6665](https://github.com/V3teran/liusha/commit/f2a6665c29f3f37ac87a075ce20f59ae51ecc926))
+
+代理与流量：
+
+* 超过采集上限的流量照样采集、只存开头，并写明只采了前多少——原来声明长度超限的整笔不采，截断的报文还看上去完整 ([fecc021](https://github.com/V3teran/liusha/commit/fecc021bee41282844ca4ffcbac06a1218f21d8e))
+* 代理捕获的任务在对话里也有「任务已下发」起点 ([fd43d82](https://github.com/V3teran/liusha/commit/fd43d82a242d2f2374575c9efef24c12b8364b6b))
+* 发请求的工具只读响应的前 8 MiB 并写明，调用记录存完整响应 ([45d607e](https://github.com/V3teran/liusha/commit/45d607e04acf49422c9181a2340cbca6dfa2566f), [a87c319](https://github.com/V3teran/liusha/commit/a87c3193a774b1d1ced5a2490b0a5bea4f98c3df))
+
+界面：
+
+* 任务状态、结束原因全站一套说法；自然结束写作「规划收敛」 ([3b42c83](https://github.com/V3teran/liusha/commit/3b42c83cd41cb2e8523e88471e1f3177e1affebf), [7eac8f3](https://github.com/V3teran/liusha/commit/7eac8f36c21c4a3c955d949f7f0d0d39d03ed4fe), [1998d89](https://github.com/V3teran/liusha/commit/1998d8991d8d60dd7df8fda647b03d1675028d9f))
+* 报错写成人话，带上服务端给的原因（工作空间、删除对话等）；连不上服务时说清楚 ([0b553db](https://github.com/V3teran/liusha/commit/0b553db05c14356e0d4f7614aef276300a8a9010), [66a7297](https://github.com/V3teran/liusha/commit/66a7297c638cd173b3dc00a4872a078ad3d4ac88), [7e32c45](https://github.com/V3teran/liusha/commit/7e32c45b9dde349f1694c658860ee5bfd5e34d19))
+* 同一对话开在两个标签页时，一边发的消息另一边即时看到；在别处删掉的对话显示「对话不存在」，删除后不再替它发请求 ([bc08bb5](https://github.com/V3teran/liusha/commit/bc08bb515755c7798aa0b98a61746818b355f258), [7e32c45](https://github.com/V3teran/liusha/commit/7e32c45b9dde349f1694c658860ee5bfd5e34d19), [1168aed](https://github.com/V3teran/liusha/commit/1168aed8ba1b5263e2cf5b5e286d822fe8767ff8), [a69278b](https://github.com/V3teran/liusha/commit/a69278b6af02f0f7a46dabe73138fafe52fe626e))
+* 填过内容的表单关闭前先确认；审批页的页签与分页进地址栏、可以全选；复制在内网 http 部署上也能用；停用的条目标「已停用」而不是整行变淡；读屏、点击区与跳转的若干细节 ([4365b2f](https://github.com/V3teran/liusha/commit/4365b2f78a0b5e6f26a881ffeedbfcc2f8191762), [71270b7](https://github.com/V3teran/liusha/commit/71270b77b7ef96365abbc03abe48ffc60061829d), [e1d30dc](https://github.com/V3teran/liusha/commit/e1d30dc160c6e4ca594f2123a9b7a1bdc3d8709f), [da68b38](https://github.com/V3teran/liusha/commit/da68b3884aa7c45cd074503bd37c4cf995c9c818), [1cb0a05](https://github.com/V3teran/liusha/commit/1cb0a0504c8ee7d79338bb72a73d1b2f6b69a40e), [8a3a0f9](https://github.com/V3teran/liusha/commit/8a3a0f954dccd77716147211f7a507f49a941fe3), [44fbc2e](https://github.com/V3teran/liusha/commit/44fbc2e6971da1a8ff8a8a9309185f69fbb70e74))
+
+接口与安全：
+
+* 工作空间的文件接口不再能改写或删除系统自己的暂存目录 ([ab98568](https://github.com/V3teran/liusha/commit/ab985689c3859d525f088b730e237264f60fc724))
+* 流量、模型调用的编号写错时回「不存在」；接口报错一律中文；不存在的文件（如 `/favicon.ico`）回 404，不再回落成控制台页面 ([b445792](https://github.com/V3teran/liusha/commit/b44579289721216a30947d29682ba55e3dda4897), [2254f04](https://github.com/V3teran/liusha/commit/2254f04c29422b3bc9f550fee50cde031b3f1fc6))
+* 请求被拒记警告、真故障才记错误；日志页的实例清单不再被旧实例挤掉；合并知识条目失败如实报错 ([d126125](https://github.com/V3teran/liusha/commit/d1261255a4e30ec56e3d437fdff8eca82a453d82), [e1115f0](https://github.com/V3teran/liusha/commit/e1115f036a49971504019c609123e4f05d64d681), [ee69ad9](https://github.com/V3teran/liusha/commit/ee69ad91d1a8b7642cbef8339bfb910ab833415b))
+* `golang.org/x/net` 升到 0.64.0，修掉一个国际化域名处理的漏洞（GO-2026-7051） ([01b2e3e](https://github.com/V3teran/liusha/commit/01b2e3e47e9aa1055626d04cfde97d1b5d8ca3c9))
+
 ## [0.20.0](https://github.com/V3teran/liusha/compare/v0.19.1...v0.20.0) (2026-12-09)
 
 
