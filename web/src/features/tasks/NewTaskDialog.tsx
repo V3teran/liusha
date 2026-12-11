@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/Button'
 import { FIELD_LABEL_CLASS, INPUT_CLASS, TEXTAREA_CLASS } from '@/components/ui/control'
 import { ScenarioSelect } from '@/features/scenarios/ScenarioSelect'
 import { DialogClose } from '@/components/ui/DialogClose'
+import { focusFirstField } from '@/components/ui/focusFirstField'
 import { confirmDiscard } from '@/components/ui/confirm'
 import { InlineError } from '@/components/ui/InlineError'
 import { toast } from '@/components/ui/toast'
@@ -149,7 +150,7 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
     <Dialog.Root open={open} onOpenChange={(next) => (next ? onOpenChange(true) : void cancel())}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
-        <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[620px] max-w-[calc(100vw-48px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onCloseAutoFocus={returnFocus}>
+        <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[620px] max-w-[calc(100vw-48px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onOpenAutoFocus={focusFirstField} onCloseAutoFocus={returnFocus}>
           <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
             <Dialog.Title className="text-base font-semibold text-text">新建任务</Dialog.Title>
             <DialogClose />
