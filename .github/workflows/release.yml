@@ -1,12 +1,17 @@
 name: release
 
 # 正式版 Release 发布后构建发布产物：
-#   - ghcr.io/v3teran/liusha 镜像（amd64 + arm64），标签 X.Y.Z、X.Y、latest
 #   - 二进制压缩包（linux / darwin amd64 / arm64 的 tar.gz、windows amd64 / arm64 的 zip，含
 #     LICENSE、THIRD_PARTY_NOTICES），上传到该 Release
+#   - ghcr.io/v3teran/liusha 镜像（amd64 + arm64），标签 X.Y.Z、X.Y、latest
 # 沙盒镜像与单镜像不发布，由部署方本地构建。
 # 发版链：conventional commits → release-please 维护版本 PR → 合并出 Release → 本 workflow。
 # 手动重建某版本：gh workflow run release.yml --ref vX.Y.Z（只接受 tag ref）。
+#
+# 上传之前，linux 的发布包先真跑一遍（scripts/ci/release-smoke.sh）：全新安装、上一版升级到这一版，amd64 与
+# arm64 各一遍；有一项不过，压缩包不上传，镜像也不推送。其余平台的包这一步跑不到：windows 每次推送另有真机
+# 从源码构建后冒烟（ci.yml），跑的不是发布包；GitHub 的 macOS 机器上没有 Docker、起不了冒烟要的库，darwin 的包
+# 发版后在 macOS 上手工跑一遍同一个脚本。
 
 on:
   release:
@@ -23,9 +28,117 @@ permissions:
   packages: write
 
 jobs:
+  binaries:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    # 冒烟用的库与缓存，和开发栈是同一组镜像。全新安装要从空库开始，升级前的那一版也要从空库装起，
+    # 所以四种跑法各用各的库（下面现建）与 Redis 库号。就绪检查走 TCP：空库首次启动时先起一个只听本机
+    # 套接字的临时实例，走套接字的检查会在它换成正式实例之前就通过。
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: liusha
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U liusha"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:8
+        ports:
+          - 56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      # Go 取最新稳定版，与 CI 测试的同一个版本。go.mod 的 go 行只是能编译的最低版本，拿它来
+      # 编发布包，过了维护期的版本照样被用上，标准库的已知漏洞就跟着发出去。
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: corepack enable
+      - name: Install web dependencies
+        working-directory: web
+        env:
+          CI: "true"
+        run: pnpm install --frozen-lockfile
+      - name: Package
+        run: scripts/release/package.sh "${GITHUB_REF_NAME#v}" dist
+      # amd64 的机器靠它直接运行 arm64 的发布包：两种架构的包都要真跑一遍。
+      - uses: docker/setup-qemu-action@v3
+      - name: Find previous release
+        id: previous
+        env:
+          CURRENT: ${{ github.ref_name }}
+        run: |
+          # 上一版 = 版本号低于本版的最高一个正式发布（草稿、预发布不算）。
+          prev="$(gh release list --limit 100 --json tagName,isDraft,isPrerelease --jq '
+            [ .[] | select(.isDraft | not) | select(.isPrerelease | not)
+              | .tagName | ltrimstr("v") | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+              | split(".") | map(tonumber) ]
+            | map(select(. < ($ENV.CURRENT | ltrimstr("v") | split(".") | map(tonumber))))
+            | if length == 0 then "" else (sort | last | map(tostring) | join(".")) end')"
+          echo "version=$prev" >> "$GITHUB_OUTPUT"
+      - name: Download previous release packages
+        if: steps.previous.outputs.version != ''
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.version }}
+        run: |
+          for arch in amd64 arm64; do
+            gh release download "v$PREVIOUS" -p "liusha_${PREVIOUS}_linux_${arch}.tar.gz" -D previous
+          done
+      - name: Create smoke databases
+        env:
+          PG: ${{ job.services.postgres.id }}
+        run: |
+          for name in fresh_amd64 upgrade_amd64 fresh_arm64 upgrade_arm64; do
+            docker exec "$PG" createdb -U liusha "liusha_$name"
+          done
+      - name: Smoke test the packages
+        env:
+          VERSION: ${{ github.ref_name }}
+          PREVIOUS: ${{ steps.previous.outputs.version }}
+        run: |
+          # 拿打好的包照部署说明真跑一遍，不过即失败：后面的上传不会发生，镜像作业也等着它。
+          ver="${VERSION#v}"
+          n=0
+          for arch in amd64 arm64; do
+            pkg="dist/liusha_${ver}_linux_${arch}.tar.gz"
+            LIUSHA_SMOKE_POSTGRES_URL="postgres://liusha@127.0.0.1:55432/liusha_fresh_${arch}?sslmode=disable" \
+            LIUSHA_SMOKE_REDIS_URL="redis://127.0.0.1:56379/$n" \
+              scripts/ci/release-smoke.sh fresh "$pkg" "$ver"
+            n=$((n + 1))
+            if [ -n "$PREVIOUS" ]; then
+              LIUSHA_SMOKE_POSTGRES_URL="postgres://liusha@127.0.0.1:55432/liusha_upgrade_${arch}?sslmode=disable" \
+              LIUSHA_SMOKE_REDIS_URL="redis://127.0.0.1:56379/$n" \
+                scripts/ci/release-smoke.sh upgrade "$pkg" "$ver" \
+                  "previous/liusha_${PREVIOUS}_linux_${arch}.tar.gz" "$PREVIOUS"
+              n=$((n + 1))
+            else
+              echo "::warning::没有版本号更低的正式发布，上一版升级到这一版没有跑"
+            fi
+          done
+      - name: Upload to release
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+
   image:
     # 只从版本 tag 构建：误在分支上手动触发直接跳过，杜绝未发版代码占用 latest。
+    # 等 binaries：发布包没通过冒烟，镜像也不推。
     if: startsWith(github.ref, 'refs/tags/v')
+    needs: binaries
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,29 +176,3 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=liusha
           cache-to: type=gha,scope=liusha,mode=max
-
-  binaries:
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-      # Go 取最新稳定版，与 CI 测试的同一个版本。go.mod 的 go 行只是能编译的最低版本，拿它来
-      # 编发布包，过了维护期的版本照样被用上，标准库的已知漏洞就跟着发出去。
-      - uses: actions/setup-go@v5
-        with:
-          go-version: 'stable'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: corepack enable
-      - name: Install web dependencies
-        working-directory: web
-        env:
-          CI: "true"
-        run: pnpm install --frozen-lockfile
-      - name: Package
-        run: scripts/release/package.sh "${GITHUB_REF_NAME#v}" dist
-      - name: Upload to release
-        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
