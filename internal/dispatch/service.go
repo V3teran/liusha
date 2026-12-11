@@ -206,8 +206,7 @@ func (s *Service) createTask(ctx context.Context, brief, conversationID string, 
 		return "", "", err
 	}
 	if conversationID != "" {
-		s.appendTaskStatus(ctx, conversationID, conversation.TaskStatusDispatched,
-			"任务已下发，智能体启动中…", nil)
+		s.appendTaskStatus(ctx, conversationID, conversation.TaskStatusDispatched, conversation.TaskDispatchedSummary, nil)
 	}
 	return taskID, runID, nil
 }
@@ -254,7 +253,7 @@ func (s *Service) DispatchAssignment(ctx context.Context, b httpapi.Batch) (stri
 		if err != nil {
 			return asg.ID, out, err
 		}
-		s.appendTaskStatus(ctx, created.ID, conversation.TaskStatusDispatched, "任务已下发，智能体启动中…", nil)
+		s.appendTaskStatus(ctx, created.ID, conversation.TaskStatusDispatched, conversation.TaskDispatchedSummary, nil)
 		go s.genTitle(created.ID, brief) //nolint:gosec // G118：标题生成独立生命周期
 		out = append(out, httpapi.DispatchedTask{TaskID: taskID, ConversationID: created.ID})
 		dispatchLog.Info().

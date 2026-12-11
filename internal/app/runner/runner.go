@@ -223,6 +223,7 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		AgentStore:    st.agentStore,
 		AgentRuns:     st.agentRuns,
 		Conversations: st.conversations,
+		Publisher:     convstream.NewPublisher(rdb),
 		Scenarios:     cfgStore,
 		Enqueuer:      wc,
 		Logger:        logger,

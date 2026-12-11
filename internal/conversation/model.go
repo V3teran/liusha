@@ -85,6 +85,10 @@ const (
 	TaskStatusResumed    = "resumed"    // 用户继续（api，重投/原地续跑）
 )
 
+// TaskDispatchedSummary 是「任务已下发」节点的说明：人工、定时、代理捕获三种下发同一个说法——
+// 时间线上一个任务从哪里开始，不因下发来源而缺这一个节点。
+const TaskDispatchedSummary = "任务已下发，智能体启动中…"
+
 // 运行中引导的回执（metadata.kind = steering，op 区分操作）：人在任务运行中修正方向的
 // 记录。消息正文是实际写入的内容（新目标全文 / 指派的指令 / 否决原因）。
 const (

@@ -130,7 +130,7 @@ func (s *Scheduler) fireOne(ctx context.Context, sched cronschedule.Schedule) er
 			expandErr = fmt.Errorf("append user message: %w", aerr)
 		} else {
 			if _, _, expandErr = s.Dispatcher.expandItem(ctx, asg.ID, item.Brief, created.ID, nil, 0, sc); expandErr == nil {
-				s.Dispatcher.appendTaskStatus(ctx, created.ID, conversation.TaskStatusDispatched, "任务已下发，智能体启动中…", nil)
+				s.Dispatcher.appendTaskStatus(ctx, created.ID, conversation.TaskStatusDispatched, conversation.TaskDispatchedSummary, nil)
 			}
 		}
 		if expandErr != nil {
