@@ -8,6 +8,7 @@ import { byteLength, cn } from '@/lib/utils'
 import { Button } from '@/components/ui/Button'
 import { FIELD_LABEL_CLASS, INPUT_CLASS } from '@/components/ui/control'
 import { DialogClose } from '@/components/ui/DialogClose'
+import { focusFirstField } from '@/components/ui/focusFirstField'
 import { InlineError } from '@/components/ui/InlineError'
 import { RevealToggle } from '@/components/ui/RevealToggle'
 import { useReturnFocus } from '@/hooks/useReturnFocus'
@@ -97,7 +98,7 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
-        <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[440px] max-w-[calc(100vw-48px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onCloseAutoFocus={returnFocus}>
+        <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[440px] max-w-[calc(100vw-48px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onOpenAutoFocus={focusFirstField} onCloseAutoFocus={returnFocus}>
           <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
             <Dialog.Title className="text-base font-semibold text-text">修改密码</Dialog.Title>
             <DialogClose />

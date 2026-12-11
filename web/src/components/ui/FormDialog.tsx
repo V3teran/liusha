@@ -4,6 +4,7 @@ import type { FormEvent, ReactNode } from 'react'
 import { Button } from '@/components/ui/Button'
 import { confirmDiscard } from './confirm'
 import { DialogClose } from './DialogClose'
+import { focusFirstField } from './focusFirstField'
 import { InlineError } from './InlineError'
 import { useReturnFocus } from '@/hooks/useReturnFocus'
 
@@ -32,7 +33,7 @@ interface FormDialogProps {
 
 // 表单弹层：标题 + 说明 + 字段 + 提交 / 取消。与 ConfirmDialog 同一层级规格（app-overlay +
 // tac-modal），区别在于它承载输入；⌘/Ctrl+Enter 在任一字段内即提交（多行输入框里 Enter
-// 是换行）。取消摆在提交前，首个可聚焦元素落在字段上。
+// 是换行）。打开时焦点落在第一个字段上（focusFirstField），不在标题栏的关闭按钮上；取消摆在提交前。
 export function FormDialog({
   open,
   onOpenChange,
@@ -61,7 +62,7 @@ export function FormDialog({
     <Dialog.Root open={open} onOpenChange={(next) => (next ? onOpenChange(true) : void cancel())}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
-        <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[520px] max-w-[calc(100vw-32px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onCloseAutoFocus={returnFocus}>
+        <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[520px] max-w-[calc(100vw-32px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onOpenAutoFocus={focusFirstField} onCloseAutoFocus={returnFocus}>
           <form
             onSubmit={submit}
             onKeyDown={(e) => {

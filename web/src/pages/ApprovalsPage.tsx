@@ -108,7 +108,7 @@ export function ApprovalsPage() {
               />
               {selected.length > 0 ? `已选 ${selected.length} 条` : '全选'}
             </label>
-            <BatchApprove ids={selected.map((a) => a.id)} onDone={() => setChecked(new Set())} />
+            <BatchApprove approvals={selected} onDone={() => setChecked(new Set())} />
           </>
         )}
       </FilterBar>

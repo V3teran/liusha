@@ -26,6 +26,11 @@ describe('NewTaskDialog', () => {
     mCreate.mockResolvedValue({ scheduled: false, task_count: 1 })
   })
 
+  it('打开时焦点落在第一个字段（名称）上，不在关闭按钮上', async () => {
+    renderDialog()
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox', { name: '名称' })))
+  })
+
   it('立即下发不收描述：描述框不出现，提交体不带描述', async () => {
     const user = userEvent.setup()
     renderDialog()

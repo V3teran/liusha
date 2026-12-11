@@ -78,16 +78,36 @@ describe('ApprovalsPage（审批收件箱）', () => {
 
   it('待批准页签：要人批准的审批可以勾选，勾了才能「批准所选」，同一条批注交给每一条', async () => {
     const user = userEvent.setup()
-    mList.mockResolvedValue({ approvals: [item(), item({ id: 'ap-2', rule_code: 'H2' })], total: 2 })
+    mList.mockResolvedValue({
+      approvals: [
+        item({ operations: [{ tool: 'http_request', fields: { method: 'POST', url: 'http://target.local/login' } }] }),
+        item({ id: 'ap-2', rule_code: 'H2', rule_name: '删库', requested_by: 'evaluator', instruction: undefined, statement: '登录接口可注入' }),
+        item({ id: 'ap-3', rule_code: 'H3', instruction: '没勾的这一条' }),
+      ],
+      total: 3,
+    })
     renderPage()
 
-    expect(await screen.findAllByRole('article')).toHaveLength(2)
+    expect(await screen.findAllByRole('article')).toHaveLength(3)
     expect(screen.getByRole('button', { name: '批准所选' })).toBeDisabled()
 
     await user.click(checkboxOf('H1')!)
     await user.click(checkboxOf('H2')!)
     const batch = screen.getByRole('button', { name: '批准所选（2）' })
     await user.click(batch)
+
+    // 弹层盖住了勾选的列表：逐条写明要批准的是什么，没勾的不在里面
+    const list = screen.getByRole('list', { name: '要批准的审批' })
+    const listed = within(list).getAllByRole('listitem')
+    expect(listed).toHaveLength(2)
+    expect(within(listed[0]).getByText('H1「改动数据」')).toBeTruthy()
+    expect(within(listed[0]).getByText('任务：测试本地靶机')).toBeTruthy()
+    expect(within(listed[0]).getByText('动作：验证登录接口')).toBeTruthy()
+    expect(within(listed[0]).getByText('http_request（method：POST，url：http://target.local/login）')).toBeTruthy()
+    expect(within(listed[1]).getByText('拦下了评估者')).toBeTruthy()
+    expect(within(listed[1]).getByText('验证：登录接口可注入')).toBeTruthy()
+    expect(within(list).queryByText('动作：没勾的这一条')).toBeNull()
+
     await user.type(screen.getByRole('textbox'), '只改测试数据')
     await user.click(screen.getByRole('button', { name: '确认批准' }))
 
