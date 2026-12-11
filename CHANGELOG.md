@@ -5,8 +5,8 @@
 
 ### 问题修复
 
-* **ui:** 审批弹层写明决定的是哪一次调用 ([ee9a7ca](https://github.com/V3teran/liusha/commit/ee9a7ca2cb39a184fd4059b109c27536e5eac27b))
-* **ui:** 表单弹层打开时焦点落在第一个输入框 ([58acac1](https://github.com/V3teran/liusha/commit/58acac18672883bc0d33c7ff7960432bc313cbe7))
+* 表单弹层（新建任务、修改密码、调整目标、指派动作、审批决定等）一打开，焦点就在第一个输入框里，不再落在右上角的「关闭」按钮上；带着原内容打开的，插入点在末尾 ([58acac1](https://github.com/V3teran/liusha/commit/58acac18672883bc0d33c7ff7960432bc313cbe7))
+* 审批的批准、驳回、否决动作弹层写明决定的是哪一次调用：动作或验证的假设、要做的操作，在审批页还写任务；批量批准逐条列出勾选的审批 ([ee9a7ca](https://github.com/V3teran/liusha/commit/ee9a7ca2cb39a184fd4059b109c27536e5eac27b))
 
 ## [0.21.0](https://github.com/V3teran/liusha/compare/v0.20.0...v0.21.0) (2026-12-11)
 
