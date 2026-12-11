@@ -165,11 +165,12 @@ jobs:
 
       - name: Smoke test
         run: |
-          # 两种情形各用各的库与 Redis 库号；任何一项不过即失败，后面的上传与镜像都不会发生
-          go run -mod=vendor ./scripts/release/smoke -mode fresh -pkg "$PKG" -version "$VERSION" \
+          # 两种情形各用各的库与 Redis 库号；任何一项不过即失败，后面的上传与镜像都不会发生。
+          # -arch 显式给出：Apple 芯片上跑 Intel 包靠转译，程序与包名对不上也跑得起来，要按包名核。
+          go run -mod=vendor ./scripts/release/smoke -mode fresh -pkg "$PKG" -version "$VERSION" -arch "${{ matrix.arch }}" \
             -postgres "$PG/fresh?sslmode=disable" -redis "$REDIS/0"
           if [ -n "${PREV_PKG:-}" ]; then
-            go run -mod=vendor ./scripts/release/smoke -mode upgrade -pkg "$PKG" -version "$VERSION" \
+            go run -mod=vendor ./scripts/release/smoke -mode upgrade -pkg "$PKG" -version "$VERSION" -arch "${{ matrix.arch }}" \
               -prev-pkg "$PREV_PKG" -prev-version "$PREVIOUS" -postgres "$PG/upgrade?sslmode=disable" -redis "$REDIS/1"
           fi
 

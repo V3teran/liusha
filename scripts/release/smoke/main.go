@@ -6,7 +6,7 @@
 //	    -prev-pkg <上一版包> -prev-version <上一版版本> -postgres <URL> -redis <URL>
 //
 //	fresh    全新安装：新包解压到空目录，照包里的 .env.example 填出 .env，接一个空库启动（serve 启动时迁移、
-//	         首次启动建管理员）→ 登录、核对各组件都通 → 正常停止。
+//	         首次启动建管理员）→ 登录、核对各组件都通、包里程序的架构与包名相符 → 正常停止。
 //	upgrade  上一版升级：上一版的包先从空库装起、登录、建一个场景，正常停止；换上新包（程序、config.yaml、
 //	         .env.example 取新包里的，.env 与数据目录沿用）再启动：升级前登录的会话仍然有效、建的场景原样
 //	         还在、版本已是新版 → 正常停止。新版若新增了必须在 .env 里填的项，这一步不过：升级说明要写明，
@@ -18,7 +18,9 @@
 // -postgres 是冒烟专用的 PostgreSQL（要带 pgvector；会被迁移并写入，不要指向有数据的库），-redis 是冒烟专用的
 // Redis（用库号隔开即可），两种情形各用各的。本机同时开着别的实例时，-port-offset 把四个组件的端口整体挪开
 // （写进 .env，与部署方改端口是同一个做法）。包是 scripts/release/package.sh 的产物，在哪个平台跑就给哪个
-// 平台的包。liusha 在这里是黑盒：只经命令行、HTTP 与部署文件打交道，不引用本仓的业务包。
+// 平台的包；-arch 说这个包该是哪个架构的，机器架构与它不同时必须显式给（Apple 芯片上跑 Intel 包就是），包里的
+// 程序对不上就不算过——转译让错的架构照样跑得起来，只看跑没跑通查不出来。liusha 在这里是黑盒：只经命令行、
+// HTTP 与部署文件打交道，不引用本仓的业务包。
 package main
 
 import (
@@ -26,6 +28,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -45,6 +48,7 @@ const (
 
 type options struct {
 	mode, pkg, version, prevPkg, prevVersion, postgres, redis string
+	arch                                                      string
 	portOffset                                                int
 }
 
@@ -57,6 +61,7 @@ func main() {
 	flag.StringVar(&o.prevVersion, "prev-version", "", "upgrade：上一版的版本号")
 	flag.StringVar(&o.postgres, "postgres", "", "冒烟专用的 PostgreSQL 连接串（要带 pgvector）")
 	flag.StringVar(&o.redis, "redis", "", "冒烟专用的 Redis 地址")
+	flag.StringVar(&o.arch, "arch", runtime.GOARCH, "包应当对应哪个架构（GOARCH 写法），缺省本机")
 	flag.IntVar(&o.portOffset, "port-offset", 0, "四个组件的端口整体挪开多少（本机另开着实例时用）")
 	flag.Parse()
 	if err := o.validate(); err != nil {
@@ -132,6 +137,9 @@ func (r *run) main() int {
 		}
 		r.expect("包的内容", r.checkLayout)
 		if r.lastOK {
+			r.expect("程序的目标架构", r.checkArch)
+		}
+		if r.lastOK {
 			r.expect("启动", r.start)
 		}
 		if r.lastOK {
@@ -147,6 +155,9 @@ func (r *run) main() int {
 		return r.report()
 	}
 	r.expect("上一版包的内容", r.checkLayout)
+	if r.lastOK {
+		r.expect("上一版的架构", r.checkArch)
+	}
 	if r.lastOK {
 		r.expect("上一版的版本", func() (string, error) { return r.checkVersion(r.opts.prevVersion) })
 	}
@@ -178,6 +189,9 @@ func (r *run) main() int {
 	}
 	r.pkg = next
 	r.expect("新包的内容", r.checkLayout)
+	if r.lastOK {
+		r.expect("新包的架构", r.checkArch)
+	}
 	if r.lastOK {
 		r.expect("启动（数据库迁移在这一步跑）", r.start)
 	}
