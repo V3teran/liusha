@@ -3,7 +3,7 @@
 ## [0.21.0](https://github.com/V3teran/liusha/compare/v0.20.0...v0.21.0) (2026-12-11)
 
 
-### ⚠ BREAKING CHANGES
+### ⚠ 破坏性变更
 
 * 升级时库里仍未处理的提示词归档随表删除，需要的请升级前到「智能体」页复制保存。
 * **httpapi:** 带 cron 的 POST /tasks 响应不再带 task_count（那一刻没有建任何任务）；task_count 只在立即下发的响应里。
