@@ -104,6 +104,30 @@ describe('ConversationDetail', () => {
     expect(await screen.findByText('未选择代理批次')).toBeTruthy()
   })
 
+  it('打开着的对话在别处被删掉：刷新时回 404，关掉实时流、显示「对话不存在」', async () => {
+    vi.useFakeTimers()
+    try {
+      const close = vi.fn()
+      vi.mocked(sseHook.openConversationStream).mockReturnValue({ close } as never)
+      vi.mocked(apiClient.listMessages).mockResolvedValue([
+        { seq: 1, conversation_id: 'c1', role: 'user', kind: 'message', content: 'hi', metadata: null, created_at: '' },
+      ])
+      render(<Detail convId="c1" source="direct" onStarted={vi.fn()} onRunningChanged={vi.fn()} />)
+      await settleUnderFakeTimers()
+      expect(screen.queryByText('对话不存在')).toBeNull()
+      // 有消息落定，防抖刷新已排上；刷新之前对话被删掉了
+      vi.mocked(apiClient.getConversation).mockRejectedValue(new ApiError('GET', 404, '对话不存在'))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      await settleUnderFakeTimers()
+      expect(screen.getByText('对话不存在')).toBeTruthy()
+      expect(close).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('有 convId 时拉取历史消息并订阅 SSE', async () => {
     vi.mocked(apiClient.listMessages).mockResolvedValue([
       { seq: 1, conversation_id: 'c1', role: 'user', kind: 'message', content: 'hi', metadata: null, created_at: '' },

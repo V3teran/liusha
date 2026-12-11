@@ -3,6 +3,8 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { conversationKeys } from '@/features/conversation/useConversationQueries'
 import { ConversationsPage } from './ConversationsPage'
 
 // ConversationsPage 只做主从双栏编排（当前选中会话 + 列表刷新 ref + 删除态清理），
@@ -73,12 +75,17 @@ function LocationProbe() {
 }
 
 // initialPath 之前垫一条别的页面，模拟从别处进入对话页（后退离开对话页时回到它）
+let queryClient = new QueryClient()
+
 function renderPage(source: 'direct' | 'proxy', initialPath = '/') {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
-    <MemoryRouter initialEntries={['/?from=elsewhere', initialPath]} initialIndex={1}>
-      <ConversationsPage source={source} />
-      <LocationProbe />
-    </MemoryRouter>,
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={['/?from=elsewhere', initialPath]} initialIndex={1}>
+        <ConversationsPage source={source} />
+        <LocationProbe />
+      </MemoryRouter>
+    </QueryClientProvider>,
   )
 }
 
@@ -124,10 +131,12 @@ describe('ConversationsPage', () => {
     let lastDetailCall = detailProps.mock.calls[detailProps.mock.calls.length - 1][0]
     expect(lastDetailCall.convId).toBe('conv-selected')
 
-    // 删除同一会话 → 清空
+    // 删除同一会话 → 清空；缓存里它的详情一并丢掉，之后的失效不再替它发请求
+    queryClient.setQueryData(conversationKeys.detail('conv-selected'), { id: 'conv-selected' })
     await user.click(screen.getByText('delete-selected'))
     lastDetailCall = detailProps.mock.calls[detailProps.mock.calls.length - 1][0]
     expect(lastDetailCall.convId).toBeUndefined()
+    expect(queryClient.getQueryData(conversationKeys.detail('conv-selected'))).toBeUndefined()
   })
 
   it('onConvDeleted：删除的不是当前打开会话时不影响 currentConv', async () => {

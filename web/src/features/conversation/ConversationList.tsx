@@ -17,7 +17,7 @@ import { ErrorState } from '@/components/ui/ErrorState'
 import { toast } from '@/components/ui/toast'
 import { confirmAction } from '@/components/ui/confirm'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '@/lib/pageSize'
-import { errorText } from '@/api/client'
+import { ApiError, errorText } from '@/api/client'
 
 export interface ConversationListHandle {
   refresh: () => Promise<void>
@@ -192,7 +192,8 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
         setItems((prev) => prev.filter((x) => x.id !== c.id))
         onDeleted(c.id)
       } catch (e) {
-        toast.error(e instanceof Error && e.message === 'TASK_ACTIVE' ? TASK_ACTIVE_HINT : '删除对话失败，请重试')
+        // 任务在列表刷新之后才开跑时，服务端回 409：与上面同一句提示；其余失败照服务端给的原因说
+        toast.error(e instanceof ApiError && e.status === 409 ? TASK_ACTIVE_HINT : errorText(e, '删除对话失败'))
       } finally {
         setDeleting('')
       }

@@ -163,7 +163,6 @@ export async function patch<T>(path: string, body?: unknown): Promise<T> {
 
 /**
  * 发起 DELETE 请求。
- * 注意：DELETE /conversations/:id 有 409 哨兵特例语义，单独在 conversations.ts 实现。
  */
 export async function del<T>(path: string): Promise<T> {
   const res = await apiFetch(API_BASE + path, { method: 'DELETE' })

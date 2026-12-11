@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { ConversationList, type ConversationListHandle } from './ConversationList'
 import { deleteConversation, listConversations, renameConversation } from '@/api/conversations'
+import { ApiError } from '@/api/client'
 import type { Conversation } from '@/api/types'
 import { ConfirmHost } from '@/components/ui/confirm'
 import { Toaster } from '@/components/ui/toast'
@@ -215,9 +216,9 @@ describe('ConversationList', () => {
     expect(screen.queryByText('删除对话')).toBeFalsy()
   })
 
-  it('删除接口返回 TASK_ACTIVE 错误时弹提示', async () => {
+  it('删除接口回 409（任务在列表刷新之后才开跑）时提示先停后删', async () => {
     mockPage([mkConv({ id: 'c1', title: 'race.com', run_status: 'completed' })])
-    vi.mocked(deleteConversation).mockRejectedValue(new Error('TASK_ACTIVE'))
+    vi.mocked(deleteConversation).mockRejectedValue(new ApiError('DELETE', 409, '对话关联的任务仍在进行'))
     renderList()
     await waitFor(() => expect(screen.getByText(/race\.com/)).toBeTruthy())
 
@@ -227,6 +228,19 @@ describe('ConversationList', () => {
     await userEvent.click(await screen.findByRole('button', { name: '确认删除' }))
 
     expect(await screen.findByText(/任务进行中，无法删除/)).toBeTruthy()
+  })
+
+  it('删除失败的其余原因照服务端给的原文显示，不换成通用提示', async () => {
+    mockPage([mkConv({ id: 'c1', title: 'gone.com', run_status: 'completed' })])
+    vi.mocked(deleteConversation).mockRejectedValue(new ApiError('DELETE', 404, '对话不存在'))
+    renderList()
+    await waitFor(() => expect(screen.getByText(/gone\.com/)).toBeTruthy())
+
+    await userEvent.click(screen.getByTitle('更多'))
+    await userEvent.click(await screen.findByText('删除对话'))
+    await userEvent.click(await screen.findByRole('button', { name: '确认删除' }))
+
+    expect(await screen.findByText('对话不存在')).toBeTruthy()
   })
 
   it('重命名流程：双击菜单里的重命名，输入新标题回车提交', async () => {

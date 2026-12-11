@@ -2,10 +2,10 @@
  * 会话域 API 客户端（会话列表 / 消息回看 / 多轮续接）
  *
  * 复用 client.ts 的 fetch 封装（同源自动携带登录会话 Cookie）。
- * 特例语义（cookie / 409 哨兵）在各自函数上就地注明。
+ * 特例语义（cookie、消息发送的 409）在各自函数上就地注明。
  */
 
-import { API_BASE, apiFetch, get, patch, post } from './client'
+import { del, get, patch, post } from './client'
 import type { AttachmentRef, Conversation, Message } from './types'
 
 /** 单个会话（标题、关联任务等）；不存在时抛 404。 */
@@ -99,13 +99,9 @@ export async function followUp(
 }
 
 // 删除会话及其消息（后端 message FK CASCADE 连带删；不动关联 scan/finding 成果）。
-// 关联任务仍在跑时后端返回 409 → 抛 'TASK_ACTIVE' 哨兵，调用方提示「先停后删」。
+// 失败抛 ApiError（带服务端给的原因）；关联任务仍在跑时是 409，调用方据状态码提示「先停后删」。
 export async function deleteConversation(convId: string): Promise<void> {
-  const res = await apiFetch(`${API_BASE}/conversations/${convId}`, {
-    method: 'DELETE',
-  })
-  if (res.status === 409) throw new Error('TASK_ACTIVE')
-  if (!res.ok) throw new Error(`DELETE /conversations/${convId} → ${res.status}`)
+  await del(`/conversations/${encodeURIComponent(convId)}`)
 }
 
 // 重命名会话标题（PATCH /conversations/:id）：标题不能为空白（后端回 400）；改过名的对话不再被自动生成的标题覆盖。

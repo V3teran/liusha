@@ -61,6 +61,17 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
   // 所属任务（纯聊天为空；聊天转为执行时中途关联上，见下方的事件驱动刷新）
   const convQuery = useConversation(convId ?? '')
   const taskId = convQuery.data?.task_id || ''
+  // 打开着的对话在别处被删掉（另一个标签页、接口）：刷新对话时服务端回 404。与打开时就不存在
+  // 同一个结局——关掉实时流（它连的是已经不在的对话），显示「对话不存在」，不再替它发请求。
+  const convGone = convQuery.error instanceof ApiError && convQuery.error.status === 404
+  useEffect(() => {
+    if (!convGone) return
+    generationRef.current++
+    handleRef.current?.close()
+    handleRef.current = null
+    setLoading(false)
+    setLoadError('missing')
+  }, [convGone])
   const task = useTaskDetail(taskId || null).data
   // 场景控件：新对话、或已加载且尚未绑定任务的对话由用户选；绑定了任务则只读展示
   // 任务建时快照的场景（进行中与已完成的任务都不能改场景，但控件不消失）。
@@ -144,6 +155,9 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
     return () => {
       generationRef.current++
       handleRef.current?.close()
+      // 还没到点的刷新是为这个对话排的：切走（含删掉了它、卸载）之后不再替它发请求
+      if (refreshDebounceRef.current) clearTimeout(refreshDebounceRef.current)
+      refreshDebounceRef.current = undefined
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [convId])
@@ -159,13 +173,6 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
     if (prevScanningRef.current !== scanning) onRunningChanged()
     prevScanningRef.current = scanning
   }, [scanning, onRunningChanged])
-
-  useEffect(
-    () => () => {
-      if (refreshDebounceRef.current) clearTimeout(refreshDebounceRef.current)
-    },
-    [],
-  )
 
   const tokenTotal = usage ? usage.tokens.in + usage.tokens.out : 0
   const tokenTip = usage
