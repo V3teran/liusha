@@ -191,13 +191,13 @@ func modelCallFacetsHandler(api ModelCallsAPI) gin.HandlerFunc {
 
 // getModelCallHandler 处理 GET /model-calls/:id：按调用记录的 ID 取单条详情。
 //
-// id 是自增的 bigint（不是 UUID），格式与取值在这里校验。
+// id 是自增的 bigint（不是 UUID）：不是正整数的段指不到任何一条记录，与查无此条同一个答复。
 func getModelCallHandler(api ModelCallsAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		idStr := c.Param("id")
 		id, err := strconv.ParseInt(idStr, 10, 64)
 		if err != nil || id <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+			c.JSON(http.StatusNotFound, gin.H{"error": "模型调用记录不存在", "id": idStr})
 			return
 		}
 		if flushErr := api.Flush(c.Request.Context()); flushErr != nil {
@@ -207,7 +207,7 @@ func getModelCallHandler(api ModelCallsAPI) gin.HandlerFunc {
 		v, err := api.GetDetailByID(c.Request.Context(), id)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				c.JSON(http.StatusNotFound, gin.H{"error": "invocation not found", "id": id})
+				c.JSON(http.StatusNotFound, gin.H{"error": "模型调用记录不存在", "id": idStr})
 				return
 			}
 			respondErr(c, http.StatusInternalServerError, err)

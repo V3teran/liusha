@@ -137,15 +137,16 @@ func trafficContentTypesHandler(api TrafficAPI) gin.HandlerFunc {
 func trafficDetailHandler(api TrafficAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
+		// 编号是自增的正整数：不是正整数的段指不到任何一条流量，与查无此条同一个答复
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		if err != nil || id <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "id required"})
+			c.JSON(http.StatusNotFound, gin.H{"error": "流量不存在", "id": c.Param("id")})
 			return
 		}
 		v, err := api.GetByID(ctx, id)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				c.JSON(http.StatusNotFound, gin.H{"error": "traffic not found", "id": id})
+				c.JSON(http.StatusNotFound, gin.H{"error": "流量不存在", "id": c.Param("id")})
 				return
 			}
 			respondErr(c, http.StatusInternalServerError, err)

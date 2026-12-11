@@ -23,7 +23,7 @@ func validateFlusher(c *gin.Context, conversationID string) (http.Flusher, bool)
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
 		sseLog.Error().Str("conv", conversationID).Msg("SSE: ResponseWriter 不支持 Flusher")
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "streaming unsupported"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "服务端不支持流式响应"})
 		return nil, false
 	}
 	// SSE 长连接：清除 http.Server.WriteTimeout，否则数十秒后连接被切断

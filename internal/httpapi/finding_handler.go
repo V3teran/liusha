@@ -153,7 +153,7 @@ func updateFindingStatusHandler(api FindingsAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
 		if id == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "id required"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "缺少漏洞编号"})
 			return
 		}
 		var body struct {
@@ -162,7 +162,7 @@ func updateFindingStatusHandler(api FindingsAPI) gin.HandlerFunc {
 			Note     string `json:"note"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body: " + err.Error()})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体格式错误: " + err.Error()})
 			return
 		}
 		updated, err := api.UpdateTriage(c.Request.Context(), id, body.Status, body.Severity, body.Note)

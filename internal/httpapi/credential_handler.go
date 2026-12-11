@@ -201,7 +201,7 @@ func upsertCredentialIdentityHandler(api CredentialsAPI, aud CredentialAudit) gi
 		// "Task:t1:session" 会绕过保留名校验、落库时才被归一成保留名。
 		id.Username = strings.ToLower(strings.TrimSpace(id.Username))
 		if id.Username == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "username required"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "用户名不能为空"})
 			return
 		}
 		if credential.IsSessionIdentity(id.Username) {

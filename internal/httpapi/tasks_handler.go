@@ -153,7 +153,7 @@ func getTaskHandler(api TasksAPI) gin.HandlerFunc {
 		sm, err := api.GetSummary(c.Request.Context(), c.Param("id"))
 		if err != nil {
 			if isNoRows(err) {
-				c.JSON(http.StatusNotFound, gin.H{"error": "task not found", "id": c.Param("id")})
+				c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在", "id": c.Param("id")})
 				return
 			}
 			respondErr(c, http.StatusInternalServerError, err)

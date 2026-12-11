@@ -203,6 +203,28 @@ func TestTrafficHandler_Detail(t *testing.T) {
 			t.Errorf("未命中应 404，got %d", resp2.StatusCode)
 		}
 	})
+
+	// 编号段不是正整数时指不到任何一条：与查无此条同一个答复（404，中文原因），不说「需要编号」
+	t.Run("编号段不是正整数：404 流量不存在", func(t *testing.T) {
+		srv := newTestServer(t, Deps{Traffic: &fakeTraffic{}})
+		defer srv.Close()
+		for _, seg := range []string{"abc", "0", "-3"} {
+			req, _ := http.NewRequest("GET", srv.URL+"/api/traffic/"+seg, nil)
+			req.AddCookie(testSessionCookie())
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body struct {
+				Error string `json:"error"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != 404 || body.Error != "流量不存在" {
+				t.Errorf("%s：应 404「流量不存在」，得 %d %q", seg, resp.StatusCode, body.Error)
+			}
+		}
+	})
 }
 
 // 筛选参数写错时 400，而不是悄悄不筛：调用方会把未筛选的结果当成筛选后的。
