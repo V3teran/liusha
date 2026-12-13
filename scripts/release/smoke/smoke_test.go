@@ -41,7 +41,8 @@ func TestUnpackAndWriteEnv(t *testing.T) {
 	archive := filepath.Join(dir, "liusha_9.9.9_linux_amd64.tar.gz")
 	writeTarGz(t, archive, map[string]string{
 		"liusha_9.9.9_linux_amd64/config.yaml": "api:\n  listen_addr: 0.0.0.0:8580\nproxy:\n  listen_addr: 0.0.0.0:8588\n" +
-			"runner:\n  listen_addr: 0.0.0.0:8590\n  url: http://127.0.0.1:8590\nsandbox:\n  listen_addr: 127.0.0.1:8591\n  url: http://127.0.0.1:8591\n",
+			"runner:\n  listen_addr: 0.0.0.0:8590\n  url: http://127.0.0.1:8590\nsandbox:\n  listen_addr: 127.0.0.1:8591\n" +
+			"sandboxes:\n  main: http://127.0.0.1:8591\n  edge-2: http://127.0.0.1:9591\n",
 		"liusha_9.9.9_linux_amd64/.env.example": "# 说明\nLIUSHA_SANDBOX_TOKEN=\nLIUSHA_ADMIN_INITIAL_PASSWORD=\n#LIUSHA_POSTGRES_URL=postgres://例子\n#LIUSHA_PROXY_PUBLIC_ADDR=x:1\n",
 	})
 	in, err := unpack(archive, filepath.Join(dir, "out"))
@@ -71,7 +72,8 @@ func TestUnpackAndWriteEnv(t *testing.T) {
 		"# 说明\n", "#LIUSHA_PROXY_PUBLIC_ADDR=x:1\n",
 		"LIUSHA_ADMIN_INITIAL_PASSWORD=" + password + "\n",
 		"LIUSHA_POSTGRES_URL='postgres://u@h:1/db?sslmode=disable'\n",
-		"LIUSHA_API_LISTEN_ADDR=0.0.0.0:28580\n", "LIUSHA_SANDBOX_URL=http://127.0.0.1:28591\n",
+		"LIUSHA_API_LISTEN_ADDR=0.0.0.0:28580\n", "LIUSHA_SANDBOXES_MAIN=http://127.0.0.1:28591\n",
+		"LIUSHA_SANDBOXES_EDGE_2=http://127.0.0.1:29591\n",
 	} {
 		if !strings.Contains(env, want) {
 			t.Errorf(".env 里应有 %q：\n%s", want, env)

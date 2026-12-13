@@ -24,7 +24,7 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 // colsSelect 是所有 SELECT / RETURNING 路径的统一列序，与 scan() 字段一一对应。
 const colsSelect = "id, assignment_id, goal, target_host, status, paused, paused_ms, " +
-	"created_at, ended_at, ending, ending_note, scenario, scenario_name, scenario_body"
+	"created_at, ended_at, ending, ending_note, scenario, scenario_name, scenario_body, sandbox"
 
 const (
 	defaultListLimit = 50 // 对齐 httpapi parseTaskFilter 的缺省 50——两层钳制数值必须一致
@@ -40,12 +40,15 @@ func (s *Store) Create(ctx context.Context, p NewParams) (Task, error) {
 	if p.Goal == "" {
 		return Task{}, fmt.Errorf("create task: goal 必填")
 	}
+	if p.Sandbox == "" {
+		return Task{}, fmt.Errorf("create task: sandbox 必填")
+	}
 	var t Task
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
-			INSERT INTO task (id, assignment_id, goal, target_host, status, scenario, scenario_name, scenario_body)
-			VALUES (COALESCE(NULLIF($7, '')::uuid, gen_random_uuid()), $1, $2, $3, 'active', $4, $5, $6)
-			RETURNING `+colsSelect, append(append([]any{p.AssignmentID, p.Goal, targetHostOf(p.Goal)}, scenarioArgs(p.Scenario)...), p.ID)...)
+			INSERT INTO task (id, assignment_id, goal, target_host, status, scenario, scenario_name, scenario_body, sandbox)
+			VALUES (COALESCE(NULLIF($7, '')::uuid, gen_random_uuid()), $1, $2, $3, 'active', $4, $5, $6, $8)
+			RETURNING `+colsSelect, append(append([]any{p.AssignmentID, p.Goal, targetHostOf(p.Goal)}, scenarioArgs(p.Scenario)...), p.ID, p.Sandbox)...)
 		if err := scan(row, &t); err != nil {
 			return err
 		}
@@ -55,6 +58,26 @@ func (s *Store) Create(ctx context.Context, p NewParams) (Task, error) {
 		return Task{}, fmt.Errorf("create task: %w", err)
 	}
 	return t, nil
+}
+
+// PickSandbox 从沙盒池里挑一台给新任务：进行中的任务最少的那台，相同时按名字。并发建立的任务可能
+// 挑到同一台——只是负载略不均，不影响正确性。names 为空返回错误。
+func (s *Store) PickSandbox(ctx context.Context, names []string) (string, error) {
+	if len(names) == 0 {
+		return "", fmt.Errorf("沙盒池为空")
+	}
+	var name string
+	err := s.pool.QueryRow(ctx, `
+		SELECT n.name
+		FROM unnest($1::text[]) AS n(name)
+		LEFT JOIN task t ON t.sandbox = n.name AND t.status = 'active'
+		GROUP BY n.name
+		ORDER BY count(t.id), n.name
+		LIMIT 1`, names).Scan(&name)
+	if err != nil {
+		return "", fmt.Errorf("挑选沙盒: %w", err)
+	}
+	return name, nil
 }
 
 // SetGoal 改写进行中任务的目标——目标的唯一写入口：任务行（连同派生的 target_host）
@@ -174,7 +197,7 @@ func scan(r db.RowScanner, t *Task) error {
 	var scCode, scName, scBody *string
 	if err := r.Scan(&t.ID, &t.AssignmentID, &t.Goal, &t.TargetHost, &status, &t.Paused,
 		&t.PausedMs,
-		&t.CreatedAt, &t.EndedAt, &ending, &t.EndingNote, &scCode, &scName, &scBody); err != nil {
+		&t.CreatedAt, &t.EndedAt, &ending, &t.EndingNote, &scCode, &scName, &scBody, &t.Sandbox); err != nil {
 		return err
 	}
 	t.Status, t.Ending = Status(status), Ending(ending)

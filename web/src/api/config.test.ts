@@ -21,14 +21,12 @@ describe('config API 客户端', () => {
     const fn = mockFetch(200, { agent: { code: 'planner' } })
     await patchAgent('planner', {
       charter: '我的章程',
-      complexity: 'simple',
       skills: { on: ['bac'], off: [] },
     })
     const [url, init] = fn.mock.calls[0]
     expect(url).toBe('/api/agents/planner')
     expect(init.method).toBe('PATCH')
-    const body = JSON.parse(init.body)
-    expect(body).toEqual({ charter: '我的章程', complexity: 'simple', skills: { on: ['bac'], off: [] } })
+    expect(JSON.parse(init.body)).toEqual({ charter: '我的章程', skills: { on: ['bac'], off: [] } })
   })
 
   it('resetAgent DELETE …/overrides[/:field]', async () => {

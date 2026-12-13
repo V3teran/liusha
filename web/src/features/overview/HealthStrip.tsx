@@ -54,8 +54,13 @@ function proxyText(h: OverviewHealth['proxy']): string[] {
 
 function sandboxText(h: OverviewHealth['sandbox']): string[] {
   if (h.state === 'unknown') return ['读取失败']
-  if (!h.reachable) return ['不可达']
-  return [`工具 ${h.tools_installed}/${h.tools_total}`, h.browser ? '浏览器可用' : '浏览器不可用']
+  if (h.total === 0) return ['未配置沙盒']
+  if (h.reachable === 0) return [`${h.total} 台都不可达`]
+  // 沙盒成池：几台可达、缺的是哪台（钉在缺的那台上的任务要等它恢复）
+  const parts = h.reachable === h.total ? [`${h.total} 台`] : [`${h.reachable}/${h.total} 台可达`]
+  if (h.down.length > 0) parts.push(`缺 ${h.down.join('、')}`)
+  parts.push(`工具 ${h.tools_installed}/${h.tools_total}`, h.browser ? '浏览器可用' : '浏览器不可用')
+  return parts
 }
 
 function postgresText(h: OverviewHealth['postgres']): string[] {

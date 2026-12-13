@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -86,6 +87,7 @@ func TestFunctionToolCatalogSync(t *testing.T) {
 		WebFetch:               noOpWebFetch{},
 		Invocations:            noOpInvocations{},
 		Sandbox:                noOpSandbox{},
+		Egress:                 http.DefaultClient,
 		StepToolTimeoutSeconds: 1800,
 		OutputWindowBytes:      65536,
 		Skills:                 skillSet,

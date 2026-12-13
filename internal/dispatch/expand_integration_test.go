@@ -5,7 +5,6 @@ package dispatch
 import (
 	"context"
 	"errors"
-	"io"
 	"strings"
 	"testing"
 
@@ -20,11 +19,7 @@ type stubAttachments struct {
 	dests          []attachment.Dest
 }
 
-func (a *stubAttachments) SaveUpload(attachment.Dest, io.Reader, string, int64) (attachment.Ref, error) {
-	return attachment.Ref{}, errors.New("not used")
-}
-
-func (a *stubAttachments) Materialize(dest attachment.Dest, refs []attachment.Ref) ([]attachment.Ref, error) {
+func (a *stubAttachments) Materialize(_ context.Context, dest attachment.Dest, refs []attachment.Ref) ([]attachment.Ref, error) {
 	a.dests = append(a.dests, dest)
 	if a.materializeErr != nil {
 		return nil, a.materializeErr
@@ -32,15 +27,17 @@ func (a *stubAttachments) Materialize(dest attachment.Dest, refs []attachment.Re
 	return refs, nil
 }
 func (a *stubAttachments) RemoveStaging(string) error { return nil }
-func (a *stubAttachments) InlineTexts(attachment.Dest, []attachment.Ref) (string, error) {
+func (a *stubAttachments) InlineTexts(context.Context, attachment.Dest, []attachment.Ref) (string, error) {
 	return "", nil
 }
-func (a *stubAttachments) Manifest([]attachment.Ref) string { return a.manifest }
+func (a *stubAttachments) Manifest(context.Context, attachment.Dest, []attachment.Ref) (string, error) {
+	return a.manifest, nil
+}
 
 // 下发失败不留下会自行开跑的任务：附件落位失败、或拼上附件清单的目标超出长度契约时，
-// 请求报错，库里也不能有一个进行中的任务——否则恢复监控把它当成搁浅任务重投，用户以为
+// 请求报错，库里也不能有一个进行中的任务——否则守夜者把它当成搁浅任务重投，用户以为
 // 下发失败，任务却带着缺了附件的目标跑起来了。成功时任务一建出来目标就是完整的
-// （brief + 附件清单），没有「只有 brief」的中间态让恢复监控抢跑。
+// （brief + 附件清单），没有「只有 brief」的中间态让守夜者抢跑。
 func TestExpandItem_GoalIsCompleteFromCreation(t *testing.T) {
 	r, pool := newTestScheduler(t)
 	s := r.Dispatcher

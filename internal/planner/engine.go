@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/V3teran/liusha/internal/agentbase"
 	"github.com/V3teran/liusha/internal/allowlist"
 	"github.com/V3teran/liusha/internal/constants"
 	plannercontract "github.com/V3teran/liusha/internal/planner/contract"
@@ -26,7 +27,6 @@ import (
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
-	"github.com/V3teran/liusha/internal/scenario"
 )
 
 // ErrPlanOutputParse 表示规划输出经修复层后仍不可解析。它区别于网络类瞬时
@@ -41,7 +41,7 @@ type Engine struct {
 	charter     string            // 角色章程（生效值：出厂叠加用户自定义）
 	scenario    string            // 任务场景块（scenario.Render；空 = 无场景）
 	constraints constraint.Source // 约束块（每轮现取；nil = 无约束）
-	complexity  llm.Complexity    // LLM 档位（agent 生效配置的 complexity）
+	role        llm.CallRole      // 本角色的模型池键（固定为 planner）
 	narrator    reasoning.Tap     // 讲述者（认知循环注入；nil = 不讲述）
 	maxIt       int               // ReAct 迭代上限（agent.max_iterations；0=不设限）
 	// contextRatio 是上下文历史预算占 provider.context_window 的比例（系统配置
@@ -60,7 +60,7 @@ type Engine struct {
 	// 看不到前几轮检索过什么，由引擎记下写进状态摘要。Engine 由单个 planner goroutine 串行使用。
 	knowledgeQueries []string
 
-	// toolWrap 是共享拦截链包装器（cognition 注入 reg.WrapTool；nil=不包装），只包装
+	// toolWrap 是共享拦截链包装器（conductor 注入 reg.WrapTool；nil=不包装），只包装
 	// 引擎自有的图读工具——它们与 executor 工具同一执行面，遥测/时间线无盲区。
 	toolWrap func(registry.Tool) registry.Tool
 }
@@ -74,7 +74,7 @@ type AgentBrief struct {
 	Description string
 }
 
-// WithAgentRoster 注入四 Agent 名册（cognition 装配时从 DB 配置取；空=不渲染该节）。
+// WithAgentRoster 注入四 Agent 名册（conductor 装配时从 DB 配置取；空=不渲染该节）。
 func (e *Engine) WithAgentRoster(roster []AgentBrief) *Engine {
 	e.roster = roster
 	return e
@@ -84,6 +84,7 @@ func (e *Engine) WithAgentRoster(roster []AgentBrief) *Engine {
 func NewEngine(router *llm.Router, logger zerolog.Logger) *Engine {
 	return &Engine{
 		router: router,
+		role:   llm.RolePlanner,
 		logger: logger.With().Str("component", "planner_engine").Logger(),
 	}
 }
@@ -143,34 +144,13 @@ func (e *Engine) WithExtraTools(ts []registry.Tool) *Engine {
 	return e
 }
 
-// WithComplexity 注入 LLM 档位（agent 生效配置的 complexity；
-// 空回退 medium）。
-func (e *Engine) WithComplexity(complexity string) *Engine {
-	e.complexity = llm.ParseComplexity(complexity)
-	return e
-}
-
-// contextBudget 解析历史 token 预算：比例 × 本角色路由 provider 的 context_window。
-// 比例未配置/读取失败返回 0——压缩器内置兜底预算接管（配置问题绝不阻断规划）。
-func (e *Engine) contextBudget(ctx context.Context) int {
-	if e.contextRatio <= 0 {
-		return 0
-	}
-	cw, err := e.router.ContextWindow(ctx, e.complexity)
-	if err != nil {
-		e.logger.Warn().Err(err).Msg("读取 context_window 失败，压缩预算用内置兜底")
-		return 0
-	}
-	return int(float64(cw) * e.contextRatio)
-}
-
 // WithNarrator 注入讲述者（认知循环的会话流实现；nil = 不讲述）。
 func (e *Engine) WithNarrator(tap reasoning.Tap) *Engine {
 	e.narrator = tap
 	return e
 }
 
-// WithToolWrapper 注入共享拦截链包装器（cognition 传 reg.WrapTool；nil=不包装）。
+// WithToolWrapper 注入共享拦截链包装器（conductor 传 reg.WrapTool；nil=不包装）。
 func (e *Engine) WithToolWrapper(fn func(registry.Tool) registry.Tool) *Engine {
 	e.toolWrap = fn
 	return e
@@ -426,7 +406,7 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	prompt := e.buildPlanningPrompt(planCtx)
 
 	// 2. 组装 ReAct 规划器：graph_read / progress_evaluate 只读图工具
-	provider, err := e.router.For(ctx, e.complexity)
+	provider, err := e.router.For(ctx, e.role)
 	if err != nil {
 		return PlanOutcome{}, fmt.Errorf("获取 LLM provider 失败: %w", err)
 	}
@@ -442,15 +422,13 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	// 图工具经 ctx 取 task_id（类型化 key；工具侧用 taskIDFromContext 读取）
 	ctx = WithTaskID(ctx, taskID)
 
-	// 构建中间件链：按「工具+参数」指纹拦截原地打转（连续工具失败止损由 runtime 内置）。
-	middlewareChain := runtime.NewMiddlewareChain(
-		runtime.NewLoopDetectionMiddleware(4, 6), // 滑动窗口内同一「工具+参数」重复 4 次 / 6 次相似思考
-	)
+	// 本角色的调优参数（打转检测阈值、连续失败止损、温度）只从底座的表里取。
+	tuning := agentbase.TuningOf(constants.AgentCodePlanner)
 
 	// 3. 跑 ReAct：SystemPrompt 定角色与输出契约，Objective 带状态摘要。
 	// 本轮的工具过程事件与终稿带同一个轮次标识（追问也算这一轮）
 	ctx = reasoning.BeginRound(ctx)
-	systemPrompt, err := e.buildPlannerSystemPrompt(ctx)
+	systemPrompt, err := e.buildPlannerSystemPrompt(ctx, planCtx.RejectedCalls)
 	if err != nil {
 		return PlanOutcome{}, err
 	}
@@ -458,12 +436,13 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 		Objective:                  prompt,
 		SystemPrompt:               systemPrompt,
 		LLMProvider:                provider,
-		MaxIterations:              e.maxIt,    // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
-		MaxConsecutiveToolFailures: 8,          // 连续工具失败止损阈值（单机制：runtime 内置，随装配按角色调参）
+		MaxIterations:              e.maxIt, // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
+		MaxConsecutiveToolFailures: tuning.MaxToolFailures,
+		Temperature:                tuning.Temperature,
 		Narrator:                   e.narrator, // 讲述过程（nil = 不讲述）
-		MessageModifierChain:       runtime.NewCompactionChain(e.contextBudget(ctx), constants.AgentCodePlanner, e.distiller, e.compactionTimeouts),
+		MessageModifierChain:       runtime.NewCompactionChain(agentbase.ContextBudget(provider, e.contextRatio, e.logger), constants.AgentCodePlanner, e.distiller, e.compactionTimeouts),
 		ToolOutputWindowBytes:      e.toolOutputWindowBytes,
-		MiddlewareChain:            middlewareChain,
+		MiddlewareChain:            tuning.LoopDetection(),
 		// Planner 的结构化输出格式
 		OutputFormatPrompt: "你是规划者（Planner），需要输出下一批要执行的Action。",
 		OutputFormatSchema: plannercontract.Text, // 收尾时重申输出契约（唯一一份）
@@ -863,7 +842,7 @@ func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 		{name: "失败动作", text: buildFailedActionsSection(ctx.FailedActions)},
 		// 6.1 已否决的动作与已中止的动作
 		{name: "已否决动作", text: buildRejectedActionsSection(ctx.RejectedActions)},
-		{name: "人驳回的操作", text: buildRejectedCallsSection(ctx.RejectedCalls)},
+		// 人驳回的操作进系统提示词（buildPlannerSystemPrompt），不在规划摘要里
 		{name: "已中止动作", text: buildAbortedActionsSection(ctx.AbortedActions)},
 		// 7. 已坐实的结果
 		{name: "已坐实的结果", text: buildResultsSection(ctx.Results)},
@@ -887,16 +866,18 @@ func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 	return fitPrompt(sections, planningPromptBudget)
 }
 
-// buildPlannerSystemPrompt 组装规划 system prompt：章程（可自定义）+ 输出契约
-// （planner/contract，与 parsePlanningResponse 同改同测，不可自定义）+ 任务场景块（无场景时
-// 没有）+ 约束块（现取；没有约束时没有）。章程为空时返回空串，
-// 让 ReAct.Run 报错——自定义层在写入时已拒绝空章程，此处只是兜底。
-func (e *Engine) buildPlannerSystemPrompt(ctx context.Context) (string, error) {
-	charter := strings.TrimSpace(e.charter)
-	if charter == "" {
-		return "", nil
-	}
-	return constraint.Append(ctx, scenario.Append(charter+"\n\n"+plannercontract.Text, e.scenario), e.constraints)
+// buildPlannerSystemPrompt 组装规划的系统提示词（统一顺序与字节预算见 agentbase.SystemPrompt）：
+// 章程（可自定义）+ 输出契约（planner/contract，与 parsePlanningResponse 同改同测，不可自定义）+
+// 场景 + 约束（现取）+ 人驳回的操作。规划者不发会作用到外部的调用，不拼审批规则；可用工具经
+// 工具定义交给模型，不另列目录。
+func (e *Engine) buildPlannerSystemPrompt(ctx context.Context, rejected []approval.Request) (string, error) {
+	return agentbase.SystemPrompt{
+		Charter:     e.charter,
+		Contract:    plannercontract.Text,
+		Scenario:    e.scenario,
+		Constraints: e.constraints,
+		Rejected:    rejected,
+	}.Build(ctx)
 }
 
 // planningOutputCheck 是规划终稿的验收：终稿里取得到的 JSON 必须是带 should_continue 的规划

@@ -168,11 +168,23 @@ func SeedAssignment(t *testing.T, pool *pgxpool.Pool) string {
 // SeedTask 以给定 id 插入一个最小的进行中任务（连同它所属的 assignment），供以任务为外键的
 // 数据（探索图、审计链、发现……）直接落库的测试复用。只写任务行，不建根目标——需要完整
 // 任务语义的测试走 task.Store.Create。
+//
+// 迁移测试会在只迁到某个版本（可能早于 task.sandbox 出现）的库上调用它：沙盒列按库里有没有
+// 决定写不写（最新结构上它是 NOT NULL，旧结构里根本不存在这一列）。
 func SeedTask(t *testing.T, pool *pgxpool.Pool, id string) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(),
-		`INSERT INTO task (id, assignment_id, goal) VALUES ($1::uuid, $2::uuid, 'test')`,
-		id, SeedAssignment(t, pool)); err != nil {
+	var hasSandbox bool
+	if err := pool.QueryRow(context.Background(), `
+		SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		               WHERE table_schema = 'public' AND table_name = 'task' AND column_name = 'sandbox')`,
+	).Scan(&hasSandbox); err != nil {
+		t.Fatalf("查询 task.sandbox 是否存在: %v", err)
+	}
+	sql := `INSERT INTO task (id, assignment_id, goal) VALUES ($1::uuid, $2::uuid, 'test')`
+	if hasSandbox {
+		sql = `INSERT INTO task (id, assignment_id, goal, sandbox) VALUES ($1::uuid, $2::uuid, 'test', 'main')`
+	}
+	if _, err := pool.Exec(context.Background(), sql, id, SeedAssignment(t, pool)); err != nil {
 		t.Fatalf("seed task %s: %v", id, err)
 	}
 }

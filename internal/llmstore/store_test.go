@@ -16,8 +16,8 @@ import (
 type fakeLLM struct {
 	providers    []llmconfig.Provider
 	providersHit int64 // ListProviders 打底层次数
-	routes       []llmconfig.RoleRoute
-	routesHit    int64 // ListRoleRoutes 打底层次数
+	poolMembers  []llmconfig.PoolMember
+	poolHit      int64 // ListPoolMembers 打底层次数
 	retrievalRow llmconfig.RetrievalModel
 	retrievalHit int64 // GetRetrievalModel 打底层次数
 }
@@ -30,23 +30,31 @@ func (f *fakeLLM) UpdateProvider(_ context.Context, p llmconfig.ProviderParams) 
 }
 func (f *fakeLLM) DeleteProvider(_ context.Context, _ string) error { return nil }
 
+// GetProvider 按 code 回列表里的那一行（与真实 store 同义：列表是事实源）；
+// 不在列表里时只回 code——那是「行存在但没有别的字段」的默认形状。
 func (f *fakeLLM) GetProvider(_ context.Context, key string) (llmconfig.Provider, error) {
+	for _, p := range f.providers {
+		if p.Code == key {
+			return p, nil
+		}
+	}
 	return llmconfig.Provider{Code: key}, nil
 }
 func (f *fakeLLM) ListProviders(_ context.Context, _ bool) ([]llmconfig.Provider, error) {
 	atomic.AddInt64(&f.providersHit, 1)
 	return f.providers, nil
 }
-func (f *fakeLLM) UpsertRoleRoute(_ context.Context, role, providerCode string) (llmconfig.RoleRoute, error) {
-	return llmconfig.RoleRoute{Role: role, ProviderCode: providerCode}, nil
+func (f *fakeLLM) SetPool(_ context.Context, role string, members []llmconfig.PoolMemberParams) ([]llmconfig.PoolMember, error) {
+	out := make([]llmconfig.PoolMember, 0, len(members))
+	for _, m := range members {
+		out = append(out, llmconfig.PoolMember{Role: role, ProviderCode: m.ProviderCode, Tier: m.Tier})
+	}
+	return out, nil
 }
-func (f *fakeLLM) DeleteRoleRoute(_ context.Context, _ string) error { return nil }
-func (f *fakeLLM) ListRoleRoutes(_ context.Context) ([]llmconfig.RoleRoute, error) {
-	atomic.AddInt64(&f.routesHit, 1)
-	return f.routes, nil
-}
-func (f *fakeLLM) GetRouting(_ context.Context) (llmconfig.Routing, error) {
-	return llmconfig.Routing{Roles: map[string]string{}}, nil
+func (f *fakeLLM) ClearPool(_ context.Context, _ string) error { return nil }
+func (f *fakeLLM) ListPoolMembers(_ context.Context) ([]llmconfig.PoolMember, error) {
+	atomic.AddInt64(&f.poolHit, 1)
+	return f.poolMembers, nil
 }
 
 func (f *fakeLLM) GetRetrievalModel(context.Context) (llmconfig.RetrievalModel, error) {
@@ -129,53 +137,77 @@ func TestListProviders_EnabledFlagSeparateKeys(t *testing.T) {
 	}
 }
 
-// TestListRoleRoutes_CachedAndInvalidated 验证：ListRoleRoutes 走缓存，路由写后失效（含路由快照哨兵）。
-func TestListRoleRoutes_CachedAndInvalidated(t *testing.T) {
+// TestListPoolMembers_CachedAndInvalidated 验证：池成员读走缓存，池写后失效（含池快照哨兵）。
+func TestListPoolMembers_CachedAndInvalidated(t *testing.T) {
 	ctx := context.Background()
-	f := &fakeLLM{routes: []llmconfig.RoleRoute{{Role: llmconfig.ComplexityMedium, ProviderCode: "glm"}}}
+	f := &fakeLLM{poolMembers: []llmconfig.PoolMember{{Role: "planner", ProviderCode: "glm", Tier: 1}}}
 	s := newLLMTestStore(t, f)
 
-	if _, err := s.ListRoleRoutes(ctx); err != nil {
+	if _, err := s.ListPoolMembers(ctx); err != nil {
 		t.Fatalf("first list: %v", err)
 	}
-	if _, err := s.ListRoleRoutes(ctx); err != nil {
+	if _, err := s.ListPoolMembers(ctx); err != nil {
 		t.Fatalf("second list: %v", err)
 	}
-	if got := atomic.LoadInt64(&f.routesHit); got != 1 {
-		t.Fatalf("期望路由列表只打底层 1 次（二读命中缓存），实际 %d", got)
+	if got := atomic.LoadInt64(&f.poolHit); got != 1 {
+		t.Fatalf("期望池成员只打底层 1 次（二读命中缓存），实际 %d", got)
 	}
-	// UpsertRoleRoute → routeKeys 含列表键 + 路由快照哨兵，均应失效。
-	if _, err := s.UpsertRoleRoute(ctx, llmconfig.ComplexityComplex, "glm"); err != nil {
-		t.Fatalf("upsert route: %v", err)
+	// SetPool → poolKeys 含列表键 + 池快照哨兵，均应失效。
+	if _, err := s.SetPool(ctx, "planner", []llmconfig.PoolMemberParams{{ProviderCode: "glm", Tier: 1}}); err != nil {
+		t.Fatalf("set pool: %v", err)
 	}
-	if s.cache.L1Has(keyRoleRoutesList) {
-		t.Fatal("路由列表键应被失效")
+	if s.cache.L1Has(keyPoolMembers) {
+		t.Fatal("池成员列表键应被失效")
 	}
-	if _, err := s.ListRoleRoutes(ctx); err != nil {
+	if s.cache.L1Has(keyPools) {
+		t.Fatal("池快照哨兵应被失效")
+	}
+	if _, err := s.ListPoolMembers(ctx); err != nil {
 		t.Fatalf("relist: %v", err)
 	}
-	if got := atomic.LoadInt64(&f.routesHit); got != 2 {
+	if got := atomic.LoadInt64(&f.poolHit); got != 2 {
 		t.Fatalf("失效后重读应再打底层 1 次（共 2），实际 %d", got)
 	}
 }
 
-// TestDeleteRoleRoute_InvalidatesRoutingSnapshot 验证：删路由也失效路由快照哨兵（两跳解析读的是它）。
-func TestDeleteRoleRoute_InvalidatesRoutingSnapshot(t *testing.T) {
+// TestPools_SnapshotFromMembersAndProviders 验证池快照：成员带上 provider 行的事实
+// （启用、有无密钥、上下文窗口、并发上限），这是「选成员不解密密钥」的前提。
+func TestPools_SnapshotFromMembersAndProviders(t *testing.T) {
 	ctx := context.Background()
-	f := &fakeLLM{routes: []llmconfig.RoleRoute{{Role: llmconfig.ComplexityMedium, ProviderCode: "glm"}}}
+	f := &fakeLLM{
+		providers: []llmconfig.Provider{
+			{Code: "a", Enabled: true, EncryptedAPIKey: []byte{1}, ContextWindow: 128000, Concurrency: 4},
+			{Code: "b", Enabled: false, ContextWindow: 64000},
+		},
+		poolMembers: []llmconfig.PoolMember{
+			{Role: "planner", ProviderCode: "a", Tier: 1},
+			{Role: "planner", ProviderCode: "b", Tier: 2},
+		},
+	}
 	s := newLLMTestStore(t, f)
 
-	if _, err := s.Routing(ctx); err != nil { // 暖起路由快照哨兵
-		t.Fatalf("warm routing: %v", err)
+	pools, err := s.Pools(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !s.cache.L1Has(keyRouting) {
-		t.Fatal("Routing 首读后应回填快照哨兵")
+	members := pools["planner"]
+	if len(members) != 2 {
+		t.Fatalf("planner 池应有 2 名成员，实际 %+v", members)
 	}
-	if err := s.DeleteRoleRoute(ctx, llmconfig.ComplexityMedium); err != nil {
-		t.Fatalf("delete route: %v", err)
+	if m := members[0]; m.Code != "a" || m.Tier != 1 || !m.Enabled || !m.HasKey ||
+		m.ContextWindow != 128000 || m.Concurrency != 4 {
+		t.Fatalf("成员 a 的事实不对: %+v", m)
 	}
-	if s.cache.L1Has(keyRouting) {
-		t.Fatal("删路由应失效路由快照哨兵")
+	if m := members[1]; m.Code != "b" || m.Tier != 2 || m.Enabled || m.HasKey {
+		t.Fatalf("成员 b 的事实不对（应停用、无密钥）: %+v", m)
+	}
+
+	// provider 写也失效池快照：可用性、窗口、上限都存在 provider 行上。
+	if _, err := s.UpdateProvider(ctx, llmconfig.ProviderParams{Code: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if s.cache.L1Has(keyPools) {
+		t.Fatal("provider 写应失效池快照")
 	}
 }
 

@@ -6,34 +6,36 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/V3teran/liusha/internal/agentbase"
+	"github.com/V3teran/liusha/internal/closingreview"
 	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
+	"github.com/V3teran/liusha/internal/graphtools"
 	monitorcontract "github.com/V3teran/liusha/internal/monitor/contract"
-	"github.com/V3teran/liusha/internal/planner"
 	"github.com/V3teran/liusha/internal/reasoning"
 )
 
 // 收尾与关闭的复核：规划者提议收尾（逐条关闭开着的线索与方向）时，监察者在它落定之前审看收尾
 // 本身（任务目标要的东西有了没有）与每一条关闭的理由站不站得住；它有过异议的条目，规划者回应（再次关闭、写出理由）时再看一次（见
-// planner.ClosingReviewer）。收尾做了就难以挽回——它收回在途的动作、关闭开着的路，任务随之
+// closingreview.Reviewer）。收尾做了就难以挽回——它收回在途的动作、关闭开着的路，任务随之
 // 结束——所以提出的与审看的不是同一方。
 //
 // 复核是一次独立的推理：输入是待审的各项，态势经 task_survey 自己读、理由引用的事实经 graph_read 核对；它只给结论（通过，或点名
 // 哪几条站不住），不发监察决策——否决动作与请求重规划属于常规监察。复核与常规监察互不打扰：
 // 各用一个运行时实例，同时发生时并行。
 
-// ReviewClosings 实现 planner.ClosingReviewer。
-func (a *Agent) ReviewClosings(ctx context.Context, review planner.ClosingReview) (map[string]string, error) {
+// ReviewClosings 实现 closingreview.Reviewer。
+func (a *Agent) ReviewClosings(ctx context.Context, review closingreview.Review) (map[string]string, error) {
 	ctx = llm.WithCallMeta(ctx, llm.CallMeta{TaskID: a.taskID, AgentRunID: a.agentRunID, Role: constants.AgentCodeMonitor})
-	systemPrompt, err := a.buildSystemPrompt(ctx)
+	systemPrompt, err := a.buildSystemPrompt(ctx, monitorcontract.Text)
 	if err != nil {
 		return nil, err
 	}
 	if systemPrompt == "" {
 		return nil, errors.New("monitor: 章程为空，无法复核")
 	}
-	provider, err := a.router.For(ctx, a.complexity)
+	provider, err := a.router.For(ctx, a.role)
 	if err != nil {
 		return nil, fmt.Errorf("monitor: 获取 provider: %w", err)
 	}
@@ -46,20 +48,21 @@ func (a *Agent) ReviewClosings(ctx context.Context, review planner.ClosingReview
 		}
 	}
 	config := &runtime.ReActConfig{
-		Objective:             reviewObjective(review),
-		SystemPrompt:          systemPrompt + "\n\n" + monitorcontract.Text,
-		LLMProvider:           provider,
-		MaxIterations:         a.maxIt,
-		Temperature:           0.3,
-		MessageModifierChain:  runtime.NewCompactionChain(a.contextBudget(ctx), constants.AgentCodeMonitor, a.distiller, a.compactionTimeouts),
-		ToolOutputWindowBytes: a.toolOutputWindowBytes,
-		OutputFormatPrompt:    "你是监察者（Monitor），正在复核规划者对线索与方向的关闭。",
-		OutputFormatSchema:    monitorcontract.Text,
-		OutputCheck:           func(answer string) error { _, err := parseReview(answer, handles); return err },
+		Objective:                  reviewObjective(review),
+		SystemPrompt:               systemPrompt,
+		LLMProvider:                provider,
+		MaxIterations:              a.maxIt,
+		MaxConsecutiveToolFailures: agentbase.TuningOf(constants.AgentCodeMonitor).MaxToolFailures,
+		Temperature:                agentbase.TuningOf(constants.AgentCodeMonitor).Temperature,
+		MessageModifierChain:       runtime.NewCompactionChain(agentbase.ContextBudget(provider, a.contextRatio, a.logger), constants.AgentCodeMonitor, a.distiller, a.compactionTimeouts),
+		ToolOutputWindowBytes:      a.toolOutputWindowBytes,
+		OutputFormatPrompt:         "你是监察者（Monitor），正在复核规划者对线索与方向的关闭。",
+		OutputFormatSchema:         monitorcontract.Text,
+		OutputCheck:                func(answer string) error { _, err := parseReview(answer, handles); return err },
 	}
 	config.Narrator = a.narrator // 讲述过程（nil = 不讲述）
 	ctx = reasoning.BeginRound(ctx)
-	result, err := rt.Run(withSeenSurface(planner.WithTaskID(ctx, a.taskID)), config)
+	result, err := rt.Run(withSeenSurface(graphtools.WithTaskID(ctx, a.taskID)), config)
 	if err != nil {
 		return nil, fmt.Errorf("关闭复核: %w", err)
 	}
@@ -75,7 +78,7 @@ func (a *Agent) ReviewClosings(ctx context.Context, review planner.ClosingReview
 }
 
 // reviewHandles 给待审的每一项编一个短号（收尾本身 T，线索 L1…，方向 D1…），返回短号 → 节点 ID。
-func reviewHandles(r planner.ClosingReview) map[string]string {
+func reviewHandles(r closingreview.Review) map[string]string {
 	handles := make(map[string]string, len(r.Leads)+len(r.Directions)+1)
 	if r.Task != nil {
 		handles["T"] = r.Task.ID
@@ -91,7 +94,7 @@ func reviewHandles(r planner.ClosingReview) map[string]string {
 
 // reviewObjective 是复核的输入：只陈述数据——收尾本身（任务目标与收尾的理由）与待审的逐条关闭
 // （类别、理由），各带复核方此前的异议。怎么审看在章程里。
-func reviewObjective(r planner.ClosingReview) string {
+func reviewObjective(r closingreview.Review) string {
 	var b strings.Builder
 	switch {
 	case r.Task != nil:
@@ -102,7 +105,7 @@ func reviewObjective(r planner.ClosingReview) string {
 	default:
 		b.WriteString("规划者在常规规划里关闭了你有过异议的条目。\n")
 	}
-	write := func(title, prefix string, items []planner.ClosingItem) {
+	write := func(title, prefix string, items []closingreview.Item) {
 		if len(items) == 0 {
 			return
 		}

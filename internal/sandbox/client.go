@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,6 +24,10 @@ type Client interface {
 	// 不影响并发任务）。任务已被更新的 run 接手时沙盒不结束任何东西，结果的 HandedOverTo 写明
 	// 接手的 run（见 ReleaseRequest）。
 	Release(ctx context.Context, taskID string, req ReleaseRequest) (ReleaseResult, error)
+	// Tunnel 以 run 的名义请沙盒打通到 addr（host:port）的隧道：发往目标的流量从沙盒的网络出去（见
+	// Egress）。出口自身没打通返回包裹 ErrEgressUnavailable 的错误，沙盒连不上目标返回包裹
+	// ErrTargetUnreachable 的错误。
+	Tunnel(ctx context.Context, run Run, addr string) (net.Conn, error)
 }
 
 // StatusError 是沙盒以非 200 状态拒绝请求。

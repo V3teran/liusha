@@ -37,7 +37,7 @@ func TestFinding_SaveIdempotentPerResult(t *testing.T) {
 	_, err := pool.Exec(ctx, `INSERT INTO assignment (id, source, title) VALUES ($1, 'direct', 'itest')`, taskID)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx,
-		`INSERT INTO task (id, assignment_id, goal, target_host) VALUES ($1, $1, 'itest', 'target.local')`, taskID)
+		`INSERT INTO task (id, assignment_id, goal, target_host, sandbox) VALUES ($1, $1, 'itest', 'target.local', 'main')`, taskID)
 	require.NoError(t, err)
 
 	// Save：必填校验（坐实结果节点是交付幂等键、摘要是发现的正文）
@@ -167,7 +167,7 @@ func seedTask(t *testing.T, pool *pgxpool.Pool, assignmentID string) string {
 	t.Helper()
 	var id string
 	err := pool.QueryRow(context.Background(),
-		`INSERT INTO task (assignment_id, goal) VALUES ($1, 'test') RETURNING id`,
+		`INSERT INTO task (assignment_id, goal, sandbox) VALUES ($1, 'test', 'main') RETURNING id`,
 		assignmentID).Scan(&id)
 	require.NoError(t, err)
 	return id
@@ -297,8 +297,8 @@ func TestLedger_SearchAndFacetSearch(t *testing.T) {
 	store := finding.NewStore(pool)
 	assignmentID := dbtest.SeedAssignment(t, pool)
 	var shop, blog string
-	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO task (assignment_id, goal) VALUES ($1, '测试商城 shop.local') RETURNING id`, assignmentID).Scan(&shop))
-	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO task (assignment_id, goal) VALUES ($1, '测试博客 blog.local') RETURNING id`, assignmentID).Scan(&blog))
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO task (assignment_id, goal, sandbox) VALUES ($1, '测试商城 shop.local', 'main') RETURNING id`, assignmentID).Scan(&shop))
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO task (assignment_id, goal, sandbox) VALUES ($1, '测试博客 blog.local', 'main') RETURNING id`, assignmentID).Scan(&blog))
 	for _, f := range []finding.Finding{
 		{TaskID: shop, Host: "shop.local", Summary: "订单接口 user_id 越权", Severity: "high", Target: []byte(`{"path":"/api/order"}`)},
 		{TaskID: shop, Host: "shop.local", Summary: "反射型 XSS", Severity: "medium", Target: []byte(`{"path":"/search"}`)},
@@ -406,7 +406,7 @@ func TestFinding_HostOptionalAndSummaryVerbatim(t *testing.T) {
 	_, err := pool.Exec(ctx, `INSERT INTO assignment (id, source, title) VALUES ($1, 'direct', 'itest')`, taskID)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx,
-		`INSERT INTO task (id, assignment_id, goal, target_host) VALUES ($1, $1, 'itest', '')`, taskID)
+		`INSERT INTO task (id, assignment_id, goal, target_host, sandbox) VALUES ($1, $1, 'itest', '', 'main')`, taskID)
 	require.NoError(t, err)
 	result := seedResult(t, pool, taskID)
 

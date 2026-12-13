@@ -82,7 +82,7 @@ func TestDeleteConversation(t *testing.T) {
 	ctx := context.Background()
 	store := conversation.NewStore(pool)
 	tasks := task.NewStore(pool)
-	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
+	tk, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
 	if err != nil {
 		t.Fatal(err)
 	}

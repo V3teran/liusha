@@ -2,9 +2,12 @@ package explorationgraph
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/V3teran/liusha/internal/db"
 )
@@ -36,6 +39,22 @@ func (l *memVerificationLog) byTask(taskID string, limit int) []Verification {
 		out = out[:limit]
 	}
 	return out
+}
+
+// latestOf 取一个节点最近一次结论为 outcome 的审计。
+func (l *memVerificationLog) latestOf(nodeID string, outcome VerificationStatus) (Verification, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var (
+		latest Verification
+		found  bool
+	)
+	for _, v := range l.rows {
+		if v.NodeID == nodeID && v.Outcome == outcome && (!found || !v.CreatedAt.Before(latest.CreatedAt)) {
+			latest, found = v, true
+		}
+	}
+	return latest, found
 }
 
 // ─────────────────────────────────────────────
@@ -99,6 +118,27 @@ func (s *Store) ListVerificationsByTask(ctx context.Context, taskID string, limi
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+// LatestVerificationOf 取一个节点最近一次结论为 outcome 的验证审计；没有时 ok 为 false。
+func (s *Store) LatestVerificationOf(ctx context.Context, taskID, nodeID string, outcome VerificationStatus) (v Verification, ok bool, err error) {
+	if s.pool == nil {
+		v, ok := s.memVerifications.latestOf(nodeID, outcome)
+		return v, ok, nil
+	}
+	err = s.pool.QueryRow(ctx, `
+		SELECT id::text, task_id::text, node_id::text, repro, outcome, evidence, duration_ms, created_at
+		FROM exploration_verification
+		WHERE task_id = $1::uuid AND node_id = $2::uuid AND outcome = $3
+		ORDER BY created_at DESC
+		LIMIT 1`, taskID, nodeID, string(outcome)).Scan(&v.ID, &v.TaskID, &v.NodeID, &v.Repro, &v.Outcome, &v.Evidence, &v.DurationMs, &v.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Verification{}, false, nil
+	}
+	if err != nil {
+		return Verification{}, false, fmt.Errorf("节点 %s 最近一次验证: %w", nodeID, err)
+	}
+	return v, true, nil
 }
 
 // ConfirmingVerification 取坐实这个结果的那次验证：结果 ←generates— 假设，该假设在结果建立

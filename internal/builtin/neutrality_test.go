@@ -72,10 +72,11 @@ func TestContractsAreDomainNeutral(t *testing.T) {
 // 意图分类、标题生成、漏洞台账）与领域扩展（httprepro、http_request、browser_drive、凭证、
 // 流量）保持渗透测试定位，不在此列。
 var coreSources = []string{
-	"planner", "executor", "evaluator", "monitor", "cognition", "framework",
+	"planner", "executor", "evaluator", "monitor", "conductor", "agentbase", "framework",
 	"explorationgraph", "reasoning", "repro", "distill", "skill",
 	"search", "webfetch", "tools/websearch.go", "tools/codesearch.go", "tools/webfetch.go", "tools/invocation_read.go",
 	"tools/corpus.go", "tools/skill.go", "tools/command.go", "scenario", "constraint", "approval",
+	"closingreview", "graphtools",
 }
 
 // isLogCall 判断字符串字面量是否位于日志调用里（日志不进 LLM）。
@@ -161,9 +162,9 @@ func TestPlannerCharterCoversRefuteReasons(t *testing.T) {
 func TestCorePackagesDoNotImportDomainPackages(t *testing.T) {
 	const modulePrefix = "github.com/V3teran/liusha/internal/"
 	corePackages := []string{
-		"planner", "executor", "evaluator", "monitor", "cognition",
+		"planner", "executor", "evaluator", "monitor", "conductor", "agentbase",
 		"explorationgraph", "framework", "repro", "distill", "scenario", "search", "webfetch",
-		"constraint", "approval",
+		"constraint", "approval", "closingreview", "graphtools",
 	}
 	forbiddenExact := map[string]bool{
 		"tools": true, // 具体工具实现包（含 Web/凭证/流量工具）；tools/manifest 仅为配置清单，不在此列

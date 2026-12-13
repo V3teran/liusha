@@ -35,7 +35,7 @@ func TestCreate_CreatesRootObjective(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	graph := explorationgraph.NewStore(s.pool)
 
-	tk, err := s.Create(ctx, NewParams{AssignmentID: dbtest.SeedAssignment(t, s.pool), Goal: "测试 http://a.test 的登录页"})
+	tk, err := s.Create(ctx, NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, s.pool), Goal: "测试 http://a.test 的登录页"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestCreate_CreatesRootObjective(t *testing.T) {
 		t.Fatalf("根目标应为 user 来源、open，得 %s %s", root.SourceType, *root.State)
 	}
 
-	if _, err := s.Create(ctx, NewParams{AssignmentID: tk.AssignmentID, Goal: ""}); err == nil {
+	if _, err := s.Create(ctx, NewParams{Sandbox: "main", AssignmentID: tk.AssignmentID, Goal: ""}); err == nil {
 		t.Fatal("目标必填")
 	}
 }

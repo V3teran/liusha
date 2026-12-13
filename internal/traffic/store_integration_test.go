@@ -19,7 +19,7 @@ func newProxyTask(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	pool := dbtest.NewPgPool(t)
 	tk, err := task.NewStore(pool).Create(context.Background(), task.NewParams{
-
+		Sandbox:      "main",
 		AssignmentID: dbtest.SeedAssignment(t, pool),
 		Goal:         "test traffic ingest",
 	})
@@ -493,7 +493,7 @@ func TestProxyStore_CountUnconsumedByHost(t *testing.T) {
 	}
 
 	// 另一个 task 领走 2 条后中止 → 这 2 条可回收，仍算剩余。
-	aborted, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "aborted batch"})
+	aborted, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "aborted batch"})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}

@@ -21,7 +21,7 @@ type Reader interface {
 
 // View 是 Reader 的白名单视图：agent.skills 声明哪些 skill，本视图就只暴露哪些。
 // 名单判定与 function_tools / cli_tools 共用 allowlist.Allows（nil=拒绝，空=空集，含 "*"=全部）。
-// 装配层（cognition）按各 agent 配置分别建视图——executor 与 evaluator 可各自独立。
+// 装配层（conductor）按各 agent 配置分别建视图——executor 与 evaluator 可各自独立。
 type View struct {
 	src   Reader
 	names []string

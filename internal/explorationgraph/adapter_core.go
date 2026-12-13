@@ -40,6 +40,10 @@ var typedMetadataKeys = map[string]bool{
 	metaLeadClosed:      true,
 	metaDirectionClosed: true,
 	metaUrgent:          true,
+	metaWrapUpNote:      true,
+	metaVerifyClaimedBy: true,
+	metaVerifyAttempts:  true,
+	metaClaimHash:       true,
 }
 
 // metaVerification 是验证状态在 graph metadata 中的键。evaluator 回写验证结论时以

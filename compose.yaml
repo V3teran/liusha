@@ -28,10 +28,13 @@ x-liusha-env: &liusha-env
   LIUSHA_POSTGRES_URL: postgres://liusha:${LIUSHA_POSTGRES_PASSWORD:?LIUSHA_POSTGRES_PASSWORD 未设置}@postgres:5432/liusha?sslmode=disable
   LIUSHA_REDIS_URL: redis://:${LIUSHA_REDIS_PASSWORD:?LIUSHA_REDIS_PASSWORD 未设置}@redis:6379/0
 
-# 访问沙盒：api 查询工具安装状态，runner 执行工具。
+# 访问沙盒池：api 读写任务文件、查工具安装状态，runner 执行工具、发往目标的流量。池里的名字列在
+# config.yaml（这里的覆盖只改地址——环境变量只能覆盖文件里已经列出的名字）。加第二台：另起一个
+# 同名镜像的服务，在 config.yaml 的 sandboxes 里加上它的名字，再在这里加一条
+# LIUSHA_SANDBOXES_<名字大写下划线> 指向 compose 内网地址。
 x-sandbox-env: &sandbox-env
   LIUSHA_SANDBOX_TOKEN: ${LIUSHA_SANDBOX_TOKEN:?LIUSHA_SANDBOX_TOKEN 未设置}
-  LIUSHA_SANDBOX_URL: http://sandbox:8591
+  LIUSHA_SANDBOXES_MAIN: ${LIUSHA_SANDBOXES_MAIN:-http://sandbox:8591}
 
 # 配置文件：liusha 镜像读 /data/config.yaml（LIUSHA_CONFIG）。
 x-config: &config

@@ -3,9 +3,9 @@ import {
   listProviders,
   saveProvider,
   deleteProvider,
-  listRoutes,
-  saveRoleRoute,
-  deleteRoleRoute,
+  listPools,
+  savePool,
+  clearPool,
   getRetrievalModel,
   saveRetrievalModel,
   clearRetrievalKey,
@@ -13,16 +13,14 @@ import {
   diagnoseProvider,
   listProviderModels,
 } from '@/api/models'
-import { listAgents, patchAgent } from '@/api/config'
-import type { ProviderConfig, RetrievalModelDraft } from '@/api/types'
+import type { ProviderConfig, RetrievalModelDraft, PoolMemberConfig } from '@/api/types'
 
 // 模型配置数据层：统一走 React Query（对齐凭证库/流量模块的 useXxxQueries 模式）。
 // providers 缓存由「对话模型」「能力路由」两个分区共享，任一写操作 invalidate 后两边同步刷新。
 
 export const modelKeys = {
   providers: ['models', 'providers'] as const,
-  routing: ['models', 'routing'] as const,
-  agents: ['agents', 'configs'] as const,
+  pools: ['models', 'pools'] as const,
   retrieval: ['models', 'retrieval'] as const,
 }
 
@@ -81,19 +79,11 @@ export function useProviders() {
   })
 }
 
-/** 路由全景：档位/保留 role → provider key。 */
-export function useRouting() {
+/** 模型池全景：每个调用者角色 → 有序成员。 */
+export function usePools() {
   return useQuery({
-    queryKey: modelKeys.routing,
-    queryFn: listRoutes,
-  })
-}
-
-/** 全量智能体配置（complexity 归档的消费面）。 */
-export function useAgents() {
-  return useQuery({
-    queryKey: modelKeys.agents,
-    queryFn: listAgents,
+    queryKey: modelKeys.pools,
+    queryFn: listPools,
   })
 }
 
@@ -125,65 +115,34 @@ export function useDeleteProvider() {
 }
 
 /**
- * 绑定档位 → provider。乐观更新：onMutate 先写缓存让 select 即时反映，
- * 失败回滚快照（组件无需自管回滚态），成功后 invalidate 拉权威值。
+ * 整份替换一个角色的模型池。乐观更新：onMutate 先写缓存让列表即时反映（改一处顺位、加一名
+ * 成员都立刻可见），失败回滚快照，成功后 invalidate 拉权威值。
  */
-type RouteVars = { role: string; providerCode: string }
+type PoolVars = { role: string; members: PoolMemberConfig[] }
 
-export function useSaveRoleRoute() {
+export function useSavePool() {
   const qc = useQueryClient()
-  return useMutation<void, Error, RouteVars, { prev: unknown }>({
-    mutationFn: async ({ role, providerCode }: RouteVars) => {
-      if (providerCode === '') await deleteRoleRoute(role)
-      else await saveRoleRoute(role, providerCode)
+  return useMutation<void, Error, PoolVars, { prev: unknown }>({
+    mutationFn: async ({ role, members }: PoolVars) => {
+      if (members.length === 0) await clearPool(role)
+      else await savePool(role, members)
     },
-    onMutate: async ({ role, providerCode }) => {
-      await qc.cancelQueries({ queryKey: modelKeys.routing })
-      const prev = qc.getQueryData(modelKeys.routing)
-      qc.setQueryData(modelKeys.routing, (old: unknown) => {
-        // 结构级乐观写：不动类型定义，按 routing 响应形状就地改 routes 数组。
-        const cur = old as { routes?: { role: string; provider_code: string }[] } | undefined
-        if (!cur?.routes) return old
-        const routes = cur.routes.filter((r) => r.role !== role)
-        if (providerCode !== '') routes.push({ role, provider_code: providerCode })
-        return { ...cur, routes }
+    onMutate: async ({ role, members }) => {
+      await qc.cancelQueries({ queryKey: modelKeys.pools })
+      const prev = qc.getQueryData(modelKeys.pools)
+      qc.setQueryData(modelKeys.pools, (old: unknown) => {
+        const cur = old as { pools?: { role: string; members: PoolMemberConfig[] }[] } | undefined
+        if (!cur?.pools) return old
+        const pools = cur.pools.map((p) => (p.role === role ? { ...p, members } : p))
+        return { ...cur, pools }
       })
       return { prev }
     },
     onError: (_e, _v, ctx) => {
-      if (ctx?.prev !== undefined) qc.setQueryData(modelKeys.routing, ctx.prev)
+      if (ctx?.prev !== undefined) qc.setQueryData(modelKeys.pools, ctx.prev)
     },
     onSettled: () => {
-      void qc.invalidateQueries({ queryKey: modelKeys.routing })
-    },
-  })
-}
-
-/**
- * 智能体移档（自定义 agent 的 complexity，与「智能体」页下拉同源；移回出厂档即不算自定义）。
- * 乐观更新 agents 缓存中该行的 complexity，失败回滚。
- */
-type MoveVars = { agentCode: string; complexity: string }
-
-export function useSaveAgentComplexity() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ agentCode, complexity }: MoveVars) => patchAgent(agentCode, { complexity }),
-    onMutate: async ({ agentCode, complexity }) => {
-      await qc.cancelQueries({ queryKey: modelKeys.agents })
-      const prev = qc.getQueryData(modelKeys.agents)
-      qc.setQueryData(modelKeys.agents, (old: unknown) => {
-        const cur = old as { code: string; complexity?: string }[] | undefined
-        if (!cur) return old
-        return cur.map((h) => (h.code === agentCode ? { ...h, complexity } : h))
-      })
-      return { prev }
-    },
-    onError: (_e, _v, ctx) => {
-      if (ctx?.prev !== undefined) qc.setQueryData(modelKeys.agents, ctx.prev)
-    },
-    onSettled: () => {
-      void qc.invalidateQueries({ queryKey: modelKeys.agents })
+      void qc.invalidateQueries({ queryKey: modelKeys.pools })
     },
   })
 }

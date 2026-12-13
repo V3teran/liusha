@@ -56,7 +56,6 @@ export interface AgentPatch {
   charter?: string
   description?: string
   max_iterations?: number
-  complexity?: string
   function_tools?: SetChange
   cli_tools?: SetChange
   skills?: SetChange

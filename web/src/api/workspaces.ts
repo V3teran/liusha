@@ -27,8 +27,19 @@ export interface WorkspaceFile {
   mod_time: string
 }
 
-export async function getWorkspaceTree(): Promise<WorkspaceEntry[]> {
-  return (await get<{ entries: WorkspaceEntry[] }>('/workspaces/tree')).entries
+/** 工作区文件树：条目 + 连不上的沙盒（它们的文件暂缺在树里，不是文件没了）。 */
+export interface WorkspaceTree {
+  entries: WorkspaceEntry[]
+  unreachable: string[]
+}
+
+/**
+ * 整棵工作区文件树。任务的文件在它所属的沙盒上，树是各台沙盒合并出来的：某台此刻连不上时
+ * 树照常给出其余各台的，连不上的名字在 unreachable 里。
+ */
+export async function getWorkspaceTree(): Promise<WorkspaceTree> {
+  const got = await get<{ entries: WorkspaceEntry[]; unreachable?: string[] | null }>('/workspaces/tree')
+  return { entries: got.entries ?? [], unreachable: got.unreachable ?? [] }
 }
 
 export async function getWorkspaceFile(path: string): Promise<WorkspaceFile> {

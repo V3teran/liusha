@@ -1,16 +1,21 @@
 // Package sandbox 是 sandbox 组件：在本机执行 agent 工具命令的 HTTP 服务。
 //
 // 单镜像 / 多镜像部署时运行在自建的 Kali 工具镜像里；二进制部署时工具取决于本机安装。
-// runner 经 sandbox.url + sandbox.token 调用它，api 经它查询工具安装状态。
+// runner 与 api 经沙盒池（config 的 sandboxes，每台一个地址）加 sandbox.token 调用它：
+// runner 在上面执行命令、打通出目标的隧道、释放任务资源，api 经它的文件接口读写任务文件，
+// 控制台的组件健康检查经它的盘点接口查工具安装状态。
 package sandbox
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/config"
 	"github.com/V3teran/liusha/internal/logx"
@@ -69,6 +74,7 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		IngestURL:      strings.TrimRight(cfg.Runner.URL, "/") + sandbox.TrafficIngestPath,
 		ViewportWidth:  sc.ViewportWidth,
 		ViewportHeight: sc.ViewportHeight,
+		Listener:       resolveListener(sc, logger),
 	})
 	go server.RunWorkspaceSweep(ctx, workspaceDir, sc.WorkspaceRetentionDays)
 
@@ -97,4 +103,49 @@ func runtimeDir(listenAddr string) (string, error) {
 		return "", fmt.Errorf("设置沙盒运行目录权限: %w", err)
 	}
 	return dir, nil
+}
+
+// resolveListener 解析这台沙盒的对外可达性契约（监听段 + 回连地址），随盘点接口报告给 runner。
+// 段格式非法不致命：告警后按未提供处理（沙盒仍可用，只是没有外部回连）。回连地址没配时探测本机
+// 默认路由的源地址——这是沙盒所在机器的地址，目标回连的正是它。
+func resolveListener(sc config.SandboxConfig, logger zerolog.Logger) sandbox.Listener {
+	ports := sc.ListenerPorts
+	if _, _, err := sandbox.ParseListenerPorts(ports); err != nil {
+		logger.Warn().Err(err).Str("listener_ports", ports).
+			Msg("监听段配置非法，对外监听不提供（反弹 shell / 代理不可达）")
+		ports = ""
+	}
+	host := sc.CallbackHost
+	if host == "" {
+		host = detectCallbackHost()
+		switch {
+		case host == "":
+			logger.Warn().Msg("回连地址自动探测失败（无默认路由？），建议显式配置 sandbox.callback_host")
+		case runningInContainer():
+			// 容器内探测到的是容器网内地址，外部目标不可达——不能静默报一个看似可信的错地址。
+			logger.Warn().Str("detected", host).
+				Msg("沙盒在容器内：自动探测的回连地址是容器网内 IP，外部目标不可达——请显式配置 sandbox.callback_host（宿主对目标可达的 IP / 域名）")
+		}
+	}
+	logger.Info().Str("listener_ports", ports).Str("callback_host", host).Msg("对外可达性契约已解析")
+	return sandbox.Listener{Ports: ports, CallbackHost: host}
+}
+
+// detectCallbackHost 取默认路由的源 IP 作为回连地址默认值。UDP Dial 不发包，仅让内核选路。
+// NAT / 多网卡 / 域名 / 容器部署的探测值不正确，须显式配置 callback_host。
+func detectCallbackHost() string {
+	conn, err := net.Dial("udp", "192.0.2.1:80") // TEST-NET-1：仅选路，不可达也无妨
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = conn.Close() }()
+	if udp, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+		return udp.IP.String()
+	}
+	return ""
+}
+
+func runningInContainer() bool {
+	_, err := os.Stat("/.dockerenv")
+	return err == nil
 }

@@ -46,7 +46,7 @@ const (
 
 	approvalAppearWait = 15 * time.Minute // 执行者的调用被拦下、出现待批准的审批
 	approvalParkWait   = 20 * time.Minute // 运行停驻
-	// approvalParkHold 是停驻后确认恢复监控不重投的观察时长：长于它的判定阈值（缺省 120 秒）
+	// approvalParkHold 是停驻后确认守夜者不重投的观察时长：长于它的判定阈值（缺省 120 秒）
 	// 加一个巡检周期（30 秒）。
 	approvalParkHold   = 150 * time.Second
 	approvalWakeWait   = 90 * time.Second // 人的决定唤醒任务
@@ -327,7 +327,7 @@ func checkApprovalOutcome(ctx context.Context, api taskAPI, p approvalPass, conv
 }
 
 // awaitParked 等运行停驻：任务进行中、有待批准的审批、没有存活的 run；之后再看一段时间，确认
-// 恢复监控没有重投它——停驻的任务只由人的决定唤醒。
+// 守夜者没有重投它——停驻的任务只由人的决定唤醒。
 func awaitParked(ctx context.Context, api taskAPI, taskID string, log *zerolog.Logger) error {
 	parked := func() (bool, error) {
 		st, err := api.Status(ctx, taskID)
@@ -350,7 +350,7 @@ func awaitParked(ctx context.Context, api taskAPI, taskID string, log *zerolog.L
 	}); err != nil {
 		return fmt.Errorf("图上只剩等人批准的事时运行没有停驻: %w", err)
 	}
-	log.Info().Dur("hold", approvalParkHold).Msg("运行已停驻，确认恢复监控不重投")
+	log.Info().Dur("hold", approvalParkHold).Msg("运行已停驻，确认守夜者不重投")
 	deadline := time.Now().Add(approvalParkHold)
 	for time.Now().Before(deadline) {
 		ok, err := parked()

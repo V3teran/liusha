@@ -17,7 +17,6 @@ export interface AgentDraft {
   charter: string
   description: string
   max_iterations: number
-  complexity: string
   function_tools: SetDraft
   cli_tools: SetDraft
   skills: SetDraft
@@ -30,7 +29,6 @@ export function draftOf(detail: AgentDetail, catalogs: Catalogs): AgentDraft {
     charter: agent.charter,
     description: agent.description,
     max_iterations: agent.max_iterations,
-    complexity: agent.complexity,
     function_tools: setDraft('function_tools'),
     cli_tools: setDraft('cli_tools'),
     skills: setDraft('skills'),
@@ -43,7 +41,6 @@ export function patchOf(baseline: AgentDraft, draft: AgentDraft, catalogs: Catal
   if (draft.charter !== baseline.charter) p.charter = draft.charter
   if (draft.description !== baseline.description) p.description = draft.description
   if (draft.max_iterations !== baseline.max_iterations) p.max_iterations = draft.max_iterations
-  if (draft.complexity !== baseline.complexity) p.complexity = draft.complexity
   for (const f of SET_FIELDS) {
     const change = setChangeOf(baseline[f], draft[f], catalogs[f])
     if (change) p[f] = change

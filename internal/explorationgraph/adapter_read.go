@@ -88,7 +88,41 @@ func (s *Store) ListHypotheses(ctx context.Context, taskID string, status Verifi
 	return s.convertGraphNodesToNodes(nodes), nil
 }
 
-// ListActionStates 返回 task 下全部 action 的 id → state 投影。
+// FindSettledByClaimHash 查找本任务中带有给定验证键（claim_hash）的已落定假设：评估者用它沿用
+// 同一「陈述+配方」的既有结论，不重跑判定（键只写在可沿用的结论上，跨 run、跨重启有效）。
+// 同一键至多返回一条（先落定者）。
+func (s *Store) FindSettledByClaimHash(ctx context.Context, taskID, hash string) (*Node, error) {
+	if hash == "" {
+		return nil, nil
+	}
+	query := core.GraphNodeQuery{
+		Kind: string(core.KindObservation),
+		Filters: map[string]interface{}{
+			"task_id":                   taskID,
+			"metadata." + metaClaimHash: hash,
+		},
+		OrderBy: "created_at",
+		Limit:   1,
+	}
+	nodes, err := s.graphStore.ListNodes(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("查找同验证键假设: %w", err)
+	}
+	if len(nodes) == 0 {
+		return nil, nil
+	}
+	n := s.graphNodeToNode(nodes[0])
+	// 只返回已落定的（非 pending/verifying）：在途的不能沿用
+	if n.VerificationStatus == nil {
+		return nil, nil
+	}
+	switch *n.VerificationStatus {
+	case VerificationPending, VerificationVerifying, VerificationAwaitingApproval:
+		return nil, nil
+	}
+	return n, nil
+}
+
 // 依赖判定只需要状态，不需要内容载荷——投影查询避免整图拉取。
 func (s *Store) ListActionStates(ctx context.Context, taskID string) (map[string]State, error) {
 	if s.pool != nil {

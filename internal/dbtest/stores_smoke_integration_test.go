@@ -40,17 +40,17 @@ func TestStoresSchemaSmoke(t *testing.T) {
 
 	// agent 自定义层（agent_override）：写入一个字段并回读生效值
 	cfgStore := configstore.New(pool, smokeCache(t), configstore.ToolCatalogFrom(nil))
-	if _, err := cfgStore.PatchAgent(ctx, "planner", override.Document{"complexity": json.RawMessage(`"simple"`)}); err != nil {
+	if _, err := cfgStore.PatchAgent(ctx, "planner", override.Document{"max_iterations": json.RawMessage(`42`)}); err != nil {
 		t.Fatalf("agent patch: %v", err)
 	}
-	if got, err := cfgStore.Agent(ctx, "planner"); err != nil || got.Complexity != "simple" {
+	if got, err := cfgStore.Agent(ctx, "planner"); err != nil || got.MaxIterations != 42 {
 		t.Fatalf("agent 生效值: %v %+v", err, got)
 	}
 
 	// assignment/task/agent_run 链
 	asgID := SeedAssignment(t, pool)
 	tasks := task.NewStore(pool)
-	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: asgID, Goal: "smoke"})
+	tk, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: asgID, Goal: "smoke"})
 	if err != nil {
 		t.Fatalf("task create: %v", err)
 	}

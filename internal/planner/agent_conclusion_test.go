@@ -62,7 +62,17 @@ func settleHypothesis(t *testing.T, store *explorationgraph.Store, id string, st
 
 func conclusionAgent(store *explorationgraph.Store, p GraphPlanner, converged *int) *Agent {
 	return &Agent{taskID: revisionTask, graph: store, planner: p, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
-		onConverged: func(string, explorationgraph.GoalBasis) { *converged++ }}
+		onIdle: convergesWith(store, converged)}
+}
+
+// convergesWith 按指挥者对「没有新动作可排」的裁定计数收敛：图上什么都不剩才算（还有没落定的
+// 工作就继续等，见 conductor 的 ruleIdle）。规划者只报告，这里把报告与裁定合起来验。
+func convergesWith(store *explorationgraph.Store, converged *int) func(Idle) {
+	return func(Idle) {
+		if st, err := store.Stats(context.Background(), revisionTask); err == nil && st.Outstanding() == "" {
+			*converged++
+		}
+	}
 }
 
 // 规划者判停时仍有执行中的规划动作：判停是对任务的结论，收回它们，而不是等它们跑完；

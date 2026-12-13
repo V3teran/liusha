@@ -12,6 +12,7 @@ import {
   chatRequestUrl,
   DEFAULT_CONTEXT_WINDOW,
   defaultAuthScheme,
+  DEFAULT_CONCURRENCY,
   DEFAULT_MAX_TOKENS,
   normalizeBaseUrl,
   REASONING_EFFORT_OPTIONS,
@@ -407,6 +408,13 @@ export function ProviderFormBody({
             value={draft.max_tokens}
             min={0}
             onValue={(v) => patch({ max_tokens: v })}
+          />
+          <NumberField
+            label="账号并发上限"
+            hint={`同一账号（同一地址 + 同一密钥）同时在途的请求数上限，缺省 ${DEFAULT_CONCURRENCY}；0 = 不限。同一账号的多个 provider 共用这份名额，请填同一个值`}
+            value={draft.concurrency}
+            min={0}
+            onValue={(v) => patch({ concurrency: v })}
           />
           {draft.type === 'openai_chat_completions' && (
             <Field label="输出上限字段">

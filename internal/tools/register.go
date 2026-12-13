@@ -53,8 +53,9 @@ func BuildTools(deps Deps, names []string) []registry.Tool {
 		add(newTrafficListTool(deps, constants.ToolTimeoutLong))
 		add(newTrafficViewTool(deps, constants.ToolTimeoutMedium))
 	}
-	// http_request（带抓流的 typed HTTP——晋升链复现原语的采集前端，mitm 缺位时的对位物）
-	if deps.AgentStore != nil {
+	// http_request（带抓流的 typed HTTP——晋升链复现原语的采集前端，mitm 缺位时的对位物）：连接经
+	// 沙盒出去，没有出口不注册
+	if deps.AgentStore != nil && deps.Egress != nil {
 		add(newHTTPRequestTool(deps)) // 外层时限由单次请求上限推导（timeout_seconds 至多 120 秒）
 	}
 
@@ -66,7 +67,7 @@ func BuildTools(deps Deps, names []string) []registry.Tool {
 
 	// skill（读取技能文档，快速且安全）——Reader 是按 agent.skills 声明建的
 	// 白名单视图（DB 事实源 + 多级缓存后端）；nil（未装配）不注册。
-	// 声明为空的 agent 由装配层（cognition）直接不传 Reader，不会走到这里。
+	// 声明为空的 agent 由装配层（conductor）直接不传 Reader，不会走到这里。
 	if deps.Skills != nil {
 		add(newSkillReadTool(deps.Skills, constants.ToolTimeoutQuick))
 	}

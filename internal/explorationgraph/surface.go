@@ -22,6 +22,32 @@ type Surface struct {
 	Inconclusive int // 没被检验就出圈的假设
 }
 
+// ── 三个命名判断：「图变了没有」的共用口径 ───────────────────────────────────
+//
+// 规划者在两处需要判断图面自某个基准以来是否出现了新内容：
+//   - conclusion.holds：判断上一轮结论是否仍然成立；
+//   - unseenProgress：判断规划期间图上是否出现了规划者没见过的进展。
+//
+// 两处用同一套谓词，口径一致：结论缓存与规划期间核对不再分别比不同字段。
+
+// PremiseChanged 报告根目标版本是否改变：目标改写、状态迁移都会推进版本号，
+// 以这份 Surface 所代表的快照为基准。
+func (s Surface) PremiseChanged(before Surface) bool {
+	return s.Goal != before.Goal
+}
+
+// HasNewWork 报告图上是否有规划者未见过的新工作：新增的动作（包括新认领的状态变化）
+// 或新出现的线索——两者都是规划者应当处置的待定项目。
+func (s Surface) HasNewWork(before Surface) bool {
+	return s.Actions != before.Actions || s.Leads != before.Leads
+}
+
+// HasNewEvidence 报告图上是否有规划者未见过的新依据：新坐实的结果或新立的方向，
+// 收尾时据此判断「是否还有新发现让收尾理由不再成立」。
+func (s Surface) HasNewEvidence(before Surface) bool {
+	return s.Results != before.Results || s.Objectives != before.Objectives
+}
+
 // Surface 读取任务图面。目标版本取自 basis 而不是另读一次：调用方据 basis 得出的结论
 // 与这份图面同属一个时刻——两次读取之间目标恰好被改写时，结论不会被记到新目标名下。
 func (s *Store) Surface(ctx context.Context, taskID string, basis GoalBasis) (Surface, error) {

@@ -30,7 +30,7 @@ import (
 
 // AttachmentUploader 是附件落位窄接口（*attachment.Store 满足）。
 type AttachmentUploader interface {
-	SaveUpload(dest attachment.Dest, r io.Reader, filename string, sizeCap int64) (attachment.Ref, error)
+	SaveUpload(ctx context.Context, dest attachment.Dest, r io.ReadSeeker, filename string, sizeCap int64) (attachment.Ref, error)
 	SweepStalePending(maxAge time.Duration)
 }
 
@@ -77,7 +77,7 @@ func uploadAttachmentHandler(up AttachmentUploader, ctx AttachmentContext, sizeC
 			}
 		}
 
-		var assignmentID, taskID string
+		var assignmentID, taskID, sandboxName string
 		if convID != "" {
 			conv, err := ctx.GetConversation(c.Request.Context(), convID)
 			if err != nil {
@@ -94,7 +94,7 @@ func uploadAttachmentHandler(up AttachmentUploader, ctx AttachmentContext, sizeC
 					respondErr(c, http.StatusInternalServerError, err)
 					return
 				}
-				assignmentID = tk.AssignmentID
+				assignmentID, sandboxName = tk.AssignmentID, tk.Sandbox
 			}
 		}
 
@@ -113,10 +113,11 @@ func uploadAttachmentHandler(up AttachmentUploader, ctx AttachmentContext, sizeC
 		}
 		defer func() { _ = f.Close() }()
 
-		ref, err := up.SaveUpload(attachment.Dest{
+		ref, err := up.SaveUpload(c.Request.Context(), attachment.Dest{
 			ConversationID: convID,
 			AssignmentID:   assignmentID,
 			TaskID:         taskID,
+			Sandbox:        sandboxName,
 			UploadID:       uploadID,
 		}, f, fh.Filename, sizeCap)
 		if err != nil {

@@ -57,9 +57,6 @@ func TestLoad_Template(t *testing.T) {
 		t.Fatalf("api.trusted_proxies 出厂值 = %v，期望只含回环", cfg.API.TrustedProxies)
 	}
 	// 并发相关的出厂值钉在这里：它们是实测得出的（见 config.yaml 的注释），改动必须是有意为之。
-	if c := cfg.LLM; c.AccountConcurrency != 4 {
-		t.Fatalf("llm.account_concurrency 出厂值 = %d，期望 4", c.AccountConcurrency)
-	}
 	if r := cfg.Runner; r.ActionParallelism != 4 || r.VerificationParallelism != 4 || r.MonitorIntervalSeconds != 360 {
 		t.Fatalf("任务宽度与监察间隔的出厂值不符: action=%d verification=%d monitor=%ds",
 			r.ActionParallelism, r.VerificationParallelism, r.MonitorIntervalSeconds)
@@ -106,7 +103,7 @@ func TestLoad_FileRequired(t *testing.T) {
 // 缺键直接报错并列出缺的键，不拿任何值顶替。
 func TestLoad_MissingKeyFails(t *testing.T) {
 	for _, c := range []struct{ line, key string }{
-		{"  concurrency: 3                     # 同时执行的任务数\n", "runner.concurrency"},
+		{"  concurrency: 3                     # 同时执行的任务数（每个 runner 副本）\n", "runner.concurrency"},
 		{"  cookie_secure: false", "api.cookie_secure"},
 		{"  level: info                        # debug / info / warn / error\n", "log.level"},
 		{"data_dir: ~/data/liusha\n", "data_dir"},
@@ -156,7 +153,6 @@ func TestLoad_InvalidValueFails(t *testing.T) {
 		{"  format: json", "  format: text", "log.format"},
 		{"  max_size_bytes: 104857600", "  max_size_bytes: 1000", "log.max_size_bytes"},
 		{"  pool_size: 20", "  pool_size: 0", "redis.pool_size"},
-		{"  account_concurrency: 4", "  account_concurrency: -1", "llm.account_concurrency"},
 		{"  action_parallelism: 4", "  action_parallelism: 0", "runner.action_parallelism"},
 		{"  verification_parallelism: 4", "  verification_parallelism: 0", "runner.verification_parallelism"},
 		{"  monitor_interval_seconds: 360", "  monitor_interval_seconds: 0", "runner.monitor_interval_seconds"},
@@ -198,7 +194,7 @@ func TestLoad_ProxyPublicAddr(t *testing.T) {
 func TestLoad_EnvOverridesFile(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Setenv("LIUSHA_DATA_DIR", dataDir)
-	t.Setenv("LIUSHA_SANDBOX_URL", "http://sandbox:8591")
+	t.Setenv("LIUSHA_SANDBOXES_MAIN", "http://sandbox:8591")
 	t.Setenv("LIUSHA_RUNNER_CONCURRENCY", "16")
 	t.Setenv("LIUSHA_POSTGRES_URL", "postgres://u:p@db:5432/liusha")
 	t.Setenv("LIUSHA_REDIS_URL", "redis://:p@redis:6379/0")
@@ -209,7 +205,7 @@ func TestLoad_EnvOverridesFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DataDir != dataDir || cfg.Sandbox.URL != "http://sandbox:8591" || cfg.Runner.Concurrency != 16 ||
+	if cfg.DataDir != dataDir || cfg.Sandboxes["main"] != "http://sandbox:8591" || cfg.Runner.Concurrency != 16 ||
 		cfg.Postgres.URL != "postgres://u:p@db:5432/liusha" || cfg.Redis.URL != "redis://:p@redis:6379/0" ||
 		cfg.LLM.EncryptionKey != "ab" || cfg.Admin.InitialPassword != "changeme-admin" {
 		t.Fatalf("环境变量未覆盖: %+v", cfg)
@@ -244,5 +240,21 @@ func TestLoad_BrowserPython(t *testing.T) {
 	t.Setenv("LIUSHA_SANDBOX_BROWSER_PYTHON", "/opt/venv/bin/python")
 	if cfg, err = Load(templatePath); err != nil || cfg.Sandbox.BrowserPython != "/opt/venv/bin/python" {
 		t.Fatalf("显式 browser_python 应原样使用: %q %v", cfg.Sandbox.BrowserPython, err)
+	}
+}
+
+// 沙盒池：至少一台、名字合规、地址是 http(s)；每台的地址可经 LIUSHA_SANDBOXES_<名字> 覆盖（上面的用例）。
+func TestValidate_Sandboxes(t *testing.T) {
+	for name, pool := range map[string]map[string]string{
+		"空池":   {},
+		"名字大写": {"Main": "http://127.0.0.1:8591"},
+		"地址不对": {"main": "127.0.0.1:8591"},
+	} {
+		if got := invalidSandboxes(pool); len(got) == 0 {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+	if got := invalidSandboxes(map[string]string{"main": "http://127.0.0.1:8591", "edge-2": "https://sb2.internal:8591"}); len(got) != 0 {
+		t.Fatalf("合法的池不应报错: %v", got)
 	}
 }

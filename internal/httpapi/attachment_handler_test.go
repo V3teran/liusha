@@ -15,6 +15,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/attachment"
 	"github.com/V3teran/liusha/internal/conversation"
+	"github.com/V3teran/liusha/internal/sandbox/sandboxtest"
 	"github.com/V3teran/liusha/internal/task"
 	"github.com/V3teran/liusha/internal/workspace"
 )
@@ -37,7 +38,7 @@ func (f *fakeAttachmentContext) GetConversation(_ context.Context, id string) (c
 }
 
 func (f *fakeAttachmentContext) GetByID(_ context.Context, id string) (task.Task, error) {
-	return task.Task{ID: id, AssignmentID: f.assignmentID}, nil
+	return task.Task{ID: id, AssignmentID: f.assignmentID, Sandbox: "main"}, nil
 }
 
 func newAttachmentTestServer(t *testing.T, sizeCap int64, ctx *fakeAttachmentContext) (*gin.Engine, string) {
@@ -48,7 +49,8 @@ func newAttachmentTestServer(t *testing.T, sizeCap int64, ctx *fakeAttachmentCon
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ws.Close() }) // Windows 上打开着的目录句柄会让临时目录删不掉
-	store := attachment.NewStore(ws)
+	pool, _ := sandboxtest.Pool(t, "main")
+	store := attachment.NewStore(ws, pool)
 	r := gin.New()
 	h := uploadAttachmentHandler(store, ctx, sizeCap,
 		func(c *gin.Context) string { return c.PostForm("conversation_id") })
@@ -143,8 +145,7 @@ func TestUploadAttachment_Oversize413(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "附件超过上限") {
 		t.Fatalf("错误体应说明上限: %s", w.Body.String())
 	}
-	stagingRoot := filepath.Join(root, attachment.StagingTop)
-	if entries, err := filepath.Glob(filepath.Join(stagingRoot, "**", "*")); err == nil {
+	if entries, err := filepath.Glob(filepath.Join(root, "**", "*")); err == nil { // root 是 api 本机的暂存目录
 		for _, e := range entries {
 			t.Fatalf("超限半成品应被清理，残留: %s", e)
 		}

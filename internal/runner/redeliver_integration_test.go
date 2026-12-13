@@ -29,7 +29,7 @@ func TestRedeliverUndeliveredFindings(t *testing.T) {
 	graph := explorationgraph.NewStore(pool)
 	findings := finding.NewStore(pool)
 
-	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://t.local/search"})
+	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "扫描 http://t.local/search"})
 	if err != nil {
 		t.Fatal(err)
 	}

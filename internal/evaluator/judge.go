@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/V3teran/liusha/internal/agentbase"
 	"github.com/V3teran/liusha/internal/allowlist"
 	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/constants"
@@ -21,13 +22,13 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/executor"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/repro"
-	"github.com/V3teran/liusha/internal/scenario"
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/tools/manifest"
 )
@@ -76,7 +77,7 @@ type RouterJudge struct {
 	logger             zerolog.Logger
 	narrator           reasoning.Tap                     // 讲述者（认知循环注入；nil = 不讲述）
 	functionTools      []string                          // function_tools 白名单（nil=拒绝；[]=空集；["*"]=全量；[...]=白名单）
-	extraTools         []registry.Tool                   // 装配层注入的额外工具（command_run 等白名单工具——跨包工具由 cognition 构造）
+	extraTools         []registry.Tool                   // 装配层注入的额外工具（command_run 等白名单工具——跨包工具由 conductor 构造）
 	cliManifest        *manifest.ToolManifest            // CLI 工具目录（cli_tools 过滤后；渲染进 SystemPrompt 供 command_run 调用）
 	skills             []*skill.Card                     // Tier 1 skill 索引（agent.skills 声明；与 executor 同口径渲染）
 	charter            string                            // 角色章程（生效值：出厂叠加用户自定义）
@@ -84,7 +85,7 @@ type RouterJudge struct {
 	constraints        constraint.Source                 // 约束块（每次判定现取；nil = 无约束）
 	approvalRules      approval.RuleSource               // 适用于本任务的审批规则（拼进系统提示词；配方之外的取证不越过它们）
 	approvals          approval.HistorySource            // 本任务的审批（每次判定现取；人驳回的操作拼进系统提示词）
-	complexity         llm.Complexity                    // LLM 档位（agent 生效配置的 complexity）
+	role               llm.CallRole                      // 本角色的模型池键（固定为 evaluator）
 	maxIt              int                               // ReAct 迭代上限（agent.max_iterations；0=不设限）
 	contextRatio       float64                           // 上下文历史预算占 provider.context_window 的比例（0=压缩器内置兜底）
 	distiller          runtime.Distiller                 // 上下文压缩纪要蒸馏器（nil=压缩降级纯截断）
@@ -98,6 +99,7 @@ type RouterJudge struct {
 func NewRouterJudge(router *llm.Router, logger zerolog.Logger) *RouterJudge {
 	return &RouterJudge{
 		router: router,
+		role:   llm.RoleEvaluator,
 		logger: logger.With().Str("component", "evaluator_judge").Logger(),
 	}
 }
@@ -205,27 +207,6 @@ func (j *RouterJudge) WithToolWrapper(fn func(registry.Tool) registry.Tool) *Rou
 	return j
 }
 
-// WithComplexity 注入 LLM 档位（agent 生效配置的 complexity；
-// 空回退 medium）。
-func (j *RouterJudge) WithComplexity(complexity string) *RouterJudge {
-	j.complexity = llm.ParseComplexity(complexity)
-	return j
-}
-
-// contextBudget 解析历史 token 预算：比例 × 本角色路由 provider 的 context_window。
-// 比例未配置/读取失败返回 0——压缩器内置兜底预算接管（配置问题绝不阻断判定）。
-func (j *RouterJudge) contextBudget(ctx context.Context) int {
-	if j.contextRatio <= 0 {
-		return 0
-	}
-	cw, err := j.router.ContextWindow(ctx, j.complexity)
-	if err != nil {
-		j.logger.Warn().Err(err).Msg("读取 context_window 失败，压缩预算用内置兜底")
-		return 0
-	}
-	return int(float64(cw) * j.contextRatio)
-}
-
 // WithExtraTools 注入跨包工具实例（装配层按白名单经 tools.BuildTools 构造）。
 func (j *RouterJudge) WithExtraTools(ts []registry.Tool) *RouterJudge {
 	j.extraTools = append(j.extraTools, ts...)
@@ -240,7 +221,7 @@ func (j *RouterJudge) WithExtraTools(ts []registry.Tool) *RouterJudge {
 func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error) {
 	// 一轮 = 一条假设的验证：本轮的工具过程事件与终稿带同一个轮次标识（评估者并行验证多条假设）
 	ctx = reasoning.BeginRound(ctx)
-	provider, err := j.router.For(ctx, j.complexity)
+	provider, err := j.router.For(ctx, j.role)
 	if err != nil {
 		return Verdict{}, fmt.Errorf("judge: 获取 provider: %w", err)
 	}
@@ -266,11 +247,9 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 	// 审计标签（task/role/agent_run_id）由 evaluator agent 在 ctx 注入，此处继承不覆盖——
 	// 覆盖会丢 TaskID（ judge 落库行 task_id 曾恒 NULL）。
 
-	// 构建中间件链：按「工具+参数」指纹拦截原地打转；门槛放宽到 6 次，允许评估者多次调用无参
-	// repro_replay 做间歇性采样验证（连续工具失败止损由 runtime 内置）。
-	middlewareChain := runtime.NewMiddlewareChain(
-		runtime.NewLoopDetectionMiddleware(6, 10), // 滑动窗口内同一「工具+参数」重复 6 次 / 10 次相似思考
-	)
+	// 本角色的调优参数只从底座的表里取（打转阈值最宽：评估者多次调用无参 repro_replay 做间歇性
+	// 采样验证是正当的）。
+	tuning := agentbase.TuningOf(constants.AgentCodeEvaluator)
 
 	systemPrompt, err := j.systemPrompt(ctx)
 	if err != nil {
@@ -290,12 +269,13 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 	config := &runtime.ReActConfig{
 		SystemPrompt:               systemPrompt,
 		LLMProvider:                provider,
-		MaxIterations:              j.maxIt,    // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
-		MaxConsecutiveToolFailures: 12,         // 连续工具失败止损阈值（单机制：runtime 内置，评估链路容忍更高）
+		MaxIterations:              j.maxIt, // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
+		MaxConsecutiveToolFailures: tuning.MaxToolFailures,
+		Temperature:                tuning.Temperature,
 		Narrator:                   j.narrator, // 讲述过程（nil = 不讲述）
-		MessageModifierChain:       runtime.NewCompactionChain(j.contextBudget(ctx), constants.AgentCodeEvaluator, j.distiller, j.compactionTimeouts),
+		MessageModifierChain:       runtime.NewCompactionChain(agentbase.ContextBudget(provider, j.contextRatio, j.logger), constants.AgentCodeEvaluator, j.distiller, j.compactionTimeouts),
 		ToolOutputWindowBytes:      j.toolWindowBytes,
-		MiddlewareChain:            middlewareChain,
+		MiddlewareChain:            tuning.LoopDetection(),
 		// 判定终稿的结构化输出契约（与 executor/planner 同机制）：不设防时终稿
 		// 是自由散文——验证结论写在散文里（"假设坐实 confirmed 0.99"）而
 		// parseVerdict 只认 JSON，实测真实主张因输出格式漂移连败三次被误判
@@ -307,7 +287,7 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 	}
 	if resume != nil {
 		// 从断点继续：人的决定作为被拦下的那次调用的结果交回（目标已在挂起时的对话里）
-		config.Resume = &runtime.Resume{Checkpoint: resume.Checkpoint, Result: decisionResult(ctx, react, resume.Approval)}
+		config.Resume = &runtime.Resume{Checkpoint: resume.Checkpoint, Result: executor.DecisionResult(ctx, react, resume.Approval)}
 	} else {
 		config.Objective = j.buildObjective(in)
 	}
@@ -361,19 +341,6 @@ func verdictNarrative(v Verdict) string {
 	return head + "\n\n理由：" + v.Reasoning
 }
 
-// decisionResult 是人的决定作为被拦下的那次调用的结果：批准则经运行时原样执行被拦下的调用（它照样
-// 过审批的门，人批准过这个操作，门放行），交还它的输出；驳回则交还人的理由。
-func decisionResult(ctx context.Context, rt runtime.ReActRuntime, a approval.Request) string {
-	if a.Status == approval.StatusRejected {
-		return approval.DecisionResult(a, "")
-	}
-	output, err := rt.ExecuteTool(ctx, llm.ToolCall{Name: a.Call.Tool, Arguments: a.Call.Arguments})
-	if err != nil {
-		output = fmt.Sprintf("被批准的调用没有执行：%v。", err)
-	}
-	return approval.DecisionResult(a, output)
-}
-
 // buildObjective 组装判定输入：只陈述被验证的事实——假设（节点编号与陈述）、复现配方、机器预跑证据，
 // 以及本任务已坐实的结果。怎样取证、证据怎样读、怎样判由章程与判定契约说明。
 func (j *RouterJudge) buildObjective(in JudgeInput) string {
@@ -401,62 +368,58 @@ func (j *RouterJudge) buildObjective(in JudgeInput) string {
 	return sb.String()
 }
 
-// systemPrompt 组装评估者 system prompt：
-//
-//	章程（可自定义：评估准则、验证流程）
-//	+ 契约（evaluator/contract，与 parseVerdict 同改同测，不可自定义：重放通道语义、判定 JSON）
-//	+ skill 索引（有声明且 skill_read 在白名单时渲染）
-//	+ CLI 目录（有 CLI 白名单时渲染，供独立复核经 command_run 调用）
-//	+ 任务场景块（scenario.Render，任务建立时快照；无场景时没有）
-//	+ 约束块、审批规则块与人驳回的操作块（现取；没有时没有）
+// systemPrompt 组装评估者的系统提示词（统一顺序与字节预算见 agentbase.SystemPrompt）：章程（可
+// 自定义：评估准则、验证流程）+ 契约（evaluator/contract，与 parseVerdict 同改同测，不可自定义）+
+// 场景 + 约束、审批规则与人驳回的操作（每次判定现取）+ 资源目录（技能索引、CLI 目录）。
 //
 // 章程为空时返回空串让 ReAct.Run 报错——自定义层在写入时已拒绝空章程，此处只是兜底。读不到
 // 约束、规则或人的决定返回 ErrContextUnavailable：不在不知道约束的情况下取证，这次验证不计入失败。
 func (j *RouterJudge) systemPrompt(ctx context.Context) (string, error) {
-	charter := strings.TrimSpace(j.charter)
-	if charter == "" {
-		return "", nil
-	}
-	var sb strings.Builder
-	sb.WriteString(charter)
-	sb.WriteString("\n\n")
-	sb.WriteString(evaluatorcontract.Render(j.repro))
-	// Tier 1 与 executor 同口径：skill_read 在白名单里才宣传（宣传=事实）。
-	if len(j.skills) > 0 && allowlist.Allows(j.functionTools, "skill_read") {
-		if idx := skill.RenderIndex(j.skills); idx != "" {
-			sb.WriteString("\n")
-			sb.WriteString(idx)
-		}
-	}
-	if j.cliManifest != nil && len(j.cliManifest.Tools) > 0 {
-		sb.WriteString("\n**沙箱 CLI 工具**（经 command_run 调用，独立复核取证可用）:\n")
-		for _, t := range j.cliManifest.Tools {
-			sb.WriteString("- " + t.Name + ": " + t.Description + "\n")
-		}
-	}
-	prompt, err := constraint.Append(ctx, scenario.Append(sb.String(), j.scenario), j.constraints)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrContextUnavailable, err)
+	sp := agentbase.SystemPrompt{
+		Charter:     j.charter,
+		Contract:    evaluatorcontract.Render(j.repro),
+		Scenario:    j.scenario,
+		Constraints: j.constraints,
+		Resources:   j.resources(),
 	}
 	if j.approvalRules != nil {
 		rules, err := j.approvalRules(ctx)
 		if err != nil {
 			return "", fmt.Errorf("%w: 读取审批规则: %w", ErrContextUnavailable, err)
 		}
-		if block := approval.RenderRules(rules); block != "" {
-			prompt += "\n\n" + block
-		}
+		sp.Rules = rules
 	}
 	if j.approvals != nil {
 		all, err := j.approvals(ctx)
 		if err != nil {
 			return "", fmt.Errorf("%w: 读取人对操作的决定: %w", ErrContextUnavailable, err)
 		}
-		if block := approval.RejectedBlock(approval.RejectedInForce(all)); block != "" {
-			prompt += "\n\n<rejected_operations>\n" + block + "</rejected_operations>"
+		sp.Rejected = approval.RejectedInForce(all)
+	}
+	prompt, err := sp.Build(ctx)
+	if err != nil && !errors.Is(err, agentbase.ErrSystemPromptTooLong) {
+		return "", fmt.Errorf("%w: %w", ErrContextUnavailable, err)
+	}
+	return prompt, err
+}
+
+// resources 是评估者的资源目录：技能索引（skill_read 在白名单里才列——列了就得调得到）与 CLI
+// 目录（独立复核经 command_run 调用）。
+func (j *RouterJudge) resources() string {
+	var sb strings.Builder
+	if len(j.skills) > 0 && allowlist.Allows(j.functionTools, "skill_read") {
+		if idx := skill.RenderIndex(j.skills); idx != "" {
+			sb.WriteString(idx)
+			sb.WriteString("\n")
 		}
 	}
-	return prompt, nil
+	if j.cliManifest != nil && len(j.cliManifest.Tools) > 0 {
+		sb.WriteString("**沙箱 CLI 工具**（经 command_run 调用，独立复核取证可用）:\n")
+		for _, t := range j.cliManifest.Tools {
+			sb.WriteString("- " + t.Name + ": " + t.Description + "\n")
+		}
+	}
+	return sb.String()
 }
 
 // ErrContextUnavailable 标记判定开始前读不到约束、审批规则或人对操作的决定：这次验证没有开始，

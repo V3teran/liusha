@@ -3,9 +3,9 @@ import {
   listProviders,
   saveProvider,
   deleteProvider,
-  listRoutes,
-  saveRoleRoute,
-  deleteRoleRoute,
+  listPools,
+  savePool,
+  clearPool,
   getRetrievalModel,
   saveRetrievalModel,
   clearRetrievalKey,
@@ -43,6 +43,7 @@ const PROV: ProviderConfig = {
   supports_tools: true,
   supports_vision: false,
   context_window: 1048576,
+    concurrency: 4,
   description: '',
   sort_order: 0,
   enabled: true,
@@ -81,6 +82,7 @@ describe('models API 客户端', () => {
       supports_tools: true,
       supports_vision: false,
       context_window: 1048576,
+    concurrency: 4,
       description: '',
       sort_order: 0,
       enabled: true,
@@ -106,40 +108,44 @@ describe('models API 客户端', () => {
     expect(init.method).toBe('PUT')
   })
 
-  it('deleteProvider 遇 409 抛后端中文 error（被角色路由引用）', async () => {
-    mockFetch(409, { error: '该 provider 仍被角色路由引用，请先改绑角色再删除' })
-    await expect(deleteProvider('deepseek')).rejects.toThrow('该 provider 仍被角色路由引用')
+  it('deleteProvider 遇 409 抛后端中文 error（仍属于某个模型池）', async () => {
+    mockFetch(409, { error: '该 provider 仍属于某个模型池，请先从池里移除再删除' })
+    await expect(deleteProvider('deepseek')).rejects.toThrow('该 provider 仍属于某个模型池')
   })
 
-  it('listRoutes 打 /models/routes 返回 routes', async () => {
+  it('listPools 打 /models/pools 返回每个角色的池', async () => {
     const fn = mockFetch(200, {
-      routes: [{ role: 'medium', provider_code: 'deepseek' }],
+      pools: [{ role: 'planner', members: [{ provider_code: 'deepseek', tier: 1 }] }],
     })
-    const r = await listRoutes()
-    expect(fn.mock.calls[0][0]).toBe('/api/models/routes')
-    expect(r.routes[0].role).toBe('medium')
-    expect(r.routes[0].provider_code).toBe('deepseek')
+    const r = await listPools()
+    expect(fn.mock.calls[0][0]).toBe('/api/models/pools')
+    expect(r.pools[0].role).toBe('planner')
+    expect(r.pools[0].members[0].provider_code).toBe('deepseek')
   })
 
-  it('saveRoleRoute 打 PUT /models/routes/:role 带 provider_code', async () => {
-    const fn = mockFetch(200, { route: { role: 'planner', provider_code: 'deepseek' } })
-    await saveRoleRoute('complex', 'deepseek')
+  it('savePool 打 PUT /models/pools/:role 带整份成员表', async () => {
+    const fn = mockFetch(200, {
+      pool: { role: 'planner', members: [{ provider_code: 'deepseek', tier: 1 }] },
+    })
+    await savePool('planner', [{ provider_code: 'deepseek', tier: 1 }])
     const [url, init] = fn.mock.calls[0]
-    expect(url).toBe('/api/models/routes/complex')
+    expect(url).toBe('/api/models/pools/planner')
     expect(init.method).toBe('PUT')
-    expect(JSON.parse(init.body)).toEqual({ provider_code: 'deepseek' })
+    expect(JSON.parse(init.body)).toEqual({ members: [{ provider_code: 'deepseek', tier: 1 }] })
   })
 
-  it('saveRoleRoute 遇 409 抛后端中文 error（provider 不存在）', async () => {
+  it('savePool 遇 409 抛后端中文 error（provider 不存在）', async () => {
     mockFetch(409, { error: 'provider_code 不存在，请先创建对应 provider' })
-    await expect(saveRoleRoute('complex', 'ghost')).rejects.toThrow('provider_code 不存在')
+    await expect(savePool('planner', [{ provider_code: 'ghost', tier: 1 }])).rejects.toThrow(
+      'provider_code 不存在',
+    )
   })
 
-  it('deleteRoleRoute 打 DELETE /models/routes/:role', async () => {
+  it('clearPool 打 DELETE /models/pools/:role', async () => {
     const fn = mockFetch(200, {})
-    await deleteRoleRoute('simple')
+    await clearPool('chat')
     const [url, init] = fn.mock.calls[0]
-    expect(url).toBe('/api/models/routes/simple')
+    expect(url).toBe('/api/models/pools/chat')
     expect(init.method).toBe('DELETE')
   })
 

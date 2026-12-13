@@ -179,10 +179,16 @@ type hypothesisMark struct {
 	detail string                              // 评估者证伪时的理由（机器判出的证伪、无定论没有）
 }
 
-// metadata 是写到假设节点上的结论键：验证状态流转（pending → confirmed / refuted / inconclusive，
-// 轮询方以 pending 圈定待验证集合）；证伪附证伪原因与理由，无定论附没被检验的原因——两者各用
-// 一对键，读的人从键名就知道主张检验过没有。
+// metadata 是写到假设节点上的结论键：验证状态流转（pending → verifying → confirmed / refuted /
+// inconclusive，轮询方以 pending 圈定待验证集合）；证伪附证伪原因与理由，无定论附没被检验的
+// 原因——两者各用一对键，读的人从键名就知道主张检验过没有。
 func (m hypothesisMark) metadata() map[string]interface{} {
+	return m.metadataWithHash("")
+}
+
+// metadataWithHash 同 metadata，hash 非空时另写验证键 claim_hash：同一「陈述+配方」的假设
+// 据它沿用这条结论（只给可沿用的结论写，见 reusable）。
+func (m hypothesisMark) metadataWithHash(hash string) map[string]interface{} {
 	mark := map[string]interface{}{"verification_status": string(m.status)}
 	reasonKey, detailKey := "refute_reason", "refute_detail"
 	if m.status == explorationgraph.VerificationInconclusive {
@@ -193,6 +199,9 @@ func (m hypothesisMark) metadata() map[string]interface{} {
 	}
 	if m.detail != "" {
 		mark[detailKey] = m.detail
+	}
+	if hash != "" {
+		mark["claim_hash"] = hash
 	}
 	return mark
 }

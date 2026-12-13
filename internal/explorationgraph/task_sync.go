@@ -28,7 +28,7 @@ type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// ConvergenceHolds 判定一次收敛的依据此刻是否仍然成立：规划者宣告收敛时依据的目标
+// ConvergenceHolds 判定一次收敛的依据此刻是否仍然成立：裁定收敛时依据的目标
 // 未被改写，且图上没有还没做完的动作（收敛之后被指派的动作）。任务落 completed
 // 的事务在锁住任务行之后调用它：引导写入同样先锁任务行，两者串行，判定不会过期。
 func ConvergenceHolds(ctx context.Context, db Querier, taskID string, basis GoalBasis) (bool, error) {

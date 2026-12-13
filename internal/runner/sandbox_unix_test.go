@@ -24,8 +24,8 @@ import (
 	"github.com/V3teran/liusha/internal/sandbox/server"
 )
 
-// newSandbox 起一个真实的沙盒服务，返回客户端与挂着它的 Handler。
-func newSandbox(t *testing.T) (sandbox.Client, *Handler) {
+// newSandbox 起一个真实的沙盒服务，返回它的客户端。
+func newSandbox(t *testing.T) sandbox.Client {
 	t.Helper()
 	shell, err := exec.LookPath("sh")
 	if err != nil {
@@ -33,9 +33,11 @@ func newSandbox(t *testing.T) (sandbox.Client, *Handler) {
 	}
 	srv := server.New(server.Config{Token: "tok", WorkspaceDir: t.TempDir(), Shell: shell})
 	ts := httptest.NewServer(srv.Handler())
+	// 先关服务再放临时目录：文件接口的工作区根句柄开着时，Windows 上删不掉那个目录
+	t.Cleanup(func() { _ = srv.Close() })
 	t.Cleanup(ts.Close)
 	client := sandbox.NewClient(ts.URL, "tok")
-	return client, &Handler{Sandbox: client}
+	return client
 }
 
 // spawnBackground 以 run 的名义在沙盒里起一个后台进程，返回它的 pid；沙盒拒绝时返回错误。
@@ -71,20 +73,20 @@ func awaitGone(t *testing.T, pid int, why string) {
 
 // runner 经 HTTP 对接真实沙盒服务：工具留下的后台进程在 run 结束时随任务释放被结束。
 func TestReleaseSandbox_EndsTaskProcesses(t *testing.T) {
-	client, h := newSandbox(t)
+	client := newSandbox(t)
 	run := sandbox.ReleaseRequest{AssignmentID: "asg", AgentRunID: "run-1", RunSeq: 1}
 	pid, err := spawnBackground(t, client, run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.releaseSandbox(zerolog.Nop(), "task-1", run)
+	releaseSandbox(client, zerolog.Nop(), "task-1", run)
 	awaitGone(t, pid, "run 结束释放任务后，后台进程应被结束")
 }
 
 // 被回收的旧 run 迟到的释放：runner 查数据库与发出释放之间，后继 run 已开始在沙盒里执行命令。
 // 沙盒的 run 栅栏判定旧 run 已被接手，后继 run 的后台进程照常在跑；后继 run 自己收尾时再释放。
 func TestReleaseSandbox_HandedOverRunLeavesSuccessorRunning(t *testing.T) {
-	client, h := newSandbox(t)
+	client := newSandbox(t)
 	oldRun := sandbox.ReleaseRequest{AssignmentID: "asg", AgentRunID: "run-old", RunSeq: 1}
 	newRun := sandbox.ReleaseRequest{AssignmentID: "asg", AgentRunID: "run-new", RunSeq: 2}
 	if _, err := spawnBackground(t, client, oldRun); err != nil {
@@ -95,11 +97,11 @@ func TestReleaseSandbox_HandedOverRunLeavesSuccessorRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h.releaseSandbox(zerolog.Nop(), "task-1", oldRun)
+	releaseSandbox(client, zerolog.Nop(), "task-1", oldRun)
 	if gone(successor) {
 		t.Fatal("旧 run 迟到的释放不应结束后继 run 的进程")
 	}
-	h.releaseSandbox(zerolog.Nop(), "task-1", newRun)
+	releaseSandbox(client, zerolog.Nop(), "task-1", newRun)
 	awaitGone(t, successor, "后继 run 收尾释放后，任务的进程应被结束")
 }
 
@@ -107,7 +109,7 @@ func TestReleaseSandbox_HandedOverRunLeavesSuccessorRunning(t *testing.T) {
 // 先后只认 run 的序号、不认到达顺序：旧 run 的命令被拒（不起进程），它迟到的释放不结束后继的
 // 进程，后继的释放照常生效。
 func TestReleaseSandbox_OlderRunArrivingLateIsFencedOff(t *testing.T) {
-	client, h := newSandbox(t)
+	client := newSandbox(t)
 	oldRun := sandbox.ReleaseRequest{AssignmentID: "asg", AgentRunID: "run-old", RunSeq: 1}
 	newRun := sandbox.ReleaseRequest{AssignmentID: "asg", AgentRunID: "run-new", RunSeq: 2}
 	successor, err := spawnBackground(t, client, newRun)
@@ -121,11 +123,11 @@ func TestReleaseSandbox_OlderRunArrivingLateIsFencedOff(t *testing.T) {
 		t.Fatalf("已被接手的 run 的命令应被沙盒以 409 拒绝，得到 %v", err)
 	}
 
-	h.releaseSandbox(zerolog.Nop(), "task-1", oldRun)
+	releaseSandbox(client, zerolog.Nop(), "task-1", oldRun)
 	if gone(successor) {
 		t.Fatal("更早的 run 迟到的释放不应结束后继 run 的进程")
 	}
-	h.releaseSandbox(zerolog.Nop(), "task-1", newRun)
+	releaseSandbox(client, zerolog.Nop(), "task-1", newRun)
 	awaitGone(t, successor, "后继 run 收尾释放后，任务的进程应被结束")
 }
 

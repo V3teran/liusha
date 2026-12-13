@@ -75,6 +75,32 @@ func (f *fakeGraphStore) GetNode(_ context.Context, id string) (*explorationgrap
 	return nil, fmt.Errorf("node %s not found", id)
 }
 
+// ClaimHypothesis/ReleaseHypothesis/ReleaseVerifyingHypotheses 满足 graphStore 接口：
+// fake 只在意结论落定与节点读取，认领路径按总是成功处理。
+
+func (f *fakeGraphStore) ClaimPendingHypotheses(_ context.Context, taskID, _ string, limit int) ([]explorationgraph.Node, error) {
+	_ = taskID
+	_ = limit
+	return nil, nil
+}
+
+func (f *fakeGraphStore) ClaimHypothesis(_ context.Context, taskID, nodeID, _ string) (bool, error) {
+	_ = taskID
+	_ = nodeID
+	return true, nil
+}
+
+func (f *fakeGraphStore) ReleaseHypothesis(_ context.Context, taskID, nodeID, _ string, _ int) (bool, error) {
+	_ = taskID
+	_ = nodeID
+	return true, nil
+}
+
+func (f *fakeGraphStore) ReleaseVerifyingHypotheses(_ context.Context, taskID, _ string) (int, error) {
+	_ = taskID
+	return 0, nil
+}
+
 // ConfirmingVerification 取坐实结果的那次验证：生成它的假设最早的一条坐实审计。
 func (f *fakeGraphStore) ConfirmingVerification(_ context.Context, resultID string) (explorationgraph.Verification, error) {
 	f.mu.Lock()
@@ -276,7 +302,7 @@ func TestAgent_AdoptedRefutationCarriesDetail(t *testing.T) {
 			t.Fatalf("预建假设节点 %s 失败: %v", id, err)
 		}
 	}
-	// 门的标记写进 fakeGraphStore，沿用的标记写进 graph：先把首个判定的标记同步进 graph。
+	// 门的标记写进 fakeGraphStore，沿用按 graph 上的验证键查：先把首个判定的标记（含验证键）同步进 graph。
 	if err := a.verifyObservation(context.Background(), "obs-1", baseClaim()); err != nil {
 		t.Fatalf("首次验证应成功: %v", err)
 	}
@@ -285,7 +311,6 @@ func TestAgent_AdoptedRefutationCarriesDetail(t *testing.T) {
 			t.Fatalf("同步标记失败: %v", err)
 		}
 	}
-	a.verdictStore(claimHash(baseClaim()), a.priorVerdictFrom(context.Background(), "obs-1", nil))
 	if err := a.verifyObservation(context.Background(), "obs-2", baseClaim()); err != nil {
 		t.Fatalf("重复配方应沿用判定: %v", err)
 	}
@@ -317,7 +342,7 @@ func (f *flakyReplayer) Replay(context.Context, json.RawMessage) (Result, error)
 }
 
 // markSyncedGraph 让门的假设标记同时落到评估者读取的图上（审计与结果节点仍写
-// fakeGraphStore）：去重表据图上的反驳原因决定能否沿用。
+// fakeGraphStore）：沿用与否按图上的验证键与反驳原因判定。
 type markSyncedGraph struct {
 	*fakeGraphStore
 	marks *explorationgraph.Store
@@ -551,9 +576,12 @@ func TestPromote_MachineGuardRefutesWhenAssertFails(t *testing.T) {
 		t.Fatalf("应留 refuted 审计, got %+v", w.verifications)
 	}
 	var mark map[string]string
-	if raw, ok := w.metadata["node-source"]; !ok || json.Unmarshal(raw, &mark) != nil ||
-		!maps.Equal(mark, map[string]string{"verification_status": "refuted", "refute_reason": RefuteNotReproducible}) {
-		t.Fatalf("假设节点应标记为复放失败证伪, got %s", w.metadata["node-source"])
+	if raw, ok := w.metadata["node-source"]; !ok || json.Unmarshal(raw, &mark) != nil {
+		t.Fatalf("假设节点应有验证标记, got %s", w.metadata["node-source"])
+	}
+	delete(mark, "claim_hash") // 验证键另有测试，这里只看结论
+	if want := map[string]string{"verification_status": "refuted", "refute_reason": RefuteNotReproducible}; !maps.Equal(mark, want) {
+		t.Fatalf("假设节点应标记为复放失败证伪, got %v", mark)
 	}
 }
 
@@ -594,24 +622,30 @@ func (s stubJudge) Judge(context.Context, JudgeInput) (Verdict, error) {
 }
 
 // 同一配方（字节级相同）只判定一次：第二次进门的 Claim 沿用既有判定——
-// 不再烧 judge、不再重复写 finding，假设节点标记同步流转。
+// 不再烧 judge、不再重复写 finding，假设节点标记同步流转。门与评估者共用同一张图：
+// 沿用靠的是落在图上的验证键，不靠进程内的表，换一个评估者（新 run、重启）照样沿用。
 func TestAgent_VerifyObservationDeduplicatesSameRecipe(t *testing.T) {
-	w := &fakeGraphStore{}
-	fw := &fakeClaimSink{}
-	promoter := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":true}`)}}, fw).
-		WithJudge(stubJudge{verdict: VerdictConfirmed})
-
 	graph := explorationgraph.NewMemoryStore()
-	a := NewAgent(AgentConfig{
-		TaskID:   "t-dedup",
-		Gate:     promoter,
-		EventBus: bus.New(context.Background()),
-		Graph:    graph,
-		Logger:   zerolog.Nop(),
+	fw := &fakeClaimSink{}
+	judged := 0
+	judge := judgeFunc(func(context.Context, JudgeInput) (Verdict, error) {
+		judged++
+		return Verdict{Verdict: VerdictConfirmed}, nil
 	})
+	promoter := gateWith(graph, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":true}`)}}, fw).
+		WithJudge(judge)
+	newAgent := func() *Agent {
+		return NewAgent(AgentConfig{
+			TaskID:   "t-dedup",
+			Gate:     promoter,
+			EventBus: bus.New(context.Background()),
+			Graph:    graph,
+			Logger:   zerolog.Nop(),
+		})
+	}
 
-	// 三个独立假设节点共用同一配方（第二、三个应命中去重）
-	for _, id := range []string{"obs-1", "obs-2", "obs-3"} {
+	// 前三个假设节点共用同一配方（第二、三个应命中去重），第四个换配方
+	for _, id := range []string{"obs-1", "obs-2", "obs-3", "obs-4"} {
 		_, err := graph.CreateNode(context.Background(), explorationgraph.Node{
 			ID:                 id,
 			TaskID:             "t-dedup",
@@ -623,36 +657,46 @@ func TestAgent_VerifyObservationDeduplicatesSameRecipe(t *testing.T) {
 			t.Fatalf("预建假设节点 %s 失败: %v", id, err)
 		}
 	}
+	claim := func(id string) Claim { c := baseClaim(); c.TaskID, c.NodeID = "t-dedup", id; return c }
 
-	att := baseClaim()
-	if err := a.verifyObservation(context.Background(), "obs-1", att); err != nil {
+	a := newAgent()
+	if err := a.verifyObservation(context.Background(), "obs-1", claim("obs-1")); err != nil {
 		t.Fatalf("首次验证应成功: %v", err)
 	}
-	if err := a.verifyObservation(context.Background(), "obs-2", att); err != nil {
+	if err := a.verifyObservation(context.Background(), "obs-2", claim("obs-2")); err != nil {
 		t.Fatalf("重复配方应沿用判定而非报错: %v", err)
 	}
-	if len(w.verifications) != 1 || len(w.nodes) != 1 || len(fw.claims) != 1 {
-		t.Fatalf("同配方二次进门应被去重: ver=%d nodes=%d findings=%d",
-			len(w.verifications), len(w.nodes), len(fw.claims))
+	// 换一个评估者（模拟新 run / 进程重启）：进程内什么都没有，照样按图上的验证键沿用
+	if err := newAgent().verifyObservation(context.Background(), "obs-3", claim("obs-3")); err != nil {
+		t.Fatalf("新评估者应沿用判定而非报错: %v", err)
+	}
+	results, err := graph.ListResults(context.Background(), "t-dedup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if judged != 1 || len(results) != 1 || len(fw.claims) != 1 {
+		t.Fatalf("同配方再次进门应被去重: judged=%d results=%d findings=%d", judged, len(results), len(fw.claims))
 	}
 
 	// 沿用判定的假设节点：验证状态流转为 confirmed，轮询不再圈定
-	marked, err := graph.GetNode(context.Background(), "obs-2")
-	if err != nil {
-		t.Fatalf("读回沿用判定的假设节点失败: %v", err)
-	}
-	if !marked.HasVerificationStatus(explorationgraph.VerificationConfirmed) {
-		t.Fatalf("沿用判定应把验证状态流转为 confirmed, got %v", marked.VerificationStatus)
+	for _, id := range []string{"obs-2", "obs-3"} {
+		marked, err := graph.GetNode(context.Background(), id)
+		if err != nil {
+			t.Fatalf("读回沿用判定的假设节点失败: %v", err)
+		}
+		if !marked.HasVerificationStatus(explorationgraph.VerificationConfirmed) {
+			t.Fatalf("%s 沿用判定应把验证状态流转为 confirmed, got %v", id, marked.VerificationStatus)
+		}
 	}
 
 	// 不同配方不受影响
-	other := baseClaim()
+	other := claim("obs-4")
 	other.Repro = json.RawMessage(`{"kind":"stub","recipe":{"op":"other"},"assert":{"marker":"leaked-secret"}}`)
-	if err := a.verifyObservation(context.Background(), "obs-3", other); err != nil {
+	if err := a.verifyObservation(context.Background(), "obs-4", other); err != nil {
 		t.Fatalf("新配方应正常验证: %v", err)
 	}
-	if len(w.verifications) != 2 {
-		t.Fatalf("新配方应有新验证, got %d", len(w.verifications))
+	if judged != 2 {
+		t.Fatalf("新配方应重新判定, judged=%d", judged)
 	}
 }
 
@@ -775,9 +819,6 @@ func TestAgent_VerifyConcurrencyDoesNotBlockEventLoop(t *testing.T) {
 	// 两个 attempt 背靠背进验证（第二个必须能立即入队而非阻塞发送方）
 	go func() { _ = a.verifyObservation(context.Background(), "act-1", baseClaim()) }()
 	go func() { _ = a.verifyObservation(context.Background(), "act-2", baseClaim()) }()
-	// 主线程立即做一次去重查询——若事件循环被卡（旧实现语义在事件循环取号），
-	// 这里照样能即时返回
-	_, _ = a.verdictLookup("anything")
 
 	// 轮询等待两个验证都完成（直接调用 verifyObservation 不经 Run 的信号量，二者并行）
 	deadline := time.Now().Add(3 * time.Second)
@@ -850,6 +891,7 @@ func TestPromote_SemanticDedupFoldsDuplicateConfirmations(t *testing.T) {
 	if raw := w.metadata["node-source-2"]; raw == nil || json.Unmarshal(raw, &mark) != nil {
 		t.Fatalf("第二假设应有验证标记: %+v", w.metadata["node-source-2"])
 	}
+	delete(mark, "claim_hash") // 验证键另有测试，这里只看结论
 	if want := map[string]string{"verification_status": "confirmed"}; !maps.Equal(mark, want) {
 		t.Fatalf("标记形状不符: %+v", mark)
 	}

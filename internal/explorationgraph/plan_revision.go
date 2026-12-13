@@ -34,6 +34,13 @@ type PlanRevision struct {
 	// 收尾时不能再立方向、排动作；「已无必要」只在收尾时可判（见 WrapUpOnly）。
 	WrapUp       bool
 	WrapUpReason string
+	// WrapUpNote 是规划者对本次收尾的说明（含监察者未消的异议），随修订在同一事务内写入根目标
+	// 节点的元数据。续跑的 run 读根目标时据此还原说明，而非退回通用措辞。
+	WrapUpNote string
+	// SurfaceAt 是规划者作出本次收尾决定时所见的图面：DB 在同一事务提交前核对当前图面，
+	// 若在复核期间图面已超出这份快照（新结果/新方向/新线索/新动作）则整体回滚返回 ErrGoalChanged，
+	// 通知调用方下一轮按新图面重判。非收尾修订不填（nil）。
+	SurfaceAt *Surface
 }
 
 // ObjectiveDraft 是一个待落图的新方向。
@@ -170,6 +177,19 @@ func (s *Store) revisePlanOnce(ctx context.Context, taskID string, rev PlanRevis
 		return RevisionReport{}, fmt.Errorf("修订依据 %s 不是任务 %s 的根目标", rev.Basis.ObjectiveID, taskID)
 	}
 
+	// 收尾修订带「所见图面」前提——DB 核对当前图面是否超出复核期间规划者所见的快照。
+	// 新增的结果/方向/线索/动作都是规划者应当重新评估的新依据或新工作：超出则整体作废，
+	// 通知调用方按新图面重判（与 basis 版本变化同一出口：ErrGoalChanged）。
+	if rev.SurfaceAt != nil && rev.WrapUp {
+		now, sErr := s.Surface(ctx, taskID, rev.Basis)
+		if sErr != nil {
+			return RevisionReport{}, fmt.Errorf("核对收尾图面前提: %w", sErr)
+		}
+		if now.HasNewEvidence(*rev.SurfaceAt) || now.HasNewWork(*rev.SurfaceAt) {
+			return RevisionReport{}, ErrGoalChanged
+		}
+	}
+
 	b := newRevisionBuilder(s, taskID, objectives, results, snapshot, rev.WrapUp)
 	b.changes.Preconditions = []core.GraphNodeVersion{{TaskID: taskID, NodeID: root.ID, Version: rev.Basis.Version}}
 	b.addObjectives(rev.AddedObjectives)
@@ -182,6 +202,15 @@ func (s *Store) revisePlanOnce(ctx context.Context, taskID string, rev PlanRevis
 	b.closeLeads(rev.ClosedLeads)
 	if err := b.addActions(rev.AddedActions); err != nil {
 		return RevisionReport{Rejected: b.report.Rejected}, err
+	}
+
+	// 收尾说明随修订同事务写入根目标（防止重启后退回通用措辞）。
+	if rev.WrapUp && rev.WrapUpNote != "" {
+		b.changes.Annotations = append(b.changes.Annotations, core.GraphNodeAnnotation{
+			TaskID:   taskID,
+			NodeID:   root.ID,
+			Metadata: map[string]interface{}{metaWrapUpNote: rev.WrapUpNote},
+		})
 	}
 
 	if err := s.graphStore.ApplyChangeSet(ctx, b.changes); err != nil {

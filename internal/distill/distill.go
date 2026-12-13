@@ -44,23 +44,23 @@ type GraphReader interface {
 
 // Service 是任务经验沉淀服务（runner 装配一次，任务自然收敛后由队列调用）。
 type Service struct {
-	router     *fwllm.Router
-	complexity fwllm.Complexity // 提炼与整合是分析综合，medium 足够
-	graph      GraphReader
-	tasks      TaskReader
-	corpus     *corpus.Service
-	logger     zerolog.Logger
+	router *fwllm.Router
+	role   fwllm.CallRole // 本角色的模型池键（固定为 distill）
+	graph  GraphReader
+	tasks  TaskReader
+	corpus *corpus.Service
+	logger zerolog.Logger
 }
 
 // New 构造经验沉淀服务。
 func New(router *fwllm.Router, graph GraphReader, tasks TaskReader, kb *corpus.Service, logger zerolog.Logger) *Service {
 	return &Service{
-		router:     router,
-		complexity: fwllm.ComplexityMedium,
-		graph:      graph,
-		tasks:      tasks,
-		corpus:     kb,
-		logger:     logger.With().Str("component", "distill").Logger(),
+		router: router,
+		role:   fwllm.RoleDistill,
+		graph:  graph,
+		tasks:  tasks,
+		corpus: kb,
+		logger: logger.With().Str("component", "distill").Logger(),
 	}
 }
 
@@ -144,7 +144,7 @@ func (s *Service) completedTask(ctx context.Context, taskID string) (task.Task, 
 
 // complete 发一次 LLM 调用并把回复解析进 v。解析失败记日志并返回 ok=false。
 func (s *Service) complete(ctx context.Context, system, user string, v any) (bool, error) {
-	provider, err := s.router.For(ctx, s.complexity)
+	provider, err := s.router.For(ctx, s.role)
 	if err != nil {
 		return false, fmt.Errorf("provider: %w", err)
 	}

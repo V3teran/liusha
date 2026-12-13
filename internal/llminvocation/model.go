@@ -2,7 +2,7 @@
 // （含失败）落一行用于 token 用量 + 路由审计。
 //
 // 列命名约定：
-//   - role 是"调用者角色"（认知循环 planner/executor/evaluator/monitor + api 轻量路由 inspector 等），与 OpenAI message.role 区分
+//   - role 是"调用者角色"（认知循环 planner/executor/evaluator/monitor + 压缩 compaction、沉淀 distill、对话 chat），与 OpenAI message.role 区分；取值见 llm.CallRole
 //   - messages / result 是 jsonb 列（完整输入/输出 payload，审计回放用）
 package llminvocation
 
@@ -33,7 +33,7 @@ type Invocation struct {
 	FinishReason   string
 	Error          string
 	ErrorKind      string // rate_limited|network|server|error（空=成功）；写入时按框架错误分类判定
-	Role           string // 调用者角色：planner / executor / evaluator / monitor / inspector 等；空 = 未分类
+	Role           string // 调用者角色（llm.CallRole 的取值：planner / executor / evaluator / monitor / compaction / distill / chat）；空 = 未分类
 	Messages       []byte // jsonb：输入消息数组（[]llm.Message 序列化）
 	Result         []byte // jsonb：LLM 返回（llm.Result 序列化）
 	CreatedAt      time.Time

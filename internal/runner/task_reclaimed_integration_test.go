@@ -5,6 +5,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"net"
 	"sync"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/V3teran/liusha/internal/agentrun"
-	"github.com/V3teran/liusha/internal/cognition"
+	"github.com/V3teran/liusha/internal/conductor"
 	"github.com/V3teran/liusha/internal/credential"
 	"github.com/V3teran/liusha/internal/dbtest"
 	"github.com/V3teran/liusha/internal/sandbox"
@@ -73,13 +74,17 @@ func (s *recordingSandbox) Release(_ context.Context, _ string, run sandbox.Rele
 	return sandbox.ReleaseResult{}, nil
 }
 
+func (s *recordingSandbox) Tunnel(context.Context, sandbox.Run, string) (net.Conn, error) {
+	return nil, errors.New("not used")
+}
+
 func (s *recordingSandbox) releaseCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.releases
 }
 
-// 被回收的 run 退出时什么都不写：run 行是恢复监控落定的，任务归后继 run。沙盒任务资源跟随后继
+// 被回收的 run 退出时什么都不写：run 行是守夜者落定的，任务归后继 run。沙盒任务资源跟随后继
 // run——有后继时不释放（沙盒里的进程与浏览器会话归它，旧 run 迟到的释放会打断它正在跑的工具），
 // 没有后继（任务暂停或被终止，只回收了 run 行）时由本 run 释放。
 //
@@ -92,13 +97,13 @@ func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
 	runs := agentrun.NewStore(pool)
 	sb := &recordingSandbox{}
 	creds := &reclaimRecorder{}
-	h := &Handler{AgentRuns: runs, Tasks: tasks, Sandbox: sb, Creds: creds, Logger: zerolog.Nop()}
-	h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Inventory) (cognition.Report, error) {
-		return cognition.Report{StopReason: cognition.StopReasonReclaimed}, nil
+	h := &Handler{AgentRuns: runs, Tasks: tasks, Sandboxes: fixedSandbox(sb), Creds: creds, Logger: zerolog.Nop()}
+	h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Client, sandbox.Inventory) (conductor.Ruling, error) {
+		return conductor.Ruling{RulingKind: conductor.RulingReclaimed}, nil
 	}
 	startedRun := func(t *testing.T) (task.Task, string) {
 		t.Helper()
-		tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
+		tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "扫描 http://a.test"})
 		require.NoError(t, err)
 		runID, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
 		require.NoError(t, err)
@@ -106,7 +111,7 @@ func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
 		return tk, runID
 	}
 
-	// 恢复监控回收旧 run（标 error）、重投后继 run
+	// 守夜者回收旧 run（标 error）、重投后继 run
 	tk, old := startedRun(t)
 	require.NoError(t, runs.SetError(ctx, old))
 	_, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
@@ -116,7 +121,7 @@ func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
 
 	oldRow, err := runs.GetByID(ctx, old)
 	require.NoError(t, err)
-	assert.Equal(t, agentrun.StatusError, oldRow.Status, "run 行是恢复监控落定的，收尾不再写")
+	assert.Equal(t, agentrun.StatusError, oldRow.Status, "run 行是守夜者落定的，收尾不再写")
 	row, err := tasks.GetByID(ctx, tk.ID)
 	require.NoError(t, err)
 	assert.Equal(t, task.StatusActive, row.Status, "任务归后继 run，收尾不碰任务行")
@@ -130,7 +135,7 @@ func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
 	assert.Equal(t, 1, sb.releaseCount(), "没有后继 run 时由本 run 释放沙盒任务资源")
 	assert.Equal(t, 0, creds.deletedCount(), "暂停中的任务续跑时复用登录态，不回收")
 
-	// 中断达上限：恢复监控落定了 run 行、也终止了任务——沙盒由本 run 释放，会话身份照常回收
+	// 中断达上限：守夜者落定了 run 行、也终止了任务——沙盒由本 run 释放，会话身份照常回收
 	tk, last := startedRun(t)
 	_, err = tasks.Abort(ctx, tk.ID, task.EndingRetries, "runner 连续中断 4 次")
 	require.NoError(t, err)
@@ -140,7 +145,7 @@ func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
 	assert.Equal(t, 1, creds.deletedCount(), "任务确已结束，会话身份回收")
 }
 
-// 回收与收尾赛跑：恢复监控已把 run 判停摆落定（后继 run 已接手），而这一轮在任务行监视
+// 回收与收尾赛跑：守夜者已把 run 判停摆落定（后继 run 已接手），而这一轮在任务行监视
 // 察觉之前就收敛或出错了。它迟到的结论不得改写任务行——收敛会把后继 run 正在推进的任务
 // 落成完成，出错会把它终止掉。run 行的 CAS 是判据：落不下 run 终态，就不是本 run 的任务了。
 func TestReclaimedRun_LateOutcomeDoesNotTouchTask(t *testing.T) {
@@ -148,24 +153,24 @@ func TestReclaimedRun_LateOutcomeDoesNotTouchTask(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
-	h := &Handler{AgentRuns: runs, Tasks: tasks, Sandbox: &recordingSandbox{}, Creds: &reclaimRecorder{}, Logger: zerolog.Nop()}
+	h := &Handler{AgentRuns: runs, Tasks: tasks, Sandboxes: fixedSandbox(&recordingSandbox{}), Creds: &reclaimRecorder{}, Logger: zerolog.Nop()}
 
-	for name, outcome := range map[string]func() (cognition.Report, error){
-		"收敛": func() (cognition.Report, error) {
-			return cognition.Report{StopReason: cognition.StopReasonActionBudget}, nil
+	for name, outcome := range map[string]func() (conductor.Ruling, error){
+		"收敛": func() (conductor.Ruling, error) {
+			return conductor.Ruling{RulingKind: conductor.RulingActionBudget}, nil
 		},
-		"出错": func() (cognition.Report, error) { return cognition.Report{}, errors.New("模型配置错误") },
+		"出错": func() (conductor.Ruling, error) { return conductor.Ruling{}, errors.New("模型配置错误") },
 	} {
 		t.Run(name, func(t *testing.T) {
-			h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Inventory) (cognition.Report, error) {
+			h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Client, sandbox.Inventory) (conductor.Ruling, error) {
 				return outcome()
 			}
-			tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
+			tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "扫描 http://a.test"})
 			require.NoError(t, err)
 			old, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
 			require.NoError(t, err)
 			require.NoError(t, runs.SetRunning(ctx, old))
-			require.NoError(t, runs.SetError(ctx, old)) // 恢复监控判停摆
+			require.NoError(t, runs.SetError(ctx, old)) // 守夜者判停摆
 			_, err = runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
 			require.NoError(t, err)
 
@@ -201,21 +206,21 @@ func TestRunExit_ReleasesSandboxBeforeHandingOver(t *testing.T) {
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
 
-	for name, stop := range map[string]cognition.StopReason{
-		"暂停": cognition.StopReasonPaused,
-		"收敛": cognition.StopReasonActionBudget,
+	for name, stop := range map[string]conductor.RulingKind{
+		"暂停": conductor.RulingPaused,
+		"收敛": conductor.RulingActionBudget,
 	} {
 		t.Run(name, func(t *testing.T) {
-			tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
+			tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "扫描 http://a.test"})
 			require.NoError(t, err)
 			runID, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
 			require.NoError(t, err)
 			require.NoError(t, runs.SetRunning(ctx, runID))
 
 			sb := &statusAtReleaseSandbox{runs: runs, runID: runID}
-			h := &Handler{AgentRuns: runs, Tasks: tasks, Sandbox: sb, Creds: &reclaimRecorder{}, Logger: zerolog.Nop()}
-			h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Inventory) (cognition.Report, error) {
-				return cognition.Report{StopReason: stop}, nil
+			h := &Handler{AgentRuns: runs, Tasks: tasks, Sandboxes: fixedSandbox(sb), Creds: &reclaimRecorder{}, Logger: zerolog.Nop()}
+			h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Client, sandbox.Inventory) (conductor.Ruling, error) {
+				return conductor.Ruling{RulingKind: stop}, nil
 			}
 			require.NoError(t, h.executeTask(ctx, worker.Payload{AgentRunID: runID, TaskID: tk.ID}, tk, 1, zerolog.Nop()))
 
@@ -242,7 +247,7 @@ func TestHandle_SandboxCallsCarryRunSeq(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
-	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
+	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "扫描 http://a.test"})
 	require.NoError(t, err)
 	runID, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
 	require.NoError(t, err)
@@ -250,11 +255,11 @@ func TestHandle_SandboxCallsCarryRunSeq(t *testing.T) {
 	require.NoError(t, err)
 
 	sb := &recordingSandbox{}
-	h := &Handler{AgentRuns: runs, Tasks: tasks, Heartbeats: NewHeartbeats(), Sandbox: sb, Creds: &reclaimRecorder{}, Logger: zerolog.Nop()}
+	h := &Handler{AgentRuns: runs, Tasks: tasks, Heartbeats: NewHeartbeats(), Sandboxes: fixedSandbox(sb), Creds: &reclaimRecorder{}, Logger: zerolog.Nop()}
 	var loopSaw int64
-	h.runLoop = func(_ context.Context, _ zerolog.Logger, _ task.Task, _ string, seq int64, _, _ string, _ sandbox.Inventory) (cognition.Report, error) {
+	h.runLoop = func(_ context.Context, _ zerolog.Logger, _ task.Task, _ string, seq int64, _, _ string, _ sandbox.Client, _ sandbox.Inventory) (conductor.Ruling, error) {
 		loopSaw = seq
-		return cognition.Report{StopReason: cognition.StopReasonPaused}, nil
+		return conductor.Ruling{RulingKind: conductor.RulingPaused}, nil
 	}
 	require.NoError(t, h.Handle(ctx, worker.Payload{AgentRunID: runID, TaskID: tk.ID, TaskRole: worker.RoleAgent}))
 

@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"github.com/V3teran/liusha/internal/httpreplay"
 	"github.com/V3teran/liusha/internal/sandbox"
 	"github.com/V3teran/liusha/internal/search"
 )
@@ -41,7 +42,8 @@ func CLIAvailability(inv sandbox.Inventory, name string) Availability {
 }
 
 // FunctionAvailability 判定函数工具：browser_drive 取决于沙盒的浏览器能力，检索工具取决于有没有
-// 接入检索对应对象的服务（connected），其余函数工具在 runner 进程内执行、恒可用。
+// 接入检索对应对象的服务（connected），其余函数工具恒可用（http_request 的连接经沙盒出去，沙盒
+// 可达即可用，见 DependsOnSandbox）。
 func FunctionAvailability(inv sandbox.Inventory, connected func(search.Target) bool, name string) Availability {
 	if name == BrowserDrive && !inv.Browser.Installed {
 		return NotInstalled
@@ -52,5 +54,8 @@ func FunctionAvailability(inv sandbox.Inventory, connected func(search.Target) b
 	return Available
 }
 
-// DependsOnSandbox 报告函数工具的可用性是否要看沙盒（沙盒不可达时它的可用性未知）。
-func DependsOnSandbox(name string) bool { return name == BrowserDrive }
+// DependsOnSandbox 报告函数工具的可用性是否要看沙盒（沙盒不可达时它的可用性未知）：浏览器在沙盒里，
+// 发请求的工具的连接从沙盒出去。
+func DependsOnSandbox(name string) bool {
+	return name == BrowserDrive || name == httpreplay.RequestTool
+}

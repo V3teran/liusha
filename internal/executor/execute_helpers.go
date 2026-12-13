@@ -7,10 +7,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/V3teran/liusha/internal/agentbase"
 	"github.com/V3teran/liusha/internal/allowlist"
-	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/constants"
-	"github.com/V3teran/liusha/internal/constraint"
 	executorcontract "github.com/V3teran/liusha/internal/executor/contract"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/runtime"
@@ -142,32 +141,25 @@ func (e *Engine) buildReActConfigWithMonitoring(
 		if ac != nil && ac.interrupted != nil {
 			objective += interruptedApprovalNote(*ac.interrupted)
 		}
-		if ac != nil {
-			objective += rejectedOperationsNote(ac.rejected)
-		}
+		// 被驳回的操作进系统提示词（见下方），不进目标——系统提示词是持久约束，目标是本次指令
 	}
-	systemPrompt, err := constraint.Append(ctx, e.buildSystemPrompt(tools), e.constraints)
+	systemPrompt, err := e.buildSystemPrompt(ctx, tools, ac)
+	if errors.Is(err, agentbase.ErrSystemPromptTooLong) {
+		return nil, err // 配置决定的，交还重做也一样：如实失败
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrContextUnavailable, err)
 	}
-	// 规则块说的是哪些调用做之前要先问人：这一轮没有工具，就没有要过门的调用，不拼
-	if ac != nil && len(tools) > 0 {
-		if block := approval.RenderRules(ac.rules); block != "" && systemPrompt != "" {
-			systemPrompt += "\n\n" + block
-		}
-	}
 
 	// 获取 LLM Provider
-	provider, err := e.router.For(ctx, e.complexity)
+	provider, err := e.router.For(ctx, e.role)
 	if err != nil {
 		return nil, fmt.Errorf("获取 LLM provider 失败: %w", err)
 	}
 
-	// 构建中间件链：按「工具+参数」指纹拦截原地打转（不按工具名拦截——深挖时连续调同一主力
-	// 工具处理不同对象是正常形态；目标偏离由监察者语义判定，不用关键词重合率误杀）。
-	middlewareChain := runtime.NewMiddlewareChain(
-		runtime.NewLoopDetectionMiddleware(4, 8), // 滑动窗口内同一「工具+参数」重复 4 次 / 8 次相似思考
-	)
+	// 本角色的调优参数只从底座的表里取。打转按「工具+参数」指纹拦（不按工具名拦截——深挖时连续调
+	// 同一主力工具处理不同对象是正常形态；目标偏离由监察者语义判定，不用关键词重合率误杀）。
+	tuning := agentbase.TuningOf(constants.AgentCodeExecutor)
 
 	// 构建配置，包含收回检查（由 watchOwnership 后台侦测置位）
 	config := &runtime.ReActConfig{
@@ -175,12 +167,12 @@ func (e *Engine) buildReActConfigWithMonitoring(
 		SystemPrompt:               systemPrompt,
 		LLMProvider:                provider,
 		MaxIterations:              e.maxIt,
-		MaxConsecutiveToolFailures: 10,         // 连续工具失败止损阈值（单机制：runtime 内置，执行链路容忍中档）
+		MaxConsecutiveToolFailures: tuning.MaxToolFailures,
 		Narrator:                   e.narrator, // 讲述过程（nil = 不讲述）
-		Temperature:                0.7,
-		MessageModifierChain:       runtime.NewCompactionChain(e.contextBudget(ctx), constants.AgentCodeExecutor, e.distiller, e.compactionTimeouts),
+		Temperature:                tuning.Temperature,
+		MessageModifierChain:       runtime.NewCompactionChain(agentbase.ContextBudget(provider, e.contextRatio, e.logger), constants.AgentCodeExecutor, e.distiller, e.compactionTimeouts),
 		ToolOutputWindowBytes:      e.toolOutputWindowBytes,
-		MiddlewareChain:            middlewareChain,
+		MiddlewareChain:            tuning.LoopDetection(),
 		// Executor 的结构化输出格式
 		OutputFormatPrompt: "你刚才完成了动作的执行，现在需要按输出契约输出终稿。",
 		OutputFormatSchema: executorcontract.Render(e.repro), // 收尾时重申输出契约（含已注册配方形状）

@@ -107,14 +107,19 @@ func decodeCheckpoint(raw json.RawMessage) (*checkpoint, error) {
 
 // resumeHistory 由检查点与外部输入接出接着跑的消息历史：系统提示换成这一次的（等待期间约束
 // 与规则可能已改），外部输入补在挂起的那个调用上——结果排回它的调用在那一步里的位置，那一步
-// 的结果合计照旧收在一步的限额里（见 fitStepOutputs）。补出来的历史与没挂起过一样。
+// 的结果合计照旧收在一处（见 fitStepOutputs）。补出来的历史与没挂起过一样。
+//
+// 历史里的模型绑定状态一律剥掉（clearModelBound）：扩展思考块的签名与推理项只对签发它的那一次
+// 模型有效，换一个模型回传会被上游直接拒。等待期间人可能改过模型池，甚至只是把同一个 provider
+// 的默认模型名改了——**provider 相同不等于模型相同**，所以不比对、不判断，接出来时就清掉。
+// 丢掉的只是挂起那一步的推理过程，正文与工具结果都在。
 func resumeHistory(cp *checkpoint, systemPrompt, result string, window int) []llm.Message {
 	step := cp.History[cp.step]
 	history := make([]llm.Message, 0, len(cp.History)+1)
 	if systemPrompt != "" {
 		history = append(history, llm.Message{Role: llm.RoleSystem, Content: systemPrompt})
 	}
-	history = append(history, cp.History[:cp.step+1]...)
+	history = append(history, clearModelBound(cp.History[:cp.step+1])...)
 
 	outputs := make([]string, len(step.ToolCalls))
 	for _, m := range cp.History[cp.step+1:] {
@@ -126,6 +131,17 @@ func resumeHistory(cp *checkpoint, systemPrompt, result string, window int) []ll
 		history = append(history, llm.Message{Role: llm.RoleTool, ToolCallID: call.ID, Content: outputs[k]})
 	}
 	return history
+}
+
+// clearModelBound 清掉消息上的模型绑定状态（扩展思考块：Anthropic 的签名块、Responses 的推理项）。
+// 返回新的切片，不改入参——检查点本身要原样留着，同一个检查点可能被反复读取。
+func clearModelBound(msgs []llm.Message) []llm.Message {
+	out := make([]llm.Message, len(msgs))
+	copy(out, msgs)
+	for i := range out {
+		out[i].Thinking = nil
+	}
+	return out
 }
 
 // slotOf 返回 id 在 calls 里的序号。读检查点时已核对每个结果都属于这一步，找得到。

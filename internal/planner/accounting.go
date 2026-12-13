@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/V3teran/liusha/internal/agentbase"
 	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
@@ -159,17 +160,19 @@ func (e *Engine) completeAccounting(
 	// 作为新的用户消息接在后面。
 	followUp := runtime.NewReActRuntime()
 	next, err := followUp.Run(ctx, &runtime.ReActConfig{
-		Objective:             accountingFollowUp(problems),
-		SystemPrompt:          systemPrompt,
-		LLMProvider:           provider,
-		MaxIterations:         steps,
-		InitialHistory:        first.MessageHistory,
-		Narrator:              e.narrator, // 讲述过程（nil = 不讲述）
-		MessageModifierChain:  runtime.NewCompactionChain(e.contextBudget(ctx), constants.AgentCodePlanner, e.distiller, e.compactionTimeouts),
-		ToolOutputWindowBytes: e.toolOutputWindowBytes,
-		OutputFormatPrompt:    "你是规划者（Planner），需要输出下一批要执行的Action。",
-		OutputFormatSchema:    plannercontract.Text,
-		OutputCheck:           planningOutputCheck,
+		Objective:                  accountingFollowUp(problems),
+		SystemPrompt:               systemPrompt,
+		LLMProvider:                provider,
+		MaxIterations:              steps,
+		MaxConsecutiveToolFailures: agentbase.TuningOf(constants.AgentCodePlanner).MaxToolFailures,
+		Temperature:                agentbase.TuningOf(constants.AgentCodePlanner).Temperature,
+		InitialHistory:             first.MessageHistory,
+		Narrator:                   e.narrator, // 讲述过程（nil = 不讲述）
+		MessageModifierChain:       runtime.NewCompactionChain(agentbase.ContextBudget(provider, e.contextRatio, e.logger), constants.AgentCodePlanner, e.distiller, e.compactionTimeouts),
+		ToolOutputWindowBytes:      e.toolOutputWindowBytes,
+		OutputFormatPrompt:         "你是规划者（Planner），需要输出下一批要执行的Action。",
+		OutputFormatSchema:         plannercontract.Text,
+		OutputCheck:                planningOutputCheck,
 	})
 	if err != nil {
 		if next != nil {

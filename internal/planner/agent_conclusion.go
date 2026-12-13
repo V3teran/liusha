@@ -18,16 +18,17 @@ type conclusion struct {
 }
 
 // holds 判断结论对当前图面是否仍然成立（nil 表示没有结论）。
+// 收尾结论与等待结论共用 Surface 的三个命名谓词：与 unseenProgress 同一口径。
 func (c *conclusion) holds(now explorationgraph.Surface) bool {
 	if c == nil {
 		return false
 	}
 	if !c.stop {
+		// 等待结论：图面任何变化都使它失效
 		return c.view == now
 	}
-	return c.view.Goal == now.Goal && c.view.Objectives == now.Objectives &&
-		c.view.Actions == now.Actions && c.view.Results == now.Results &&
-		c.view.Leads == now.Leads
+	// 收尾结论：前提变了、有新工作（新动作/新线索）或有新依据（新结果/新方向）时失效
+	return !now.PremiseChanged(c.view) && !now.HasNewWork(c.view) && !now.HasNewEvidence(c.view)
 }
 
 // 收尾的结论另有一条失效的路：被收回的动作在跟进的线索重新开着，图面计数没变，但那是规划者

@@ -3,6 +3,7 @@ package httprepro
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/V3teran/liusha/internal/credential"
@@ -13,7 +14,7 @@ import (
 // 难度整体证伪。
 func TestInjectSessionContext_PrefersDurableIdentity(t *testing.T) {
 	// 故意按"自动快照在前"排列（模拟 HGetAll 任意序的不利情况）
-	r := NewReplayer().WithCredentials(&stubCredProvider{identities: []credential.Identity{
+	r := NewReplayer(http.DefaultClient).WithCredentials(&stubCredProvider{identities: []credential.Identity{
 		{
 			Username: "task:t1:session",
 			Credentials: []credential.Credential{
@@ -47,7 +48,7 @@ func TestInjectSessionContext_PrefersDurableIdentity(t *testing.T) {
 
 // 无持久身份时自动快照兜底；配方自带的 cookie 键不被覆盖。
 func TestInjectSessionContext_FallbackAndExplicitWin(t *testing.T) {
-	r := NewReplayer().WithCredentials(&stubCredProvider{identities: []credential.Identity{
+	r := NewReplayer(http.DefaultClient).WithCredentials(&stubCredProvider{identities: []credential.Identity{
 		{Username: "task:t1:session", Credentials: []credential.Credential{
 			{Type: credential.TypeHeaders, Key: "Cookie", Value: "PHPSESSID=auto; security=low"},
 		}},
@@ -97,7 +98,7 @@ func (p *stubCredProvider) ListHosts(_ context.Context) ([]credential.HostSummar
 // 凭据只给目标主机：配方里的请求是模型写的，URL 可能指向别的主机（外部资源、第三方回调）。
 // 目标主机的会话头注入到那里就是把登录态交给了别人。
 func TestInjectSessionContext_OnlyTargetHost(t *testing.T) {
-	r := NewReplayer().WithCredentials(&stubCredProvider{identities: []credential.Identity{
+	r := NewReplayer(http.DefaultClient).WithCredentials(&stubCredProvider{identities: []credential.Identity{
 		{Username: "admin", Credentials: []credential.Credential{
 			{Type: credential.TypeHeaders, Key: "Cookie", Value: "PHPSESSID=secret"},
 		}},

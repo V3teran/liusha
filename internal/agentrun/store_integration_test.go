@@ -18,6 +18,7 @@ func setup(t *testing.T) (*Store, string) {
 	pool := dbtest.NewPgPool(t)
 	ts := task.NewStore(pool)
 	tk, err := ts.Create(context.Background(), task.NewParams{
+		Sandbox:      "main",
 		AssignmentID: dbtest.SeedAssignment(t, pool),
 		Goal:         "test agent run",
 	})
@@ -64,7 +65,7 @@ func TestStore_CreateThenComplete(t *testing.T) {
 	}
 }
 
-// TestStore_SetError 验证：error 终态可达（恢复监控按它计重投次数）。
+// TestStore_SetError 验证：error 终态可达（守夜者按它计重投次数）。
 func TestStore_SetError(t *testing.T) {
 	ctx := context.Background()
 	s, taskID := setup(t)
@@ -150,7 +151,7 @@ func TestStore_ListByTask(t *testing.T) {
 
 // TestCreate_OneLiveRunPerTask 验证不变式（部分唯一索引 agent_run_one_live_
 // per_task）：同任务同时至多一个 pending/running run。agent run 有四个并发
-// 生产者（下发展开/会话续接/暂停后继续/恢复监控重投），「先查后建」的纪律
+// 生产者（下发展开/会话续接/暂停后继续/守夜者重投），「先查后建」的纪律
 // 挡不住跨进程竞态——双存活 run 即双认知循环并发（双倍 LLM 账单 + 探索图
 // 双写），违例写入由数据库直接拒绝、以哨兵 ErrLiveRunExists 上抛。
 func TestCreate_OneLiveRunPerTask(t *testing.T) {
@@ -190,7 +191,7 @@ func TestStore_Heartbeat(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.NewPgPool(t)
 	ts := task.NewStore(pool)
-	tk, err := ts.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "test agent run"})
+	tk, err := ts.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "test agent run"})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -243,7 +244,7 @@ func TestStore_Heartbeat(t *testing.T) {
 	}
 }
 
-// 回收以「心跳仍过期」为前置：恢复监控扫描到过期心跳之后、回收之前，run 若刚续约
+// 回收以「心跳仍过期」为前置：守夜者扫描到过期心跳之后、回收之前，run 若刚续约
 // （长操作结束、新调用开始），回收必须落空——否则一个活着的 run 会被判停摆、任务被重投，
 // 新旧两轮同时在一个任务上跑。
 func TestStore_ReclaimStale(t *testing.T) {

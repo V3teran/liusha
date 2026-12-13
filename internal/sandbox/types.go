@@ -10,7 +10,29 @@ package sandbox
 //
 //	1：引入版本号之前（沙盒不报告本字段，读到 0 同样视为不一致）
 //	2：/exec 与释放都必须带 run 的 ID 与序号（run_seq），沙盒按序号给每个任务立栅栏
-const ProtocolVersion = 2
+//	3：发往目标的流量从沙盒出去：CONNECT 以 run 的名义打通到目标的隧道（过 run 栅栏），任务释放时
+//	   一并断开；任务文件经沙盒的文件接口读写（/files/*，api 不再直接碰工作区的盘）；盘点接口报告
+//	   这台沙盒的工作区根、对外监听段与回连地址
+const ProtocolVersion = 3
+
+// Run 是以 run 的名义访问沙盒时带的身份（与 ExecRequest、ReleaseRequest 里的同名字段同一含义）：
+// AssignmentID 与 TaskID 定位任务目录（run 栅栏落在那里），RunSeq 供栅栏判定先后。
+type Run struct {
+	AssignmentID string
+	TaskID       string
+	AgentRunID   string
+	RunSeq       int64
+}
+
+// 隧道请求（CONNECT <目标 host:port>）以这几个请求头带 run 的身份，全部必填；令牌照常放在
+// Authorization。沙盒在自己的网络里连目标：连上回 200、之后的字节双向原样转发；连不上回 502；
+// run 比任务的栅栏旧回 409。
+const (
+	HeaderAssignmentID = "Liusha-Assignment-Id"
+	HeaderTaskID       = "Liusha-Task-Id"
+	HeaderAgentRunID   = "Liusha-Agent-Run-Id"
+	HeaderRunSeq       = "Liusha-Run-Seq"
+)
 
 // TrafficIngestPath 是 runner 接收沙盒浏览器回灌流量的路由（反方向的协议：沙盒带令牌调用
 // runner）。runner 注册它，沙盒以 runner.url 加它拼出回灌地址。
@@ -82,6 +104,19 @@ type Inventory struct {
 	Tools map[string]bool `json:"tools"`
 	// Browser 是浏览器能力（browser_drive 依赖）。
 	Browser BrowserStatus `json:"browser"`
+	// WorkspaceDir 是这台沙盒的工作区根（交给 agent 的形式，见 AgentPath）：任务文件在命令里的绝对
+	// 路径 = 它 + 相对路径（附件清单据此写出 agent 可读的路径）。
+	WorkspaceDir string `json:"workspace_dir"`
+	// Listener 是这台沙盒的对外可达性：反弹 shell、代理、payload 托管绑哪段端口，目标回连哪个地址。
+	Listener Listener `json:"listener"`
+}
+
+// Listener 是一台沙盒的对外可达性契约（配置 sandbox.listener_ports 与 sandbox.callback_host）。
+type Listener struct {
+	// Ports 是对外监听段（"起-止"，含两端）；空 = 不提供对外监听。
+	Ports string `json:"ports,omitempty"`
+	// CallbackHost 是目标回连这台沙盒的地址（配置的，或沙盒探测到的本机默认路由源地址）。
+	CallbackHost string `json:"callback_host,omitempty"`
 }
 
 // BrowserStatus 是浏览器能力的探测结果。
@@ -91,7 +126,8 @@ type BrowserStatus struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// ReleaseRequest 是 POST /tasks/{id}/release 的请求体，三个字段都必填。
+// ReleaseRequest 是 POST /tasks/{id}/release 的请求体，三个字段都必填。释放结束任务的进程、浏览器
+// 会话与隧道。
 //
 // 释放以 run 的名义发出：RunSeq 比任务的 run 栅栏小（任务已被更新的 run 接手）时不结束任何
 // 东西，响应的 HandedOverTo 写明接手的 run；否则照常释放，比栅栏大时先把栅栏推到它（它没执行
@@ -106,6 +142,7 @@ type ReleaseRequest struct {
 type ReleaseResult struct {
 	Processes int `json:"processes"` // 结束的进程数
 	Browsers  int `json:"browsers"`  // 关闭的浏览器会话数
+	Tunnels   int `json:"tunnels"`   // 断开的隧道数
 	// HandedOverTo 非空表示释放没有执行：任务已由这个 run 接手，资源归它。
 	HandedOverTo string `json:"handed_over_to,omitempty"`
 }

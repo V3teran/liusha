@@ -59,15 +59,20 @@ const (
 	// 不是故障，不重试，也不算瞬时故障；审计照常留档（中途取消的生成照样计费），但不计入
 	// 失败——否则每次正常收尾都会多出几条假失败，把真故障淹没。
 	ClassCanceled
+	// ClassMemberBroken 是这次调用所选的模型成员报配置错误、而模型池里还有别的成员：
+	// 不是对这一步的判决，这一轮交还、下一轮换成员即可。重试层不重试（同一个成员重试多少次
+	// 都是同一个配置错误）；审计落「错误」——上游确实拒了，只是池里有备份。
+	ClassMemberBroken
 )
 
 // Classify 按优先级解析 error：
 //  1. 调用方的取消（context.Canceled）：调用方放弃了，其余信号都不再说明什么
 //  2. 本地的在途名额节流（ErrInflightBusy）
-//  3. *HTTPError 显式类型直接读 Code
-//  4. net.Error.Timeout()
-//  5. EOF / connection reset / i/o timeout / DNS 解析失败等网络词
-//  6. err.Error() 启发式包含状态码（部分 provider 不在 error 结构里暴露 code）
+//  3. 成员故障（ErrMemberBroken）：池里换一名成员即可，不看它带着的上游原文
+//  4. *HTTPError 显式类型直接读 Code
+//  5. net.Error.Timeout()
+//  6. EOF / connection reset / i/o timeout / DNS 解析失败等网络词
+//  7. err.Error() 启发式包含状态码（部分 provider 不在 error 结构里暴露 code）
 //
 // 不能识别的一律 ClassOther（不重试）。
 //
@@ -83,6 +88,11 @@ func Classify(err error) ErrorClass {
 	}
 	if errors.Is(err, ErrInflightBusy) {
 		return ClassBusy
+	}
+	// 成员故障排在上游原文之前：它的消息里带着上游那次响应，可能含 429/5xx/timeout 之类的词，
+	// 落到下面的启发式就会被认回限流或网络——审计上把配置错误记成限流，人也看不出该改什么。
+	if errors.Is(err, ErrMemberBroken) {
+		return ClassMemberBroken
 	}
 	var he *HTTPError
 	if errors.As(err, &he) {
@@ -212,16 +222,17 @@ func SleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 // governor 汇集对一个账户调用上游的节律治理，由 Router 持有、进程内共享（已构造的
-// Provider 实例会定期重建，这些状态不能挂在实例上）：额度窗口的冷却、在途名额的上限。
+// Provider 实例会定期重建，这些状态不能挂在实例上）：额度窗口的冷却、在途名额的账本。
+// 名额账本可替换（单实例是进程内的，多副本是跨进程的，见 AccountQuota）。
 type governor struct {
 	cooldown *cooldown
-	inflight *inflight
+	quota    AccountQuota
 }
 
 // WithRetry 返回带退避重试的 Provider。account 是这份 provider 所用额度的归属标识
-// （见 quotaIdentity），冷却与名额都按它归属。
-func WithRetry(inner Provider, opts RetryOptions, g *governor, account string) Provider {
-	return &retryProvider{inner: inner, opts: opts, governor: g, account: account}
+// （见 quotaIdentity），冷却与名额都按它归属；limit 是这一行声明的账号在途上限（0 = 不限）。
+func WithRetry(inner Provider, opts RetryOptions, g *governor, account string, limit int) Provider {
+	return &retryProvider{inner: inner, opts: opts, governor: g, account: account, limit: limit}
 }
 
 type retryProvider struct {
@@ -229,6 +240,7 @@ type retryProvider struct {
 	opts     RetryOptions
 	governor *governor
 	account  string
+	limit    int
 }
 
 func (r *retryProvider) ModelID() string    { return r.inner.ModelID() }
@@ -251,7 +263,8 @@ func (r *retryProvider) Complete(ctx context.Context, req Request) (Response, er
 		return resp, nil
 	}
 	switch Classify(err) {
-	case ClassOther, ClassCanceled:
+	case ClassOther, ClassCanceled, ClassMemberBroken:
+		// 成员故障同样到此为止：同一个成员重试多少次都是同一个配置错误，换成员发生在下一次选择。
 		return Response{}, err
 	case ClassBusy:
 		// 还没有发出任何请求：与被额度窗口挡下同样处理，审计不留提示词。
@@ -274,7 +287,7 @@ func (r *retryProvider) Complete(ctx context.Context, req Request) (Response, er
 // attempt 发出一次真实的请求：先占这个账户的一个在途名额，请求结束即归还。
 // 排不到名额时返回包装了 ErrInflightBusy 的错误，没有请求发出。
 func (r *retryProvider) attempt(ctx context.Context, req Request) (Response, error) {
-	release, err := r.governor.inflight.acquire(ctx, r.account, req.Priority)
+	release, err := r.governor.quota.Acquire(ctx, r.account, r.limit, req.Priority)
 	if err != nil {
 		return Response{}, err
 	}
@@ -284,10 +297,10 @@ func (r *retryProvider) attempt(ctx context.Context, req Request) (Response, err
 
 // attemptStream 与 attempt 同口径。流式请求在流结束前一直在途：名额随流的收尾归还。
 func (r *retryProvider) attemptStream(ctx context.Context, req Request) (<-chan StreamEvent, error) {
-	if r.governor.inflight.limit <= 0 {
+	if r.limit <= 0 {
 		return r.inner.Stream(ctx, req)
 	}
-	release, err := r.governor.inflight.acquire(ctx, r.account, req.Priority)
+	release, err := r.governor.quota.Acquire(ctx, r.account, r.limit, req.Priority)
 	if err != nil {
 		return nil, err
 	}

@@ -157,3 +157,42 @@ func TestCreateNodeWhileHeld_GuardedByClaim(t *testing.T) {
 	_, err = store.GetNode(ctx, n.ID)
 	assert.Error(t, err, "落空的写入不得留下节点")
 }
+
+// 验证键随结论落在假设上：按键查得到已落定的那条（在途的同键假设不算），结果沿 generates 边找得到，
+// 最近一次同结论的审计取得到——评估者跨 run 沿用既有结论靠的就是这三样。
+func TestSettleHypothesis_ClaimHashLookup(t *testing.T) {
+	ctx := context.Background()
+	pool := setupTestDB(t)
+	defer pool.Close()
+	store := NewStore(pool)
+	taskID := uuid.NewString()
+	dbtest.SeedTask(t, pool, taskID)
+
+	settledHyp := seedHypothesis(t, store, taskID)
+	st := settlement(taskID, settledHyp, VerificationConfirmed, keyedResult(taskID, "k-hash"))
+	st.Mark[metaClaimHash] = "h1"
+	require.NoError(t, store.SettleHypothesis(ctx, st))
+
+	found, err := store.FindSettledByClaimHash(ctx, taskID, "h1")
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	assert.Equal(t, settledHyp, found.ID)
+	assert.Equal(t, "h1", found.ClaimHash)
+
+	none, err := store.FindSettledByClaimHash(ctx, taskID, "h-other")
+	require.NoError(t, err)
+	assert.Nil(t, none)
+
+	result, err := store.GeneratedResultOf(ctx, taskID, settledHyp)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, st.Result.ID, result.ID)
+
+	v, ok, err := store.LatestVerificationOf(ctx, taskID, settledHyp, VerificationConfirmed)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, st.Verification.ID, v.ID)
+	_, ok, err = store.LatestVerificationOf(ctx, taskID, settledHyp, VerificationRefuted)
+	require.NoError(t, err)
+	assert.False(t, ok)
+}

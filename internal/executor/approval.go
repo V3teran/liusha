@@ -14,7 +14,7 @@ import (
 )
 
 // 人工审批在执行者这一侧只有一处：执行之前。执行者要执行的工具调用比中审批规则、人还没对这个
-// 操作决定过时，工具链上的审批门（approval.Gate，装配见 cognition 的 approval_gate）在调用执行
+// 操作决定过时，工具链上的审批门（approval.Gate，装配见 conductor 的 approval_gate）在调用执行
 // 之前把它拦下、挂起本次运行（runtime 的挂起与检查点）。执行者把挂起的内容落成审批、动作转入
 // 待批准；人决定后动作回到待执行，重新认领时取走决定，这次运行从检查点接着跑：
 //
@@ -31,7 +31,7 @@ import (
 var ErrContextUnavailable = errors.New("读不到执行所需的约束与审批规则")
 
 // prepareApproval 读本次执行的审批上下文：适用的规则（拼进系统提示词——执行者据此把要先问人的
-// 操作放在最后，见章程），本任务里人驳回、仍然作数的操作（输入里列出，见 rejectedOperationsNote；
+// 操作放在最后，见章程），本任务里人驳回、仍然作数的操作（拼进系统提示词，见 buildSystemPrompt；
 // 规则后来一条都不剩时照样读、照样列），以及这个动作上人已决定、还没续跑过的审批（取走在一切
 // 就绪之后，见 resume）；上一次的决定已经续跑过、而那次执行被中断时，把它读出来——重新执行时
 // 输入里如实说明。
@@ -100,16 +100,6 @@ func (ac *approvalContext) vetoed() *approval.Request {
 		return ac.decision
 	}
 	return nil
-}
-
-// rejectedOperationsNote 列出人驳回、仍然作数的调用。只陈述系统的处置（门只认工具与参数都相同的
-// 操作）与人的理由；人说了不之后怎么做（不换个写法、换个工具去做同样的事）写在章程里。评估者的
-// 系统提示与规划摘要用同一种写法（approval.RenderRejected）。没有时为空。
-func rejectedOperationsNote(rejected []approval.Request) string {
-	if len(rejected) == 0 {
-		return ""
-	}
-	return "\n## 人驳回的操作\n" + approval.RejectedBlock(rejected)
 }
 
 // finishRejected 让被人连动作一起否决的动作以否决结束（explorationgraph.RejectHeldAction），记下

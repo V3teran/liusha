@@ -9,7 +9,7 @@ import (
 
 // Payload 是所有 agent 任务的统一载荷：只指明跑哪个 run、属于哪个任务。run 不携带输入——
 // 任务目标在任务行与探索图上，开跑时读取（续跑、恢复重投、目标调整后都以最新目标为准）。
-// 全部生产者（api 组件人工下发 / ingestor 代理捕获攒批 / 恢复监控）都填 AgentRunID + TaskID。
+// 全部生产者（api 组件人工下发 / ingestor 代理捕获攒批 / 守夜者）都填 AgentRunID + TaskID。
 type Payload struct {
 	AgentRunID string `json:"agent_run_id"` // 所属 agent_run.id（幂等键，见 client.go）
 	TaskID     string `json:"task_id"`      // 所属 task.id

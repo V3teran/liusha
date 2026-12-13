@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ErrNotLive 表示 run 已不在 pending|running：它的终态已由别处落定（恢复监控判停摆回收、
+// ErrNotLive 表示 run 已不在 pending|running：它的终态已由别处落定（守夜者判停摆回收、
 // 任务终止级联）。持有这轮 run 的一方据此知道任务已不归它，不得再替任务写结局。
 var ErrNotLive = errors.New("agent run 已不是存活状态")
 
@@ -21,7 +21,7 @@ var ErrNoRun = errors.New("agent run 不存在")
 
 // ErrLiveRunExists 表示该 task 已有存活 run（pending/running）——部分唯一索引
 // agent_run_one_live_per_task 拒绝了第二个存活行的创建。agent run 有四个并发
-// 生产者（下发展开/会话续接/暂停后继续/恢复监控重投），此哨兵是竞争的判定
+// 生产者（下发展开/会话续接/暂停后继续/守夜者重投），此哨兵是竞争的判定
 // 信号：先建者赢，后来者按各自语义处理（幂等成功 / 跳过重投 / 复用既有 run）。
 var ErrLiveRunExists = errors.New("该任务已有存活 run（pending/running），拒绝再建")
 
@@ -74,7 +74,7 @@ func (s *Store) SetRunning(ctx context.Context, id string) error {
 	return nil
 }
 
-// Heartbeat 续约一轮 running 的存活心跳（恢复监控据此判定它是否还在被推进）。只认 running：
+// Heartbeat 续约一轮 running 的存活心跳（守夜者据此判定它是否还在被推进）。只认 running：
 // 续约与 run 收尾并发时，不把已经结束的 run 写成刚活过。
 func (s *Store) Heartbeat(ctx context.Context, id string) error {
 	_, err := s.pool.Exec(ctx, `
@@ -100,7 +100,7 @@ func (s *Store) SetCompleted(ctx context.Context, id string) error {
 	return nil
 }
 
-// SetError 把 pending|running 推进到 error（恢复监控按 error run 计重投次数）。出错细节由
+// SetError 把 pending|running 推进到 error（守夜者按 error run 计重投次数）。出错细节由
 // 调用方记日志；任务因此终止时原因写在任务行。
 func (s *Store) SetError(ctx context.Context, id string) error {
 	tag, err := s.pool.Exec(ctx, `
@@ -130,7 +130,7 @@ func (s *Store) SetAborted(ctx context.Context, id string) error {
 }
 
 // ReclaimStale 把存活心跳已超过 staleAfter 没有续约的 running 回收到 to（error 或 aborted），
-// 返回是否发生迁移。心跳前置与迁移在同一条语句里：恢复监控扫描到过期心跳之后、回收之前，
+// 返回是否发生迁移。心跳前置与迁移在同一条语句里：守夜者扫描到过期心跳之后、回收之前，
 // run 若刚续约（长操作结束、新调用开始），回收落空，活着的 run 不会被判停摆、任务不会被重投。
 func (s *Store) ReclaimStale(ctx context.Context, id string, to Status, staleAfter time.Duration) (bool, error) {
 	if to != StatusError && to != StatusAborted {

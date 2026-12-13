@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/V3teran/liusha/internal/agentbase"
 	"github.com/V3teran/liusha/internal/bus"
 	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/framework/llm"
@@ -87,7 +88,7 @@ func (a *Agent) Run(ctx context.Context) error {
 //
 // 输入超过单条消息的上限与模型配置错误一样致命，原样返回（Run 退出）：拼装这条输入的图面
 // 没有变，重试多少次都一样。曾有一轮规划因此在两个半小时里失败了 1342 次——事件与轮询
-// 每隔几秒就再撞一次，任务空转到最后被恢复监控按重投上限终止。
+// 每隔几秒就再撞一次，任务空转到最后被守夜者按重投上限终止。
 //
 // 其余失败记录后进入冷却，等下一次事件或轮询再试（瞬时故障已在 generateNewActions 内退避
 // 重试过；被目标改写取代的那一轮在 planningRound 里已经不算失败）。冷却随连续失败的次数
@@ -108,8 +109,8 @@ func (a *Agent) planFailure(err error, phase string) error {
 		a.logger.Error().Err(err).Str("phase", phase).Msg("模型配置错误，规划无法继续")
 		return fatal()
 	}
-	if errors.Is(err, runtime.ErrMessageTooLong) {
-		a.logger.Error().Err(err).Str("phase", phase).Msg("规划输入超过单条消息的上限，重试无济于事，规划无法继续")
+	if errors.Is(err, runtime.ErrMessageTooLong) || errors.Is(err, agentbase.ErrSystemPromptTooLong) {
+		a.logger.Error().Err(err).Str("phase", phase).Msg("规划输入或系统提示词超过字节上限，重试无济于事，规划无法继续")
 		return fatal()
 	}
 	if errors.Is(err, context.Canceled) {
@@ -145,7 +146,7 @@ type RunActivity interface {
 	Busy(runID string, until time.Time) (release func())
 }
 
-// holdCooldown 把冷却期登记为所属 run 在途的有期限等待。恢复监控只凭存活心跳判定一轮 run 是否
+// holdCooldown 把冷却期登记为所属 run 在途的有期限等待。守夜者只凭存活心跳判定一轮 run 是否
 // 还在被推进；冷却期里既没有新的模型调用、也没有在途的工具调用，不登记就与停摆无从区分。
 // 冷却封顶两分钟，与回收阈值（缺省 120 秒）相当：账户限流时连续几次失败就足以让活着的 run
 // 被判停摆、白白重投。到期即失效，下一次失败以新的登记覆盖。
@@ -167,7 +168,7 @@ func (a *Agent) releaseCooldown() {
 
 // persistentPlanFailures 是连续非瞬时失败的上限：到了就带着最后一次的原因终止本轮运行。模型
 // 服务的瞬时故障（限流、网络、超时）不计——它可能是额度窗口，等得到；不计上限的确定性失败
-// 只会带着冷却一直撞下去，最后被恢复监控按「僵尸、重投」收场，时间线上看不到真正的原因
+// 只会带着冷却一直撞下去，最后被守夜者按「僵尸、重投」收场，时间线上看不到真正的原因
 // （按冷却节奏，10 次约 11 分钟；短暂的图库抖动够不着）。
 const persistentPlanFailures = 10
 

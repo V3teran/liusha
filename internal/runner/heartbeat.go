@@ -2,7 +2,7 @@ package runner
 
 // heartbeat.go：run 的存活心跳。
 //
-// 恢复监控判定一轮 run 是否还在被推进，只认它的心跳（agent_run.heartbeat_at）距今有没有超过
+// 守夜者判定一轮 run 是否还在被推进，只认它的心跳（agent_run.heartbeat_at）距今有没有超过
 // runner.run_recovery_timeout_seconds。心跳由持有这轮 run 的进程续约，并且只在「有新的操作
 // 开始」或「有未到期的在途操作」时续约：
 //   - 进程被硬杀：没有人续约；
@@ -16,7 +16,7 @@ package runner
 // 规划者失败后的冷却（planner.Agent.holdCooldown）。没有登记的有期限等待等于停摆——冷却
 // 封顶两分钟，与回收阈值（缺省 120 秒）相当。
 //
-// 判定与处置只在恢复监控一处。这里只提供它的输入，不判定任何东西。
+// 判定与处置只在守夜者一处。这里只提供它的输入，不判定任何东西。
 
 import (
 	"context"
@@ -84,7 +84,7 @@ func (h *Heartbeats) Attach(ctx context.Context, runs *agentrun.Store, runID str
 			case <-ticker.C:
 				renew, wentQuiet := h.renew(runID)
 				if wentQuiet {
-					logger.Warn().Msg("run 既无进展也无在途操作：停止续约存活心跳，由恢复监控判定")
+					logger.Warn().Msg("run 既无进展也无在途操作：停止续约存活心跳，由守夜者判定")
 				}
 				if !renew {
 					continue

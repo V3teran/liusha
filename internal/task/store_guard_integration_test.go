@@ -16,6 +16,7 @@ func newActiveTask(t *testing.T, s *Store) string {
 	t.Helper()
 	tk, err := s.Create(context.Background(), NewParams{
 		AssignmentID: dbtest.SeedAssignment(t, s.pool),
+		Sandbox:      "main",
 		Goal:         "guard test",
 	})
 	if err != nil {
@@ -69,7 +70,7 @@ func TestGuard_IdempotentSameTerminal(t *testing.T) {
 	if applied, err := s.Abort(context.Background(), id, EndingStopped, "用户停止"); err != nil || !applied {
 		t.Fatalf("abort 1: applied=%v err=%v", applied, err)
 	}
-	if applied, err := s.Abort(context.Background(), id, EndingStopped, "恢复监控判死"); err != nil || applied {
+	if applied, err := s.Abort(context.Background(), id, EndingStopped, "守夜者判死"); err != nil || applied {
 		t.Fatalf("abort 2 应幂等且不算迁移: applied=%v err=%v", applied, err)
 	}
 	if err := s.CompleteOnBudget(context.Background(), id); err == nil {

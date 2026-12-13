@@ -5,7 +5,7 @@
 //     （ReAct thought 正文，后流），前端分两个展示区（思考折叠区 + 正文打字机）；
 //   - Step 一步推理落定（模型写完这一步、执行它调起的工具之前）落 conversation message
 //     （kind=event + metadata{kind:step, agent_name, round_id, step_id, thinking}，正文为消息内容）
-//     并广播：这一步的工具过程事件（见 cognition/timeline.go）带同一个 step_id，时间线据它把
+//     并广播：这一步的工具过程事件（见 conductor/timeline.go）带同一个 step_id，时间线据它把
 //     「想了什么 → 为此调了哪些工具」排在一起；
 //   - Done 终稿落 conversation message（kind=event + metadata{kind:reasoning,
 //     agent_name, round_id, thinking}）并广播——PG 是断线重连的真相源，前端收到终态即清空

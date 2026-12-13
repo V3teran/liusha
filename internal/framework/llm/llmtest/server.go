@@ -115,13 +115,13 @@ func openAIResponse(r Reply) map[string]any {
 	}
 }
 
-// Router 返回三个档位都指向本服务的 Router：不重试、不限在途数。
+// Router 返回一个 Router：每个角色都解析到本服务，不重试、不限在途数。
 func (s *Server) Router() *llm.Router {
 	store := routerStore{spec: llm.ProviderSpec{
 		Code: "fake", Type: llm.ProviderTypeOpenAIChatCompletions, BaseURL: s.httptest.URL, Model: "fake-model", APIKey: "fake-key",
-		MaxTokens: 4096,
+		MaxTokens: 4096, ContextWindow: 1048576,
 	}}
-	return llm.NewRouterWithOpts(store, llm.RetryOptions{}, 0)
+	return llm.NewRouterWithOpts(store, llm.RetryOptions{})
 }
 
 // Requests 返回到目前收到的调用。
@@ -131,13 +131,16 @@ func (s *Server) Requests() []Request {
 	return append([]Request(nil), s.requests...)
 }
 
-// routerStore 把三个档位都解析到同一个 provider。
+// routerStore 把每个调用者角色都解析到同一个 provider。
 type routerStore struct{ spec llm.ProviderSpec }
 
-func (s routerStore) GetRouting(context.Context) (llm.RoutingSpec, error) {
-	return llm.RoutingSpec{Roles: map[string]string{
-		string(llm.ComplexitySimple): s.spec.Code, string(llm.ComplexityMedium): s.spec.Code, string(llm.ComplexityComplex): s.spec.Code,
-	}}, nil
+func (s routerStore) Pools(context.Context) (map[llm.CallRole][]llm.PoolMember, error) {
+	member := llm.PoolMember{Code: s.spec.Code, Tier: 1, Enabled: true, HasKey: true, ContextWindow: s.spec.ContextWindow}
+	out := make(map[llm.CallRole][]llm.PoolMember, len(llm.CallRoles)+1)
+	for _, role := range append(append([]llm.CallRole{}, llm.CallRoles...), llm.RoleDefault) {
+		out[role] = []llm.PoolMember{member}
+	}
+	return out, nil
 }
 
 func (s routerStore) GetProviderSpec(context.Context, string) (llm.ProviderSpec, error) {

@@ -40,7 +40,7 @@ func runExecuteAction(t *testing.T, store *explorationgraph.Store, execErr error
 		Executor: fixedErrExecutor{err: execErr},
 		EventBus: bus.New(context.Background()), Logger: zerolog.Nop(),
 	})
-	_ = a.executeAction(context.Background(), mustNode(t, store, "a1"))
+	_ = a.executeAction(context.Background(), claimed(t, a, store, "a1"))
 	return mustNode(t, store, "a1")
 }
 
@@ -111,7 +111,7 @@ func TestExecuteAction_DeclaredFailureEndsFailed(t *testing.T) {
 		Executor: fixedOutcomeExecutor{outcome: OutcomeFailed},
 		EventBus: bus.New(context.Background()), Logger: zerolog.Nop(),
 	})
-	_ = a.executeAction(context.Background(), mustNode(t, store, "a1"))
+	_ = a.executeAction(context.Background(), claimed(t, a, store, "a1"))
 	got := mustNode(t, store, "a1")
 	require.NotNil(t, got.State)
 	assert.Equal(t, explorationgraph.StateFailed, *got.State)

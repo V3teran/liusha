@@ -477,7 +477,7 @@ func (t *httpRequestTool) Execute(ctx context.Context, args json.RawMessage) (re
 	}
 
 	// 3. 执行 HTTP 请求
-	resp, durMs, err := executeHTTPRequest(ctx, req, a.TimeoutSeconds)
+	resp, durMs, err := t.executeHTTPRequest(ctx, req, a.TimeoutSeconds)
 	if err != nil {
 		return registry.ToolResult{Error: "http_request: " + err.Error()}, nil
 	}

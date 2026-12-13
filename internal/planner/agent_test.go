@@ -80,7 +80,7 @@ func TestRequestReplan_CoalescesSignalKeepsEveryReason(t *testing.T) {
 func TestForcePlanActions_PassesReasonsToPlanner(t *testing.T) {
 	rec := &recordingPlanner{}
 	a := NewAgent(AgentConfig{TaskID: revisionTask, Planner: rec, Graph: rootOnlyStore(t),
-		EventBus: &fakeEventBus{}, OnConverged: func(string, explorationgraph.GoalBasis) {}})
+		EventBus: &fakeEventBus{}, OnIdle: func(Idle) {}})
 	require.NoError(t, a.forcePlanActions(context.Background(), []string{"探索停滞"}))
 	assert.Equal(t, []string{"探索停滞"}, rec.req.ReplanReasons)
 }

@@ -170,11 +170,13 @@ func TestLeadClaimantsAndOrder(t *testing.T) {
 	claimants, err := store.LeadClaimants(context.Background(), "t1")
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"follower": true}, claimants, "只有带 pursues 边的动作认领了线索")
-	assert.True(t, dispatchOrder(follower, plain, claimants), "后创建的、认领先索的排在先")
-	assert.False(t, dispatchOrder(plain, follower, claimants))
-	same := plain
-	same.ID = "aaa"
-	assert.True(t, dispatchOrder(same, plain, nil), "同档同时刻按 ID 定序")
+	assert.Less(t, explorationgraph.DispatchRank(follower, claimants), explorationgraph.DispatchRank(plain, claimants), "认领先索的排在先")
+
+	// 认领按同一规则：后创建的、认领先索的先被认领
+	first, err := store.ClaimNextAction(context.Background(), "t1", "run-1", explorationgraph.ClaimLimits{Width: 2})
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	assert.Equal(t, "follower", first.ID)
 }
 
 // 没有整批屏障：一个慢动作在跑时，空出的位置立即认领新提出的动作，而不是等整批跑完。
@@ -204,9 +206,9 @@ func TestRun_RefillsSlotsWithoutWaitingForSlowAction(t *testing.T) {
 	assert.Equal(t, explorationgraph.StateRunning, *n.State, "慢动作仍在执行，新动作已被认领")
 }
 
-// 动作预算是派发的硬上限：完成检测器只是事后轮询，并发认领会在它察觉之前超出预算
+// 动作预算是认领的硬上限：指挥者只是事后轮询，并发认领会在它察觉之前超出预算
 // （预算 2、并发 3、图上 4 个待执行动作：曾经 3 个一起开跑）。已执行过的（跨 run 的图上计数）
-// 与已占位还没认领的都算进预算。
+// 算进预算，判定与认领在同一事务里。
 func TestRun_ActionBudgetCapsDispatch(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
 	// 上一轮 run 已经执行过一个
@@ -235,11 +237,39 @@ func TestRun_ActionBudgetCapsDispatch(t *testing.T) {
 	exec.waitStarted(t, "a")
 	exec.waitStarted(t, "b")
 	require.NoError(t, a.dispatch(context.Background()))
-	// 占位在 dispatch 内同步发生：返回时没有第三个占位，就不会有第三个动作开跑
-	a.slotsMu.Lock()
-	assert.Len(t, a.slots, 2, "并发还有空位，但预算不许再派发")
-	a.slotsMu.Unlock()
+	// 认领在 dispatch 内同步发生：返回时图上只有两个在执行，就不会有第三个动作开跑
+	running, err := store.ListActionsByState(context.Background(), "t1", explorationgraph.StateRunning)
+	require.NoError(t, err)
+	assert.Len(t, running, 2, "并发还有空位，但预算不许再认领")
 	exec.mu.Lock()
 	defer exec.mu.Unlock()
 	assert.ElementsMatch(t, []string{"a", "b"}, exec.started, "预算 3 已执行 1：本 run 至多再开 2 个（并发开跑，先后不定）")
+}
+
+// 宽度按任务计：别的 run（新旧 run 重叠时可能在另一个进程）在执行的动作同样占位。
+func TestClaimNextAction_WidthCountsOtherRuns(t *testing.T) {
+	store := explorationgraph.NewMemoryStore()
+	for _, id := range []string{"a", "b", "c"} {
+		seedAction(t, store, id)
+	}
+	ctx := context.Background()
+	lim := explorationgraph.ClaimLimits{Width: 2}
+	first, err := store.ClaimNextAction(ctx, "t1", "run-old", lim)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	second, err := store.ClaimNextAction(ctx, "t1", "run-new", lim)
+	require.NoError(t, err)
+	require.NotNil(t, second)
+	third, err := store.ClaimNextAction(ctx, "t1", "run-new", lim)
+	require.NoError(t, err)
+	assert.Nil(t, third, "两个 run 合计已占满宽度")
+}
+
+// claimed 以 a 的 run 认领动作并返回认领后的节点：executeAction 执行的是已认领的动作（派发里认领）。
+func claimed(t *testing.T, a *Agent, store *explorationgraph.Store, id string) explorationgraph.Node {
+	t.Helper()
+	ok, err := store.ClaimAction(context.Background(), a.taskID, id, a.agentRunID)
+	require.NoError(t, err)
+	require.True(t, ok, "动作 %s 应可认领", id)
+	return mustNode(t, store, id)
 }

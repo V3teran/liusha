@@ -44,9 +44,6 @@ func TestAgentDefaultsAreValid(t *testing.T) {
 		if a.Name == "" || a.Description == "" || strings.TrimSpace(a.Charter) == "" {
 			t.Errorf("%s: 名称、调度摘要、章程不可为空", a.Code)
 		}
-		if !slices.Contains([]string{"simple", "medium", "complex"}, a.Complexity) {
-			t.Errorf("%s: 非法档位 %q", a.Code, a.Complexity)
-		}
 		if a.MaxIterations < 0 {
 			t.Errorf("%s: max_iterations 不能为负（0 = 不限）", a.Code)
 		}

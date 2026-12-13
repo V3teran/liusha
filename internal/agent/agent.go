@@ -8,7 +8,6 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/V3teran/liusha/internal/builtin"
@@ -23,7 +22,6 @@ type Config struct {
 	CliTools      []string `json:"cli_tools"`      // 沙箱 CLI 工具白名单（"*" = 全部）
 	Skills        []string `json:"skills"`         // 技能白名单（"*" = 全部）
 	MaxIterations int      `json:"max_iterations"` // 一轮最多几步（ReAct 迭代上限）；0 = 不限
-	Complexity    string   `json:"complexity"`     // LLM 档位：simple | medium | complex
 }
 
 // Agent 是一个 agent 的生效配置。
@@ -48,10 +46,7 @@ const (
 	FieldCliTools      = "cli_tools"
 	FieldSkills        = "skills"
 	FieldMaxIterations = "max_iterations"
-	FieldComplexity    = "complexity"
 )
-
-var complexities = []string{"simple", "medium", "complex"}
 
 // Schema 返回 agent 的可自定义字段表。
 func Schema(c Catalog) override.Schema {
@@ -86,7 +81,6 @@ func Defaults(b builtin.Agent) Config {
 		CliTools:      b.CliTools,
 		Skills:        b.Skills,
 		MaxIterations: b.MaxIterations,
-		Complexity:    b.Complexity,
 	}
 }
 
@@ -116,9 +110,6 @@ func Validate(cfg Config) error {
 	}
 	if strings.TrimSpace(cfg.Description) == "" {
 		problems = append(problems, "调度摘要不能为空")
-	}
-	if !slices.Contains(complexities, cfg.Complexity) {
-		problems = append(problems, fmt.Sprintf("档位 %q 非法（应为 simple|medium|complex）", cfg.Complexity))
 	}
 	if cfg.MaxIterations < 0 {
 		problems = append(problems, "每轮最多步数不能为负（0 = 不限）")

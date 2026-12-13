@@ -154,7 +154,6 @@ export interface SetChange<T = string> {
 //   - charter       ：章程（角色定位、原则、策略；程序解析依赖的输出契约不在其中，不可改）
 //   - function_tools：内置函数工具白名单；cli_tools：沙箱 CLI 工具白名单；skills：技能白名单
 //     （三者中 "*" = 全部，含以后新增）
-//   - complexity    ：simple | medium | complex，决定该智能体 LLM 路由的第一跳档位
 export interface Agent {
   code: string
   name: string
@@ -164,7 +163,6 @@ export interface Agent {
   cli_tools: string[]
   skills: string[]
   max_iterations: number
-  complexity: string
 }
 
 // AgentConfig 是可自定义的字段（出厂值 defaults 与之同形）。
@@ -285,8 +283,8 @@ export interface ToolDetail {
 
 /* ============================================================
    模型配置（GET/POST/PUT/DELETE /models）
-   两资源对应后端 llm_provider / llm_role_route（事实源在 DB）。
-   解析链：档位（simple/medium/complex）→ provider code。
+   两资源对应后端 llm_provider / llm_pool_member（事实源在 DB）。
+   解析链：调用者角色 → 有序成员表（顺位 1 优先，同顺位并行分担，前一顺位整体不可用才降级）。
    小写键（Go gin.H DTO：providerJson/roleRouteJson 单点序列化）。
    安全铁律：密钥值前端仅在保存时明文提交一次（走 HTTPS），后端 AES-256-GCM 加密落库，
    任何 GET 响应都不回传密钥值；key_present 仅提示该 provider 是否已有可用密钥来源。
@@ -329,6 +327,7 @@ export interface ProviderConfig {
   supports_tools: boolean
   supports_vision: boolean
   context_window: number | '' // model 总上下文窗口 tokens（react 历史压缩按此算阈值）
+  concurrency: number | '' // 该行所在账号的同时在途请求上限（0 = 不限）；编辑期允许空串草稿
   description: string
   sort_order: number
   enabled: boolean
@@ -336,31 +335,39 @@ export interface ProviderConfig {
   updated_at?: string
 }
 
-// RoleRouteConfig 是「复杂度档 → provider」的一行绑定。
-// role 列存复杂度档名（simple/medium/complex）；agent → 档 的绑定在 agent.complexity
-// （前端「智能体」页可改），路由解析链：agent.complexity → 档 → provider。
-//   complex 深度推理（规划、评估等长链路）
-//   medium  标准推理（漏洞检测、工具调用）——未显式归档的 agent 落此档
-//   simple  轻量快答（意图分类 / 历史压缩）
-// 某档未绑定、或其 provider 停用/缺钥时，运行期按就近降级由相邻档承接。
-export interface RoleRouteConfig {
-  role: string
+// 调用者角色：模型池的路由键，与后端 framework/llm 的 CallRole 同一套词
+// （审计里的 llm_invocation.role 也是它）。缺省池 default 用于「角色没配自己的池」。
+export const CALL_ROLES = [
+  'planner',
+  'executor',
+  'evaluator',
+  'monitor',
+  'compaction',
+  'distill',
+  'chat',
+] as const
+
+export const ROLE_DEFAULT = 'default'
+
+// 账号同时在途上限的缺省（与后端 llmconfig.DefaultConcurrency、库列缺省同值）：实测同一账号
+// 在途 4 个以内时限流接近零，5 个起陡增。0 表示不限（显式填 0 才算）。
+export const DEFAULT_CONCURRENCY = 4
+
+// PoolMemberConfig 是模型池里的一名成员：顺位是同一角色内的次序（小的先用）。
+export interface PoolMemberConfig {
   provider_code: string
-  created_at?: string
-  updated_at?: string
+  tier: number
 }
 
-// RoutingResponse 是 GET /models/routes 的信封：能力档→provider 路由表。
-export interface RoutingResponse {
-  routes: RoleRouteConfig[]
+// ModelPool 是一个角色的模型池（GET /models/pools 的一项）。
+export interface ModelPool {
+  role: string
+  members: PoolMemberConfig[]
 }
 
-// 三个复杂度档的字面常量（与后端 llmconfig.ComplexitySimple/Medium/Complex 对齐）：
-// 同时是 llm_role_route.role 的路由键——「能力路由」页按它分组建 provider。
-// 某档未绑定、或其provider 停用/缺钥时，运行期按就近降级由相邻档承接。
-export const COMPLEXITY_SIMPLE = 'simple'
-export const COMPLEXITY_MEDIUM = 'medium'
-export const COMPLEXITY_COMPLEX = 'complex'
+export interface PoolsResponse {
+  pools: ModelPool[]
+}
 
 /* ============================================================
    provider 实测（不落库），两个操作各管一件事：
@@ -567,7 +574,7 @@ export interface ModelCallSummary {
   finish_reason: string
   error_message: string
   error_kind: string
-  role: string // 调用者角色：planner / executor / evaluator / monitor，以及不在认知循环里的 inspector / compaction / distill
+  role: string // 调用者角色：planner / executor / evaluator / monitor，以及不在认知循环里的 chat / compaction / distill
   created_at: string
 }
 // ModelCallDetail 是点击钻取的完整行（messages/result 为后端 inline jsonb，结构不定 → unknown）。

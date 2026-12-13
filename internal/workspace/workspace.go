@@ -142,7 +142,13 @@ func (s *Store) Tree() ([]Entry, error) {
 		return nil, err
 	}
 
-	// 顶层任务目录按 mtime 降序赋组序；组内目录前、路径序；顶层散文件殿后。
+	SortTree(out)
+	return out, nil
+}
+
+// SortTree 按文件树的展示顺序排序：顶层目录按 mtime 降序成组（新任务的工件一眼可见），组内目录在前、
+// 路径字典序，顶层散文件殿后。合并多处来的条目（沙盒池里各台的树）也按它排。
+func SortTree(out []Entry) {
 	topDirs := map[string]time.Time{}
 	topRank := map[string]int{}
 	rank := 0
@@ -170,7 +176,6 @@ func (s *Store) Tree() ([]Entry, error) {
 		}
 		return a.Path < b.Path
 	})
-	return out, nil
 }
 
 func treeGroupKey(e Entry, topRank map[string]int, fileRank int) string {

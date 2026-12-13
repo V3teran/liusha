@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"sync"
 	"time"
 
@@ -37,18 +36,14 @@ type Agent struct {
 	inFlightMu         sync.Mutex
 	inFlight           map[string]inFlightAction
 
-	// 执行池：slots 是已派发（含认领中）的动作，workers 等在途执行收尾，
-	// slotFreed 唤醒补位，failures 把执行失败交回主循环判断是否致命。
-	slotsMu   sync.Mutex
-	slots     map[string]bool // 动作 ID → 是否已认领（预算只把占了位还没认领的另算一份）
-	workers   sync.WaitGroup
-	slotFreed chan struct{}
-	failures  chan error
+	// 执行池：workers 等在途执行收尾，freed 唤醒补位，failures 把执行失败交回主循环判断是否致命。
+	// 宽度与预算不在进程里数：每次认领由数据库按任务判定（explorationgraph.ClaimNextAction）。
+	workers  sync.WaitGroup
+	freed    chan struct{}
+	failures chan error
 
-	// actionBudget 是动作预算（0 = 不限）。claimGate 让「读图上已执行数 + 数未认领的占位」
-	// 与「认领 + 标记已认领」互斥：否则一个认领恰好落在两次读之间，两边都不算它，派发会超出预算。
+	// actionBudget 是动作预算（0 = 不限），认领时由数据库核对。
 	actionBudget int
-	claimGate    sync.RWMutex
 }
 
 // AgentConfig 配置 Agent
@@ -61,7 +56,7 @@ type AgentConfig struct {
 	Logger      zerolog.Logger
 	MaxParallel int // 并发执行 action 上限（0/1=串行）
 	// ActionBudget 是动作预算：一个任务最多执行多少个动作（被认领过即算，跨 run 按图计数）；
-	// 0 = 不限。派发据它封顶——完成检测器的轮询只负责收尾，拦不住并发认领。
+	// 0 = 不限。认领据它封顶——指挥者的轮询只负责收尾，拦不住并发认领。
 	ActionBudget int
 
 	// Activity 是动作进展记录（工具拦截器与执行引擎写入，看门狗读取）；nil 时自建。
@@ -99,16 +94,15 @@ func NewAgent(cfg AgentConfig) *Agent {
 		stallCheckInterval: cfg.StallCheckInterval,
 		inFlight:           map[string]inFlightAction{},
 
-		slots:     map[string]bool{},
-		slotFreed: make(chan struct{}, 1),
-		failures:  make(chan error, cfg.MaxParallel),
+		freed:    make(chan struct{}, 1),
+		failures: make(chan error, cfg.MaxParallel),
 	}
 }
 
-// Run 启动执行循环（ctx 取消即停止）：有空位就按优先级认领下一个 open 动作执行。
+// Run 启动执行循环（ctx 取消即停止）：有空位就按派发先后认领下一个 open 动作执行。
 // 空位释放、规划者提出新动作、定时兜底三种时机都会补位；没有整批屏障——一个慢动作
 // 不会挡住后面的动作。返回前等在途执行收尾（交还或结束落图）。何时结束整个 run 由
-// 完成检测器判定，不在本层。
+// 指挥者裁定，不在本层。
 func (a *Agent) Run(ctx context.Context) error {
 	a.logger.Info().Msg("Agent 启动")
 
@@ -142,158 +136,51 @@ func (a *Agent) Run(ctx context.Context) error {
 			if event.Type != bus.EventActionProposed {
 				continue
 			}
-		case <-a.slotFreed:
+		case <-a.freed:
 		case <-ticker.C:
 		}
 	}
 }
 
-// dispatch 把 open 动作按派发的先后派到空位上，每个动作一个协程执行。
+// dispatch 按派发的先后认领 open 动作，每认领一个起一个协程执行，直到没有可认领的。
 //
-// 先后由规则定，不要模型给动作打分（模型自评的优先级七成以上落在最高两档，等于没标）：
-//  1. 用户指派的动作——人在运行中的纠偏，排在规划者排出的全部动作之前；
-//  2. 规划者标了加急的那一个（Node.Urgent，一轮至多一个）；
-//  3. 认领了线索的动作——深挖的边际收益高于再摸一个对象面；
-//  4. 其余。
-//
-// 同一档里按创建先后（同一时刻创建的按 ID 定序，结果确定）。认领在执行协程里以 CAS 完成，
-// 派发只占位防同一动作重复派发。
+// 先后由规则定，不要模型给动作打分（模型自评的优先级七成以上落在最高两档，等于没标），见
+// explorationgraph.DispatchRank。宽度（同时在执行的动作数）与预算（执行过的动作数）都按任务在
+// 数据库里判定，与认领同一个事务（explorationgraph.ClaimNextAction）：进程内数不出别的进程——新旧
+// run 重叠时它们可能在两个 runner 上——也数不出同一进程里刚认领、还没写进图的。
 func (a *Agent) dispatch(ctx context.Context) error {
-	select {
-	case <-ctx.Done():
-		return nil // run 正在收尾，不再派发
-	default:
-	}
-	open, err := a.graph.ListOpenActions(ctx, a.taskID)
-	if err != nil {
-		return fmt.Errorf("list open actions: %w", err)
-	}
-	claimants, err := a.graph.LeadClaimants(ctx, a.taskID)
-	if err != nil {
-		return fmt.Errorf("list lead claimants: %w", err)
-	}
-	sort.SliceStable(open, func(i, j int) bool {
-		return dispatchOrder(open[i], open[j], claimants)
-	})
-	remaining, err := a.budgetRemaining(ctx)
-	if err != nil {
-		return err
-	}
-	for _, action := range open {
-		if remaining == 0 {
-			return nil // 预算已用尽（含已占位还没认领的），收尾交给完成检测器
+	for {
+		select {
+		case <-ctx.Done():
+			return nil // run 正在收尾，不再派发
+		default:
 		}
-		taken, full := a.reserveSlot(action.ID)
-		if full {
-			return nil
+		action, err := a.graph.ClaimNextAction(ctx, a.taskID, a.agentRunID,
+			explorationgraph.ClaimLimits{Width: a.maxParallel, Budget: a.actionBudget})
+		if err != nil {
+			return err
 		}
-		if !taken {
-			continue // 已在执行
-		}
-		if remaining > 0 {
-			remaining--
+		if action == nil {
+			return nil // 没有可认领的（宽度已满、预算已用尽、没有待执行的），收尾交给指挥者
 		}
 		a.workers.Add(1)
 		go func(act explorationgraph.Node) {
 			defer a.workers.Done()
-			defer a.releaseSlot(act.ID)
+			defer a.slotFreed()
 			if err := a.executeAction(ctx, act); err != nil {
 				select {
 				case a.failures <- fmt.Errorf("执行动作 %s: %w", act.ID, err):
 				case <-ctx.Done():
 				}
 			}
-		}(action)
-	}
-	return nil
-}
-
-// dispatchOrder 报告动作 a 是否排在 b 前面派发：先比档位（见 dispatchRank），同档比创建
-// 先后，再比 ID。
-func dispatchOrder(a, b explorationgraph.Node, claimants map[string]bool) bool {
-	if ra, rb := dispatchRank(a, claimants), dispatchRank(b, claimants); ra != rb {
-		return ra < rb
-	}
-	if byTime := a.CreatedAt.Compare(b.CreatedAt); byTime != 0 {
-		return byTime < 0
-	}
-	return a.ID < b.ID
-}
-
-// dispatchRank 是派发先后的档位（小者先）：用户指派与经人审过的、加急、认领线索、其余。经人
-// 审过的动作带着断点在等人决定之后的续跑，与用户指派同是人的介入，不排在规划者的动作后面。
-func dispatchRank(action explorationgraph.Node, claimants map[string]bool) int {
-	switch {
-	case action.SourceType == explorationgraph.SourceUser, action.Reviewed():
-		return 0
-	case action.Urgent:
-		return 1
-	case claimants[action.ID]:
-		return 2
-	default:
-		return 3
+		}(*action)
 	}
 }
 
-// budgetRemaining 是本次派发还能开跑的动作数：预算减去图上已执行过的（被认领过即算，跨 run
-// 同一口径）与已占位还没认领的；-1 表示不限。单任务只有一个派发循环，占位只在这里增加。
-func (a *Agent) budgetRemaining(ctx context.Context) (int, error) {
-	if a.actionBudget <= 0 {
-		return -1, nil
-	}
-	a.claimGate.Lock()
-	defer a.claimGate.Unlock()
-	stats, err := a.graph.Stats(ctx, a.taskID)
-	if err != nil {
-		return 0, fmt.Errorf("统计已执行动作: %w", err)
-	}
-	a.slotsMu.Lock()
-	reserved := 0
-	for _, claimed := range a.slots {
-		if !claimed {
-			reserved++
-		}
-	}
-	a.slotsMu.Unlock()
-	return max(a.actionBudget-stats.ExecutedActions-reserved, 0), nil
-}
-
-// claim 认领动作并把它的占位标为已认领（与 budgetRemaining 的计数互斥，见 claimGate）。
-func (a *Agent) claim(ctx context.Context, actionID string) (bool, error) {
-	a.claimGate.RLock()
-	defer a.claimGate.RUnlock()
-	ok, err := a.graph.ClaimAction(ctx, a.taskID, actionID, a.agentRunID)
-	if ok {
-		a.slotsMu.Lock()
-		if _, reserved := a.slots[actionID]; reserved {
-			a.slots[actionID] = true
-		}
-		a.slotsMu.Unlock()
-	}
-	return ok, err
-}
-
-// reserveSlot 为动作占一个执行位：taken 表示占位成功，full 表示已无空位。
-func (a *Agent) reserveSlot(actionID string) (taken, full bool) {
-	a.slotsMu.Lock()
-	defer a.slotsMu.Unlock()
-	if _, busy := a.slots[actionID]; busy {
-		return false, false
-	}
-	if len(a.slots) >= a.maxParallel {
-		return false, true
-	}
-	a.slots[actionID] = false
-	return true, false
-}
-
-// releaseSlot 释放执行位并唤醒派发补位。
-func (a *Agent) releaseSlot(actionID string) {
-	a.slotsMu.Lock()
-	delete(a.slots, actionID)
-	a.slotsMu.Unlock()
+// slotFreed 在一个动作执行完时唤醒派发补位。
+func (a *Agent) slotFreed() {
 	select {
-	case a.slotFreed <- struct{}{}:
+	case a.freed <- struct{}{}:
 	default:
 	}
 }
@@ -316,7 +203,7 @@ func (a *Agent) loopFailure(err error, phase string) error {
 // 执行期 ctx 已取消，拿它写图必然失败。
 const graphWriteTimeout = 10 * time.Second
 
-// executeAction 执行单个 Action
+// executeAction 执行本 run 已认领的一个动作
 func (a *Agent) executeAction(
 	ctx context.Context,
 	action explorationgraph.Node,
@@ -325,15 +212,6 @@ func (a *Agent) executeAction(
 		Str("action_id", action.ID).
 		Bool("urgent", action.Urgent).
 		Msg("开始执行 Action")
-
-	ok, err := a.claim(ctx, action.ID)
-	if err != nil {
-		return fmt.Errorf("认领动作: %w", err)
-	}
-	if !ok {
-		a.logger.Info().Str("action_id", action.ID).Msg("动作已被认领或已结束，跳过")
-		return nil
-	}
 
 	actionCtx, untrack := a.track(ctx, action.ID)
 	outcome, execErr := a.executor.Execute(actionCtx, action)

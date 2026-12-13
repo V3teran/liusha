@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"io"
 	"os"
 	"testing"
@@ -11,18 +12,20 @@ import (
 // emptyWorkspace 是空工作区。
 type emptyWorkspace struct{}
 
-func (emptyWorkspace) Tree() ([]workspace.Entry, error) { return nil, nil }
-func (emptyWorkspace) Read(string) (workspace.FileContent, error) {
+func (emptyWorkspace) Tree(context.Context) ([]workspace.Entry, []string, error) {
+	return nil, nil, nil
+}
+func (emptyWorkspace) Read(context.Context, string) (workspace.FileContent, error) {
 	return workspace.FileContent{}, os.ErrNotExist
 }
-func (emptyWorkspace) Write(string, []byte) error  { return nil }
-func (emptyWorkspace) Create(string, []byte) error { return nil }
-func (emptyWorkspace) Mkdir(string) error          { return nil }
-func (emptyWorkspace) Delete(string) error         { return nil }
-func (emptyWorkspace) OpenFile(string) (*os.File, os.FileInfo, error) {
-	return nil, nil, os.ErrNotExist
+func (emptyWorkspace) Write(context.Context, string, []byte) error  { return nil }
+func (emptyWorkspace) Create(context.Context, string, []byte) error { return nil }
+func (emptyWorkspace) Mkdir(context.Context, string) error          { return nil }
+func (emptyWorkspace) Delete(context.Context, string) error         { return nil }
+func (emptyWorkspace) Open(context.Context, string) (io.ReadCloser, int64, error) {
+	return nil, 0, os.ErrNotExist
 }
-func (emptyWorkspace) ZipTo(string, io.Writer) error { return nil }
+func (emptyWorkspace) Zip(context.Context, string, io.Writer) error { return nil }
 
 // 工作区路由由工作区依赖自己守卫：注入了工作区就有路由（与是否装配漏洞台账无关），
 // 没注入就没有路由——不注册一组调用即 500 的路由。

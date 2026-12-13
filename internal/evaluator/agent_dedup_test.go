@@ -226,7 +226,7 @@ func TestPollAndVerify_SkipsInFlightBeforeParsing(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("建观察失败: %v", err)
 	}
-	if !a.tryAcquire("obs-inflight") {
+	if !a.tryAcquire(context.Background(), "obs-inflight") {
 		t.Fatal("预置在途锁失败")
 	}
 

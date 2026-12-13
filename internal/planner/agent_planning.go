@@ -55,7 +55,7 @@ func (a *Agent) untilGoalStable(ctx context.Context, phase string, round func(co
 
 // planRound 是一轮常规规划：立方向、排动作、交代线索与方向（或者收尾），一次修订落图。
 func (a *Agent) planRound(ctx context.Context) error {
-	// 0. 动作预算已用尽时不再规划新动作：执行者已停止认领，等在途动作与待验证假设落定后由完成检测器收尾
+	// 0. 动作预算已用尽时不再规划新动作：执行者已停止认领，等在途动作与待验证假设落定后由指挥者收尾
 	if a.actionBudgetReached(ctx) {
 		return nil
 	}
@@ -158,6 +158,9 @@ func (a *Agent) applyOutcome(ctx context.Context, basis explorationgraph.GoalBas
 // 都不落，异议标在条目上，下一轮重新规划；通过则关闭线索与方向、收回规划者排出还没做完的动作，
 // 同一次修订落图（以 basis 为前置），记下结论，走收敛判定——余下的只有用户指派的动作、待验证
 // 假设，落定后即收敛。
+//
+// 修订带「所见图面」前提：复核期间若图面已超出规划者所见的快照，整体作废，下一轮
+// 按新图面重判。收尾说明随修订在同一事务写入根目标节点，续跑的 run 据此还原说明。
 func (a *Agent) wrapUp(ctx context.Context, basis explorationgraph.GoalBasis, view explorationgraph.Surface, outcome PlanOutcome, trigger string) error {
 	unseen, err := a.unseenProgress(ctx, view, true)
 	if err != nil {
@@ -175,49 +178,62 @@ func (a *Agent) wrapUp(ctx context.Context, basis explorationgraph.GoalBasis, vi
 		a.conclusion = nil
 		return nil
 	}
+	note := convergenceNote(outcome.Reasoning, a.reviews.wrapUpObjection())
 	report, err := a.graph.RevisePlan(ctx, a.taskID, explorationgraph.PlanRevision{
 		Basis: basis, WrapUp: true, WrapUpReason: wrapUpReason,
+		WrapUpNote:       note,  // 与收尾同一事务记在根目标上
+		SurfaceAt:        &view, // 图面前提由数据库在同一事务里核对
 		ClosedDirections: outcome.ClosedDirections, ClosedLeads: outcome.ClosedLeads,
 	})
 	a.logRejected(report)
 	if err != nil {
+		if errors.Is(err, explorationgraph.ErrGoalChanged) {
+			// 复核期间图面有了新依据或新工作：本次收尾作废，下一轮重判
+			a.conclusion = nil
+			a.logger.Info().Msg("收尾修订期间图面已更新，本次收尾作废，下一轮按新图面重判")
+			return nil
+		}
 		return fmt.Errorf("收尾: %w", err)
 	}
-	a.wrapUpNote = convergenceNote(outcome.Reasoning, a.reviews.wrapUpObjection())
+	a.wrapUpNote = note
 	a.reviews.settle(report)
 	a.logger.Info().Str("trigger", trigger).Strs("withdrawn", report.WithdrawnActions).
 		Strs("leads_closed", report.ClosedLeads).Strs("directions_closed", report.ClosedDirections).
 		Msg("规划者收尾：线索与方向已逐条关闭，未做完的规划动作已收回")
 	a.conclusion = &conclusion{stop: true, view: view}
-	return a.handleNoActions(ctx, basis, trigger)
+	// 收尾说明落在根目标上，落库即递增根目标版本：那是本方写入，不是外部改写。
+	// 重新读一份依据再走收敛判定，别把自己的写误认成目标变化。
+	fresh, gErr := a.graph.GoalBasis(ctx, a.taskID)
+	if gErr != nil {
+		return gErr
+	}
+	return a.handleNoActions(ctx, fresh, trigger)
 }
 
-// unseenProgress 报告规划期间图上是否长出了规划者没见过的进展：
-//   - 目标已被改写（now.Goal != view.Goal）：返回 ErrGoalChanged，调用方立即按新目标重规划；
-//   - 收尾（stop=true）：出现新坐实的结果、新方向或新线索（都是规划者理应重估是否继续的新证据）；
-//   - 等待（stop=false）：图面任何变化（动作结束、新观察、新证伪、新结果、新方向）都让旧图面上的
-//     空决策过时，不能据此判收敛，须留给下一轮按新图面重规划。
-//
-// 读不到当前图面时返回错误：这一轮的结论无从核对，不落定、不判收敛，按规划失败下一轮再来
-// ——宁可多规划一轮，也不按看不见的图面收掉任务。
+// unseenProgress 报告规划期间图上是否长出了规划者没见过的进展。
+// 使用 Surface 的三个命名谓词，与 conclusion.holds 同一口径：
+//   - 前提变了（PremiseChanged）：返回 ErrGoalChanged，调用方立即按新目标重规划；
+//   - 收尾（stop=true）：出现新依据（HasNewEvidence）或新工作（HasNewWork）时不落定；
+//   - 等待（stop=false）：图面任何变化都让旧结论过时，须下一轮按新图面重规划。
 func (a *Agent) unseenProgress(ctx context.Context, view explorationgraph.Surface, stop bool) (bool, error) {
 	_, now, err := a.planningBasis(ctx)
 	if err != nil {
 		return false, fmt.Errorf("核对规划期间的进展: %w", err)
 	}
-	if now.Goal != view.Goal {
+	if now.PremiseChanged(view) {
 		return false, explorationgraph.ErrGoalChanged
 	}
 	if stop {
-		if view.Results == now.Results && view.Objectives == now.Objectives && view.Leads == now.Leads {
-			return false, nil
+		if now.HasNewEvidence(view) || now.HasNewWork(view) {
+			a.logger.Info().
+				Int("results", now.Results-view.Results).
+				Int("objectives", now.Objectives-view.Objectives).
+				Int("leads", now.Leads-view.Leads).
+				Int("actions", now.Actions-view.Actions).
+				Msg("规划期间图上有了新依据或新工作，收尾不据此落定，下一轮按新图面重判")
+			return true, nil
 		}
-		a.logger.Info().
-			Int("results", now.Results-view.Results).
-			Int("objectives", now.Objectives-view.Objectives).
-			Int("leads", now.Leads-view.Leads).
-			Msg("规划期间图上有了新结果、新方向或新线索，收尾不据此落定，下一轮按新图面重判")
-		return true, nil
+		return false, nil
 	}
 	if view == now {
 		return false, nil

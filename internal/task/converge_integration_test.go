@@ -16,7 +16,7 @@ import (
 )
 
 // 收敛的任务以收敛依据为前置落 completed：依据之后目标被改写、或图上又有了待执行的
-// 动作（如用户指派），任务保持 active、图不收口（由恢复监控续跑新一轮）；依据仍成立才完成。
+// 动作（如用户指派），任务保持 active、图不收口（由守夜者续跑新一轮）；依据仍成立才完成。
 func TestCompleteConverged_RequiresBasisStillHolds(t *testing.T) {
 	ctx := context.Background()
 	s := NewStore(dbtest.NewPgPool(t))

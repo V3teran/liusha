@@ -112,10 +112,9 @@ func TestRecordVerifyFailure_ExhaustionDoesNotOverrideSettled(t *testing.T) {
 
 // 沿用既有结论：审计记下沿用了哪条假设的结论与折叠到的结果，坐实事件指向那条结果。
 func TestAgent_AdoptedVerdictIsTraceable(t *testing.T) {
-	w := &fakeGraphStore{}
-	gate := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
-		WithJudge(stubJudge{verdict: VerdictConfirmed})
 	g := explorationgraph.NewMemoryStore()
+	gate := gateWith(g, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
+		WithJudge(stubJudge{verdict: VerdictConfirmed})
 	b := bus.New(context.Background())
 	a := NewAgent(AgentConfig{TaskID: "t-tr", Gate: gate, EventBus: b, Graph: g, Logger: zerolog.New(io.Discard)})
 	for _, id := range []string{"obs-1", "obs-2"} {
@@ -128,24 +127,117 @@ func TestAgent_AdoptedVerdictIsTraceable(t *testing.T) {
 	if err := a.verifyObservation(context.Background(), "obs-1", claim("obs-1")); err != nil {
 		t.Fatal(err)
 	}
-	resultID := w.nodes[0].ID
+	results, err := g.ListResults(context.Background(), "t-tr")
+	if err != nil || len(results) != 1 {
+		t.Fatalf("首次坐实应建一条结果: %v %+v", err, results)
+	}
+	resultID := results[0].ID
 	sub := b.SubscribeTask("t-tr")
 	if err := a.verifyObservation(context.Background(), "obs-2", claim("obs-2")); err != nil {
 		t.Fatal(err)
 	}
-	vers, err := g.ListVerificationsByTask(context.Background(), "t-tr", 10)
-	if err != nil || len(vers) != 1 {
-		t.Fatalf("沿用应留一条审计: %v %+v", err, vers)
+	v, ok, err := g.LatestVerificationOf(context.Background(), "t-tr", "obs-2", explorationgraph.VerificationConfirmed)
+	if err != nil || !ok {
+		t.Fatalf("沿用应留一条审计: %v %v", ok, err)
 	}
 	var ev map[string]any
-	_ = json.Unmarshal(vers[0].Evidence, &ev)
-	if vers[0].NodeID != "obs-2" || ev["adopted_from"] != "obs-1" || ev["duplicate_of"] != resultID {
-		t.Fatalf("审计应追溯到沿用的依据: %s", vers[0].Evidence)
+	_ = json.Unmarshal(v.Evidence, &ev)
+	if ev["adopted_from"] != "obs-1" || ev["duplicate_of"] != resultID {
+		t.Fatalf("审计应追溯到沿用的依据: %s", v.Evidence)
 	}
 	select {
 	case e := <-sub.Events():
 		if e.Type != bus.EventVerificationPassed || e.Payload["node_id"] != resultID {
 			t.Fatalf("坐实事件应指向结果节点: %+v", e)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("应发坐实事件")
+	}
+}
+
+// 不可沿用的结论（证据没拿到）不写验证键：同一「假设+配方」再次进门照常重验，
+// 一次限流或宕机不会永久判死真实的主张。
+func TestAgent_NotReproducibleIsNotAdopted(t *testing.T) {
+	g := explorationgraph.NewMemoryStore()
+	judged := 0
+	gate := gateWith(g, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
+		WithJudge(judgeFunc(func(context.Context, JudgeInput) (Verdict, error) {
+			judged++
+			return Verdict{Verdict: VerdictRefuted, RefuteReason: RefuteNotReproducible, Reasoning: "目标限流"}, nil
+		}))
+	a := NewAgent(AgentConfig{TaskID: "t-nr", Gate: gate, EventBus: bus.New(context.Background()), Graph: g, Logger: zerolog.New(io.Discard)})
+	for _, id := range []string{"obs-1", "obs-2"} {
+		if _, err := g.CreateNode(context.Background(), explorationgraph.Node{ID: id, TaskID: "t-nr", Kind: core.KindObservation,
+			Content: json.RawMessage(`{"statement":"same"}`), VerificationStatus: pendingStatus()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(id string) Claim { c := baseClaim(); c.TaskID, c.NodeID = "t-nr", id; return c }
+	for _, id := range []string{"obs-1", "obs-2"} {
+		if err := a.verifyObservation(context.Background(), id, claim(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if judged != 2 {
+		t.Fatalf("证据没拿到的证伪不得沿用，应重新判定: judged=%d", judged)
+	}
+	n, err := g.GetNode(context.Background(), "obs-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.ClaimHash != "" {
+		t.Fatalf("不可沿用的结论不应写验证键: %q", n.ClaimHash)
+	}
+}
+
+// 沿用的来源是一条折叠为既有结果佐证的假设（它自己没建结果）：结果取它审计里的 duplicate_of，
+// 坐实事件照样指向那条结果。
+func TestAgent_AdoptFromFoldedHypothesisPointsToExistingResult(t *testing.T) {
+	g := explorationgraph.NewMemoryStore()
+	fp := json.RawMessage(`{"class":"weak_config","target":"GET http://t.local:8080/admin/","point":"name"}`)
+	gate := gateWith(g, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
+		WithJudge(stubJudge{verdict: VerdictConfirmed, fingerprint: fp})
+	b := bus.New(context.Background())
+	a := NewAgent(AgentConfig{TaskID: "t-fold", Gate: gate, EventBus: b, Graph: g, Logger: zerolog.New(io.Discard)})
+	statements := map[string]string{"obs-a": "首次的说法", "obs-b": "换个说法", "obs-c": "换个说法"}
+	for _, id := range []string{"obs-a", "obs-b", "obs-c"} {
+		if _, err := g.CreateNode(context.Background(), explorationgraph.Node{ID: id, TaskID: "t-fold", Kind: core.KindObservation,
+			Content: json.RawMessage(`{"statement":"` + statements[id] + `"}`), VerificationStatus: pendingStatus()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(id string) Claim {
+		c := baseClaim()
+		c.TaskID, c.NodeID = "t-fold", id
+		c.Content = json.RawMessage(`{"statement":"` + statements[id] + `"}`)
+		return c
+	}
+	for _, id := range []string{"obs-a", "obs-b"} {
+		if err := a.verifyObservation(context.Background(), id, claim(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results, err := g.ListResults(context.Background(), "t-fold")
+	if err != nil || len(results) != 1 {
+		t.Fatalf("同指纹只应有一条结果: %v %+v", err, results)
+	}
+	sub := b.SubscribeTask("t-fold")
+	if err := a.verifyObservation(context.Background(), "obs-c", claim("obs-c")); err != nil {
+		t.Fatal(err)
+	}
+	v, ok, err := g.LatestVerificationOf(context.Background(), "t-fold", "obs-c", explorationgraph.VerificationConfirmed)
+	if err != nil || !ok {
+		t.Fatalf("obs-c 应沿用并留审计: %v %v", ok, err)
+	}
+	var ev map[string]any
+	_ = json.Unmarshal(v.Evidence, &ev)
+	if ev["adopted_from"] != "obs-b" || ev["duplicate_of"] != results[0].ID {
+		t.Fatalf("沿用折叠假设的结论应指向既有结果: %s", v.Evidence)
+	}
+	select {
+	case e := <-sub.Events():
+		if e.Type != bus.EventVerificationPassed || e.Payload["node_id"] != results[0].ID {
+			t.Fatalf("坐实事件应指向既有结果: %+v", e)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("应发坐实事件")

@@ -89,6 +89,10 @@ type VerificationStatus string
 const (
 	// VerificationPending 待验证（假设写入时的状态）。
 	VerificationPending VerificationStatus = "pending"
+	// VerificationVerifying 验证中：评估者已抢占到本假设，正在进行判定。完成迁移到
+	// confirmed/refuted/inconclusive；新 run 开始时把遗留的 verifying 交还 pending
+	// （与动作的 running → open 同一模式）。
+	VerificationVerifying VerificationStatus = "verifying"
 	// VerificationAwaitingApproval 待批准：复现配方含有审批规则所指的操作，人批准后才进入
 	// 待验证；评估者不领取。
 	VerificationAwaitingApproval VerificationStatus = "awaiting_approval"

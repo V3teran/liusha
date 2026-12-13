@@ -41,7 +41,7 @@ func TestReplay_ClassifiesFailuresWithSentinels(t *testing.T) {
 		{"相对 URL", envelope("/rel", `{"status_code":200}`), evaluator.ErrInvalidRecipe},
 		{"目标不可达", envelope(closedURL, `{"body_contains":["leaked-secret"]}`), evaluator.ErrTargetUnreachable},
 	}
-	r := NewReplayer()
+	r := NewReplayer(http.DefaultClient)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := r.Replay(context.Background(), tc.in); !errors.Is(err, tc.wantErr) {

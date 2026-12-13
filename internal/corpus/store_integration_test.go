@@ -115,7 +115,7 @@ func seedTask(t *testing.T, s *Store) string {
 	var id string
 	require.NoError(t, s.pool.QueryRow(context.Background(), `
 		WITH a AS (INSERT INTO assignment (source, title) VALUES ('direct', 't') RETURNING id)
-		INSERT INTO task (goal, assignment_id) SELECT 'g', a.id FROM a RETURNING id`).Scan(&id))
+		INSERT INTO task (goal, assignment_id, sandbox) SELECT 'g', a.id, 'main' FROM a RETURNING id`).Scan(&id))
 	return id
 }
 
