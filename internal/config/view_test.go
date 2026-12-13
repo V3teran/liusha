@@ -40,7 +40,7 @@ func TestLoadView_IgnoresKeysOutsideTheView(t *testing.T) {
 		edits [][2]string
 	}{
 		{"加键", [][2]string{{"  concurrency: 3", "  step_llm_timeout_seconds: 300\n  concurrency: 3"}}},
-		{"删键", [][2]string{{"  concurrency: 3                     # 同时执行的任务数\n", ""}}},
+		{"删键", [][2]string{{"  concurrency: 3                     # 同时执行的任务数（每个 runner 副本）\n", ""}}},
 		{"取值无效", [][2]string{{"  concurrency: 3", "  concurrency: 0"}}},
 		{"类型不对", [][2]string{{"  read_timeout_seconds: 15", "  read_timeout_seconds: 十五"}}},
 	} {
@@ -53,11 +53,11 @@ func TestLoadView_IgnoresKeysOutsideTheView(t *testing.T) {
 			if err != nil {
 				t.Fatalf("按视角加载不应受别的段影响: %v", err)
 			}
-			if cfg.Sandbox.URL != "http://127.0.0.1:8591" || cfg.Runner.URL != "http://127.0.0.1:8590" ||
+			if cfg.Sandbox.ListenAddr != "127.0.0.1:8591" || cfg.Runner.URL != "http://127.0.0.1:8590" ||
 				cfg.Sandbox.ViewportWidth != 1280 || !filepath.IsAbs(cfg.DataDir) || cfg.Log.Level != "info" {
 				t.Fatalf("视角内的键应照常读到: %+v", cfg)
 			}
-			if cfg.Runner.Concurrency != 0 || cfg.API.ListenAddr != "" || cfg.LLM.EncryptionKey != "" || cfg.Postgres.URL != "" {
+			if cfg.Runner.Concurrency != 0 || cfg.API.ListenAddr != "" || cfg.LLM.EncryptionKey != "" || cfg.Postgres.URL != "" || cfg.Sandboxes != nil {
 				t.Fatalf("视角外的字段应是零值: %+v", cfg)
 			}
 		})

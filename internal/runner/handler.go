@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/V3teran/liusha/internal/cognition"
+	"github.com/V3teran/liusha/internal/conductor"
 
 	"github.com/hibiken/asynq"
 	"github.com/rs/zerolog"
@@ -55,24 +55,23 @@ type Handler struct {
 	Calls      *llminvocation.Store
 	Settings   *settingstore.Store
 	RunnerCfg  config.RunnerConfig
-	// Heartbeats 是各 run 的存活心跳：run 执行期间续约，恢复监控据此判定它是否还在被推进。
+	// Heartbeats 是各 run 的存活心跳：run 执行期间续约，守夜者据此判定它是否还在被推进。
 	Heartbeats *Heartbeats
 	// runLoop 驱动一轮认知循环；nil 取 runCognition。测试以替身指定循环的结局，收尾分流才测得到。
-	runLoop func(ctx context.Context, taskLogger zerolog.Logger, tk task.Task, agentRunID string, runSeq int64, host, conversationID string, installed sandbox.Inventory) (cognition.Report, error)
-	// Sandbox 是沙盒服务客户端：任务开始时查询安装状态，工具经它执行命令，run 结束时释放任务资源。
-	Sandbox sandbox.Client
-	// SandboxListener 是沙盒对外可达性契约（监听段 + 回连地址），注入工具契约。
-	SandboxListener SandboxListener
-	Logger          zerolog.Logger
+	runLoop func(ctx context.Context, taskLogger zerolog.Logger, tk task.Task, agentRunID string, runSeq int64, host, conversationID string, sb sandbox.Client, installed sandbox.Inventory) (conductor.Ruling, error)
+	// Sandboxes 按名字取沙盒池里的沙盒：任务钉在其中一台（task.Task.Sandbox），开跑时查它的安装
+	// 状态与对外可达性，工具经它执行命令、发往目标的流量经它出去，run 结束时在它上面释放任务资源。
+	Sandboxes SandboxResolver
+	Logger    zerolog.Logger
 
-	// LLM 路由（tier → provider）
+	// LLM 路由（按调用者角色从模型池选成员）
 	Router *llm.Router
 
 	// 工具装配依赖（与 prompt 拼装共用）
 	Creds         credential.Provider
 	Audit         *audit.Store // 凭证库等敏感操作的 runner 侧审计（会话身份回收）
 	ToolCalls     *toolinvocation.Store
-	Skills        *skill.StoreReader // skill 渐进式加载后端（DB 事实源 + cfgstore 三级缓存）；cognition 按 agent.skills 声明建白名单视图
+	Skills        *skill.StoreReader // skill 渐进式加载后端（DB 事实源 + cfgstore 三级缓存）；conductor 按 agent.skills 声明建白名单视图
 	ToolsManifest *manifest.ToolManifest
 
 	CfgStore *configstore.Store
@@ -83,10 +82,29 @@ type Handler struct {
 	Graph    *explorationgraph.Store
 	EventBus bus.EventBus // 统一事件总线
 
+	// RunQueue 投递下一轮 run：收敛之后任务又有了要做的事时，收尾当场交接下一轮（nil = 不交接，
+	// 由守夜者的搁浅任务规则兜底重投）。
+	RunQueue RunQueue
+
 	// Lessons 是任务自然收敛后的经验沉淀；nil = 不沉淀。
 	Lessons *distill.Service
 	// DistillQueue 投递经验沉淀（持久化队列任务，由 HandleDistill 消费）；与 Lessons 同时装配。
 	DistillQueue DistillQueue
+}
+
+// SandboxResolver 按名字取沙盒池里的沙盒（*sandbox.Pool 经 PoolResolver 适配）；名字不在池里返回
+// 包裹 sandbox.ErrNotInPool 的错误。
+type SandboxResolver func(name string) (sandbox.Client, error)
+
+// PoolResolver 把沙盒池适配成 SandboxResolver。
+func PoolResolver(p *sandbox.Pool) SandboxResolver {
+	return func(name string) (sandbox.Client, error) {
+		c, err := p.Client(name)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}
 }
 
 // DistillQueue 是投递经验沉淀的窄接口（*worker.Client 满足）。
@@ -129,7 +147,7 @@ func (h *Handler) failTask(ctx context.Context, taskLogger zerolog.Logger, agent
 	defer cancel()
 	if setErr := h.AgentRuns.SetError(writeCtx, agentRunID); setErr != nil {
 		if errors.Is(setErr, agentrun.ErrNotLive) {
-			// run 行已由别处落定（恢复监控回收、任务终止级联）：任务不归本 run，不替它写结局——
+			// run 行已由别处落定（守夜者回收、任务终止级联）：任务不归本 run，不替它写结局——
 			// 后继 run 正在推进的任务会被这个迟到的失败终止掉。
 			taskLogger.Warn().Err(err).Str("agent_run_id", agentRunID).
 				Msg("本 run 已被回收：执行失败不写任务行")
@@ -184,7 +202,7 @@ func (h *Handler) Handle(ctx context.Context, p worker.Payload) (retErr error) {
 			Msg("agent_run 查询失败，幂等防重检查被跳过")
 	}
 
-	// task 作用域派生：此后整条执行链（含 cognition 内部全部组件）经 taskLogger
+	// task 作用域派生：此后整条执行链（含 conductor 内部全部组件）经 taskLogger
 	// 出日志，task_id/assignment_id/conv 自动附加，调用点不再手写。
 	tk, tErr := h.Tasks.GetByID(ctx, p.TaskID)
 	taskLogger := h.Logger.With().
@@ -194,14 +212,14 @@ func (h *Handler) Handle(ctx context.Context, p worker.Payload) (retErr error) {
 		Logger()
 
 	// 任务行是 run 的输入（目标主机、所属批次）：读不到就无从开跑。run 落 error、任务保持
-	// active，由恢复监控按出错续跑（计入重投上限）——与开跑时沙盒不可达同一口径。
+	// active，由守夜者按出错续跑（计入重投上限）——与开跑时沙盒不可达同一口径。
 	if tErr != nil {
 		writeCtx, cancel := terminalCtx(ctx)
 		defer cancel()
 		if err := h.AgentRuns.SetError(writeCtx, p.AgentRunID); err != nil {
 			taskLogger.Warn().Err(err).Msg("run 出错终态回写失败（由僵尸 run 回收兜底）")
 		}
-		taskLogger.Warn().Err(tErr).Msg("读取任务失败：本次 run 出错，任务保持进行中，由恢复监控重试")
+		taskLogger.Warn().Err(tErr).Msg("读取任务失败：本次 run 出错，任务保持进行中，由守夜者重试")
 		return nil
 	}
 

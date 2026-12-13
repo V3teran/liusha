@@ -48,7 +48,7 @@ func TestRunRecovery_AbortAfterRetriesWritesTimeline(t *testing.T) {
 	runs := agentrun.NewStore(pool)
 	convs := conversation.NewStore(pool)
 
-	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
+	tk, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestRunRecovery_AbortAfterRetriesWritesTimeline(t *testing.T) {
 	}
 
 	pub := &recordingPublisher{}
-	m := &RunRecoveryMonitor{
+	m := &Warden{
 		pool: pool, agentRuns: runs, tasks: tasks, conversations: convs, publisher: pub,
 		logger: zerolog.New(io.Discard), timeout: 1, maxAttempts: 2,
 	}
@@ -119,11 +119,11 @@ func TestRunRecovery_RetriesCountFromReopen(t *testing.T) {
 	runs := agentrun.NewStore(pool)
 	wc := worker.NewClient(asynq.RedisClientOpt{Addr: miniredis.RunT(t).Addr()})
 	t.Cleanup(func() { _ = wc.Close() })
-	m := &RunRecoveryMonitor{
+	m := &Warden{
 		pool: pool, wc: wc, agentRuns: runs, tasks: tasks, conversations: conversation.NewStore(pool), publisher: &recordingPublisher{},
 		logger: zerolog.New(io.Discard), timeout: 1, maxAttempts: 2,
 	}
-	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
+	tk, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestRunRecovery_RetriesCountFromReopen(t *testing.T) {
 }
 
 // 孤儿 pending run：入队后队列里已没有它（Redis 数据丢失、处理中进程被硬杀后归档），run 行永远
-// 停在 pending，搁浅规则又把它算作存活 run——任务卡在进行中。恢复监控按队列实况收掉它（从未执行，
+// 停在 pending，搁浅规则又把它算作存活 run——任务卡在进行中。守夜者按队列实况收掉它（从未执行，
 // 不计入重投上限）并在同一轮重投；队列里还在排的、刚建不久的、队列查不了的都不动。
 func TestRunRecovery_OrphanPendingRunIsRedispatched(t *testing.T) {
 	ctx := context.Background()
@@ -200,7 +200,7 @@ func TestRunRecovery_OrphanPendingRunIsRedispatched(t *testing.T) {
 
 	newTaskWithPending := func(goal string, age time.Duration, enqueue bool) (string, string) {
 		t.Helper()
-		tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: goal})
+		tk, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: goal})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,7 +223,7 @@ func TestRunRecovery_OrphanPendingRunIsRedispatched(t *testing.T) {
 	_, queuedRun := newTaskWithPending("扫描 http://queued.test", 10*time.Minute, true)
 	_, freshRun := newTaskWithPending("扫描 http://fresh.test", 0, false)
 
-	m := &RunRecoveryMonitor{
+	m := &Warden{
 		pool: pool, wc: wc, agentRuns: runs, tasks: tasks, conversations: conversation.NewStore(pool),
 		publisher: &recordingPublisher{}, logger: zerolog.New(io.Discard), timeout: 6 * time.Minute, maxAttempts: 4,
 	}
@@ -288,7 +288,7 @@ func TestRunRecovery_ZombieIsRunWithoutHeartbeat(t *testing.T) {
 
 	running := func(goal string) (string, string) {
 		t.Helper()
-		tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: goal})
+		tk, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: goal})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -338,7 +338,7 @@ func TestRunRecovery_ZombieIsRunWithoutHeartbeat(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := &RunRecoveryMonitor{
+	m := &Warden{
 		pool: pool, wc: wc, agentRuns: runs, tasks: tasks, conversations: conversation.NewStore(pool),
 		publisher: &recordingPublisher{}, logger: zerolog.New(io.Discard), timeout: 6 * time.Minute, maxAttempts: 4,
 	}
@@ -395,7 +395,7 @@ func TestRunRecovery_ParkedTaskIsNotRedispatched(t *testing.T) {
 
 	newTask := func(goal string, state explorationgraph.State) string {
 		t.Helper()
-		tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: goal})
+		tk, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: goal})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -408,7 +408,7 @@ func TestRunRecovery_ParkedTaskIsNotRedispatched(t *testing.T) {
 	parked := newTask("扫描 http://parked.test", explorationgraph.StateAwaitingApproval)
 	stranded := newTask("扫描 http://stranded.test", explorationgraph.StateOpen)
 
-	m := &RunRecoveryMonitor{
+	m := &Warden{
 		pool: pool, wc: wc, agentRuns: runs, tasks: tasks, graph: graph, conversations: conversation.NewStore(pool),
 		publisher: &recordingPublisher{}, logger: zerolog.New(io.Discard), timeout: 6 * time.Minute, maxAttempts: 4,
 	}

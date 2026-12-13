@@ -12,7 +12,7 @@ import (
 // ErrConflict 是终态迁移被拒（另一终态已先落，不覆盖）的哨兵；API 层据此映射 409。
 var ErrConflict = fmt.Errorf("task 状态迁移冲突")
 
-// ErrStaleConvergence 是收敛依据已失效的哨兵：规划者宣告收敛之后任务被暂停、目标被改写、
+// ErrStaleConvergence 是收敛依据已失效的哨兵：指挥者裁定收敛之后任务被暂停、目标被改写、
 // 或图上又有了待执行的动作，任务不能按那次收敛结束。
 var ErrStaleConvergence = fmt.Errorf("收敛依据已失效：目标已调整或有了新的待执行动作")
 
@@ -24,7 +24,7 @@ var ErrNotActive = fmt.Errorf("任务已结束，仅进行中的任务可执行�
 // aborted 的那几类（见 Ending.Status）。用户停止 / 超时 / 错误路径 / 恢复上限共用。
 //
 // 守卫：仅 active 可迁入 aborted（CAS）；已 aborted 幂等（并发双写者——用户停止 vs
-// 恢复监控判死——先到者赢）；已 completed 是冲突（迟到的 abort 不得把成功终态改写成
+// 守夜者判死——先到者赢）；已 completed 是冲突（迟到的 abort 不得把成功终态改写成
 // aborted），返回错误但不覆盖。applied 报告本次是否真正完成了迁移：时间线的终态节点只由
 // 真正迁移的一方落，幂等的重复停止不重复落节点。
 func (s *Store) Abort(ctx context.Context, id string, ending Ending, note string) (applied bool, err error) {
@@ -149,7 +149,7 @@ func (s *Store) terminalOrConflict(ctx context.Context, id string, want Status) 
 // 累计停顿：复活前把「上次 ended_at → 现在」的用户停顿累加进 paused_ms（PG UPDATE 表达式用行旧值），
 // Task.Elapsed 据此扣除停顿。ended_at 为空则不累加（COALESCE 兜底 0）。
 //
-// 中断次数从续接这一刻重新数起（retry_floor_seq 推到当时最大的 run 序号，见恢复监控）：因中断达
+// 中断次数从续接这一刻重新数起（retry_floor_seq 推到当时最大的 run 序号，见守夜者）：因中断达
 // 上限被中止的任务，续接之后不能第一次中断就又被中止。
 func ReopenTx(ctx context.Context, tx pgx.Tx, id string) error {
 	if _, err := tx.Exec(ctx, `

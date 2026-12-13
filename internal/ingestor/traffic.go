@@ -102,6 +102,7 @@ type Traffic struct {
 
 	assignments   *assignment.Store   // 聚合建代理捕获 assignment（一切 task 皆属某 assignment）
 	tasks         *task.Store         // 代理捕获 task 建/查
+	sandboxes     []string            // 沙盒池里的沙盒名：新任务从中挑负载最轻的一台钉上
 	agg           *aggregator         // 按 host 攒批窗口（Redis）
 	proxyStore    *traffic.ProxyStore // 代理捕获流量落库 + 领取
 	agentStore    *traffic.AgentStore // agent 自产流量落库
@@ -119,6 +120,7 @@ type Deps struct {
 	Cfg           config.IngestorConfig
 	Assignments   *assignment.Store
 	Tasks         *task.Store
+	Sandboxes     []string // 沙盒池里的沙盒名（配置 sandboxes）
 	ProxyStore    *traffic.ProxyStore
 	AgentStore    *traffic.AgentStore
 	AgentRuns     *agentrun.Store
@@ -142,8 +144,8 @@ type ScenarioResolver interface {
 // NewTraffic 构造并 ensure consumer group 存在。
 func NewTraffic(ctx context.Context, deps Deps) (*Traffic, error) {
 	if deps.Redis == nil || deps.Assignments == nil || deps.Tasks == nil || deps.ProxyStore == nil ||
-		deps.AgentStore == nil || deps.AgentRuns == nil || deps.Enqueuer == nil {
-		return nil, errors.New("ingestor.NewTraffic: redis/assignments/tasks/proxyStore/agentStore/agentRuns/enqueuer 必填")
+		deps.AgentStore == nil || deps.AgentRuns == nil || deps.Enqueuer == nil || len(deps.Sandboxes) == 0 {
+		return nil, errors.New("ingestor.NewTraffic: redis/assignments/tasks/sandboxes/proxyStore/agentStore/agentRuns/enqueuer 必填")
 	}
 	window := time.Duration(deps.Cfg.AggregateWindowSeconds) * time.Second
 	t := &Traffic{
@@ -157,6 +159,7 @@ func NewTraffic(ctx context.Context, deps Deps) (*Traffic, error) {
 		recreateDelay: recreateGroupBackoff,
 		assignments:   deps.Assignments,
 		tasks:         deps.Tasks,
+		sandboxes:     deps.Sandboxes,
 		agg:           newAggregator(deps.Redis, deps.Cfg.AggregateBatchSize, window, deps.Logger),
 		proxyStore:    deps.ProxyStore,
 		agentStore:    deps.AgentStore,
@@ -455,6 +458,11 @@ func (t *Traffic) spawnProxyTask(ctx context.Context, host string) {
 			sc = &task.Scenario{Code: def.Code, Name: def.Name, Body: def.Body}
 		}
 	}
+	sandboxName, err := t.tasks.PickSandbox(ctx, t.sandboxes)
+	if err != nil {
+		t.logger.Warn().Err(err).Str("host", host).Msg("挑选沙盒失败")
+		return
+	}
 	// 一切下发皆走 assignment：聚合器按主机建 assignment(source=proxy) → 1 task（fan-in）。
 	asg, err := t.assignments.Create(ctx, assignment.NewParams{
 		Source: assignment.SourceProxy,
@@ -469,6 +477,7 @@ func (t *Traffic) spawnProxyTask(ctx context.Context, host string) {
 		AssignmentID: asg.ID,
 		Goal:         fmt.Sprintf("分析 %s 的代理流量", host),
 		Scenario:     sc,
+		Sandbox:      sandboxName,
 	})
 	if err != nil {
 		t.logger.Warn().Err(err).Str("host", host).Msg("建代理捕获 task 失败")

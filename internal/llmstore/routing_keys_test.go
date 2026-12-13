@@ -15,7 +15,7 @@ import (
 	"github.com/V3teran/liusha/internal/llmconfig"
 )
 
-// 模型配置变更的失效广播到达后 Router 丢掉旧 Provider：provider 与角色路由的键会触发，
+// 模型配置变更的失效广播到达后 Router 丢掉旧 Provider：provider 与模型池的键会触发，
 // 检索模型的密钥不会（它只管知识库的检索方式，不影响对话模型的调用）。
 func TestOnRoutingChange(t *testing.T) {
 	t.Run("影响对话模型调用的键", func(t *testing.T) {
@@ -23,9 +23,9 @@ func TestOnRoutingChange(t *testing.T) {
 			{"llmstore:provider:code:some-uuid"},
 			{"llmstore:providers:list:all"},
 			{"llmstore:providers:list:enabled"},
-			{"llmstore:routing"},
-			{"llmstore:routes:list"},
-			{"llmstore:retrieval", "llmstore:routing"}, // 一批里只要有一个就算
+			{"llmstore:pools"},
+			{"llmstore:pools:members"},
+			{"llmstore:retrieval", "llmstore:pools"}, // 一批里只要有一个就算
 		} {
 			called := 0
 			OnRoutingChange(func() { called++ })(nil, keys)
@@ -132,10 +132,10 @@ func TestOnRoutingChange_RoutedThroughRealInvalidationBus(t *testing.T) {
 	flush()
 	expectDropped(1, "保存 provider 后")
 
-	// 改角色路由：同样。
-	if _, err := writer.UpsertRoleRoute(ctx, "simple", "p1"); err != nil {
+	// 改模型池：同样（池变了就该换成员）。
+	if _, err := writer.SetPool(ctx, "planner", []llmconfig.PoolMemberParams{{ProviderCode: "p1", Tier: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	flush()
-	expectDropped(2, "改角色路由后")
+	expectDropped(2, "改模型池后")
 }

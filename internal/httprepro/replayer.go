@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"github.com/V3teran/liusha/internal/httpreplay"
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/repro"
+	"github.com/V3teran/liusha/internal/sandbox"
 )
 
 // SelfContainedRequest 是自包含的完整 HTTP 请求（repro.request 的形状）。
@@ -58,10 +60,9 @@ func (r SelfContainedRequest) toSource() (httpreplay.Source, error) {
 
 // ReplayRecipe 是 http 配方的 recipe 段（evaluator.Claim.Repro 信封里的形状）。
 // 机器可判的坐实配方：完整验证请求 + 断言，可选对照请求做差分。
-// Resolve 非空时，主请求前先发一个准备请求抽新鲜值注入——专治 replay 时无法
-// 复用的服务器现造值（opaque-id / nonce / 过期 token）。
+// Resolve 准备请求已删除：它绕过审批门（Operations 没有对它的准备请求做审批比对），
+// 且多步主张本就应该用 steps 配方——http 配方专做单次独立 replay，不支持多步准备。
 type ReplayRecipe struct {
-	Resolve  *ResolveStep          `json:"resolve,omitempty"`
 	Request  SelfContainedRequest  `json:"request"`
 	Baseline *SelfContainedRequest `json:"baseline,omitempty"`
 	Assert   Assertion             `json:"assert"`
@@ -95,12 +96,13 @@ func invalidRecipe(format string, args ...any) error {
 // Replayer 是 http 配方的机器复现通道（evaluator.Replayer）：确定性重发配方里的完整
 // HTTP 请求并按断言采证。不依赖任何流量存储——配方自包含（工具自发流量同样可复现）。
 type Replayer struct {
-	creds credential.Provider // 可选：按 host 注入会话上下文（配方缺 Cookie 时补全）
-	host  string
+	client *http.Client        // 发请求的客户端：出口由它决定（runner 给的是经沙盒出去的，sandbox.Egress）
+	creds  credential.Provider // 可选：按 host 注入会话上下文（配方缺 Cookie 时补全）
+	host   string
 }
 
-// NewReplayer 构造 http 配方的复现通道（零依赖：配方自包含）。
-func NewReplayer() *Replayer { return &Replayer{} }
+// NewReplayer 构造 http 配方的复现通道（配方自包含），经 client 发请求。
+func NewReplayer(client *http.Client) *Replayer { return &Replayer{client: client} }
 
 // WithCredentials 注入凭据提供方与目标 host：重放请求缺会话头
 // （Cookie/Authorization）时，用凭据池里该 host 的首个身份补全——
@@ -303,7 +305,11 @@ func (r *Replayer) Replay(ctx context.Context, envelope json.RawMessage) (evalua
 	}
 	env.Recipe = r.injectSessionContext(ctx, env.Recipe)
 	res, err := r.replayEnvelope(ctx, env)
-	if errors.Is(err, httpreplay.ErrTransport) {
+	switch {
+	case errors.Is(err, sandbox.ErrEgressUnavailable):
+		// 出口没打通：请求没发到目标，不能算目标不可达
+		return res, fmt.Errorf("%w: %w", evaluator.ErrReplayUnavailable, err)
+	case errors.Is(err, httpreplay.ErrTransport):
 		return res, fmt.Errorf("%w: %w", evaluator.ErrTargetUnreachable, err)
 	}
 	return res, err
@@ -552,7 +558,7 @@ func assertDiscriminative(a Assertion) error {
 	return nil
 }
 
-// replayOnce 单轮机器复放：结构校验 → 鉴别力守卫 → resolve 注入
+// replayOnce 单轮机器复放：结构校验 → 鉴别力守卫
 // → baseline 差分对照 → 验证请求重发 → 采证。返回证据与验证响应（供调用方
 // 做认证弹跳检测）。机器不产出坐实结论——语义判定权在 LLM 评估者。
 func (r *Replayer) replayOnce(ctx context.Context, recipe ReplayRecipe) (replayEvidence, httpreplay.Result, error) {
@@ -570,19 +576,6 @@ func (r *Replayer) replayOnce(ctx context.Context, recipe ReplayRecipe) (replayE
 		return ev, httpreplay.Result{}, fmt.Errorf("http 复现: %w", dErr)
 	}
 
-	// 准备请求：抽服务器现造值注入主请求。抽值失败硬错误，绝不静默 pass（护栏2）。
-	if recipe.Resolve != nil {
-		name, val, rErr := runResolve(ctx, *recipe.Resolve)
-		if rErr != nil {
-			return ev, httpreplay.Result{}, rErr
-		}
-		injected := injectResolved(recipe.Request, name, val)
-		requestSrc, err = injected.toSource()
-		if err != nil {
-			return ev, httpreplay.Result{}, fmt.Errorf("http 复现: resolve 注入后 request 非法——%w", err)
-		}
-	}
-
 	// 差分复现（业界基线对照法）：配方提供 baseline 时先放良性基线——
 	// 断言在基线上也全命中 = 断言无鉴别力。机器护栏不在此提前证伪
 	// （执行器断言质量不稳定，差分语义终判交 LLM 评估者，其可见完整双对照）。
@@ -594,7 +587,7 @@ func (r *Replayer) replayOnce(ctx context.Context, recipe ReplayRecipe) (replayE
 			return ev, httpreplay.Result{}, fmt.Errorf("http 复现: baseline 非法——%w", bErr)
 		}
 		baseStart := time.Now()
-		bres, bErr := httpreplay.Replay(ctx, baseSrc)
+		bres, bErr := httpreplay.Replay(ctx, r.client, baseSrc)
 		baseDur = time.Since(baseStart).Milliseconds()
 		if bErr != nil {
 			return ev, httpreplay.Result{}, fmt.Errorf("http 复现: 基线重放失败: %w", bErr)
@@ -604,7 +597,7 @@ func (r *Replayer) replayOnce(ctx context.Context, recipe ReplayRecipe) (replayE
 
 	// 验证请求：配方 request 原样重发。
 	start := time.Now()
-	res, err := httpreplay.Replay(ctx, requestSrc)
+	res, err := httpreplay.Replay(ctx, r.client, requestSrc)
 	dur := time.Since(start).Milliseconds()
 	if err != nil {
 		return ev, httpreplay.Result{}, fmt.Errorf("http 复现: 重发失败: %w", err)

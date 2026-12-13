@@ -13,18 +13,18 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/agentbase"
 	"github.com/V3teran/liusha/internal/allowlist"
 	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
+	"github.com/V3teran/liusha/internal/graphtools"
 	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/monitor/metrics"
-	"github.com/V3teran/liusha/internal/planner"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
-	"github.com/V3teran/liusha/internal/scenario"
 )
 
 // Agent 是独立的监察 Agent。
@@ -33,8 +33,8 @@ type Agent struct {
 	taskID       string
 	agentRunID   string // 本轮认知循环的 agent_run.id（模型调用归属）
 	graph        *explorationgraph.Store
-	router       *llm.Router // 每次评估现取 provider——配置/密钥变更经 30s TTL 对本任务生效
-	complexity   llm.Complexity
+	router       *llm.Router  // 每次评估现取 provider——配置/密钥变更经 30s TTL 对本任务生效
+	role         llm.CallRole // 本角色的模型池键（固定为 monitor）
 	reactRuntime runtime.ReActRuntime
 	interval     time.Duration
 	logger       zerolog.Logger
@@ -93,7 +93,6 @@ type Config struct {
 	Graph      *explorationgraph.Store
 	Replanner  Replanner     // 重规划请求直达规划者
 	Router     *llm.Router   // provider 每次评估经 Router.For 现取（与 planner/executor/evaluator 同口径）
-	Complexity string        // LLM 档位（agent.complexity，simple|medium|complex）
 	Interval   time.Duration // 评估间隔（runner.monitor_interval_seconds，配置校验保证为正；出厂值只在 config.yaml）
 	Logger     zerolog.Logger
 
@@ -146,7 +145,7 @@ func New(cfg Config) *Agent {
 		readers = append(readers, wrap(NewTaskSurveyTool(cfg.Graph, cfg.TaskID, metricsCollector)))
 	}
 	if allowlist.Allows(cfg.FunctionTools, "graph_read") {
-		readers = append(readers, wrap(planner.NewGraphReadTool(cfg.Graph)))
+		readers = append(readers, wrap(graphtools.NewGraphReadTool(cfg.Graph)))
 	}
 	registryTools := slices.Clone(readers)
 	if allowlist.Allows(cfg.FunctionTools, "decision_publish") {
@@ -163,7 +162,7 @@ func New(cfg Config) *Agent {
 		agentRunID:            cfg.AgentRunID,
 		graph:                 cfg.Graph,
 		router:                cfg.Router,
-		complexity:            llm.ParseComplexity(cfg.Complexity),
+		role:                  llm.RoleMonitor,
 		reactRuntime:          reactRuntime,
 		interval:              interval,
 		logger:                cfg.Logger,
@@ -180,20 +179,6 @@ func New(cfg Config) *Agent {
 		narrator:              cfg.Narrator,
 		reviewCh:              make(chan struct{}, 1),
 	}
-}
-
-// contextBudget 解析历史 token 预算：比例 × 本角色路由 provider 的 context_window。
-// 比例未配置/读取失败返回 0——压缩器内置兜底预算接管（配置问题绝不阻断监察）。
-func (a *Agent) contextBudget(ctx context.Context) int {
-	if a.contextRatio <= 0 {
-		return 0
-	}
-	cw, err := a.router.ContextWindow(ctx, a.complexity)
-	if err != nil {
-		a.logger.Warn().Err(err).Msg("读取 context_window 失败，压缩预算用内置兜底")
-		return 0
-	}
-	return int(float64(cw) * a.contextRatio)
 }
 
 // hasSupervisableWork 判断图上是否有可监察对象（open/running 动作）。
@@ -288,31 +273,30 @@ func (a *Agent) evaluate(ctx context.Context, reviewReasons []string) error {
 	objective := a.buildEvaluationObjective(reviewReasons)
 
 	// 构建系统提示
-	systemPrompt, err := a.buildSystemPrompt(ctx)
+	systemPrompt, err := a.buildSystemPrompt(ctx, "")
 	if err != nil {
 		return err
 	}
 
-	// provider 每次评估现取：agent.complexity 档位经 Router 解析，配置/密钥
-	// 变更经 30s TTL 对运行中任务生效（与 planner/executor/evaluator 同口径）。
-	provider, err := a.router.For(ctx, a.complexity)
+	// provider 每次评估现取：从监察者的模型池选成员，配置/密钥变更经 30s TTL 对运行中任务生效
+	// （与 planner/executor/evaluator 同口径）。
+	provider, err := a.router.For(ctx, a.role)
 	if err != nil {
 		return fmt.Errorf("monitor: 获取 provider: %w", err)
 	}
 
-	// 配置 ReAct 运行
+	// 配置 ReAct 运行：本角色的调优参数只从底座的表里取
+	tuning := agentbase.TuningOf(constants.AgentCodeMonitor)
 	config := &runtime.ReActConfig{
-		Objective:             objective,
-		SystemPrompt:          systemPrompt,
-		LLMProvider:           provider,
-		MaxIterations:         a.maxIt, // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
-		Temperature:           0.3,     // 较低温度，确保稳定性
-		MessageModifierChain:  runtime.NewCompactionChain(a.contextBudget(ctx), constants.AgentCodeMonitor, a.distiller, a.compactionTimeouts),
-		ToolOutputWindowBytes: a.toolOutputWindowBytes,
-		// 监察链路按「工具+参数」指纹拦截原地打转（连续工具失败止损由 runtime 内置）。
-		MiddlewareChain: runtime.NewMiddlewareChain(
-			runtime.NewLoopDetectionMiddleware(4, 5), // 滑动窗口内同一「工具+参数」重复 4 次 / 5 次相似思考
-		),
+		Objective:                  objective,
+		SystemPrompt:               systemPrompt,
+		LLMProvider:                provider,
+		MaxIterations:              a.maxIt, // 迭代上限 = agent.max_iterations（配置即事实；0=不设限）
+		MaxConsecutiveToolFailures: tuning.MaxToolFailures,
+		Temperature:                tuning.Temperature,
+		MessageModifierChain:       runtime.NewCompactionChain(agentbase.ContextBudget(provider, a.contextRatio, a.logger), constants.AgentCodeMonitor, a.distiller, a.compactionTimeouts),
+		ToolOutputWindowBytes:      a.toolOutputWindowBytes,
+		MiddlewareChain:            tuning.LoopDetection(),
 
 		OnIteration: func(iteration int, status runtime.IterationStatus) {
 			a.logger.Info().
@@ -327,7 +311,7 @@ func (a *Agent) evaluate(ctx context.Context, reviewReasons []string) error {
 	// 每轮评估一份所见记录：决策只能基于本轮经 task_survey 看到的态势
 	// 本轮的工具过程事件与终稿带同一个轮次标识
 	ctx = reasoning.BeginRound(ctx)
-	result, err := a.reactRuntime.Run(withSeenSurface(planner.WithTaskID(ctx, a.taskID)), config)
+	result, err := a.reactRuntime.Run(withSeenSurface(graphtools.WithTaskID(ctx, a.taskID)), config)
 	if err != nil {
 		return fmt.Errorf("ReAct runtime execution: %w", err)
 	}
@@ -358,16 +342,18 @@ func (a *Agent) buildEvaluationObjective(reviewReasons []string) string {
 	return b.String()
 }
 
-// buildSystemPrompt 组装监察 system prompt：章程 + 任务场景块（无场景时没有）+ 约束块（现取；
-// 没有约束时没有）。监察的决策经 decision_publish 工具调用发布，形状由工具 schema 约束，最终
-// 文本不被解析，因此没有需要随代码固定的输出契约。章程为空时返回空串让 ReAct.Run 报错
-// （自定义层在写入时已拒绝空章程，此处只是兜底）。
-func (a *Agent) buildSystemPrompt(ctx context.Context) (string, error) {
-	charter := strings.TrimSpace(a.charter)
-	if charter == "" {
-		return "", nil
-	}
-	return constraint.Append(ctx, scenario.Append(charter, a.scenario), a.constraints)
+// buildSystemPrompt 组装监察者的系统提示词（统一顺序与字节预算见 agentbase.SystemPrompt）：章程 +
+// 输出契约（contract 为空即没有）+ 场景 + 约束（现取）。定时巡查没有输出契约：决策经
+// decision_publish 工具调用发布，形状由工具 schema 约束，最终文本不被解析；复核收尾时契约是
+// monitor/contract。监察者只读图面，不发会作用到外部的调用，不拼审批规则与驳回清单。章程为空时
+// 返回空串让 ReAct.Run 报错（自定义层在写入时已拒绝空章程，此处只是兜底）。
+func (a *Agent) buildSystemPrompt(ctx context.Context, contract string) (string, error) {
+	return agentbase.SystemPrompt{
+		Charter:     a.charter,
+		Contract:    contract,
+		Scenario:    a.scenario,
+		Constraints: a.constraints,
+	}.Build(ctx)
 }
 
 // ============================================

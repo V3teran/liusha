@@ -3,9 +3,11 @@
 //	GET  /healthz              健康检查（无需令牌）
 //	POST /exec                 以配置的 POSIX shell 执行一条命令（$OUTPUT_DIR 产物作为附件返回）
 //	GET  /tools                工具清单中各 CLI 工具与浏览器能力的安装状态
-//	POST /tasks/{id}/release   结束任务遗留的全部进程组与浏览器会话（请求方的 run 已被接手时不动）
+//	POST /tasks/{id}/release   结束任务遗留的全部进程组、浏览器会话与隧道（请求方的 run 已被接手时不动）
+//	CONNECT <host:port>        打通到目标的隧道：发往目标的流量从沙盒出去（见 tunnel.go）
+//	/files/*                   任务文件的读写（api 的文件面经它，见 files.go）
 //
-// /exec 与释放都以 run 的名义发出（run ID 与序号必填），沙盒按序号给每个任务立栅栏（见 fence.go）。
+// /exec、隧道与释放都以 run 的名义发出（run ID 与序号必填），沙盒按序号给每个任务立栅栏（见 fence.go）。
 //
 // 除 /healthz 外都要求 Authorization: Bearer <令牌>。
 //
@@ -57,6 +59,8 @@ type Config struct {
 	// ViewportWidth/Height 是浏览器视口尺寸。
 	ViewportWidth  int
 	ViewportHeight int
+	// Listener 是这台沙盒的对外可达性（监听段与回连地址），随盘点接口报告给 runner。
+	Listener sandbox.Listener
 }
 
 // Server 是沙盒服务。
@@ -70,6 +74,10 @@ type Server struct {
 	browsers *browserServices
 	// taskLocks 串行化同一任务的 run 栅栏推进与释放（见 fence.go）。
 	taskLocks *taskLocks
+	// tunnels 是开着的隧道，任务释放时断开该任务的（见 tunnel.go）。
+	tunnels *tunnelSet
+	// files 是任务文件接口用的工作区（见 files.go）。
+	files fileStore
 	// browsersPath 是本机已装浏览器内核的位置：命令的 HOME 指向任务状态目录，按 HOME 推算
 	// 的缺省位置会漂到每个任务各一份（每个任务重新下载内核）。沙盒按自身环境解析后显式注入。
 	browsersPath string
@@ -85,23 +93,35 @@ func New(cfg Config) *Server {
 		local:        localAPI{key: newLocalKey()},
 		browsers:     newBrowserServices(),
 		taskLocks:    newTaskLocks(),
+		tunnels:      newTunnelSet(),
 	}
 	s.inventory = newInventoryCache(s.probeInventory)
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.Handle("POST /exec", s.requireToken(http.HandlerFunc(s.handleExec)))
 	s.mux.Handle("GET /tools", s.requireToken(http.HandlerFunc(s.handleTools)))
 	s.mux.Handle("POST /tasks/{id}/release", s.requireToken(http.HandlerFunc(s.handleRelease)))
+	s.routeFiles()
 	return s
 }
 
-// Handler 返回 HTTP 处理器（测试与自定义 http.Server 用）。
-func (s *Server) Handler() http.Handler { return s.mux }
+// Handler 返回 HTTP 处理器（测试与自定义 http.Server 用）。CONNECT 没有路径，不经路由表：
+// 带令牌的转去打隧道。
+func (s *Server) Handler() http.Handler {
+	tunnel := s.requireToken(http.HandlerFunc(s.handleTunnel))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			tunnel.ServeHTTP(w, r)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
+}
 
 // ListenAndServe 监听 addr 与本机接口直到 ctx 取消，然后优雅关闭（10s 超时）。
 //
 // 不设 ReadTimeout/WriteTimeout：命令可长达数十分钟，HTTP 同步长连接由调用方按命令超时兜底。
 func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
-	servers := []*http.Server{{Addr: addr, Handler: s.mux, ReadHeaderTimeout: 10 * time.Second}}
+	servers := []*http.Server{{Addr: addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}}
 	listeners := []net.Listener{nil}
 	// 本机接口先于主服务就绪：命令环境里要带上它的地址。
 	ln, err := listenLocal()
@@ -136,6 +156,8 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 			runErr = fmt.Errorf("graceful shutdown: %w", err)
 		}
 	}
+	// 隧道是接管了的连接，http.Server 的关闭管不到它们
+	s.tunnels.closeAll()
 	return runErr
 }
 
@@ -176,10 +198,15 @@ func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inv.ProtocolVersion = sandbox.ProtocolVersion
+	inv.WorkspaceDir = sandbox.AgentPath(s.cfg.WorkspaceDir)
+	inv.Listener = s.cfg.Listener
 	writeJSON(w, http.StatusOK, inv)
 }
 
-// writeError 写 plain text 错误响应。
+// writeError 写 plain text 错误响应。响应体只由服务端自己的错误文本拼成（不带请求输入），
+// Content-Type 是 text/plain，不当作能被渲染的 HTML。
+//
+//nolint:gosec // G705：响应体是 text/plain 的服务端消息，不是 HTML
 func writeError(w http.ResponseWriter, code int, format string, args ...any) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(code)

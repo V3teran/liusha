@@ -61,7 +61,7 @@ func (st TaskStats) AwaitsPlanner() bool {
 
 // OnlyAwaitingApproval 报告图上是否只剩等人批准的事：有待批准的动作或假设，此外什么都不剩——
 // 没有别的角色在推进的工作，也没有等规划者交代的线索与方向。这时智能体无事可做，继续占着一轮
-// 运行只是空等——规划者据此结束本轮运行（停驻），恢复监控据此不重投；人的决定再把任务唤醒。
+// 运行只是空等——指挥者据此结束本轮运行（停驻），守夜者据此不重投；人的决定再把任务唤醒。
 // 两处用同一个判定。还有线索或方向没交代时不停驻：那是规划者现在就能做的事。
 func (st TaskStats) OnlyAwaitingApproval() bool {
 	return st.AwaitingActions+st.AwaitingHypotheses > 0 && !st.Advancing() &&
@@ -100,7 +100,10 @@ func (s *Store) Stats(ctx context.Context, taskID string) (TaskStats, error) {
 		case n.IsObservation():
 			observations = append(observations, *n)
 			switch {
-			case n.HasVerificationStatus(VerificationPending):
+			case n.HasVerificationStatus(VerificationPending),
+				n.HasVerificationStatus(VerificationVerifying):
+				// verifying 是评估者已领走、正在验证的假设：指挥者等它落定，
+				// 不能在判定进行中按「无在途假设」提前收尾。
 				st.PendingHypotheses++
 			case n.HasVerificationStatus(VerificationAwaitingApproval):
 				st.AwaitingHypotheses++

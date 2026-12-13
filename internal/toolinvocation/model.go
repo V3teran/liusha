@@ -5,7 +5,7 @@
 // llm_invocation.result jsonb 里分离独立成表，让"sqlmap 跑了几次 / 平均耗时 / 成功率"这类
 // 聚合查询直接 SQL 可达，不必扫 jsonb。
 //
-// 写路径：认知循环的工具调用拦截器（cognition/telemetry.go 的 toolRecordInterceptor）在每次工具调用后 Append。
+// 写路径：认知循环的工具调用拦截器（conductor/telemetry.go 的 toolRecordInterceptor）在每次工具调用后 Append。
 // 读路径：智能体列出、按编号读某一次调用的完整输出（invocation_read 工具；能读到的限于读的一方
 // 自己也能用的工具的调用，见 Scope）；api 按任务合计用量。
 package toolinvocation

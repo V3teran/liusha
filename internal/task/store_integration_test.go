@@ -37,7 +37,7 @@ func TestCreateAndSummary(t *testing.T) {
 
 	asg := mkAssignment(t, assignments, ctx)
 	for _, brief := range []string{"对 http://a.example.com 做存活探测", "对 http://b.example.com 做存活探测"} {
-		if _, err := tasks.Create(ctx, NewParams{AssignmentID: asg, Goal: brief}); err != nil {
+		if _, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: brief}); err != nil {
 			t.Fatalf("create task: %v", err)
 		}
 	}
@@ -94,7 +94,7 @@ func TestStatusTransitions(t *testing.T) {
 	ctx := context.Background()
 
 	asg := mkAssignment(t, assignments, ctx)
-	tk, err := tasks.Create(ctx, NewParams{AssignmentID: asg, Goal: "对 http://c.example.com 做存活探测"})
+	tk, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: "对 http://c.example.com 做存活探测"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestListFilteredSearchAndSource(t *testing.T) {
 	ctx := context.Background()
 
 	asg := mkAssignment(t, assignments, ctx)
-	if _, err := tasks.Create(ctx, NewParams{AssignmentID: asg, Goal: "分析 10.0.0.1 的代理流量"}); err != nil {
+	if _, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: "分析 10.0.0.1 的代理流量"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -170,11 +170,11 @@ func TestSummaryScheduleLink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("建定时批次: %v", err)
 	}
-	scheduled, err := tasks.Create(ctx, NewParams{AssignmentID: asg.ID, Goal: "b"})
+	scheduled, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg.ID, Goal: "b"})
 	if err != nil {
 		t.Fatalf("建任务: %v", err)
 	}
-	plain, err := tasks.Create(ctx, NewParams{AssignmentID: mkAssignment(t, assignments, ctx), Goal: "p"})
+	plain, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: mkAssignment(t, assignments, ctx), Goal: "p"})
 	if err != nil {
 		t.Fatalf("建普通任务: %v", err)
 	}
@@ -214,7 +214,7 @@ func TestListFilteredSearchByBatchTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, goal := range []string{"扫描 http://a.test", "扫描 http://b.test"} {
-		if _, err := tasks.Create(ctx, NewParams{AssignmentID: asg.ID, Goal: goal}); err != nil {
+		if _, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg.ID, Goal: goal}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -241,11 +241,11 @@ func TestListFilteredScope(t *testing.T) {
 	tasks, assignments := newStores(t)
 	ctx := context.Background()
 	asg := mkAssignment(t, assignments, ctx)
-	first, err := tasks.Create(ctx, NewParams{AssignmentID: asg, Goal: "扫描 http://a.test"})
+	first, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: "扫描 http://a.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := tasks.Create(ctx, NewParams{AssignmentID: asg, Goal: "扫描 http://b.test"})
+	second, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: "扫描 http://b.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestListFilteredSearchIsLiteral(t *testing.T) {
 	ctx := context.Background()
 	asg := mkAssignment(t, assignments, ctx)
 	for _, goal := range []string{"测试 user_id 参数", "测试 userXid 参数", "折扣 100% 的接口"} {
-		if _, err := tasks.Create(ctx, NewParams{AssignmentID: asg, Goal: goal}); err != nil {
+		if _, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: goal}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -315,7 +315,7 @@ func TestDirectoryLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := tasks.Create(ctx, NewParams{AssignmentID: titled.ID, Goal: "首个任务的目标"})
+	first, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: titled.ID, Goal: "首个任务的目标"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,11 +342,11 @@ func TestSummaryFindingsBySeverity(t *testing.T) {
 	tasks, assignments := NewStore(pool), assignment.NewStore(pool)
 	ctx := context.Background()
 	asg := mkAssignment(t, assignments, ctx)
-	withFindings, err := tasks.Create(ctx, NewParams{AssignmentID: asg, Goal: "有发现的目标"})
+	withFindings, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: "有发现的目标"})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	bare, err := tasks.Create(ctx, NewParams{AssignmentID: asg, Goal: "没有发现的目标"})
+	bare, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: "没有发现的目标"})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}

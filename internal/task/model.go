@@ -25,8 +25,8 @@ import (
 type Status string
 
 // Task 状态机：active（进行中）→ completed（planner run 自然跑完）
-// 或 aborted（用户停止 / run 超时 / 执行出错 / 恢复监控重投达上限 / 代理任务无流量可领）。
-// runner 停机中断不是终态：任务保持 active，由恢复监控以新 run 续跑。暂停是 active 的
+// 或 aborted（用户停止 / run 超时 / 执行出错 / 守夜者重投达上限 / 代理任务无流量可领）。
+// runner 停机中断不是终态：任务保持 active，由守夜者以新 run 续跑。暂停是 active 的
 // 子状态（paused 标记），不改 status。
 const (
 	StatusActive    Status = "active"
@@ -78,6 +78,9 @@ type Task struct {
 	Ending       Ending    // 结束原因（见 Ending）；进行中为空
 	EndingNote   string    // 结束原因的说明（给人看的细节）；进行中为空
 	Scenario     *Scenario // 建任务时的场景快照（nil = 无场景）；建后不改
+	// Sandbox 是任务所属的沙盒（配置 sandboxes 里的名字）：建立时挑定，此后不变——命令、浏览器、
+	// 发往目标的流量与任务文件都只在这一台上；那台不在了不迁移。
+	Sandbox string
 }
 
 // Scenario 是建任务时冻结到任务行的场景（code + 当时的名称与正文）：每个 run 都读它，
@@ -110,6 +113,9 @@ type NewParams struct {
 	AssignmentID string
 	Goal         string
 	Scenario     *Scenario
+	// Sandbox 是任务所属的沙盒，必填（下发方经 Store.PickSandbox 挑定）：附件要在任务建立之前落到
+	// 它的盘上。
+	Sandbox string
 }
 
 // MaxGoalRunes 是任务目标的长度契约。目标逐字进 executor 与 planner 的提示词，压缩机制

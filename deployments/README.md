@@ -60,9 +60,9 @@ liusha 是一个程序，组件是它的子命令：`api`（控制台与 API）�
 `code_search`）接入，密钥都加密保存在数据库（检索模型不配则知识库只做字面检索；没有接入搜索服务时
 对应的检索工具不可用）。
 
-**数据目录**（`data_dir`）是持久数据的根：`workspace/`（任务工作区）、`logs/`（日志）、`certs/`
-（代理的根证书与私钥）都在其下。单镜像与多镜像的数据库数据也放在同一目录
-（`pg/`、`postgres/`、`redis/`）。
+**数据目录**（`data_dir`）是持久数据的根：`workspace/`（任务工作区，沙盒读写）、`staging/`（附件
+暂存，任务建立之前上传的文件在这里，建好时搬进任务所属沙盒）、`logs/`（日志）、`certs/`（代理的根
+证书与私钥）都在其下。单镜像与多镜像的数据库数据也放在同一目录（`pg/`、`postgres/`、`redis/`）。
 
 ## 代理
 
@@ -83,20 +83,37 @@ liusha 是一个程序，组件是它的子命令：`api`（控制台与 API）�
 
 ## 沙盒
 
-runner 的工具命令都经沙盒服务执行（`sandbox.url` + `sandbox.token`）。沙盒按任务分目录
-（`<工作区>/<批次>/<任务>/`），任务的一次运行结束时结束它遗留的进程与浏览器会话。
+runner 的工具命令、发往目标的请求与任务文件都经沙盒服务执行（沙盒池 `sandboxes` +
+`sandbox.token`）。沙盒按任务分目录（`<工作区>/<批次>/<任务>/`），任务的一次运行结束时结束它遗留
+的进程、浏览器会话与隧道。
 
+- **沙盒池**：`config.yaml` 的 `sandboxes` 是「名字 → 访问地址」。任务建立时挑进行中任务最少的
+  一台钉上，此后命令、浏览器、发往目标的流量与任务文件都只在那一台上面；那台不在了任务不迁移，
+  以「沙盒不在沙盒池配置里」明确失败（进程、浏览器登录态、文件都在它上面，换一台等于从头再来）。
+  池里的名字都列在 `config.yaml` 里，每台的地址可用 `LIUSHA_SANDBOXES_<名字大写下划线>` 覆盖
+  （环境变量只覆盖已列出的名字，不新增）。升级前建立的任务钉在 `main` 上：
+  只有一台沙盒时请保留 `main` 这个名字。
+- **任务文件**：文件页、附件落位经沙盒的文件接口读写任务所属的那一台（api 不再直接碰任何沙盒
+  的盘，多镜像部署不必再把工作区目录同时挂进 api）；任务建立之前上传的附件暂存在 api 的
+  `staging/`（`data_dir` 下），任务建好时整批搬进它所属沙盒的 inbox。某台沙盒连不上时文件树
+  照常给出其余各台的，页面点名缺的是哪台。
 - **工具**：工具页标出沙盒未安装的工具，智能体的工具名单里「已允许 · 未安装」的工具运行时
-  不可用，装上后自动生效。二进制部署时工具就是本机安装的那些。
+  不可用，装上后自动生效。工具页按池的公共能力显示（一项工具要每台都装了才算可用，任务可能落在
+  任何一台上）；一个任务实际能用哪些工具，按它自己那台沙盒的安装情况定——所以可以只在一部分
+  沙盒上装某些工具。二进制部署时工具就是本机安装的那些。
 - **浏览器**：`browser_drive` 需要装了 browser-use 0.13.x（1.0 起接口不兼容）的 Python
   （`sandbox.browser_python`，沙盒镜像里已配好）。不可用时工具页会说明缺什么。
-- **工作区**：api（文件页、附件）与沙盒必须看到同一目录、同一绝对路径（`<data_dir>/workspace`）。
-  多镜像部署以同一路径挂进两个容器。
+- **出口**：`http_request` 与评估者的机器复现发往目标的请求也从任务所属的沙盒出去（沙盒打通到
+  目标的 TCP 隧道），不从 runner 的机器直连。于是一个任务的全部流量来源一致，也只有沙盒需要能
+  到达目标——runner 所在机器的出网规则不必为测试目标开口子。沙盒连不上目标时任务看到的是
+  「沙盒连不上目标」，与「沙盒本身不可用」分开报。
 - **回连**：反弹 shell / 代理 / payload 托管只绑对外监听段中的端口：二进制取 `config.yaml` 的
   `sandbox.listener_ports`；单镜像与多镜像要按它发布同号端口，在 `.env` 里写定
   `LIUSHA_SANDBOX_LISTENER_PORTS`（同一个配置键，覆盖 `config.yaml`）。
   `sandbox.callback_host`（`config.yaml`）是目标用来回连的地址；容器里探测不到宿主地址，容器部署
   需要回连时必须填写，并放行该端口段。
+- **协议版本**：主程序与沙盒镜像的协议版本必须一致（`sandbox.ProtocolVersion`，沙盒经盘点接口
+  报告）。升级主程序后要重建沙盒镜像；不一致时任务以「需重建沙盒镜像」结束，不悄悄降级。
 - 沙盒执行 agent 编写的任意命令（root 运行）：命令环境里没有 liusha 的密钥（`LIUSHA_` 开头的变量与
   数据库密码都不传给命令），沙盒令牌也不会交给命令；但命令能访问沙盒所在机器上的一切。多镜像部署时
   沙盒是独立容器，只挂载任务工作区与日志；二进制与单镜像部署时沙盒与平台同机（同容器），命令可以读到
@@ -249,15 +266,37 @@ docker compose up -d --build
 ```
 
 配置文件与数据都在 `LIUSHA_DATA_DIR`（缺省 `~/data/liusha`）下：`config.yaml`、postgres、redis、
-workspace、logs、certs。`config.yaml` 挂成各 liusha 容器的 `/data/config.yaml`（只读），编辑宿主上的
+workspace、staging、logs、certs。`config.yaml` 挂成各 liusha 容器的 `/data/config.yaml`（只读），编辑宿主上的
 文件后 `docker compose restart` 生效；跨版本升级用 `docker compose up -d --build`——沙盒镜像里的程序要
 随主程序一起换成新版，旧沙盒镜像读不了键有增删改名的新配置文件。文件不存在时 `docker compose up` 直接
 报错。沙盒镜像的 Kali 底座按摘要固定（`deployments/sandbox/Dockerfile`），升级时的重建只重编程序，
 不重装工具；要跟进新的 Kali，把 `FROM` 的摘要换成 `docker buildx imagetools inspect
 kalilinux/kali-rolling:latest` 给出的 Digest，随后一次构建会重装全部工具。数据目录在各容器里
-就是 `LIUSHA_DATA_DIR` 这个宿主路径（workspace / logs / certs 以同一路径挂载）。宿主端口：控制台 50080、
-代理 58588；沙盒 58591、PostgreSQL 55432、Redis 56379 只绑回环（供宿主上运行的开发进程访问）。改端口、
-镜像等可选项见 `.env.example`。
+就是 `LIUSHA_DATA_DIR` 这个宿主路径（workspace / logs / certs 以同一路径挂载；api 不再需要
+workspace —— 任务文件由沙盒经文件接口交给它）。宿主端口：控制台 50080、代理 58588；沙盒 58591、
+PostgreSQL 55432、Redis 56379 只绑回环（供宿主上运行的开发进程访问）。改端口、镜像等可选项见
+`.env.example`。要加第二台沙盒：另起一个 `liusha-sandbox:local` 服务（用同一份 `config.yaml` 挂载、
+同一个 `LIUSHA_SANDBOX_TOKEN`），在 `config.yaml` 的 `sandboxes` 里加上名字，再在 compose 里给 api 与
+runner 加一条 `LIUSHA_SANDBOXES_<名字大写下划线>=http://<服务名>:8591`，任务即成池分配。
+
+## 多副本
+
+runner 与 api 都可以起多份，任务与请求按需摊到各份上。跑多份时要知道的几件事：
+
+- **单实例的活只跑一份**：守夜者（僵尸 run 回收、搁浅任务重投）、留存清扫、知识库向量补齐、
+  会话身份清扫、补交付，以及 api 的定时下发调度器。多份同时跑会重复删同一批行、重复向量化
+  同一批条目、两个判定方互相抢着处置同一个任务。这些由 PostgreSQL 的会话级咨询锁选出一个
+  进程来跑（`internal/leader`）：连接断了锁自动释放，在任的进程退出或断网时，剩下的副本
+  在十几秒内接手。不需要任何额外配置。
+- **账户在途名额是共用的**：同一账号在各副本上同时在途的请求数合起来不超过「模型」页上
+  该 provider 行的并发上限（计数在 Redis，租约按调用截止时间过期）。所以 `runner.concurrency`
+  是**每个副本**的值：起两个副本时把每个调到一半，总额才不会超出账户额度。
+- **在同一台机器上跑多个 runner 也可以**：asynq 按队列分任务，同一任务的同一轮 run 只会
+  在一个进程里执行（`agent_run` 上的部分唯一索引兜底）。开发时想多副本，分别用不同的
+  `LIUSHA_RUNNER_LISTEN_ADDR` 与 `LIUSHA_RUNNER_URL` 起两个进程即可。
+- 多镜像里给 runner 起多个副本：复制 compose 里的 runner 服务（改 container_name），各自的
+  `runner.listen_addr` 相同也没关系（各在自己的容器里）。`runner.url` 是沙盒把浏览器流量回灌
+  的地址：多副本时让它指向其中一个副本的服务名（由一个副本接收回灌），或另配负载均衡。
 
 ## 本地开发
 
@@ -272,6 +311,29 @@ make dev-down             # 收工（-v 清数据）
 
 宿主上的组件由 `scripts/dev/env.sh` 按 `.env` 拼出连接串，经宿主端口访问容器；runner 经
 `127.0.0.1:58591` 调用容器里的沙盒，沙盒的浏览器流量回灌到 `host.docker.internal:8590`。
+
+## 从 0.21 升级
+
+`config.yaml` 与 `.env` 各有一处要改，数据库迁移在启动时自动执行。
+
+- **沙盒地址从 `sandbox.url` 改成沙盒池 `sandboxes`。** 一个键换成一段「名字 → 地址」：原来的
+  `sandbox.url: http://…:8591` 改为
+
+  ```yaml
+  sandboxes:
+    main: http://…:8591
+  ```
+
+  名字必须留 `main`（升级前建立的任务都钉在它上面）。`.env` 里的 `LIUSHA_SANDBOX_URL` 换成
+  `LIUSHA_SANDBOXES_MAIN`；多镜像的 `compose.yaml` 已按新键写好，自己维护 compose 的照改。
+- **多副本不再需要自己加 leader 选举**：定时调度器与各类清扫由 `internal/leader` 自动选一个
+  进程跑（见「多副本」）。
+- **沙盒镜像必须重建。** 沙盒协议升到第 3 版（发往目标的流量改从沙盒出去、新增文件接口），旧沙盒镜像
+  与主程序对不上，任务会以「需重建沙盒镜像」结束。`docker compose up -d --build` 或
+  `docker build -t liusha-sandbox:local -f deployments/sandbox/Dockerfile .`。
+- **多镜像的 api 不再挂工作区。** 任务文件改由 api 经沙盒的文件接口读写，`compose.yaml` 里 api 的
+  `workspace` 挂载已去掉（附件暂存改在 api 自己的 `staging/`）；自己维护 compose 的可以照删。
+  沙盒仍要挂 workspace。
 
 ## 从 0.20 升级
 
@@ -503,10 +565,13 @@ runner 与沙盒之间的协议变了：命令与释放都带上 run 的序号�
 
   | 段 | 键 | 缺省 |
   |---|---|---|
-  | `llm` | `account_concurrency` | 4 |
   | `runner` | `action_parallelism` / `verification_parallelism` / `monitor_interval_seconds` | 4 / 4 / 360 |
   | `runtime`（新段） | `step_tool_timeout_seconds` / `run_tail_bytes` / `tool_output_tail_bytes` | 1800 / 8192 / 32768 |
   | `compaction`（新段） | `planner_context_ratio` / `executor_context_ratio` / `evaluator_context_ratio` / `monitor_context_ratio` | 0.6 / 0.5 / 0.5 / 0.5 |
+
+- 删除的键（写了会因不认识而拒绝启动）：`llm.account_concurrency`。账号并发上限移到了每个
+  provider 行的 `concurrency` 列（「模型」页编辑，缺省 4），旧配置文件里的 `llm.account_concurrency`
+  一行必须删掉。如需调整上限，在「模型」页该 provider 行改写��可。
 
 - 改名的键（写在 `config.yaml` 里或用 `LIUSHA_<键>` 覆盖的都要改）：
 
@@ -517,8 +582,8 @@ runner 与沙盒之间的协议变了：命令与释放都带上 run 的序号�
 - `runner.run_recovery_timeout_seconds` 不得小于 90（缺省由 360 改为 120）：判定一轮 run 是否还在
   被推进，现在看它的存活心跳而不是调用记录，阈值跟着心跳的粒度定。此前设得更小的部署须调高。
 - `runner.concurrency` 的出厂值由 10 改为 3：已有部署保持配置文件里的值不变。只有一个模型账户又常
-  同时跑多个任务的，建议调成 `llm.account_concurrency` 的四分之三左右（缺省账户配 3）——任务再多，
-  模型账户的吞吐不会变，多出来的只是在排队后放弃、从头重做。
+  同时跑多个任务的，建议调成账户在途上限（provider 行的 `concurrency` 列，缺省 4）的四分之三左右
+  （缺省账户配 3）——任务再多，模型账户的吞吐不会变，多出来的只是在排队后放弃、从头重做。
 - 控制台「系统」页里的旋钮（运行时、会话历史压缩）出厂值现在取自 `config.yaml` 的 `runtime`、
   `compaction` 两段；页面上已有的自定义继续生效，不受影响。
 

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
@@ -104,7 +105,7 @@ func TestHTTPRequestAndRecipeSameOperation(t *testing.T) {
 	call, err := newHTTPRequestTool(Deps{}).Operations(json.RawMessage(
 		`{"url":"http://127.0.0.1/api/users/1","method":"delete","headers":{"Cookie":"sid=a","X-Csrf":"t"},"body":"confirm=1","identity":""}`))
 	require.NoError(t, err)
-	recipe, err := httprepro.NewReplayer().Operations(json.RawMessage(`{"kind":"http","recipe":{"request":
+	recipe, err := httprepro.NewReplayer(http.DefaultClient).Operations(json.RawMessage(`{"kind":"http","recipe":{"request":
 		{"method":"DELETE","url":"http://127.0.0.1/api/users/1","headers":{"Cookie":"sid=b","x-csrf":"t"},"body":"confirm=1"}},
 		"assert":{"status_code":200}}`))
 	require.NoError(t, err)

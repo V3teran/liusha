@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/V3teran/liusha/internal/agentbase"
 	"github.com/V3teran/liusha/internal/constants"
 	executorcontract "github.com/V3teran/liusha/internal/executor/contract"
 	"github.com/V3teran/liusha/internal/repro"
@@ -21,7 +22,6 @@ import (
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
-	"github.com/V3teran/liusha/internal/scenario"
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/tools/manifest"
 )
@@ -36,7 +36,7 @@ type Engine struct {
 	skills                []*skill.Card                           // Tier 1 skill 索引（agent.skills 声明，正文按需 skill_read)
 	charter               string                                  // 角色章程（生效值：出厂叠加用户自定义）
 	scenario              string                                  // 任务场景块（scenario.Render；空 = 无场景）
-	complexity            llm.Complexity                          // LLM 档位（agent 生效配置的 complexity；唯一来源）
+	role                  llm.CallRole                            // 本角色的模型池键（固定为 executor，随调用带进 Router）
 	maxIt                 int                                     // ReAct 迭代上限（agent.max_iterations；0=不设限）
 	contextRatio          float64                                 // 上下文历史预算占 provider.context_window 的比例（0=压缩器内置兜底）
 	distiller             runtime.Distiller                       // 上下文压缩纪要蒸馏器（nil=压缩降级纯截断）
@@ -63,7 +63,6 @@ type EngineConfig struct {
 	Skills        []*skill.Card // agent.skills 声明的 skill 索引（Tier 1；渐进式加载的目录层）
 	Charter       string        // 角色章程（出厂值叠加用户自定义后的生效值）
 	Scenario      string        // 任务场景块（scenario.Render；空 = 无场景），拼在系统提示词末尾
-	Complexity    string        // LLM 档位（agent.complexity，simple|medium|complex；空回退 medium）
 	MaxIterations int           // ReAct 迭代上限（agent.max_iterations；0=不设限）
 	// ContextRatio 是上下文历史预算占 provider.context_window 的比例（系统配置
 	// compaction 组，任务开始时快照；0=压缩器内置兜底预算）。
@@ -110,7 +109,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		skills:                cfg.Skills,
 		charter:               cfg.Charter,
 		scenario:              cfg.Scenario,
-		complexity:            llm.ParseComplexity(cfg.Complexity),
+		role:                  llm.RoleExecutor,
 		maxIt:                 cfg.MaxIterations,
 		contextRatio:          cfg.ContextRatio,
 		distiller:             cfg.Distiller,
@@ -132,20 +131,6 @@ func reproOrSteps(r *repro.Registry) *repro.Registry {
 		return repro.NewRegistry()
 	}
 	return r
-}
-
-// contextBudget 解析历史 token 预算：比例 × 本角色路由 provider 的 context_window。
-// 比例未配置/读取失败返回 0——压缩器内置兜底预算接管（配置问题绝不阻断执行）。
-func (e *Engine) contextBudget(ctx context.Context) int {
-	if e.contextRatio <= 0 {
-		return 0
-	}
-	cw, err := e.router.ContextWindow(ctx, e.complexity)
-	if err != nil {
-		e.logger.Warn().Err(err).Msg("读取 context_window 失败，压缩预算用内置兜底")
-		return 0
-	}
-	return int(float64(cw) * e.contextRatio)
 }
 
 // Execute 执行一个 Action：观察落图（假设写入即待验证），返回产出档。
@@ -264,56 +249,58 @@ func outcomeOf(result *runtime.ReActResult, output *Output) Outcome {
 	}
 }
 
-// buildSystemPrompt 组装 executor system prompt：
-//
-//	章程（可自定义）+ 输出契约（executor/contract，与 ParseOutput 同改同测，不可自定义）
-//	+ 可用工具 / CLI 目录 / skill 索引（随 agent 配置装配）
-//	+ 任务场景块（scenario.Render，任务建立时快照；无场景时没有）
-//
-// 只放随 agent 配置与任务场景变化的内容，同一任务的所有动作共用一份，利于 provider 侧的前缀
-// 缓存（场景随任务变，放在最后）；每个动作的数据（指令、来源、复杂度、任务目标）在 objective
-// 里（actionObjective）。
-func (e *Engine) buildSystemPrompt(registered []registry.Tool) string {
-	charter := strings.TrimSpace(e.charter)
-	if charter == "" {
-		// 自定义层在写入时已拒绝空章程，此处只是兜底：返回空串让 ReAct.Run 报错。
-		e.logger.Error().Msg("executor 章程为空")
-		return ""
+// buildSystemPrompt 组装执行者的系统提示词（统一顺序与字节预算见 agentbase.SystemPrompt）：章程
+// （可自定义）+ 输出契约（executor/contract，与 ParseOutput 同改同测，不可自定义）+ 场景 + 约束
+// （现取）+ 审批规则与人驳回的操作 + 资源目录（可用工具、CLI 目录、技能索引）。规则块说的是哪些
+// 调用做之前要先问人：这一轮没有工具（人连动作一起否决的收尾一轮），就没有要过门的调用，规则与
+// 驳回清单都不拼。同一任务、同一配置下所有动作共用一份；每个动作的数据（指令、来源、复杂度、任务
+// 目标）在 objective 里（actionObjective）。
+func (e *Engine) buildSystemPrompt(ctx context.Context, registered []registry.Tool, ac *approvalContext) (string, error) {
+	sp := agentbase.SystemPrompt{
+		Charter:     e.charter,
+		Contract:    executorcontract.Render(e.repro),
+		Scenario:    e.scenario,
+		Constraints: e.constraints,
+		Resources:   e.resources(registered),
 	}
+	if ac != nil && len(registered) > 0 {
+		sp.Rules, sp.Rejected = ac.rules, ac.rejected
+	}
+	prompt, err := sp.Build(ctx)
+	if err == nil && prompt == "" {
+		// 自定义层在写入时已拒绝空章程，此处只是兜底：空串让 ReAct.Run 报错。
+		e.logger.Error().Msg("executor 章程为空")
+	}
+	return prompt, err
+}
 
+// resources 是执行者的资源目录：可用工具、CLI 目录（command_run 在场才列）、技能索引（skill_read
+// 在场且声明了技能才列）——工具不在场还列它的目录，模型只会徒劳调用。
+func (e *Engine) resources(registered []registry.Tool) string {
 	var b strings.Builder
-	b.WriteString(charter)
-	b.WriteString("\n\n")
-	b.WriteString(executorcontract.Render(e.repro))
-	b.WriteString("\n\n**可用工具**（只能用这些，其余名字不可用）：\n")
+	b.WriteString("**可用工具**（只能用这些，其余名字不可用）：\n")
 	if len(registered) == 0 {
 		b.WriteString("（无可用工具）\n")
+	}
+	has := func(name string) bool {
+		return slices.ContainsFunc(registered, func(t registry.Tool) bool { return t.Name() == name })
 	}
 	for _, t := range registered {
 		b.WriteString("- " + t.Name() + ": " + t.ShortDesc() + "\n")
 	}
-
-	// CLI 工具只能经 command_run 调用：它不在场就不列目录——人连动作一起否决的收尾一轮不装配工具，
-	// 白名单没放行 command_run 的运行也调不了；列了模型只能徒劳调用
-	if e.toolsManifest != nil && len(e.toolsManifest.Tools) > 0 && slices.ContainsFunc(registered, func(t registry.Tool) bool { return t.Name() == "command_run" }) {
+	if e.toolsManifest != nil && len(e.toolsManifest.Tools) > 0 && has("command_run") {
 		b.WriteString("\n")
 		b.WriteString(renderCLICatalog(e.toolsManifest.ByCategory(), e.toolsManifest))
 	} else {
 		e.logger.Warn().Msg("没有可用的 CLI 工具（cli_tools 未配置、为空，或 command_run 不在可用工具里）")
 	}
-
-	// Tier 1 skill 索引（渐进式加载：索引常驻 prompt，正文按需 skill_read）。仅在
-	// skill_read 实际注册进 ReAct（function_tools 白名单放行）且本 agent 声明了 skills 时
-	// 渲染——工具不在场还宣传手册入口，LLM 会徒劳调用。
-	for _, t := range registered {
-		if t.Name() == "skill_read" {
-			if idx := skill.RenderIndex(e.skills); idx != "" {
-				b.WriteString("\n" + idx)
-			}
-			break
+	// Tier 1 skill 索引（渐进式加载：索引常驻 prompt，正文按需 skill_read）
+	if has("skill_read") {
+		if idx := skill.RenderIndex(e.skills); idx != "" {
+			b.WriteString("\n" + idx)
 		}
 	}
-	return scenario.Append(b.String(), e.scenario)
+	return b.String()
 }
 
 // renderCLICatalog 把过滤后的 CLI 工具清单按类别渲染进 prompt。

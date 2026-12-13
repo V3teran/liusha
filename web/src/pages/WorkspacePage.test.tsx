@@ -58,13 +58,12 @@ function renderPage() {
 
 describe('WorkspacePage', () => {
   it('直接展示整棵文件结构（目录弱化行 + 文件行），默认最新任务在前', async () => {
-    mockedTree.mockImplementation(() => {
-      return Promise.resolve([
-        makeEntry('task-abc/', true),
-        makeEntry('task-abc/work/', true),
-        makeEntry('task-abc/work/poc.py'),
-      ])
-    })
+    mockedTree.mockImplementation(() =>
+      Promise.resolve({
+        entries: [makeEntry('task-abc/', true), makeEntry('task-abc/work/', true), makeEntry('task-abc/work/poc.py')],
+        unreachable: [],
+      }),
+    )
     renderPage()
 
     // 树行按组序渲染（React Query 二次渲染存在一帧数据空窗，断言一律重试式）
@@ -79,7 +78,7 @@ describe('WorkspacePage', () => {
   })
 
   it('点击文件打开编辑，保存直传字节（根相对路径）', async () => {
-    mockedTree.mockResolvedValue([makeEntry('task-abc/work/poc.py')])
+    mockedTree.mockResolvedValue({ entries: [makeEntry('task-abc/work/poc.py')], unreachable: [] })
     mockedFile.mockResolvedValue({
       path: 'task-abc/work/poc.py', binary: false, content: 'old', size: 3,
       truncated: false, mod_time: '2026-11-01T10:00:01Z',
@@ -100,7 +99,7 @@ describe('WorkspacePage', () => {
   })
 
   it('保存失败：提示失败原因并保留草稿供重试', async () => {
-    mockedTree.mockResolvedValue([makeEntry('task-abc/work/poc.py')])
+    mockedTree.mockResolvedValue({ entries: [makeEntry('task-abc/work/poc.py')], unreachable: [] })
     mockedFile.mockResolvedValue({
       path: 'task-abc/work/poc.py', binary: false, content: 'old', size: 3,
       truncated: false, mod_time: '2026-11-01T10:00:01Z',
@@ -118,7 +117,7 @@ describe('WorkspacePage', () => {
 
   // 读取失败不得落进可编辑的空白编辑器：在空白里输入并保存，会用一份用户从没见过的内容覆盖原文
   it('文件读取失败：显示可重试的错误，不给编辑器与保存', async () => {
-    mockedTree.mockResolvedValue([makeEntry('task-abc/work/poc.py')])
+    mockedTree.mockResolvedValue({ entries: [makeEntry('task-abc/work/poc.py')], unreachable: [] })
     mockedFile.mockReset()
     mockedFile.mockRejectedValueOnce(new Error('502 bad gateway'))
     mockedFile.mockResolvedValue({
@@ -138,7 +137,7 @@ describe('WorkspacePage', () => {
   })
 
   it('超大文件只读预览：无保存入口，不能编辑（避免用前段覆盖全文）', async () => {
-    mockedTree.mockResolvedValue([makeEntry('task-abc/out/big.log')])
+    mockedTree.mockResolvedValue({ entries: [makeEntry('task-abc/out/big.log')], unreachable: [] })
     mockedFile.mockResolvedValue({
       path: 'task-abc/out/big.log', binary: false, content: 'head-part', size: 9_000_000,
       truncated: true, mod_time: '2026-11-01T10:00:01Z',
@@ -153,12 +152,12 @@ describe('WorkspacePage', () => {
   })
 
   it('搜索过滤树（命中 + 祖先链），无匹配显示占位', async () => {
-    mockedTree.mockResolvedValue([
+    mockedTree.mockResolvedValue({ entries: [
       makeEntry('task-abc/', true),
       makeEntry('task-abc/work/', true),
       makeEntry('task-abc/work/poc.py'),
       makeEntry('task-xyz/', true),
-    ])
+    ], unreachable: [] })
     const user = userEvent.setup()
     renderPage()
 
@@ -170,13 +169,13 @@ describe('WorkspacePage', () => {
   })
 
   it('批次 / 任务目录显示接口给的名字，搜索也能按名字命中（看到该任务的文件）', async () => {
-    mockedTree.mockResolvedValue([
+    mockedTree.mockResolvedValue({ entries: [
       { ...makeEntry('a1/', true), label: '夜间复扫' },
       { ...makeEntry('a1/t1/', true), label: '测试商城 shop.local' },
       makeEntry('a1/t1/report.md'),
       { ...makeEntry('a1/t2/', true), label: '测试博客 blog.local' },
       makeEntry('a1/t2/notes.txt'),
-    ])
+    ], unreachable: [] })
     const user = userEvent.setup()
     renderPage()
 
@@ -187,7 +186,7 @@ describe('WorkspacePage', () => {
   })
 
   it('新建文件走独占创建、根相对路径（点按钮展开输入，确认提交）', async () => {
-    mockedTree.mockResolvedValue([])
+    mockedTree.mockResolvedValue({ entries: [], unreachable: [] })
     mockedPut.mockReset()
     mockedCreate.mockReset()
     mockedCreate.mockResolvedValue(undefined)
@@ -207,7 +206,7 @@ describe('WorkspacePage', () => {
   // 「新建」重名不得清空已有文件：不发覆盖写，就地提示重名，输入保留供改名
   it('新建文件重名：就地提示、不发覆盖写，原文件内容不变', async () => {
     const files: Record<string, string> = { 'task-abc/work/poc.py': 'original' }
-    mockedTree.mockResolvedValue([makeEntry('task-abc/work/poc.py')])
+    mockedTree.mockResolvedValue({ entries: [makeEntry('task-abc/work/poc.py')], unreachable: [] })
     mockedPut.mockReset()
     mockedPut.mockImplementation((p: string, data: Uint8Array) => {
       files[p] = new TextDecoder().decode(data)
@@ -238,7 +237,7 @@ describe('WorkspacePage', () => {
 
   // 展开目录、打开文件是树的主操作：键盘用户要能聚焦并激活它们，目录报告展开状态
   it('键盘：目录按钮带展开状态、Enter 折叠，文件按钮 Enter 打开', async () => {
-    mockedTree.mockResolvedValue([makeEntry('task-abc/', true), makeEntry('task-abc/poc.py')])
+    mockedTree.mockResolvedValue({ entries: [makeEntry('task-abc/', true), makeEntry('task-abc/poc.py')], unreachable: [] })
     mockedFile.mockResolvedValue({
       path: 'task-abc/poc.py', binary: false, content: 'body', size: 4,
       truncated: false, mod_time: '2026-11-01T10:00:01Z',
@@ -260,12 +259,12 @@ describe('WorkspacePage', () => {
   })
 
   it('点击目录折叠/展开子节点，折叠全部收起所有组', async () => {
-    mockedTree.mockResolvedValue([
+    mockedTree.mockResolvedValue({ entries: [
       makeEntry('task-abc/', true),
       makeEntry('task-abc/work/', true),
       makeEntry('task-abc/work/poc.py'),
       makeEntry('task-xyz/', true),
-    ])
+    ], unreachable: [] })
     const user = userEvent.setup()
     renderPage()
 
@@ -286,7 +285,7 @@ describe('WorkspacePage', () => {
   })
 
   it('删除走确认 + 根相对路径', async () => {
-    mockedTree.mockResolvedValue([makeEntry('task-abc/work/poc.py')])
+    mockedTree.mockResolvedValue({ entries: [makeEntry('task-abc/work/poc.py')], unreachable: [] })
     ;(deleteWorkspacePath as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(undefined)
     const user = userEvent.setup()
     renderPage()
@@ -301,7 +300,7 @@ describe('WorkspacePage', () => {
   })
 
   it('删掉正打开着的文件：不再重取它的内容（文件已经没了，重取只会换回 404）', async () => {
-    mockedTree.mockResolvedValue([makeEntry('task-abc/work/poc.py')])
+    mockedTree.mockResolvedValue({ entries: [makeEntry('task-abc/work/poc.py')], unreachable: [] })
     mockedFile.mockResolvedValue({
       path: 'task-abc/work/poc.py', binary: false, content: 'old', size: 3,
       truncated: false, mod_time: '2026-11-01T10:00:01Z',
@@ -319,5 +318,28 @@ describe('WorkspacePage', () => {
     await waitFor(() => expect(deleteWorkspacePath).toHaveBeenCalledWith('task-abc/work/poc.py'))
     await waitFor(() => expect(screen.queryByDisplayValue('old')).toBeNull())
     expect(mockedFile.mock.calls.length).toBe(reads + 1)
+  })
+
+  // 任务的文件在它所属的沙盒上，树是各台合并的：某台连不上时树照常给出其余各台的，页面点名
+  // 是哪台——不然看起来就像那台沙盒上的文件全没了。
+  it('连不上的沙盒点名提示，其余各台的文件照常列出', async () => {
+    mockedTree.mockResolvedValue({
+      entries: [makeEntry('task-abc/work/poc.py')],
+      unreachable: ['edge-2'],
+    })
+    renderPage()
+
+    expect(await screen.findByText('poc.py')).toBeTruthy()
+    const note = screen.getByRole('note')
+    expect(note.textContent).toContain('edge-2')
+    expect(note.textContent).toContain('暂缺')
+  })
+
+  it('沙盒都连得上时没有提示', async () => {
+    mockedTree.mockResolvedValue({ entries: [makeEntry('task-abc/work/poc.py')], unreachable: [] })
+    renderPage()
+
+    await screen.findByText('poc.py')
+    expect(screen.queryByRole('note')).toBeNull()
   })
 })

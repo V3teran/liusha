@@ -14,7 +14,6 @@ function detail(): AgentDetail {
     cli_tools: ['*'],
     skills: [],
     max_iterations: 50,
-    complexity: 'complex',
   }
   const { code: _c, name: _n, ...defaults } = agent
   return { agent, defaults, overrides: {}, contract: '' }
@@ -36,10 +35,11 @@ describe('agentsEditor', () => {
 
   it('rebaseDraft：恢复某项后以新基线为底，保留其它字段未保存的编辑', () => {
     const oldBase = draftOf(detail(), catalogs)
-    const draft = { ...oldBase, description: '编辑中', complexity: 'simple' }
-    const newBase = { ...oldBase, complexity: 'medium' }
-    const merged = rebaseDraft(oldBase, draft, newBase, 'complexity')
+    // 恢复的是 max_iterations，编辑的是调度摘要：恢复只替换被恢复的字段。
+    const draft = { ...oldBase, description: '编辑中', max_iterations: 33 }
+    const newBase = { ...oldBase, max_iterations: 100 }
+    const merged = rebaseDraft(oldBase, draft, newBase, 'max_iterations')
     expect(merged.description).toBe('编辑中')
-    expect(merged.complexity).toBe('medium')
+    expect(merged.max_iterations).toBe(100)
   })
 })

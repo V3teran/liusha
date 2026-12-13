@@ -39,12 +39,13 @@ const maxVerifyAttempts = 3
 // - 经 PromotionGate 复现门验证后晋升为 result 节点
 // - 发布 EventVerificationPassed/Refuted 事件
 //
-// 去重分两层：
-//   - 持久层：假设节点的验证状态（pending → confirmed/refuted）是验证
-//     进度的唯一事实源，进程重启后轮询按它圈定剩余工作，不重验已有结论的假设；
-//   - 进程层：verifying 集合防止并发轮询重复派发同一假设；verdicts
-//     表按验证键（假设+配方联合哈希）去重——LLM 重提同一假设的同一配方时
-//     沿用既有判定，不再烧 judge。
+// 去重都在图上：
+//   - 假设节点的验证状态（pending → verifying → confirmed/refuted/inconclusive）是验证进度的
+//     唯一事实源，进程重启后轮询按它圈定剩余工作，不重验已有结论的假设；
+//   - 可沿用的结论随标记写下验证键（claim_hash，假设+配方联合哈希），LLM 重提同一假设的
+//     同一配方时按键沿用既有判定，不再烧 judge——跨 run、跨重启都有效。
+//
+// 进程内只有 verifying 集合，防同一进程的轮询重复派发同一假设。
 type Agent struct {
 	taskID        string
 	agentRunID    string         // 本轮认知循环的 agent_run.id（模型调用归属）
@@ -64,21 +65,11 @@ type Agent struct {
 	// fatal 承接异步判定中的致命错误（模型配置错误），由 Run 返回终结任务（容量 1：只需首个）。
 	fatal chan error
 
-	// verifying 是在途假设集合（排队等并发名额与正在验证的），事件与轮询并发触发时先到先得。
-	// 验证 goroutine 结束时一定释放（含 panic）。不设过期：一次验证没有时长上限——它的长短由
-	// 判定的步数封顶，每一步的模型调用与工具调用各有超时，卡不死；按时长判「卡死」只会在慢而
-	// 正当的验证还在跑时再派一个工人从头验一遍（实测 41 次强制释放）。
+	// verifying 是进程内在途假设集合（排队等并发名额与正在验证的），防轮询重复派发同一假设。
+	// 持久占用以 ClaimHypothesis（pending→verifying）为准，进程重启后轮询查图确定剩余工作。
+	// 进程层和图层双重保护：进程内 map 防同一进程重复派发，图层 CAS 防多进程竞争。
 	verifyingMu sync.Mutex
 	verifying   map[string]struct{}
-
-	// verifyAttempts 记录各假设的验证失败次数（达上限后标记验证失败出圈）。
-	verifyAttemptsMu sync.Mutex
-	verifyAttempts   map[string]int
-
-	// verdicts 是验证键（假设+配方联合哈希）→ 既有判定的进程内去重表。
-	// 持久去重靠假设节点的验证状态流转；本表只省"同验证键重复进 judge"的钱。
-	verdictsMu sync.Mutex
-	verdicts   map[string]priorVerdict
 }
 
 // priorVerdict 是同验证键命中时沿用的既有结论：验证对象是"假设+配方"，
@@ -97,10 +88,19 @@ type priorVerdict struct {
 // 与读不到原因的证伪都不算定论——主张未被否定，规划者会安排重新取得后以
 // 同一配方重报，届时必须重新复现，沿用会让一次限流或宕机永久判死真实的主张。
 func (p priorVerdict) settled() bool {
-	if p.status == explorationgraph.VerificationConfirmed {
+	return reusable(p.status, p.refuteReason)
+}
+
+// reusable 是 priorVerdict.settled 的判据本体：落定时据它决定要不要在假设上写验证键
+// （claim_hash）——只有可沿用的结论才写，新 run 按键查到的就一定能沿用。
+func reusable(status explorationgraph.VerificationStatus, refuteReason string) bool {
+	if status == explorationgraph.VerificationConfirmed {
 		return true
 	}
-	switch p.refuteReason {
+	if status != explorationgraph.VerificationRefuted {
+		return false
+	}
+	switch refuteReason {
 	case RefuteClaimInvalid, RefuteAssertNotDiscriminative, RefuteInvalidRecipe:
 		return true
 	}
@@ -148,9 +148,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		maxConcurrent: cfg.MaxConcurrent,
 		pollInterval:  cfg.PollInterval,
 
-		verifying:      map[string]struct{}{},
-		verifyAttempts: map[string]int{},
-		verdicts:       map[string]priorVerdict{},
+		verifying: map[string]struct{}{},
 	}
 }
 
@@ -216,49 +214,94 @@ func (a *Agent) isVerifying(observationID string) bool {
 	return exists
 }
 
-// tryAcquire 尝试把假设标记为"验证中"。返回 false 表示已在途，跳过。
-func (a *Agent) tryAcquire(observationID string) bool {
+// tryAcquire 把假设抢占为验证中：先在进程内 map 占位防重入，再 CAS 写图（pending→verifying）。
+// 图层 CAS 冲突（已被另一进程先抢走）时清掉进程内占位并返回 false。
+// 图层写失败（节点不存在、临时故障）只告警，仍以进程内 map 为准继续——保持原有单进程语义。
+func (a *Agent) tryAcquire(ctx context.Context, observationID string) bool {
 	a.verifyingMu.Lock()
-	defer a.verifyingMu.Unlock()
 	if _, exists := a.verifying[observationID]; exists {
+		a.verifyingMu.Unlock()
 		return false
 	}
 	a.verifying[observationID] = struct{}{}
+	a.verifyingMu.Unlock()
+
+	if a.graph != nil {
+		ok, err := a.graph.ClaimHypothesis(ctx, a.taskID, observationID, a.agentRunID)
+		if err != nil {
+			// 写图失败（节点不存在于测试 / 临时故障）：以进程内 map 为准继续
+			a.logger.Debug().Err(err).Str("obs_id", observationID).Msg("ClaimHypothesis 写图失败，以进程内锁为准")
+			return true
+		}
+		if !ok {
+			// 被另一进程先抢走
+			a.verifyingMu.Lock()
+			delete(a.verifying, observationID)
+			a.verifyingMu.Unlock()
+			return false
+		}
+	}
 	return true
 }
 
-// release 解除"验证中"标记（判定落定或出错重试前调用）。
-func (a *Agent) release(observationID string) {
+// release 解除"验证中"标记（判定落定或出错重试前调用）。attempts 是交还后应记在节点上的
+// 累计失败次数（非失败路径传入 -1，视为 0）。总是尝试写图（verifying→pending）：成功路径
+// 时 SettleHypothesis 已将节点迁至终态，CAS 守卫不满足、写图静默落空，无副作用。
+func (a *Agent) release(ctx context.Context, observationID string, attempts int) {
 	a.verifyingMu.Lock()
-	defer a.verifyingMu.Unlock()
 	delete(a.verifying, observationID)
+	a.verifyingMu.Unlock()
+	if a.graph == nil {
+		return
+	}
+	if attempts < 0 {
+		attempts = 0
+	}
+	if _, err := a.graph.ReleaseHypothesis(ctx, a.taskID, observationID, a.agentRunID, attempts); err != nil {
+		a.logger.Warn().Err(err).Str("obs_id", observationID).Msg("ReleaseHypothesis 写图失败")
+	}
 }
 
-// pollAndVerify 圈定待验证假设（verification_status=pending）并逐个过复现门。
+// pollAndVerify 批量认领待验证假设（pending→verifying，原子）并逐个过复现门。
 //
 // evaluator 的管辖范围只有假设：事实是 executor 写入即终态的观察，出处即信任，
 // 无流转、无晋升、不消耗验证预算——planner 直接从图读取。result 节点因此只承载
 // 经判定坐实的主张，不承载事实。
 func (a *Agent) pollAndVerify(ctx context.Context, sem chan struct{}) error {
-	observations, err := a.graph.ListHypotheses(
-		ctx, a.taskID, explorationgraph.VerificationPending, pollBatchSize)
+	// ClaimPendingHypotheses 一次 UPDATE … FOR UPDATE SKIP LOCKED 把 pending→verifying，
+	// 避免多进程重复领取同一假设。
+	batchSize := a.maxConcurrent * 2
+	if batchSize < pollBatchSize {
+		batchSize = pollBatchSize
+	}
+	observations, err := a.graph.ClaimPendingHypotheses(ctx, a.taskID, a.agentRunID, batchSize)
 	if err != nil {
-		return fmt.Errorf("查询待验证 observation 失败: %w", err)
+		return fmt.Errorf("批量认领待验证假设失败: %w", err)
 	}
 
 	if len(observations) == 0 {
 		return nil
 	}
 
-	a.logger.Debug().Int("count", len(observations)).Msg("发现待验证 observation")
+	a.logger.Debug().Int("count", len(observations)).Msg("认领待验证 observation")
 
 	dispatched := 0
 	for _, obs := range observations {
-		// 在途假设先跳过：验证进行中时每轮重新解析只会重复告警（归一化失败的配方
-		// 曾每 5s 告警一次）。
-		if a.isVerifying(obs.ID) {
+		// 节点已由 ClaimPendingHypotheses 原子抢占（verifying），进程内 map 也需要登记
+		// 防止同一进程内的下一轮轮询重复派发。
+		a.verifyingMu.Lock()
+		already := false
+		if _, exists := a.verifying[obs.ID]; exists {
+			already = true
+		} else {
+			a.verifying[obs.ID] = struct{}{}
+		}
+		a.verifyingMu.Unlock()
+		if already {
+			// 已在进程内进行中，ClaimPendingHypotheses 不会选它（节点已是 verifying），不应到这里
 			continue
 		}
+
 		// 损坏的假设（content 非法、没有配方）永远无法验证：按配方缺陷一次出圈，
 		// 不能只告警跳过——待验证的假设阻止任务收敛。
 		claim, err := a.claimFromHypothesis(obs)
@@ -267,7 +310,7 @@ func (a *Agent) pollAndVerify(ctx context.Context, sem chan struct{}) error {
 			a.recordVerifyFailure(ctx, obs.ID, Claim{TaskID: a.taskID, NodeID: obs.ID}, err)
 			continue
 		}
-		if a.dispatchVerification(ctx, obs.ID, claim, sem) {
+		if a.dispatchVerificationClaimed(ctx, obs.ID, claim, sem) {
 			dispatched++
 		}
 	}
@@ -279,54 +322,34 @@ func (a *Agent) pollAndVerify(ctx context.Context, sem chan struct{}) error {
 	return nil
 }
 
-// dispatchVerification 异步验证单个假设（信号量控制并发，先到先得防重入）。
-// 返回是否启动了验证（false = 已在途，本次跳过）。
-func (a *Agent) dispatchVerification(ctx context.Context, observationID string, claim Claim, sem chan struct{}) bool {
-	if !a.tryAcquire(observationID) {
-		a.logger.Debug().
-			Str("observation_id", observationID).
-			Msg("observation 验证中，跳过并发触发")
-		return false
-	}
-
-	// 启动 goroutine，在其中获取信号量
+// dispatchVerificationClaimed 异步验证单个已抢占的假设（进程内 map 已登记，图层已 verifying）。
+// 返回是否启动了验证。
+func (a *Agent) dispatchVerificationClaimed(ctx context.Context, observationID string, claim Claim, sem chan struct{}) bool {
 	a.inFlight.Add(1)
 	go func() {
 		defer a.inFlight.Done()
-
-		// 添加panic recovery，确保defer a.release()一定执行
 		defer func() {
 			if r := recover(); r != nil {
-				a.logger.Error().
-					Interface("panic", r).
-					Str("observation_id", observationID).
-					Msg("验证goroutine panic，已捕获并释放锁")
+				a.logger.Error().Interface("panic", r).Str("observation_id", observationID).Msg("验证goroutine panic，已捕获并释放锁")
+				a.release(context.WithoutCancel(ctx), observationID, -1)
 			}
 		}()
-
-		defer a.release(observationID) // 确保释放 verifying 锁
-
-		// 获取信号量（可能阻塞，但不影响其他 observation 的调度）
 		select {
 		case sem <- struct{}{}:
 			defer func() { <-sem }()
 		case <-ctx.Done():
-			a.logger.Debug().
-				Str("observation_id", observationID).
-				Msg("等待信号量期间 ctx 取消，跳过验证")
+			a.logger.Debug().Str("observation_id", observationID).Msg("等待信号量期间 ctx 取消，跳过验证")
+			a.release(context.WithoutCancel(ctx), observationID, -1)
 			return
 		}
-
-		a.logger.Info().
-			Str("observation_id", observationID).
-			Msg("开始验证 observation")
-
+		a.logger.Info().Str("observation_id", observationID).Msg("开始验证 observation")
 		if err := a.verifyObservation(ctx, observationID, claim); err != nil {
-			logx.ErrorUnlessCanceled(a.logger, err).
-				Err(err).
-				Str("observation_id", observationID).
-				Msg("验证失败（保持待验证，下轮轮询重试）")
+			logx.ErrorUnlessCanceled(a.logger, err).Err(err).Str("observation_id", observationID).Msg("验证失败（保持待验证，下轮轮询重试）")
 			a.recordVerifyFailure(ctx, observationID, claim, err)
+		} else {
+			a.verifyingMu.Lock()
+			delete(a.verifying, observationID)
+			a.verifyingMu.Unlock()
 		}
 	}()
 	return true
@@ -355,32 +378,45 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 	// 读不到约束与审批规则：验证没有开始，与具体假设无关，不计入失败上限
 	if errors.Is(cause, ErrContextUnavailable) {
 		a.logger.Warn().Str("observation_id", observationID).Err(cause).Msg("读不到约束与审批规则，验证将重试（不计入失败上限）")
+		a.release(context.WithoutCancel(ctx), observationID, -1)
+		return
+	}
+	// 复现通道自身暂不可用：请求没有发到目标，与具体假设无关，不计入失败上限
+	if errors.Is(cause, ErrReplayUnavailable) {
+		a.logger.Warn().Str("observation_id", observationID).Err(cause).Msg("复现通道暂不可用，验证将重试（不计入失败上限）")
+		a.release(context.WithoutCancel(ctx), observationID, -1)
 		return
 	}
 	// 目标侧判定必须先于下面的豁免：它按文本识别网络 / 超时，会把目标宕机、挂起误当作 LLM
 	// provider 抖动无限豁免。任务停止导致的在途重放取消不算目标故障。
 	targetUnreachable := errors.Is(cause, ErrTargetUnreachable)
 	if targetUnreachable && errors.Is(cause, context.Canceled) {
+		a.release(context.WithoutCancel(ctx), observationID, -1)
 		return
 	}
 	if !targetUnreachable && isTransientProviderError(cause) {
 		a.logger.Info().
 			Str("observation_id", observationID).
 			Msg("验证因 provider 瞬时故障失败（不计入失败上限）")
+		a.release(context.WithoutCancel(ctx), observationID, -1)
 		return
 	}
 
-	a.verifyAttemptsMu.Lock()
-	if errors.Is(cause, ErrInvalidRecipe) {
-		// 确定性缺陷：重试无意义，直接视为耗尽（-1 为随后的 ++ 预留，
-		// 审计计数与真实尝试次数一致）
-		a.verifyAttempts[observationID] = maxVerifyAttempts - 1
+	// 从节点读当前累计失败次数（跨 run 共享），本次失败后 +1
+	node, nodeErr := a.graph.GetNode(ctx, observationID)
+	prevAttempts := 0
+	if nodeErr == nil && node != nil {
+		prevAttempts = node.VerifyAttempts
 	}
-	a.verifyAttempts[observationID]++
-	attempts := a.verifyAttempts[observationID]
-	a.verifyAttemptsMu.Unlock()
+	if errors.Is(cause, ErrInvalidRecipe) {
+		// 确定性缺陷：重试无意义，直接视为耗尽
+		prevAttempts = maxVerifyAttempts - 1
+	}
+	attempts := prevAttempts + 1
 
 	if attempts < maxVerifyAttempts {
+		// 交还 pending 并记下累计次数，下轮轮询重试
+		a.release(context.WithoutCancel(ctx), observationID, attempts)
 		return
 	}
 
@@ -507,18 +543,32 @@ func (a *Agent) claimFromHypothesis(obs explorationgraph.Node) (Claim, error) {
 // verifyObservation 验证单个 observation：机器预跑之前先过审批的门（见 screenPrerun），放行才过
 // 复现门；判定途中被拦下的一步让假设转给人（见 suspend），人批准后从断点继续。判定落定（坐实/证伪/
 // 无定论）后假设节点的验证状态随之流转，轮询不再圈定；门本身出错则保持待验证，下轮轮询自然重试。
+//
+// 正常路径由 dispatchVerification 先 ClaimHypothesis（pending→verifying）再调本方法；测试或
+// 恢复路径可直接调用，此时若节点仍 pending 则在此补一次抢占（CAS 失败说明被别人先抢到，不再继续）。
 func (a *Agent) verifyObservation(ctx context.Context, observationID string, claim Claim) error {
 	startTime := time.Now()
+
+	// 若节点尚未被本 run 抢占（直接调用路径：测试、续跑），尝试在此完成 pending→verifying。
+	// dispatchVerification 路径已经完成了抢占，这里的 CAS 会因 Guard 不满足而跳过（节点
+	// 已是 verifying），两种调用路径最终都在 verifying 状态下进行判定。
+	if a.graph != nil {
+		if _, err := a.graph.ClaimHypothesis(ctx, a.taskID, observationID, a.agentRunID); err != nil {
+			// 写图失败（非 CAS 冲突）：降级继续，防止测试环境中无图时中断
+			a.logger.Debug().Err(err).Str("obs_id", observationID).Msg("verifyObservation: ClaimHypothesis 失败，继续验证")
+		}
+	}
+
 	// 一轮 = 一条假设的验证：没有复现就落定的那一轮，终稿由 closeRound 写
 	ctx = reasoning.BeginRound(ctx)
 
-	// 去重：同一验证键（假设+配方）已验证过则沿用结论——不再烧 judge、不再重复写 finding。
+	// 去重：同一验证键（假设+配方）已有可沿用的结论则沿用——不再烧 judge、不再重复写 finding。
 	// 沿用只是把既有结论落到这条假设上，不重放配方、不对目标做任何操作，所以排在复现前的
-	// 核对之前：没有要执行的操作，也就没有要人批准的。
-	hash := claimHash(claim)
-	if prev, seen := a.verdictLookup(hash); seen {
+	// 核对之前：没有要执行的操作，也就没有要人批准的。查不到（含读失败）照常验证。
+	if prev, ok := a.priorVerdictOf(ctx, observationID, claimHash(claim)); ok {
 		a.logger.Info().
 			Str("observation_id", observationID).
+			Str("source", prev.source).
 			Str("previous_status", string(prev.status)).
 			Msg("同验证键已验证，沿用既有结论")
 		return a.adoptPriorVerdict(ctx, observationID, claim, prev)
@@ -553,12 +603,6 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 	}
 	if err != nil {
 		return fmt.Errorf("promote: %w", err)
-	}
-
-	// 判定完成（坐实或证伪）才入去重表；门出错允许重试。只缓存重验也会得出同样结论的
-	// 判定（见 priorVerdict.settled）。
-	if pv := a.priorVerdictFrom(ctx, observationID, node); pv.settled() {
-		a.verdictStore(hash, pv)
 	}
 
 	// node == nil 表示验证证伪
@@ -727,43 +771,49 @@ func verdictOf(status explorationgraph.VerificationStatus) string {
 	return VerdictRefuted
 }
 
-// priorVerdictFrom 从假设节点刚落定的验证结论导出去重条目（验证状态 +
-// refute_reason / refute_detail + verification_tier）：同验证键沿用时标记形状保持一致。
-// 读不到标记时退化为仅验证状态——去重不因读取失败失效。
-func (a *Agent) priorVerdictFrom(ctx context.Context, observationID string, node *explorationgraph.Node) priorVerdict {
-	pv := priorVerdict{status: promoteOutcome(node), source: observationID}
-	if node != nil {
-		pv.resultID = node.ID
+// priorVerdictOf 查本任务里同一验证键的既有结论（落定时只给可沿用的结论写键，见 reusable）：
+// 结论与原因取自那条假设的标记，验证档位与坐实时的结果取自它那次验证的审计——折叠为既有结果
+// 佐证的，结果是审计里的 duplicate_of；自己建出结果的，沿 generates 边找。查不到或读失败返回
+// false，照常验证：去重只省钱，不能因读失败拦下验证。
+func (a *Agent) priorVerdictOf(ctx context.Context, observationID, hash string) (priorVerdict, bool) {
+	if a.graph == nil { // 测试替身可无图运行
+		return priorVerdict{}, false
 	}
-	if a.graph == nil { // 测试替身可无图运行——去重退化为仅验证状态
-		return pv
+	src, err := a.graph.FindSettledByClaimHash(ctx, a.taskID, hash)
+	if err != nil {
+		a.logger.Warn().Err(err).Str("observation_id", observationID).Msg("查同验证键的既有结论失败，照常验证")
+		return priorVerdict{}, false
 	}
-	obs, err := a.graph.GetNode(ctx, observationID)
-	if err != nil || obs.Metadata == nil {
-		return pv
+	if src == nil || src.ID == observationID || src.VerificationStatus == nil {
+		return priorVerdict{}, false
 	}
-	var m struct {
-		VerificationTier string `json:"verification_tier"`
+	pv := priorVerdict{
+		status:       *src.VerificationStatus,
+		refuteReason: src.RefuteReason(),
+		refuteDetail: src.RefuteDetail(),
+		source:       src.ID,
 	}
-	if json.Unmarshal(obs.Metadata, &m) == nil {
-		pv.tier = m.VerificationTier
+	if !pv.settled() {
+		return priorVerdict{}, false
 	}
-	pv.refuteReason = obs.RefuteReason()
-	pv.refuteDetail = obs.RefuteDetail()
-	return pv
-}
-
-func (a *Agent) verdictLookup(key string) (priorVerdict, bool) {
-	a.verdictsMu.Lock()
-	defer a.verdictsMu.Unlock()
-	out, ok := a.verdicts[key]
-	return out, ok
-}
-
-func (a *Agent) verdictStore(key string, v priorVerdict) {
-	a.verdictsMu.Lock()
-	defer a.verdictsMu.Unlock()
-	a.verdicts[key] = v
+	if v, ok, err := a.graph.LatestVerificationOf(ctx, a.taskID, src.ID, pv.status); err == nil && ok {
+		var audit struct {
+			Tier        string `json:"verification_tier"`
+			DuplicateOf string `json:"duplicate_of"`
+		}
+		if json.Unmarshal(v.Evidence, &audit) == nil {
+			pv.tier, pv.resultID = audit.Tier, audit.DuplicateOf
+		}
+	}
+	if pv.status == explorationgraph.VerificationConfirmed && pv.resultID == "" {
+		result, err := a.graph.GeneratedResultOf(ctx, a.taskID, src.ID)
+		if err != nil || result == nil {
+			// 坐实却找不到它的结果：沿用会发出不指向任何结果的坐实事件，宁可重验
+			return priorVerdict{}, false
+		}
+		pv.resultID = result.ID
+	}
+	return pv, true
 }
 
 // claimHash 对验证对象（假设陈述 + 配方）联合哈希：判定针对的是"假设是否
@@ -787,14 +837,6 @@ func claimStatement(a Claim) string {
 		return c.Statement
 	}
 	return ""
-}
-
-// promoteOutcome 从晋升结果导出验证结论（nil = refuted）。
-func promoteOutcome(node *explorationgraph.Node) explorationgraph.VerificationStatus {
-	if node == nil {
-		return explorationgraph.VerificationRefuted
-	}
-	return explorationgraph.VerificationConfirmed
 }
 
 // isTransientProviderError 判断是否 provider 侧瞬时故障（网络抖动/DNS/限流/

@@ -132,6 +132,7 @@ func toolRouterWith(cfg *fakeConfig, inv SandboxInventoryAPI, ss SearchServicesA
 		{Name: "browser_drive", Kind: toolstore.KindFunction},
 		{Name: "web_search", Kind: toolstore.KindFunction},
 		{Name: "code_search", Kind: toolstore.KindFunction},
+		{Name: "web_fetch", Kind: toolstore.KindFunction},
 	}}
 	r.GET("/tools", listToolsHandler(tools, inv, ss))
 	r.GET("/tools/:name", getToolHandler(tools, cfg, inv, ss))
@@ -161,12 +162,14 @@ func toolAvailability(t *testing.T, r *gin.Engine) map[string]*string {
 }
 
 // 可用性：CLI 工具按沙盒上报，browser_drive 按浏览器能力，检索工具按有没有接入检索对应对象的
-// 服务，其余函数工具恒可用；判定依赖读不到时为 null（未知），不误报不可用。
+// 服务，其余函数工具恒可用；判定依赖读不到时为 null（未知），不误报不可用。发请求的工具的
+// 连接从沙盒出去，沙盒不可达时它的可用性与浏览器一样未知。
 func TestListTools_Availability(t *testing.T) {
 	inv := fakeInventory{inv: sandbox.Inventory{Tools: map[string]bool{"nmap": true, "sqlmap": false}}}
 	got := toolAvailability(t, toolRouterWith(&fakeConfig{}, inv, &fakeSearchServices{}))
 	want := map[string]string{"nmap": "available", "sqlmap": "not_installed", "http_request": "available",
-		"browser_drive": "not_installed", "web_search": "not_connected", "code_search": "not_connected"}
+		"browser_drive": "not_installed", "web_search": "not_connected", "code_search": "not_connected",
+		"web_fetch": "available"}
 	for name, w := range want {
 		if got[name] == nil || *got[name] != w {
 			t.Errorf("%s availability=%v，期望 %s", name, got[name], w)
@@ -186,11 +189,13 @@ func TestListTools_Availability(t *testing.T) {
 	// 沙盒不可达：依赖沙盒的未知，不依赖的照常判定
 	down := fakeInventory{err: errors.New("connection refused")}
 	got = toolAvailability(t, toolRouterWith(&fakeConfig{}, down, nil))
-	if got["nmap"] != nil || got["browser_drive"] != nil || got["web_search"] != nil || got["code_search"] != nil {
-		t.Errorf("依赖读不到的应为 null：%v %v %v %v", got["nmap"], got["browser_drive"], got["web_search"], got["code_search"])
+	if got["nmap"] != nil || got["browser_drive"] != nil || got["web_search"] != nil || got["code_search"] != nil ||
+		got["http_request"] != nil {
+		t.Errorf("依赖读不到的应为 null：%v %v %v %v %v", got["nmap"], got["browser_drive"], got["web_search"],
+			got["code_search"], got["http_request"])
 	}
-	if got["http_request"] == nil || *got["http_request"] != "available" {
-		t.Errorf("不依赖沙盒的函数工具照常可用，得 %v", got["http_request"])
+	if got["web_fetch"] == nil || *got["web_fetch"] != "available" {
+		t.Errorf("不依赖沙盒的函数工具照常可用，得 %v", got["web_fetch"])
 	}
 	w := serve(toolRouterWith(&fakeConfig{agents: twoAgents()}, down, nil), http.MethodGet, "/tools/nmap", "")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"availability":null`) {

@@ -90,27 +90,50 @@ func TestBuildRejectedActionsSection_NamesRejecterAndMeaning(t *testing.T) {
 	}
 }
 
-// 人驳回的操作：规划者看到的与执行者、评估者同一种写法——被驳回的操作（与门比对的是同一个写法）、
-// 规则与人的理由，小标题只陈述这是什么（不再安排等效操作的纪律在章程）。
-func TestBuildRejectedCallsSection_ShowsCallAndReason(t *testing.T) {
-	if buildRejectedCallsSection(nil) != "" {
-		t.Fatal("没有驳回时不渲染")
-	}
-	section := buildRejectedCallsSection([]approval.Request{{
+// 人驳回的操作进系统提示词：规划者看到的与执行者、评估者同一种写法——
+// 被驳回的操作（与门比对的是同一个写法）、规则与人的理由，小标题只陈述这是什么。
+func TestBuildPlannerSystemPrompt_RejectedCallsInSystemPrompt(t *testing.T) {
+	ctx := context.Background()
+	rejected := []approval.Request{{
 		RuleCode: "H1", RuleName: "提交表单", Note: "一次成功登录已足够。",
 		Operations: []registry.Operation{{Tool: "http_request", Fields: map[string]string{"method": "POST", "url": "http://target.local/login"}}},
-	}})
+	}}
+
+	// 没有驳回时系统提示词里不出现 rejected_operations 块
+	e := NewEngine(nil, zerolog.Nop()).WithCharter("章程")
+	got, err := e.buildPlannerSystemPrompt(ctx, nil)
+	if err != nil {
+		t.Fatalf("buildPlannerSystemPrompt: %v", err)
+	}
+	if strings.Contains(got, "rejected_operations") {
+		t.Fatal("没有驳回时不渲染 rejected_operations")
+	}
+
+	// 有驳回时 rejected_operations 包含操作信息
+	got, err = e.buildPlannerSystemPrompt(ctx, rejected)
+	if err != nil {
+		t.Fatalf("buildPlannerSystemPrompt with rejected: %v", err)
+	}
 	for _, want := range []string{
-		"## 人驳回的操作（比中审批规则、被人驳回的调用）",
+		"<rejected_operations>",
 		approval.RejectedNote,
-		"- http_request（method：POST，url：http://target.local/login）（H1「提交表单」），理由：一次成功登录已足够\n",
+		"http_request",
+		"一次成功登录已足够",
 	} {
-		if !strings.Contains(section, want) {
-			t.Fatalf("缺少 %q:\n%s", want, section)
+		if !strings.Contains(got, want) {
+			t.Fatalf("缺少 %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(section, "不得") || strings.Contains(section, "不要") {
-		t.Fatalf("小标题与清单只陈述数据，不带指导语:\n%s", section)
+	// rejected_operations 块本身不带指导语（"不得"/"不要"）——纪律写在章程里；
+	// 完整系统提示词可能因契约文本含这些词，只核对块内没有
+	start := strings.Index(got, "<rejected_operations>")
+	end := strings.Index(got, "</rejected_operations>")
+	if start < 0 || end < start {
+		t.Fatalf("rejected_operations 标签未找到:\n%s", got)
+	}
+	block := got[start : end+len("</rejected_operations>")]
+	if strings.Contains(block, "不得") || strings.Contains(block, "不要") {
+		t.Fatalf("rejected_operations 块只陈述数据，不带指导语:\n%s", block)
 	}
 }
 
@@ -168,7 +191,7 @@ func TestPlannerSystemPrompt_AppendScenarioAndConstraints(t *testing.T) {
 	ctx := context.Background()
 	prompt := func(e *Engine) string {
 		t.Helper()
-		got, err := e.buildPlannerSystemPrompt(ctx)
+		got, err := e.buildPlannerSystemPrompt(ctx, nil)
 		if err != nil {
 			t.Fatalf("组装系统提示: %v", err)
 		}
@@ -178,12 +201,12 @@ func TestPlannerSystemPrompt_AppendScenarioAndConstraints(t *testing.T) {
 	block := "<scenario name=\"渗透测试\">\n正文\n</scenario>"
 	withScenario := NewEngine(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block)
 	if got := prompt(withScenario); got != prompt(plain)+"\n\n"+block {
-		t.Errorf("场景块应拼在末尾:\n%s", got)
+		t.Errorf("场景块应拼在章程与契约之后:\n%s", got)
 	}
 	if strings.Contains(prompt(plain), "<scenario") {
 		t.Errorf("无场景时不应有场景块")
 	}
-	if !strings.Contains(prompt(plain), plannercontract.Text) {
+	if !strings.Contains(prompt(plain), strings.TrimSpace(plannercontract.Text)) {
 		t.Errorf("系统提示应由章程与输出契约组成")
 	}
 
@@ -195,7 +218,7 @@ func TestPlannerSystemPrompt_AppendScenarioAndConstraints(t *testing.T) {
 	}
 	failing := NewEngine(nil, zerolog.Nop()).WithCharter("章程").
 		WithConstraints(func(context.Context) (string, error) { return "", errors.New("库不可用") })
-	if _, err := failing.buildPlannerSystemPrompt(ctx); err == nil {
+	if _, err := failing.buildPlannerSystemPrompt(ctx, nil); err == nil {
 		t.Errorf("读不到约束时不应组装出系统提示（宁可这一轮不规划）")
 	}
 }

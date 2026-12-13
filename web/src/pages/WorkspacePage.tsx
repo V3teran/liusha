@@ -52,7 +52,9 @@ export function WorkspacePage() {
     queryFn: getWorkspaceTree,
     placeholderData: keepPreviousData,
   })
-  const allEntries = treeQuery.data ?? []
+  const allEntries = treeQuery.data?.entries ?? []
+  // 连不上的沙盒：树里暂缺它们的文件（不是文件没了），提示里点名，免得当成丢了
+  const unreachable = treeQuery.data?.unreachable ?? []
 
 
   // 树的可见节点 = 搜索过滤 ∩ 折叠过滤。搜索时无视折叠（命中即展开，
@@ -240,6 +242,11 @@ export function WorkspacePage() {
       </FilterBar>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+      {unreachable.length > 0 && (
+        <p role="note" className="mb-3 rounded-md border border-status-warning/40 px-3 py-2 text-xs text-status-warning">
+          连不上沙盒 {unreachable.join('、')}：它们上面的任务文件暂缺在树里（文件没有丢，沙盒恢复后刷新即见）
+        </p>
+      )}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* 文件树 + 新建工具栏 */}
         <div className="flex min-h-0 flex-col rounded-xl border border-border bg-surface p-3 shadow-sm">

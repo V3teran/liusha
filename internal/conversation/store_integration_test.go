@@ -199,7 +199,7 @@ func TestListConversations_Search(t *testing.T) {
 	store := conversation.NewStore(pool)
 	assignment := dbtest.SeedAssignment(t, pool)
 	var taskID string
-	if err := pool.QueryRow(ctx, `INSERT INTO task (assignment_id, goal) VALUES ($1, '测试商城 shop.local 的越权') RETURNING id`,
+	if err := pool.QueryRow(ctx, `INSERT INTO task (assignment_id, goal, sandbox) VALUES ($1, '测试商城 shop.local 的越权', 'main') RETURNING id`,
 		assignment).Scan(&taskID); err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@
 #     确保文件句柄已释放，新 service 写干净日志；同目录里沙盒容器的日志不动
 #   - 任务工作区：删数据目录 workspace/ 下的全部批次目录——任务表已清空，留下的目录没有对应的
 #     批次与任务，工作空间页只能按 ID 显示它们
+#   - 附件暂存：删数据目录 staging/ 下的全部内容（会话与任务都没了，暂存件没有归属）
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -28,6 +29,7 @@ HEALTHZ_WAIT_SECONDS="${HEALTHZ_WAIT_SECONDS:-120}"  # 含编译 liusha 的时�
 . scripts/dev/env.sh
 LOG_DIR="$LIUSHA_DATA_DIR/logs"
 WORKSPACE_DIR="$LIUSHA_DATA_DIR/workspace"
+STAGING_DIR="$LIUSHA_DATA_DIR/staging"
 export LIUSHA_E2E_API_BASE="${LIUSHA_E2E_API_BASE:-http://localhost:8580}"  # 与 run-svc.sh 默认端口一致
 # 靶机：本地 DVWA 的根地址（回环或内网 IP，cmd/e2e 校验）。清库之前就查，缺了不白清一次库。
 : "${LIUSHA_E2E_TARGET:?未设置 LIUSHA_E2E_TARGET：给出本地靶机的根地址，如 http://192.168.1.5:34280}"
@@ -121,6 +123,11 @@ if [ -n "${LIUSHA_DATA_DIR:-}" ] && [ -d "$WORKSPACE_DIR" ]; then
   batches=("$WORKSPACE_DIR"/*/)
   for d in "${batches[@]}"; do rm -rf -- "$d"; done
   echo "  ✓ $WORKSPACE_DIR 下任务工作区已清空（删 ${#batches[@]} 个批次目录）"
+fi
+# 附件暂存在 api 本机：会话与任务都清空了，留下的暂存件没有归属（整棵删掉，暂存根由 api 自己建）
+if [ -n "${LIUSHA_DATA_DIR:-}" ] && [ -d "$STAGING_DIR" ]; then
+  rm -rf -- "${STAGING_DIR:?}"/* 2>/dev/null || true
+  echo "  ✓ $STAGING_DIR 下附件暂存已清空"
 fi
 
 echo ""

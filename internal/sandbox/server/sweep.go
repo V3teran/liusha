@@ -14,6 +14,7 @@ import (
 var (
 	sweepLog     = logx.New("sandbox.sweep")
 	releaseLog   = logx.New("sandbox.release")
+	filesLog     = logx.New("sandbox.files")
 	inventoryLog = logx.New("sandbox.inventory")
 )
 

@@ -1,16 +1,13 @@
-// Package llmconfig 是模型配置（provider / 复杂度路由）的持久化层。
-// 两表对应 migration：llm_provider / llm_role_route。
+// Package llmconfig 是模型配置（provider / 模型池 / 检索模型）的持久化层。
+// 两表对应 migration：llm_provider / llm_pool_member。
 //
 // 事实源是 DB（前端「模型」页改这里），配置文件不涉及 LLM 接入。
 // 运行期消费方经 internal/llmstore（多级缓存）读，不直连本包 Store（跨进程一致性）。
 //
-// 路由模型：调用方 → 档位 → provider 两跳。
-//   - agent 的档位取其生效配置的 complexity；api 侧非 agent 调用者经 RoleComplexity 归档；
-//   - 档位 → provider 的绑定落 DB（llm_role_route 的 role 列存档名 simple/medium/complex），
-//     缺档或档位 provider 不可用时由 framework/llm.Router 就近降级到相邻档。
-//
-// 为何需要中间层：complexity 是**语义分档**（快速/标准/深度），多个 agent 天然共享同一档，
-// 「换一个复杂档位的模型」只改该档配置一处即全量跟随。agent→complexity 可配置实现精细成本控制。
+// 路由模型：调用者角色 → 模型池（有序成员）→ provider。角色是审计里的调用者口径
+// （planner / executor / evaluator / monitor / compaction / distill / chat，见 framework/llm 的
+// CallRole）；每个角色一张成员表，顺位小的先用，同一顺位并行分担负载，下一顺位只在前一顺位
+// 整体不可用时启用。角色没配自己的池时用缺省池 default。
 //
 // 安全：provider 密钥只以 AES-256-GCM 密文落库（加密在 httpapi 层完成），明文永不落库。
 package llmconfig
@@ -80,7 +77,7 @@ const (
 //
 // API Key 在前端填写、AES-256-GCM 加密落库（见 ResolveAPIKey）。
 type Provider struct {
-	Code             string // 稳定引用标识（角色路由 FK 指向；列名 code）
+	Code             string // 稳定引用标识（模型池的成员 FK 指向；列名 code）
 	Type             string
 	BaseURL          string
 	DefaultModel     string
@@ -99,8 +96,10 @@ type Provider struct {
 	// ReasoningEffort 是推理模型的思考深度（low / medium / high / max）；空 = 没设置，
 	// 不下发这个参数、按模型自己的默认。各协议按自己的字段下发。
 	ReasoningEffort string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// Concurrency 是这一行所在账号的同时在途请求上限（0 = 不限）。
+	Concurrency int
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // HasKey 报告该 provider 是否已设置密钥（与 ResolveAPIKey 的判定同口径，只是不解密）。
@@ -212,6 +211,9 @@ func (p ProviderParams) Validate() error {
 	if err := ReasoningEffortError(p.ReasoningEffort); err != nil {
 		return err
 	}
+	if p.Concurrency < 0 {
+		return invalidf("账号并发上限不能为负（0 = 不限）")
+	}
 	return nil
 }
 
@@ -257,7 +259,7 @@ const (
 // 这里只收密文字节。KeepExistingKey=true 时 Update 不改动 encrypted_api_key 列（前端编辑
 // 表单不重新填密钥即保留原值，符合「已设置」不回显明文的交互）。
 type ProviderParams struct {
-	Code             string // 稳定引用标识（角色路由 FK 指向；列名 code）
+	Code             string // 稳定引用标识（模型池的成员 FK 指向；列名 code）
 	Type             string
 	BaseURL          string
 	DefaultModel     string
@@ -275,55 +277,35 @@ type ProviderParams struct {
 	SortOrder        int
 	Enabled          bool
 	ReasoningEffort  string
+	// Concurrency 是这一行所在账号的同时在途请求上限（0 = 不限）。账号由服务地址 + 密钥派生，
+	// 同一账号的多个 provider 共用一份名额：生效值是同账号各行声明的较小者（见 llmstore 的
+	// effectiveConcurrency），保存时由 HTTP 层比对同账号的其它行，不一致就在响应里提示。
+	Concurrency int
 }
 
-// RoleRoute 是「档 → provider code」的一行绑定（complex→glm 等）。
-// Role 列存复杂度档名（simple/medium/complex）。
-type RoleRoute struct {
+// PoolMember 是模型池的一行：某个角色的成员与其顺位。模型池由一个角色的全部行组成，
+// 顺位（Tier）是同一角色内的次序，小的先用；同一顺位并行分担负载。
+type PoolMember struct {
 	Role         string
 	ProviderCode string
+	Tier         int
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 }
 
-// Routing 是路由全景快照：全部「档 → provider code」映射（三档）。
-// 运行期解析（role → 档 → provider code）一次性读齐，避免多次 DB 往返。
-type Routing struct {
-	Roles map[string]string // 档(simple/medium/complex) → provider code
+// PoolMemberParams 是替换一个角色的模型池时的入参。
+type PoolMemberParams struct {
+	Role         string
+	ProviderCode string
+	Tier         int
 }
 
-// 复杂度分档（complexity）：agent-role 按推理复杂度需求归入三档，路由的实际单元是档而非 agent。
-//   - ComplexitySimple  ：快速响应，简单任务（如信息提取、格式化、简单验证）
-//   - ComplexityMedium  ：标准推理，常规任务（如漏洞检测、工具调用、常规分析）。**隐式默认档**——未显式归档的 role 落此。
-//   - ComplexityComplex ：深度推理，复杂决策（如战略规划、多步分析、多模态处理）
+// 注：本次改动删除了「复杂度分档（simple/medium/complex）」这层间接——每个调用者角色直接
+// 拥有自己的模型池（见 PoolMember），不再先归入某个能力档、再按档找模型。
+
+// DefaultConcurrency 是 provider 行的账号在途上限缺省值，也是库列缺省（迁移 0293）与表单初值：
+// 三处同值，库列缺省由 internal/dbtest 的迁移测试与本常量对照。
 //
-// complexity 名直接作为 llm_role_route.role 列的值持久化（DB schema 不区分「档」与「role」，共用一张表）。
-const (
-	ComplexitySimple  = "simple"
-	ComplexityMedium  = "medium"
-	ComplexityComplex = "complex"
-)
-
-// IsComplexity 判断 tier 是否是三档之一（路由只能绑定到这三档）。
-func IsComplexity(tier string) bool {
-	switch tier {
-	case ComplexitySimple, ComplexityMedium, ComplexityComplex:
-		return true
-	}
-	return false
-}
-
-// roleComplexityTable 是非 agent 的 LLM 调用者 → 档位。agent 的档位取自其生效配置的
-// complexity，由认知循环直传 Router，不经此表。
-//   - inspector：api 进程的意图分类、会话标题、闲聊与问答（dispatch.RoleRouter）
-var roleComplexityTable = map[string]string{
-	"inspector": ComplexitySimple,
-}
-
-// RoleComplexity 把非 agent 的调用者映射到档位；未列出的调用者落 ComplexityMedium（隐式默认档）。
-func RoleComplexity(role string) string {
-	if complexity, ok := roleComplexityTable[role]; ok {
-		return complexity
-	}
-	return ComplexityMedium
-}
+// 取 4 的依据（实测）：同一账户在途 4 个以内时限流接近零，5 个起陡增，6 个时过半。它保护的是
+// 账号（服务地址 + 密钥），不是某一行 provider——同一账号的多个 provider 共用这份名额。
+const DefaultConcurrency = 4

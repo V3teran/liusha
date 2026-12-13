@@ -1,11 +1,12 @@
 // Package httpapi: 模型配置 CRUD handler（前端「模型」页，/models 系列）。
 //
-// 两资源：llm_provider（provider 注册表）/ llm_role_route（档位 → provider 路由）。写路径一律
-// 走 llmstore（落 DB + redis 广播失效），各进程的 llm.Router 下次 For(complexity) 即读到最新
-// 路由，绝不直穿底层 store。
+// 两资源：llm_provider（provider 注册表）/ llm_pool_member（调用者角色 → 有序成员）。写路径一律
+// 走 llmstore（落 DB + redis 广播失效），各进程的 llm.Router 下一次 For(role) 即读到最新成员表，
+// 绝不直穿底层 store。
 //
-// 路由模型：档位 → provider（llm_role_route 的 role 列存档名 simple/medium/complex）；agent 的
-// 档位在其生效配置的 complexity。缺档由 llm.Router 就近降级到相邻档；重试耗尽即失败。
+// 路由模型：调用者角色（planner / executor / evaluator / monitor / compaction / distill / chat）
+// 经自己那份模型池取 provider；每个成员带一个顺位，小的先用，同一顺位并行分担负载，下一顺位
+// 只在前一顺位整体不可用时启用。没配自己那份池的角色落在 default 池上。
 //
 // API Key：前端直填明文，handler 用 cryptx.Cipher 加密成
 // EncryptedAPIKey 才交给 llmstore 落库——本包是唯一见到明文的 Go 层（仅在这次请求处理
@@ -23,6 +24,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	fwllm "github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/llmconfig"
 )
 
@@ -40,14 +42,24 @@ type ModelAPI interface {
 	CreateProvider(ctx context.Context, p llmconfig.ProviderParams) (llmconfig.Provider, error)
 	UpdateProvider(ctx context.Context, p llmconfig.ProviderParams) (llmconfig.Provider, error)
 	DeleteProvider(ctx context.Context, code string) error
-	// 档位路由（档 → provider 直连）
-	ListRoleRoutes(ctx context.Context) ([]llmconfig.RoleRoute, error)
-	UpsertRoleRoute(ctx context.Context, role, providerCode string) (llmconfig.RoleRoute, error)
-	DeleteRoleRoute(ctx context.Context, role string) error
+	// 模型池（角色 → 有序成员）
+	ListPoolMembers(ctx context.Context) ([]llmconfig.PoolMember, error)
+	SetPool(ctx context.Context, role string, members []llmconfig.PoolMemberParams) ([]llmconfig.PoolMember, error)
+	ClearPool(ctx context.Context, role string) error
 	// 检索模型配置（单行）
 	RetrievalModel(ctx context.Context) (llmconfig.RetrievalModel, error)
 	SetRetrievalModel(ctx context.Context, p llmconfig.RetrievalParams) (llmconfig.RetrievalModel, error)
 	ClearRetrievalKey(ctx context.Context) error
+}
+
+// AccountPeers 是保存 provider 时的一个可选能力：认出与某一行同一个账号（服务地址与密钥都
+// 相同）的其它 provider。据此提示「同一账号上声明的在途上限不一致」——上限按账号合并、取其中
+// 较小者生效，两行填得不一样时，某一行写的数不会单独生效。
+//
+// 由 api 组件注入 *llmstore.AccountLookup（密钥解密在那一侧）。缺这个能力时保存照常成功，只是
+// 没有这条提示。
+type AccountPeers interface {
+	SameAccount(ctx context.Context, code string) []llmconfig.Provider
 }
 
 // ── provider ──────────────────────────────────────────────────────────
@@ -97,6 +109,7 @@ type providerBody struct {
 	SupportsTools    bool   `json:"supports_tools"`
 	SupportsVision   bool   `json:"supports_vision"`
 	ContextWindow    int    `json:"context_window"`
+	Concurrency      *int   `json:"concurrency"` // 账号同时在途上限（0 = 不限）；不带 = 用缺省值
 	DisplayName      string `json:"display_name"`
 	Description      string `json:"description"`
 	SortOrder        int    `json:"sort_order"`
@@ -111,6 +124,12 @@ func (b providerBody) params(code string, enc KeyEncrypter) (llmconfig.ProviderP
 		MaxTokens: b.MaxTokens, ReasoningEffort: b.ReasoningEffort,
 		SupportsTools: b.SupportsTools, SupportsVision: b.SupportsVision, ContextWindow: b.ContextWindow,
 		DisplayName: strings.TrimSpace(b.DisplayName), Description: b.Description, SortOrder: b.SortOrder, Enabled: b.Enabled,
+	}
+	// 0 在这里是合法值（不限），所以「没带这个字段」与「填了 0」必须分开：指针区分二者，
+	// 不带则用缺省值（与库列缺省同一个常量）。
+	p.Concurrency = llmconfig.DefaultConcurrency
+	if b.Concurrency != nil {
+		p.Concurrency = *b.Concurrency
 	}
 	if b.APIKey == "" {
 		p.KeepExistingKey = true // 编辑未重填密钥：沿用已存密文
@@ -132,7 +151,7 @@ func validated(p llmconfig.ProviderParams) (llmconfig.ProviderParams, error) {
 }
 
 // createProviderHandler 处理 POST /models/providers：新建必须带密钥；code 已存在 → 409。
-func createProviderHandler(api ModelAPI, enc KeyEncrypter) gin.HandlerFunc {
+func createProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b providerBody
 		if err := c.ShouldBindJSON(&b); err != nil {
@@ -161,13 +180,15 @@ func createProviderHandler(api ModelAPI, enc KeyEncrypter) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"provider": providerJSON(p)})
+		out := gin.H{"provider": providerJSON(p)}
+		putConcurrencyWarning(c.Request.Context(), out, peers, p)
+		c.JSON(http.StatusOK, out)
 	}
 }
 
 // updateProviderHandler 处理 PUT /models/providers/:code：只改路径指向的既有 provider
 // （不存在 → 404，不借 PUT 新建）；api_key 留空 = 沿用已存密钥。
-func updateProviderHandler(api ModelAPI, enc KeyEncrypter) gin.HandlerFunc {
+func updateProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		code := c.Param("code")
 		var b providerBody
@@ -193,17 +214,19 @@ func updateProviderHandler(api ModelAPI, enc KeyEncrypter) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"provider": providerJSON(p)})
+		out := gin.H{"provider": providerJSON(p)}
+		putConcurrencyWarning(c.Request.Context(), out, peers, p)
+		c.JSON(http.StatusOK, out)
 	}
 }
 
 // deleteProviderHandler 处理 DELETE /models/providers/:code。
-// 被档位路由 FK 引用（ON DELETE RESTRICT）时撞约束（23503）→ 409 中文提示；不存在 → 404。
+// 被模型池引用（FK ON DELETE RESTRICT）时撞约束（23503）→ 409 中文提示。
 func deleteProviderHandler(api ModelAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if err := api.DeleteProvider(c.Request.Context(), c.Param("code")); err != nil {
 			if isForeignKeyViolation(err) {
-				c.JSON(http.StatusConflict, gin.H{"error": "该 provider 仍被档位路由引用，请先改绑档位再删除"})
+				c.JSON(http.StatusConflict, gin.H{"error": "该 provider 仍被模型池引用，请先从池里移除再删除"})
 				return
 			}
 			respondErr(c, http.StatusInternalServerError, err)
@@ -211,6 +234,27 @@ func deleteProviderHandler(api ModelAPI) gin.HandlerFunc {
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
+}
+
+// putConcurrencyWarning 在保存后的响应里附一条提示：同一账号（服务地址与密钥都相同）的其它行
+// 声明了不同的在途上限。上限按账号合并、取较小者生效，两行填得不一样时哪一行写的数都不会单独
+// 生效——这值得当场说一声，而不是等限流了再来查。只提示，不改用户填的值、不失败。
+func putConcurrencyWarning(ctx context.Context, out gin.H, peers AccountPeers, saved llmconfig.Provider) {
+	if peers == nil {
+		return
+	}
+	var odd []string
+	for _, peer := range peers.SameAccount(ctx, saved.Code) {
+		if peer.Concurrency != saved.Concurrency {
+			odd = append(odd, fmt.Sprintf("%s（%d）", peer.DisplayName, peer.Concurrency))
+		}
+	}
+	if len(odd) == 0 {
+		return
+	}
+	out["concurrency_warning"] = fmt.Sprintf(
+		"同一账号的 %s 填的账号并发上限与本行不同（本行 %d）：上限按账号合并、取其中较小者生效。"+
+			"请把它们改成同一个值", strings.Join(odd, "、"), saved.Concurrency)
 }
 
 // providerJSON 是 provider 响应的单一序列化点。
@@ -223,6 +267,7 @@ func providerJSON(p llmconfig.Provider) gin.H {
 		"auth_scheme": p.AuthScheme, "output_limit_param": p.OutputLimitParam,
 		"max_tokens": p.MaxTokens, "reasoning_effort": p.ReasoningEffort,
 		"supports_tools": p.SupportsTools, "supports_vision": p.SupportsVision, "context_window": p.ContextWindow,
+		"concurrency":  p.Concurrency,
 		"display_name": p.DisplayName, "description": p.Description, "sort_order": p.SortOrder, "enabled": p.Enabled,
 		"created_at": p.CreatedAt, "updated_at": p.UpdatedAt,
 	}
@@ -237,62 +282,77 @@ func keyLast4(plaintext string) string {
 	return string(r[len(r)-4:])
 }
 
-// ── role route（档位 → provider）──────────────────────────────────────
+// ── 模型池（角色 → 有序成员）──────────────────────────────────────────
 
-// listRoutesHandler 处理 GET /models/routes：返回全部路由行，前端「能力路由」全景。
-// 每一行按角色经 PUT / DELETE /models/routes/:role 读写，列表与单行是同一个资源。
-func listRoutesHandler(api ModelAPI) gin.HandlerFunc {
+// listPoolsHandler 处理 GET /models/pools：返回全部角色的模型池（含空池，界面据此渲染整张表）。
+// role 的次序是词表次序（planner…chat 在前、default 在后），成员按顺位。
+func listPoolsHandler(api ModelAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		routes, err := api.ListRoleRoutes(c.Request.Context())
+		members, err := api.ListPoolMembers(c.Request.Context())
 		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		outRoutes := make([]gin.H, 0, len(routes))
-		for _, r := range routes {
-			outRoutes = append(outRoutes, roleRouteJSON(r))
+		byRole := make(map[string][]llmconfig.PoolMember, len(members))
+		for _, m := range members {
+			byRole[m.Role] = append(byRole[m.Role], m)
 		}
-		c.JSON(http.StatusOK, gin.H{"routes": outRoutes})
+		out := make([]gin.H, 0, len(fwllm.CallRoles)+1)
+		for _, role := range append(append([]fwllm.CallRole{}, fwllm.CallRoles...), fwllm.RoleDefault) {
+			out = append(out, poolJSON(string(role), byRole[string(role)]))
+		}
+		c.JSON(http.StatusOK, gin.H{"pools": out})
 	}
 }
 
-// roleRouteBody 是 PUT /models/routes/:role 的请求体（role 从路径取）。
-type roleRouteBody struct {
-	ProviderCode string `json:"provider_code"`
+// poolBody 是 PUT /models/pools/:role 的请求体：整份成员表替换该角色的池（空数组成员 = 清空，
+// 与该角色落在缺省池上等价）。
+type poolBody struct {
+	Members []poolMemberBody `json:"members"`
 }
 
-// saveRoleRouteHandler 处理 PUT /models/routes/:role（upsert 档 → provider 映射）。
-// 档名须为 simple/medium/complex（store 校验 → 400）；provider_code 不存在时撞 FK（23503）→ 409。
-func saveRoleRouteHandler(api ModelAPI) gin.HandlerFunc {
+type poolMemberBody struct {
+	ProviderCode string `json:"provider_code"`
+	Tier         int    `json:"tier"`
+}
+
+// savePoolHandler 处理 PUT /models/pools/:role：一个角色的池整份原子替换——顺位是同一角色内的
+// 次序，逐行增删会让「谁在前」在两次写之间出现空洞，整份替换没有这个问题。
+// 角色不在词表内 → 400；provider 不存在 → 409（外键）。
+func savePoolHandler(api ModelAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		role := c.Param("role")
-		var b roleRouteBody
+		var b poolBody
 		if err := c.ShouldBindJSON(&b); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体非法: " + err.Error()})
 			return
 		}
-		if b.ProviderCode == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "provider_code 不能为空"})
-			return
+		params := make([]llmconfig.PoolMemberParams, 0, len(b.Members))
+		for _, m := range b.Members {
+			code := strings.TrimSpace(m.ProviderCode)
+			if code == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "provider_code 不能为空"})
+				return
+			}
+			params = append(params, llmconfig.PoolMemberParams{Role: role, ProviderCode: code, Tier: m.Tier})
 		}
-		rr, err := api.UpsertRoleRoute(c.Request.Context(), role, b.ProviderCode)
+		members, err := api.SetPool(c.Request.Context(), role, params)
 		if err != nil {
 			if isForeignKeyViolation(err) {
 				c.JSON(http.StatusConflict, gin.H{"error": "provider 不存在，请先创建对应 provider"})
 				return
 			}
-			respondErr(c, http.StatusInternalServerError, err)
+			respondErr(c, http.StatusBadRequest, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"route": roleRouteJSON(rr)})
+		c.JSON(http.StatusOK, gin.H{"pool": poolJSON(role, members)})
 	}
 }
 
-// deleteRoleRouteHandler 处理 DELETE /models/routes/:role（删后该档按就近降级解析；幂等，
-// 不限档名——历史遗留的非法档位行也可借此清理）。
-func deleteRoleRouteHandler(api ModelAPI) gin.HandlerFunc {
+// clearPoolHandler 处理 DELETE /models/pools/:role：清空一个角色的池（此后落在缺省池上）。幂等。
+func clearPoolHandler(api ModelAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if err := api.DeleteRoleRoute(c.Request.Context(), c.Param("role")); err != nil {
+		if err := api.ClearPool(c.Request.Context(), c.Param("role")); err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
@@ -300,10 +360,11 @@ func deleteRoleRouteHandler(api ModelAPI) gin.HandlerFunc {
 	}
 }
 
-// roleRouteJSON 是角色路由响应的单一序列化点。
-func roleRouteJSON(r llmconfig.RoleRoute) gin.H {
-	return gin.H{
-		"role": r.Role, "provider_code": r.ProviderCode,
-		"created_at": r.CreatedAt, "updated_at": r.UpdatedAt,
+// poolJSON 是一个角色模型池响应的单一序列化点。
+func poolJSON(role string, members []llmconfig.PoolMember) gin.H {
+	out := make([]gin.H, 0, len(members))
+	for _, m := range members {
+		out = append(out, gin.H{"provider_code": m.ProviderCode, "tier": m.Tier})
 	}
+	return gin.H{"role": role, "members": out}
 }

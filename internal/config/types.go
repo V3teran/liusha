@@ -17,19 +17,23 @@ import "path/filepath"
 type AppConfig struct {
 	// DataDir 是持久数据的根目录：任务工作区（workspace/）、日志（logs/）、MITM 根证书
 	// （certs/）都在其下。支持 ~/ 开头（当前用户主目录），加载时解析为绝对路径。
-	DataDir      string             `mapstructure:"data_dir"`
-	Log          LogConfig          `mapstructure:"log"`
-	API          APIConfig          `mapstructure:"api"`
-	Admin        AdminConfig        `mapstructure:"admin"`
-	Postgres     PostgresConfig     `mapstructure:"postgres"`
-	Redis        RedisConfig        `mapstructure:"redis"`
-	LLM          LLMConfig          `mapstructure:"llm"`
-	Proxy        ProxyConfig        `mapstructure:"proxy"`
-	Ingestor     IngestorConfig     `mapstructure:"ingestor"`
-	Runner       RunnerConfig       `mapstructure:"runner"`
-	Runtime      RuntimeConfig      `mapstructure:"runtime"`
-	Compaction   CompactionConfig   `mapstructure:"compaction"`
-	Sandbox      SandboxConfig      `mapstructure:"sandbox"`
+	DataDir    string           `mapstructure:"data_dir"`
+	Log        LogConfig        `mapstructure:"log"`
+	API        APIConfig        `mapstructure:"api"`
+	Admin      AdminConfig      `mapstructure:"admin"`
+	Postgres   PostgresConfig   `mapstructure:"postgres"`
+	Redis      RedisConfig      `mapstructure:"redis"`
+	LLM        LLMConfig        `mapstructure:"llm"`
+	Proxy      ProxyConfig      `mapstructure:"proxy"`
+	Ingestor   IngestorConfig   `mapstructure:"ingestor"`
+	Runner     RunnerConfig     `mapstructure:"runner"`
+	Runtime    RuntimeConfig    `mapstructure:"runtime"`
+	Compaction CompactionConfig `mapstructure:"compaction"`
+	Sandbox    SandboxConfig    `mapstructure:"sandbox"`
+	// Sandboxes 是沙盒池（runner 与 api 读）：沙盒名 → 访问地址。任务建立时钉在其中一台上，此后
+	// 只在它上面执行、文件只在它的盘上；那台不在了不迁移（见 task.Task.Sandbox）。名字小写，
+	// 每台可经 LIUSHA_SANDBOXES_<名字> 覆盖地址。共用 sandbox.token 鉴权。
+	Sandboxes    map[string]string  `mapstructure:"sandboxes"`
 	Conversation ConversationConfig `mapstructure:"conversation"`
 	Tools        ToolsConfig        `mapstructure:"tools"`
 	Traffic      TrafficConfig      `mapstructure:"traffic"`
@@ -49,9 +53,12 @@ type TrafficConfig struct {
 	RetentionDays int `mapstructure:"retention_days"`
 }
 
-// WorkspaceDir 是任务工作区根目录（按 批次 / 任务 两级分目录）。沙盒在其中执行命令、写产物，
-// api 在其中读写文件与附件——两者必须看到同一个目录（多镜像部署以同一绝对路径挂进两个容器）。
+// WorkspaceDir 是沙盒的任务工作区根目录（按 批次 / 任务 两级分目录）：沙盒在其中执行命令、写
+// 产物，api 经沙盒的文件接口读写它（不直接碰盘）。
 func (c AppConfig) WorkspaceDir() string { return filepath.Join(c.DataDir, "workspace") }
+
+// StagingDir 是 api 的附件暂存目录：任务建立之前上传的附件放在这里，任务建好后搬进任务所属沙盒。
+func (c AppConfig) StagingDir() string { return filepath.Join(c.DataDir, "staging") }
 
 // LogDir 是日志文件目录（每个进程一个 <命令>.log）。
 func (c AppConfig) LogDir() string { return filepath.Join(c.DataDir, "logs") }
@@ -117,17 +124,13 @@ type RedisConfig struct {
 	WriteTimeoutSeconds int    `mapstructure:"write_timeout_seconds"`
 }
 
-// LLMConfig 是调用 LLM 的部署参数。LLM 接入（provider）与档位路由是用户数据，在前端「模型」
-// 页维护、存于数据库，不在配置文件里。
+// LLMConfig 是调用 LLM 的部署参数。LLM 接入（provider）、模型池与账号并发上限都是用户数据，
+// 在前端「模型」页维护、存于数据库，不在配置文件里。
 type LLMConfig struct {
 	// EncryptionKey 加密数据库里保存的 provider 密钥（AES-256-GCM），32 字节 hex（64 个字符）。
 	// 密钥，经 LIUSHA_LLM_ENCRYPTION_KEY 注入；生成后不可更改，否则已保存的密钥无法解密。
-	EncryptionKey string `mapstructure:"encryption_key"`
-	// AccountConcurrency 是每个模型账户同时在途的请求数上限（同一服务地址 + 同一密钥为一个
-	// 账户，各 provider、各任务、各 agent 共用）；0 = 不限。限流随在途请求数而来：超出上限的
-	// 调用在队列里等名额，不发出去被拒。
-	AccountConcurrency int         `mapstructure:"account_concurrency"`
-	Retry              RetryConfig `mapstructure:"retry"`
+	EncryptionKey string      `mapstructure:"encryption_key"`
+	Retry         RetryConfig `mapstructure:"retry"`
 	// InvocationRetentionDays 是 LLM 调用记录（含完整 prompt / response）的留存天数；0 = 永久留存。
 	InvocationRetentionDays int `mapstructure:"invocation_retention_days"`
 }
@@ -216,12 +219,12 @@ const MinRunRecoveryTimeoutSeconds = 90
 type RunnerConfig struct {
 	// ListenAddr 是 runner 的 HTTP 监听地址（healthz 与沙盒浏览器流量回灌）。
 	ListenAddr string `mapstructure:"listen_addr"`
-	// URL 是沙盒访问 runner 的地址（回灌流量），与 sandbox.url 对称。
+	// URL 是沙盒访问 runner 的地址（回灌流量），与 sandboxes 里的地址对称。
 	URL                      string `mapstructure:"url"`
 	ReadHeaderTimeoutSeconds int    `mapstructure:"read_header_timeout_seconds"`
 	ShutdownTimeoutSeconds   int    `mapstructure:"shutdown_timeout_seconds"` // HTTP 服务停机等待
 
-	// Concurrency 是同时执行的任务数。
+	// Concurrency 是每个 runner 副本同时执行的任务数（多副本时各副本加起来才是整个部署的容量）。
 	Concurrency int `mapstructure:"concurrency"`
 	// ActionParallelism 是一个任务同时执行的动作数上限；1 = 串行。
 	ActionParallelism int `mapstructure:"action_parallelism"`
@@ -232,12 +235,12 @@ type RunnerConfig struct {
 	// DrainTimeoutSeconds 是停机时等在途 run 中断收尾（终态回写、释放沙盒）的上限。
 	DrainTimeoutSeconds int `mapstructure:"drain_timeout_seconds"`
 
-	// AgentRunTimeoutSeconds 是单次 run 的墙钟上限；0 = 不限（收敛交给完成检测）。
+	// AgentRunTimeoutSeconds 是单次 run 的墙钟上限；0 = 不限（结局交给指挥者裁定）。
 	AgentRunTimeoutSeconds int `mapstructure:"agent_run_timeout_seconds"`
 	// MaxActionsPerTask 是动作预算：一个任务最多执行多少个动作（被认领执行过即算）；0 = 不限。
 	MaxActionsPerTask int `mapstructure:"max_actions_per_task"`
 
-	// 僵尸 run 回收（详见 internal/runner/run_recovery.go 与 heartbeat.go）：巡检周期；一轮 run 的
+	// 僵尸 run 回收（详见 internal/runner/warden.go 与 heartbeat.go）：巡检周期；一轮 run 的
 	// 存活心跳多久没有续约判为僵尸；单任务自动重投上限（按出错的 run 计数，超限任务终止，防
 	// 崩溃循环烧 LLM 额度）。
 	RunRecoveryIntervalSeconds int `mapstructure:"run_recovery_interval_seconds"`
@@ -251,10 +254,8 @@ type RunnerConfig struct {
 // runtime.step_tool_timeout_seconds 钳制（前端「系统」可热改）。
 type SandboxConfig struct {
 	ListenAddr string `mapstructure:"listen_addr"`
-	// URL 是 runner 与 api 访问沙盒的地址。
-	URL string `mapstructure:"url"`
 	// Token 是沙盒与 runner / api 之间的共享密钥，两个方向都用它鉴权：调用沙盒接口、沙盒回灌
-	// 流量到 runner。密钥，经 LIUSHA_SANDBOX_TOKEN 注入。
+	// 流量到 runner。池里的沙盒共用这一个。密钥，经 LIUSHA_SANDBOX_TOKEN 注入。
 	Token string `mapstructure:"token"`
 
 	// Shell 是执行 agent 命令的 POSIX shell（命令按 sh 语法编写，全平台同一种命令语言），名字
@@ -271,12 +272,12 @@ type SandboxConfig struct {
 	// WorkspaceRetentionDays 是任务工作区的留存天数（按目录 mtime）；0 = 永久保留（工件是证据）。
 	WorkspaceRetentionDays int `mapstructure:"workspace_retention_days"`
 
-	// ListenerPorts 是沙盒对外监听段（"起-止"，含两端）：反弹 shell / 代理 / payload 托管绑段内
-	// 端口，目标经「回连地址:同号端口」可达。端口如何暴露由部署方式负责；这里只告诉 agent
-	// 可用哪些端口。空 = 不提供对外监听。
+	// ListenerPorts 是这台沙盒的对外监听段（"起-止"，含两端）：反弹 shell / 代理 / payload 托管绑
+	// 段内端口，目标经「回连地址:同号端口」可达。端口如何暴露由部署方式负责；沙盒经盘点接口报告
+	// 给 runner，runner 据此告诉 agent 可用哪些端口。空 = 不提供对外监听。
 	ListenerPorts string `mapstructure:"listener_ports"`
-	// CallbackHost 是目标回连地址（payload 里写它）。空 = 探测本机默认路由的源地址（单网卡 /
-	// 同网段正确；NAT、多网卡、域名、容器部署须显式配置）。
+	// CallbackHost 是目标回连这台沙盒的地址（payload 里写它），随盘点接口报告。空 = 沙盒探测本机
+	// 默认路由的源地址（单网卡 / 同网段正确；NAT、多网卡、域名、容器部署须显式配置）。
 	CallbackHost string `mapstructure:"callback_host"`
 }
 

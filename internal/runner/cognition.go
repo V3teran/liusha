@@ -7,7 +7,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/approval"
-	"github.com/V3teran/liusha/internal/cognition"
+	"github.com/V3teran/liusha/internal/conductor"
 	"github.com/V3teran/liusha/internal/config"
 	"github.com/V3teran/liusha/internal/constraint"
 	"github.com/V3teran/liusha/internal/corpus"
@@ -26,23 +26,14 @@ import (
 	"github.com/V3teran/liusha/internal/tools"
 )
 
-// SandboxListener 是沙盒对外可达性契约（config sandbox 组启动期快照）：监听段与回连地址。
-// 注入 command_run 工具描述——LLM 必须知道「绑哪个端口段、载荷里回连地址写什么」，回连与托管
-// 才可达。PortCount 0 = 未发布。
-type SandboxListener struct {
-	PortStart    int
-	PortCount    int
-	CallbackHost string
-}
-
 // runCognition 装配本次部署的领域扩展（工具集、http 复现通道、漏洞台账交付管道）并驱动领域中立
-// 的认知循环。核心循环（internal/cognition）不依赖任何渗透测试/Web 领域包，扩展统一在此注入。
+// 的认知循环。核心循环（internal/conductor）不依赖任何渗透测试/Web 领域包，扩展统一在此注入。
 func (h *Handler) runCognition(
 	ctx context.Context,
 	taskLogger zerolog.Logger,
 	tk task.Task, agentRunID string, runSeq int64, host, conversationID string,
-	installed sandbox.Inventory,
-) (cognition.Report, error) {
+	sb sandbox.Client, installed sandbox.Inventory,
+) (conductor.Ruling, error) {
 	limits := h.runLimits(ctx, taskLogger)
 	comp, rt := limits.Compaction, limits.Runtime
 	webSearch := h.searcher(ctx, taskLogger, search.TargetWeb)
@@ -52,6 +43,19 @@ func (h *Handler) runCognition(
 			return codeSearch != nil
 		}
 		return webSearch != nil
+	}
+
+	// 发往目标的 HTTP 出口：连接经本任务的沙盒出去，以本 run 的名义（隧道过 run 栅栏）。连接池随
+	// run 结束关闭——池里的隧道带着本 run 的身份，不留给别的 run。
+	egress := sandbox.Egress(sb, sandbox.Run{AssignmentID: tk.AssignmentID, TaskID: tk.ID, AgentRunID: agentRunID, RunSeq: runSeq})
+	defer egress.CloseIdleConnections()
+
+	// 对外可达性是这台沙盒自己的属性（它报告的监听段与回连地址），注入工具契约。段报得不合法按
+	// 没有对外监听处理（沙盒仍可用，只是没有外部回连）。
+	portStart, portCount, err := sandbox.ParseListenerPorts(installed.Listener.Ports)
+	if err != nil {
+		taskLogger.Warn().Err(err).Str("listener_ports", installed.Listener.Ports).Msg("沙盒报告的监听段不合法，本轮不提供对外监听")
+		portStart, portCount = 0, 0
 	}
 
 	buildTools := func(skillsView skill.Reader, names []string) []registry.Tool {
@@ -72,14 +76,15 @@ func (h *Handler) runCognition(
 			ProxyStore:             h.ProxyStore,
 			AgentStore:             h.AgentStore,
 			Creds:                  h.Creds,
-			Sandbox:                h.Sandbox,
+			Sandbox:                sb,
+			Egress:                 egress,
 			Skills:                 skillsView,
 			RunSeq:                 runSeq,
 			StepToolTimeoutSeconds: rt.StepToolTimeoutSeconds,
 			OutputWindowBytes:      rt.ToolOutputWindowBytes,
-			ListenerPortStart:      h.SandboxListener.PortStart,
-			ListenerPortCount:      h.SandboxListener.PortCount,
-			CallbackHost:           h.SandboxListener.CallbackHost,
+			ListenerPortStart:      portStart,
+			ListenerPortCount:      portCount,
+			CallbackHost:           installed.Listener.CallbackHost,
 		}, names)
 	}
 
@@ -93,7 +98,7 @@ func (h *Handler) runCognition(
 		})
 	if conversationID != "" {
 		claimSink = claimSink.WithObserver(func(octx context.Context, f finding.Finding) {
-			cognition.EmitTimelineEvent(octx, h.Conversations, h.EventPublisher, taskLogger, conversationID, map[string]any{
+			conductor.EmitTimelineEvent(octx, h.Conversations, h.EventPublisher, taskLogger, conversationID, map[string]any{
 				"kind":       "finding",
 				"agent_name": "evaluator",
 				"summary":    f.Summary,
@@ -104,7 +109,7 @@ func (h *Handler) runCognition(
 		})
 	}
 
-	return cognition.Run(ctx, &cognition.Deps{
+	return conductor.Run(ctx, &conductor.Deps{
 		AgentRunID:    agentRunID,
 		Scenario:      scenarioBlock(tk),
 		Constraints:   h.constraintSource(tk),
@@ -124,7 +129,7 @@ func (h *Handler) runCognition(
 		CLIAvailable: func(name string) bool { return tools.CLIAvailability(installed, name) == tools.Available },
 		Repro:        repro.NewRegistry(httprepro.Kind{}),
 		Replayers: map[string]evaluator.Replayer{
-			httprepro.Name: httprepro.NewReplayer().WithCredentials(h.Creds, host),
+			httprepro.Name: httprepro.NewReplayer(egress).WithCredentials(h.Creds, host),
 		},
 		ClaimSink: claimSink,
 
@@ -138,13 +143,13 @@ func (h *Handler) runCognition(
 		MonitorInterval:         time.Duration(h.RunnerCfg.MonitorIntervalSeconds) * time.Second,
 		StepLLMTimeout:          time.Duration(rt.StepLLMTimeoutSeconds) * time.Second,
 
-		ContextRatios: cognition.ContextRatios{
+		ContextRatios: conductor.ContextRatios{
 			Planner:   comp.PlannerContextRatio,
 			Executor:  comp.ExecutorContextRatio,
 			Evaluator: comp.EvaluatorContextRatio,
 			Monitor:   comp.MonitorContextRatio,
 		},
-		ToolLimits: cognition.ToolLimits{
+		ToolLimits: conductor.ToolLimits{
 			StepToolTimeoutSeconds: rt.StepToolTimeoutSeconds,
 			ToolOutputWindowBytes:  rt.ToolOutputWindowBytes,
 		},
@@ -218,7 +223,7 @@ func scenarioBlock(tk task.Task) string {
 // 下面三个把可能缺位的存储交给接口字段：缺位时交出 nil 接口。nil 指针装进接口并不是 nil，下游
 // 「没装配就不用」的判断会失效，到调用时才崩。
 
-func toolCallLog(s *toolinvocation.Store) cognition.ToolCallLog {
+func toolCallLog(s *toolinvocation.Store) conductor.ToolCallLog {
 	if s == nil {
 		return nil
 	}

@@ -219,3 +219,81 @@ func TestOverviewSnapshot_DaysParam(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, getJSON(t, r, "/overview?days="+d, nil), "days="+d)
 	}
 }
+
+// fakeProbe 是 SandboxProbeAPI 的替身：沙盒池有几台、哪台读不到。
+type fakeProbe struct {
+	up   map[string]sandbox.Inventory
+	down map[string]error
+}
+
+func (f fakeProbe) Probe(context.Context) (map[string]sandbox.Inventory, map[string]error) {
+	return f.up, f.down
+}
+
+// Inventory 是 SandboxInventoryAPI 的那一半（真实实现里池两样都满足）：池里有一台读不到就报错。
+func (f fakeProbe) Inventory(context.Context) (sandbox.Inventory, error) {
+	if len(f.down) > 0 {
+		return sandbox.Inventory{}, errors.New("沙盒不可达")
+	}
+	return sandbox.Merge(f.up), nil
+}
+
+// 沙盒成池之后，健康检查要说清「几台可达、缺的是哪台」：只有一台连不上时整体不是 down——其余
+// 各台上的任务照常跑，只是钉在坏的那台上的任务要等它恢复。工具与浏览器按池的公共能力算（每台
+// 都有才算有），与任务实际能指望的能力同一个口径。
+func TestCheckSandbox_Pool(t *testing.T) {
+	refused := errors.New("dial tcp: connection refused")
+	full := sandbox.Inventory{ProtocolVersion: sandbox.ProtocolVersion, Tools: map[string]bool{"nmap": true},
+		Browser: sandbox.BrowserStatus{Installed: true}}
+
+	// 三台都可达、能力齐全：ok
+	got := checkSandbox(context.Background(), fakeProbe{up: map[string]sandbox.Inventory{"a": full, "b": full, "c": full}})
+	assert.Equal(t, healthOK, got.State)
+	assert.Equal(t, 3, got.Total)
+	assert.Equal(t, 3, got.Reachable)
+	assert.Empty(t, got.Down)
+	assert.Equal(t, 1, got.ToolsTotal)
+	assert.Equal(t, 1, got.ToolsInstalled)
+	assert.True(t, got.Browser)
+
+	// 一台连不上：warn，点名是它
+	got = checkSandbox(context.Background(), fakeProbe{
+		up:   map[string]sandbox.Inventory{"a": full, "b": full},
+		down: map[string]error{"edge-2": refused},
+	})
+	assert.Equal(t, healthWarn, got.State)
+	assert.Equal(t, 3, got.Total)
+	assert.Equal(t, 2, got.Reachable)
+	assert.Equal(t, []string{"edge-2"}, got.Down)
+
+	// 一台缺工具、一台没浏览器：池的公共能力里都算没有
+	partial := sandbox.Inventory{ProtocolVersion: sandbox.ProtocolVersion,
+		Tools: map[string]bool{"nmap": true, "sqlmap": false}, Browser: sandbox.BrowserStatus{Detail: "未安装 chromium"}}
+	got = checkSandbox(context.Background(), fakeProbe{up: map[string]sandbox.Inventory{"a": full, "b": partial}})
+	assert.Equal(t, healthWarn, got.State)
+	assert.Equal(t, 2, got.ToolsTotal, "工具清单取并集")
+	assert.Equal(t, 1, got.ToolsInstalled, "只有两台都装了的才算装上")
+	assert.False(t, got.Browser)
+
+	// 一台都读不到：down
+	got = checkSandbox(context.Background(), fakeProbe{down: map[string]error{"a": refused, "b": refused}})
+	assert.Equal(t, healthDown, got.State)
+	assert.Equal(t, 2, got.Total)
+	assert.Equal(t, 0, got.Reachable)
+
+	// 池里一台都没配：warn（不是故障，是没配——任务建不出来）
+	got = checkSandbox(context.Background(), fakeProbe{})
+	assert.Equal(t, healthWarn, got.State)
+	assert.Equal(t, 0, got.Total)
+	assert.NotNil(t, got.Down, "没有连不上的台时是空数组，不是 null")
+}
+
+// 只注入单台盘点（没走沙盒池）时照旧：一台可达、能力齐全即 ok。
+func TestCheckSandbox_Single(t *testing.T) {
+	got := checkSandbox(context.Background(), fakeInventory{inv: sandbox.Inventory{
+		Tools: map[string]bool{"nmap": true}, Browser: sandbox.BrowserStatus{Installed: true},
+	}})
+	assert.Equal(t, healthOK, got.State)
+	assert.Equal(t, 1, got.Total)
+	assert.Equal(t, 1, got.Reachable)
+}

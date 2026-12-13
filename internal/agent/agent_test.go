@@ -42,7 +42,7 @@ func TestResolve_WildcardMinusOne(t *testing.T) {
 }
 
 func TestValidate(t *testing.T) {
-	ok := Config{Charter: "c", Description: "d", Complexity: "medium", MaxIterations: 10}
+	ok := Config{Charter: "c", Description: "d", MaxIterations: 10}
 	if err := Validate(ok); err != nil {
 		t.Fatal(err)
 	}
@@ -55,10 +55,9 @@ func TestValidate(t *testing.T) {
 		}
 	}
 	for _, bad := range []Config{
-		{Charter: " ", Description: "d", Complexity: "medium", MaxIterations: 10},
-		{Charter: "c", Description: "", Complexity: "medium", MaxIterations: 10},
-		{Charter: "c", Description: "d", Complexity: "moderate", MaxIterations: 10},
-		{Charter: "c", Description: "d", Complexity: "medium", MaxIterations: -1},
+		{Charter: " ", Description: "d", MaxIterations: 10},
+		{Charter: "c", Description: "", MaxIterations: 10},
+		{Charter: "c", Description: "d", MaxIterations: -1},
 	} {
 		if err := Validate(bad); !errors.Is(err, override.ErrInvalid) {
 			t.Errorf("%+v 应被拒，得 %v", bad, err)

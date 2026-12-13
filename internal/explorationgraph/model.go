@@ -65,6 +65,8 @@ type VerificationStatus = core.VerificationStatus
 // 验证状态常量：实体定义在 core，经别名提升为本包 API
 const (
 	VerificationPending = core.VerificationPending
+	// VerificationVerifying 验证中：评估者已抢占到本假设，正在进行判定。
+	VerificationVerifying = core.VerificationVerifying
 	// VerificationAwaitingApproval 待批准：复现配方含审批规则所指的操作，人批准后才待验证
 	VerificationAwaitingApproval = core.VerificationAwaitingApproval
 	VerificationConfirmed        = core.VerificationConfirmed
@@ -169,6 +171,19 @@ type Node struct {
 	// DirectionClosure）。只有派生目标有；nil 表示方向仍开着。
 	DirectionClosed *DirectionClosure `json:"direction_closed,omitempty"`
 
+	// WrapUpNote 是规划者在收尾时对这次收敛的说明（连同监察者未消的异议），随收尾写库的
+	// 同一事务落在根目标上。续跑的 run 据此还原说明，不再退回通用话。
+	WrapUpNote string `json:"wrap_up_note,omitempty"`
+
+	// VerifyClaimedBy 是验证中假设的认领者（agent_run.id）：从 pending 抢占
+	// 时写入，落定（confirmed/refuted/inconclusive）或交还（pending）时清空。
+	VerifyClaimedBy string `json:"verify_claimed_by,omitempty"`
+	// VerifyAttempts 是假设累计验证失败次数，跨 run 共享，达上限即标出圈。
+	VerifyAttempts int `json:"verify_attempts,omitempty"`
+	// ClaimHash 是假设的验证键（陈述+配方联合哈希）：只在可沿用的结论落定时随结论写入，同一
+	// 「陈述+配方」的假设（含别的 run、重启之后）据此沿用这条结论。
+	ClaimHash string `json:"claim_hash,omitempty"`
+
 	// 通用字段
 	// Priority 是主张的优先级：假设带，坐实后随结果进交付（按什么定档由任务场景规定——
 	// 渗透测试里是严重度）。动作与目标没有优先级（库约束 ck_exploration_node_priority）：
@@ -243,6 +258,23 @@ func (n *Node) IsLead() bool {
 
 // metaUrgent 是动作加急的存储键（与 Node.Urgent 同一事实）。
 const metaUrgent = "urgent"
+
+// metaWrapUpNote 是根目标上收尾说明的存储键（与 Node.WrapUpNote 同一事实）：规划者收尾时
+// 的说明与监察者未消的异议，随收尾修订同事务写入。
+const metaWrapUpNote = "wrap_up_note"
+
+// metaVerifyClaimedBy 是验证中假设的认领者（agent_run.id）存储键：评估者抢占
+// pending → verifying 时记下，新 run 开始时据此交还。
+const metaVerifyClaimedBy = "verify_claimed_by"
+
+// metaVerifyAttempts 是假设累计验证失败次数的存储键：评估者每次失败递增，
+// 达上限即标记出圈；跨 run 共享同一份计数。
+const metaVerifyAttempts = "verify_attempts"
+
+// metaClaimHash 是假设节点验证键哈希的存储键：
+// 假设落定时随结论写入，新 run 领取同一假设时先查图找同哈希已落定节点，
+// 命中则沿用而不重跑 judge（消除进程内 verdicts map 重启丢失的问题）。
+const metaClaimHash = "claim_hash"
 
 // metaLeadClosed 是线索上规划层关闭决定的存储键（与 Node.LeadClosed 同一事实）：规划层
 // 判定这条线索不再跟进，值是 {"kind": …, "reason": …}。随关闭它的那次规划修订同事务写入

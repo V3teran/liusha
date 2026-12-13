@@ -3,6 +3,7 @@ package httprepro
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,7 +16,7 @@ import (
 // 一次重放先发对照请求、再发配方请求，各是一件操作，按发请求工具的统一写法整理：会话头不计
 // （重放会换上新鲜会话）。
 func TestReplayerOperations(t *testing.T) {
-	r := NewReplayer()
+	r := NewReplayer(http.DefaultClient)
 	ops, err := r.Operations(json.RawMessage(`{"kind":"http","recipe":{
 		"baseline":{"method":"get","url":"http://127.0.0.1/item?id=1","headers":{"Cookie":"s=1"}},
 		"request":{"method":"post","url":"http://127.0.0.1/item","headers":{"Cookie":"s=1","X-A":"b"},"body":"id=1%27"}

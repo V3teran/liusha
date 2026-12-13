@@ -41,17 +41,20 @@ import (
 
 // graphStore 是 Evaluator 依赖的探索图读写子集：收窄依赖 + 便于测试替身。
 // *explorationgraph.Store 自动满足本接口。
-//
-// 图的写权限不变式：planner 写 objective/action，executor 写 observation，
-// evaluator 只**新建** result（晋升）；对既有假设节点仅做 metadata 验证标记
-// （verification_status + 证伪或无定论的原因），不新建节点。复放证据不走图——
-// 落 exploration_verification 审计链。ListResults 供晋升前的语义去重对照；GetNode 与
-// ConfirmingVerification 供交付按结果节点重建载荷（折叠到既有结果时交付的是那条结果自己的）。
 type graphStore interface {
 	SettleHypothesis(ctx context.Context, st explorationgraph.HypothesisSettlement) error
+	// ClaimHypothesis 把假设从 pending → verifying（原子）。
+	ClaimHypothesis(ctx context.Context, taskID, nodeID, runID string) (bool, error)
+	// ClaimPendingHypotheses 原子批量认领（pending→verifying，FOR UPDATE SKIP LOCKED）。
+	ClaimPendingHypotheses(ctx context.Context, taskID, runID string, limit int) ([]explorationgraph.Node, error)
+	// ReleaseHypothesis 把单个 verifying 假设交还 pending（失败重试路径）。
+	ReleaseHypothesis(ctx context.Context, taskID, nodeID, runID string, newAttempts int) (bool, error)
+	// ReleaseVerifyingHypotheses 把本 run 认领的全部 verifying 假设交还 pending（run 结束时）。
+	ReleaseVerifyingHypotheses(ctx context.Context, taskID, runID string) (int, error)
 	ListResults(ctx context.Context, taskID string) ([]explorationgraph.Node, error)
 	RootObjectiveOf(ctx context.Context, taskID string) (explorationgraph.Node, bool, error)
 	ConfirmedResultReader
+	// GetNode is inherited from ConfirmedResultReader and returns *explorationgraph.Node.
 }
 
 // ConfirmedClaim 是复现门坐实一条主张后交给交付管道的完整输入：门只透传通用字段
@@ -77,8 +80,9 @@ type ClaimSink interface {
 }
 
 // Replayer 是一种配方形状的机器复现通道。门把「复现」委托给它，自身不碰形状细节。
-// repro 是要回放的复现配方（信封，recipe/assert 形状由配方形状定义）；返回采集到的证据。配方缺陷与
-// 目标不可达分别包装成 ErrInvalidRecipe / ErrTargetUnreachable。
+// repro 是要回放的复现配方（信封，recipe/assert 形状由配方形状定义）；返回采集到的证据。配方缺陷、
+// 目标不可达与通道自身暂不可用分别包装成 ErrInvalidRecipe / ErrTargetUnreachable /
+// ErrReplayUnavailable。
 type Replayer interface {
 	Replay(ctx context.Context, repro json.RawMessage) (Result, error)
 	// Operations 说出一次重放会对外做哪些操作（配方里的每个请求一件）：机器预跑与评估者的重放
@@ -205,6 +209,11 @@ var ErrInvalidRecipe = errors.New("复现配方无效")
 // 它计入重试上限，耗尽按 not_reproducible 出圈——否则目标宕机时验证无限重试、任务
 // 永不收敛。复现通道把自己的传输失败包装成它。
 var ErrTargetUnreachable = errors.New("复现目标不可达")
+
+// ErrReplayUnavailable 标记复现通道自身暂不可用：请求根本没有发到目标（通道依赖的出口断了）。
+// 与具体假设无关，不计入失败上限，下一轮轮询重试——算作目标不可达的话，出口的一次故障会把一批
+// 真实主张按 not_reproducible 出圈。复现通道把自己的这类故障包装成它。
+var ErrReplayUnavailable = errors.New("复现通道暂不可用")
 
 // PromotionGate 是 Observation→图节点的晋升门。
 type PromotionGate struct {
@@ -430,6 +439,12 @@ func (g *PromotionGate) settle(
 	uniqueKey string,
 ) (string, error) {
 	verID := uuid.New().String()
+	// 可沿用的结论随标记写下验证键：同一「陈述+配方」的假设（含别的 run、重启之后）据此沿用，
+	// 不再重跑判定。不可沿用的（证据没拿到、无定论）不写，按键查到的就一定能沿用。
+	hash := ""
+	if reusable(m.status, m.reason) {
+		hash = claimHash(a)
+	}
 	err := g.graph.SettleHypothesis(ctx, explorationgraph.HypothesisSettlement{
 		Verification: explorationgraph.Verification{
 			ID:         verID,
@@ -441,7 +456,7 @@ func (g *PromotionGate) settle(
 			DurationMs: durationMs,
 			CreatedAt:  time.Now(),
 		},
-		Mark:            m.metadata(),
+		Mark:            m.metadataWithHash(hash),
 		Result:          result,
 		ResultUniqueKey: uniqueKey,
 	})

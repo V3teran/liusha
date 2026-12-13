@@ -3,9 +3,9 @@ package planner
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
+	"github.com/V3teran/liusha/internal/closingreview"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 )
 
@@ -27,47 +27,17 @@ import (
 // 常规规划里（规划者在常规规划里关闭了被异议的条目），两处同样交审；常规规划里没被异议过的关闭
 // 不交审——它不结束任务，规划者随时可以由新的观察重新打开这条路。
 
-// ClosingReviewer 审看规划者的收尾与关闭，返回它不同意的那些（节点 → 异议；收尾本身以根目标
-// 的节点为键）；为空即都通过。接口在使用方定义；监察者实现它。
-type ClosingReviewer interface {
-	ReviewClosings(ctx context.Context, review ClosingReview) (map[string]string, error)
-}
+// ClosingReviewer 是复核接口的本包别名。
+type ClosingReviewer = closingreview.Reviewer
 
-// ClosingReview 是交给复核方的一次审看。WrapUp 表示这是一次收尾（否则是常规规划里对异议的回应）；
-// Task 是待审的收尾本身——节点是根目标，陈述是任务目标，理由是规划者写的收尾理由，收尾本身已审定
-// 或不是收尾时为 nil。Leads 与 Directions 是待审的关闭。
-type ClosingReview struct {
-	WrapUp     bool
-	Task       *ClosingItem
-	Leads      []ClosingItem
-	Directions []ClosingItem
-}
+// ClosingReview 是复核数据的本包别名。
+type ClosingReview = closingreview.Review
 
-// items 是审看里的全部待审项。
-func (r ClosingReview) items() []ClosingItem {
-	items := slices.Concat(r.Leads, r.Directions)
-	if r.Task != nil {
-		items = append(items, *r.Task)
-	}
-	return items
-}
+// ClosingItem 是待审项的本包别名。
+type ClosingItem = closingreview.Item
 
-// ClosingItem 是一项待审的结论：节点、它的陈述（任务目标 / 线索的事实 / 方向的描述）、关闭类别
-// （收尾本身没有）与理由。Objection 是复核方此前对它的异议——非空即这是规划者的回应。
-type ClosingItem struct {
-	ID        string
-	Statement string
-	Kind      string
-	Reason    string
-	Objection string
-}
-
-// Objection 是复核方对任务目标、一条开着的线索或一个方向的异议，随规划输入标在它的处境里。
-// Answered 表示规划者回应过、复核方看过回应仍不同意——再提出时带着它落定，不再审。
-type Objection struct {
-	Reason   string
-	Answered bool
-}
+// Objection 是异议类型的本包别名。
+type Objection = closingreview.Objection
 
 // verdict 是复核方对一项的结论：objection 为空即同意；final 表示审看已结束（同意了，或者看过
 // 回应仍不同意），再提出时不再交审。
@@ -176,7 +146,7 @@ func (a *Agent) reviewClosings(ctx context.Context, outcome *PlanOutcome) (bool,
 	if err != nil {
 		return false, err
 	}
-	if items := review.items(); len(items) > 0 {
+	if items := review.Items(); len(items) > 0 {
 		objections, err := a.reviewer.ReviewClosings(ctx, review)
 		if err != nil {
 			return false, fmt.Errorf("复核收尾与关闭: %w", err)

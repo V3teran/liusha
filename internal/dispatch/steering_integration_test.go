@@ -44,7 +44,7 @@ func newSteeringFixture(t *testing.T) steeringFixture {
 	conversations := conversation.NewStore(pool)
 	ctx := context.Background()
 
-	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "测试 http://a.test 的登录页"})
+	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "测试 http://a.test 的登录页"})
 	require.NoError(t, err)
 	conv, err := conversations.CreateConversation(ctx, "t", tk.ID)
 	require.NoError(t, err)
@@ -311,7 +311,7 @@ func TestAppendRequirement(t *testing.T) {
 	})
 }
 
-// 重复停止（连点、或与恢复监控判死竞争）幂等，时间线只落一个「已停止」节点。
+// 重复停止（连点、或与守夜者判死竞争）幂等，时间线只落一个「已停止」节点。
 func TestStopTask_RecordsStopOnce(t *testing.T) {
 	f := newSteeringFixture(t)
 	ctx := context.Background()

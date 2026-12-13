@@ -64,7 +64,7 @@ function health(over: Partial<OverviewHealth> = {}): OverviewHealth {
       instances: [{ host: 'h1', pid: 42, started_at: '2026-11-21T09:00:00Z', concurrency: 10, active: 2, status: 'active' }],
     },
     proxy: { state: 'ok', last_seen_at: '2026-11-21T11:59:00Z', last_request_at: null, requests_last_hour: 42 },
-    sandbox: { state: 'ok', reachable: true, tools_installed: 91, tools_total: 91, browser: true },
+    sandbox: { state: 'ok', reachable: 1, total: 1, down: [], tools_installed: 91, tools_total: 91, browser: true },
     postgres: { state: 'ok', version: '17.2', latency_ms: 1.4, connections: 12, max_connections: 100 },
     redis: { state: 'ok', version: '8.0.2', latency_ms: 0.3, used_memory_bytes: 3 * 1024 * 1024, max_memory_bytes: 0 },
     ...over,
@@ -135,7 +135,7 @@ describe('OverviewPage', () => {
   it('组件健康：三个工作进程与两个数据依赖，读数带标签，进程链到自己的日志，数据依赖不链接', async () => {
     mocked(getOverviewHealth).mockResolvedValue(
       health({
-        sandbox: { state: 'warn', reachable: true, tools_installed: 80, tools_total: 91, browser: true },
+        sandbox: { state: 'warn', reachable: 1, total: 1, down: [], tools_installed: 80, tools_total: 91, browser: true },
         redis: { state: 'down', version: '', latency_ms: 0, used_memory_bytes: 0, max_memory_bytes: 0 },
       }),
     )

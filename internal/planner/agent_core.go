@@ -30,13 +30,9 @@ type Agent struct {
 	functionTools []string      // function_tools 白名单
 	pollInterval  time.Duration // 轮询间隔（作为兜底）
 
-	// onConverged 把收敛直接通知完成检测器（控制信号，不走可丢的事件总线），带上
-	// 收敛所依据的目标：任务落 completed 时以它为前置，期间目标被改写则不结束任务。
-	onConverged func(reason string, basis explorationgraph.GoalBasis)
-
-	// onParked 通知完成检测器：图上只剩等人批准的事，本轮运行停驻（任务保持进行中，人的决定
-	// 再唤醒它）。nil = 不停驻（测试）。
-	onParked func(reason string)
+	// onIdle 向指挥者报告「没有新动作可排了」（控制信号，不走可丢的事件总线）：收敛、停驻还是
+	// 继续等，由指挥者按图上的态势裁定，规划者不下结论。
+	onIdle func(Idle)
 
 	// reviewer 复核收尾与关闭（见 closing_review.go）；nil = 不复核，直接落定。reviews 记着复核方
 	// 对每一项的结论，仍不同意的随规划输入交给模型。wrapUpNote 是最近一次落定的收尾的说明，收敛时
@@ -78,7 +74,7 @@ type Agent struct {
 	planRetryAt      time.Time
 
 	// actionBudget 是动作预算（0 = 不限）：已执行动作达上限后不再启动新一轮规划，等在途动作与
-	// 待验证假设落定，由完成检测器按预算收尾——避免预算已满还白烧规划调用。
+	// 待验证假设落定，由指挥者按预算收尾——避免预算已满还白烧规划调用。
 	actionBudget int
 
 	// planBackoffBase 是冷却时长的起点（缺省 5 秒，见 planBackoff）；测试把它调小。
@@ -93,12 +89,11 @@ type AgentConfig struct {
 	Planner       GraphPlanner
 	EventBus      bus.EventBus
 	Logger        zerolog.Logger
-	PollInterval  time.Duration                                         // 默认 10s
-	FunctionTools []string                                              // function_tools 白名单（agent 配置；nil=拒绝，[]=空集，["*"]=全量）
-	ActionBudget  int                                                   // 动作预算（0 = 不限；用尽后停止新规划，等待在途工作落定）
-	OnConverged   func(reason string, basis explorationgraph.GoalBasis) // 收敛通知（必填：任务结束靠它）
-	OnParked      func(reason string)                                   // 停驻通知：只剩等人批准的事时结束本轮运行
-	Reviewer      ClosingReviewer                                       // 收尾与关闭的复核（nil = 不复核）
+	PollInterval  time.Duration   // 默认 10s
+	FunctionTools []string        // function_tools 白名单（agent 配置；nil=拒绝，[]=空集，["*"]=全量）
+	ActionBudget  int             // 动作预算（0 = 不限；用尽后停止新规划，等待在途工作落定）
+	OnIdle        func(Idle)      // 没有新动作可排时的报告（必填：任务结束靠它）
+	Reviewer      ClosingReviewer // 收尾与关闭的复核（nil = 不复核）
 	// Activity 把规划失败后的冷却期登记到所属 run 的存活心跳（nil = 不登记）：冷却是有期限的
 	// 等待，不是停摆，见 holdCooldown。
 	Activity RunActivity
@@ -121,8 +116,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		actionBudget:  cfg.ActionBudget,
 		activity:      cfg.Activity,
 		pollInterval:  cfg.PollInterval,
-		onConverged:   cfg.OnConverged,
-		onParked:      cfg.OnParked,
+		onIdle:        cfg.OnIdle,
 		reviewer:      cfg.Reviewer,
 		replanCh:      make(chan struct{}, 1),
 		stopCh:        make(chan struct{}),

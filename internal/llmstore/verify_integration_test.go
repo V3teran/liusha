@@ -37,14 +37,14 @@ func TestProviderCodeRoundtrip(t *testing.T) {
 		t.Fatalf("provider = %+v", got)
 	}
 
-	if _, err := s.UpsertRoleRoute(context.Background(), llmconfig.ComplexityComplex, "deepseek"); err != nil {
+	if _, err := s.SetPool(context.Background(), "planner", []llmconfig.PoolMemberParams{{ProviderCode: "deepseek", Tier: 1}}); err != nil {
 		t.Fatalf("upsert role route: %v", err)
 	}
-	routes, err := s.ListRoleRoutes(context.Background())
+	routes, err := s.ListPoolMembers(context.Background())
 	if err != nil {
 		t.Fatalf("routes: %v", err)
 	}
-	if len(routes) != 1 || routes[0].ProviderCode != "deepseek" {
+	if len(routes) != 1 || routes[0].ProviderCode != "deepseek" || routes[0].Role != "planner" {
 		t.Fatalf("routes = %+v", routes)
 	}
 }

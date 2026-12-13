@@ -297,12 +297,12 @@ const testAccount = "acct"
 
 // testGovernor 是只带额度窗口登记、不限在途名额的节律治理——额度窗口的用例只验证额度窗口。
 func testGovernor(cd *cooldown) *governor {
-	return &governor{cooldown: cd, inflight: newInflight(0)}
+	return &governor{cooldown: cd, quota: newInflight()}
 }
 
 // retryFor 按测试用的退避表包一个 Provider，归属测试账户。
 func retryFor(inner Provider, cd *cooldown) Provider {
-	return WithRetry(inner, retryOptsForTest(), testGovernor(cd), testAccount)
+	return WithRetry(inner, retryOptsForTest(), testGovernor(cd), testAccount, 0)
 }
 
 // fastCooldown 把窗口分界缩小到毫秒级，让测试在真实时间里走完同样的状态迁移。探测间隔不缩：
@@ -407,7 +407,7 @@ func TestQuotaWindowSharedAcrossCallers(t *testing.T) {
 
 	// 另一个账户：不受约束。
 	other := &scriptedProvider{outcomes: []error{nil}}
-	if _, err := WithRetry(other, retryOptsForTest(), testGovernor(cd), "another-account").Complete(ctx, Request{}); err != nil {
+	if _, err := WithRetry(other, retryOptsForTest(), testGovernor(cd), "another-account", 0).Complete(ctx, Request{}); err != nil {
 		t.Fatalf("别的账户的额度窗口不应约束这个账户：%v", err)
 	}
 	if other.sent() != 1 {

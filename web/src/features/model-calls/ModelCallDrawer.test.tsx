@@ -205,7 +205,7 @@ describe('ModelCallDrawer 跳转按钮', () => {
   })
 
   it('对话里直接发起的调用（没有任务）：只跳回所在对话', () => {
-    const detail = makeDetail({ task_id: null, conversation_id: 'c-3', role: 'inspector' })
+    const detail = makeDetail({ task_id: null, conversation_id: 'c-3', role: 'chat' })
     renderDrawer(<ModelCallDrawer open detail={detail} loading={false} error="" onRetry={vi.fn()} onOpenChange={vi.fn()} />)
     expect(screen.getByRole('link', { name: '对话' }).getAttribute('href')).toBe('/conversations/direct?conversation=c-3')
     expect(screen.queryByRole('link', { name: '任务' })).toBeNull()

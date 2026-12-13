@@ -7,7 +7,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"os"
 	"path"
 	"strings"
 
@@ -17,16 +16,18 @@ import (
 	"github.com/V3teran/liusha/internal/workspace"
 )
 
-// WorkspaceFileAPI 是工作区文件操作面的窄接口（*workspace.Store 自动满足）。
+// WorkspaceFileAPI 是任务文件面的窄接口（*taskfiles.Router 满足）：任务文件在任务所属沙盒的盘上，
+// 附件暂存在 api 本机，路由由实现方做。
 type WorkspaceFileAPI interface {
-	Tree() ([]workspace.Entry, error)
-	Read(rel string) (workspace.FileContent, error)
-	Write(rel string, data []byte) error
-	Create(rel string, data []byte) error
-	Mkdir(rel string) error
-	Delete(rel string) error
-	OpenFile(rel string) (*os.File, os.FileInfo, error)
-	ZipTo(rel string, w io.Writer) error
+	// Tree 返回整棵树；unreachable 是读不到树的沙盒（树里暂缺它们的文件）。
+	Tree(ctx context.Context) (entries []workspace.Entry, unreachable []string, err error)
+	Read(ctx context.Context, rel string) (workspace.FileContent, error)
+	Write(ctx context.Context, rel string, data []byte) error
+	Create(ctx context.Context, rel string, data []byte) error
+	Mkdir(ctx context.Context, rel string) error
+	Delete(ctx context.Context, rel string) error
+	Open(ctx context.Context, rel string) (io.ReadCloser, int64, error)
+	Zip(ctx context.Context, rel string, w io.Writer) error
 }
 
 // WorkspaceLabelsAPI 给工作区的批次 / 任务目录取显示名（*task.Store 满足）：返回 ID → 显示名，
@@ -39,7 +40,7 @@ const maxUploadBytes = 8 << 20 // 8 MiB：写入口的内容上限
 
 // refuseStaging 拦下往顶层的点前缀目录里写的操作（新建、改写、建目录、删除），回 400。
 // 那里是系统自己的中转层（命令执行的暂存根、附件暂存区），操作员的文件接口对它们只读：
-// 读与下载不拦——附件经下载通道取回；系统自己经 workspace.Store 照常读写。
+// 读与下载不拦——附件经下载通道取回；系统自己（附件包）照常读写。
 func refuseStaging(c *gin.Context) bool {
 	if !workspace.IsStagingPath(c.Query("path")) {
 		return false
@@ -59,7 +60,7 @@ type treeEntry struct {
 // 最新在前），批次 / 任务目录带显示名。labels 为 nil 或取名失败时照常返回树（只是没有显示名）。
 func getWorkspaceTreeHandler(api WorkspaceFileAPI, labels WorkspaceLabelsAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		entries, err := api.Tree()
+		entries, unreachable, err := api.Tree(c.Request.Context())
 		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
@@ -71,7 +72,8 @@ func getWorkspaceTreeHandler(api WorkspaceFileAPI, labels WorkspaceLabelsAPI) gi
 		if labels != nil {
 			labelTree(c.Request.Context(), labels, out)
 		}
-		c.JSON(http.StatusOK, gin.H{"entries": out})
+		// unreachable：连不上的沙盒，树里暂缺它们的文件（页面据此提示，不当成文件没了）
+		c.JSON(http.StatusOK, gin.H{"entries": out, "unreachable": nonNil(unreachable)})
 	}
 }
 
@@ -121,7 +123,7 @@ func labelTree(ctx context.Context, labels WorkspaceLabelsAPI, entries []treeEnt
 // 二进制以 base64 返回并标记 binary（前端禁用编辑）。
 func getWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		fc, err := api.Read(c.Query("path"))
+		fc, err := api.Read(c.Request.Context(), c.Query("path"))
 		if err != nil {
 			respondErr(c, http.StatusNotFound, err)
 			return
@@ -145,7 +147,7 @@ func getWorkspaceRawHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 		if strings.HasSuffix(rel, "/") {
 			c.Header("Content-Type", "application/zip")
 			c.Header("Content-Disposition", attachmentDisposition(base+".zip"))
-			if err := api.ZipTo(rel, c.Writer); err != nil {
+			if err := api.Zip(c.Request.Context(), rel, c.Writer); err != nil {
 				if !c.Writer.Written() {
 					c.Writer.Header().Del("Content-Disposition")
 					respondErr(c, http.StatusNotFound, err)
@@ -157,14 +159,14 @@ func getWorkspaceRawHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 			return
 		}
 		// 文件 → 原样字节流
-		f, info, err := api.OpenFile(rel)
+		f, size, err := api.Open(c.Request.Context(), rel)
 		if err != nil {
 			respondErr(c, http.StatusNotFound, err)
 			return
 		}
 		defer func() { _ = f.Close() }()
 		c.Header("Content-Disposition", attachmentDisposition(base))
-		c.DataFromReader(http.StatusOK, info.Size(), "application/octet-stream", f, nil)
+		c.DataFromReader(http.StatusOK, size, "application/octet-stream", f, nil)
 	}
 }
 
@@ -177,7 +179,7 @@ func putWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 		}
 		rel := c.Query("path")
 		if c.Query("dir") == "1" {
-			if err := api.Mkdir(rel); err != nil {
+			if err := api.Mkdir(c.Request.Context(), rel); err != nil {
 				respondErr(c, http.StatusBadRequest, err)
 				return
 			}
@@ -193,7 +195,7 @@ func putWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "内容超过 8MiB 上限"})
 			return
 		}
-		if err := api.Write(rel, data); err != nil {
+		if err := api.Write(c.Request.Context(), rel, data); err != nil {
 			respondErr(c, http.StatusBadRequest, err)
 			return
 		}
@@ -218,7 +220,7 @@ func postWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "内容超过 8MiB 上限"})
 			return
 		}
-		if err := api.Create(rel, data); err != nil {
+		if err := api.Create(c.Request.Context(), rel, data); err != nil {
 			if errors.Is(err, workspace.ErrExists) {
 				respondErr(c, http.StatusConflict, fmt.Errorf("%s 已存在，换一个名字或直接打开它编辑", rel))
 				return
@@ -237,7 +239,7 @@ func deleteWorkspacePathHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 		if refuseStaging(c) {
 			return
 		}
-		if err := api.Delete(c.Query("path")); err != nil {
+		if err := api.Delete(c.Request.Context(), c.Query("path")); err != nil {
 			respondErr(c, http.StatusBadRequest, err)
 			return
 		}

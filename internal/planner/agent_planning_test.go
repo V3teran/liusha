@@ -53,7 +53,7 @@ func TestApplyOutcome_NothingToLandGoesToConvergence(t *testing.T) {
 	store := rootOnlyStore(t)
 	converged := 0
 	a := &Agent{taskID: revisionTask, graph: store, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
-		onConverged: func(string, explorationgraph.GoalBasis) { converged++ }}
+		onIdle: convergesWith(store, &converged)}
 	require.NoError(t, a.applyOutcome(context.Background(), basisOf(t, store), mustSurface(t, a), PlanOutcome{}, "planning"))
 	assert.Equal(t, 1, converged)
 }
@@ -92,7 +92,7 @@ func openLeadIDs(t *testing.T, store *explorationgraph.Store, ctx context.Contex
 func TestApplyOutcome_PursuingActionClaimsLead(t *testing.T) {
 	store, ctx := leadGraph(t)
 	a := &Agent{taskID: revisionTask, graph: store, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
-		onConverged: func(string, explorationgraph.GoalBasis) {}}
+		onIdle: func(Idle) {}}
 
 	action := planAction("p1", "沿线索一深挖")
 	action.Pursues = []string{"lead-1"}
@@ -114,7 +114,7 @@ func TestApplyOutcome_ClosingLeadsIsAGraphChange(t *testing.T) {
 	store, ctx := leadGraph(t)
 	converged := 0
 	a := &Agent{taskID: revisionTask, graph: store, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
-		onConverged: func(string, explorationgraph.GoalBasis) { converged++ }}
+		onIdle: convergesWith(store, &converged)}
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{
 		ClosedLeads: []explorationgraph.LeadClosing{{LeadID: "lead-1", Kind: explorationgraph.ClosureOutOfScope, Reason: "超出任务目标"}},
@@ -134,18 +134,16 @@ func TestApplyOutcome_ClosingLeadsIsAGraphChange(t *testing.T) {
 // 规划（收尾收回的动作在跟进的线索就是这样重新开着的）。
 func TestHandleNoActions_LeadsAwaitThePlanner(t *testing.T) {
 	store, ctx := leadGraph(t)
-	converged, parked := 0, 0
+	reported := 0
 	a := &Agent{taskID: revisionTask, graph: store, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
-		onConverged: func(string, explorationgraph.GoalBasis) { converged++ },
-		onParked:    func(string) { parked++ }}
+		onIdle: func(Idle) { reported++ }}
 	a.conclusion = &conclusion{stop: true, view: mustSurface(t, a)}
 	waiting := revisionNode("waiting", core.KindAction, explorationgraph.SourcePlanner, stateRef(explorationgraph.StateAwaitingApproval), time.Second)
 	_, err := store.CreateNode(ctx, waiting)
 	require.NoError(t, err)
 
 	require.NoError(t, a.handleNoActions(ctx, basisOf(t, store), "planning"))
-	assert.Zero(t, converged)
-	assert.Zero(t, parked, "还有线索没交代时不停驻：那是规划者现在就能做的事")
+	assert.Zero(t, reported, "还有线索没交代时不报告无事可做（也就不会停驻或收敛）：那是规划者现在就能做的事")
 	assert.Nil(t, a.conclusion, "旧结论作废，下一轮重新规划")
 }
 
@@ -195,7 +193,7 @@ func TestPlanActions_GoalChangedDuringPlanningDiscardsTheBatch(t *testing.T) {
 		{planAction("p-new", "按新目标探测")},
 	}}
 	a := &Agent{taskID: revisionTask, graph: store, planner: planner, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
-		onConverged: func(string, explorationgraph.GoalBasis) { t.Fatal("有新动作时不应收敛") }}
+		onIdle: func(Idle) { t.Fatal("有新动作时不应收敛") }}
 	ctx := context.Background()
 
 	require.NoError(t, a.planActions(ctx))
@@ -214,7 +212,7 @@ func TestPlanActions_GoalChangedBeforeConvergenceReplans(t *testing.T) {
 	planner := &goalShiftingPlanner{store: store}
 	var converged []explorationgraph.GoalBasis
 	a := &Agent{taskID: revisionTask, graph: store, planner: planner, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
-		onConverged: func(_ string, basis explorationgraph.GoalBasis) { converged = append(converged, basis) }}
+		onIdle: func(r Idle) { converged = append(converged, r.Basis) }}
 	ctx := context.Background()
 
 	require.NoError(t, a.planActions(ctx))

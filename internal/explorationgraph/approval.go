@@ -62,26 +62,31 @@ func (s *Store) SuspendAction(ctx context.Context, taskID, actionID, runID strin
 	return req, nil
 }
 
-// SuspendVerification 把一条待验证的假设挂起等人批准：验证要做的一次调用被拦下，假设转为待批准，
+// SuspendVerification 把一条验证中的假设挂起等人批准：验证要做的一次调用被拦下，假设转为待批准，
 // 同一事务里建审批（检查点为空表示验证还没开始——复现之前的机器预跑被拦下，批准后从头验证）。
-// 假设已不在待验证（另一轮验证先落定了它）时返回 ErrHypothesisSettled，什么都不写。
+// 假设已不在验证中（另一轮验证先落定了它）时返回 ErrHypothesisSettled，什么都不写。
+//
+// 节点预期状态为 verifying（评估者抢占后）；为向后兼容测试与旧代码，也接受 pending。
 func (s *Store) SuspendVerification(ctx context.Context, taskID, hypothesisID string, d approval.Draft) (approval.Request, error) {
 	req := newApprovalRequest(taskID, hypothesisID, approval.RequestedByEvaluator, d)
-	changes := core.GraphChangeSet{Annotations: []core.GraphNodeAnnotation{{
-		TaskID: taskID, NodeID: hypothesisID,
-		Metadata: map[string]interface{}{
-			metaVerification: string(VerificationAwaitingApproval),
-			metaApprovalID:   req.ID,
-		},
-		Guard: map[string]string{metaVerification: string(VerificationPending)},
-	}}}
-	if err := s.applyWithApproval(ctx, changes, req, d.Rule.ID, d.Checkpoint); err != nil {
-		if errors.Is(err, core.ErrGraphStateConflict) {
-			return approval.Request{}, fmt.Errorf("%w: %s", ErrHypothesisSettled, hypothesisID)
+	for _, guard := range []VerificationStatus{VerificationVerifying, VerificationPending} {
+		changes := core.GraphChangeSet{Annotations: []core.GraphNodeAnnotation{{
+			TaskID: taskID, NodeID: hypothesisID,
+			Metadata: map[string]interface{}{
+				metaVerification: string(VerificationAwaitingApproval),
+				metaApprovalID:   req.ID,
+			},
+			Guard: map[string]string{metaVerification: string(guard)},
+		}}}
+		err := s.applyWithApproval(ctx, changes, req, d.Rule.ID, d.Checkpoint)
+		if err == nil {
+			return req, nil
 		}
-		return approval.Request{}, err
+		if !errors.Is(err, core.ErrGraphStateConflict) {
+			return approval.Request{}, err
+		}
 	}
-	return req, nil
+	return approval.Request{}, fmt.Errorf("%w: %s", ErrHypothesisSettled, hypothesisID)
 }
 
 func newApprovalRequest(taskID, nodeID string, by approval.Requester, d approval.Draft) approval.Request {
@@ -148,10 +153,10 @@ func (s *Store) heldByRun(ctx context.Context, actionID, runID string) bool {
 	return metadataString(n.Metadata, metaClaimedBy) == runID
 }
 
-// awaitingVerification 报告假设是否在待验证（人批准后回到这里，评估者照常领取）。
+// awaitingVerification 报告假设是否可继续验证（人批准后回到 pending，评估者抢占后为 verifying）。
 func (s *Store) awaitingVerification(ctx context.Context, hypothesisID string) bool {
 	n, err := s.GetNode(ctx, hypothesisID)
-	return err == nil && n.HasVerificationStatus(VerificationPending)
+	return err == nil && (n.HasVerificationStatus(VerificationPending) || n.HasVerificationStatus(VerificationVerifying))
 }
 
 // sqlTakeDecision 取走节点上人已决定、还没续跑的审批：动作须正由本 run 持有（running 且认领者是

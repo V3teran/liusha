@@ -192,12 +192,8 @@ func TestRecordVerifyFailure_ConfigErrorIsFatalNotPerHypothesis(t *testing.T) {
 	cfgErr := fmt.Errorf("%w: verifier: LLM 判定失败: %w", ErrJudgeUnavailable, &llm.HTTPError{Code: 401})
 	a.recordVerifyFailure(context.Background(), "obs-1", Claim{}, cfgErr)
 
-	a.verifyAttemptsMu.Lock()
-	n := a.verifyAttempts["obs-1"]
-	a.verifyAttemptsMu.Unlock()
-	if n != 0 {
-		t.Fatalf("配置错误不应计入假设失败次数，得 %d", n)
-	}
+	// 进程内不再有 verifyAttempts 字段（次数已移到节点 metadata）；
+	// 只核对致命错误确实被上报
 	select {
 	case err := <-a.fatal:
 		if !errors.Is(err, cfgErr) {

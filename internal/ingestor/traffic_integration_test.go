@@ -41,7 +41,9 @@ func newTestTraffic(t *testing.T, batchSize int) (*Traffic, *miniredis.Miniredis
 		proxyStore:  traffic.NewProxyStore(pool),
 		agentRuns:   agentrun.NewStore(pool),
 		enq:         enq,
-		logger:      zerolog.Nop(),
+		// 沙盒池：建代理捕获任务时从这些名字里挑一台（池里只有一台，任务都落在它上面）
+		sandboxes: []string{"main"},
+		logger:    zerolog.Nop(),
 	}, mr, pool
 }
 

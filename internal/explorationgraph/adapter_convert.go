@@ -70,6 +70,28 @@ func (s *Store) graphNodeToNode(graphNode *core.GraphNode) *Node {
 	node.LeadClosed = typedFromMetadata[LeadClosure](graphNode.Metadata[metaLeadClosed])
 	node.DirectionClosed = typedFromMetadata[DirectionClosure](graphNode.Metadata[metaDirectionClosed])
 
+	// 收尾说明（仅根目标）
+	if note, ok := graphNode.Metadata[metaWrapUpNote].(string); ok {
+		node.WrapUpNote = note
+	}
+
+	// 验证认领者与失败次数（仅假设观察）
+	if claimedBy, ok := graphNode.Metadata[metaVerifyClaimedBy].(string); ok {
+		node.VerifyClaimedBy = claimedBy
+	}
+	if attemptsRaw, ok := graphNode.Metadata[metaVerifyAttempts]; ok {
+		switch v := attemptsRaw.(type) {
+		case float64:
+			node.VerifyAttempts = int(v)
+		case int:
+			node.VerifyAttempts = v
+		}
+	}
+	// 验证键哈希
+	if hash, ok := graphNode.Metadata[metaClaimHash].(string); ok {
+		node.ClaimHash = hash
+	}
+
 	// 其余键 → Node.Metadata（refute_reason / rejected_by 等业务扩展位）
 	leftover := make(map[string]interface{}, len(graphNode.Metadata))
 	for k, v := range graphNode.Metadata {

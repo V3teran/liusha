@@ -62,7 +62,7 @@ func TestVetoedAction_WrapsUpWithoutToolsAndEndsRejected(t *testing.T) {
 	engine, srv, echo := vetoEngine(t, graph, taskID, llmtest.Text(outputJSON))
 	a := NewAgent(AgentConfig{TaskID: taskID, AgentRunID: testRunID, Graph: graph, Executor: engine,
 		EventBus: bus.New(ctx), Logger: zerolog.Nop()})
-	require.NoError(t, a.executeAction(ctx, action))
+	require.NoError(t, a.executeAction(ctx, claimed(t, a, graph, action.ID)))
 
 	got := mustNode(t, graph, "act-1")
 	assert.Equal(t, explorationgraph.StateRejected, *got.State, "动作以被人否决结束")
@@ -106,7 +106,7 @@ func TestVetoedAction_EndsRejectedEvenIfWrapUpFails(t *testing.T) {
 	engine, _, _ := vetoEngine(t, graph, taskID, llmtest.Text(""))
 	a := NewAgent(AgentConfig{TaskID: taskID, AgentRunID: testRunID, Graph: graph, Executor: engine,
 		EventBus: bus.New(context.Background()), Logger: zerolog.Nop()})
-	require.NoError(t, a.executeAction(context.Background(), action))
+	require.NoError(t, a.executeAction(context.Background(), claimed(t, a, graph, action.ID)))
 
 	got := mustNode(t, graph, "act-1")
 	assert.Equal(t, explorationgraph.StateRejected, *got.State, "收尾没成，动作照样以否决结束")

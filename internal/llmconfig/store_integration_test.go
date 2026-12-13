@@ -14,9 +14,9 @@ import (
 	"github.com/V3teran/liusha/internal/dbtest"
 )
 
-// TestStoreSemanticsPostgres 锁定 llm_provider / llm_role_route 写路径的错误语义：
+// TestStoreSemanticsPostgres 锁定 llm_provider / llm_pool_member 写路径的错误语义：
 // 重复新建 → ErrConflict；更新/删除/清密钥的「不存在」→ 包装 pgx.ErrNoRows；
-// 无环境变量可回落时清除已存密钥 → ErrConflict；非法档位 → ErrInvalid。
+// 无环境变量可回落时清除已存密钥 → ErrConflict；非法角色、负顺位 → ErrInvalid。
 func TestStoreSemanticsPostgres(t *testing.T) {
 	if testing.Short() {
 		t.Skip("跳过集成测试")
@@ -24,7 +24,7 @@ func TestStoreSemanticsPostgres(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
-	for _, q := range []string{"DELETE FROM llm_role_route", "DELETE FROM llm_provider"} {
+	for _, q := range []string{"DELETE FROM llm_pool_member", "DELETE FROM llm_provider"} {
 		if _, err := pool.Exec(ctx, q); err != nil {
 			t.Fatalf("清理: %v", err)
 		}
@@ -92,11 +92,27 @@ func TestStoreSemanticsPostgres(t *testing.T) {
 		t.Fatalf("删除不存在应包装 ErrNoRows，got %v", err)
 	}
 
-	if _, err := s.UpsertRoleRoute(ctx, "planner", "keyed"); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("非法档位应 ErrInvalid，got %v", err)
+	if _, err := s.SetPool(ctx, "whatever", []PoolMemberParams{{ProviderCode: "keyed", Tier: 1}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("非法角色应 ErrInvalid，got %v", err)
 	}
-	if _, err := s.UpsertRoleRoute(ctx, ComplexityComplex, "keyed"); err != nil {
-		t.Fatalf("合法档位: %v", err)
+	if _, err := s.SetPool(ctx, "planner", []PoolMemberParams{{ProviderCode: "keyed", Tier: 1}, {ProviderCode: "keyed", Tier: 2}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("同一 provider 重复应 ErrInvalid，got %v", err)
+	}
+	if _, err := s.SetPool(ctx, "planner", []PoolMemberParams{{ProviderCode: "keyed", Tier: 0}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("顺位必须从 1 开始，got %v", err)
+	}
+	if _, err := s.SetPool(ctx, "planner", []PoolMemberParams{{ProviderCode: "keyed", Tier: 1}}); err != nil {
+		t.Fatalf("合法角色: %v", err)
+	}
+	members, err := s.ListPoolMembers(ctx)
+	if err != nil || len(members) != 1 || members[0].Role != "planner" || members[0].ProviderCode != "keyed" {
+		t.Fatalf("池成员回读不对: %+v, %v", members, err)
+	}
+	if err := s.ClearPool(ctx, "planner"); err != nil {
+		t.Fatal(err)
+	}
+	if members, err := s.ListPoolMembers(ctx); err != nil || len(members) != 0 {
+		t.Fatalf("清空后应无成员: %+v, %v", members, err)
 	}
 
 	if _, err := s.CreateProvider(ctx, ProviderParams{Code: "bad", Type: ProviderTypeOpenAIChatCompletions, BaseURL: "u", DefaultModel: "m", ContextWindow: 1}); !errors.Is(err, ErrInvalid) {

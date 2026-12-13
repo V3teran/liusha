@@ -50,7 +50,7 @@ func TestWatchdog_StalledActionFailsWithReason(t *testing.T) {
 	go a.watchStalls(ctx)
 
 	done := make(chan error, 1)
-	go func() { done <- a.executeAction(ctx, mustNode(t, store, "a1")) }()
+	go func() { done <- a.executeAction(ctx, claimed(t, a, store, "a1")) }()
 	select {
 	case err := <-done:
 		require.Error(t, err, "停摆是执行失败")
@@ -72,7 +72,7 @@ func TestWatchdog_ActiveActionIsNotKilled(t *testing.T) {
 	a, store := newWatchdogAgent(t, exec, activity)
 
 	done := make(chan error, 1)
-	go func() { done <- a.executeAction(context.Background(), mustNode(t, store, "a1")) }()
+	go func() { done <- a.executeAction(context.Background(), claimed(t, a, store, "a1")) }()
 	exec.waitStarted(t, "a1")
 
 	// 动作已运行了 10 个停摆阈值之久，但刚有过进展。

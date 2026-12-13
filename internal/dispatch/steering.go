@@ -22,7 +22,7 @@ import (
 // 每个操作一个事务：锁住任务行、要求任务进行中（暂停中也可以，且保持暂停），写任务行
 // 与探索图，连同时间线回执一起提交；提交后才推送回执。智能体只靠读图感知变化（图与
 // 任务行是唯一事实源）；运行中的循环另由任务行监视在进程内通知规划者与监察者，让变化
-// 更快生效（见 cognition 的 taskWatcher）。没有在跑的任务（停驻在等人批准、或刚结束一轮）
+// 更快生效（见 conductor 的 taskWatcher）。没有在跑的任务（停驻在等人批准、或刚结束一轮）
 // 由 wake 投递新 run——停驻的任务只由人的操作唤醒。
 
 // withdrawReason 是目标调整时撤回未开始的规划动作所记的原因。
@@ -132,11 +132,16 @@ func (s *Service) appendRequirement(ctx context.Context, taskID, content string,
 	}
 	convID, _ := s.Conversations.ResolveConversationByTask(ctx, taskID)
 	if len(attachments) > 0 {
-		materialized, err := s.materialize(convID, tk.AssignmentID, taskID, attachments)
+		dest := attachment.Dest{ConversationID: convID, AssignmentID: tk.AssignmentID, TaskID: taskID, Sandbox: tk.Sandbox}
+		materialized, err := s.materialize(ctx, dest, attachments)
 		if err != nil {
 			return err
 		}
-		addition += s.Attachments.Manifest(materialized)
+		manifest, err := s.Attachments.Manifest(ctx, dest, materialized)
+		if err != nil {
+			return err
+		}
+		addition += manifest
 		s.relinkMessageAttachments(ctx, convID, userMsgSeq, materialized)
 	}
 
@@ -175,7 +180,7 @@ func (s *Service) appendRequirement(ctx context.Context, taskID, content string,
 		if !errors.Is(err, agentrun.ErrLiveRunExists) {
 			return err
 		}
-		// 与恢复监控的同 tick 重投竞争（毫秒级窗口）：任务已被拉起，新 run 照样读到追加后的目标。
+		// 与守夜者的同 tick 重投竞争（毫秒级窗口）：任务已被拉起，新 run 照样读到追加后的目标。
 		chatLog.Info().Str("task", taskID).Msg("续接与并发重投竞争，复用已存活 run")
 	}
 	if convID != "" {

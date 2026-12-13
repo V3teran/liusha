@@ -1,17 +1,18 @@
-// Package runner 是 runner 组件：消费任务队列跑四 agent 认知循环（工具经 sandbox.url 在沙盒
-// 执行）、摄入代理流量、接收沙盒浏览器回灌的流量，并运行恢复监控与各类清扫器。
+// Package runner 是 runner 组件：消费任务队列跑四 agent 认知循环（工具在任务所属的那台沙盒
+// 里执行，见 config 的 sandboxes）、摄入代理流量、接收沙盒浏览器回灌的流量，并运行守夜者与
+// 各类清扫器。
 //
-// 部署约束：runner 是单实例。认知循环的进程内状态（事件总线、浏览器会话）只在本进程内；
-// 任务入队时已设 asynq.MaxRetry(0)，崩溃后不重投到别的实例，由恢复监控在本实例续跑。
+// 可以起多份：任务按 asynq 队列分给各份，一个任务的每一轮 run 只在一个进程里执行（agent_run
+// 的部分唯一索引兜底）。认知循环的进程内状态（事件总线、浏览器会话）只在本进程内成立，因此
+// 任务入队时已设 asynq.MaxRetry(0)，崩溃后不重投到别的进程，由守夜者续跑；守夜者这类单实例
+// 的活由 leader 选出一个副本跑。
 package runner
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/hibiken/asynq"
@@ -38,7 +39,9 @@ import (
 	"github.com/V3teran/liusha/internal/finding"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/ingestor"
+	"github.com/V3teran/liusha/internal/leader"
 	"github.com/V3teran/liusha/internal/llminvocation"
+	"github.com/V3teran/liusha/internal/llmquota"
 	"github.com/V3teran/liusha/internal/llmstore"
 	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/retrievalstatus"
@@ -145,12 +148,14 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 	// 知识库：检索模型密钥运行期现取（「模型」页热改、失效广播即时生效），未配置退字面检索。
 	kb := newCorpus(st.corpus, llmStore, keyCipher, rdb, logger)
 
-	router := llm.NewRouterWithOpts(llmStore.AsRouterStore(keyCipher), llmstore.RetryOptions(cfg.LLM.Retry), cfg.LLM.AccountConcurrency)
+	router := llm.NewRouterWithOpts(llmStore.AsRouterStore(keyCipher), llmstore.RetryOptions(cfg.LLM.Retry))
+	// 账户在途名额按 Redis 跨进程计数：多个 runner 副本（以及 api 的对话调用）共用同一个账号的
+	// 名额——上游限流看的是账号，不是进程。Redis 不可用时退回本进程计数。
+	router.SetQuota(llmquota.New(rdb, llmquota.NewLocal(), logger))
 	// 模型配置在页面上的变更立即生效：丢掉按旧配置构造的 Provider，下一次调用按新配置构造。
 	cache.OnInvalidate(llmstore.OnRoutingChange(router.InvalidateAll))
 	// 并发相关的生效值启动时落一行日志：部署方据此确认配置生效，排障时也不必回翻配置文件。
 	logger.Info().
-		Int("llm.account_concurrency", cfg.LLM.AccountConcurrency).
 		Int("runner.concurrency", runnerCfg.Concurrency).
 		Int("runner.action_parallelism", runnerCfg.ActionParallelism).
 		Int("runner.verification_parallelism", runnerCfg.VerificationParallelism).
@@ -172,15 +177,16 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 	})
 
 	creds := credential.NewRedis(rdb)
+	// 沙盒池：任务钉在其中一台，开跑时按任务所属的那台取客户端
+	sandboxPool := sandbox.NewPool(cfg.Sandboxes, cfg.Sandbox.Token)
 	h := &runner.Handler{
-		AgentRuns:       st.agentRuns,
-		Heartbeats:      heartbeats,
-		Tasks:           st.tasks,
-		Assignments:     assignment.NewStore(pool),
-		Findings:        st.findings,
-		Sandbox:         sandbox.NewClient(cfg.Sandbox.URL, cfg.Sandbox.Token),
-		SandboxListener: resolveSandboxContract(cfg, logger),
-		Corpus:          kb,
+		AgentRuns:   st.agentRuns,
+		Heartbeats:  heartbeats,
+		Tasks:       st.tasks,
+		Assignments: assignment.NewStore(pool),
+		Findings:    st.findings,
+		Sandboxes:   runner.PoolResolver(sandboxPool),
+		Corpus:      kb,
 		// 公开检索：搜索服务在「工具」页接入，每轮运行开始时按当下配置装配（没接入检索某种对象的
 		// 服务时对应的工具不注册，装配了它的智能体只是调不到）；读网页只读公开网络、恒可用。
 		Search:         search.NewSource(search.NewStore(pool), keyCipher),
@@ -204,6 +210,7 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		EventBus:       bus.New(ctx),
 		Lessons:        distill.New(router, st.graph, st.tasks, kb, logger),
 		DistillQueue:   wc,
+		RunQueue:       wc,
 	}
 
 	mux := worker.NewMux()
@@ -219,6 +226,7 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		Cfg:           cfg.Ingestor,
 		Assignments:   st.assignments,
 		Tasks:         st.tasks,
+		Sandboxes:     sandboxPool.Names(),
 		ProxyStore:    st.proxyStore,
 		AgentStore:    st.agentStore,
 		AgentRuns:     st.agentRuns,
@@ -262,13 +270,28 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 	return runErr
 }
 
-// startBackgroundLoops 启动恢复监控与各类清扫器（随 ctx 取消退出）。
+// startBackgroundLoops 启动各类后台循环（随 ctx 取消退出）。
+//
+// 分两类：
+//   - 守夜者与各类清扫器是**单实例**的活（留存批删、知识库向量补齐、会话身份清扫、补交付、
+//     僵尸 run 回收）：多副本各跑一份只会重复删同一批行、重复向量化同一批条目、两个判定方
+//     互相抢着处置同一个任务。它们由 leader 选出一个进程来跑（PG 会话锁，连接断了自动让位）。
+//   - 流量摄入是每个副本都要跑的（Redis Stream 的消费组本来就是多消费者语义）。
 func startBackgroundLoops(ctx context.Context, cfg config.AppConfig, pool *pgxpool.Pool, wc *worker.Client,
+	st *stores, kb *corpus.Service, creds *credential.RedisProvider, rdb *redis.Client, logger zerolog.Logger,
+) {
+	leader.Run(ctx, pool, leader.RunnerLoops, logger, func(ctx context.Context) {
+		singletonLoops(ctx, cfg, pool, wc, st, kb, creds, rdb, logger)
+	})
+}
+
+// singletonLoops 是拿到领导权之后启动的单实例循环（见 startBackgroundLoops）。
+func singletonLoops(ctx context.Context, cfg config.AppConfig, pool *pgxpool.Pool, wc *worker.Client,
 	st *stores, kb *corpus.Service, creds *credential.RedisProvider, rdb *redis.Client, logger zerolog.Logger,
 ) {
 	runnerCfg := cfg.Runner
 	// 僵尸 run 回收与搁浅任务重投。
-	runner.StartRunRecoveryMonitor(ctx, pool, wc, st.agentRuns, st.tasks, st.graph, st.conversations, convstream.NewPublisher(rdb), logger,
+	runner.StartWarden(ctx, pool, wc, st.agentRuns, st.tasks, st.graph, st.conversations, convstream.NewPublisher(rdb), logger,
 		time.Duration(runnerCfg.RunRecoveryIntervalSeconds)*time.Second,
 		time.Duration(runnerCfg.RunRecoveryTimeoutSeconds)*time.Second,
 		runnerCfg.RunRecoveryMaxAttempts)
@@ -319,54 +342,6 @@ func newCorpus(store *corpus.Store, models *llmstore.Store, cipher *cryptx.Ciphe
 	return corpus.NewService(store, models.RetrievalModels(cipher), retrievalstatus.NewSink(rdb, logger), logger)
 }
 
-// resolveSandboxContract 解析沙盒对外可达性契约（监听段 + 回连地址），注入工具契约。
-// 段格式非法不致命：告警后按未提供处理（沙盒仍可用，仅无外部回连）。
-func resolveSandboxContract(cfg config.AppConfig, logger zerolog.Logger) runner.SandboxListener {
-	start, count, err := sandbox.ParseListenerPorts(cfg.Sandbox.ListenerPorts)
-	if err != nil {
-		logger.Warn().Err(err).Str("listener_ports", cfg.Sandbox.ListenerPorts).
-			Msg("监听段配置非法，沙盒对外监听不提供（反弹 shell / 代理不可达）")
-	}
-	host := cfg.Sandbox.CallbackHost
-	if host == "" {
-		host = detectCallbackHost()
-		switch {
-		case host == "":
-			logger.Warn().Msg("回连地址自动探测失败（无默认路由？），建议显式配置 sandbox.callback_host")
-		case runningInContainer():
-			// 容器内探测到的是容器网内地址，外部目标不可达——不能静默注入一个看似可信的错地址。
-			logger.Warn().Str("detected", host).
-				Msg("runner 在容器内：自动探测的回连地址是容器网内 IP，外部目标不可达——请显式配置 sandbox.callback_host（宿主公网 IP / 域名）")
-		}
-	}
-	logger.Info().
-		Str("listener_ports", cfg.Sandbox.ListenerPorts).
-		Int("port_start", start).
-		Int("port_count", count).
-		Str("callback_host", host).
-		Msg("沙盒对外可达性契约已解析")
-	return runner.SandboxListener{PortStart: start, PortCount: count, CallbackHost: host}
-}
-
-// detectCallbackHost 取默认路由的源 IP 作为回连地址默认值。UDP Dial 不发包，仅让内核选路。
-// NAT / 多网卡 / 域名 / 容器部署的探测值不正确，须显式配置 callback_host。
-func detectCallbackHost() string {
-	conn, err := net.Dial("udp", "192.0.2.1:80") // TEST-NET-1：仅选路，不可达也无妨
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = conn.Close() }()
-	if udp, ok := conn.LocalAddr().(*net.UDPAddr); ok {
-		return udp.IP.String()
-	}
-	return ""
-}
-
-func runningInContainer() bool {
-	_, err := os.Stat("/.dockerenv")
-	return err == nil
-}
-
 // newHealthGateway 构造 runner 的 HTTP 服务：healthz 与沙盒流量回灌端点（沙盒浏览器（CDP）抓的
 // 流量 POST 到这里，直接入摄入器的进程内队列落 agent_traffic）。
 func newHealthGateway(cfg config.AppConfig, trafficIngestor *ingestor.Traffic, logger zerolog.Logger) *http.Server {
@@ -389,7 +364,7 @@ func newHealthGateway(cfg config.AppConfig, trafficIngestor *ingestor.Traffic, l
 // 若改为取消 asynq 交给 handler 的 ctx，asynq 同样立即放弃 handler、不等它返回。
 //
 // 一次 run 动辄几十分钟，等它自然结束没有意义；停机中断的语义是「run 落 aborted、任务保持
-// 进行中、由恢复监控以新 run 续跑」。所以中断信号走 asynq 之外的 ctx：handler 看到取消、按
+// 进行中、由守夜者以新 run 续跑」。所以中断信号走 asynq 之外的 ctx：handler 看到取消、按
 // 中断收尾（终态回写、释放沙盒）后返回，asynq 的 Shutdown 等到它返回为止，至多宽限期。
 type taskServer struct {
 	srv       *asynq.Server
@@ -437,7 +412,7 @@ func (s *taskServer) Shutdown() {
 func shutdown(logger zerolog.Logger, runnerCfg config.RunnerConfig, ts *taskServer, hs *http.Server, stopBackground context.CancelFunc) {
 	stopBackground()
 	ts.Shutdown()
-	logger.Info().Msg("在途 run 已按停机中断收尾，任务由恢复监控续跑；中断的经验沉淀留在队列里重试")
+	logger.Info().Msg("在途 run 已按停机中断收尾，任务由守夜者续跑；中断的经验沉淀留在队列里重试")
 
 	hsCtx, hsCancel := context.WithTimeout(context.Background(), time.Duration(runnerCfg.ShutdownTimeoutSeconds)*time.Second)
 	defer hsCancel()

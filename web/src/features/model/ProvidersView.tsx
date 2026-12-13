@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
+import { toast } from '@/components/ui/toast'
 
 /** 自带点击行为的控件：在列表外按下它们不算「点别处」——切换行、新建、搜索、导航等各有其行为。 */
 const INTERACTIVE =
@@ -151,9 +152,12 @@ export function ProvidersView() {
         // 保存即完成编辑：收起面板回到列表，行头由 invalidate 后的重拉刷新。
         // 新建保存后清空搜索过滤：新行不可能匹配既有过滤词，不清会让刚保存的行被过滤掉，
         // 看起来像「保存了但什么都没发生」。
-        onSuccess: () => {
+        onSuccess: (saved) => {
           collapse()
           if (isNew) setQuery('')
+          // 同一账号上几行填了不同的账号并发上限：后端附一条提示，当场说出来——
+          // 上限按账号合并、取较小者生效，填得不一致时某一行写的数不会单独生效。
+          if (saved.warning) toast.error(saved.warning)
         },
         onError: (e) => setActionError(errorText(e, '保存失败')),
       },

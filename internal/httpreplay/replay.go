@@ -1,6 +1,7 @@
-// Package httpreplay 是纯 HTTP 重发机制：把一条完整的请求原样直连目标发出、抓回响应。
-// 零框架依赖（无外部编排框架、无 verifier）——HTTP 复现配方（httprepro）用它重发验证请求、
-// 对照请求与准备请求，复现门因此不必为发 HTTP 拖进 agent 框架。
+// Package httpreplay 是纯 HTTP 重发机制：经调用方给的客户端把一条完整的请求原样发出、抓回响应。
+// 零框架依赖（无外部编排框架、无 verifier）——HTTP 复现配方（httprepro）用它重发验证请求与对照
+// 请求，复现门因此不必为发 HTTP 拖进 agent 框架。连到哪里（出口）由客户端决定：runner 给的是
+// 经沙盒出去的客户端（sandbox.Egress）。
 //
 // 不判是否坐实：断言由调用方（httprepro 的 Assertion）对响应求值。
 package httpreplay
@@ -8,7 +9,6 @@ package httpreplay
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,11 +19,11 @@ import (
 )
 
 const (
-	respLimit   = 256 * 1024 // 截断响应上限（256 KiB）
-	dialTimeout = 30 * time.Second
+	respLimit      = 256 * 1024 // 截断响应上限（256 KiB）
+	requestTimeout = 30 * time.Second
 )
 
-// ErrTransport 标记「请求发出但没拿到目标响应」（连接被拒 / 对端断开 / 超时 / DNS 失败）：
+// ErrTransport 标记「没拿到目标响应」（连接被拒 / 对端断开 / 超时 / DNS 失败，含出口打不通）：
 // 与请求构造失败（确定性缺陷）区分。复现门据此把目标不可达计入单条假设的失败上限，
 // 不与 LLM 侧瞬时故障混为一谈——后者不计上限，混同会让目标宕机时验证无限重试。
 var ErrTransport = errors.New("replay 请求未拿到目标响应")
@@ -49,21 +49,13 @@ type Result struct {
 	Truncated bool
 }
 
-// client 是全部重放共用的客户端：共用连接池（每次新建 Transport 而不关闭，空闲连接与
-// 它们的读写协程要等对端超时才释放）；不跟随重定向——执行时的 http_request 同样不跟随，
-// 配方记下的是那条请求自己的响应（3xx 本身就可能是主张），跟随还会把请求发到配方之外的地址。
-var client = &http.Client{
-	Transport: &http.Transport{
-		Proxy:           nil,
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // pentest target may use self-signed cert
-		IdleConnTimeout: 90 * time.Second,
-	},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	Timeout:       dialTimeout,
-}
-
-// Replay 把 src 原样直连重发一次，不跟随重定向。TLS 跳过校验（目标常自签名）。
-func Replay(ctx context.Context, src Source) (Result, error) {
+// Replay 经 client 把 src 原样重发一次，整次请求至多 30 秒。client 不应跟随重定向：配方记下的是
+// 那条请求自己的响应（3xx 本身就可能是主张），跟随还会把请求发到配方之外的地址（sandbox.Egress
+// 不跟随）。
+func Replay(ctx context.Context, client *http.Client, src Source) (Result, error) {
+	if client == nil {
+		return Result{}, errors.New("没有发请求的客户端")
+	}
 	// headers 解析失败直接报错：headers 多含认证凭据，空头重放丢认证 → 误导性结果。key 统一小写。
 	rawHeaders := map[string]string{}
 	if len(src.Headers) > 0 {
@@ -84,7 +76,9 @@ func Replay(ctx context.Context, src Source) (Result, error) {
 		req.Header.Set(k, v)
 	}
 
-	resp, err := client.Do(req)
+	bounded := *client
+	bounded.Timeout = requestTimeout
+	resp, err := bounded.Do(req)
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %w", ErrTransport, err)
 	}

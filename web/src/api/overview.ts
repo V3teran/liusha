@@ -58,7 +58,16 @@ export interface OverviewHealth {
     /** 近一小时捕获的请求数；读不到时为 null */
     requests_last_hour: number | null
   }
-  sandbox: { state: HealthState; reachable: boolean; tools_installed: number; tools_total: number; browser: boolean }
+  /** reachable / total 是可达台数与池里的台数；down 是连不上的那几台的名字（任务钉在上面时等它们恢复） */
+  sandbox: {
+    state: HealthState
+    reachable: number
+    total: number
+    down: string[]
+    tools_installed: number
+    tools_total: number
+    browser: boolean
+  }
   /** connections 是数据库当前的客户端连接数（全部客户端），max_connections 是上限 */
   postgres: { state: HealthState; version: string; latency_ms: number; connections: number; max_connections: number }
   /** max_memory_bytes 为 0 即未设上限 */

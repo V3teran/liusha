@@ -10,7 +10,6 @@ import type { AgentDetail, SkillListItem, Tool } from '@/api/types'
 import { Badge } from '@/components/ui/Badge'
 import { AutoTextarea } from '@/components/ui/AutoTextarea'
 import { INPUT_CLASS, NUMBER_INPUT_CLASS } from '@/components/ui/control'
-import { Select } from '@/components/ui/Select'
 import { AgentMeta } from '@/features/config/AgentMeta'
 import { ConfigDrawer, Field } from '@/features/config/ConfigDrawer'
 import { ConfigListShell, ConfigRow } from '@/features/config/ConfigListShell'
@@ -27,7 +26,6 @@ import {
 import { useAgentsPagedList } from '@/features/config/useConfigQueries'
 import { useDirtyDraft } from '@/hooks/useDirtyDraft'
 import { agentProfile } from '@/lib/agentColor'
-import { COMPLEXITY_GROUPS } from '@/features/model/roles'
 import { toggleAll, toggleChecked } from '@/lib/override'
 import { toast } from '@/components/ui/toast'
 import { confirmAction, confirmDiscard } from '@/components/ui/confirm'
@@ -259,19 +257,6 @@ export function AgentsPage() {
                             patch({ max_iterations: Number.isFinite(n) && n >= 0 ? n : 0 })
                           }}
                         />
-                      </Field>
-                      <Field label="复杂度档" aside={status('complexity')}>
-                        <Select
-                          className="w-full"
-                          value={draft.complexity}
-                          onChange={(e) => patch({ complexity: e.target.value })}
-                        >
-                          {COMPLEXITY_GROUPS.map((g) => (
-                            <option key={g.key} value={g.key}>
-                              {g.label}（{g.key}）
-                            </option>
-                          ))}
-                        </Select>
                       </Field>
                       {customizedCount > 0 && (
                         <div className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-xs text-text-secondary">

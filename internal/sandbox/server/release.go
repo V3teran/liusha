@@ -14,7 +14,8 @@ import (
 // maxReleaseBody 是释放请求体的上限：只有批次、run ID 与序号。
 const maxReleaseBody = 4096
 
-// handleRelease 处理 POST /tasks/{id}/release：关闭任务的浏览器会话，结束任务的全部进程。
+// handleRelease 处理 POST /tasks/{id}/release：关闭任务的浏览器会话，结束任务的全部进程，断开
+// 任务的隧道。
 // 只动该任务，并发任务不受影响；任务没有遗留资源时是空操作。
 //
 // 释放以 run 的名义发出（sandbox.ReleaseRequest，字段全部必填）：run 比任务的栅栏旧（任务已被
@@ -60,12 +61,12 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	res := s.releaseTask(r.Context(), taskID)
 	releaseLog.Info().Str("task_id", taskID).Str("agent_run_id", req.AgentRunID).Int64("run_seq", req.RunSeq).
-		Int("browsers", res.Browsers).Int("processes", res.Processes).Msg("任务资源已释放")
+		Int("browsers", res.Browsers).Int("processes", res.Processes).Int("tunnels", res.Tunnels).Msg("任务资源已释放")
 	writeJSON(w, http.StatusOK, res)
 }
 
-// releaseTask 结束任务的全部浏览器会话与进程：先接手任务的浏览器服务，再优雅关浏览器（服务
-// 关闭 chromium 后退出），再兜底结束任务的其余进程，最后收尾服务与端点。
+// releaseTask 结束任务的全部浏览器会话、进程与隧道：先接手任务的浏览器服务，再优雅关浏览器
+// （服务关闭 chromium 后退出），再兜底结束任务的其余进程，最后收尾服务与端点、断开隧道。
 func (s *Server) releaseTask(ctx context.Context, taskID string) sandbox.ReleaseResult {
 	stopping := s.browsers.stopTask(taskID)
 	browsers, err := browser.ReleaseTask(ctx, s.cfg.BrowserDir, taskID)
@@ -74,5 +75,6 @@ func (s *Server) releaseTask(ctx context.Context, taskID string) sandbox.Release
 	}
 	res := sandbox.ReleaseResult{Browsers: browsers, Processes: s.procs.killTask(taskID)}
 	s.browsers.finishTask(s, taskID, stopping)
+	res.Tunnels = s.tunnels.closeTask(taskID)
 	return res
 }

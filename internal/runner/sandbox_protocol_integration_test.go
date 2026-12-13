@@ -6,13 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/agentrun"
-	"github.com/V3teran/liusha/internal/cognition"
+	"github.com/V3teran/liusha/internal/conductor"
 	"github.com/V3teran/liusha/internal/dbtest"
 	"github.com/V3teran/liusha/internal/sandbox"
 	"github.com/V3teran/liusha/internal/task"
@@ -39,6 +40,10 @@ func (s *staleSandbox) Release(context.Context, string, sandbox.ReleaseRequest) 
 	return sandbox.ReleaseResult{}, nil
 }
 
+func (s *staleSandbox) Tunnel(context.Context, sandbox.Run, string) (net.Conn, error) {
+	return nil, errors.New("not used")
+}
+
 // 协议版本错位时任务不开跑，以错误结束并写明怎么处理：协议不一致时命令与释放的语义对不上
 // （旧沙盒不认 run 栅栏，被接手的 run 迟到的释放会结束后继的进程），悄悄降级就是放任这个问题。
 func TestHandle_SandboxProtocolMismatchFailsTask(t *testing.T) {
@@ -47,7 +52,7 @@ func TestHandle_SandboxProtocolMismatchFailsTask(t *testing.T) {
 		pool := dbtest.NewPgPool(t)
 		tasks := task.NewStore(pool)
 		runs := agentrun.NewStore(pool)
-		tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
+		tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "扫描 http://a.test"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -56,11 +61,11 @@ func TestHandle_SandboxProtocolMismatchFailsTask(t *testing.T) {
 			t.Fatal(err)
 		}
 		sb := &staleSandbox{version: version}
-		h := &Handler{AgentRuns: runs, Tasks: tasks, Heartbeats: NewHeartbeats(), Sandbox: sb, Logger: zerolog.Nop()}
+		h := &Handler{AgentRuns: runs, Tasks: tasks, Heartbeats: NewHeartbeats(), Sandboxes: fixedSandbox(sb), Logger: zerolog.Nop()}
 		looped := false
-		h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Inventory) (cognition.Report, error) {
+		h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Client, sandbox.Inventory) (conductor.Ruling, error) {
 			looped = true
-			return cognition.Report{}, nil
+			return conductor.Ruling{}, nil
 		}
 
 		err = h.Handle(ctx, worker.Payload{AgentRunID: runID, TaskID: tk.ID, TaskRole: worker.RoleAgent})
@@ -68,10 +73,10 @@ func TestHandle_SandboxProtocolMismatchFailsTask(t *testing.T) {
 			t.Fatalf("协议版本 %d：应以「需重建沙盒镜像」结束，实际 %v", version, err)
 		}
 		// 零值是「盘点响应里没有这个字段」的旧沙盒——文案写「未报告」，不写成「沙盒 0」。
-		if version == 0 && !strings.Contains(err.Error(), "沙盒没有报告版本，是旧版") {
-			t.Fatalf("协议版本 0 应写「沙盒没有报告版本」，实际 %v", err)
+		if version == 0 && !strings.Contains(err.Error(), "沙盒 main 没有报告版本，是旧版") {
+			t.Fatalf("协议版本 0 应写「沙盒 main 没有报告版本」，实际 %v", err)
 		}
-		if version != 0 && (strings.Contains(err.Error(), "没有报告") || !strings.Contains(err.Error(), fmt.Sprintf("沙盒是第 %d 版", version))) {
+		if version != 0 && (strings.Contains(err.Error(), "没有报告") || !strings.Contains(err.Error(), fmt.Sprintf("沙盒 main 是第 %d 版", version))) {
 			t.Fatalf("协议版本 %d 是真实版本号，应写明是第几版：%v", version, err)
 		}
 		if looped {

@@ -57,6 +57,9 @@ export function baseUrlError(raw: string): string | undefined {
 // 不多花钱；上限低于缺省的模型，上游拒绝输出上限时运行期自动下调。
 export const DEFAULT_CONTEXT_WINDOW = 1048576
 export const DEFAULT_MAX_TOKENS = 131072
+// 账号同时在途上限的缺省：与后端 llmconfig.DefaultConcurrency、库列缺省同值，出处是接口契约。
+import { DEFAULT_CONCURRENCY } from '@/api/types'
+export { DEFAULT_CONCURRENCY }
 
 // 思考深度的档位表与展示名（与后端唯一的出处 framework/llm.ReasoningEfforts 同序）：由低到高四档。
 // 空串不是一档，是「没设置」——下拉框以「按模型默认」表示它。
@@ -112,6 +115,7 @@ export function blankProvider(): ProviderConfig {
     supports_tools: true,
     supports_vision: false,
     context_window: DEFAULT_CONTEXT_WINDOW,
+    concurrency: DEFAULT_CONCURRENCY,
     description: '',
     sort_order: 0,
     enabled: true,

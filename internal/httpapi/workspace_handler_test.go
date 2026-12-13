@@ -19,6 +19,43 @@ import (
 	"github.com/V3teran/liusha/internal/workspace"
 )
 
+// localFiles 把本机 workspace.Store 适配成 WorkspaceFileAPI：这组用例只考 HTTP 层的形状
+// （状态码、下载头、显示名、点前缀目录只读），路径归哪台沙盒由 taskfiles 自己的测试守。
+type localFiles struct{ store *workspace.Store }
+
+func (f localFiles) Tree(context.Context) ([]workspace.Entry, []string, error) {
+	entries, err := f.store.Tree()
+	return entries, nil, err
+}
+
+func (f localFiles) Read(_ context.Context, rel string) (workspace.FileContent, error) {
+	return f.store.Read(rel)
+}
+
+func (f localFiles) Write(_ context.Context, rel string, data []byte) error {
+	return f.store.Write(rel, data)
+}
+
+func (f localFiles) Create(_ context.Context, rel string, data []byte) error {
+	return f.store.Create(rel, data)
+}
+
+func (f localFiles) Mkdir(_ context.Context, rel string) error { return f.store.Mkdir(rel) }
+
+func (f localFiles) Delete(_ context.Context, rel string) error { return f.store.Delete(rel) }
+
+func (f localFiles) Open(_ context.Context, rel string) (io.ReadCloser, int64, error) {
+	file, info, err := f.store.OpenFile(rel)
+	if err != nil {
+		return nil, 0, err
+	}
+	return file, info.Size(), nil
+}
+
+func (f localFiles) Zip(_ context.Context, rel string, w io.Writer) error {
+	return f.store.ZipTo(rel, w)
+}
+
 func newWorkspaceRawServer(t *testing.T) (*gin.Engine, string) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -28,7 +65,7 @@ func newWorkspaceRawServer(t *testing.T) (*gin.Engine, string) {
 	}
 	t.Cleanup(func() { _ = ws.Close() }) // Windows 上打开着的目录句柄会让临时目录删不掉
 	r := gin.New()
-	r.GET("/workspaces/raw", getWorkspaceRawHandler(ws))
+	r.GET("/workspaces/raw", getWorkspaceRawHandler(localFiles{store: ws}))
 	return r, ws.Root()
 }
 
@@ -99,7 +136,7 @@ func TestWorkspaceTree_LabelsBatchAndTaskDirs(t *testing.T) {
 	}
 	labels := &fakeDirLabels{}
 	r := gin.New()
-	r.GET("/workspaces/tree", getWorkspaceTreeHandler(ws, labels))
+	r.GET("/workspaces/tree", getWorkspaceTreeHandler(localFiles{store: ws}, labels))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/workspaces/tree", nil))
 	if w.Code != http.StatusOK {
@@ -135,32 +172,34 @@ type memWorkspace struct {
 	writes int // 覆盖写（Write）的调用次数
 }
 
-func (m *memWorkspace) Tree() ([]workspace.Entry, error) { return nil, nil }
-func (m *memWorkspace) Read(rel string) (workspace.FileContent, error) {
+func (m *memWorkspace) Tree(context.Context) ([]workspace.Entry, []string, error) {
+	return nil, nil, nil
+}
+func (m *memWorkspace) Read(_ context.Context, rel string) (workspace.FileContent, error) {
 	data, ok := m.files[rel]
 	if !ok {
 		return workspace.FileContent{}, os.ErrNotExist
 	}
 	return workspace.FileContent{Path: rel, Content: string(data), Size: int64(len(data))}, nil
 }
-func (m *memWorkspace) Write(rel string, data []byte) error {
+func (m *memWorkspace) Write(_ context.Context, rel string, data []byte) error {
 	m.writes++
 	m.files[rel] = append([]byte(nil), data...)
 	return nil
 }
-func (m *memWorkspace) Create(rel string, data []byte) error {
+func (m *memWorkspace) Create(_ context.Context, rel string, data []byte) error {
 	if _, ok := m.files[rel]; ok {
 		return workspace.ErrExists
 	}
 	m.files[rel] = append([]byte(nil), data...)
 	return nil
 }
-func (m *memWorkspace) Mkdir(string) error  { return nil }
-func (m *memWorkspace) Delete(string) error { return nil }
-func (m *memWorkspace) OpenFile(string) (*os.File, os.FileInfo, error) {
-	return nil, nil, os.ErrNotExist
+func (m *memWorkspace) Mkdir(context.Context, string) error  { return nil }
+func (m *memWorkspace) Delete(context.Context, string) error { return nil }
+func (m *memWorkspace) Open(context.Context, string) (io.ReadCloser, int64, error) {
+	return nil, 0, os.ErrNotExist
 }
-func (m *memWorkspace) ZipTo(string, io.Writer) error { return nil }
+func (m *memWorkspace) Zip(context.Context, string, io.Writer) error { return nil }
 
 func newWorkspaceCreateServer(m *memWorkspace) *gin.Engine {
 	gin.SetMode(gin.TestMode)
@@ -212,7 +251,7 @@ func TestWorkspaceCreate_InvalidPathIs400(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ws.Close() })
 	r := gin.New()
-	r.POST("/workspaces/content", postWorkspaceFileHandler(ws))
+	r.POST("/workspaces/content", postWorkspaceFileHandler(localFiles{store: ws}))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/workspaces/content?path="+url.QueryEscape("../x"), nil))
 	if w.Code != http.StatusBadRequest {
@@ -242,11 +281,11 @@ func TestWorkspaceWrites_RefuseStagingDirs(t *testing.T) {
 		}
 	}
 	r := gin.New()
-	r.PUT("/workspaces/content", putWorkspaceFileHandler(ws))
-	r.POST("/workspaces/content", postWorkspaceFileHandler(ws))
-	r.DELETE("/workspaces", deleteWorkspacePathHandler(ws))
-	r.GET("/workspaces/content", getWorkspaceFileHandler(ws))
-	r.GET("/workspaces/raw", getWorkspaceRawHandler(ws))
+	r.PUT("/workspaces/content", putWorkspaceFileHandler(localFiles{store: ws}))
+	r.POST("/workspaces/content", postWorkspaceFileHandler(localFiles{store: ws}))
+	r.DELETE("/workspaces", deleteWorkspacePathHandler(localFiles{store: ws}))
+	r.GET("/workspaces/content", getWorkspaceFileHandler(localFiles{store: ws}))
+	r.GET("/workspaces/raw", getWorkspaceRawHandler(localFiles{store: ws}))
 
 	for _, tc := range []struct{ method, target string }{
 		{http.MethodPut, "/workspaces/content?path=" + url.QueryEscape(".exec/x")},

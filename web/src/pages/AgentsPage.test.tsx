@@ -49,7 +49,6 @@ function agent(o: Partial<Agent> = {}): Agent {
     cli_tools: [],
     skills: [],
     max_iterations: 20,
-    complexity: 'medium',
     ...o,
   }
 }
@@ -177,16 +176,21 @@ describe('AgentsPage', () => {
 
   it('已自定义字段显示状态条；恢复默认后保留其它字段未保存的编辑', async () => {
     const customized = detail(
-      { complexity: 'simple' },
+      { max_iterations: 33 },
       {
-        defaults: { ...detail().defaults, complexity: 'medium' },
         overrides: {
-          complexity: { kind: 'replace', default: 'medium', baseline: 'medium', default_changed: false, matches_default: false },
+          max_iterations: {
+            kind: 'replace',
+            default: 100,
+            baseline: 100,
+            default_changed: false,
+            matches_default: false,
+          },
         },
       },
     )
     setup(customized)
-    mReset.mockResolvedValue(detail({ complexity: 'medium' }))
+    mReset.mockResolvedValue(detail({ max_iterations: 100 }))
     await openEditor()
     expect(screen.getByText('已自定义')).toBeTruthy()
 
@@ -195,7 +199,7 @@ describe('AgentsPage', () => {
     await userEvent.type(summary, '未保存的摘要')
     await userEvent.click(screen.getByText('恢复默认'))
     await userEvent.click(await screen.findByRole('button', { name: '恢复出厂' }))
-    await waitFor(() => expect(mReset).toHaveBeenCalledWith('executor', 'complexity'))
+    await waitFor(() => expect(mReset).toHaveBeenCalledWith('executor', 'max_iterations'))
     await waitFor(() => expect(screen.queryByText('已自定义')).toBeNull())
     expect((screen.getByLabelText('调度摘要', { exact: false }) as HTMLInputElement).value).toBe('未保存的摘要')
   })
@@ -203,11 +207,16 @@ describe('AgentsPage', () => {
   // 恢复请求在途时继续编辑：响应只替换被恢复的字段，期间的新编辑保留。
   it('恢复默认在途时的新编辑不被响应覆盖', async () => {
     const customized = detail(
-      { complexity: 'simple' },
+      { max_iterations: 33 },
       {
-        defaults: { ...detail().defaults, complexity: 'medium' },
         overrides: {
-          complexity: { kind: 'replace', default: 'medium', baseline: 'medium', default_changed: false, matches_default: false },
+          max_iterations: {
+            kind: 'replace',
+            default: 100,
+            baseline: 100,
+            default_changed: false,
+            matches_default: false,
+          },
         },
       },
     )
@@ -220,10 +229,11 @@ describe('AgentsPage', () => {
     const summary = screen.getByLabelText('调度摘要', { exact: false }) as HTMLInputElement
     await userEvent.clear(summary)
     await userEvent.type(summary, '在途时的编辑')
-    resolve(detail({ complexity: 'medium' }))
+    resolve(detail({ max_iterations: 100 }))
     await waitFor(() => expect(screen.queryByText('已自定义')).toBeNull())
     expect((screen.getByLabelText('调度摘要', { exact: false }) as HTMLInputElement).value).toBe('在途时的编辑')
   })
+
 
   it('出厂已更新：提示并可对比出厂', async () => {
     setup(

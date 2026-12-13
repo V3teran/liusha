@@ -8,9 +8,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
@@ -37,9 +39,11 @@ import (
 	"github.com/V3teran/liusha/internal/finding"
 	fwllm "github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/httpapi"
+	"github.com/V3teran/liusha/internal/leader"
 	"github.com/V3teran/liusha/internal/llmconfig"
 	"github.com/V3teran/liusha/internal/llminvocation"
 	"github.com/V3teran/liusha/internal/llmprobe"
+	"github.com/V3teran/liusha/internal/llmquota"
 	"github.com/V3teran/liusha/internal/llmstore"
 	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/overview"
@@ -49,6 +53,7 @@ import (
 	"github.com/V3teran/liusha/internal/search"
 	"github.com/V3teran/liusha/internal/settingstore"
 	"github.com/V3teran/liusha/internal/task"
+	"github.com/V3teran/liusha/internal/taskfiles"
 	"github.com/V3teran/liusha/internal/toolinvocation"
 	actingtools "github.com/V3teran/liusha/internal/tools"
 	"github.com/V3teran/liusha/internal/tools/manifest"
@@ -139,7 +144,10 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 	// runtime.step_llm_timeout_seconds）+ llm_invocation 审计。这些调用没有外层重认领循环，
 	// 额度窗口内、名额排满时都不在调用内等待：立即交还，用户当场看到原因，而不是等到连接超时。
 	stepLLMTimeout := time.Duration(cfg.Runtime.StepLLMTimeoutSeconds) * time.Second
-	llmRouter := fwllm.NewRouterWithOpts(llmStore.AsRouterStore(llmKeyCipher), llmstore.RetryOptions(cfg.LLM.Retry), cfg.LLM.AccountConcurrency)
+	llmRouter := fwllm.NewRouterWithOpts(llmStore.AsRouterStore(llmKeyCipher), llmstore.RetryOptions(cfg.LLM.Retry))
+	// 账户在途名额按 Redis 跨进程计数：api 的对话调用与 runner 的智能体调用共用同一个账号的
+	// 名额（上游限流看的是账号，不是进程）。Redis 不可用时退回本进程计数。
+	llmRouter.SetQuota(llmquota.New(rdb, llmquota.NewLocal(), logger))
 	llmRouter.FailFast()
 	// 与 runner 同一口径：模型配置在页面上的变更立即生效（对话、意图分类立即用上新模型）。
 	cache.OnInvalidate(llmstore.OnRoutingChange(llmRouter.InvalidateAll))
@@ -155,15 +163,16 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			}), llminvocation.UsageSink{Store: invocationStore})
 	})
 
-	// 任务工作区（文件 CRUD 面）：与沙盒执行命令的工作区是同一目录。
-	workspaceStore, err := workspace.NewStore(cfg.WorkspaceDir())
+	// 沙盒池：任务文件在任务所属沙盒的盘上，api 经沙盒的文件接口读写，不直接碰盘。
+	sandboxPool := sandbox.NewPool(cfg.Sandboxes, cfg.Sandbox.Token)
+	// 附件暂存在 api 本机：任务建立之前的上传不属于任何一台沙盒，任务建好后搬进它所属的那台。
+	stagingStore, err := workspace.NewStore(cfg.StagingDir())
 	if err != nil {
-		return fmt.Errorf("打开任务工作区 %s: %w", cfg.WorkspaceDir(), err)
+		return fmt.Errorf("打开附件暂存目录 %s: %w", cfg.StagingDir(), err)
 	}
-	defer func() { _ = workspaceStore.Close() }()
-	logger.Info().Str("root", cfg.WorkspaceDir()).Msg("任务工作区已就绪")
-	// 附件复用工作区的路径钳制与落盘（暂存与落位同一棵树，下发搬家用 rename）。
-	attachmentStore := attachment.NewStore(workspaceStore)
+	defer func() { _ = stagingStore.Close() }()
+	attachmentStore := attachment.NewStore(stagingStore, sandboxPool)
+	taskFiles := taskfiles.New(sandboxPool, taskSandboxOf(taskStore), stagingStore)
 
 	publisher := convstream.NewPublisher(rdb)
 	dispatchService := &dispatch.Service{
@@ -180,6 +189,7 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 		Findings:      findStore,
 		Publisher:     publisher,
 		Attachments:   attachmentStore,
+		Sandboxes:     sandboxPool.Names(),
 		Scenarios:     cfgStore,
 		Approvals:     explorationGraphStore,
 	}
@@ -195,7 +205,12 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 		Conversations: conversationStore,
 		Logger:        logger,
 	}
-	go scheduler.Run(ctx)
+	// 定时下发是单实例的活：多副本各跑一份会把同一个到点模板触发两次（MarkFired 的乐观锁让
+	// 「同一时刻两次触发」只有一次生效，但两个副本轮流抢到的时刻不同，仍然会漏与重交错）。
+	// 由 leader 选出一个 api 副本跑它。
+	leader.Run(ctx, pool, leader.APIScheduler, logger, func(ctx context.Context) {
+		go scheduler.Run(ctx)
+	})
 
 	kb := newCorpus(pool, llmStore, llmKeyCipher, rdb, logger)
 
@@ -208,7 +223,7 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			CookieSecure:        cfg.API.CookieSecure,
 			TrustedProxies:      cfg.API.TrustedProxies,
 			Version:             version,
-			Workspaces:          workspaceStore,
+			Workspaces:          taskFiles,
 			WorkspaceLabels:     taskStore,
 			Credentials:         credAPI,
 			CredentialAudit:     auditStore,
@@ -232,11 +247,12 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			Governance:          dispatchService,
 			Corpus:              kb,
 			ToolCatalog:         toolCatalog,
-			SandboxInventory:    sandbox.NewClient(cfg.Sandbox.URL, cfg.Sandbox.Token),
+			SandboxInventory:    sandboxPool,
 			SearchServices:      search.NewStore(pool),
 			KeyDecrypter:        llmKeyCipher,
 			Models:              llmStore,
 			KeyEncrypter:        llmKeyCipher,
+			AccountPeers:        llmStore.Accounts(llmKeyCipher),
 			ProviderProber:      llmprobe.New(llmStore, llmKeyCipher),
 			RetrievalDiagnoser:  retrievalDiagnoser{models: llmStore, cipher: llmKeyCipher},
 			RetrievalModelIndex: retrievalIndex{kb: kb, logger: logger},
@@ -329,13 +345,13 @@ func (a attachmentContext) GetByID(ctx context.Context, id string) (task.Task, e
 	return a.Tasks.GetByID(ctx, id)
 }
 
-// llmReadiness 把 LLM Router 适配为下发边界的就绪校验：simple 是全部档位的降级兜底——
-// simple 可解析 ⟺ 任意档位可解析，一次调用即完备校验（含密钥来源存在性）。
+// llmReadiness 把 LLM Router 适配为下发边界的就绪校验：每个调用者角色都能选到成员才算就绪
+// （没配自己池的角色落在缺省池上，所以填了缺省池即全部可用）。只看参数、不构造 provider——
+// 停用与缺密钥在这里就判得出来。
 type llmReadiness struct{ r *fwllm.Router }
 
 func (a llmReadiness) Ready(ctx context.Context) error {
-	_, err := a.r.For(ctx, fwllm.ComplexitySimple)
-	return err
+	return a.r.Ready(ctx)
 }
 
 // newCorpus 装配知识库服务（页面的录入、修改要生成向量，检索测试要用重排）。
@@ -423,4 +439,19 @@ func (i retrievalIndex) KickVectorBackfill() {
 		}
 		i.logger.Info().Msg("检索模型已保存，无向量条目已补齐")
 	}()
+}
+
+// taskSandboxOf 查任务所属的沙盒（任务文件面按它路由）。任务不存在报成文件不存在：路径里的任务
+// 目录指向一个不存在的任务，就是那里没有文件。
+func taskSandboxOf(tasks *task.Store) taskfiles.TaskSandbox {
+	return func(ctx context.Context, taskID string) (string, error) {
+		tk, err := tasks.GetByID(ctx, taskID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", fmt.Errorf("%w: 任务 %s 不存在", fs.ErrNotExist, taskID)
+		}
+		if err != nil {
+			return "", err
+		}
+		return tk.Sandbox, nil
+	}
 }

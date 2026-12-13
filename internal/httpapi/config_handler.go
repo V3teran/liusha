@@ -154,7 +154,7 @@ func agentJSON(p agent.Agent) gin.H {
 		"code": p.Code, "name": p.Name,
 		"charter": p.Charter, "description": p.Description,
 		"function_tools": nonNil(p.FunctionTools), "cli_tools": nonNil(p.CliTools), "skills": nonNil(p.Skills),
-		"max_iterations": p.MaxIterations, "complexity": p.Complexity,
+		"max_iterations": p.MaxIterations,
 	}
 }
 

@@ -123,7 +123,7 @@ func TestRun_SandboxLoadsOnlyTheKeysItReads(t *testing.T) {
 
 	t.Run("别的段怎么变都不管", func(t *testing.T) {
 		started(t, [2]string{"  concurrency: 3", "  step_llm_timeout_seconds: 300\n  concurrency: 3"}) // 加键：改回改名前的旧键
-		started(t, [2]string{"  concurrency: 3                     # 同时执行的任务数\n", ""})                 // 删键
+		started(t, [2]string{"  concurrency: 3                     # 同时执行的任务数（每个 runner 副本）\n", ""})   // 删键
 		started(t, [2]string{"  concurrency: 3", "  concurrency: 0"})                                  // 取值无效
 		started(t, [2]string{"  read_timeout_seconds: 15", "  read_timeout_seconds: 十五"})              // 类型不对
 	})

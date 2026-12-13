@@ -6,6 +6,7 @@ import { ProvidersView } from './ProvidersView'
 import { listProviders, saveProvider, deleteProvider, diagnoseProvider } from '@/api/models'
 import type { ProviderConfig } from '@/api/types'
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS } from './providerRules'
+import { useToastStore } from '@/components/ui/toast'
 
 vi.mock('@/api/models', () => ({
   listProviders: vi.fn(),
@@ -37,6 +38,7 @@ function prov(o: Partial<ProviderConfig> = {}): ProviderConfig {
     supports_tools: true,
     supports_vision: false,
     context_window: DEFAULT_CONTEXT_WINDOW,
+    concurrency: 4,
     description: '',
     sort_order: 0,
     enabled: true,
@@ -170,6 +172,22 @@ describe('ProvidersView（对话模型分区，行内下拉展开编辑）', () 
     await waitFor(() => expect(screen.queryByLabelText('描述')).toBeNull())
     expect(screen.getByRole('button', { name: /^deepseek/ }).getAttribute('aria-expanded')).toBe('false')
     await waitFor(() => expect(screen.queryByLabelText('密钥未注入')).toBeNull())
+  })
+
+  it('同一账号上限不一致：保存成功并当场提示（哪一行、各是多少），不拦住保存', async () => {
+    mList.mockResolvedValue([prov()])
+    mSave.mockResolvedValue({
+      provider: prov({ concurrency: 8 }),
+      warning: '同一账号的 同账号另一个（4） 填的账号并发上限与本行不同（本行 8）',
+    })
+    useToastStore.getState().items.length = 0
+    renderView()
+    await userEvent.click(await screen.findByText('deepseek'))
+    await userEvent.type(screen.getByLabelText('描述'), 'x')
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    // 保存照常完成（面板收起），提示带原样原因
+    await waitFor(() => expect(screen.queryByLabelText('描述')).toBeNull())
+    expect(useToastStore.getState().items.some((t) => t.message.includes('本行 8'))).toBe(true)
   })
 
   it('点别处收起编辑面板：页面空白、面板空白处都算，面板内容与其他控件不算；有未保存更改时先确认', async () => {

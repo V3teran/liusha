@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/db"
 	"github.com/V3teran/liusha/internal/overview"
+	"github.com/V3teran/liusha/internal/sandbox"
 	"github.com/V3teran/liusha/internal/worker"
 )
 
@@ -124,11 +127,15 @@ type proxyHealth struct {
 }
 
 type sandboxHealth struct {
-	State          string `json:"state"`
-	Reachable      bool   `json:"reachable"`
-	ToolsInstalled int    `json:"tools_installed"`
-	ToolsTotal     int    `json:"tools_total"`
-	Browser        bool   `json:"browser"`
+	State string `json:"state"`
+	// Reachable 是此刻可达的沙盒台数，Total 是池里的台数（池里一台都没配时为 0，任务建不出来）。
+	// Down 是连不上的那几台的名字——任务钉在它们上面时整个任务要等它们恢复。
+	Reachable      int      `json:"reachable"`
+	Total          int      `json:"total"`
+	Down           []string `json:"down"`
+	ToolsInstalled int      `json:"tools_installed"`
+	ToolsTotal     int      `json:"tools_total"`
+	Browser        bool     `json:"browser"`
 }
 
 type postgresHealth struct {
@@ -266,18 +273,29 @@ func checkProxy(ctx context.Context, api ProxyStatusAPI, traffic ProxyTrafficAPI
 	return h
 }
 
-// checkSandbox：可达且工具与浏览器齐全为 ok，缺任何一样为 warn（相关能力在任务里不可用）。
+// SandboxProbeAPI 逐台盘点沙盒池（*sandbox.Pool 满足）：健康检查据此说清几台可达、缺的是哪台。
+// 单台部署（只注入了 Inventory）不走它。
+type SandboxProbeAPI interface {
+	Probe(ctx context.Context) (up map[string]sandbox.Inventory, down map[string]error)
+}
+
+// checkSandbox：池里每台都可达、且工具与浏览器在各台都齐全为 ok；有台连不上、或有台缺工具 /
+// 浏览器为 warn（任务钉在缺的那台上时相关能力不可用）；一台都读不到为 down。工具与浏览器按池的
+// 公共能力算（每台都有才算有），与任务实际能指望的能力同一个口径。
 func checkSandbox(ctx context.Context, inv SandboxInventoryAPI) sandboxHealth {
 	h := sandboxHealth{State: healthUnknown}
 	if inv == nil {
 		return h
+	}
+	if probe, ok := inv.(SandboxProbeAPI); ok {
+		return probeSandbox(ctx, probe)
 	}
 	got, err := inv.Inventory(ctx)
 	if err != nil {
 		h.State = probeFailed(ctx, "沙盒", err)
 		return h
 	}
-	h.Reachable = true
+	h.Reachable, h.Total = 1, 1
 	h.ToolsTotal = len(got.Tools)
 	for _, ok := range got.Tools {
 		if ok {
@@ -287,6 +305,42 @@ func checkSandbox(ctx context.Context, inv SandboxInventoryAPI) sandboxHealth {
 	h.Browser = got.Browser.Installed
 	h.State = healthOK
 	if h.ToolsInstalled < h.ToolsTotal || !h.Browser {
+		h.State = healthWarn
+	}
+	return h
+}
+
+// probeSandbox 逐台盘点沙盒池：可达台数、缺的是哪台、各台的公共能力。
+func probeSandbox(ctx context.Context, probe SandboxProbeAPI) sandboxHealth {
+	h := sandboxHealth{State: healthUnknown}
+	up, down := probe.Probe(ctx)
+	h.Total = len(up) + len(down)
+	h.Reachable = len(up)
+	h.Down = nonNil(slices.Sorted(maps.Keys(down)))
+	if h.Total == 0 {
+		// 池里一台都没配：不是故障，是没配（任务建不出来，建任务的入口会报「沙盒池为空」）
+		h.State = healthWarn
+		return h
+	}
+	if ctx.Err() != nil {
+		h.State = healthUnknown // 预算用完，这次没查完
+		return h
+	}
+	if h.Reachable == 0 {
+		h.State = healthDown
+		return h
+	}
+	// 工具与浏览器按池的公共能力算：在可达各台的并集里，每台都装了的才算装上
+	common := sandbox.Merge(up)
+	h.ToolsTotal = len(common.Tools)
+	for _, ok := range common.Tools {
+		if ok {
+			h.ToolsInstalled++
+		}
+	}
+	h.Browser = common.Browser.Installed
+	h.State = healthOK
+	if len(h.Down) > 0 || h.ToolsInstalled < h.ToolsTotal || !h.Browser {
 		h.State = healthWarn
 	}
 	return h

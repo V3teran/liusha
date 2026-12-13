@@ -52,6 +52,8 @@ func newTestScheduler(t *testing.T) (*Scheduler, *pgxpool.Pool) {
 			Conversations: conversations,
 			Enq:           enq,
 			Publisher:     convstream.NewPublisher(redis.NewClient(&redis.Options{Addr: mr.Addr()})),
+			// 沙盒池只给出名字：建任务时从中挑一台钉上（这里只有一台，任务都落在它上面）
+			Sandboxes: []string{"main"},
 		},
 		Logger: zerolog.Nop(),
 	}

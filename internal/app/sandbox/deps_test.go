@@ -32,6 +32,7 @@ var sandboxDeps = []string{
 	"sandbox/browser",
 	"sandbox/server",
 	"tools/manifest",
+	"workspace", // 任务文件接口（/files/*）经它在工作区根内读写：os.Root 钳制路径，零依赖
 }
 
 func TestSandboxDependsOnlyOnItsOwnPackages(t *testing.T) {

@@ -84,7 +84,6 @@ type Agent struct {
 	CliTools      []string // 沙箱 CLI 工具白名单（"*" = 全部）
 	Skills        []string // 技能白名单（"*" = 全部）
 	MaxIterations int      // 一轮最多几步（ReAct 迭代上限）；0 = 不限
-	Complexity    string   // LLM 档位：simple | medium | complex
 }
 
 // Skill 是一个内置技能的出厂内容。Code 取 SKILL.md 所在目录名，
@@ -113,7 +112,6 @@ type agentFront struct {
 	CliTools      []string `yaml:"cli_tools"`
 	Skills        []string `yaml:"skills"`
 	MaxIterations int      `yaml:"max_iterations"`
-	Complexity    string   `yaml:"complexity"`
 }
 
 type skillFront struct {
@@ -257,7 +255,6 @@ func ParseAgents(fsys fs.FS) ([]Agent, error) {
 			CliTools:      orEmpty(f.CliTools),
 			Skills:        orEmpty(f.Skills),
 			MaxIterations: f.MaxIterations,
-			Complexity:    f.Complexity,
 		})
 	}
 	slices.SortFunc(out, func(a, b Agent) int { return strings.Compare(a.Code, b.Code) })

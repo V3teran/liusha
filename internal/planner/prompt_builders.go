@@ -1,16 +1,13 @@
 package planner
 
 import (
-	"time"
-
-	"github.com/V3teran/liusha/internal/evaluator"
-
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
-	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/evaluator"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/textx"
 )
@@ -314,16 +311,6 @@ func buildRejectedActionsSection(actions []explorationgraph.Node) string {
 	}
 	sb.WriteString("\n")
 	return sb.String()
-}
-
-// buildRejectedCallsSection 构建人驳回的操作：比中审批规则、被人驳回的调用，连同规则与人的理由——
-// 与执行者、评估者看到的是同一种写法（approval.RejectedBlock：至多逐条列最新的那些，更早的折叠）。
-// 规划者据此怎么做写在章程。
-func buildRejectedCallsSection(calls []approval.Request) string {
-	if len(calls) == 0 {
-		return ""
-	}
-	return "## 人驳回的操作（比中审批规则、被人驳回的调用）\n" + approval.RejectedBlock(calls) + "\n"
 }
 
 // buildAbortedActionsSection 构建已中止部分：任务收口或目标调整时没做完就被收回的动作。

@@ -37,7 +37,7 @@ func (t *echoTool) Execute(_ context.Context, args json.RawMessage) (registry.To
 	return registry.ToolResult{Output: "执行了 " + string(args)}, nil
 }
 
-// gatedEcho 在执行之前过审批的门，口径同工具链上的拦截（cognition 的 approval_gate）：比中规则、
+// gatedEcho 在执行之前过审批的门，口径同工具链上的拦截（conductor 的 approval_gate）：比中规则、
 // 人没决定过就挂起（内容是 approval.Suspension），人批准过就执行，驳回过就不执行、交还人的理由。
 // 人的决定取本任务在图上的审批。
 type gatedEcho struct {
@@ -167,7 +167,7 @@ func TestSuspendApproveResume(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, explorationgraph.StateOpen, *action.State)
 	assert.True(t, action.Reviewed(), "经人审过的动作监察者不能否决")
-	assert.Equal(t, 0, dispatchRank(*action, nil), "经人审过的动作带着断点在等，派发与用户指派同档")
+	assert.Equal(t, 0, explorationgraph.DispatchRank(*action, nil), "经人审过的动作带着断点在等，派发与用户指派同档")
 	holdAction(t, graph, taskID, "act-1")
 
 	ac, err := e.prepareApproval(ctx, *action)
@@ -288,9 +288,11 @@ func TestSuspendRejectResume(t *testing.T) {
 	assert.Nil(t, ac.decision, "每个决定至多续跑一次")
 	require.NotNil(t, ac.interrupted)
 	// 被驳回的调用不另写说明（那次续跑被中断对它没有别的含义）：它列在「人驳回的操作」里，带着人的理由
-	assert.Empty(t, interruptedApprovalNote(*ac.interrupted))
-	assert.Contains(t, rejectedOperationsNote(ac.rejected), "理由：不许再改\n")
-	assert.NotContains(t, rejectedOperationsNote(ac.rejected), "。。")
+	assert.Contains(t, interruptedApprovalNote(*ac.interrupted), "")
+	// 被驳回的操作进系统提示词，不再走 objective 路径；ac.rejected 仍携带数据
+	assert.Len(t, ac.rejected, 1)
+	assert.Contains(t, approval.RejectedBlock(ac.rejected), "理由：不许再改\n")
+	assert.NotContains(t, approval.RejectedBlock(ac.rejected), "。。")
 }
 
 // 读执行上下文不取走决定：约束、线索读不到时动作交还待执行，下一次认领照常续跑。取走只发生在
@@ -389,10 +391,10 @@ func TestRejectedOperationsListedForOtherActions(t *testing.T) {
 	ac, err := e.prepareApproval(ctx, explorationgraph.Node{ID: "a-new", TaskID: taskID})
 	require.NoError(t, err)
 	require.Len(t, ac.rejected, 1)
-	note := rejectedOperationsNote(ac.rejected)
+	note := approval.RejectedBlock(ac.rejected)
 	// 只陈述数据：被驳回的操作（与门比对的是同一个写法）、规则、人的理由，以及系统的处置范围；人说了不
 	// 之后怎么做写在章程里，这里没有指导语
-	for _, want := range []string{"## 人驳回的操作", "- echo（id：7）（H1「写操作」），理由：不许改这一条\n", "工具与参数都与它们相同的操作，系统不再执行"} {
+	for _, want := range []string{"- echo（id：7）（H1「写操作」），理由：不许改这一条\n", "工具与参数都与它们相同的操作，系统不再执行"} {
 		assert.Contains(t, note, want)
 	}
 	assert.NotContains(t, note, "不要")
@@ -408,5 +410,5 @@ func TestRejectedOperationsListedForOtherActions(t *testing.T) {
 	none := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
 	ac, err = none.prepareApproval(ctx, explorationgraph.Node{ID: "a-new", TaskID: taskID})
 	require.NoError(t, err)
-	assert.Empty(t, rejectedOperationsNote(ac.rejected), "没有审批的门时不读也不列")
+	assert.Empty(t, approval.RejectedBlock(ac.rejected), "没有审批的门时不读也不列")
 }

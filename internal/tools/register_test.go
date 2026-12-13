@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"net/http"
 	"slices"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 // 白名单里不存在的名字静默忽略。与 allowlist.Allows 的语义保持一致。
 func TestBuildToolsWhitelistSemantics(t *testing.T) {
 	deps := Deps{
+		Egress:     http.DefaultClient,
 		Tasks:      &task.Store{},
 		Corpus:     &corpus.Service{},
 		ProxyStore: &traffic.ProxyStore{},

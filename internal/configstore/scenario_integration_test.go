@@ -166,7 +166,7 @@ func TestScenarios_TaskSnapshotSurvivesEditAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	tasks := task.NewStore(pool)
-	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: asg.ID, Goal: "b", Scenario: &task.Scenario{Code: "audit", Name: "审计", Body: "原正文"}})
+	tk, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: asg.ID, Goal: "b", Scenario: &task.Scenario{Code: "audit", Name: "审计", Body: "原正文"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestScenarios_TaskSnapshotSurvivesEditAndDelete(t *testing.T) {
 	if err != nil || sm.ScenarioName != "审计" || !sm.ScenarioDeleted {
 		t.Fatalf("摘要应带场景名并标注已删除: %+v %v", sm, err)
 	}
-	plain, err := tasks.Create(ctx, task.NewParams{AssignmentID: asg.ID, Goal: "b"})
+	plain, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: asg.ID, Goal: "b"})
 	if err != nil || plain.Scenario != nil {
 		t.Fatalf("无场景的任务快照为空: %+v %v", plain.Scenario, err)
 	}

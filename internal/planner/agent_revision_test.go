@@ -149,7 +149,7 @@ func TestApplyOutcome_DirectionsLandWithActionsInOneRevision(t *testing.T) {
 	action := planAction("p1", "沿新方向探测")
 	action.ObjectiveID = fresh.Node.ID
 	var converged bool
-	a.onConverged = func(string, explorationgraph.GoalBasis) { converged = true }
+	a.onIdle = func(Idle) { converged = true }
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{
 		AddedObjectives:  []explorationgraph.ObjectiveDraft{fresh},
@@ -171,7 +171,7 @@ func TestApplyOutcome_DirectionsLandWithActionsInOneRevision(t *testing.T) {
 func TestApplyOutcome_ClosingADirectionIsAGraphChange(t *testing.T) {
 	a, store := revisionAgent(t)
 	converged := 0
-	a.onConverged = func(string, explorationgraph.GoalBasis) { converged++ }
+	a.onIdle = convergesWith(store, &converged)
 
 	require.NoError(t, a.applyOutcome(context.Background(), basisOf(t, store), mustSurface(t, a), PlanOutcome{
 		ClosedDirections: []explorationgraph.DirectionClosing{{DirectionID: "d2", Kind: explorationgraph.DirectionAbandoned, Reason: "超出任务目标"}},
@@ -219,7 +219,7 @@ func TestHandleNoActions_OutstandingBlocksConvergence(t *testing.T) {
 			t.Run(tc.name+"/"+trigger, func(t *testing.T) {
 				a, store := revisionAgent(t)
 				converged := 0
-				a.onConverged = func(string, explorationgraph.GoalBasis) { converged++ }
+				a.onIdle = convergesWith(store, &converged)
 				tc.seed(t, store)
 
 				require.NoError(t, a.handleNoActions(context.Background(), basisOf(t, store), trigger))
@@ -238,7 +238,7 @@ func TestApplyOutcome_ProgressUnseenByThePlannerHoldsConvergence(t *testing.T) {
 	basis, view, err := a.planningBasis(ctx)
 	require.NoError(t, err)
 	converged := 0
-	a.onConverged = func(string, explorationgraph.GoalBasis) { converged++ }
+	a.onIdle = convergesWith(store, &converged)
 
 	// 1. 规划期间出现普通新观察：等待结论不判收敛，下一轮按新图面重规划
 	_, err = store.CreateNode(ctx, explorationgraph.Node{
@@ -288,7 +288,7 @@ func TestApplyOutcome_ProgressUnseenByThePlannerHoldsConvergence(t *testing.T) {
 	assert.Equal(t, 1, converged, "按新图面再判一次，什么都不剩即收敛")
 }
 
-// 动作预算已用尽时，规划者跳过新一轮规划，等在途工作落定后由完成检测器收尾。
+// 动作预算已用尽时，规划者跳过新一轮规划，等在途工作落定后由指挥者收尾。
 func TestPlanRound_SkipsWhenActionBudgetReached(t *testing.T) {
 	a, store := revisionAgent(t)
 	ctx := context.Background()

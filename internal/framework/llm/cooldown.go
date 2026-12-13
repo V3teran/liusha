@@ -95,11 +95,42 @@ func (c *cooldown) admit(account string, now time.Time) (admission, quotaWindowE
 	return admitHold, snapshot
 }
 
-// quotaIdentity 是一份额度归属的标识：同一服务地址上的同一把密钥。额度随账户走，不随
-// provider 行走——两个 provider 共用一把密钥就是同一份额度，撞上一次就都该等；换了密钥
-// 是另一份额度，旧账户的窗口不约束它。取摘要：标识只在进程内存里比对，密钥明文不落到
-// 任何会被打印、导出的地方。
-func quotaIdentity(baseURL, apiKey string) string {
+// inWindow 报告一个账户当前是否处于额度窗口（只读，不占用探测名额）。
+func (c *cooldown) inWindow(account string, now time.Time) bool {
+	if account == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[account]
+	return ok && now.Before(e.until)
+}
+
+// until 返回账户的窗口恢复时刻（没有窗口则零值）。选择成员时用来比「谁最早能用」。
+func (c *cooldown) until(account string, now time.Time) time.Time {
+	if account == "" {
+		return time.Time{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[account]
+	if !ok || !now.Before(e.until) {
+		return time.Time{}
+	}
+	return e.until
+}
+
+// AccountID 是一份凭据的账号标识：同一服务地址上的同一把密钥。额度与在途名额随账号走，
+// 不随 provider 行走——两个 provider 共用一把密钥就是同一个账号，撞上一次就都该等；换了密钥
+// 是另一个账号，旧账号的窗口不约束它。取摘要：标识只在进程内存里比对，密钥明文不落到任何会
+// 被打印、导出的地方。
+//
+// 业务侧要判断「两行是不是同一个账号」时也用它（见 llmstore 的账号在途上限与模型页保存时的
+// 核对），不另立一套口径。
+func AccountID(baseURL, apiKey string) string {
 	sum := sha256.Sum256([]byte(baseURL + "\x00" + apiKey))
 	return hex.EncodeToString(sum[:])
 }
+
+// quotaIdentity 是 AccountID 在本包内的叫法：这个包说到「账号」时指的都是它。
+func quotaIdentity(baseURL, apiKey string) string { return AccountID(baseURL, apiKey) }

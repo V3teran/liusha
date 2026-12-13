@@ -29,7 +29,7 @@ echo "===== 迁移数据库并同步出厂内容 ====="
 echo "===== 启动 3 个 host 服务 ====="
 echo "  postgres:      localhost:${LIUSHA_POSTGRES_HOST_PORT:-55432}"
 echo "  redis:         localhost:${LIUSHA_REDIS_HOST_PORT:-56379}"
-echo "  sandbox:       $LIUSHA_SANDBOX_URL"
+echo "  sandbox:       $LIUSHA_SANDBOXES_MAIN"
 echo ""
 
 # 预清旧 dev 进程：避免端口被旧 nohup/run-svc 进程占着导致新启动 fatal "address

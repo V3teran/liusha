@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	fwllm "github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/llmconfig"
 )
 
@@ -20,20 +21,21 @@ import (
 func pgxErrNoRows() error { return pgx.ErrNoRows }
 
 // fakeModel 是 ModelAPI 的内存实现，记录调用以断言 handler 编排。
-// fkOn 里的方法名（"delete_provider"/"upsert_route"）触发 23503，模拟 FK 约束。
+// fkOn 里的方法名（"delete_provider"/"set_pool"）触发 23503，模拟 FK 约束。
 type fakeModel struct {
-	providers []llmconfig.Provider
-	routes    []llmconfig.RoleRoute
+	providers   []llmconfig.Provider
+	poolMembers []llmconfig.PoolMember
 
 	savedProvider *llmconfig.ProviderParams
-	savedRoute    *llmconfig.RoleRoute
-	deleted       []string // 记录被删的 key/role
+	savedPool     []llmconfig.PoolMemberParams
+	clearedPool   []string // 记录被清空的角色
+	deleted       []string // 记录被删的 provider code
 
 	fkOn          map[string]bool // 方法名 → 是否返回 FK 违反
 	getErr        error
 	updateMissing bool  // UpdateProvider 模拟目标不存在
 	deleteMissing bool  // DeleteProvider 模拟目标不存在
-	routeErr      error // UpsertRoleRoute 的返回错误
+	poolErr       error // SetPool 的返回错误
 
 	retrieval        llmconfig.RetrievalModel // 当前检索模型配置行（零值 = 全部出厂默认）
 	savedRetrieval   *llmconfig.RetrievalParams
@@ -118,6 +120,7 @@ func providerFromParams(p llmconfig.ProviderParams) llmconfig.Provider {
 		EncryptedAPIKey: p.EncryptedAPIKey, MaxTokens: p.MaxTokens, ReasoningEffort: p.ReasoningEffort,
 		SupportsTools: p.SupportsTools, SupportsVision: p.SupportsVision, ContextWindow: p.ContextWindow,
 		Description: p.Description, SortOrder: p.SortOrder, Enabled: p.Enabled,
+		AuthScheme: p.AuthScheme, OutputLimitParam: p.OutputLimitParam, Concurrency: p.Concurrency,
 	}
 }
 func (f *fakeModel) DeleteProvider(_ context.Context, key string) error {
@@ -131,22 +134,25 @@ func (f *fakeModel) DeleteProvider(_ context.Context, key string) error {
 	return nil
 }
 
-func (f *fakeModel) ListRoleRoutes(_ context.Context) ([]llmconfig.RoleRoute, error) {
-	return f.routes, nil
+func (f *fakeModel) ListPoolMembers(_ context.Context) ([]llmconfig.PoolMember, error) {
+	return f.poolMembers, nil
 }
-func (f *fakeModel) UpsertRoleRoute(_ context.Context, role, providerCode string) (llmconfig.RoleRoute, error) {
-	if f.fkOn["upsert_route"] {
-		return llmconfig.RoleRoute{}, fkErr()
+func (f *fakeModel) SetPool(_ context.Context, role string, members []llmconfig.PoolMemberParams) ([]llmconfig.PoolMember, error) {
+	if f.fkOn["set_pool"] {
+		return nil, fkErr()
 	}
-	if f.routeErr != nil {
-		return llmconfig.RoleRoute{}, f.routeErr
+	if f.poolErr != nil {
+		return nil, f.poolErr
 	}
-	rr := llmconfig.RoleRoute{Role: role, ProviderCode: providerCode}
-	f.savedRoute = &rr
-	return rr, nil
+	f.savedPool = members
+	out := make([]llmconfig.PoolMember, 0, len(members))
+	for _, m := range members {
+		out = append(out, llmconfig.PoolMember{Role: role, ProviderCode: m.ProviderCode, Tier: m.Tier})
+	}
+	return out, nil
 }
-func (f *fakeModel) DeleteRoleRoute(_ context.Context, role string) error {
-	f.deleted = append(f.deleted, role)
+func (f *fakeModel) ClearPool(_ context.Context, role string) error {
+	f.clearedPool = append(f.clearedPool, role)
 	return nil
 }
 
@@ -343,79 +349,96 @@ func TestDeleteProvider_RestrictConflict(t *testing.T) {
 	}
 }
 
-// TestListRouting_ReturnsRoutes：GET /models/routes 返回档位 → provider 路由全景。
-func TestListRouting_ReturnsRoutes(t *testing.T) {
+// TestListPools_ReturnsEveryRole：GET /models/pools 返回每个角色的池（含空池，界面据此
+// 渲染整张表），成员按顺位。
+func TestListPools_ReturnsEveryRole(t *testing.T) {
 	fm := &fakeModel{
-		routes: []llmconfig.RoleRoute{
-			{Role: "complex", ProviderCode: "deepseek"},
-			{Role: "medium", ProviderCode: "deepseek"},
+		poolMembers: []llmconfig.PoolMember{
+			{Role: "planner", ProviderCode: "deepseek", Tier: 1},
+			{Role: "planner", ProviderCode: "glm", Tier: 2},
+			{Role: "chat", ProviderCode: "cheap", Tier: 1},
 		},
 	}
 	srv := newTestServer(t, Deps{Models: fm})
 	defer srv.Close()
 
-	code, body := doJSON(t, "GET", srv.URL+"/api/models/routes", nil)
+	code, body := doJSON(t, "GET", srv.URL+"/api/models/pools", nil)
 	if code != 200 {
 		t.Fatalf("status=%d", code)
 	}
 	if len(body) != 1 {
-		t.Fatalf("响应只含 routes 一个字段: %v", body)
+		t.Fatalf("响应只含 pools 一个字段: %v", body)
 	}
-	if r, _ := body["routes"].([]any); len(r) != 2 {
-		t.Fatalf("want 2 routes, got %v", body["routes"])
+	pools, _ := body["pools"].([]any)
+	if len(pools) != len(fwllm.CallRoles)+1 {
+		t.Fatalf("应为每个角色 + 缺省池各一项，实际 %d 项", len(pools))
+	}
+	first, _ := pools[0].(map[string]any)
+	if first["role"] != "planner" {
+		t.Fatalf("角色次序应按词表（planner 在前），实际 %v", first["role"])
+	}
+	if got := first["members"].([]any); len(got) != 2 {
+		t.Fatalf("planner 应有 2 名成员，实际 %v", got)
 	}
 }
 
-// TestSaveRoleRoute_FKConflict：provider_code 不存在撞 FK → 409。
-func TestSaveRoleRoute_FKConflict(t *testing.T) {
-	fm := &fakeModel{fkOn: map[string]bool{"upsert_route": true}}
+// TestSavePool_FKConflict：provider_code 不存在撞 FK → 409。
+func TestSavePool_FKConflict(t *testing.T) {
+	fm := &fakeModel{fkOn: map[string]bool{"set_pool": true}}
 	srv := newTestServer(t, Deps{Models: fm})
 	defer srv.Close()
 
-	code, _ := doJSON(t, "PUT", srv.URL+"/api/models/routes/complex", map[string]any{"provider_code": "ghost"})
+	code, _ := doJSON(t, "PUT", srv.URL+"/api/models/pools/planner",
+		map[string]any{"members": []map[string]any{{"provider_code": "ghost", "tier": 1}}})
 	if code != 409 {
 		t.Fatalf("want 409, got %d", code)
 	}
 }
 
-// TestSaveRoleRoute_Wires：合法 PUT → UpsertRoleRoute 收到 role(路径)+provider_code(体)。
-func TestSaveRoleRoute_Wires(t *testing.T) {
+// TestSavePool_Wires：合法 PUT → SetPool 收到 role(路径) 与整份成员表（顺位原样）。
+func TestSavePool_Wires(t *testing.T) {
 	fm := &fakeModel{}
 	srv := newTestServer(t, Deps{Models: fm})
 	defer srv.Close()
 
-	code, _ := doJSON(t, "PUT", srv.URL+"/api/models/routes/complex", map[string]any{"provider_code": "deepseek"})
+	code, _ := doJSON(t, "PUT", srv.URL+"/api/models/pools/planner", map[string]any{
+		"members": []map[string]any{
+			{"provider_code": "deepseek", "tier": 1},
+			{"provider_code": "glm", "tier": 2},
+		},
+	})
 	if code != 200 {
 		t.Fatalf("status=%d", code)
 	}
-	if fm.savedRoute == nil || fm.savedRoute.Role != "complex" || fm.savedRoute.ProviderCode != "deepseek" {
-		t.Fatalf("路由未透传: %+v", fm.savedRoute)
+	if len(fm.savedPool) != 2 || fm.savedPool[0].Role != "planner" ||
+		fm.savedPool[1].ProviderCode != "glm" || fm.savedPool[1].Tier != 2 {
+		t.Fatalf("池未透传: %+v", fm.savedPool)
 	}
 }
 
-// TestSaveRoleRoute_MissingProviderCode：缺 provider_code → 400。
-func TestSaveRoleRoute_MissingProviderCode(t *testing.T) {
+// TestSavePool_MissingProviderCode：缺 provider_code → 400。
+func TestSavePool_MissingProviderCode(t *testing.T) {
 	srv := newTestServer(t, Deps{Models: &fakeModel{}})
 	defer srv.Close()
 
-	code, _ := doJSON(t, "PUT", srv.URL+"/api/models/routes/complex", map[string]any{})
+	code, _ := doJSON(t, "PUT", srv.URL+"/api/models/pools/planner", map[string]any{"members": []map[string]any{{"tier": 1}}})
 	if code != 400 {
 		t.Fatalf("want 400, got %d", code)
 	}
 }
 
-// TestDeleteRoleRoute_OK：DELETE /models/routes/:role → 200，记录删除。
-func TestDeleteRoleRoute_OK(t *testing.T) {
+// TestClearPool_OK：DELETE /models/pools/:role → 200，记录清空。
+func TestClearPool_OK(t *testing.T) {
 	fm := &fakeModel{}
 	srv := newTestServer(t, Deps{Models: fm})
 	defer srv.Close()
 
-	code, _ := doJSON(t, "DELETE", srv.URL+"/api/models/routes/complex", nil)
+	code, _ := doJSON(t, "DELETE", srv.URL+"/api/models/pools/planner", nil)
 	if code != 200 {
 		t.Fatalf("status=%d", code)
 	}
-	if len(fm.deleted) != 1 || fm.deleted[0] != "complex" {
-		t.Fatalf("未记录删除: %v", fm.deleted)
+	if len(fm.clearedPool) != 1 || fm.clearedPool[0] != "planner" {
+		t.Fatalf("未记录清空: %v", fm.clearedPool)
 	}
 }
 
@@ -486,13 +509,14 @@ func TestProviderNotFound(t *testing.T) {
 	}
 }
 
-// TestSaveRoleRoute_InvalidTier：档名不是三档之一 → 400（store 校验经 respondErr 收敛）。
-func TestSaveRoleRoute_InvalidTier(t *testing.T) {
-	fm := &fakeModel{routeErr: fmt.Errorf("非法档位: %w", llmconfig.ErrInvalid)}
+// TestSavePool_InvalidRole：角色不在词表内 → 400（store 校验经 respondErr 收敛）。
+func TestSavePool_InvalidRole(t *testing.T) {
+	fm := &fakeModel{poolErr: fmt.Errorf("非法角色: %w", llmconfig.ErrInvalid)}
 	srv := newTestServer(t, Deps{Models: fm})
 	defer srv.Close()
 
-	code, _ := doJSON(t, "PUT", srv.URL+"/api/models/routes/whatever", map[string]any{"provider_code": "deepseek"})
+	code, _ := doJSON(t, "PUT", srv.URL+"/api/models/pools/whatever",
+		map[string]any{"members": []map[string]any{{"provider_code": "deepseek", "tier": 1}}})
 	if code != 400 {
 		t.Fatalf("want 400, got %d", code)
 	}

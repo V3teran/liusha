@@ -59,7 +59,7 @@ func TestClosingReview_FirstObjectionBlocksTheWrapUp(t *testing.T) {
 	reviewer := &scriptedReviewer{verdicts: []map[string]string{{"d2": "名下还没有动作，谈不上价值不够"}}}
 	a.reviewer = reviewer
 	converged := 0
-	a.onConverged = func(string, explorationgraph.GoalBasis) { converged++ }
+	a.onIdle = convergesWith(store, &converged)
 
 	require.NoError(t, a.applyOutcome(context.Background(), basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
 
@@ -83,7 +83,7 @@ func TestClosingReview_ApprovedWrapUpLands(t *testing.T) {
 	a, store := revisionAgent(t)
 	a.reviewer = &scriptedReviewer{}
 	converged := 0
-	a.onConverged = func(string, explorationgraph.GoalBasis) { converged++ }
+	a.onIdle = convergesWith(store, &converged)
 
 	require.NoError(t, a.applyOutcome(context.Background(), basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
 
@@ -98,7 +98,7 @@ func TestClosingReview_PersuadedByTheResponse(t *testing.T) {
 	a, store := revisionAgent(t)
 	reviewer := &scriptedReviewer{verdicts: []map[string]string{{"d2": "名下还没有动作"}, {}}}
 	a.reviewer = reviewer
-	a.onConverged = func(string, explorationgraph.GoalBasis) {}
+	a.onIdle = func(Idle) {}
 	ctx := context.Background()
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
@@ -119,7 +119,7 @@ func TestClosingReview_UnpersuadedClosingCarriesTheObjection(t *testing.T) {
 	reviewer := &scriptedReviewer{verdicts: []map[string]string{{"d2": "名下还没有动作"}, {"d2": "回应没有回答：名下仍一个动作都没有"}}}
 	a.reviewer = reviewer
 	converged := 0
-	a.onConverged = func(string, explorationgraph.GoalBasis) { converged++ }
+	a.onIdle = convergesWith(store, &converged)
 	ctx := context.Background()
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
@@ -138,7 +138,7 @@ func TestClosingReview_ResponseVerdictSurvivesABlockedWrapUp(t *testing.T) {
 	a.reviews.record("d2", verdict{objection: "名下还没有动作"})
 	reviewer := &scriptedReviewer{verdicts: []map[string]string{{"d1": "目标没有答案", "d2": "仍不同意"}, {}}}
 	a.reviewer = reviewer
-	a.onConverged = func(string, explorationgraph.GoalBasis) {}
+	a.onIdle = func(Idle) {}
 	ctx := context.Background()
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
@@ -157,7 +157,7 @@ func TestClosingReview_AdvancingAnswersTheObjection(t *testing.T) {
 	a, store := revisionAgent(t)
 	reviewer := &scriptedReviewer{}
 	a.reviewer = reviewer
-	a.onConverged = func(string, explorationgraph.GoalBasis) {}
+	a.onIdle = func(Idle) {}
 	a.reviews.observe(basisOf(t, store))
 	a.reviews.record("d2", verdict{objection: "名下还没有动作"})
 	ctx := context.Background()
@@ -202,7 +202,7 @@ func TestClosingReview_WrapUpItselfCanBeObjected(t *testing.T) {
 	reviewer := &scriptedReviewer{verdicts: []map[string]string{{"root": "目标要的版本还没坐实，/version 还没探测"}, {}}}
 	a.reviewer = reviewer
 	converged := 0
-	a.onConverged = func(string, explorationgraph.GoalBasis) { converged++ }
+	a.onIdle = convergesWith(store, &converged)
 	ctx := context.Background()
 
 	bare := PlanOutcome{WrapUp: true, Reasoning: "找到了产品名"}
@@ -222,7 +222,7 @@ func TestClosingReview_ConvergenceNoteCarriesTheReasoning(t *testing.T) {
 	a, store := revisionAgent(t)
 	a.reviewer = &scriptedReviewer{verdicts: []map[string]string{{"root": "还有路"}, {"root": "回应没回答"}}}
 	var notes []string
-	a.onConverged = func(note string, _ explorationgraph.GoalBasis) { notes = append(notes, note) }
+	a.onIdle = func(r Idle) { notes = append(notes, r.Note) }
 	ctx := context.Background()
 
 	outcome := wrapUpOutcome()

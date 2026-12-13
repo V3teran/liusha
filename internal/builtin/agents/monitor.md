@@ -9,7 +9,6 @@ function_tools:
 cli_tools: []
 skills: []
 max_iterations: 30
-complexity: medium
 ---
 
 # 角色定位

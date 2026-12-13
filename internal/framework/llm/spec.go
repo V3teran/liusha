@@ -33,6 +33,9 @@ type ProviderSpec struct {
 	// ContextWindow 是模型的上下文窗口（token 数）。上下文压缩预算的基准：
 	// 历史预算 = 比例 × ContextWindow；0 = 未知（消费方回退内置兜底）。
 	ContextWindow int
+	// Concurrency 是这一行所在账号的同时在途请求上限（0 = 不限）。账号由服务地址 + 密钥派生：
+	// 同一账号上的多个 provider 共用一份名额，上限取其中声明的较小者。
+	Concurrency int
 }
 
 // 协议类型常量——取值是「厂商 + 接口名」：同一家有多种协议时只写厂商分不清。这是 wire 契约的
@@ -131,13 +134,52 @@ func OutputLimitParamOf(protocol string, recorded OutputLimitParam) OutputLimitP
 	return OutputLimitMaxTokens
 }
 
-// RoutingSpec 是复杂度档位 → provider key 的路由表。
-type RoutingSpec struct {
-	Roles map[string]string
+// CallRole 是调用者角色：这次调用为谁而做。它同时是模型池的路由键与审计列
+// （llm_invocation.role）的取值，两处共用这一份词表——所以定义在框架层：Router 按它选成员，
+// 业务侧（agent、压缩、沉淀、对话）按它取模型，取值不许各写一份。
+type CallRole string
+
+const (
+	RolePlanner    CallRole = "planner"    // 规划者
+	RoleExecutor   CallRole = "executor"   // 执行者
+	RoleEvaluator  CallRole = "evaluator"  // 评估者
+	RoleMonitor    CallRole = "monitor"    // 监察者
+	RoleCompaction CallRole = "compaction" // 一步推理内部的上下文压缩（蒸馏纪要）
+	RoleDistill    CallRole = "distill"    // 任务收尾的经验沉淀
+	RoleChat       CallRole = "chat"       // 对话侧的问答、意图分类、会话标题
+	// RoleDefault 是缺省池的键：某个角色没有配自己的池时用它。它不是调用者，不出现在审计里。
+	RoleDefault CallRole = "default"
+)
+
+// CallRoles 是全部调用者角色（不含缺省池）。按角色配池的界面与下发前的就绪检查共用这一份。
+var CallRoles = []CallRole{RolePlanner, RoleExecutor, RoleEvaluator, RoleMonitor, RoleCompaction, RoleDistill, RoleChat}
+
+// Valid 报告角色是否属于词表（含缺省池）。
+func (r CallRole) Valid() bool {
+	return r == RoleDefault || slices.Contains(CallRoles, r)
+}
+
+// PoolMember 是一个角色的模型池里的一名成员：顺位，以及选择它所需的全部事实。
+//
+// 这些事实在 llmstore 侧一次读齐（读的是已缓存的 provider 行），所以选择本身不解密密钥；
+// 只有被选中的那个才解析连接参数。顺位（Tier）是同一个角色内的次序：小的先用，同一顺位
+// 之间并行分担负载。
+type PoolMember struct {
+	Code          string
+	Tier          int  // 顺位：1 优先
+	Enabled       bool // provider 是否启用
+	HasKey        bool // 是否已设置密钥（不看明文）
+	ContextWindow int  // 上下文窗口（token 数），历史预算的基准
+	// Concurrency 是这一行自己声明的在途上限（0 = 不限），只用来估算负载（Router.loadScore）。
+	// 真正生效的闸门是账号的生效上限（ProviderSpec.Concurrency）：它还要合并同一账号其它行的
+	// 声明、取较小者，要明文密钥才算得出来，而快照里不分发密钥。
+	Concurrency int
 }
 
 // RouterStore 是 Router 依赖的配置查询子集（业务侧适配实现）。
 type RouterStore interface {
-	GetRouting(ctx context.Context) (RoutingSpec, error)
+	// Pools 返回全部角色的模型池（角色 → 成员，按顺位升序）。缺省池以 RoleDefault 为键。
+	Pools(ctx context.Context) (map[CallRole][]PoolMember, error)
+	// GetProviderSpec 解析一名成员的连接参数（密钥在此解密；框架不见密文与 cipher）。
 	GetProviderSpec(ctx context.Context, code string) (ProviderSpec, error)
 }

@@ -434,22 +434,37 @@ func TestPursuedLeadLines(t *testing.T) {
 	}
 }
 
-// 系统提示词只随 agent 配置变化：章程 + 契约 + 工具，同一配置下所有动作共用一份。
+// 系统提示词按底座的统一顺序：章程 → 契约 → …… → 资源目录（工具清单在最后），同一配置下所有
+// 动作共用一份。
 func TestBuildSystemPrompt_ConfigOnly(t *testing.T) {
 	e := NewEngine(EngineConfig{Charter: "你是执行者。", Logger: zerolog.Nop()})
-	prompt := e.buildSystemPrompt(nil)
-	if !strings.HasPrefix(prompt, "你是执行者。") || !strings.Contains(prompt, "输出契约") || !strings.Contains(prompt, "无可用工具") {
-		t.Fatalf("系统提示词应为章程 + 契约 + 工具清单:\n%s", prompt)
+	prompt, err := e.buildSystemPrompt(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(prompt, "你是执行者。") || !strings.Contains(prompt, "输出契约") || !strings.HasSuffix(strings.TrimSpace(prompt), "（无可用工具）") {
+		t.Fatalf("系统提示词应为章程 + 契约 + 末尾的工具清单:\n%s", prompt)
 	}
 }
 
-// 场景块拼在系统提示词末尾（工具清单之后）；无场景时不加。
+// 场景块排在契约之后、资源目录之前；无场景时不加。
 func TestBuildSystemPrompt_AppendsScenario(t *testing.T) {
-	plain := NewEngine(EngineConfig{Charter: "你是执行者。", Logger: zerolog.Nop()}).buildSystemPrompt(nil)
+	ctx := context.Background()
 	block := "<scenario name=\"CTF\">\n规约\n</scenario>"
-	got := NewEngine(EngineConfig{Charter: "你是执行者。", Scenario: block, Logger: zerolog.Nop()}).buildSystemPrompt(nil)
-	if got != plain+"\n\n"+block {
-		t.Fatalf("场景块应拼在末尾:\n%s", got)
+	got, err := NewEngine(EngineConfig{Charter: "你是执行者。", Scenario: block, Logger: zerolog.Nop()}).buildSystemPrompt(ctx, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scen, tools := strings.Index(got, block), strings.Index(got, "**可用工具**")
+	if scen < 0 || tools < 0 || scen > tools {
+		t.Fatalf("场景块应在资源目录之前:\n%s", got)
+	}
+	plain, err := NewEngine(EngineConfig{Charter: "你是执行者。", Logger: zerolog.Nop()}).buildSystemPrompt(ctx, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain, "<scenario") {
+		t.Fatalf("无场景时不加场景块:\n%s", plain)
 	}
 }
 

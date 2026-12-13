@@ -1,11 +1,11 @@
 /**
- * 模型配置 API 客户端（provider / 档位路由 两资源）
+ * 模型配置 API 客户端（provider / 模型池 两资源）
  *
  * 复用 client.ts 的 get/post/put/del 封装（同源携带会话 Cookie；错误响应体含
  * 409 的中文 FK 原因，经 raise 统一读取透出给调用方）。
  *
- * 档位（simple/medium/complex）一跳直连 provider。
- * 事实源是 DB；写经后端 llmstore 失效广播，各进程下次按档位解析即读到最新路由。
+ * 模型池：每个调用者角色一张有序成员表（顺位小的先用，同一顺位并行分担负载）。
+ * 事实源是 DB；写经后端 llmstore 失效广播，各进程下一次选成员即读到最新配置。
  */
 
 import { get, post, put, del } from './client'
@@ -19,9 +19,11 @@ import type {
   ProviderType,
   RetrievalDiagnosis,
   RetrievalModelConfig,
-  RoleRouteConfig,
-  RoutingResponse,
+  PoolMemberConfig,
+  PoolsResponse,
+  ModelPool,
 } from './types'
+import { DEFAULT_CONCURRENCY } from './types'
 import type { RetrievalModelDraft } from './types'
 
 // ── provider ───────────────────────────────────────────────────────
@@ -49,7 +51,7 @@ export async function listProviders(): Promise<ProviderConfig[]> {
 export async function saveProvider(
   p: ProviderConfig,
   isNew: boolean,
-): Promise<ProviderConfig> {
+): Promise<{ provider: ProviderConfig; warning?: string }> {
   const body = {
     display_name: p.display_name.trim(),
     type: p.type,
@@ -63,17 +65,21 @@ export async function saveProvider(
     supports_tools: p.supports_tools,
     supports_vision: p.supports_vision,
     context_window: p.context_window === '' ? 0 : p.context_window,
+    concurrency: p.concurrency === '' ? DEFAULT_CONCURRENCY : p.concurrency,
     description: p.description,
     sort_order: p.sort_order,
     enabled: p.enabled,
   }
   const res = isNew
-    ? await post<{ provider: ProviderConfig }>('/models/providers', body)
-    : await put<{ provider: ProviderConfig }>(
+    ? await post<{ provider: ProviderConfig; concurrency_warning?: string }>(
+        '/models/providers',
+        body,
+      )
+    : await put<{ provider: ProviderConfig; concurrency_warning?: string }>(
         `/models/providers/${encodeURIComponent(p.code)}`,
         body,
       )
-  return res.provider
+  return { provider: res.provider, warning: res.concurrency_warning }
 }
 
 /** 删除 provider；被角色路由 FK 引用时后端 409 → 抛带中文原因的错。 */
@@ -131,28 +137,25 @@ export async function diagnoseRetrievalModel(
   return post<RetrievalDiagnosis>('/models/retrieval/diagnose', p)
 }
 
-// ── 档位路由（档位 → provider 直连） ──────────────────────────────────────
+// ── 模型池（角色 → 有序成员） ─────────────────────────────────────────────
 
-/** 拉路由全景：档位 → provider 路由表（列表与单行的读写是同一个资源 routes）。 */
-export async function listRoutes(): Promise<RoutingResponse> {
-  return get<RoutingResponse>('/models/routes')
+/** 拉模型池全景：每个角色的成员表（含空池，界面据此渲染整张表）。 */
+export async function listPools(): Promise<PoolsResponse> {
+  return get<PoolsResponse>('/models/pools')
 }
 
-/** upsert 档 → provider 映射。档名非三档之一 → 400；provider 不存在 → 409，抛中文原因。 */
-export async function saveRoleRoute(
-  role: string,
-  providerCode: string,
-): Promise<RoleRouteConfig> {
-  const res = await put<{ route: RoleRouteConfig }>(
-    `/models/routes/${encodeURIComponent(role)}`,
-    { provider_code: providerCode },
-  )
-  return res.route
+/** 整份替换一个角色的模型池：顺位是一份完整次序，逐行增删会让「谁在前」出现空洞。
+ * 角色不在词表内 → 400；provider 不存在 → 409，抛中文原因。 */
+export async function savePool(role: string, members: PoolMemberConfig[]): Promise<ModelPool> {
+  const res = await put<{ pool: ModelPool }>(`/models/pools/${encodeURIComponent(role)}`, {
+    members,
+  })
+  return res.pool
 }
 
-/** 删除档位路由（删后该档按就近降级由相邻档承接；接口幂等）。 */
-export async function deleteRoleRoute(role: string): Promise<void> {
-  await del(`/models/routes/${encodeURIComponent(role)}`)
+/** 清空一个角色的模型池（此后该角色落缺省池；接口幂等）。 */
+export async function clearPool(role: string): Promise<void> {
+  await del(`/models/pools/${encodeURIComponent(role)}`)
 }
 
 // PUT / DELETE 走 client 统一封装：错误响应体（含 409 的中文 FK 原因）由

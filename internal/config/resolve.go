@@ -3,8 +3,10 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -150,7 +152,6 @@ func invalidValues(c AppConfig) []violation {
 			}
 		}
 	}
-	nonNegative("llm.account_concurrency", int64(c.LLM.AccountConcurrency))
 	nonNegative("llm.invocation_retention_days", int64(c.LLM.InvocationRetentionDays))
 	nonNegative("tools.invocation_retention_days", int64(c.Tools.InvocationRetentionDays))
 	nonNegative("traffic.retention_days", int64(c.Traffic.RetentionDays))
@@ -200,12 +201,34 @@ func invalidValues(c AppConfig) []violation {
 	positive("runner.run_recovery_max_attempts", int64(c.Runner.RunRecoveryMaxAttempts))
 
 	nonEmpty("sandbox.listen_addr", c.Sandbox.ListenAddr)
-	nonEmpty("sandbox.url", c.Sandbox.URL)
+	invalid = append(invalid, invalidSandboxes(c.Sandboxes)...)
 	positive("sandbox.viewport_width", int64(c.Sandbox.ViewportWidth))
 	positive("sandbox.viewport_height", int64(c.Sandbox.ViewportHeight))
 	nonNegative("sandbox.workspace_retention_days", int64(c.Sandbox.WorkspaceRetentionDays))
 
 	positive("conversation.attachment_max_bytes", c.Conversation.AttachmentMaxBytes)
+	return invalid
+}
+
+// sandboxNameRe 是沙盒名：小写字母、数字与连字符（落在任务行上，也是环境变量名的一段）。
+var sandboxNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// invalidSandboxes 校验沙盒池：至少一台，名字合规，地址是 http(s) 的完整地址。
+func invalidSandboxes(pool map[string]string) []violation {
+	if len(pool) == 0 {
+		return []violation{{"sandboxes", "至少配置一台沙盒（名字: 访问地址）"}}
+	}
+	var invalid []violation
+	for name, raw := range pool {
+		key := "sandboxes." + name
+		if !sandboxNameRe.MatchString(name) {
+			invalid = append(invalid, violation{key, "沙盒名须是小写字母、数字与连字符（至多 32 个字符）"})
+		}
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			invalid = append(invalid, violation{key, fmt.Sprintf("%q 不是 http(s) 地址", raw)})
+		}
+	}
 	return invalid
 }
 

@@ -5,6 +5,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -46,14 +47,18 @@ func (s *rejectingSandbox) Release(context.Context, string, sandbox.ReleaseReque
 	return sandbox.ReleaseResult{}, errors.New("not used")
 }
 
-// 一轮 run 从开跑到收尾都登记在存活心跳上，收尾之后撤销：恢复监控只凭心跳判定，执行期间
+func (s *rejectingSandbox) Tunnel(context.Context, sandbox.Run, string) (net.Conn, error) {
+	return nil, errors.New("not used")
+}
+
+// 一轮 run 从开跑到收尾都登记在存活心跳上，收尾之后撤销：守夜者只凭心跳判定，执行期间
 // 没有登记就等于被判停摆。
 func TestHandler_RunIsAttachedToHeartbeatsWhileExecuting(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
-	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
+	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "扫描 http://a.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,13 +68,15 @@ func TestHandler_RunIsAttachedToHeartbeatsWhileExecuting(t *testing.T) {
 	}
 	hb := NewHeartbeats()
 	sb := &rejectingSandbox{heartbeats: hb, runID: runID}
-	h := &Handler{AgentRuns: runs, Tasks: tasks, Heartbeats: hb, Sandbox: sb, Logger: zerolog.Nop()}
+	h := &Handler{AgentRuns: runs, Tasks: tasks, Heartbeats: hb, Sandboxes: fixedSandbox(sb), Logger: zerolog.Nop()}
 
 	if hb.attached(runID) {
 		t.Fatal("开跑之前不应登记")
 	}
 	// 沙盒拒绝请求：run 出错、任务以错误结束（与心跳无关，这里只借这条最短的收尾路径）。
-	if err := h.Handle(ctx, worker.Payload{AgentRunID: runID, TaskID: tk.ID, TaskRole: worker.RoleAgent}); err == nil || !strings.Contains(err.Error(), "沙盒拒绝请求") {
+	// 拒绝的原因里点名是哪台沙盒：池里有多台时，只说「沙盒拒绝请求」看不出该去查哪一台
+	if err := h.Handle(ctx, worker.Payload{AgentRunID: runID, TaskID: tk.ID, TaskRole: worker.RoleAgent}); err == nil ||
+		!strings.Contains(err.Error(), "沙盒 main 拒绝请求") {
 		t.Fatalf("沙盒拒绝请求应原样交还，实际 %v", err)
 	}
 	if !sb.attached {

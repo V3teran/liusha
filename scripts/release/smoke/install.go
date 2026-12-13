@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -227,7 +229,8 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// layout 是包里 config.yaml 写的四个组件地址（与程序读的是同一份）。
+// layout 是包里 config.yaml 写的组件地址（与程序读的是同一份）。沙盒是池：包里那份只有一台
+// （main），按它挪端口，健康检查也打这一台。
 type layout struct {
 	API struct {
 		ListenAddr string `yaml:"listen_addr"`
@@ -241,8 +244,9 @@ type layout struct {
 	} `yaml:"runner"`
 	Sandbox struct {
 		ListenAddr string `yaml:"listen_addr"`
-		URL        string `yaml:"url"`
 	} `yaml:"sandbox"`
+	// Sandboxes 是沙盒池：沙盒名 → 访问地址（池里的每一台都要挪）。
+	Sandboxes map[string]string `yaml:"sandboxes"`
 }
 
 // endpoints 是从本机访问各组件的地址。
@@ -264,12 +268,27 @@ func (in *install) layout(offset int) (layout, error) {
 			return l, err
 		}
 	}
-	for _, p := range []*string{&l.Runner.URL, &l.Sandbox.URL} {
-		if *p, err = shiftURL(*p, offset); err != nil {
+	if l.Runner.URL, err = shiftURL(l.Runner.URL, offset); err != nil {
+		return l, err
+	}
+	for name, u := range l.Sandboxes {
+		if l.Sandboxes[name], err = shiftURL(u, offset); err != nil {
 			return l, err
 		}
 	}
 	return l, nil
+}
+
+// sandboxURL 是池里 main 那一台的地址（升级前建立的任务钉在它上面；包里的池只有它）。没有 main
+// 时取字典序第一台，没有池则报错——冒烟要打一台沙盒的健康检查。
+func (l layout) sandboxURL() (string, error) {
+	if u, ok := l.Sandboxes["main"]; ok {
+		return u, nil
+	}
+	if len(l.Sandboxes) == 0 {
+		return "", errors.New("config.yaml 里没有沙盒池（sandboxes）")
+	}
+	return l.Sandboxes[slices.Min(slices.Collect(maps.Keys(l.Sandboxes)))], nil
 }
 
 // addressOverrides 是挪端口时写进 .env 的地址（配置键的环境变量覆盖，部署方改端口也是这么写）。
@@ -278,14 +297,18 @@ func (in *install) addressOverrides(offset int) ([][2]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return [][2]string{
+	out := [][2]string{
 		{"LIUSHA_API_LISTEN_ADDR", l.API.ListenAddr},
 		{"LIUSHA_PROXY_LISTEN_ADDR", l.Proxy.ListenAddr},
 		{"LIUSHA_RUNNER_LISTEN_ADDR", l.Runner.ListenAddr},
 		{"LIUSHA_RUNNER_URL", l.Runner.URL},
 		{"LIUSHA_SANDBOX_LISTEN_ADDR", l.Sandbox.ListenAddr},
-		{"LIUSHA_SANDBOX_URL", l.Sandbox.URL},
-	}, nil
+	}
+	// 沙盒池按台逐个写覆盖：LIUSHA_SANDBOXES_<名字大写>
+	for _, name := range slices.Sorted(maps.Keys(l.Sandboxes)) {
+		out = append(out, [2]string{"LIUSHA_SANDBOXES_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")), l.Sandboxes[name]})
+	}
+	return out, nil
 }
 
 func (in *install) endpoints(offset int) (endpoints, error) {
@@ -293,11 +316,15 @@ func (in *install) endpoints(offset int) (endpoints, error) {
 	if err != nil {
 		return endpoints{}, err
 	}
+	sb, err := l.sandboxURL()
+	if err != nil {
+		return endpoints{}, err
+	}
 	return endpoints{
 		api:     "http://" + localAddr(l.API.ListenAddr),
 		proxy:   "http://" + localAddr(l.Proxy.ListenAddr),
 		runner:  strings.TrimRight(l.Runner.URL, "/"),
-		sandbox: strings.TrimRight(l.Sandbox.URL, "/"),
+		sandbox: strings.TrimRight(sb, "/"),
 	}, nil
 }
 

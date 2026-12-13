@@ -5,15 +5,17 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/V3teran/liusha/internal/db"
+	fwllm "github.com/V3teran/liusha/internal/framework/llm"
 )
 
-// Store 封装 llm_provider / llm_role_route 两表的持久化操作。
+// Store 封装 llm_provider / llm_pool_member 两表的持久化操作。
 // 运行期消费不直连本包，走 internal/llmstore（多级缓存 + 跨进程失效）。
 type Store struct {
 	pool *pgxpool.Pool
@@ -23,7 +25,7 @@ type Store struct {
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 // provColsSelect 是 provider 所有 SELECT/RETURNING 的统一列序，与 scanProvider 一一对应。
-const provColsSelect = "code, type, base_url, default_model, encrypted_api_key, api_key_last4, auth_scheme, output_limit_param, max_tokens, supports_tools, supports_vision, context_window, display_name, description, sort_order, enabled, reasoning_effort, created_at, updated_at"
+const provColsSelect = "code, type, base_url, default_model, encrypted_api_key, api_key_last4, auth_scheme, output_limit_param, max_tokens, supports_tools, supports_vision, context_window, display_name, description, sort_order, enabled, reasoning_effort, concurrency, created_at, updated_at"
 
 // ── provider CRUD ─────────────────────────────────────────────────────
 
@@ -34,12 +36,12 @@ func (s *Store) CreateProvider(ctx context.Context, p ProviderParams) (Provider,
 		return Provider{}, err
 	}
 	row := s.pool.QueryRow(ctx, `
-		INSERT INTO llm_provider (code, type, base_url, default_model, encrypted_api_key, api_key_last4, max_tokens, supports_tools, supports_vision, context_window, display_name, description, sort_order, enabled, reasoning_effort, auth_scheme, output_limit_param)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+		INSERT INTO llm_provider (code, type, base_url, default_model, encrypted_api_key, api_key_last4, max_tokens, supports_tools, supports_vision, context_window, display_name, description, sort_order, enabled, reasoning_effort, auth_scheme, output_limit_param, concurrency)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 		RETURNING `+provColsSelect,
 		p.Code, p.Type, p.BaseURL, p.DefaultModel, p.EncryptedAPIKey, nullableText(p.APIKeyLast4),
 		p.MaxTokens, p.SupportsTools, p.SupportsVision, p.ContextWindow, p.DisplayName, p.Description, p.SortOrder, p.Enabled, p.ReasoningEffort,
-		p.AuthScheme, p.OutputLimitParam)
+		p.AuthScheme, p.OutputLimitParam, p.Concurrency)
 	var pr Provider
 	if err := scanProvider(row, &pr); err != nil {
 		if conflict := uniqueViolation(err, p); conflict != nil {
@@ -85,12 +87,12 @@ func (s *Store) UpdateProvider(ctx context.Context, p ProviderParams) (Provider,
 		UPDATE llm_provider
 		SET type=$2, base_url=$3, default_model=$4, encrypted_api_key=`+keyExpr+`, api_key_last4=`+last4Expr+`, max_tokens=$7,
 		    supports_tools=$8, supports_vision=$9, context_window=$10, display_name=$11, description=$12, sort_order=$13, enabled=$14, reasoning_effort=$15,
-		    auth_scheme=$16, output_limit_param=$17, updated_at=now()
+		    auth_scheme=$16, output_limit_param=$17, concurrency=$18, updated_at=now()
 		WHERE code=$1
 		RETURNING `+provColsSelect,
 		p.Code, p.Type, p.BaseURL, p.DefaultModel, p.EncryptedAPIKey, nullableText(p.APIKeyLast4),
 		p.MaxTokens, p.SupportsTools, p.SupportsVision, p.ContextWindow, p.DisplayName, p.Description, p.SortOrder, p.Enabled, p.ReasoningEffort,
-		p.AuthScheme, p.OutputLimitParam)
+		p.AuthScheme, p.OutputLimitParam, p.Concurrency)
 	var pr Provider
 	if err := scanProvider(row, &pr); err != nil {
 		if conflict := uniqueViolation(err, p); conflict != nil {
@@ -109,7 +111,7 @@ func nullableText(s string) any {
 	return s
 }
 
-// DeleteProvider 按 code 删 provider。被角色路由 FK 引用（ON DELETE RESTRICT）时撞约束，错误透传。
+// DeleteProvider 按 code 删 provider。被模型池 FK 引用（ON DELETE RESTRICT）时撞约束，错误透传。
 func (s *Store) DeleteProvider(ctx context.Context, code string) error {
 	tag, err := s.pool.Exec(ctx, "DELETE FROM llm_provider WHERE code=$1", code)
 	if err != nil {
@@ -154,66 +156,88 @@ func (s *Store) ListProviders(ctx context.Context, onlyEnabled bool) ([]Provider
 	return out, rows.Err()
 }
 
-// ── role route（档位 → provider code）──────────────────────────────────
+// ── 模型池（角色 → 有序成员）──────────────────────────────────────────
 
-// UpsertRoleRoute 按档 upsert 一条档 → provider code 映射；只接受三档之一
-// （删除不设限，供清理历史遗留行）。
-func (s *Store) UpsertRoleRoute(ctx context.Context, role, providerCode string) (RoleRoute, error) {
-	if !IsComplexity(role) {
-		return RoleRoute{}, invalidf("非法档位 %q（应为 simple、medium 或 complex）", role)
-	}
-	row := s.pool.QueryRow(ctx, `
-		INSERT INTO llm_role_route (role, provider_code)
-		VALUES ($1,$2)
-		ON CONFLICT (role) DO UPDATE SET provider_code=EXCLUDED.provider_code, updated_at=now()
-		RETURNING role, provider_code, created_at, updated_at`,
-		role, providerCode)
-	var rr RoleRoute
-	if err := row.Scan(&rr.Role, &rr.ProviderCode, &rr.CreatedAt, &rr.UpdatedAt); err != nil {
-		return RoleRoute{}, fmt.Errorf("upsert role route %q: %w", role, err)
-	}
-	return rr, nil
+// ListPoolMembers 列出全部池成员，按角色、顺位、provider code 升序（运行期快照与池页面共用）。
+func (s *Store) ListPoolMembers(ctx context.Context) ([]PoolMember, error) {
+	return s.poolMembers(ctx, "")
 }
 
-// DeleteRoleRoute 按 role（能力档 simple/medium/complex）删路由。
-// 幂等：路由已不存在（RowsAffected=0）时静默成功——双开页面先后「选空解绑」时，
-// 后到的那次不该收到 500 假性失败。
-func (s *Store) DeleteRoleRoute(ctx context.Context, role string) error {
-	if _, err := s.pool.Exec(ctx, "DELETE FROM llm_role_route WHERE role=$1", role); err != nil {
-		return fmt.Errorf("delete role route %q: %w", role, err)
+// SetPool 用一个角色的完整成员表替换它的池：删旧插新在同一个事务里，要么整份生效要么都不改。
+// 空成员表即清空该角色的池（运行期落缺省池）。顺位与重复成员的校验在这里做（HTTP 写入与
+// 脚本调用同一口径）：顺位须 ≥ 1，同一角色里一个 provider 只能出现一次。
+func (s *Store) SetPool(ctx context.Context, role string, members []PoolMemberParams) ([]PoolMember, error) {
+	if !fwllm.CallRole(role).Valid() {
+		return nil, invalidf("非法角色 %q（应为 %s 或 default）", role, roleNames())
+	}
+	seen := make(map[string]bool, len(members))
+	for _, m := range members {
+		if m.Tier < 1 {
+			return nil, invalidf("provider %q 的顺位必须从 1 开始", m.ProviderCode)
+		}
+		if seen[m.ProviderCode] {
+			return nil, invalidf("provider %q 在同一个池里出现了两次", m.ProviderCode)
+		}
+		seen[m.ProviderCode] = true
+	}
+	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM llm_pool_member WHERE role=$1", role); err != nil {
+			return err
+		}
+		for _, m := range members {
+			if _, err := tx.Exec(ctx,
+				"INSERT INTO llm_pool_member (role, provider_code, tier) VALUES ($1,$2,$3)",
+				role, m.ProviderCode, m.Tier); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("set pool %q: %w", role, err)
+	}
+	return s.poolMembers(ctx, role)
+}
+
+// ClearPool 清空一个角色的池（此后该角色落缺省池）。幂等：池本来为空也成功。
+func (s *Store) ClearPool(ctx context.Context, role string) error {
+	if _, err := s.pool.Exec(ctx, "DELETE FROM llm_pool_member WHERE role=$1", role); err != nil {
+		return fmt.Errorf("clear pool %q: %w", role, err)
 	}
 	return nil
 }
 
-// ListRoleRoutes 按 role 列出全部路由（能力档 simple/medium/complex；自定义/历史遗留档也会出现）。
-func (s *Store) ListRoleRoutes(ctx context.Context) ([]RoleRoute, error) {
-	rows, err := s.pool.Query(ctx, "SELECT role, provider_code, created_at, updated_at FROM llm_role_route ORDER BY role ASC")
+// poolMembers 读池成员；role 为空时读全部。
+func (s *Store) poolMembers(ctx context.Context, role string) ([]PoolMember, error) {
+	q := `SELECT role, provider_code, tier, created_at, updated_at FROM llm_pool_member`
+	var args []any
+	if role != "" {
+		q += ` WHERE role=$1`
+		args = append(args, role)
+	}
+	q += ` ORDER BY role ASC, tier ASC, provider_code ASC`
+	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list role routes: %w", err)
+		return nil, fmt.Errorf("read pool members: %w", err)
 	}
 	defer rows.Close()
-	var out []RoleRoute
+	var out []PoolMember
 	for rows.Next() {
-		var rr RoleRoute
-		if err := rows.Scan(&rr.Role, &rr.ProviderCode, &rr.CreatedAt, &rr.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("scan role route: %w", err)
+		var m PoolMember
+		if err := rows.Scan(&m.Role, &m.ProviderCode, &m.Tier, &m.CreatedAt, &m.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan pool member: %w", err)
 		}
-		out = append(out, rr)
+		out = append(out, m)
 	}
 	return out, rows.Err()
 }
 
-// GetRouting 一次性读齐全部角色路由，拼成 Routing 快照（运行期 role → provider code 解析用）。
-func (s *Store) GetRouting(ctx context.Context) (Routing, error) {
-	roles, err := s.ListRoleRoutes(ctx)
-	if err != nil {
-		return Routing{}, err
+// roleNames 是角色词表的一行展示（校验提示用）。
+func roleNames() string {
+	names := make([]string, 0, len(fwllm.CallRoles))
+	for _, r := range fwllm.CallRoles {
+		names = append(names, string(r))
 	}
-	r := Routing{Roles: make(map[string]string, len(roles))}
-	for _, rr := range roles {
-		r.Roles[rr.Role] = rr.ProviderCode
-	}
-	return r, nil
+	return strings.Join(names, " / ")
 }
 
 // ── scan ──────────────────────────────────────────────────────────────
@@ -225,7 +249,7 @@ func scanProvider(r db.RowScanner, p *Provider) error {
 	var displayName sql.NullString
 	if err := r.Scan(&p.Code, &p.Type, &p.BaseURL, &p.DefaultModel, &p.EncryptedAPIKey, &apiKeyLast4,
 		&p.AuthScheme, &p.OutputLimitParam, &p.MaxTokens, &p.SupportsTools, &p.SupportsVision, &p.ContextWindow, &displayName,
-		&p.Description, &p.SortOrder, &p.Enabled, &p.ReasoningEffort, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		&p.Description, &p.SortOrder, &p.Enabled, &p.ReasoningEffort, &p.Concurrency, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return err
 	}
 	p.APIKeyLast4 = apiKeyLast4.String

@@ -62,15 +62,11 @@ func (t *httpRequestTool) buildHTTPRequest(ctx context.Context, a *httpRequestAr
 	return req, applied, nil
 }
 
-// executeHTTPRequest 执行 HTTP 请求
-func executeHTTPRequest(ctx context.Context, req *http.Request, timeoutSeconds int) (*http.Response, int, error) {
-	client := &http.Client{
-		Timeout: time.Duration(timeoutSeconds) * time.Second,
-		// 不自动跳转：跳转会隐藏 30x 语义（认证绕过判定依赖原始响应码）
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+// executeHTTPRequest 经出口（deps.Egress，连接从沙盒出去）发请求，整次请求至多 timeoutSeconds。
+// 出口不跟随重定向：跳转会隐藏 30x 语义（认证绕过判定依赖原始响应码）。
+func (t *httpRequestTool) executeHTTPRequest(ctx context.Context, req *http.Request, timeoutSeconds int) (*http.Response, int, error) {
+	client := *t.deps.Egress
+	client.Timeout = time.Duration(timeoutSeconds) * time.Second
 
 	// 绑定 ctx：任务取消/超时能中断在途请求（而非干等 timeout）
 	req = req.WithContext(ctx)

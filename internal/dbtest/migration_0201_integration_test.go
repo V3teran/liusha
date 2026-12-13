@@ -75,13 +75,13 @@ func TestMigration0201_SeparatesUserChangesFromDefaults(t *testing.T) {
 		}
 	}
 	// planner：全部为出厂值（章程首尾多出空白也应识别为出厂值）
-	insertAgent("planner", planner.Description, "\n"+planner.Charter+"\n\n", planner.FunctionTools, planner.CliTools, planner.Skills, planner.MaxIterations, planner.Complexity)
+	insertAgent("planner", planner.Description, "\n"+planner.Charter+"\n\n", planner.FunctionTools, planner.CliTools, planner.Skills, planner.MaxIterations, "complex")
 	// executor：改了调度摘要，取消了 drive_browser
-	insertAgent("executor", "我的执行者", executor.Charter, withoutBrowser, executor.CliTools, executor.Skills, executor.MaxIterations, executor.Complexity)
+	insertAgent("executor", "我的执行者", executor.Charter, withoutBrowser, executor.CliTools, executor.Skills, executor.MaxIterations, "medium")
 	// evaluator：档位改为 simple
 	insertAgent("evaluator", evaluator.Description, evaluator.Charter, evaluator.FunctionTools, evaluator.CliTools, evaluator.Skills, evaluator.MaxIterations, "simple")
 	// monitor：提示词被用户改过
-	insertAgent("monitor", monitor.Description, "我自己写的监察提示词", monitor.FunctionTools, monitor.CliTools, monitor.Skills, monitor.MaxIterations, monitor.Complexity)
+	insertAgent("monitor", monitor.Description, "我自己写的监察提示词", monitor.FunctionTools, monitor.CliTools, monitor.Skills, monitor.MaxIterations, "medium")
 
 	bac := snapshotSkill(t, "bac")
 	browser := snapshotSkill(t, "browser-use")

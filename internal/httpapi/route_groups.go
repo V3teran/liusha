@@ -208,16 +208,16 @@ func registerModelsRoutes(r gin.IRouter, d Deps) {
 
 	// 保存路径必须能加密明文 API Key 才开
 	if d.KeyEncrypter != nil {
-		r.POST("/models/providers", createProviderHandler(d.Models, d.KeyEncrypter))
-		r.PUT("/models/providers/:code", updateProviderHandler(d.Models, d.KeyEncrypter))
+		r.POST("/models/providers", createProviderHandler(d.Models, d.KeyEncrypter, d.AccountPeers))
+		r.PUT("/models/providers/:code", updateProviderHandler(d.Models, d.KeyEncrypter, d.AccountPeers))
 	}
 
 	r.DELETE("/models/providers/:code", deleteProviderHandler(d.Models))
 
-	// 档位路由
-	r.GET("/models/routes", listRoutesHandler(d.Models))
-	r.PUT("/models/routes/:role", saveRoleRouteHandler(d.Models))
-	r.DELETE("/models/routes/:role", deleteRoleRouteHandler(d.Models))
+	// 模型池（角色 → 有序成员）：整份读写，行内不提供逐条增删——顺位是一份完整次序
+	r.GET("/models/pools", listPoolsHandler(d.Models))
+	r.PUT("/models/pools/:role", savePoolHandler(d.Models))
+	r.DELETE("/models/pools/:role", clearPoolHandler(d.Models))
 
 	// 检索模型配置（单行；保存路径同样必须能加密明文密钥才开）
 	r.GET("/models/retrieval", getRetrievalHandler(d.Models))

@@ -83,6 +83,18 @@ func (s *Store) nodeToGraphNode(node Node) *core.GraphNode {
 	if node.DirectionClosed != nil {
 		graphNode.Metadata[metaDirectionClosed] = typedToMetadata(node.DirectionClosed)
 	}
+	if node.WrapUpNote != "" {
+		graphNode.Metadata[metaWrapUpNote] = node.WrapUpNote
+	}
+	if node.VerifyClaimedBy != "" {
+		graphNode.Metadata[metaVerifyClaimedBy] = node.VerifyClaimedBy
+	}
+	if node.VerifyAttempts > 0 {
+		graphNode.Metadata[metaVerifyAttempts] = node.VerifyAttempts
+	}
+	if node.ClaimHash != "" {
+		graphNode.Metadata[metaClaimHash] = node.ClaimHash
+	}
 
 	// 节点 Metadata 平铺合并（键不与类型化键冲突时等价于直接落库）
 	if len(node.Metadata) > 0 {

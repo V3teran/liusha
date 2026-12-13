@@ -17,12 +17,13 @@ import (
 func TestVerifyLock_HeldUntilReleased(t *testing.T) {
 	a := NewAgent(AgentConfig{TaskID: "t1", EventBus: bus.New(context.Background()), Graph: explorationgraph.NewMemoryStore(), Logger: zerolog.New(io.Discard)})
 
-	assert.True(t, a.tryAcquire("obs-1"))
+	ctx := context.Background()
+	assert.True(t, a.tryAcquire(ctx, "obs-1"))
 	assert.True(t, a.isVerifying("obs-1"))
-	assert.False(t, a.tryAcquire("obs-1"), "在途的假设不能再派一个工人")
-	assert.True(t, a.tryAcquire("obs-2"), "别的假设不受影响")
+	assert.False(t, a.tryAcquire(ctx, "obs-1"), "在途的假设不能再派一个工人")
+	assert.True(t, a.tryAcquire(ctx, "obs-2"), "别的假设不受影响")
 
-	a.release("obs-1")
+	a.release(ctx, "obs-1", -1)
 	assert.False(t, a.isVerifying("obs-1"))
-	assert.True(t, a.tryAcquire("obs-1"), "释放之后可以重新获取")
+	assert.True(t, a.tryAcquire(ctx, "obs-1"), "释放之后可以重新获取")
 }

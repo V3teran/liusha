@@ -52,17 +52,6 @@ func TestProviderParamsValidate(t *testing.T) {
 	}
 }
 
-func TestIsComplexity(t *testing.T) {
-	for _, tier := range []string{ComplexitySimple, ComplexityMedium, ComplexityComplex} {
-		if !IsComplexity(tier) {
-			t.Fatalf("%s 应是合法档位", tier)
-		}
-	}
-	if IsComplexity("planner") || IsComplexity("") {
-		t.Fatal("非三档的名字不是合法档位")
-	}
-}
-
 func TestProviderHasKey(t *testing.T) {
 	cases := []struct {
 		name string

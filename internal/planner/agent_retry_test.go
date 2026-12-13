@@ -50,89 +50,8 @@ func (f *fakeEventBus) PublishVerificationRefuted(_, _ string) {}
 
 func (f *fakeEventBus) PublishVerificationInconclusive(_, _ string) {}
 
-func TestGenerateNewActions_RetryOn429(t *testing.T) {
-	fake := &fakePlanner{
-		errors: []error{
-			errors.New("429 Too Many Requests"),
-		},
-		result: []explorationgraph.ActionDraft{{Node: explorationgraph.Node{ID: "action-1"}}},
-	}
-
-	agent := &Agent{
-		taskID:        "test-task",
-		agentRunID:    "test-run",
-		graph:         nil,
-		planner:       fake,
-		eventBus:      &fakeEventBus{},
-		logger:        zerolog.Nop(),
-		functionTools: []string{},
-	}
-
-	ctx := context.Background()
-	outcome, err := agent.generateNewActions(ctx)
-
-	assert.NoError(t, err)
-	assert.Len(t, outcome.Actions, 1)
-	assert.Equal(t, "action-1", outcome.Actions[0].Node.ID)
-	assert.Equal(t, int32(2), fake.callCount) // 第一次失败，第二次成功
-}
-
-func TestGenerateNewActions_RetryOnTimeout(t *testing.T) {
-	fake := &fakePlanner{
-		errors: []error{
-			errors.New("context deadline exceeded"),
-			errors.New("context deadline exceeded"),
-		},
-		result: []explorationgraph.ActionDraft{{Node: explorationgraph.Node{ID: "action-1"}}},
-	}
-
-	agent := &Agent{
-		taskID:        "test-task",
-		agentRunID:    "test-run",
-		graph:         nil,
-		planner:       fake,
-		eventBus:      &fakeEventBus{},
-		logger:        zerolog.Nop(),
-		functionTools: []string{},
-	}
-
-	ctx := context.Background()
-	outcome, err := agent.generateNewActions(ctx)
-
-	assert.NoError(t, err)
-	assert.Len(t, outcome.Actions, 1)
-	assert.Equal(t, int32(3), fake.callCount) // 两次失败，第三次成功
-}
-
-func TestGenerateNewActions_ExhaustRetries(t *testing.T) {
-	fake := &fakePlanner{
-		errors: []error{
-			errors.New("429 Too Many Requests"),
-			errors.New("429 Too Many Requests"),
-			errors.New("429 Too Many Requests"),
-			errors.New("429 Too Many Requests"),
-		},
-	}
-
-	agent := &Agent{
-		taskID:        "test-task",
-		agentRunID:    "test-run",
-		graph:         nil,
-		planner:       fake,
-		eventBus:      &fakeEventBus{},
-		logger:        zerolog.Nop(),
-		functionTools: []string{},
-	}
-
-	ctx := context.Background()
-	outcome, err := agent.generateNewActions(ctx)
-
-	assert.Error(t, err)
-	assert.Nil(t, outcome.Actions)
-	assert.Contains(t, err.Error(), "重试 4 次后仍失败")
-	assert.Equal(t, int32(4), fake.callCount) // 总共 4 次调用
-}
-
+// generateNewActions 只发一次调用（整轮重试层已删除）：瞬时故障由 llm.Router 的退避处理，
+// 持续失败由规划者失败冷却节流。错误原样带 %w 包装交还，无需多次调用。
 func TestGenerateNewActions_NonRetriableError(t *testing.T) {
 	fake := &fakePlanner{
 		errors: []error{
@@ -156,30 +75,7 @@ func TestGenerateNewActions_NonRetriableError(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, outcome.Actions)
 	assert.Contains(t, err.Error(), "invalid JSON response")
-	assert.Equal(t, int32(1), fake.callCount) // 不可重试，只调用 1 次
-}
-
-func TestIsRetriableError(t *testing.T) {
-	tests := []struct {
-		name     string
-		err      error
-		expected bool
-	}{
-		{"nil error", nil, false},
-		{"429 error", errors.New("429 Too Many Requests"), true},
-		{"timeout error", errors.New("context deadline exceeded"), true},
-		{"connection refused", errors.New("connection refused"), true},
-		{"connection reset", errors.New("connection reset by peer"), true},
-		{"EOF", errors.New("unexpected EOF"), true},
-		{"non-retriable", errors.New("invalid JSON"), false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := isRetriableError(tt.err)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
+	assert.Equal(t, int32(1), fake.callCount) // 只调用 1 次
 }
 
 func TestGenerateNewActions_RespectContextCancellation(t *testing.T) {
@@ -206,19 +102,18 @@ func TestGenerateNewActions_RespectContextCancellation(t *testing.T) {
 
 	assert.Error(t, err)
 	assert.Nil(t, outcome.Actions)
-	// context 取消后应该立即返回，不会重试
-	assert.Equal(t, int32(1), fake.callCount)
+	assert.Equal(t, int32(1), fake.callCount) // 只调用 1 次，不重试
 }
 
 // 模型配置错误（鉴权失败等）是致命错误：规划失败处置必须让 Run 退出，而不是交给
-// 轮询无限重撞；其余规划失败（瞬时故障耗尽、输出解析失败）仍记录后等下一轮。
+// 轮询无限重撞；其余规划失败（瞬时故障、输出解析失败）仍记录后等下一轮冷却。
 func TestPlanFailure_ConfigErrorIsFatal(t *testing.T) {
 	a := &Agent{taskID: "t1", logger: zerolog.Nop()}
 	cfgErr := fmt.Errorf("plan: %w", &llm.HTTPError{Code: 401, Inner: errors.New("unauthorized")})
 	if err := a.planFailure(cfgErr, "定期规划"); !errors.Is(err, cfgErr) {
 		t.Fatalf("配置错误应作为致命错误返回，得 %v", err)
 	}
-	if err := a.planFailure(errors.New("plan: 重试 4 次后仍失败: 429"), "定期规划"); err != nil {
+	if err := a.planFailure(errors.New("plan: 429"), "定期规划"); err != nil {
 		t.Fatalf("非配置错误不应终止循环，得 %v", err)
 	}
 	if err := a.planFailure(nil, "定期规划"); err != nil {
@@ -226,18 +121,18 @@ func TestPlanFailure_ConfigErrorIsFatal(t *testing.T) {
 	}
 }
 
-// 配置错误不进入 planner 内部重试（重试不会自愈）。
+// 配置错误不进入内部重试（重试不会自愈）。
 func TestGenerateNewActions_ConfigErrorNotRetried(t *testing.T) {
 	fake := &fakePlanner{errors: []error{&llm.HTTPError{Code: 401}, &llm.HTTPError{Code: 401}}}
 	a := &Agent{taskID: "t1", planner: fake, eventBus: &fakeEventBus{}, logger: zerolog.Nop(), functionTools: []string{}}
 	if _, err := a.generateNewActions(context.Background()); err == nil {
 		t.Fatal("应返回错误")
 	}
-	assert.Equal(t, int32(1), fake.callCount)
+	assert.Equal(t, int32(1), fake.callCount) // 只调用一次
 }
 
-// 这一轮被取消（目标被调整，或规划者被停掉）不是规划的失败：不进重试退避——重试只会把一次
-// 取消拖成几秒钟的空等——也不记错误日志。
+// 这一轮被取消（目标被调整，或规划者被停掉）不是规划的失败：只调用一次，不引入退避等待，
+// 不记错误日志。
 func TestGenerateNewActions_CancelledRoundIsNeitherRetriedNorAnError(t *testing.T) {
 	fake := &fakePlanner{result: []explorationgraph.ActionDraft{{Node: explorationgraph.Node{ID: "action-1"}}}}
 	var logs bytes.Buffer

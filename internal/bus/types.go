@@ -14,7 +14,7 @@ import (
 type EventType string
 
 // 事件类型：唤醒信号与遥测，可丢（订阅缓冲满即丢弃）。决定任务走向的控制信号
-// （收敛、重规划）不走总线，见 cognition.CompletionDetector.Converge 与
+// （规划者「没有新动作可排」的报告、重规划）不走总线，见 planner.AgentConfig.OnIdle 与
 // planner.Agent.RequestReplan。
 const (
 	// EventActionProposed 是 planner 提议新动作（唤醒执行者）。

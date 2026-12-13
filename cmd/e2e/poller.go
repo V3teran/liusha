@@ -22,15 +22,15 @@ const (
 	stopGracePeriod  = 3 * time.Minute
 )
 
-// heartbeatIdleWindow 是判定「存活 run 的心跳已停」的时长。心跳是 runner 恢复监控判定一轮 run
-// 是否还在被推进的依据，这里与它看同一个信号：图停滞 + 心跳停摆才算真死。窗口取得比恢复监控
+// heartbeatIdleWindow 是判定「存活 run 的心跳已停」的时长。心跳是 runner 守夜者判定一轮 run
+// 是否还在被推进的依据，这里与它看同一个信号：图停滞 + 心跳停摆才算真死。窗口取得比守夜者
 // 的判定阈值（缺省 120 秒）长，让监控先处置——它重投之后新的 run 续上心跳，这里自然判为活跃。
 // 不按「累计调用次数是否增长」判断：一个有超时的长命令在途时调用次数不增长，会被误判停滞。
 // 心跳时刻取自库端时钟，本工具与开发栈跑在同一主机上。
 const heartbeatIdleWindow = 5 * time.Minute
 
 // runIdle 报告任务当前这轮 run 的存活心跳是否已超过 heartbeatIdleWindow 没有续约。没有存活的
-// run 时不在这里判（交给任务状态与恢复监控）；读取失败按「有活动」处理（宁可多等，不误判停滞）。
+// run 时不在这里判（交给任务状态与守夜者）；读取失败按「有活动」处理（宁可多等，不误判停滞）。
 func runIdle(ctx context.Context, api taskAPI, taskID string, logger *zerolog.Logger) bool {
 	run, live, err := api.LiveRun(ctx, taskID)
 	if err != nil {
@@ -126,7 +126,7 @@ func pollTaskWithGraphStats(
 			}
 
 			// 停滞判定 = 图无变化持续 stallWindowTicks 且当前 run 的存活心跳停摆 ≥5 分钟
-			// （与 runner 恢复监控同一活性口径；宁可多等不误杀健康任务）。
+			// （与 runner 守夜者同一活性口径；宁可多等不误杀健康任务）。
 			if stats == lastStats {
 				noProgressCount++
 				if noProgressCount == 8 {
