@@ -136,7 +136,10 @@ func TestTree_MergesSameDirectory(t *testing.T) {
 // mustServer 起一台真实沙盒（临时工作区），返回它的地址。
 func mustServer(t *testing.T) string {
 	t.Helper()
-	ts := httptest.NewServer(server.New(server.Config{Token: "t", WorkspaceDir: t.TempDir()}).Handler())
+	srv := server.New(server.Config{Token: "t", WorkspaceDir: t.TempDir()})
+	ts := httptest.NewServer(srv.Handler())
+	// 先关服务再放临时目录：文件接口的工作区根句柄开着时，Windows 上删不掉那个目录
+	t.Cleanup(func() { _ = srv.Close() })
 	t.Cleanup(ts.Close)
 	return ts.URL
 }

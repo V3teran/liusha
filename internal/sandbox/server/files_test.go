@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -240,4 +241,37 @@ func TestFiles_RequiresToken(t *testing.T) {
 	}
 	var body struct{ Error string }
 	_ = json.NewDecoder(resp.Body).Decode(&body)
+}
+
+// 服务停止时释放工作区根句柄：开着时 Windows 不允许删除或改名那个目录，而工作区目录正是部署方
+// 会挪动、备份、清理的东西。这里不依赖平台差异——两种系统上「关掉之后根目录可删」都该成立，
+// 句柄没释放时 Windows 上这一步会失败（Linux / macOS 上删得掉，所以只靠它们跑不出这个 bug）。
+func TestClose_ReleasesWorkspaceRoot(t *testing.T) {
+	root := t.TempDir()
+	srv := New(Config{Token: testToken, WorkspaceDir: root, Shell: testShell})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	h := &harness{srv: srv, ts: ts, root: root}
+
+	// 先经文件接口把工作区用起来（句柄在第一次文件操作时才打开）
+	if code, body := h.status(t, http.MethodPut, fileURL("content", "asg/task/a.txt"),
+		strings.NewReader("x")); code != http.StatusOK {
+		t.Fatalf("写入应回 200，得 %d: %s", code, body)
+	}
+
+	if err := srv.Close(); err != nil {
+		t.Fatalf("关闭工作区: %v", err)
+	}
+	// 句柄本身要真的放掉：macOS / Linux 允许删掉正在被打开的文件，所以上一步在它们上面抓不到
+	// 「没关」——这一条在两个平台上都能抓（Windows 上不关会被上一步抓住，这里同样成立）。
+	if ws := srv.files.ws; ws != nil {
+		t.Fatal("关闭之后服务不该再持有工作区句柄")
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatalf("关闭之后根目录应可删（句柄还开着时 Windows 上会失败）: %v", err)
+	}
+	// 关闭之后仍然来的文件请求：明确回不可用，不拿已关闭的句柄去操作
+	if code, _ := h.status(t, http.MethodGet, "/files/tree", nil); code != http.StatusServiceUnavailable {
+		t.Fatalf("停止之后应回 503，得 %d", code)
+	}
 }

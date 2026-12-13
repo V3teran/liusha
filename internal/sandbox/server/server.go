@@ -158,6 +158,10 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 	}
 	// 隧道是接管了的连接，http.Server 的关闭管不到它们
 	s.tunnels.closeAll()
+	// 文件接口持有的工作区根句柄：开着时 Windows 不允许删掉或改名那个目录
+	if err := s.Close(); err != nil && runErr == nil {
+		runErr = fmt.Errorf("close workspace: %w", err)
+	}
 	return runErr
 }
 

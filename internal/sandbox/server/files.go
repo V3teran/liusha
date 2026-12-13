@@ -47,20 +47,54 @@ func (s *Server) routeFiles() {
 	s.mux.Handle("DELETE /files", h(s.handleFileDelete))
 }
 
-// fileStore 是工作区的文件操作入口（首次使用时打开）。
+// fileStore 是工作区的文件操作入口：首次使用时打开，服务停止时关闭。
 type fileStore struct {
-	once sync.Once
-	ws   *workspace.Store
-	err  error
+	mu     sync.Mutex
+	ws     *workspace.Store // 打开之后一直用到 Close
+	err    error            // 打开失败的结论（不必每次重试）
+	opened bool
+	closed bool
 }
 
 func (s *Server) workspace(w http.ResponseWriter) (*workspace.Store, bool) {
-	s.files.once.Do(func() { s.files.ws, s.files.err = workspace.NewStore(s.cfg.WorkspaceDir) })
-	if s.files.err != nil {
-		writeError(w, http.StatusInternalServerError, "打开工作区: %v", s.files.err)
+	ws, err, closed := s.files.get(s.cfg.WorkspaceDir)
+	switch {
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "打开工作区: %v", err)
+		return nil, false
+	case closed:
+		writeError(w, http.StatusServiceUnavailable, "沙盒正在停止")
 		return nil, false
 	}
-	return s.files.ws, true
+	return ws, true
+}
+
+// get 取工作区入口，第一次调用时打开。
+func (f *fileStore) get(dir string) (*workspace.Store, error, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return nil, nil, true
+	}
+	if !f.opened {
+		f.ws, f.err = workspace.NewStore(dir)
+		f.opened = true
+	}
+	return f.ws, f.err, false
+}
+
+// Close 释放文件接口持有的工作区根句柄。服务停止时调用：根目录的句柄开着时，Windows 不允许
+// 删除或重命名这个目录（部署方挪工作区目录、测试清理临时目录都会失败）。没打开过就什么都不做。
+func (s *Server) Close() error {
+	s.files.mu.Lock()
+	defer s.files.mu.Unlock()
+	s.files.closed = true
+	ws := s.files.ws
+	s.files.ws = nil
+	if ws == nil {
+		return nil
+	}
+	return ws.Close()
 }
 
 // fileError 按错误种类写响应（见文件开头的对应关系）。

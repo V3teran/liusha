@@ -33,6 +33,8 @@ func newSandbox(t *testing.T) sandbox.Client {
 	}
 	srv := server.New(server.Config{Token: "tok", WorkspaceDir: t.TempDir(), Shell: shell})
 	ts := httptest.NewServer(srv.Handler())
+	// 先关服务再放临时目录：文件接口的工作区根句柄开着时，Windows 上删不掉那个目录
+	t.Cleanup(func() { _ = srv.Close() })
 	t.Cleanup(ts.Close)
 	client := sandbox.NewClient(ts.URL, "tok")
 	return client

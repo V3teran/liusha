@@ -19,7 +19,11 @@ func Pool(t testing.TB, names ...string) (*sandbox.Pool, map[string]string) {
 	roots := map[string]string{}
 	for _, name := range names {
 		root := t.TempDir()
-		ts := httptest.NewServer(server.New(server.Config{Token: Token, WorkspaceDir: root}).Handler())
+		srv := server.New(server.Config{Token: Token, WorkspaceDir: root})
+		ts := httptest.NewServer(srv.Handler())
+		// 先关服务再放临时目录：文件接口的工作区根句柄开着时，Windows 上删不掉那个目录
+		// （Linux / macOS 上删得掉，所以这条只在 Windows 的作业上暴露）。
+		t.Cleanup(func() { _ = srv.Close() })
 		t.Cleanup(ts.Close)
 		urls[name], roots[name] = ts.URL, root
 	}
