@@ -213,7 +213,8 @@ func TestListAll_ScopeFilters(t *testing.T) {
 		return roles
 	}
 
-	all := []string{"executor", "chat", "planner"}
+	// 按字典序（roleOf 与分面都排过序）：chat 在 executor 之前
+	all := []string{"chat", "executor", "planner"}
 	cases := []struct {
 		name string
 		f    ListFilter
