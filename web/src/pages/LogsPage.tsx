@@ -13,7 +13,7 @@ import { useLogStream } from '@/features/logs/useLogStream'
 import { useSearchDraft } from '@/hooks/useDebouncedSearch'
 import { LogRow, shortInstance } from '@/features/logs/LogRow'
 
-// 日志页：各进程日志的统一视图（logs/{process}.log 尾读；进程名即 liusha 子命令名）。
+// 日志页：各日志文件的统一视图（logs/{组件}[-{副本}].log 尾读；组件名即 liusha 子命令名）。
 //
 // 交互（Live Tail 范式）：实时跟随默认开（3s 增量轮询，脉冲圆点）；向上滚动即
 // 暂停自动滚底并浮出「有新日志」回底条，滚回底部/点击恢复跟随。所有行可展开
@@ -31,12 +31,12 @@ export function LogsPage() {
   })
   const processes = procData?.processes ?? []
 
-  // 跨进程按时间归并（桶内已有序，归并即整体排序）
+  // 跨文件按时间归并（桶内已有序，归并即整体排序）
   const entries = useMemo(() => {
-    const all = [...stream.byService.values()].flat()
+    const all = [...stream.byFile.values()].flat()
     all.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0))
     return all
-  }, [stream.byService])
+  }, [stream.byFile])
 
   // ── 跟随/暂停：贴底自动滚，上滚暂停并计新条数 ──────────────────────────
   const listRef = useRef<HTMLDivElement>(null)
@@ -86,9 +86,14 @@ export function LogsPage() {
 
   const instanceOptions = useMemo(() => {
     const out: Array<{ value: string; label: string }> = []
+    const multi = new Set(processes.map((p) => p.component)).size < processes.length
     for (const p of processes) {
-      if (filters.process && p.name !== filters.process) continue
-      for (const inst of p.instances) out.push({ value: inst, label: `${p.name} · ${shortInstance(inst)}` })
+      if (filters.process && p.component !== filters.process) continue
+      for (const inst of p.instances) {
+        // 同一组件有几份时，实例的标签要带上文件（否则两个副本的实例看着像同一份的）
+        const label = multi ? `${p.name} · ${shortInstance(inst)}` : `${p.component} · ${shortInstance(inst)}`
+        out.push({ value: inst, label })
+      }
     }
     return out
   }, [processes, filters.process])
@@ -100,11 +105,11 @@ export function LogsPage() {
 
   // 没有任何日志文件：文件日志没开，或数据目录不对
   const noLogFiles = processesLoaded && processes.length === 0
-  // 进程选项 = 有日志文件的进程；URL 里带着的进程若已无文件（旧链接）也保留，选择框如实显示当前筛选
+  // 进程选项 = 有日志文件的组件（多副本时同一组件只占一项）；URL 里带着的组件若已无文件（旧链接）
+  // 也保留，选择框如实显示当前筛选
+  const components = [...new Set(processes.map((p) => p.component))]
   const processOptions =
-    filters.process && !processes.some((p) => p.name === filters.process)
-      ? [...processes.map((p) => p.name), filters.process]
-      : processes.map((p) => p.name)
+    filters.process && !components.includes(filters.process) ? [...components, filters.process] : components
   const hasFilter = !!(filters.process || filters.instance || filters.level || filters.search)
   const resetFilters = () => setFilters({ process: '', instance: '', level: '', search: '' })
 
@@ -223,9 +228,9 @@ export function LogsPage() {
           ) : (
             entries.map((e) => (
               <LogRow
-                key={`${e.service}:${e.offset}`}
+                key={`${e.file}:${e.offset}`}
                 e={e}
-                open={openKey === `${e.service}:${e.offset}`}
+                open={openKey === `${e.file}:${e.offset}`}
                 onToggle={toggleRow}
               />
             ))

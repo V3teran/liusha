@@ -117,6 +117,16 @@ export interface TaskUsage {
   by_role: RoleUsage[] // 同一批调用按调用方分开；各项之和等于上面的合计
 }
 
+// TaskRun 是任务当前存活的一轮 run（GET /tasks/:id/run）。process 是跑它的进程的日志名，即日志
+// 文件名去掉 .log（runner、runner-2、serve）；还没被领取（pending）时为空。
+export interface TaskRun {
+  id: string
+  status: string // pending | running
+  process: string
+  created_at: string
+  heartbeat_at: string | null
+}
+
 /* ============================================================
    配置管理（agent 资源 CRUD）
    小写键（Go gin.H DTO：agentJson 单点序列化）。
@@ -856,10 +866,12 @@ export type TaskCreateResponse =
 
 // ── 日志查看 ─────────────────────────────────────────────────────────────
 
-// LogEntry 是一行进程日志（logx JSON lines 的解析形态）。offset 是行首在文件中
-// 的字节偏移，作为增量轮询的续读游标；fields 收业务扩展键（task_id 等）。
+// LogEntry 是一行日志（logx JSON lines 的解析形态）。file 是它来自哪个日志文件（视图单位、行的
+// 身份：单份是组件名，多副本是 <组件>-<副本>），service 是写它的那个包；offset 是行首在文件中的
+// 字节偏移，作为增量轮询的续读游标；fields 收业务扩展键（task_id 等）。
 export interface LogEntry {
   offset: number
+  file: string
   time: string
   level: string
   service: string
@@ -870,28 +882,29 @@ export interface LogEntry {
   fields?: Record<string, unknown>
 }
 
-// LogProcessInfo 是进程日志文件概况；只列出有日志文件的进程（一种部署只产生 serve 或分进程中的一种布局）。
+// LogProcessInfo 是一份日志文件的概况；component 是它所属的组件（多副本时同一组件有几个文件）。
 export interface LogProcessInfo {
   name: string
+  component: string
   size_bytes: number
   mod_time: string
   instances: string[]
 }
 
-// LogCursor 是一个进程日志的续读点：file 是读到的那个文件的身份（不解读，原样回传），offset 是字节偏移。
+// LogCursor 是一个日志文件的续读点：file 是读到的那个文件的身份（不解读，原样回传），offset 是字节偏移。
 export interface LogCursor {
   file: string
   offset: number
 }
 
 export interface LogReadResponse {
-  entries: LogEntry[] // 跨进程按时间升序
-  cursors: Record<string, LogCursor> // 每进程续读点（下轮 cursor 参数回传）
-  reset: string[] // 游标已作废（文件轮转/截断）、本响应从文件开头重取的进程
-  truncated: string[] // 只扫到尾窗口/超限丢旧行的进程（「窗口外未加载」提示用）
+  entries: LogEntry[] // 跨文件按时间升序
+  cursors: Record<string, LogCursor> // 每个日志文件的续读点（下轮 cursor 参数回传）
+  reset: string[] // 游标已作废（文件轮转/截断）、本响应从文件开头重取的文件
+  truncated: string[] // 只扫到尾窗口/超限丢旧行的文件（「窗口外未加载」提示用）
 }
 
-// LogFilters：进程/实例/级别等值 + 跨消息子串；空串 = 不筛。
+// LogFilters：组件/实例/级别等值 + 跨消息子串；空串 = 不筛。
 export interface LogFilters {
   process: string
   instance: string

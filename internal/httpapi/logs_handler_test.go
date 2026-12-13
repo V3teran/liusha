@@ -62,6 +62,23 @@ func TestReadLogs_CursorCarriesFileIdentity(t *testing.T) {
 	}
 }
 
+// 同一组件的每份日志文件（runner、runner-2）各有一份游标；不是日志文件名的游标段（runnerx、runner-a）
+// 忽略，不报错。
+func TestReadLogs_ReplicaCursors(t *testing.T) {
+	api := &fakeLogs{res: logx.ReadResult{Entries: []logx.Entry{}, Cursors: map[string]logx.Cursor{}, Reset: []string{}, Truncated: []string{}}}
+	w := getLogs(api, "process=runner&cursor="+url.QueryEscape("runner:1-2:10,runner-2::0,runnerx:9-9:5,runner-a:9-9:5"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	got := api.got.Cursors
+	if len(got) != 2 || got["runner"] != (logx.Cursor{File: "1-2", Offset: 10}) || got["runner-2"] != (logx.Cursor{}) {
+		t.Fatalf("副本游标应按文件名解析、别的名字忽略: %+v", got)
+	}
+	if len(api.got.Processes) != 1 || api.got.Processes[0] != "runner" {
+		t.Fatalf("进程筛选仍按组件名: %+v", api.got.Processes)
+	}
+}
+
 // 游标语法错误显式 400：缺文件身份段的旧格式、负偏移、非数字偏移。
 func TestReadLogs_BadCursorIs400(t *testing.T) {
 	for _, c := range []string{"serve:120", "serve:abc:-1", "serve:abc:x", ":abc:1"} {

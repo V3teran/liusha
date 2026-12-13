@@ -296,7 +296,7 @@ func TestRunRecovery_ZombieIsRunWithoutHeartbeat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := runs.SetRunning(ctx, runID); err != nil {
+		if err := runs.SetRunning(ctx, runID, "runner-test"); err != nil {
 			t.Fatal(err)
 		}
 		return tk.ID, runID

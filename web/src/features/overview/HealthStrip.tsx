@@ -3,7 +3,9 @@ import { AlertTriangle, CheckCircle2, HelpCircle, XCircle, type LucideIcon } fro
 import type { HealthState, OverviewHealth } from '@/api/overview'
 import { humanBytes, relativeTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { shortInstance } from '@/features/logs/LogRow'
 import { Phrases } from './Phrases'
+import type { LogIndex } from '@/features/logs/useLogIndex'
 
 // 状态不只靠颜色：每项都有图标与读屏可读的状态名。
 const STATE: Record<HealthState, { icon: LucideIcon; label: string; className: string }> = {
@@ -11,6 +13,16 @@ const STATE: Record<HealthState, { icon: LucideIcon; label: string; className: s
   warn: { icon: AlertTriangle, label: '有隐患', className: 'text-status-warning' },
   down: { icon: XCircle, label: '不可用', className: 'text-status-error' },
   unknown: { icon: HelpCircle, label: '未知', className: 'text-text-tertiary' },
+}
+
+/** 一项里的一台（runner 起了多份时每份一行）：名字、读数，链到这一份自己的日志。 */
+interface Row {
+  key: string
+  label: string
+  to?: string
+  state: HealthState
+  text: string[]
+  title?: string
 }
 
 interface Item {
@@ -23,6 +35,8 @@ interface Item {
   text: string[]
   /** 悬停补充（版本号这类不影响健康判断的信息） */
   title?: string
+  /** 逐台读数；只有一台时不列（汇总就是它） */
+  rows?: Row[]
 }
 
 /** 往返延迟：同处内网常在 1 毫秒以内。 */
@@ -30,16 +44,52 @@ function latency(ms: number): string {
   return `延迟 ${ms < 1 ? '<1' : Math.round(ms)} ms`
 }
 
+type RunnerInstance = OverviewHealth['runner']['instances'][number]
+
+/** 实例在日志里的身份：队列库登记的主机名与进程号，与日志行的 instance 同一写法（pid@host）。 */
+function instanceKey(r: RunnerInstance): string {
+  return `${r.pid}@${r.host}`
+}
+
+function load(active: number): string {
+  return active === 0 ? '空闲' : `执行 ${active} 个任务`
+}
+
 function runnerText(h: OverviewHealth['runner']): string[] {
   if (h.state === 'unknown') return ['读取失败']
   if (h.instances.length === 0) return ['没有在线实例']
   const active = h.instances.reduce((n, r) => n + r.active, 0)
   const slots = h.instances.reduce((n, r) => n + r.concurrency, 0)
+  const parts = [load(active), `并发上限 ${slots}`]
+  if (h.instances.length === 1) {
+    if (h.instances[0].status !== 'active') parts.push('停机中')
+    return parts
+  }
+  parts.push(`${h.instances.length} 个实例`)
   const stopping = h.instances.filter((r) => r.status !== 'active').length
-  const parts = [active === 0 ? '空闲' : `执行 ${active} 个任务`, `并发上限 ${slots}`]
-  if (h.instances.length > 1) parts.push(`${h.instances.length} 个实例`)
   if (stopping > 0) parts.push(`${stopping} 个停机中`)
   return parts
+}
+
+/** 逐台的读数：两台起才列，按名字排（队列库每次给的先后不固定，刷新时行不跳；编号按数值比，runner-10 在 runner-2 之后）。 */
+function runnerRows(h: OverviewHealth['runner'], logs: LogIndex): Row[] | undefined {
+  if (h.state === 'unknown' || h.instances.length < 2) return undefined
+  const process = logs.componentLog('runner')
+  const rows = h.instances.map((r): Row => {
+    const key = instanceKey(r)
+    const text = [r.active === 0 ? '空闲' : `执行 ${r.active}/${r.concurrency}`]
+    if (r.status !== 'active') text.push('停机中')
+    return {
+      key,
+      // 名字取它的日志文件（runner、runner-2……）；日志里还没出现过它时退回短写的实例
+      label: logs.fileOf(key) ?? shortInstance(key),
+      to: process ? `/logs?process=${process}&instance=${encodeURIComponent(key)}` : undefined,
+      state: r.status === 'active' ? 'ok' : 'warn',
+      text,
+      title: `${key} · 启动于 ${relativeTime(r.started_at)}`,
+    }
+  })
+  return rows.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }) || a.key.localeCompare(b.key))
 }
 
 function proxyText(h: OverviewHealth['proxy']): string[] {
@@ -76,22 +126,53 @@ function redisText(h: OverviewHealth['redis']): string[] {
   return [latency(h.latency_ms), `内存 ${mem}`]
 }
 
+/** 逐台的一行：状态图标 + 名字（日志文件名）+ 读数；有日志时链到这一台的日志。 */
+function InstanceRow({ row }: { row: Row }) {
+  const s = STATE[row.state]
+  const Icon = s.icon
+  const body = (
+    <>
+      <span className="flex min-w-0 items-center gap-1.5 text-text-secondary">
+        <Icon aria-hidden className={cn('h-3 w-3 flex-shrink-0', s.className)} />
+        <span className="truncate font-mono">{row.label}</span>
+        <span className="sr-only">：{s.label}，</span>
+      </span>
+      <Phrases parts={row.text} className="justify-end tabular-nums text-text" />
+    </>
+  )
+  const cls = 'flex items-baseline justify-between gap-3 rounded-md px-2 py-1 text-xs'
+  return row.to ? (
+    <Link to={row.to} className={cn(cls, 'transition-colors hover:bg-surface-2 focus-visible:bg-surface-2')}>
+      {body}
+    </Link>
+  ) : (
+    <div className={cls}>{body}</div>
+  )
+}
+
 /**
  * 组件健康条：三个工作进程与两个数据依赖在同一条带里、以细线分隔，位置固定（凭位置就能找到某一项）。
  * API 不在其中：能看到这个页面，它就在线。每项的读数是带标签的指标，回答同一个问题：健不健康、
  * 负载多高（执行中的任务 / 并发上限、近期流量、能力是否齐全、往返延迟与连接或内存占用）。
  * 状态由图标 + 读屏状态名表达，异常项的名字随状态着色。三个进程链到自己的日志（排查的第一现场）；
- * logOf 给出承载某个组件的日志进程（没有日志时为空，不给链接）。
+ * runner 起了多份时逐台列出，每台链到它自己的日志。logs 给出日志的去处（没有日志时不给链接）。
  */
-export function HealthStrip({ health, logOf }: { health: OverviewHealth; logOf: (component: string) => string | undefined }) {
-  const logs = (component: string) => {
-    const process = logOf(component)
+export function HealthStrip({ health, logs }: { health: OverviewHealth; logs: LogIndex }) {
+  const logsOf = (component: string) => {
+    const process = logs.componentLog(component)
     return process ? `/logs?process=${process}` : undefined
   }
   const items: Item[] = [
-    { key: 'runner', name: 'Runner', to: logs('runner'), state: health.runner.state, text: runnerText(health.runner) },
-    { key: 'proxy', name: 'Proxy', to: logs('proxy'), state: health.proxy.state, text: proxyText(health.proxy) },
-    { key: 'sandbox', name: 'Sandbox', to: logs('sandbox'), state: health.sandbox.state, text: sandboxText(health.sandbox) },
+    {
+      key: 'runner',
+      name: 'Runner',
+      to: logsOf('runner'),
+      state: health.runner.state,
+      text: runnerText(health.runner),
+      rows: runnerRows(health.runner, logs),
+    },
+    { key: 'proxy', name: 'Proxy', to: logsOf('proxy'), state: health.proxy.state, text: proxyText(health.proxy) },
+    { key: 'sandbox', name: 'Sandbox', to: logsOf('sandbox'), state: health.sandbox.state, text: sandboxText(health.sandbox) },
     {
       key: 'postgres',
       name: 'PostgreSQL',
@@ -127,7 +208,14 @@ export function HealthStrip({ health, logOf }: { health: OverviewHealth; logOf: 
             <Phrases parts={it.text} className="text-sm tabular-nums text-text" />
           </>
         )
-        const cell = 'flex h-full flex-col gap-1 px-4 py-3'
+        const cell = cn('flex flex-col gap-1 px-4 py-3', !it.rows && 'h-full')
+        const head = it.to ? (
+          <Link to={it.to} className={cn(cell, 'transition-colors hover:bg-surface-2 focus-visible:bg-surface-2')}>
+            {body}
+          </Link>
+        ) : (
+          <div className={cell}>{body}</div>
+        )
         return (
           // 两列时五项余一：末项占满一行，不留空格
           <li
@@ -135,12 +223,20 @@ export function HealthStrip({ health, logOf }: { health: OverviewHealth; logOf: 
             className={cn('min-w-0 bg-surface', i === items.length - 1 && 'col-span-2 lg:col-span-1')}
             title={it.title}
           >
-            {it.to ? (
-              <Link to={it.to} className={cn(cell, 'transition-colors hover:bg-surface-2 focus-visible:bg-surface-2')}>
-                {body}
-              </Link>
+            {it.rows ? (
+              // 逐台的行各是一个链接：链接不能套链接，汇总与各行并列
+              <div className="flex h-full flex-col">
+                {head}
+                <ul aria-label={`${it.name} 实例`} className="flex flex-col px-2 pb-2">
+                  {it.rows.map((row) => (
+                    <li key={row.key} title={row.title}>
+                      <InstanceRow row={row} />
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ) : (
-              <div className={cell}>{body}</div>
+              head
             )}
           </li>
         )

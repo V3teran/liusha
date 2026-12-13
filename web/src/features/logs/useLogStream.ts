@@ -3,10 +3,13 @@ import { readLogs } from '@/api/logs'
 import type { LogCursor, LogEntry, LogFilters } from '@/api/types'
 import { errorText } from '@/api/client'
 
-// 日志流取数 hook：冷读尾窗口 + live 时 3s 游标增量轮询，按进程分桶累积、
+// 日志流取数 hook：冷读尾窗口 + live 时 3s 游标增量轮询，按日志文件分桶累积、
 // 上限 MAX_ENTRIES（超出丢最旧）。
 //
-// 不走 React Query：这是「有状态累积」（游标推进、按进程分桶、轮转重取）而非
+// 分桶的单位是日志文件而不是组件：同一个组件起多份时各写一个文件，游标也按文件走；按组件
+// 聚在一起就只剩一个游标，另一份文件的增量必然漏读。
+//
+// 不走 React Query：这是「有状态累积」（游标推进、按文件分桶、轮转重取）而非
 // 「无状态快照」，塞进 RQ 的缓存模型反而拧巴。页面隐藏时跳过轮询（回前台下轮
 // 立即补上），live=false 时完全停拉（静态快照，重开立即补一轮增量）。
 export const MAX_ENTRIES = 1000
@@ -20,14 +23,14 @@ const INITIAL_LIMIT = 300
 const POLL_MS = 3000
 
 export interface LogStream {
-  /** 按进程分桶的已加载日志（桶内 = 文件序 = 时间序） */
-  byService: Map<string, LogEntry[]>
+  /** 按日志文件分桶的已加载日志（桶内 = 文件序 = 时间序） */
+  byFile: Map<string, LogEntry[]>
   /** 本轮累积以来追加进来的条数（筛选变化、整段重取时归零）。新增信号看它，不看条数差：
    *  桶满之后每进一条就丢一条最旧的，条数不变。 */
   appended: number
-  /** 冷读只扫到尾窗口/超限丢旧行的进程（「窗口外更早未加载」提示用） */
+  /** 冷读只扫到尾窗口/超限丢旧行的文件（「窗口外更早未加载」提示用） */
   truncated: Set<string>
-  /** 增量续读时日志文件已轮转（或被截断）的进程：已加载的旧日志换成了新文件开头起的内容，
+  /** 增量续读时日志文件已轮转（或被截断）的文件：已加载的旧日志换成了新文件开头起的内容，
    *  轮转前文件末尾没来得及读的几行不在这里。保留到刷新或筛选变化，页面据此提示。 */
   rotated: Set<string>
   error: string | null
@@ -38,7 +41,7 @@ export interface LogStream {
 }
 
 export function useLogStream(filters: LogFilters, live: boolean): LogStream {
-  const [byService, setByService] = useState<Map<string, LogEntry[]>>(() => new Map())
+  const [byFile, setByFile] = useState<Map<string, LogEntry[]>>(() => new Map())
   const [appended, setAppended] = useState(0)
   const [truncated, setTruncated] = useState<Set<string>>(() => new Set())
   const [rotated, setRotated] = useState<Set<string>>(() => new Set())
@@ -53,7 +56,7 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
   // 筛选变化：清空累积回到冷读（filters 身份随 URL params 稳定，只在提交时变化）
   useEffect(() => {
     cursorsRef.current = null
-    setByService(new Map())
+    setByFile(new Map())
     setAppended(0)
     setTruncated(new Set())
     setRotated(new Set())
@@ -73,7 +76,7 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
         const res = await readLogs(filters, prevCursors, limit)
         if (cancelled || myReq !== reqIdRef.current) return
         cursorsRef.current = res.cursors
-        setByService((prev) => mergeEntries(prev, res.reset, res.entries))
+        setByFile((prev) => mergeEntries(prev, res.reset, res.entries))
         setAppended((n) => n + res.entries.length)
         setTruncated(new Set(res.truncated))
         // 只有带着游标续读时的 reset 才是「读到一半文件换了」；冷读本来就从头取
@@ -106,7 +109,7 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
 
   const refresh = () => {
     cursorsRef.current = null
-    setByService(new Map())
+    setByFile(new Map())
     setAppended(0)
     setTruncated(new Set())
     setRotated(new Set())
@@ -114,11 +117,11 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
     setTick((t) => t + 1)
   }
 
-  return { byService, appended, truncated, rotated, error, loading, refresh }
+  return { byFile, appended, truncated, rotated, error, loading, refresh }
 }
 
-// mergeEntries 把一批增量并入按进程分桶的累积（纯函数：不改 prev 及其数组——React 可能对同一
-// prev 重放更新函数，原地 push 会把同一批日志追加两次）。reset 中的进程先整段丢弃（日志轮转后
+// mergeEntries 把一批增量并入按日志文件分桶的累积（纯函数：不改 prev 及其数组——React 可能对同一
+// prev 重放更新函数，原地 push 会把同一批日志追加两次）。reset 中的文件先整段丢弃（日志轮转后
 // 从新文件开头重取，偏移从头编，与旧文件的条目混在一起会撞 key）；每桶超 MAX_ENTRIES 丢最旧。
 function mergeEntries(
   prev: ReadonlyMap<string, LogEntry[]>,
@@ -129,13 +132,13 @@ function mergeEntries(
   for (const name of reset) next.delete(name)
   const incoming = new Map<string, LogEntry[]>()
   for (const e of entries) {
-    const bucket = incoming.get(e.service) // 本函数新建的局部数组，可就地追加
+    const bucket = incoming.get(e.file) // 本函数新建的局部数组，可就地追加
     if (bucket) bucket.push(e)
-    else incoming.set(e.service, [e])
+    else incoming.set(e.file, [e])
   }
-  for (const [service, added] of incoming) {
-    const merged = [...(next.get(service) ?? []), ...added]
-    next.set(service, merged.length > MAX_ENTRIES ? merged.slice(merged.length - MAX_ENTRIES) : merged)
+  for (const [file, added] of incoming) {
+    const merged = [...(next.get(file) ?? []), ...added]
+    next.set(file, merged.length > MAX_ENTRIES ? merged.slice(merged.length - MAX_ENTRIES) : merged)
   }
   return next
 }

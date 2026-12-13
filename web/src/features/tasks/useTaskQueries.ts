@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { createTasks, getTaskDetail, getTaskUsage, listTasks } from '@/api/tasks'
+import { createTasks, getTaskDetail, getTaskRun, getTaskUsage, listTasks } from '@/api/tasks'
 import type { TaskFilters } from '@/api/types'
 import { getTaskSettlement } from '@/api/explorationgraph'
 
@@ -11,6 +11,7 @@ export const taskKeys = {
   list: (filters: TaskFilters, page: number, size: number) => ['tasks', 'list', filters, page, size] as const,
   detail: (id: string | null) => ['tasks', 'detail', id] as const,
   usage: (id: string | null) => ['tasks', 'usage', id] as const,
+  run: (id: string | null) => ['tasks', 'run', id] as const,
   settlement: (id: string) => ['tasks', 'settlement', id] as const,
 }
 
@@ -45,6 +46,19 @@ export function useTaskUsage(id: string | null, live: boolean) {
     queryKey: taskKeys.usage(id),
     queryFn: () => getTaskUsage(id!),
     enabled: id != null,
+    refetchInterval: live ? 10_000 : false,
+  })
+}
+
+/**
+ * 任务当前存活的一轮 run（谁在跑它）。只在任务进行中查，10s 刷新：暂停后继续、停机续跑时
+ * 下一轮可能落到另一个副本上。
+ */
+export function useTaskRun(id: string | null, live: boolean) {
+  return useQuery({
+    queryKey: taskKeys.run(id),
+    queryFn: () => getTaskRun(id!),
+    enabled: id != null && live,
     refetchInterval: live ? 10_000 : false,
   })
 }

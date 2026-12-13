@@ -311,8 +311,112 @@ func TestReadLogsCrossProcessMerge(t *testing.T) {
 	if res.Entries[0].Service != "api" || res.Entries[1].Service != "proxy" {
 		t.Errorf("应按时间升序归并: %+v", res.Entries)
 	}
+	// 游标按日志文件给：没有文件就没有游标，文件之后出现时下一轮按冷读从头取
+	if len(res.Cursors) != 2 {
+		t.Errorf("游标只给有文件的日志: %+v", res.Cursors)
+	}
+}
+
+// 同一个组件起多份：每份按编号一个日志文件（runner、runner-2）、各自一份游标；按组件筛选读它的每一份，
+// 行带着来自哪个文件。轮转出来的旧文件与不是编号的名字不算一份。
+func TestReadLogsReplicaFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "runner", []string{
+		logLine("2026-01-01T10:00:01Z", "info", "runner", "1@h1", "r.go:1", "a 的第一条"),
+		logLine("2026-01-01T10:00:03Z", "info", "runner", "1@h1", "r.go:2", "a 的第二条"),
+	})
+	writeLog(t, dir, "runner-2", []string{
+		logLine("2026-01-01T10:00:02Z", "info", "runner", "2@h2", "r.go:1", "b 的第一条"),
+	})
+	writeLog(t, dir, "api", []string{
+		logLine("2026-01-01T10:00:00Z", "info", "httpapi", "3@h3", "a.go:1", "api"),
+	})
+	writeLog(t, dir, "runner-2026-01-01T09-00-00.000", []string{ // 轮转出来的旧文件
+		logLine("2026-01-01T09:00:00Z", "info", "runner", "1@h1", "r.go:1", "旧文件"),
+	})
+	for _, other := range []string{"runnerx", "runner-a"} { // 不是 runner 的编号
+		writeLog(t, dir, other, []string{
+			logLine("2026-01-01T09:00:00Z", "info", "runner", "9@h9", "r.go:1", "别的文件"),
+		})
+	}
+	r := newTestReader(dir)
+
+	ps := r.LogProcesses()
+	var got []string
+	for _, p := range ps {
+		got = append(got, p.Component+"/"+p.Name)
+	}
+	if strings.Join(got, ",") != "api/api,runner/runner,runner/runner-2" {
+		t.Fatalf("应列出每一份（按组件、文件名排序），不含旧文件与别的名字: %v", got)
+	}
+	if ps[1].Instances[0] != "1@h1" || ps[2].Instances[0] != "2@h2" {
+		t.Errorf("每份的实例来自它自己的文件: %+v", ps)
+	}
+
+	res, err := r.ReadLogs(ReadQuery{Processes: []string{"runner"}, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, e := range res.Entries {
+		order = append(order, e.File+":"+e.Message)
+	}
+	if strings.Join(order, ",") != "runner:a 的第一条,runner-2:b 的第一条,runner:a 的第二条" {
+		t.Fatalf("按组件筛选读它的每一份、跨文件按时间归并: %v", order)
+	}
 	if _, ok := res.Cursors["runner"]; !ok {
-		t.Errorf("视图域全量进程都应有游标（文件缺失=0）: %+v", res.Cursors)
+		t.Errorf("游标按文件给: %+v", res.Cursors)
+	}
+	if _, ok := res.Cursors["runner-2"]; !ok {
+		t.Errorf("游标按文件给: %+v", res.Cursors)
+	}
+	if len(res.Cursors) != 2 {
+		t.Errorf("只给 runner 的文件游标: %+v", res.Cursors)
+	}
+
+	// 增量：只有 b 写了新行，a 的游标不动、不重复返回
+	f, err := os.OpenFile(filepath.Join(dir, "runner-2.log"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(logLine("2026-01-01T10:00:04Z", "warn", "runner", "2@h2", "r.go:3", "b 的新行") + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	next, err := r.ReadLogs(ReadQuery{Processes: []string{"runner"}, Limit: 100, Cursors: res.Cursors})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Entries) != 1 || next.Entries[0].File != "runner-2" || next.Entries[0].Message != "b 的新行" {
+		t.Fatalf("增量只取 b 的新行: %+v", next.Entries)
+	}
+	if next.Cursors["runner"] != res.Cursors["runner"] {
+		t.Errorf("a 没有新行，游标不动: %+v → %+v", res.Cursors["runner"], next.Cursors["runner"])
+	}
+}
+
+// 日志名只有两种：组件名（1 号）与组件名接 2 起的编号（见 slot.go 的 slotName）。
+func TestIsLogName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"runner":                         true,
+		"runner-2":                       true,
+		"runner-10":                      true,
+		"serve":                          true,
+		"sandbox-3":                      true,
+		"runner-1":                       false, // 1 号不带编号
+		"runner-0":                       false,
+		"runner-02":                      false,
+		"runner-a":                       false, // 不是编号
+		"runnerx":                        false, // 不是 runner 的编号
+		"runner-":                        false,
+		"runner-2-3":                     false,
+		"runner-2026-01-01T09-00-00.000": false, // lumberjack 轮转出来的旧文件
+		"worker":                         false,
+		"../runner":                      false,
+	} {
+		if got := IsLogName(name); got != want {
+			t.Errorf("IsLogName(%q) = %v, want %v", name, got, want)
+		}
 	}
 }
 

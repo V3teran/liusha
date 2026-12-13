@@ -5,7 +5,8 @@ import { Clock, ListPlus, Pause, PencilLine, Play, Square, X } from 'lucide-reac
 import { controlTask } from '@/api/tasks'
 import { JumpLinks } from '@/features/relations/TaskJumpLinks'
 import { jumpContext, taskJumps } from '@/features/relations/taskJumps'
-import { useTaskUsage } from './useTaskQueries'
+import { useTaskRun, useTaskUsage } from './useTaskQueries'
+import { useLogIndex } from '@/features/logs/useLogIndex'
 import type { RoleUsage, TaskSummary } from '@/api/types'
 import { SeverityBadges } from '@/features/finding/SeverityCounts'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -92,6 +93,10 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
   }
   // 用量（智能体调用情况、耗时）：任务进行中每 10 秒跟着刷新
   const usage = useTaskUsage(task?.id ?? null, task?.status === 'active').data
+  // 谁在跑这一轮：多副本部署里从任务直接找到它的日志
+  const run = useTaskRun(task?.id ?? null, task?.status === 'active').data
+  const logs = useLogIndex()
+  const runComponent = run?.process ? logs.componentOfFile(run.process) : undefined
 
   return (
     <div className="flex h-full min-h-0 flex-col border-l border-border bg-surface">
@@ -228,6 +233,27 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                     </ul>
                   )}
                 </Kv>
+                {task.status === 'active' && run && (
+                  <Kv k="执行进程">
+                    {run.process ? (
+                      runComponent ? (
+                        // 日志页按这份日志的组件筛、按任务编号搜：这个任务留下的日志行，行详情里写着来自哪个文件
+                        <Link
+                          to={`/logs?process=${runComponent}&search=${encodeURIComponent(task.id)}`}
+                          className="font-mono text-xs underline-offset-2 hover:text-accent hover:underline"
+                          title="查看这个任务的日志"
+                        >
+                          {run.process}
+                        </Link>
+                      ) : (
+                        // 那份日志文件不在（没开文件日志，或不与 api 共用日志目录）：只写名字
+                        <span className="font-mono text-xs">{run.process}</span>
+                      )
+                    ) : (
+                      <span className="text-xs text-text-tertiary">等待 runner 领取</span>
+                    )}
+                  </Kv>
+                )}
                 <Kv k="进度">
                   <span className="font-mono text-xs">
                     {task.round_count} 轮

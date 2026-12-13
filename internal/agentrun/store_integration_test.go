@@ -48,9 +48,16 @@ func TestStore_CreateThenComplete(t *testing.T) {
 	if got.TaskID != taskID {
 		t.Fatalf("TaskID 应回填, got %q want %q", got.TaskID, taskID)
 	}
+	if got.Process != "" {
+		t.Fatalf("还没被领取的 run 没有执行者, got %q", got.Process)
+	}
 
-	if err := s.SetRunning(ctx, id); err != nil {
+	if err := s.SetRunning(ctx, id, "runner-test"); err != nil {
 		t.Fatalf("set running: %v", err)
+	}
+	// 领取时记下执行者（进程的日志标识）：多副本部署里从任务找到它的日志
+	if live, err := s.LiveByTask(ctx, taskID); err != nil || live == nil || live.Process != "runner-test" {
+		t.Fatalf("领取后应记下执行者: %+v err=%v", live, err)
 	}
 	if err := s.SetCompleted(ctx, id); err != nil {
 		t.Fatalf("set done: %v", err)
@@ -73,7 +80,7 @@ func TestStore_SetError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRunning(ctx, id); err != nil {
+	if err := s.SetRunning(ctx, id, "runner-test"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetError(ctx, id); err != nil {
@@ -113,7 +120,7 @@ func TestStore_TerminalIsSticky(t *testing.T) {
 	if err := s.SetCompleted(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRunning(ctx, id); err == nil {
+	if err := s.SetRunning(ctx, id, "runner-test"); err == nil {
 		t.Fatalf("终态后 SetRunning 应失败")
 	}
 }
@@ -169,7 +176,7 @@ func TestCreate_OneLiveRunPerTask(t *testing.T) {
 	}
 
 	// 推进到 running：仍是存活态，同样被拒。
-	if err := s.SetRunning(ctx, runID); err != nil {
+	if err := s.SetRunning(ctx, runID, "runner-test"); err != nil {
 		t.Fatalf("set running: %v", err)
 	}
 	if _, err := s.Create(ctx, NewParams{TaskID: taskID}); !errors.Is(err, ErrLiveRunExists) {
@@ -217,7 +224,7 @@ func TestStore_Heartbeat(t *testing.T) {
 	}
 
 	age() // 排了一小时才被领取
-	if err := s.SetRunning(ctx, id); err != nil {
+	if err := s.SetRunning(ctx, id, "runner-test"); err != nil {
 		t.Fatal(err)
 	}
 	if time.Since(lastBeat()) > time.Minute {
@@ -254,7 +261,7 @@ func TestStore_ReclaimStale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRunning(ctx, id); err != nil {
+	if err := s.SetRunning(ctx, id, "runner-test"); err != nil {
 		t.Fatal(err)
 	}
 

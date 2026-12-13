@@ -7,7 +7,7 @@ import { OverviewPage } from './OverviewPage'
 import { getOverview, getOverviewHealth, type OverviewHealth, type OverviewSnapshot } from '@/api/overview'
 import { listTasks } from '@/api/tasks'
 import { listLogProcesses } from '@/api/logs'
-import type { TaskSummary } from '@/api/types'
+import type { LogProcessInfo, TaskSummary } from '@/api/types'
 
 vi.mock('@/api/overview', async (orig) => ({
   ...(await orig<typeof import('@/api/overview')>()),
@@ -105,6 +105,15 @@ function task(over: Partial<TaskSummary> = {}): TaskSummary {
   }
 }
 
+// logFile 造一份日志文件的概况：name 是文件名去掉 .log（runner 或 runner-2），component 取它的组件。
+function logFile(name: string, instances: string[] = []): LogProcessInfo {
+  return { name, component: name.split('-')[0], size_bytes: 1024, mod_time: '2026-11-21T11:59:00Z', instances }
+}
+
+function runnerInstance(pid: number, host: string, active = 0) {
+  return { host, pid, started_at: '2026-11-21T09:00:00Z', concurrency: 3, active, status: 'active' }
+}
+
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
@@ -121,7 +130,7 @@ beforeEach(() => {
   mocked(getOverview).mockResolvedValue(snapshot())
   mocked(getOverviewHealth).mockResolvedValue(health())
   mocked(listTasks).mockResolvedValue({ items: [task()], total: 1, page: 1, size: 6 })
-  mocked(listLogProcesses).mockResolvedValue({ processes: ['api', 'proxy', 'runner', 'sandbox'].map((name) => ({ name })) })
+  mocked(listLogProcesses).mockResolvedValue({ processes: ['api', 'proxy', 'runner', 'sandbox'].map((name) => logFile(name)) })
 })
 
 describe('OverviewPage', () => {
@@ -171,7 +180,7 @@ describe('OverviewPage', () => {
   })
 
   it('serve 部署（全部组件一个进程）时，各进程都链到 serve 的日志；没有日志文件时不链接', async () => {
-    mocked(listLogProcesses).mockResolvedValue({ processes: [{ name: 'serve' }] })
+    mocked(listLogProcesses).mockResolvedValue({ processes: [logFile('serve')] })
     const { unmount } = renderPage()
     const strip = await screen.findByRole('list', { name: '组件健康' })
     await waitFor(() => expect(within(strip).getByRole('link', { name: /^Runner/ })).toHaveAttribute('href', '/logs?process=serve'))
@@ -197,6 +206,50 @@ describe('OverviewPage', () => {
     renderPage()
     const strip = await screen.findByRole('list', { name: '组件健康' })
     expect(within(strip).getByText(/^Runner/).closest('li')).toHaveTextContent('空闲，并发上限 6')
+  })
+
+  // 多副本：逐台列出，名字取它的日志文件，各链到自己那一份的日志（按实例筛好）
+  it('Runner 起了多份时逐台列出，每台链到它自己的日志', async () => {
+    mocked(getOverviewHealth).mockResolvedValue(
+      health({ runner: { state: 'ok', instances: [runnerInstance(43, 'h2', 1), runnerInstance(42, 'h1')] } }),
+    )
+    mocked(listLogProcesses).mockResolvedValue({
+      processes: [logFile('runner', ['42@h1']), logFile('runner-2', ['43@h2'])],
+    })
+    renderPage()
+    const rows = await screen.findByRole('list', { name: 'Runner 实例' })
+    await waitFor(() => expect(within(rows).getAllByRole('link').map((a) => a.textContent)).toEqual([
+      expect.stringContaining('runner'),
+      expect.stringContaining('runner-2'),
+    ]))
+    const [a, b] = within(rows).getAllByRole('link')
+    expect(a).toHaveAttribute('href', '/logs?process=runner&instance=42%40h1')
+    expect(a).toHaveTextContent('空闲')
+    expect(b).toHaveAttribute('href', '/logs?process=runner&instance=43%40h2')
+    expect(b).toHaveTextContent('执行 1/3')
+    const strip = screen.getByRole('list', { name: '组件健康' })
+    expect(within(strip).getByRole('link', { name: /^Runner/ })).toHaveTextContent('执行 1 个任务，并发上限 6，2 个实例')
+  })
+
+  // 编号按数值排：runner-10 在 runner-2 之后，不按字符串排到前面
+  it('逐台列出时编号按数值排序', async () => {
+    mocked(getOverviewHealth).mockResolvedValue(
+      health({ runner: { state: 'ok', instances: [runnerInstance(50, 'h3'), runnerInstance(43, 'h2'), runnerInstance(42, 'h1')] } }),
+    )
+    mocked(listLogProcesses).mockResolvedValue({
+      processes: [logFile('runner', ['42@h1']), logFile('runner-2', ['43@h2']), logFile('runner-10', ['50@h3'])],
+    })
+    renderPage()
+    const rows = await screen.findByRole('list', { name: 'Runner 实例' })
+    await waitFor(() =>
+      expect(within(rows).getAllByRole('link').map((a) => a.textContent?.split(/\s|：/)[0])).toEqual(['runner', 'runner-2', 'runner-10']),
+    )
+  })
+
+  it('只有一台 Runner 时不逐台列出', async () => {
+    renderPage()
+    await screen.findByRole('list', { name: '组件健康' })
+    expect(screen.queryByRole('list', { name: 'Runner 实例' })).toBeNull()
   })
 
   it('待处理发现：总数与按严重级的数量，每级链到筛好的发现台账', async () => {

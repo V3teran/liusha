@@ -28,8 +28,12 @@ type Run struct {
 	TaskID string // 所属 task.id
 	// Seq 是 run 的序号（数据库 identity，只增不减）：同一任务里后建的 run 更大。随沙盒命令与释放
 	// 发出，沙盒据此认出已被后继 run 接手的旧 run（见 sandbox.ExecRequest.RunSeq）。
-	Seq       int64
-	Status    Status
+	Seq    int64
+	Status Status
+	// Process 是跑这一轮的进程的日志名（logx.LogName()：只有一份时是 runner，同一个日志目录里有几份
+	// 时依次是 runner、runner-2……）。它同时是日志文件名（logs/<Process>.log），所以从一轮 run 能找到
+	// 它写在哪份日志里；pending 的 run 还没有人跑，为空。
+	Process   string
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	// HeartbeatAt 是最近一次存活心跳（见 heartbeat.go 的说明：runner/heartbeat.go）。pending 的

@@ -64,7 +64,7 @@ func TestStaleConvergence_HandsOverNextRun(t *testing.T) {
 		require.NoError(t, err)
 		runID, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
 		require.NoError(t, err)
-		require.NoError(t, runs.SetRunning(ctx, runID))
+		require.NoError(t, runs.SetRunning(ctx, runID, "runner-test"))
 		return tk, runID
 	}
 

@@ -107,7 +107,7 @@ func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
 		require.NoError(t, err)
 		runID, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
 		require.NoError(t, err)
-		require.NoError(t, runs.SetRunning(ctx, runID))
+		require.NoError(t, runs.SetRunning(ctx, runID, "runner-test"))
 		return tk, runID
 	}
 
@@ -169,7 +169,7 @@ func TestReclaimedRun_LateOutcomeDoesNotTouchTask(t *testing.T) {
 			require.NoError(t, err)
 			old, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
 			require.NoError(t, err)
-			require.NoError(t, runs.SetRunning(ctx, old))
+			require.NoError(t, runs.SetRunning(ctx, old, "runner-test"))
 			require.NoError(t, runs.SetError(ctx, old)) // 守夜者判停摆
 			_, err = runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
 			require.NoError(t, err)
@@ -215,7 +215,7 @@ func TestRunExit_ReleasesSandboxBeforeHandingOver(t *testing.T) {
 			require.NoError(t, err)
 			runID, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
 			require.NoError(t, err)
-			require.NoError(t, runs.SetRunning(ctx, runID))
+			require.NoError(t, runs.SetRunning(ctx, runID, "runner-test"))
 
 			sb := &statusAtReleaseSandbox{runs: runs, runID: runID}
 			h := &Handler{AgentRuns: runs, Tasks: tasks, Sandboxes: fixedSandbox(sb), Creds: &reclaimRecorder{}, Logger: zerolog.Nop()}

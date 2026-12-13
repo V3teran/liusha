@@ -36,7 +36,7 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // colsSelect 是所有 SELECT 路径的统一列序，与 scanRun() 的字段顺序一一对应。
 const colsSelect = `id, ` +
 	`task_id::text AS task_id, seq, ` +
-	`status, created_at, updated_at, heartbeat_at`
+	`status, process, created_at, updated_at, heartbeat_at`
 
 // Create 插入一行 pending agent 运行，返回新 id。run 不携带输入：它要做的事（任务目标）
 // 在任务行与探索图上，开跑时读取。TaskID 必填（NOT NULL 外键）。该 task 已有存活 run 时
@@ -60,11 +60,12 @@ func (s *Store) Create(ctx context.Context, p NewParams) (string, error) {
 }
 
 // SetRunning 把 pending agent 运行推进到 running；非 pending 视为非法转换。存活心跳从这里起算：
-// 排队可能排了很久，建行时刻不能代表这轮 run 的存活。
-func (s *Store) SetRunning(ctx context.Context, id string) error {
+// 排队可能排了很久，建行时刻不能代表这轮 run 的存活。process 是跑这一轮的进程的日志名
+// （logx.LogName()），与日志文件名同源：从一轮 run 找到它的日志靠它。
+func (s *Store) SetRunning(ctx context.Context, id, process string) error {
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE agent_run SET status='running', updated_at=now(), heartbeat_at=now()
-		WHERE id=$1 AND status='pending'`, id)
+		UPDATE agent_run SET status='running', process=$2, updated_at=now(), heartbeat_at=now()
+		WHERE id=$1 AND status='pending'`, id, process)
 	if err != nil {
 		return fmt.Errorf("set running %s: %w", id, err)
 	}
@@ -225,5 +226,5 @@ func (s *Store) ListByTask(ctx context.Context, taskID string, limit int) ([]Run
 
 // scanRun 是 colsSelect 列序的统一反序列化点。
 func scanRun(r db.RowScanner, t *Run) error {
-	return r.Scan(&t.ID, &t.TaskID, &t.Seq, &t.Status, &t.CreatedAt, &t.UpdatedAt, &t.HeartbeatAt)
+	return r.Scan(&t.ID, &t.TaskID, &t.Seq, &t.Status, &t.Process, &t.CreatedAt, &t.UpdatedAt, &t.HeartbeatAt)
 }

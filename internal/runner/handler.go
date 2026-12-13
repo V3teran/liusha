@@ -25,6 +25,7 @@ import (
 	"github.com/V3teran/liusha/internal/finding"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/llminvocation"
+	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/sandbox"
 	"github.com/V3teran/liusha/internal/search"
 	"github.com/V3teran/liusha/internal/settingstore"
@@ -240,7 +241,7 @@ func (h *Handler) Handle(ctx context.Context, p worker.Payload) (retErr error) {
 		return asynq.SkipRetry
 	}
 
-	if err := h.AgentRuns.SetRunning(ctx, p.AgentRunID); err != nil {
+	if err := h.AgentRuns.SetRunning(ctx, p.AgentRunID, logx.LogName()); err != nil {
 		return err
 	}
 
