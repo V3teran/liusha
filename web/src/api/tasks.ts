@@ -10,6 +10,7 @@ import type {
   TaskCreateResponse,
   TaskFilters,
   TaskListResponse,
+  TaskRun,
   TaskSummary,
   TaskUsage,
 } from './types'
@@ -42,6 +43,12 @@ export async function getTaskDetail(id: string): Promise<TaskSummary> {
 /** 任务的用量合计（LLM / 工具调用与耗时）。 */
 export async function getTaskUsage(id: string): Promise<TaskUsage> {
   return get<TaskUsage>(`/tasks/${encodeURIComponent(id)}/usage`)
+}
+
+/** 任务当前存活的一轮 run；没有存活的 run（任务已结束、暂停后已退出、停驻）时为 null。 */
+export async function getTaskRun(id: string): Promise<TaskRun | null> {
+  const res = await get<{ run: TaskRun | null }>(`/tasks/${encodeURIComponent(id)}/run`)
+  return res.run
 }
 
 /** 「新建任务」下发：cron 空 = 立即（1 assignment → N task → N 对话）；非空 = 定时模板。 */

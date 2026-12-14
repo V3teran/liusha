@@ -18,9 +18,10 @@ const mockedReadLogs = readLogs as unknown as ReturnType<typeof vi.fn>
 function makeEntry(overrides: Partial<LogEntry> = {}): LogEntry {
   return {
     offset: 100,
+    file: 'api',
     time: '2026-01-01T10:00:01.500Z',
     level: 'info',
-    service: 'api',
+    service: 'httpapi',
     instance: '72661@hohehoe.local',
     caller: 'httpapi/a.go:1',
     message: 'GET /api/tasks 200',
@@ -28,9 +29,11 @@ function makeEntry(overrides: Partial<LogEntry> = {}): LogEntry {
   }
 }
 
+// makeProcess 造一份日志文件的概况：单份时文件名即组件名，component 跟着 name 走。
 function makeProcess(overrides: Partial<LogProcessInfo> = {}): LogProcessInfo {
   return {
     name: 'api',
+    component: overrides.name ?? 'api',
     size_bytes: 4096,
     mod_time: '2026-01-01T10:00:02Z',
     instances: ['72661@hohehoe.local'],

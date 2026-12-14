@@ -173,16 +173,18 @@ func TestE2E_ProcessAggregation(t *testing.T) {
 		loggers[i].Info().Str("k", s+"-marker").Msg("启动")
 	}
 
-	// 应只产生 1 个文件
+	// 应只产生 1 个日志文件（另有占编号用的 .locks 目录）
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("readdir: %v", err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "runner-proc.log" {
-		names := make([]string, len(entries))
-		for i, e := range entries {
-			names[i] = e.Name()
+	var names []string
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".") {
+			names = append(names, e.Name())
 		}
+	}
+	if len(names) != 1 || names[0] != "runner-proc.log" {
 		t.Fatalf("want exactly 1 file [runner-proc.log], got %v", names)
 	}
 
@@ -219,6 +221,65 @@ func TestE2E_ProcessAggregation(t *testing.T) {
 		}
 		if got["message"] != "启动" {
 			t.Errorf("service=%s message = %v", want, got["message"])
+		}
+	}
+}
+
+// 同一个日志目录里已有同名组件在跑（1 号的锁被别的进程持有）时，这一份自动占 2 号、写自己的文件：
+// 共写一个文件在轮转时会丢日志。别的份退出（锁释放）后，重新占位拿回 1 号——重启不多出文件。
+// 同一进程再打开一次锁文件同样加不上锁，用它扮演「别的进程」。
+func TestLogName_ClaimsNextFreeSlot(t *testing.T) {
+	dir := t.TempDir()
+	configureFile(t, dir)
+	t.Cleanup(func() { SetProcess("") })
+
+	if err := os.MkdirAll(filepath.Join(dir, ".locks"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	other, err := lockFile(filepath.Join(dir, ".locks", "runner.lock"))
+	if err != nil {
+		t.Fatalf("别的份占 1 号: %v", err)
+	}
+
+	log := New("runner")
+	SetProcess("runner")
+	if got := LogName(); got != "runner-2" {
+		t.Fatalf("1 号被占着时应占 2 号，LogName() = %q", got)
+	}
+	log.Info().Msg("起来了")
+	if _, err := os.Stat(filepath.Join(dir, "runner-2.log")); err != nil {
+		t.Fatalf("应写自己的文件: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "runner.log")); !os.IsNotExist(err) {
+		t.Fatalf("不该写别的份的文件: %v", err)
+	}
+	if got := LogName(); got != "runner-2" {
+		t.Fatalf("占着的编号不变: %q", got)
+	}
+
+	// 别的份退出；本进程重新占位（closeFiles 交还编号）
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closeFiles()
+	if got := LogName(); got != "runner" {
+		t.Fatalf("1 号空出来后重新占位应拿回 1 号: %q", got)
+	}
+}
+
+// 不写日志文件时没有目录可占编号：日志名就是组件名，也不建锁目录。
+func TestLogName_WithoutFileIsComponent(t *testing.T) {
+	t.Cleanup(func() { SetProcess("") })
+	SetProcess("runner")
+	if got := LogName(); got != "runner" {
+		t.Fatalf("LogName() = %q, want runner", got)
+	}
+}
+
+func TestSlotName(t *testing.T) {
+	for n, want := range map[int]string{1: "api", 2: "api-2", 12: "api-12"} {
+		if got := slotName("api", n); got != want || !IsLogName(got) {
+			t.Errorf("slotName(api, %d) = %q（IsLogName=%v），want %q", n, got, IsLogName(got), want)
 		}
 	}
 }

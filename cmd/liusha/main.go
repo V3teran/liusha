@@ -120,7 +120,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "liusha %s: 加载配置: %v\n", name, err)
 		return 1
 	}
-	// 日志按配置输出，文件按子命令命名（<data_dir>/logs/<命令>.log），须先于任何日志写出。
+	// 日志按配置输出，文件按子命令命名（<data_dir>/logs/<命令>[-<编号>].log），须先于任何日志写出。
+	// 同一个日志目录里已有同名组件在跑时，这一份自动占下一个编号（logx 的 slot.go），不用部署方起名。
 	logx.SetProcess(name)
 	logx.Configure(logx.Options{
 		Level:        cfg.Log.Level,

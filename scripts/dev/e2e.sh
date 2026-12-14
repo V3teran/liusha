@@ -113,7 +113,9 @@ echo ""
 echo "===== 4/6 清宿主组件日志与任务工作区（fd 已释放，rm 真正删除）====="
 removed=0
 shopt -s nullglob 2>/dev/null || true
-for f in "$LOG_DIR"/proxy.log* "$LOG_DIR"/api.log* "$LOG_DIR"/runner.log* \
+# 每个组件的全部日志文件：编号的几份（runner-2.log）与轮转出来的旧文件（runner-<时间>.log[.gz]）；
+# 占编号用的 .locks 目录不删（锁文件删了再锁会让两份拿到同一个编号）
+for f in "$LOG_DIR"/proxy*.log* "$LOG_DIR"/api*.log* "$LOG_DIR"/runner*.log* \
          "$LOG_DIR"/proxy.stderr "$LOG_DIR"/api.stderr "$LOG_DIR"/runner.stderr; do
   rm -f "$f" 2>/dev/null && removed=$((removed + 1))
 done

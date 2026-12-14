@@ -38,12 +38,13 @@ export function shortInstance(instance: string): string {
   return `${instance.slice(0, at)}@${instance.slice(at + 1).split('.')[0]}`
 }
 
-/** 行详情内容：消息全文 + error 值 + 进程实例与调用位置（窄屏行内不显示）+ 业务扩展字段。 */
+/** 行详情内容：消息全文 + error 值 + 日志文件（含副本）与进程实例、调用位置 + 业务扩展字段。 */
 function rowDetail(e: LogEntry): Array<{ label: string; value: string; tone?: 'error' }> {
   const out: Array<{ label: string; value: string; tone?: 'error' }> = [
     { label: 'message', value: e.message },
   ]
   if (e.error) out.push({ label: 'error', value: e.error, tone: 'error' })
+  out.push({ label: 'file', value: `${e.file}.log` })
   out.push({ label: 'instance', value: e.instance })
   if (e.caller) out.push({ label: 'caller', value: e.caller })
   for (const [k, v] of Object.entries(e.fields ?? {})) {
@@ -128,7 +129,7 @@ export const LogRow = memo(function LogRow({
   open: boolean
   onToggle: (key: string) => void
 }) {
-  const key = `${e.service}:${e.offset}`
+  const key = `${e.file}:${e.offset}`
   const summary = entrySummary(e)
   return (
     <>

@@ -8,8 +8,11 @@
 // 初始化时就已建好，惰性构建让它们与入口配置后的 logger 同一口径。Configure 之前（如单测）
 // 只写标准输出、console 格式、info 级。
 //
-// 文件聚合：同一进程写一个 <日志目录>/{进程名}.log。进程名由入口经 SetProcess 设定（liusha 的
-// 子命令名），未设定时取 os.Args[0] 的 basename。
+// 文件聚合：同一组件写一个 <日志目录>/{组件名}.log。组件名由入口经 SetProcess 设定（liusha 的
+// 子命令名），未设定时取 os.Args[0] 的 basename。同一个日志目录里同时跑着几份同名组件时，每份在
+// 首次需要日志名时按顺序占一个编号（见 slot.go）：第一份写 {组件名}.log，其后是 {组件名}-2.log、
+// {组件名}-3.log……几份共写一个文件会丢日志：轮转靠「改名再新建」，另一份仍拿着旧句柄，写进改了名
+// 的文件。
 package logx
 
 import (
@@ -171,6 +174,10 @@ func Configure(o Options) {
 		compress:   o.Compress,
 	}
 	configMu.Unlock()
+	// 日志目录可能变了：交还旧目录里的编号，下一次需要日志名时在新目录里重新占
+	processMu.Lock()
+	releaseSlotLocked()
+	processMu.Unlock()
 	output.reset()
 }
 
@@ -183,21 +190,51 @@ func loadConfig() config {
 var (
 	processMu   sync.Mutex
 	processName string
+	// held 是本进程占着的编号：首次需要日志名时按当时的日志目录与组件名占，两者变了即交还。
+	held *slot
 )
 
-// SetProcess 设定本进程的日志文件名（logs/<name>.log）。入口在补齐环境之后、写出任何日志
-// 之前调用一次：之后的首条日志按此时的环境构建输出端。
+// SetProcess 设定本进程的组件名（日志文件 logs/<组件>[-<编号>].log）。入口在补齐环境之后、写出任何
+// 日志之前调用一次：之后的首条日志按此时的环境构建输出端。
 func SetProcess(name string) {
 	processMu.Lock()
 	processName = name
+	releaseSlotLocked()
 	processMu.Unlock()
 	output.reset()
 }
 
-// currentProcess 返回日志文件名：SetProcess 设定的值，未设定时取 os.Args[0] 的 basename。
+// LogName 返回本进程的日志名：日志文件名去掉 .log。只有一份时是组件名（runner），同一个日志目录里
+// 已有同名组件在跑时是组件名接编号（runner-2）；serve 部署是 serve。运行记录（agent_run.process）
+// 存的就是它，从一轮 run 找到它的日志靠两处同一个写法。不写日志文件时没有编号可占，是组件名。
+func LogName() string { return currentProcess() }
+
+// currentProcess 返回日志名，需要时先占编号。
 func currentProcess() string {
+	cfg := loadConfig()
 	processMu.Lock()
 	defer processMu.Unlock()
+	component := componentName()
+	if !cfg.toFile || cfg.dir == "" {
+		return component
+	}
+	if held == nil || held.component != component || held.dir != cfg.dir {
+		releaseSlotLocked()
+		held = claimSlot(cfg.dir, component)
+	}
+	return held.name
+}
+
+// releaseSlotLocked 交还占着的编号。调用方持 processMu。
+func releaseSlotLocked() {
+	if held != nil {
+		_ = held.close()
+		held = nil
+	}
+}
+
+// componentName 返回组件名。调用方持锁。
+func componentName() string {
 	if processName != "" {
 		return processName
 	}
@@ -262,14 +299,18 @@ func sharedFileWriter(path string, cfg config) *lumberjack.Logger {
 	return w
 }
 
-// closeFiles 关闭并忘掉全部日志文件，下一条日志重新打开（测试用：Windows 上打开着的文件删不掉）。
+// closeFiles 关闭并忘掉全部日志文件、交还编号，下一条日志重新打开（测试用：Windows 上打开着的
+// 文件删不掉）。
 func closeFiles() {
 	fileWritersMu.Lock()
-	defer fileWritersMu.Unlock()
 	for path, w := range fileWriters {
 		_ = w.Close()
 		delete(fileWriters, path)
 	}
+	fileWritersMu.Unlock()
+	processMu.Lock()
+	releaseSlotLocked()
+	processMu.Unlock()
 	output.reset()
 }
 

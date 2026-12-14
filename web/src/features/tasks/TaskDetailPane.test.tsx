@@ -4,14 +4,18 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TaskDetailPane } from './TaskDetailPane'
 import type { TaskSummary, TaskUsage } from '@/api/types'
-import { adjustTaskGoal, assignTaskAction, getTaskUsage } from '@/api/tasks'
+import { adjustTaskGoal, assignTaskAction, getTaskRun, getTaskUsage } from '@/api/tasks'
+import { listLogProcesses } from '@/api/logs'
 
 vi.mock('@/api/tasks', () => ({
   controlTask: vi.fn(),
   adjustTaskGoal: vi.fn(async () => ({})),
   assignTaskAction: vi.fn(async () => ({ id: 'a-new' })),
   getTaskUsage: vi.fn(),
+  getTaskRun: vi.fn(),
 }))
+
+vi.mock('@/api/logs', () => ({ listLogProcesses: vi.fn() }))
 
 vi.mock('@/api/explorationgraph', () => ({
   getTaskSettlement: vi.fn(async () => ({
@@ -83,6 +87,44 @@ function makeTask(overrides: Partial<TaskSummary> = {}): TaskSummary {
 describe('TaskDetailPane', () => {
   beforeEach(() => {
     vi.mocked(getTaskUsage).mockResolvedValue(usageOf())
+    vi.mocked(getTaskRun).mockReset().mockResolvedValue(null)
+    vi.mocked(listLogProcesses).mockResolvedValue({ processes: [] })
+  })
+
+  // 多副本：这一轮落在哪个副本上，链到它所属组件的日志、按任务编号搜好
+  it('执行进程：写明跑这一轮的进程，链到这个任务的日志', async () => {
+    vi.mocked(getTaskRun).mockResolvedValue({
+      id: 'r-1', status: 'running', process: 'runner-2', created_at: '2026-01-01T00:00:00Z', heartbeat_at: null,
+    })
+    vi.mocked(listLogProcesses).mockResolvedValue({
+      processes: [{ name: 'runner-2', component: 'runner', size_bytes: 1, mod_time: '2026-01-01T00:00:00Z', instances: [] }],
+    })
+    renderPane(makeTask())
+    const link = await screen.findByRole('link', { name: 'runner-2' })
+    expect(link).toHaveAttribute('href', '/logs?process=runner&search=t-1')
+  })
+
+  it('执行进程：还没被领取时写等待；日志文件不在时只写名字', async () => {
+    vi.mocked(getTaskRun).mockResolvedValue({
+      id: 'r-1', status: 'pending', process: '', created_at: '2026-01-01T00:00:00Z', heartbeat_at: null,
+    })
+    const pending = renderPane(makeTask())
+    expect(await screen.findByText('等待 runner 领取')).toBeTruthy()
+    pending.unmount()
+
+    vi.mocked(getTaskRun).mockResolvedValue({
+      id: 'r-1', status: 'running', process: 'runner-2', created_at: '2026-01-01T00:00:00Z', heartbeat_at: null,
+    })
+    renderPane(makeTask())
+    expect(await screen.findByText('runner-2')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'runner-2' })).toBeNull()
+  })
+
+  it('已结束的任务不显示执行进程', async () => {
+    renderPane(makeTask({ status: 'completed', ended_at: '2026-01-01T01:00:00Z' }))
+    await screen.findByText('任务信息')
+    expect(screen.queryByText('执行进程')).toBeNull()
+    expect(getTaskRun).not.toHaveBeenCalled()
   })
 
   it('跳转区排在任务信息之前：从任务去对话、探索图与发现是最先用到的出口', () => {

@@ -10,7 +10,8 @@ import { HealthStrip } from '@/features/overview/HealthStrip'
 import { OpenFindings } from '@/features/overview/OpenFindings'
 import { Targets } from '@/features/overview/Targets'
 import { FindingsTrend, UsageTrend } from '@/features/overview/Trends'
-import { useActiveTasks, useLogProcessOf, useOverviewHealth, useOverviewSnapshot } from '@/features/overview/useOverviewQueries'
+import { useActiveTasks, useOverviewHealth, useOverviewSnapshot } from '@/features/overview/useOverviewQueries'
+import { useLogIndex } from '@/features/logs/useLogIndex'
 import { RANGE_DAYS } from '@/features/overview/RangePills'
 import { clockTime } from '@/lib/format'
 import { errorText } from '@/api/client'
@@ -31,7 +32,7 @@ export function OverviewPage() {
   const snapshot = useOverviewSnapshot(days)
   const health = useOverviewHealth()
   const active = useActiveTasks()
-  const logOf = useLogProcessOf()
+  const logs = useLogIndex()
   const snap = snapshot.data
   const refreshing = snapshot.isFetching || health.isFetching || active.isFetching
   const refresh = () => {
@@ -56,7 +57,7 @@ export function OverviewPage() {
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
         <div className="mx-auto flex max-w-[1400px] flex-col gap-4">
           {health.data ? (
-            <HealthStrip health={health.data} logOf={logOf} />
+            <HealthStrip health={health.data} logs={logs} />
           ) : health.isError ? (
             <ErrorState title="组件状态读取失败" onRetry={() => void health.refetch()} className="py-6" />
           ) : null}
