@@ -46,7 +46,7 @@ export function Sidebar({ rail, onToggleRail, onNavigate }: SidebarProps) {
         {!rail && (
           <div className="ml-3 min-w-0 flex-1">
             <div className="flex min-w-0 items-baseline gap-1.5">
-              <span className="brand-mark flex-shrink-0 font-mono text-base font-bold leading-tight tracking-tight">liusha</span>
+              <span className="brand-mark flex-shrink-0 font-mono text-base font-semibold leading-tight">liusha</span>
               {version && <AppVersion version={version} />}
             </div>
             <span className="block truncate text-xs leading-tight text-text-tertiary">LLM 智能化渗透测试平台</span>
@@ -73,7 +73,7 @@ export function Sidebar({ rail, onToggleRail, onNavigate }: SidebarProps) {
                 className={cn(
                   rail
                     ? 'sr-only'
-                    : 'px-3 pb-1.5 pt-1 text-2xs font-semibold uppercase tracking-wider text-text-tertiary',
+                    : 'px-3 pb-2 pt-1 text-2xs font-semibold text-text-tertiary',
                 )}
               >
                 {group.label}
@@ -94,7 +94,7 @@ export function Sidebar({ rail, onToggleRail, onNavigate }: SidebarProps) {
       {/* 底部控制栏：账号头像菜单（左）+ 主题切换（右）；图标栏态并排居中 */}
       <div
         className={cn(
-          'flex flex-shrink-0 items-center gap-2 border-t border-border px-3 py-3.5',
+          'flex flex-shrink-0 items-center gap-2 border-t border-border px-3 py-3',
           rail ? 'justify-center' : 'justify-between',
         )}
       >
@@ -152,7 +152,7 @@ function NavBadge({ kind, rail }: { kind: NonNullable<NavItem['badge']>; rail: b
   // 数字对读屏藏起来，免得读成「待批准3」
   const shown = count > 99 ? '99+' : count
   return (
-    <span className={rail ? 'absolute -right-1 -top-1 h-2 w-2 rounded-full bg-status-warning' : 'ml-auto rounded-full bg-status-warning px-1.5 text-xs font-semibold leading-5 tabular-nums text-white'}>
+    <span className={rail ? 'absolute -right-1 -top-1 h-2 w-2 rounded-full bg-status-warning' : 'ml-auto rounded-full bg-status-warning px-1.5 text-xs font-semibold leading-5 tabular-nums text-on-accent'}>
       <span className="sr-only">待批准 {shown}</span>
       {!rail && <span aria-hidden="true">{shown}</span>}
     </span>

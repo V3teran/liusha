@@ -28,16 +28,15 @@ export function FindingCard({ summary, severity, host, target }: FindingCardProp
       data-card="finding"
       className="rounded-xl border border-l-[3px] bg-surface px-4 py-3"
       style={{
-        // 全卡底色 = 严重度色低透明铺底（业界告警卡惯例：整卡可依颜色一眼分级），
-        // 左色条 3px 同色强化。tag.color = 严重度色 13% alpha，暗浅主题都可读。
-        background: `linear-gradient(to right, ${tag.textColor}1f, ${tag.textColor}0d), var(--surface)`,
+        // 卡面是中性表面，严重度只落在两处：左色条（3px，严重度色）与徽章，
+        // 整卡铺色会让一屏发现看起来全是警报。tag.color 是严重度色 13% 混合，暗浅主题都可读。
         borderColor: 'var(--border)',
         borderLeftColor: tag.textColor,
       }}
     >
       <div className="flex items-start gap-2.5">
         <span
-          className="flex-shrink-0 rounded-md border px-2 py-0.5 text-xs font-bold"
+          className="flex-shrink-0 rounded-md border px-2 py-0.5 text-xs font-semibold"
           style={{ background: tag.color, color: tag.textColor, borderColor: tag.borderColor }}
         >
           {label}

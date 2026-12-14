@@ -94,7 +94,7 @@ export function ToolPicker({ catalog, draft, onToggle, onToggleAll, emptyHint }:
         )}
         {byCategory.map(([cat, tools]) => (
           <div key={cat}>
-            <p className="mb-1 font-mono text-xs uppercase tracking-wide text-text-secondary">{categoryLabel(tools[0])}</p>
+            <p className="mb-1 text-xs text-text-secondary">{categoryLabel(tools[0])}</p>
             <div className="flex flex-wrap gap-2">
               {tools.map((t) => {
                 const active = draft.checked.includes(t.name)

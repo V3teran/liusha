@@ -180,7 +180,7 @@ export function TimelineThread({
               return (
                 <div key={r.key} className="ml-10 my-2.5 flex items-center gap-3 text-xs text-text-secondary">
                   <span className="h-px flex-1 bg-border" />
-                  <span className="flex-shrink-0 font-mono tracking-wide">{r.label}</span>
+                  <span className="flex-shrink-0 font-mono">{r.label}</span>
                   <span className="h-px flex-1 bg-border" />
                 </div>
               )
@@ -290,9 +290,9 @@ export function TimelineThread({
           <div className="pb-6 pl-10" role="status" aria-live="polite" data-thinking-node>
             <div className="inline-flex items-center gap-2.5 rounded-xl rounded-tl-md bg-surface px-4 py-3">
               <span className="flex items-center gap-1" aria-hidden>
-                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-text-tertiary [animation-delay:0ms]" />
-                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-text-tertiary [animation-delay:160ms]" />
-                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-text-tertiary [animation-delay:320ms]" />
+                <span className="h-1.5 w-1.5 rounded-full bg-text-tertiary motion-safe:animate-pulse [animation-delay:0ms]" />
+                <span className="h-1.5 w-1.5 rounded-full bg-text-tertiary motion-safe:animate-pulse [animation-delay:160ms]" />
+                <span className="h-1.5 w-1.5 rounded-full bg-text-tertiary motion-safe:animate-pulse [animation-delay:320ms]" />
               </span>
               <span className="text-sm text-text-secondary">正在思考…</span>
             </div>

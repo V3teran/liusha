@@ -1,3 +1,4 @@
+import { X } from 'lucide-react'
 import type { TrafficConsumer, TrafficDetail } from '@/api/types'
 import { Badge } from '@/components/ui/Badge'
 import { fullTime, humanBytes } from '@/lib/format'
@@ -79,14 +80,14 @@ export function TrafficDetailPane({ detail, loading, error, onRetry, onClose }: 
           aria-label="关闭详情"
           className="inline-flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-2 hover:text-text"
         >
-          <span aria-hidden>✕</span>
+          <X aria-hidden className="h-4 w-4" />
         </button>
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4 pt-1">
         {consumers.length > 0 && (
           <section>
-            <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">消费任务</h2>
+            <h2 className="mb-2 text-xs font-semibold text-text-tertiary">消费任务</h2>
             <ul className="flex flex-col gap-2">
               {consumers.map((c) => (
                 <ConsumerRow key={c.task_id} c={c} />

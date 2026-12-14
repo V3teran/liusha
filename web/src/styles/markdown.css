@@ -128,7 +128,6 @@
     border-left: 3px solid var(--accent);
     padding-left: 1em;
     color: var(--text-secondary);
-    font-style: italic;
   }
 
   /* 水平分隔线 */
@@ -202,7 +201,9 @@
   }
 
   em {
-    font-style: italic;
+    font-style: normal;
+    font-weight: 500;
+    color: var(--text);
   }
 
   /* 删除线 */

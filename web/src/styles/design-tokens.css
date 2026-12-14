@@ -118,10 +118,9 @@
   --shadow-lg: 0 10px 15px oklch(0% 0 0 / 0.08), 0 4px 6px oklch(0% 0 0 / 0.04);
   --shadow-xl: 0 20px 25px oklch(0% 0 0 / 0.1), 0 10px 10px oklch(0% 0 0 / 0.04);
 
-  /* ========== 战术终端辉光 ========== */
-  --glow-accent: 0 0 0 1px var(--accent-soft);
-  --glow-accent-strong: 0 0 0 1px var(--accent);
-  --glow-error: 0 0 0 1px oklch(58% 0.24 25 / 0.3);
+  /* ========== 聚焦与选中描边：实线，不发散光晕 ========== */
+  --focus-ring: 0 0 0 1px var(--accent-soft);
+  --focus-ring-strong: 0 0 0 1px var(--accent);
 
   /* ========== 过渡动画 ========== */
   --duration-fast: 150ms;
@@ -199,11 +198,6 @@
   --shadow-md: 0 4px 6px oklch(0% 0 0 / 0.5), 0 2px 4px oklch(0% 0 0 / 0.4);
   --shadow-lg: 0 10px 15px oklch(0% 0 0 / 0.6), 0 4px 6px oklch(0% 0 0 / 0.5);
   --shadow-xl: 0 20px 25px oklch(0% 0 0 / 0.7), 0 10px 10px oklch(0% 0 0 / 0.6);
-
-  /* 战术终端辉光（深色态）：浅蓝灰辉光 */
-  --glow-accent: 0 0 0 1px var(--accent-soft), 0 0 16px oklch(85% 0.02 250 / 0.18);
-  --glow-accent-strong: 0 0 0 1px var(--accent), 0 0 24px oklch(85% 0.02 250 / 0.35);
-  --glow-error: 0 0 0 1px oklch(65% 0.22 25 / 0.4), 0 0 16px oklch(65% 0.22 25 / 0.25);
 
   color-scheme: dark;
 }

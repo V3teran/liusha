@@ -91,7 +91,7 @@ export function AppShell() {
               </button>
             </Dialog.Trigger>
             <BrandMark className="h-7 w-7" />
-            <span className="brand-mark font-mono text-sm font-bold tracking-tight">liusha</span>
+            <span className="brand-mark font-mono text-sm font-semibold">liusha</span>
           </header>
           <Dialog.Portal>
             <Dialog.Overlay className="app-overlay" />

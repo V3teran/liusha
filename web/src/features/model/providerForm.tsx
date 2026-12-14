@@ -317,7 +317,7 @@ function NumberField({
 // provider 字段总量不大，一屏滚动比「点 tab 找字段」更快，也避免 tab 内部态与重挂载的耦合。
 function GroupLabel({ children }: { children: ReactNode }) {
   return (
-    <h3 className="mt-1 text-xs font-semibold uppercase tracking-wider text-text-tertiary">
+    <h3 className="mt-1 text-xs font-semibold text-text-tertiary">
       {children}
     </h3>
   )

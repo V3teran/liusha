@@ -69,7 +69,7 @@ function LinedTextarea({
         rows={5}
         wrap="off"
         placeholder={'每行一个任务，例如：\n对 http://目标一 做渗透测试，重点检查注入\n对 http://目标二 做指纹识别与端口排查'}
-        className="min-h-[110px] min-w-0 flex-1 resize-y border-0 bg-transparent px-3 py-2.5 text-sm max-sm:text-base leading-6 text-text outline-none placeholder:text-text-tertiary"
+        className="min-h-28 min-w-0 flex-1 resize-y border-0 bg-transparent px-3 py-2.5 text-sm max-sm:text-base leading-6 text-text outline-none placeholder:text-text-tertiary"
       />
     </div>
   )

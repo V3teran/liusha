@@ -127,11 +127,11 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
           <div className="flex flex-col gap-5">
             {/* 跳转排在首位：从任务去对话、发现、探索图与模型调用是最先用到的出口（只看这个任务的）。 */}
             <section>
-              <h2 className="mb-2 text-2xs font-semibold uppercase tracking-wider text-text-secondary">跳转</h2>
+              <h2 className="mb-2 text-2xs font-semibold text-text-secondary">跳转</h2>
               <JumpLinks jumps={taskJumps(jumpContext(task, 'task'), ['conversation', 'findings', 'exploration', 'modelCall'])} />
             </section>
             <section>
-              <h2 className="mb-2 text-2xs font-semibold uppercase tracking-wider text-text-secondary">任务信息</h2>
+              <h2 className="mb-2 text-2xs font-semibold text-text-secondary">任务信息</h2>
               <dl>
                 <Kv k="状态">
                   <span className="inline-flex items-center gap-1.5 text-xs">
@@ -316,7 +316,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
             </section>
 
             <section aria-labelledby="task-goal-heading">
-              <h2 id="task-goal-heading" className="mb-2 text-2xs font-semibold uppercase tracking-wider text-text-secondary">
+              <h2 id="task-goal-heading" className="mb-2 text-2xs font-semibold text-text-secondary">
                 目标
               </h2>
               <div className="whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 px-3 py-2.5 text-xs leading-relaxed text-text-secondary">

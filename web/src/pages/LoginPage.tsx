@@ -69,12 +69,6 @@ export function LoginPage() {
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4">
-      {/* 战术辉光背景：主题 token，浅色主题下近乎不可见，深色主题点缀氛围 */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute left-1/2 top-1/3 h-[420px] w-[680px] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-60"
-        style={{ background: 'radial-gradient(closest-side, var(--glow-accent), transparent)' }}
-      />
       <div className="relative w-full max-w-[400px] rounded-xl border border-border bg-surface p-8 shadow-lg">
         {/* 品牌区：应用图标（黑白形态——黑剪影 + 近白渐变容器）+ 等宽品牌字。
             与侧栏徽记（BrandMark）、favicon 同一枚资产；资产自带 rx=28 圆角容器与
@@ -82,7 +76,7 @@ export function LoginPage() {
         <div className="flex flex-col items-center gap-3">
           <img src="/brand/app-icon.svg" alt="liusha" className="h-12 w-12" />
           <div className="text-center">
-            <span className="brand-mark block font-mono text-xl font-bold leading-tight tracking-tight">liusha</span>
+            <span className="brand-mark block font-mono text-xl font-semibold leading-tight">liusha</span>
             <span className="mt-0.5 block text-xs text-text-tertiary">LLM 智能化渗透测试平台</span>
           </div>
         </div>
