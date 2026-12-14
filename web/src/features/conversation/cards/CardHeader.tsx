@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { agentProfile } from '@/lib/agentColor'
 
 // 卡内领头标题的字号字重（智能体卡的身份行与人的指令块「指令」同一个）。
-export const TITLE_CLASS = 'text-xs font-semibold tracking-wide'
+export const TITLE_CLASS = 'text-xs font-semibold'
 
 /**
  * 智能体卡的身份行：谁（身份色，与卡外头像同色）在做什么（弱化在名字之后），后面跟元信息小标签。

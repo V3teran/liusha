@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils'
 import { InFilterBar } from './FilterBar'
 
 // 全站唯一的搜索框规格（单一事实源）：36px 高、圆角 12px、左放大镜（12px 处 16px 三级灰）、
-// text-sm、占位符三级灰、聚焦 accent 辉光。
+// text-sm、占位符三级灰、聚焦 accent 描边。
 //
 // 宽度：位于筛选栏内时由这里统一定为 w-64（栏窄时随网格通栏），使用点不再各写一个宽度——
 // 各写各的曾有 w-56 / w-64 / w-72 三种。这个宽度留给占位提示约 160px（约 11 个汉字）：
@@ -74,7 +74,7 @@ export function SearchInput({
           spellCheck={false}
           className={cn(
             'h-9 w-full rounded-lg border border-border bg-surface text-sm max-sm:text-base text-text',
-            'outline-none transition-colors placeholder:text-text-tertiary focus:border-accent focus:glow-accent',
+            'outline-none transition-colors placeholder:text-text-tertiary focus:border-accent focus:focus-ring',
             showClear ? 'pl-10 pr-8' : 'pl-10 pr-3',
           )}
         />

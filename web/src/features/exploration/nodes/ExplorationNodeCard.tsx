@@ -84,7 +84,7 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
         {/* 头部右侧给角标让位 */}
         <div className={cn('flex items-center gap-1.5 pt-2', cornerMark ? 'pr-9' : 'pr-3')}>
           <Icon className="h-3.5 w-3.5 flex-shrink-0" style={{ color: profile.accent }} />
-          <span className="text-2xs font-semibold tracking-wider text-text-secondary">{profile.label}</span>
+          <span className="text-2xs font-semibold text-text-secondary">{profile.label}</span>
           {chips.priority && (
             <span
               className="ml-auto rounded bg-surface-2 px-1 py-px font-mono text-2xs font-semibold"

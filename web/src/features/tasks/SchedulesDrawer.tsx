@@ -146,7 +146,7 @@ function ScheduleCard({ row, focused, busy, onToggle, onDelete }: ScheduleCardPr
       aria-current={focused ? 'true' : undefined}
       className={cn(
         'rounded-xl border bg-surface p-4 transition-colors',
-        focused ? 'border-accent shadow-[var(--glow-accent)]' : 'border-border',
+        focused ? 'border-accent shadow-[var(--focus-ring)]' : 'border-border',
         !row.enabled && 'bg-surface-2',
       )}
     >

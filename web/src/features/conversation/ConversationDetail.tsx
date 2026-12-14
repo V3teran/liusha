@@ -239,7 +239,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
             {leading}
             {streamStatus === 'reconnecting' && (
               <span className="inline-flex items-center gap-1.5 text-xs text-status-warning" title="实时连接断开，正在自动重连…">
-                <span className="h-[11px] w-[11px] animate-spin rounded-full border-2 border-status-warning/40 border-t-status-warning" />
+                <span className="h-3 w-3 animate-spin rounded-full border-2 border-status-warning/40 border-t-status-warning" />
                 重连中…
               </span>
             )}
@@ -314,9 +314,9 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
         <div className="flex flex-1 min-h-0 flex-col gap-4 overflow-hidden px-4 py-5" aria-busy="true" aria-label="正在加载对话">
           {[1, 2, 3, 4, 5].map((n) => (
             <div key={n} className={cn('flex max-w-[60%] flex-col gap-1.5', n % 2 === 0 && 'self-end items-end')}>
-              <div className="h-[11px] w-[180px] animate-pulse rounded-md bg-surface-2" />
-              <div className="h-[11px] w-[260px] animate-pulse rounded-md bg-surface-2" />
-              <div className="h-[11px] w-[120px] animate-pulse rounded-md bg-surface-2" />
+              <div className="h-3 w-[180px] animate-pulse rounded-md bg-surface-2" />
+              <div className="h-3 w-[260px] animate-pulse rounded-md bg-surface-2" />
+              <div className="h-3 w-[120px] animate-pulse rounded-md bg-surface-2" />
             </div>
           ))}
         </div>

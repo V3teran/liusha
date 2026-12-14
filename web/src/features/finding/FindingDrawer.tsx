@@ -340,7 +340,7 @@ export function FindingDrawer({ open, finding, onOpenChange, onSave }: FindingDr
                       className={cn(
                         'w-full resize-y rounded-lg border border-border bg-surface px-3 py-2',
                         'text-sm max-sm:text-base leading-relaxed text-text placeholder:text-text-tertiary',
-                        'outline-none transition-[border-color,box-shadow] focus:border-accent focus:glow-accent'
+                        'outline-none transition-[border-color,box-shadow] focus:border-accent focus:focus-ring'
                       )}
                     />
                   </div>

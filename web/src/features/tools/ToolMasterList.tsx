@@ -160,7 +160,7 @@ export function ToolMasterList({
             <section key={g.kind}>
               {g.categories.map((c) => (
                 <div key={c.category}>
-                  <p className="sticky top-0 z-10 border-b border-border bg-surface-2/95 px-4 pb-1 pt-3 text-xs uppercase tracking-wide text-text-tertiary backdrop-blur">
+                  <p className="sticky top-0 z-10 border-b border-border bg-surface-2 px-4 pb-1 pt-3 text-xs text-text-tertiary">
                     {categoryLabel(c.tools[0])}
                   </p>
                   {c.tools.map((t) => (
@@ -181,7 +181,7 @@ export function ToolMasterList({
   )
 }
 
-// 单个工具行：名称（等宽，不可用时附原因）+ 描述单行省略。选中态左侧荧光竖条（row-selected）。
+// 单个工具行：名称（等宽，不可用时附原因）+ 描述单行省略。选中态左侧竖条（row-selected）。
 function ToolListRow({
   tool,
   active,

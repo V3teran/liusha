@@ -164,11 +164,11 @@ export function ConfigRow({
       type="button"
       onClick={onClick}
       className={cn(
-        'group flex min-h-[130px] flex-col gap-3 rounded-xl border bg-surface p-5 text-left',
+        'group flex min-h-32 flex-col gap-3 rounded-xl border bg-surface p-5 text-left',
         'transition-[color,background-color,border-color,box-shadow] duration-(--duration-fast)',
         active
           ? 'row-selected shadow-md'
-          : 'border-border shadow-sm hover:border-accent/40 hover:bg-surface-2 hover:shadow-md hover:glow-accent'
+          : 'border-border shadow-sm hover:border-border-strong hover:bg-surface-2 hover:shadow-md'
       )}
     >
       <div className="flex items-start justify-between gap-3">

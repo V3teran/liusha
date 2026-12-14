@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { Check } from 'lucide-react'
 import { loginPath } from '@/lib/loginRedirect'
 import * as Dialog from '@radix-ui/react-dialog'
 import { changePassword } from '@/api/auth'
@@ -134,7 +135,12 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
             {error && (
               <InlineError>{error}</InlineError>
             )}
-            {success && <div className="text-xs text-status-success">✓ 密码已修改，全部会话已下线，正在前往登录页…</div>}
+            {success && (
+              <div className="flex items-center gap-1.5 text-xs text-status-success">
+                <Check aria-hidden className="h-3.5 w-3.5 flex-shrink-0" />
+                密码已修改，全部会话已下线，正在前往登录页…
+              </div>
+            )}
 
             <div className="mt-1 flex justify-end gap-2.5">
               <Dialog.Close asChild>

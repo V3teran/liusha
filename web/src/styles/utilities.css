@@ -1,5 +1,5 @@
 /* ============================================================
-   战术终端质感工具类
+   通用工具类
    配置资源管理、对话流、可视化等模块共用
    ============================================================ */
 
@@ -14,18 +14,18 @@
   overflow: hidden;
 }
 
-/* ========== 战术终端辉光效果 ========== */
+/* ========== 聚焦与选中描边 ========== */
 
-/* 选中/聚焦荧光环：描边 + 深色态发散晕。
+/* 聚焦环：一圈 1px 淡描边，与 focus:border-accent 同用。
    必须经 @utility 注册：Tailwind v4 只为注册过的工具类生成变体，普通 CSS 类上的
-   focus:/hover:/focus-within: 前缀会被静默丢弃（全站输入框的聚焦辉光曾因此从未生效）。 */
-@utility glow-accent {
-  box-shadow: var(--glow-accent);
+   focus:/hover:/focus-within: 前缀会被静默丢弃（全站输入框的聚焦环曾因此从未生效）。 */
+@utility focus-ring {
+  box-shadow: var(--focus-ring);
 }
 
-/* 列表行选中：左侧荧光竖条 + 描边（用 inset 竖条避免占位）*/
+/* 列表行选中：左侧竖条 + 描边（用 inset 竖条避免占位）*/
 .row-selected {
-  box-shadow: inset 3px 0 0 var(--accent), var(--glow-accent);
+  box-shadow: inset 3px 0 0 var(--accent), var(--focus-ring);
   border-color: var(--accent) !important;
 }
 

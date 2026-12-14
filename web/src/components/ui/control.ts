@@ -17,7 +17,7 @@ export type ControlSize = 'sm' | 'md'
 // aria-invalid 时边框转为错误色——约束由字段自己表达，不在标签旁常驻「须 >0」之类的说明。
 const FRAME =
   'border border-border bg-surface text-text outline-none transition-[border-color,box-shadow] duration-(--duration-fast) ' +
-  'placeholder:text-text-tertiary hover:border-border-strong focus:border-accent focus:glow-accent ' +
+  'placeholder:text-text-tertiary hover:border-border-strong focus:border-accent focus:focus-ring ' +
   'user-invalid:border-status-error aria-[invalid=true]:border-status-error ' +
   'disabled:cursor-not-allowed disabled:opacity-60 max-sm:text-base'
 

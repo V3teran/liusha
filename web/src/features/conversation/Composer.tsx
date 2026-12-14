@@ -142,11 +142,11 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
   return (
     <div className="flex flex-shrink-0 flex-col gap-3 border-t border-border bg-surface px-5 py-4">
       {/* 输入区域：1px 边框（与全站 INPUT_CLASS/弹层同一权重，border-2 是体系外的异类），
-          focus 走 accent + 辉光；错误态整体转红。 */}
+          focus 走 accent 描边；错误态整体转红。 */}
       <div
         className={cn(
           'rounded-xl border bg-background transition-[border-color,box-shadow] duration-(--duration-fast)',
-          'focus-within:border-accent focus-within:glow-accent',
+          'focus-within:border-accent focus-within:focus-ring',
           busyMsg ? 'border-status-error' : 'border-border'
         )}
       >

@@ -131,7 +131,7 @@ export function RoundConclusion({
       {looksLikeJson(text) ? (
         <Fold icon={Braces} label="结构化输出" text={prettyJson(text)} foldKey={`${foldKey}:output`} expansion={expansion} />
       ) : text.trim() === '' ? (
-        <div className="text-sm italic text-text-tertiary">（本轮未产出正文，仅有内部思考）</div>
+        <div className="text-sm text-text-tertiary">（本轮未产出正文，仅有内部思考）</div>
       ) : (
         <Markdown content={text} className="text-text" />
       )}

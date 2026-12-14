@@ -291,7 +291,7 @@ export function NodeDetailPanel({
 
         {showVerification && (
           <section className="space-y-3">
-            <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">
+            <h2 className="flex items-center gap-2 text-xs font-semibold text-text-tertiary">
               复现与验证
               {verification && (
                 <span
@@ -432,7 +432,7 @@ export function NodeDetailPanel({
 
         {(contentEntries.length > 0 || !hasRichSections) && (
           <section>
-            <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">内容</h2>
+            <h2 className="mb-2 text-xs font-semibold text-text-tertiary">内容</h2>
             {contentEntries.length === 0 ? (
               <p className="text-xs text-text-tertiary">（无其他字段）</p>
             ) : (
