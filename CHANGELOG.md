@@ -3,7 +3,7 @@
 ## [0.22.0](https://github.com/V3teran/liusha/compare/v0.21.1...v0.22.0) (2026-12-15)
 
 
-### ⚠ BREAKING CHANGES
+### ⚠ 破坏性变更
 
 * GET /logs 的游标与重置、截窗名单按日志文件名给，条目新增 file、文件概况新增 component
 * `llm.account_concurrency` 与 `sandbox.url` 两个配置键删除（账号上限改到「模型」页按行设置、沙盒地址改配 `sandboxes` 表）、`/models/routes` 接口删除、任务的 `step_count` 改名 `round_count`、沙盒镜像必须重建（协议 v3）：部署方要照新模板改 config.yaml、重建沙盒镜像，并在「模型」页为每个 provider 行确认账号并发上限。
