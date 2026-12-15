@@ -342,7 +342,8 @@ make dev-down             # 收工（-v 清数据）
 
   名字必须留 `main`（升级前建立的任务都钉在它上面）。多镜像的 `compose.yaml` 已按新键写好：原先写死的
   `LIUSHA_SANDBOX_URL` 换成 `LIUSHA_SANDBOXES_MAIN`，缺省仍是 `http://sandbox:8591`；自己维护 compose 的
-  照改。
+  照改。`.env` 里自己写过 `LIUSHA_SANDBOX_URL` 的（比如挪过沙盒端口），也换成 `LIUSHA_SANDBOXES_MAIN`：
+  旧名字新版不认，不报错，但不再生效，沙盒地址会用回 `config.yaml` 里的值。
 - **`llm.account_concurrency` 这个键删掉。** 一个账号的同时在途上限改到「模型」页按对话模型的每一行
   设置（缺省仍是 4，0 = 不限），配置文件里不再有它。配置文件多出一个不认识的键程序会拒绝启动，
   升级时记得删。
@@ -355,7 +356,7 @@ make dev-down             # 收工（-v 清数据）
   工作区，改挂 `staging/`（任务建立之前上传的附件暂存在这里，不挂出来容器重建就丢）；自己维护 compose 的
   照改：api 去掉 `workspace`、加上 `staging/`。沙盒仍要挂 workspace。
 - **升级前传好、还没随任务下发的附件挪个位置。** 这种附件原来暂存在 `workspace/.staging/`，现在暂存在
-  `staging/`（都在数据目录下）。升级时手里还有的，把 `workspace/.staging/` 里的东西原样挪进 `staging/`
+  `staging/`（都在数据目录下）。升级时还有这种附件的，把 `workspace/.staging/` 里的东西原样挪进 `staging/`
   再启动新版；不挪的话对话里再引用它们会提示重新上传。
 - **自己调 HTTP API 的注意三处。** `/models/routes` 删除，哪个角色用哪些模型改由 `/models/pools`
   按角色读写。同一个组件起多份时日志各写一个文件（`runner`、`runner-2`……），采集日志文件的按

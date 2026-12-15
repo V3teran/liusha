@@ -164,12 +164,34 @@ func writeEntry(to string, r io.Reader, perm os.FileMode) error {
 	return w.Close()
 }
 
-func copyFile(from, to string) error {
-	b, err := os.ReadFile(from) // #nosec G304 // 冒烟自己的安装目录
+// addressLine 认 .env 里挪端口写进去的地址行：哪一版的包都从这几类变量里出（沙盒地址 0.21 及以前是
+// LIUSHA_SANDBOX_URL，0.22 起按沙盒名 LIUSHA_SANDBOXES_<名字>）。
+var addressLine = regexp.MustCompile(`^(LIUSHA_(API|PROXY|RUNNER|SANDBOX)_LISTEN_ADDR|LIUSHA_RUNNER_URL|LIUSHA_SANDBOX_URL|LIUSHA_SANDBOXES_[A-Z0-9_]+)=`)
+
+// carryEnv 沿用上一版的 .env：密钥、连接串、数据目录原样带过来；挪端口写的地址整段换成新包自己的。
+// 不换的话新版不认旧名（LIUSHA_SANDBOX_URL 对 0.22 不是配置键：不报错，也不生效），沙盒地址悄悄退回
+// config.yaml 里的值，挪过端口的冒烟就打不到沙盒。部署方升级时同理，见部署说明「从 0.21 升级」。
+func (in *install) carryEnv(from *install, portOffset int) error {
+	b, err := os.ReadFile(from.envFile()) // #nosec G304 // 冒烟自己的安装目录
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(to, b, 0o600) // #nosec G703 // 冒烟自己的安装目录
+	var lines []string
+	for _, line := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+		if !addressLine.MatchString(strings.TrimSpace(line)) {
+			lines = append(lines, line)
+		}
+	}
+	if portOffset != 0 {
+		overrides, err := in.addressOverrides(portOffset)
+		if err != nil {
+			return err
+		}
+		for _, v := range overrides {
+			lines = append(lines, v[0]+"="+v[1])
+		}
+	}
+	return os.WriteFile(in.envFile(), []byte(strings.Join(lines, "\n")+"\n"), 0o600) // #nosec G703 // 冒烟自己的安装目录
 }
 
 // envFill 是照部署说明要在 .env 里填的东西。
@@ -231,6 +253,10 @@ func randomHex(n int) string {
 
 // layout 是包里 config.yaml 写的组件地址（与程序读的是同一份）。沙盒是池：包里那份只有一台
 // （main），按它挪端口，健康检查也打这一台。
+//
+// 上一版的包可能是沙盒池之前的写法（0.21 及以前只有 sandbox.url 一台）：读的时候认两种，
+// 单台的那一种按池里的 main 对待（升级前建立的任务都钉在它上面）；写 .env 时按包自己的写法
+// 用它认得的变量名。
 type layout struct {
 	API struct {
 		ListenAddr string `yaml:"listen_addr"`
@@ -244,9 +270,12 @@ type layout struct {
 	} `yaml:"runner"`
 	Sandbox struct {
 		ListenAddr string `yaml:"listen_addr"`
+		URL        string `yaml:"url"` // 沙盒池之前的写法：只有这一台
 	} `yaml:"sandbox"`
 	// Sandboxes 是沙盒池：沙盒名 → 访问地址（池里的每一台都要挪）。
 	Sandboxes map[string]string `yaml:"sandboxes"`
+	// single 报告这份配置是沙盒池之前的写法（沙盒地址写在 sandbox.url，没有 sandboxes）。
+	single bool
 }
 
 // endpoints 是从本机访问各组件的地址。
@@ -276,17 +305,23 @@ func (in *install) layout(offset int) (layout, error) {
 			return l, err
 		}
 	}
+	if len(l.Sandboxes) == 0 && l.Sandbox.URL != "" {
+		if l.Sandbox.URL, err = shiftURL(l.Sandbox.URL, offset); err != nil {
+			return l, err
+		}
+		l.Sandboxes, l.single = map[string]string{"main": l.Sandbox.URL}, true
+	}
 	return l, nil
 }
 
 // sandboxURL 是池里 main 那一台的地址（升级前建立的任务钉在它上面；包里的池只有它）。没有 main
-// 时取字典序第一台，没有池则报错——冒烟要打一台沙盒的健康检查。
+// 时取字典序第一台，没有池也没有 sandbox.url 则报错——冒烟要打一台沙盒的健康检查。
 func (l layout) sandboxURL() (string, error) {
 	if u, ok := l.Sandboxes["main"]; ok {
 		return u, nil
 	}
 	if len(l.Sandboxes) == 0 {
-		return "", errors.New("config.yaml 里没有沙盒池（sandboxes）")
+		return "", errors.New("config.yaml 里没有沙盒的地址（sandboxes 或 sandbox.url）")
 	}
 	return l.Sandboxes[slices.Min(slices.Collect(maps.Keys(l.Sandboxes)))], nil
 }
@@ -303,6 +338,10 @@ func (in *install) addressOverrides(offset int) ([][2]string, error) {
 		{"LIUSHA_RUNNER_LISTEN_ADDR", l.Runner.ListenAddr},
 		{"LIUSHA_RUNNER_URL", l.Runner.URL},
 		{"LIUSHA_SANDBOX_LISTEN_ADDR", l.Sandbox.ListenAddr},
+	}
+	if l.single {
+		// 沙盒池之前的包只认 sandbox.url 这一个键（LIUSHA_SANDBOX_URL），不认按名字覆盖的那一种。
+		return append(out, [2]string{"LIUSHA_SANDBOX_URL", l.Sandboxes["main"]}), nil
 	}
 	// 沙盒池按台逐个写覆盖：LIUSHA_SANDBOXES_<名字大写>
 	for _, name := range slices.Sorted(maps.Keys(l.Sandboxes)) {

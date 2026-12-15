@@ -9,7 +9,7 @@
 
 控制台照常可用，数据库迁移在启动时自动执行；部署方要做的事与新旧对照见[升级文档](https://github.com/V3teran/liusha/blob/v0.22.0/deployments/README.md#从-021-升级)，要点：
 
-* `config.yaml` 改两处：`sandbox.url` 换成沙盒池 `sandboxes`（只有一台也要写成 `main: http://…:8591`，名字留 `main`）；`llm.account_concurrency` 删掉，配置文件里多出不认识的键程序会拒绝启动。账号的同时在途上限改到「模型」页按对话模型的每一行设置（缺省 4，0 = 不限），原来写在配置文件里的值不会自动搬过去 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+* `config.yaml` 改两处：`sandbox.url` 换成沙盒池 `sandboxes`（只有一台也要写成 `main: http://…:8591`，名字留 `main`）；`llm.account_concurrency` 删掉，配置文件里多出不认识的键程序会拒绝启动。账号的同时在途上限改到「模型」页按对话模型的每一行设置（缺省 4，0 = 不限），原来写在配置文件里的值不会自动搬过去。`.env` 里自己写过 `LIUSHA_SANDBOX_URL` 的换成 `LIUSHA_SANDBOXES_MAIN`：旧名字新版不报错，但不再生效 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
 * 沙盒镜像必须重建：沙盒协议升到第 3 版（发往目标的流量改从沙盒出去、新增文件接口），旧镜像与新主程序对不上时任务以「需重建沙盒镜像」结束 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
 * `/models/routes` 删除，哪个角色用哪些模型改由 `/models/pools` 读写，「简单 / 中等 / 复杂」三档整套取消；升级时迁移按原来的档位与降级次序把现有配置换算成等价的池，不用重新配 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
 * `GET /logs` 的游标按日志文件给（`日志名:文件:偏移`），回包里 `reset` 与 `truncated` 列的也是日志名，每条日志多了 `file`；`GET /logs/processes` 的每份概况多了 `component` ([8190331](https://github.com/V3teran/liusha/commit/8190331c48897854f76ea669ccee661a123bd90b))
