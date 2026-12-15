@@ -272,10 +272,10 @@ workspace、staging、logs、certs。`config.yaml` 挂成各 liusha 容器的 `/
 报错。沙盒镜像的 Kali 底座按摘要固定（`deployments/sandbox/Dockerfile`），升级时的重建只重编程序，
 不重装工具；要跟进新的 Kali，把 `FROM` 的摘要换成 `docker buildx imagetools inspect
 kalilinux/kali-rolling:latest` 给出的 Digest，随后一次构建会重装全部工具。数据目录在各容器里
-就是 `LIUSHA_DATA_DIR` 这个宿主路径（workspace / logs / certs 以同一路径挂载；api 不再需要
-workspace —— 任务文件由沙盒经文件接口交给它）。宿主端口：控制台 50080、代理 58588；沙盒 58591、
-PostgreSQL 55432、Redis 56379 只绑回环（供宿主上运行的开发进程访问）。改端口、镜像等可选项见
-`.env.example`。要加第二台沙盒：另起一个 `liusha-sandbox:local` 服务（用同一份 `config.yaml` 挂载、
+就是 `LIUSHA_DATA_DIR` 这个宿主路径（workspace / staging / logs / certs 以同一路径挂载：workspace 只挂给
+沙盒，staging 只挂给 api——任务文件由 api 经沙盒的文件接口读写，api 不挂工作区）。宿主端口：控制台 50080、
+代理 58588；沙盒 58591、PostgreSQL 55432、Redis 56379 只绑回环（供宿主上运行的开发进程访问）。改端口、
+镜像等可选项见 `.env.example`。要加第二台沙盒：另起一个 `liusha-sandbox:local` 服务（用同一份 `config.yaml` 挂载、
 同一个 `LIUSHA_SANDBOX_TOKEN`），在 `config.yaml` 的 `sandboxes` 里加上名字，再在 compose 里给 api 与
 runner 加一条 `LIUSHA_SANDBOXES_<名字大写下划线>=http://<服务名>:8591`，任务即成池分配。几台挂同一个
 `logs` 目录时日志自动分文件（`sandbox.log`、`sandbox-2.log`……，见「多副本」），不用另外配置。
@@ -289,6 +289,10 @@ runner 与 api 都可以起多份，任务与请求按需摊到各份上。跑�
   同一批条目、两个判定方互相抢着处置同一个任务。这些由 PostgreSQL 的会话级咨询锁选出一个
   进程来跑（`internal/leader`）：连接断了锁自动释放，在任的进程退出或断网时，剩下的副本
   在十几秒内接手。不需要任何额外配置。
+- **任务建立之前上传的附件暂存在 api 的 `staging/`**：同一台机器上的几份 api 挂同一个目录（仓库的
+  `compose.yaml` 已这样挂），上传与建任务落在不同份上也没关系；跨机器起多份时各机器的暂存目录不互通，
+  上传附件与随后建任务的请求要落在同一台（负载均衡做会话保持）。任务建好后附件在任务所属沙盒上，不受
+  这条限制。
 - **账户在途名额是共用的**：同一账号在各副本上同时在途的请求数合起来不超过「模型」页上
   该 provider 行的并发上限（计数在 Redis，租约按调用截止时间过期）。所以 `runner.concurrency`
   是**每个副本**的值：起两个副本时把每个调到一半，总额才不会超出账户额度。
@@ -326,7 +330,7 @@ make dev-down             # 收工（-v 清数据）
 
 ## 从 0.21 升级
 
-`config.yaml` 有两处要改、`.env` 一处，数据库迁移在启动时自动执行。
+`config.yaml` 有两处要改，数据库迁移在启动时自动执行；照着仓库的 `compose.yaml` 部署的，`.env` 不用动。
 
 - **沙盒地址从 `sandbox.url` 改成沙盒池 `sandboxes`。** 一个键换成一段「名字 → 地址」：原来的
   `sandbox.url: http://…:8591` 改为
@@ -336,19 +340,23 @@ make dev-down             # 收工（-v 清数据）
     main: http://…:8591
   ```
 
-  名字必须留 `main`（升级前建立的任务都钉在它上面）。`.env` 里的 `LIUSHA_SANDBOX_URL` 换成
-  `LIUSHA_SANDBOXES_MAIN`；多镜像的 `compose.yaml` 已按新键写好，自己维护 compose 的照改。
+  名字必须留 `main`（升级前建立的任务都钉在它上面）。多镜像的 `compose.yaml` 已按新键写好：原先写死的
+  `LIUSHA_SANDBOX_URL` 换成 `LIUSHA_SANDBOXES_MAIN`，缺省仍是 `http://sandbox:8591`；自己维护 compose 的
+  照改。
 - **`llm.account_concurrency` 这个键删掉。** 一个账号的同时在途上限改到「模型」页按对话模型的每一行
   设置（缺省仍是 4，0 = 不限），配置文件里不再有它。配置文件多出一个不认识的键程序会拒绝启动，
   升级时记得删。
-- **多副本不再需要自己加 leader 选举**：定时调度器与各类清扫由 `internal/leader` 自动选一个
-  进程跑（见「多副本」）。
+- **api 与 runner 可以起多份了**：定时下发与各类清扫同一时刻只由一个进程跑，由程序自己选
+  （`internal/leader`），不用另配（见「多副本」）。
 - **沙盒镜像必须重建。** 沙盒协议升到第 3 版（发往目标的流量改从沙盒出去、新增文件接口），旧沙盒镜像
   与主程序对不上，任务会以「需重建沙盒镜像」结束。`docker compose up -d --build` 或
   `docker build -t liusha-sandbox:local -f deployments/sandbox/Dockerfile .`。
-- **多镜像的 api 不再挂工作区。** 任务文件改由 api 经沙盒的文件接口读写，`compose.yaml` 里 api 的
-  `workspace` 挂载已去掉（附件暂存改在 api 自己的 `staging/`）；自己维护 compose 的可以照删。
-  沙盒仍要挂 workspace。
+- **多镜像的 `compose.yaml` 里 api 的挂载换了。** 任务文件改由 api 经沙盒的文件接口读写，api 不再挂
+  工作区，改挂 `staging/`（任务建立之前上传的附件暂存在这里，不挂出来容器重建就丢）；自己维护 compose 的
+  照改：api 去掉 `workspace`、加上 `staging/`。沙盒仍要挂 workspace。
+- **升级前传好、还没随任务下发的附件挪个位置。** 这种附件原来暂存在 `workspace/.staging/`，现在暂存在
+  `staging/`（都在数据目录下）。升级时手里还有的，把 `workspace/.staging/` 里的东西原样挪进 `staging/`
+  再启动新版；不挪的话对话里再引用它们会提示重新上传。
 - **自己调 HTTP API 的注意三处。** `/models/routes` 删除，哪个角色用哪些模型改由 `/models/pools`
   按角色读写。同一个组件起多份时日志各写一个文件（`runner`、`runner-2`……），采集日志文件的按
   `<组件>*.log` 匹配。`GET /logs` 的游标按日志文件给（`日志名:文件:偏移`），回包里 `reset` 与
