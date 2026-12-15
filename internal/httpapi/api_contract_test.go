@@ -156,7 +156,7 @@ func (dupSkillAPI) CreateSkill(context.Context, skillstore.Skill) (skillstore.Sk
 func TestCreateSkill_DuplicateCodeIs409(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.POST("/skills", createSkillHandler(dupSkillAPI{}))
+	r.POST("/skills", createSkillHandler(dupSkillAPI{}, nil))
 	w := serve(r, http.MethodPost, "/skills",
 		`{"code":"sqli","name":"n","description":"d","category":"vuln","body":"b"}`)
 	if w.Code != http.StatusConflict {

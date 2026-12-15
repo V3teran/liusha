@@ -145,11 +145,15 @@ func TestStorePostgres(t *testing.T) {
 	}
 
 	for _, id := range ids {
-		if err := s.Delete(ctx, id); err != nil {
+		deleted, err := s.Delete(ctx, id)
+		if err != nil {
 			t.Fatal(err)
 		}
+		if deleted.ID != id || deleted.Protocol == "" || deleted.Endpoint == "" {
+			t.Fatalf("删除应返回被删的那一行（操作审计据此说清删的是谁）: %+v", deleted)
+		}
 	}
-	if err := s.Delete(ctx, ids[0]); !errors.Is(err, ErrNotFound) {
+	if _, err := s.Delete(ctx, ids[0]); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("重复删除应 ErrNotFound，得 %v", err)
 	}
 }

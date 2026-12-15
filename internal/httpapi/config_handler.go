@@ -3,6 +3,9 @@
 // 四个 agent 是固定角色，以 code 寻址，只读与自定义、不增删。生效配置 = 出厂值叠加
 // 用户自定义；写入只记录用户改动的字段（见 internal/override），读写一律经 configstore
 // （读走三级缓存，写后广播失效，runner 下个任务即用新配置）。
+//
+// 操作审计：修改与恢复出厂成功后各落一条（Deps.OpAudit），详情是各字段写入前后的值；生效值没变
+// 的写入不算发生过的操作，不落。
 package httpapi
 
 import (
@@ -13,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/V3teran/liusha/internal/agent"
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/configstore"
 	"github.com/V3teran/liusha/internal/constants"
 	evaluatorcontract "github.com/V3teran/liusha/internal/evaluator/contract"
@@ -89,7 +93,7 @@ func getAgentHandler(api ConfigAPI) gin.HandlerFunc {
 // patchAgentHandler 处理 PATCH /agents/:code。请求体只含改动的字段：章程、调度摘要、
 // 迭代上限、档位提交新值；工具与技能白名单提交 {on, off}（可含 "*" = 全部）。
 // 与出厂值相同的字段不算自定义；整体校验通过才写入。
-func patchAgentHandler(api ConfigAPI) gin.HandlerFunc {
+func patchAgentHandler(api ConfigAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var changes override.Document
 		if err := c.ShouldBindJSON(&changes); err != nil {
@@ -100,27 +104,42 @@ func patchAgentHandler(api ConfigAPI) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "没有要修改的字段"})
 			return
 		}
-		ctx := c.Request.Context()
-		if _, err := api.PatchAgent(ctx, c.Param("code"), changes); err != nil {
+		ctx, code := c.Request.Context(), c.Param("code")
+		before, err := api.AgentDetail(ctx, code)
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		respondAgentDetail(c, api, c.Param("code"))
+		after, err := api.PatchAgent(ctx, code, changes)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		auditChanges(c, aud, audit.ActionAgentSet, "agent", code, before.Agent, after)
+		respondAgentDetail(c, api, code)
 	}
 }
 
 // resetAgentHandler 处理 DELETE /agents/:code/overrides[/:field]：恢复出厂值（不带字段 = 全部字段）。
-func resetAgentHandler(api ConfigAPI) gin.HandlerFunc {
+func resetAgentHandler(api ConfigAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var fields []string
 		if f := c.Param("field"); f != "" {
 			fields = append(fields, f)
 		}
-		if _, err := api.ResetAgent(c.Request.Context(), c.Param("code"), fields...); err != nil {
+		ctx, code := c.Request.Context(), c.Param("code")
+		before, err := api.AgentDetail(ctx, code)
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		respondAgentDetail(c, api, c.Param("code"))
+		after, err := api.ResetAgent(ctx, code, fields...)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		auditChanges(c, aud, audit.ActionAgentReset, "agent", code, before.Agent, after)
+		respondAgentDetail(c, api, code)
 	}
 }
 

@@ -36,14 +36,14 @@ func (f *fakeSchedules) SetEnabled(_ context.Context, id string, enabled bool) (
 	return cronschedule.Schedule{}, fmt.Errorf("set cron_schedule %s: %w", id, pgx.ErrNoRows)
 }
 
-func (f *fakeSchedules) Delete(_ context.Context, id string) error {
+func (f *fakeSchedules) Delete(_ context.Context, id string) (cronschedule.Schedule, error) {
 	for _, r := range f.rows {
 		if r.ID == id {
 			f.deleted = append(f.deleted, id)
-			return nil
+			return r, nil
 		}
 	}
-	return fmt.Errorf("delete cron_schedule %s: %w", id, pgx.ErrNoRows)
+	return cronschedule.Schedule{}, fmt.Errorf("delete cron_schedule %s: %w", id, pgx.ErrNoRows)
 }
 
 const schedID = "11111111-1111-1111-1111-111111111111"

@@ -56,19 +56,27 @@ func (f *fakeSearchServices) Update(_ context.Context, id string, p search.Param
 	return search.Record{}, search.ErrNotFound
 }
 
-func (f *fakeSearchServices) Delete(_ context.Context, id string) error {
+func (f *fakeSearchServices) Delete(_ context.Context, id string) (search.Record, error) {
 	for i, r := range f.recs {
 		if r.ID == id {
 			f.recs = slices.Delete(f.recs, i, i+1)
-			return nil
+			return r, nil
 		}
 	}
-	return search.ErrNotFound
+	return search.Record{}, search.ErrNotFound
 }
 
+// Reorder 没列全即冲突；否则把位置按新顺序落下来（位置真的变了，调用方才比得出顺序有没有变）。
 func (f *fakeSearchServices) Reorder(_ context.Context, ids []string) error {
 	if len(ids) != len(f.recs) {
 		return search.ErrOrderMismatch
+	}
+	for i, id := range ids {
+		for j := range f.recs {
+			if f.recs[j].ID == id {
+				f.recs[j].Position = i + 1
+			}
+		}
 	}
 	return nil
 }

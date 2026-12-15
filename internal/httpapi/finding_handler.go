@@ -1,6 +1,8 @@
 // Package httpapi: 全局漏洞台账 handler（漏洞页）。
 //
-// 本组端点跨任务 / 主机全量拉取（可按任务等维度筛选），支持 triage 处置流转。
+// 本组端点跨任务 / 主机全量拉取（可按任务等维度筛选），支持 triage 处置流转。人工处置成功后落
+// 操作审计（Deps.OpAudit）：详情是发现的序号与摘要、状态 / 严重级别 / 备注写入前后的值；这三样
+// 没变的处置不算发生过的操作，不落。
 
 package httpapi
 
@@ -13,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/finding"
 )
 
@@ -149,7 +152,7 @@ func getFindingHandler(api FindingsAPI) gin.HandlerFunc {
 //
 // 人工处置：status 五态之一（store 层校验，非法返 400）；severity 传空保留扫描原值、非空覆盖；note 可空。
 // finding 不存在返 404（区分"没这条"与"服务器坏"）。
-func updateFindingStatusHandler(api FindingsAPI) gin.HandlerFunc {
+func updateFindingStatusHandler(api FindingsAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
 		if id == "" {
@@ -165,19 +168,42 @@ func updateFindingStatusHandler(api FindingsAPI) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体格式错误: " + err.Error()})
 			return
 		}
-		updated, err := api.UpdateTriage(c.Request.Context(), id, body.Status, body.Severity, body.Note)
+		ctx := c.Request.Context()
+		before, err := api.GetLedgerRow(ctx, id)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err) // 发现不存在（pgx.ErrNoRows）收敛为 404
+			return
+		}
+		updated, err := api.UpdateTriage(ctx, id, body.Status, body.Severity, body.Note)
 		if err != nil {
 			if errors.Is(err, finding.ErrInvalidTriage) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
-			respondErr(c, http.StatusInternalServerError, err) // 发现不存在（pgx.ErrNoRows）收敛为 404
+			respondErr(c, http.StatusInternalServerError, err)
 			return
+		}
+		changes := audit.Diff(triageOf(before.Finding), triageOf(updated))
+		if len(changes) > 0 {
+			appendOpAudit(c, aud, audit.ActionFindingSet, "finding", id, gin.H{
+				"seq": before.Seq, "summary": audit.Preview(before.Summary), "changes": changes,
+			})
 		}
 		// 回传更新后的行（含后端权威 triaged_at + 覆盖后的 severity）——前端据此覆盖乐观值，消除时钟偏差。
 		// UpdateTriage 返回 Finding（不含来源与会话），这两列补零值即可（前端改处置不依赖它们）。
 		c.JSON(http.StatusOK, gin.H{"ok": true, "finding": findingJSON(finding.LedgerRow{Finding: updated})})
 	}
+}
+
+// triageView 是发现里人工处置涉及的三个字段：比较与审计只看它们。
+type triageView struct {
+	Status   string `json:"status"`
+	Severity string `json:"severity"`
+	Note     string `json:"note"`
+}
+
+func triageOf(f finding.Finding) triageView {
+	return triageView{Status: f.Status, Severity: f.Severity, Note: f.TriageNote}
 }
 
 // findingJSON 是 finding 响应的单一序列化点（列表 + PATCH 回传共用，防字段漂移）。

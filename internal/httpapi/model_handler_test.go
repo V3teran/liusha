@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,11 +67,12 @@ func (f *fakeModel) SetRetrievalModel(_ context.Context, p llmconfig.RetrievalPa
 	return r, nil
 }
 
-func (f *fakeModel) ClearRetrievalKey(context.Context) error {
+func (f *fakeModel) ClearRetrievalKey(context.Context) (bool, error) {
+	had := f.retrieval.HasKey()
 	f.retrieval.EncryptedAPIKey = nil
 	f.retrieval.APIKeyLast4 = ""
 	f.retrievalCleared = true
-	return nil
+	return had, nil
 }
 
 func fkErr() error { return &pgconn.PgError{Code: "23503", Message: "FK violation"} }
@@ -105,33 +107,51 @@ func (f *fakeModel) CreateProvider(_ context.Context, p llmconfig.ProviderParams
 		}
 	}
 	f.savedProvider = &p
-	return providerFromParams(p), nil
+	created := providerFromParams(p)
+	f.providers = append(f.providers, created)
+	return created, nil
 }
 func (f *fakeModel) UpdateProvider(_ context.Context, p llmconfig.ProviderParams) (llmconfig.Provider, error) {
 	if f.updateMissing {
 		return llmconfig.Provider{}, fmt.Errorf("update provider %q: %w", p.Code, pgxErrNoRows())
 	}
 	f.savedProvider = &p
-	return providerFromParams(p), nil
+	updated := providerFromParams(p)
+	for i, existing := range f.providers {
+		if existing.Code != p.Code {
+			continue
+		}
+		if p.KeepExistingKey { // 编辑未重填密钥：沿用已存的
+			updated.EncryptedAPIKey, updated.APIKeyLast4 = existing.EncryptedAPIKey, existing.APIKeyLast4
+		}
+		f.providers[i] = updated
+	}
+	return updated, nil
 }
 func providerFromParams(p llmconfig.ProviderParams) llmconfig.Provider {
 	return llmconfig.Provider{
 		Code: p.Code, Type: p.Type, BaseURL: p.BaseURL, DefaultModel: p.DefaultModel,
 		EncryptedAPIKey: p.EncryptedAPIKey, MaxTokens: p.MaxTokens, ReasoningEffort: p.ReasoningEffort,
 		SupportsTools: p.SupportsTools, SupportsVision: p.SupportsVision, ContextWindow: p.ContextWindow,
-		Description: p.Description, SortOrder: p.SortOrder, Enabled: p.Enabled,
+		DisplayName: p.DisplayName, Description: p.Description, SortOrder: p.SortOrder, Enabled: p.Enabled,
 		AuthScheme: p.AuthScheme, OutputLimitParam: p.OutputLimitParam, Concurrency: p.Concurrency,
 	}
 }
-func (f *fakeModel) DeleteProvider(_ context.Context, key string) error {
+func (f *fakeModel) DeleteProvider(_ context.Context, key string) (llmconfig.Provider, error) {
 	if f.fkOn["delete_provider"] {
-		return fkErr()
+		return llmconfig.Provider{}, fkErr()
 	}
 	if f.deleteMissing {
-		return fmt.Errorf("delete provider %q: %w", key, pgxErrNoRows())
+		return llmconfig.Provider{}, fmt.Errorf("delete provider %q: %w", key, pgxErrNoRows())
 	}
 	f.deleted = append(f.deleted, key)
-	return nil
+	for i, p := range f.providers {
+		if p.Code == key {
+			f.providers = slices.Delete(f.providers, i, i+1)
+			return p, nil
+		}
+	}
+	return llmconfig.Provider{Code: key}, nil
 }
 
 func (f *fakeModel) ListPoolMembers(_ context.Context) ([]llmconfig.PoolMember, error) {
@@ -149,11 +169,29 @@ func (f *fakeModel) SetPool(_ context.Context, role string, members []llmconfig.
 	for _, m := range members {
 		out = append(out, llmconfig.PoolMember{Role: role, ProviderCode: m.ProviderCode, Tier: m.Tier})
 	}
+	// 整份替换：这个角色原有的成员让位，别的角色不动
+	kept := f.poolMembers[:0:0]
+	for _, m := range f.poolMembers {
+		if m.Role != role {
+			kept = append(kept, m)
+		}
+	}
+	f.poolMembers = append(kept, out...)
 	return out, nil
 }
-func (f *fakeModel) ClearPool(_ context.Context, role string) error {
+func (f *fakeModel) ClearPool(_ context.Context, role string) ([]llmconfig.PoolMember, error) {
 	f.clearedPool = append(f.clearedPool, role)
-	return nil
+	var removed []llmconfig.PoolMember
+	kept := f.poolMembers[:0:0]
+	for _, m := range f.poolMembers {
+		if m.Role == role {
+			removed = append(removed, m)
+		} else {
+			kept = append(kept, m)
+		}
+	}
+	f.poolMembers = kept
+	return removed, nil
 }
 
 // fakeEncrypter 是 KeyEncrypter 的测试替身：不做真加密，只加前缀方便断言「确实经过加密路径」。
@@ -304,7 +342,7 @@ func TestSaveProvider_GeneratesCode(t *testing.T) {
 
 // TestSaveProvider_EditWithoutAPIKeyKeepsExisting：PUT 不带 api_key → KeepExistingKey，不清空已存密钥。
 func TestSaveProvider_EditWithoutAPIKeyKeepsExisting(t *testing.T) {
-	fm := &fakeModel{}
+	fm := &fakeModel{providers: []llmconfig.Provider{{Code: "deepseek", Type: "openai_chat_completions", BaseURL: "https://api.deepseek.com"}}}
 	srv := newTestServer(t, Deps{Models: fm, KeyEncrypter: fakeEncrypter{}})
 	defer srv.Close()
 
@@ -465,9 +503,10 @@ func TestProviderWriteSemantics(t *testing.T) {
 		want   int
 	}{
 		{"POST 重复 code", &fakeModel{providers: []llmconfig.Provider{{Code: "dup"}}}, "POST", "/api/models/providers", with(map[string]any{"code": "dup", "api_key": "k"}), 409},
-		{"PUT 不存在", &fakeModel{updateMissing: true}, "PUT", "/api/models/providers/ghost", valid, 404},
+		// 读得到、写的时候那一行已经不在了（读与写之间被删）：写这一步报不存在
+		{"PUT 不存在", &fakeModel{updateMissing: true, providers: []llmconfig.Provider{{Code: "ghost", BaseURL: "https://x"}}}, "PUT", "/api/models/providers/ghost", valid, 404},
 		{"PUT 体内 code 与路径不一致", &fakeModel{}, "PUT", "/api/models/providers/a", with(map[string]any{"code": "b"}), 400},
-		{"PUT 只带路径 code", &fakeModel{}, "PUT", "/api/models/providers/a", valid, 200},
+		{"PUT 只带路径 code", &fakeModel{providers: []llmconfig.Provider{{Code: "a", BaseURL: "https://x"}}}, "PUT", "/api/models/providers/a", valid, 200},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

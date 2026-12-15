@@ -3,6 +3,9 @@
 // 技能一张表：内置技能（出厂内容是种子，没改过的随版本更新）可修改名称、描述、正文、启用，
 // 可恢复出厂、删除；删除的内置技能升级时不再补回，可在「已删除的内置」里恢复。自建技能可增删改。
 // 同 code 只有一个，自建占用时内置版本被遮蔽。
+//
+// 操作审计：六个写操作成功后各落一条（Deps.OpAudit）。修改与恢复出厂记各字段写入前后的值，装配记
+// 装给了哪个智能体，生效值没变的不落；新建、删除、恢复内置记技能的身份（名称与说明、正文的预览）。
 package httpapi
 
 import (
@@ -13,6 +16,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/agent"
 	"github.com/V3teran/liusha/internal/allowlist"
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/configstore"
 	"github.com/V3teran/liusha/internal/override"
 	"github.com/V3teran/liusha/internal/skillstore"
@@ -25,7 +29,7 @@ type SkillAPI interface {
 	CreateSkill(ctx context.Context, sk skillstore.Skill) (skillstore.Skill, error)
 	PatchSkill(ctx context.Context, code string, changes override.Document) (skillstore.Skill, error)
 	ResetSkill(ctx context.Context, code string, fields ...string) (skillstore.Skill, error)
-	DeleteSkill(ctx context.Context, code string) error
+	DeleteSkill(ctx context.Context, code string) (skillstore.Skill, error)
 	DeletedSkills(ctx context.Context) ([]skillstore.Skill, error)
 	RestoreSkill(ctx context.Context, code string) (skillstore.Skill, error)
 
@@ -82,7 +86,7 @@ func getSkillHandler(api SkillAPI) gin.HandlerFunc {
 }
 
 // createSkillHandler 处理 POST /skills：新建自建技能。与内置或已有技能同名 → 409。
-func createSkillHandler(api SkillAPI) gin.HandlerFunc {
+func createSkillHandler(api SkillAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
 			Code        string `json:"code"`
@@ -103,13 +107,14 @@ func createSkillHandler(api SkillAPI) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionSkillSet, "skill", created.Code, skillMeta(created))
 		c.JSON(http.StatusCreated, skillJSON(created))
 	}
 }
 
 // patchSkillHandler 处理 PATCH /skills/:code。请求体只含改动的字段（name/description/body/enabled），
 // 内置与自建同一路径（内置技能改回与出厂相同即不算自定义）。
-func patchSkillHandler(api SkillAPI) gin.HandlerFunc {
+func patchSkillHandler(api SkillAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var changes override.Document
 		if err := c.ShouldBindJSON(&changes); err != nil {
@@ -120,56 +125,76 @@ func patchSkillHandler(api SkillAPI) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "没有要修改的字段"})
 			return
 		}
-		if _, err := api.PatchSkill(c.Request.Context(), c.Param("code"), changes); err != nil {
+		ctx, code := c.Request.Context(), c.Param("code")
+		before, err := api.SkillDetail(ctx, code)
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		respondSkillDetail(c, api, c.Param("code"))
+		after, err := api.PatchSkill(ctx, code, changes)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		auditChanges(c, aud, audit.ActionSkillSet, "skill", code, before.Skill, after)
+		respondSkillDetail(c, api, code)
 	}
 }
 
 // resetSkillHandler 处理 DELETE /skills/:code/overrides[/:field]：内置技能恢复出厂内容。
-func resetSkillHandler(api SkillAPI) gin.HandlerFunc {
+func resetSkillHandler(api SkillAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var fields []string
 		if f := c.Param("field"); f != "" {
 			fields = append(fields, f)
 		}
-		if _, err := api.ResetSkill(c.Request.Context(), c.Param("code"), fields...); err != nil {
+		ctx, code := c.Request.Context(), c.Param("code")
+		before, err := api.SkillDetail(ctx, code)
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		respondSkillDetail(c, api, c.Param("code"))
+		after, err := api.ResetSkill(ctx, code, fields...)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		auditChanges(c, aud, audit.ActionSkillReset, "skill", code, before.Skill, after)
+		respondSkillDetail(c, api, code)
 	}
 }
 
 // deleteSkillHandler 处理 DELETE /skills/:code：删除技能（同时清除各 agent 对它的引用）。
 // 内置技能记删除标记，可恢复。
-func deleteSkillHandler(api SkillAPI) gin.HandlerFunc {
+func deleteSkillHandler(api SkillAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if err := api.DeleteSkill(c.Request.Context(), c.Param("code")); err != nil {
+		deleted, err := api.DeleteSkill(c.Request.Context(), c.Param("code"))
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionSkillDelete, "skill", deleted.Code, skillMeta(deleted))
 		c.Status(http.StatusNoContent)
 	}
 }
 
 // restoreSkillHandler 处理 POST /skills/:code/restore：把删除的内置技能恢复成当前出厂内容。
 // 不是已删除的内置技能 → 404。
-func restoreSkillHandler(api SkillAPI) gin.HandlerFunc {
+func restoreSkillHandler(api SkillAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if _, err := api.RestoreSkill(c.Request.Context(), c.Param("code")); err != nil {
+		restored, err := api.RestoreSkill(c.Request.Context(), c.Param("code"))
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionSkillRestore, "skill", restored.Code, skillMeta(restored))
 		respondSkillDetail(c, api, c.Param("code"))
 	}
 }
 
 // assignSkillHandler 处理 PUT /skills/:code/agents/:agentCode {involved}：把技能装配到
 // 某 agent 或从其卸载（记录为该 agent 技能名单的单项勾选或取消）。
-func assignSkillHandler(api SkillAPI) gin.HandlerFunc {
+func assignSkillHandler(api SkillAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		involved, ok := bindInvolved(c)
 		if !ok {
@@ -181,12 +206,28 @@ func assignSkillHandler(api SkillAPI) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		if _, err := api.ToggleAgent(ctx, agentCode, agent.FieldSkills, code, involved); err != nil {
+		before, err := agentOf(ctx, api.Agents, agentCode)
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		after, err := api.ToggleAgent(ctx, agentCode, agent.FieldSkills, code, involved)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		auditAssignment(c, aud, audit.ActionSkillAssign, "skill", code, agentCode, before, after, involved)
 		c.JSON(http.StatusOK, gin.H{"agent_code": agentCode, "involved": involved})
 	}
+}
+
+// skillMeta 是一个技能在审计详情里的身份（见 contentMeta），外加它归属的知识域。
+func skillMeta(sk skillstore.Skill) gin.H {
+	meta := contentMeta(sk.Name, sk.Description, sk.Body, sk.IsBuiltin, sk.Enabled)
+	if sk.Category != "" {
+		meta["category"] = sk.Category
+	}
+	return meta
 }
 
 func respondSkillDetail(c *gin.Context, api SkillAPI, code string) {

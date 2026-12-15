@@ -195,15 +195,16 @@ func (s *Store) updateIf(ctx context.Context, id string, seen time.Time, f field
 	return nil
 }
 
-func (s *Store) delete(ctx context.Context, id string) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM corpus WHERE id = $1`, id)
+// delete 删除一条知识，返回被删的那一条（审计要记下删的是哪一个）；不存在返回 ErrNotFound。
+func (s *Store) delete(ctx context.Context, id string) (Entry, error) {
+	e, err := scanEntry(s.pool.QueryRow(ctx, `DELETE FROM corpus c WHERE c.id = $1 RETURNING `+entryCols, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Entry{}, fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
 	if err != nil {
-		return fmt.Errorf("删除知识条目: %w", err)
+		return Entry{}, fmt.Errorf("删除知识条目: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%w: %w", ErrNotFound, pgx.ErrNoRows)
-	}
-	return nil
+	return e, nil
 }
 
 // confirm 记下 taskID 印证了条目（幂等）。

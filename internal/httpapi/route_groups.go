@@ -30,9 +30,9 @@ func registerWorkspaceRoutes(r gin.IRouter, d Deps) {
 	r.GET("/workspaces/tree", getWorkspaceTreeHandler(d.Workspaces, d.WorkspaceLabels))
 	r.GET("/workspaces/raw", getWorkspaceRawHandler(d.Workspaces))
 	r.GET("/workspaces/content", getWorkspaceFileHandler(d.Workspaces))
-	r.PUT("/workspaces/content", putWorkspaceFileHandler(d.Workspaces))
-	r.POST("/workspaces/content", postWorkspaceFileHandler(d.Workspaces))
-	r.DELETE("/workspaces", deleteWorkspacePathHandler(d.Workspaces))
+	r.PUT("/workspaces/content", putWorkspaceFileHandler(d.Workspaces, d.OpAudit, d.WorkspaceLabels))
+	r.POST("/workspaces/content", postWorkspaceFileHandler(d.Workspaces, d.OpAudit, d.WorkspaceLabels))
+	r.DELETE("/workspaces", deleteWorkspacePathHandler(d.Workspaces, d.OpAudit, d.WorkspaceLabels))
 }
 
 // registerFindingsRoutes 注册漏洞管理路由
@@ -46,7 +46,7 @@ func registerFindingsRoutes(r gin.IRouter, d Deps) {
 	r.GET("/findings/tasks", findingTaskFacetsHandler(d.Findings))
 	r.GET("/findings/classes", findingClassFacetsHandler(d.Findings))
 	r.GET("/findings/:id", uuidID, getFindingHandler(d.Findings))
-	r.PATCH("/findings/:id/status", uuidID, updateFindingStatusHandler(d.Findings))
+	r.PATCH("/findings/:id/status", uuidID, updateFindingStatusHandler(d.Findings, d.OpAudit))
 }
 
 // registerModelCallRoutes 注册模型调用记录路由
@@ -70,9 +70,9 @@ func registerAgentConfigRoutes(r gin.IRouter, d Deps) {
 	// 四个固定角色以 code 寻址：只读、自定义与恢复出厂，不增删。
 	r.GET("/agents", listAgentsHandler(d.ConfigStore))
 	r.GET("/agents/:code", getAgentHandler(d.ConfigStore))
-	r.PATCH("/agents/:code", patchAgentHandler(d.ConfigStore))
-	r.DELETE("/agents/:code/overrides", resetAgentHandler(d.ConfigStore))
-	r.DELETE("/agents/:code/overrides/:field", resetAgentHandler(d.ConfigStore))
+	r.PATCH("/agents/:code", patchAgentHandler(d.ConfigStore, d.OpAudit))
+	r.DELETE("/agents/:code/overrides", resetAgentHandler(d.ConfigStore, d.OpAudit))
+	r.DELETE("/agents/:code/overrides/:field", resetAgentHandler(d.ConfigStore, d.OpAudit))
 }
 
 // registerScenarioRoutes 注册场景路由
@@ -81,13 +81,13 @@ func registerScenarioRoutes(r gin.IRouter, d Deps) {
 		return
 	}
 	r.GET("/scenarios", listScenariosHandler(d.ScenarioStore))
-	r.POST("/scenarios", createScenarioHandler(d.ScenarioStore))
+	r.POST("/scenarios", createScenarioHandler(d.ScenarioStore, d.OpAudit))
 	r.GET("/scenarios/:code", getScenarioHandler(d.ScenarioStore))
-	r.PATCH("/scenarios/:code", patchScenarioHandler(d.ScenarioStore))
-	r.DELETE("/scenarios/:code", deleteScenarioHandler(d.ScenarioStore))
-	r.POST("/scenarios/:code/restore", restoreScenarioHandler(d.ScenarioStore))
-	r.DELETE("/scenarios/:code/overrides", resetScenarioHandler(d.ScenarioStore))
-	r.DELETE("/scenarios/:code/overrides/:field", resetScenarioHandler(d.ScenarioStore))
+	r.PATCH("/scenarios/:code", patchScenarioHandler(d.ScenarioStore, d.OpAudit))
+	r.DELETE("/scenarios/:code", deleteScenarioHandler(d.ScenarioStore, d.OpAudit))
+	r.POST("/scenarios/:code/restore", restoreScenarioHandler(d.ScenarioStore, d.OpAudit))
+	r.DELETE("/scenarios/:code/overrides", resetScenarioHandler(d.ScenarioStore, d.OpAudit))
+	r.DELETE("/scenarios/:code/overrides/:field", resetScenarioHandler(d.ScenarioStore, d.OpAudit))
 }
 
 // registerSkillRoutes 注册技能/知识库路由
@@ -97,14 +97,14 @@ func registerSkillRoutes(r gin.IRouter, d Deps) {
 	}
 	// 内置技能：自定义与恢复出厂；自建技能：增删改。
 	r.GET("/skills", listSkillsHandler(d.SkillStore))
-	r.POST("/skills", createSkillHandler(d.SkillStore))
+	r.POST("/skills", createSkillHandler(d.SkillStore, d.OpAudit))
 	r.GET("/skills/:code", getSkillHandler(d.SkillStore))
-	r.PATCH("/skills/:code", patchSkillHandler(d.SkillStore))
-	r.DELETE("/skills/:code", deleteSkillHandler(d.SkillStore))
-	r.POST("/skills/:code/restore", restoreSkillHandler(d.SkillStore))
-	r.DELETE("/skills/:code/overrides", resetSkillHandler(d.SkillStore))
-	r.DELETE("/skills/:code/overrides/:field", resetSkillHandler(d.SkillStore))
-	r.PUT("/skills/:code/agents/:agentCode", assignSkillHandler(d.SkillStore))
+	r.PATCH("/skills/:code", patchSkillHandler(d.SkillStore, d.OpAudit))
+	r.DELETE("/skills/:code", deleteSkillHandler(d.SkillStore, d.OpAudit))
+	r.POST("/skills/:code/restore", restoreSkillHandler(d.SkillStore, d.OpAudit))
+	r.DELETE("/skills/:code/overrides", resetSkillHandler(d.SkillStore, d.OpAudit))
+	r.DELETE("/skills/:code/overrides/:field", resetSkillHandler(d.SkillStore, d.OpAudit))
+	r.PUT("/skills/:code/agents/:agentCode", assignSkillHandler(d.SkillStore, d.OpAudit))
 }
 
 // registerExplorationGraphRoutes 注册探索图路由：探索图属于任务，挂在任务之下。
@@ -124,25 +124,25 @@ func registerTasksRoutes(r gin.IRouter, d Deps) {
 		r.GET("/tasks/:id", uuidID, getTaskHandler(d.Tasks))
 	}
 	if d.TaskDispatch != nil {
-		r.POST("/tasks", createTasksHandler(d.TaskDispatch))
+		r.POST("/tasks", createTasksHandler(d.TaskDispatch, d.OpAudit))
 	}
 	if d.LiveRuns != nil && d.TaskReader != nil {
 		r.GET("/tasks/:id/run", uuidID, getTaskRunHandler(d.TaskReader, d.LiveRuns))
 	}
 	if d.TaskControl != nil {
-		r.POST("/tasks/:id/control", uuidID, taskControlHandler(d.TaskControl, d.TaskAudit))
+		r.POST("/tasks/:id/control", uuidID, taskControlHandler(d.TaskControl, d.OpAudit))
 	}
 	if d.TaskSteering != nil {
 		if d.Tasks != nil {
-			r.PATCH("/tasks/:id", uuidID, patchTaskHandler(d.TaskSteering, d.Tasks))
+			r.PATCH("/tasks/:id", uuidID, patchTaskHandler(d.TaskSteering, d.Tasks, d.OpAudit))
 		}
-		r.POST("/tasks/:id/actions", uuidID, assignActionHandler(d.TaskSteering))
-		r.POST("/tasks/:id/actions/:action_id/reject", uuidID, requireUUIDParam("action_id"), rejectActionHandler(d.TaskSteering))
+		r.POST("/tasks/:id/actions", uuidID, assignActionHandler(d.TaskSteering, d.OpAudit))
+		r.POST("/tasks/:id/actions/:action_id/reject", uuidID, requireUUIDParam("action_id"), rejectActionHandler(d.TaskSteering, d.OpAudit))
 	}
 	if d.Schedules != nil {
 		r.GET("/schedules", listSchedulesHandler(d.Schedules))
-		r.PATCH("/schedules/:id", uuidID, patchScheduleHandler(d.Schedules))
-		r.DELETE("/schedules/:id", uuidID, deleteScheduleHandler(d.Schedules))
+		r.PATCH("/schedules/:id", uuidID, patchScheduleHandler(d.Schedules, d.OpAudit))
+		r.DELETE("/schedules/:id", uuidID, deleteScheduleHandler(d.Schedules, d.OpAudit))
 	}
 }
 
@@ -193,7 +193,7 @@ func registerToolCatalogRoutes(r gin.IRouter, d Deps) {
 	// 工具目录（只读检索）+ 工具↔智能体装配（读写下沉后端，单一权威）
 	r.GET("/tools", listToolsHandler(d.ToolCatalog, d.SandboxInventory, d.SearchServices))
 	r.GET("/tools/:name", getToolHandler(d.ToolCatalog, d.ConfigStore, d.SandboxInventory, d.SearchServices))
-	r.PUT("/tools/:name/agents/:code", assignToolHandler(d.ToolCatalog, d.ConfigStore))
+	r.PUT("/tools/:name/agents/:code", assignToolHandler(d.ToolCatalog, d.ConfigStore, d.OpAudit))
 }
 
 // registerModelsRoutes 注册 LLM 模型配置路由
@@ -206,25 +206,26 @@ func registerModelsRoutes(r gin.IRouter, d Deps) {
 	r.GET("/models/providers", listProvidersHandler(d.Models))
 	r.GET("/models/providers/:code", getProviderHandler(d.Models))
 
+	// 写操作成功后都落操作审计（密钥换了、带密钥的请求被指到别的地址，事后要查得到是谁做的）。
 	// 保存路径必须能加密明文 API Key 才开
 	if d.KeyEncrypter != nil {
-		r.POST("/models/providers", createProviderHandler(d.Models, d.KeyEncrypter, d.AccountPeers))
-		r.PUT("/models/providers/:code", updateProviderHandler(d.Models, d.KeyEncrypter, d.AccountPeers))
+		r.POST("/models/providers", createProviderHandler(d.Models, d.KeyEncrypter, d.AccountPeers, d.OpAudit))
+		r.PUT("/models/providers/:code", updateProviderHandler(d.Models, d.KeyEncrypter, d.AccountPeers, d.OpAudit))
 	}
 
-	r.DELETE("/models/providers/:code", deleteProviderHandler(d.Models))
+	r.DELETE("/models/providers/:code", deleteProviderHandler(d.Models, d.OpAudit))
 
 	// 模型池（角色 → 有序成员）：整份读写，行内不提供逐条增删——顺位是一份完整次序
 	r.GET("/models/pools", listPoolsHandler(d.Models))
-	r.PUT("/models/pools/:role", savePoolHandler(d.Models))
-	r.DELETE("/models/pools/:role", clearPoolHandler(d.Models))
+	r.PUT("/models/pools/:role", savePoolHandler(d.Models, d.OpAudit))
+	r.DELETE("/models/pools/:role", clearPoolHandler(d.Models, d.OpAudit))
 
 	// 检索模型配置（单行；保存路径同样必须能加密明文密钥才开）
 	r.GET("/models/retrieval", getRetrievalHandler(d.Models))
 	// 只清密钥，地址与模型名保留：所以是 key 这个子资源，不是整个检索模型配置
-	r.DELETE("/models/retrieval/key", clearRetrievalKeyHandler(d.Models))
+	r.DELETE("/models/retrieval/key", clearRetrievalKeyHandler(d.Models, d.OpAudit))
 	if d.KeyEncrypter != nil {
-		r.PUT("/models/retrieval", saveRetrievalHandler(d.Models, d.KeyEncrypter, d.RetrievalModelIndex))
+		r.PUT("/models/retrieval", saveRetrievalHandler(d.Models, d.KeyEncrypter, d.RetrievalModelIndex, d.OpAudit))
 	}
 
 	// provider 实测（不落库）：测试连接、拉取模型列表
@@ -244,9 +245,9 @@ func registerSettingsRoutes(r gin.IRouter, d Deps) {
 	}
 	// 路由段即分组取值：compaction / runtime / proxy_filter。
 	r.GET("/settings/:group", getSettingsHandler(d.Settings))
-	r.PATCH("/settings/:group", patchSettingsHandler(d.Settings))
-	r.DELETE("/settings/:group/overrides", resetSettingsHandler(d.Settings))
-	r.DELETE("/settings/:group/overrides/:field", resetSettingsHandler(d.Settings))
+	r.PATCH("/settings/:group", patchSettingsHandler(d.Settings, d.OpAudit))
+	r.DELETE("/settings/:group/overrides", resetSettingsHandler(d.Settings, d.OpAudit))
+	r.DELETE("/settings/:group/overrides/:field", resetSettingsHandler(d.Settings, d.OpAudit))
 }
 
 // registerChatRoutes 注册聊天路由
@@ -282,7 +283,7 @@ func registerConversationRoutes(r gin.IRouter, d Deps) {
 	}
 
 	if d.Deleter != nil {
-		r.DELETE("/conversations/:id", uuidID, deleteConversationHandler(d.Deleter))
+		r.DELETE("/conversations/:id", uuidID, deleteConversationHandler(d.Deleter, d.OpAudit))
 	}
 
 	if d.Renamer != nil {

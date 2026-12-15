@@ -60,8 +60,13 @@ func TestScenarios_CustomLifecycleAndConflicts(t *testing.T) {
 	if _, err := s.ResetScenario(ctx, "audit"); !errors.Is(err, scenariostore.ErrCustom) {
 		t.Fatalf("自建场景没有出厂可恢复: %v", err)
 	}
-	if err := s.DeleteScenario(ctx, "audit"); err != nil {
+	// 删除返回被删的那一条（审计靠它记下删的是哪一个）
+	deleted, err := s.DeleteScenario(ctx, "audit")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if deleted.Code != "audit" || deleted.Name != "代码审计" || deleted.Body != "审计要点" || deleted.Enabled || deleted.IsBuiltin {
+		t.Fatalf("删除应返回被删的自建场景（停用状态与正文都在）: %+v", deleted)
 	}
 	if _, err := s.Scenario(ctx, "audit"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("删除后应不存在: %v", err)
@@ -109,13 +114,13 @@ func TestScenarios_ScheduleReferenceGuards(t *testing.T) {
 	if _, err := schedules.SetEnabled(ctx, sched.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteScenario(ctx, "audit"); !errors.Is(err, scenariostore.ErrInUse) || !strings.Contains(err.Error(), "每日审计") {
+	if _, err := s.DeleteScenario(ctx, "audit"); !errors.Is(err, scenariostore.ErrInUse) || !strings.Contains(err.Error(), "每日审计") {
 		t.Fatalf("被（停用中的）模板引用时不可删除，错误应列出模板: %v", err)
 	}
 	if _, err := s.PatchScenario(ctx, "audit", override.Document{"enabled": mustJSON2(false)}); !errors.Is(err, scenariostore.ErrInUse) {
 		t.Fatalf("被模板引用时不可停用: %v", err)
 	}
-	if err := schedules.Delete(ctx, sched.ID); err != nil {
+	if _, err := schedules.Delete(ctx, sched.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.PatchScenario(ctx, "audit", override.Document{"enabled": mustJSON2(false)}); err != nil {
@@ -173,7 +178,7 @@ func TestScenarios_TaskSnapshotSurvivesEditAndDelete(t *testing.T) {
 	if _, err := s.PatchScenario(ctx, "audit", override.Document{"body": mustJSON("新正文")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteScenario(ctx, "audit"); err != nil {
+	if _, err := s.DeleteScenario(ctx, "audit"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := tasks.GetByID(ctx, tk.ID)
@@ -227,8 +232,12 @@ func TestScenarios_DeleteBuiltinSurvivesSyncAndRestores(t *testing.T) {
 	if _, err := s.PatchScenario(ctx, "ctf", override.Document{"body": mustJSON("我改过的")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteScenario(ctx, "ctf"); err != nil {
+	removed, err := s.DeleteScenario(ctx, "ctf")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if removed.Code != "ctf" || removed.Name != ctf.Name || removed.Body != "我改过的" || !removed.IsBuiltin {
+		t.Fatalf("删除应返回被删的内置场景（改过的内容也在）: %+v", removed)
 	}
 	if _, err := s.Scenario(ctx, "ctf"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("删除后不应再列出: %v", err)
@@ -271,7 +280,7 @@ func TestScenarios_DefaultUnavailableMeansNone(t *testing.T) {
 	if def, err := s.DefaultScenario(ctx); err != nil || def != nil {
 		t.Fatalf("停用后缺省应为无场景: %+v %v", def, err)
 	}
-	if err := s.DeleteScenario(ctx, scenariostore.DefaultCode); err != nil {
+	if _, err := s.DeleteScenario(ctx, scenariostore.DefaultCode); err != nil {
 		t.Fatalf("缺省场景可删除: %v", err)
 	}
 	if def, err := s.DefaultScenario(ctx); err != nil || def != nil {

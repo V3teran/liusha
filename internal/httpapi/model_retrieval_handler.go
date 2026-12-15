@@ -6,6 +6,9 @@
 // 机制），前端直填明文仅在本次请求内持有。未配置密钥时知识库只做字面检索，对话与任务不受
 // 影响。保存后立即补齐向量，不等周期巡检：每条向量记着算它的模型，换了向量模型，旧模型的向量
 // 即不参与召回、按待补齐处理（不同模型的向量不可混用），保存这一步就是切换。
+//
+// 操作审计：保存与清除密钥成功后各落一条（Deps.OpAudit），详情里只有生效的地址、模型名与
+// 密钥的情形，密钥本身与它的尾号不进审计。
 
 package httpapi
 
@@ -17,9 +20,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/embedding"
 	"github.com/V3teran/liusha/internal/llmconfig"
 )
+
+// retrievalTargetID 是检索模型配置在操作审计里的目标编号：它只有一行，全体任务共用，没有编号
+// 可记。
+const retrievalTargetID = "default"
 
 // 检索模型诊断步骤（按依赖顺序渲染：重排在向量之后——先确认密钥能换向量，再看重排）。
 const (
@@ -80,7 +88,7 @@ func getRetrievalHandler(api ModelAPI) gin.HandlerFunc {
 
 // saveRetrievalHandler 处理 PUT /models/retrieval：保存配置与密钥（保存不强制先测试通过，
 // 与 provider 一致），随即补齐向量。
-func saveRetrievalHandler(api ModelAPI, enc KeyEncrypter, index RetrievalModelIndex) gin.HandlerFunc {
+func saveRetrievalHandler(api ModelAPI, enc KeyEncrypter, index RetrievalModelIndex, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b retrievalBody
 		if err := c.ShouldBindJSON(&b); err != nil {
@@ -114,6 +122,8 @@ func saveRetrievalHandler(api ModelAPI, enc KeyEncrypter, index RetrievalModelIn
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionRetrievalModelSet, "retrieval_model", retrievalTargetID,
+			retrievalAuditMeta(row, keyStateOf(b.APIKey != "", false, row.HasKey())))
 		if index != nil {
 			index.KickVectorBackfill()
 		}
@@ -122,12 +132,16 @@ func saveRetrievalHandler(api ModelAPI, enc KeyEncrypter, index RetrievalModelIn
 }
 
 // clearRetrievalKeyHandler 处理 DELETE /models/retrieval/key：只清除密钥（幂等），保留地址与
-// 模型名的自定义。知识库回到字面检索；重配密钥即恢复。
-func clearRetrievalKeyHandler(api ModelAPI) gin.HandlerFunc {
+// 模型名的自定义。知识库回到字面检索；重配密钥即恢复。本就没有密钥时什么都没发生，不落审计。
+func clearRetrievalKeyHandler(api ModelAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if err := api.ClearRetrievalKey(c.Request.Context()); err != nil {
+		cleared, err := api.ClearRetrievalKey(c.Request.Context())
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
+		}
+		if cleared {
+			appendOpAudit(c, aud, audit.ActionRetrievalModelKeyClear, "retrieval_model", retrievalTargetID, nil)
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
@@ -166,25 +180,41 @@ func diagnoseRetrievalHandler(api ModelAPI, d RetrievalDiagnoser) gin.HandlerFun
 	}
 }
 
-// effectiveEmbeddingModel 是向量模型名的生效值（空 = 出厂默认）。
-func effectiveEmbeddingModel(r llmconfig.RetrievalModel) string {
-	if r.EmbeddingModel == "" {
-		return embedding.EmbeddingModelName
+// retrievalBase 是检索模型配置生效的服务地址（空 = 出厂默认）。
+func retrievalBase(r llmconfig.RetrievalModel) string {
+	if r.BaseURL != "" {
+		return r.BaseURL
 	}
-	return r.EmbeddingModel
+	return embedding.DefaultBaseURL
+}
+
+// effectiveRetrieval 是检索模型配置的生效值（空字段落出厂默认）：响应与操作审计同一口径。
+func effectiveRetrieval(r llmconfig.RetrievalModel) (baseURL, embeddingModel, rerankModel string) {
+	baseURL, embeddingModel, rerankModel = retrievalBase(r), r.EmbeddingModel, r.RerankModel
+	if baseURL == "" {
+		baseURL = embedding.DefaultBaseURL
+	}
+	if embeddingModel == "" {
+		embeddingModel = embedding.EmbeddingModelName
+	}
+	if rerankModel == "" {
+		rerankModel = embedding.RerankModelName
+	}
+	return baseURL, embeddingModel, rerankModel
+}
+
+// retrievalAuditMeta 是检索模型配置的保存在审计详情里的内容：生效的地址与模型名、密钥的情形。
+func retrievalAuditMeta(r llmconfig.RetrievalModel, keyState string) gin.H {
+	baseURL, embeddingModel, rerankModel := effectiveRetrieval(r)
+	meta := gin.H{"embedding_model": embeddingModel, "rerank_model": rerankModel, "key_state": keyState}
+	putURL(meta, "base_url", baseURL)
+	return meta
 }
 
 // retrievalJSON 是检索模型配置响应的单一序列化点：生效配置（空字段落出厂默认）+
 // 密钥状态。updated_at 仅在有过保存时给出。
 func retrievalJSON(r llmconfig.RetrievalModel) gin.H {
-	baseURL := r.BaseURL
-	if baseURL == "" {
-		baseURL = embedding.DefaultBaseURL
-	}
-	embedModel, rerankModel := effectiveEmbeddingModel(r), r.RerankModel
-	if rerankModel == "" {
-		rerankModel = embedding.RerankModelName
-	}
+	baseURL, embedModel, rerankModel := effectiveRetrieval(r)
 	var updatedAt any
 	if !r.UpdatedAt.IsZero() {
 		updatedAt = r.UpdatedAt

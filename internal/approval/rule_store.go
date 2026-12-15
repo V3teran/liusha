@@ -53,16 +53,19 @@ const (
 		SELECT c FROM unnest($1::text[]) AS c
 		 WHERE NOT EXISTS (SELECT 1 FROM scenario WHERE code = c AND deleted_at IS NULL)
 		 ORDER BY c`
-	// 自建的规则直接删除，出厂的留删除标记（同步据它不补回）；结果行数即删掉的条数
+	// 自建的规则直接删除，出厂的留删除标记（同步据它不补回）；返回被删的各行（审计要记下删的是哪一条）
 	sqlDeleteRules = `
-		WITH gone AS (DELETE FROM approval_rule WHERE id = ANY($1::uuid[]) AND NOT is_builtin RETURNING id),
+		WITH gone AS (DELETE FROM approval_rule WHERE id = ANY($1::uuid[]) AND NOT is_builtin
+		              RETURNING id, seq, code, name, description, body, scenarios, enabled, is_builtin, seed_hash, deleted_at IS NOT NULL, created_at, updated_at),
 		     marked AS (UPDATE approval_rule SET deleted_at = now(), updated_at = now()
-		                 WHERE id = ANY($1::uuid[]) AND is_builtin AND deleted_at IS NULL RETURNING id)
-		SELECT id FROM gone UNION ALL SELECT id FROM marked`
-	// 只改启停与要设的不同的行（被删除的不改）：结果行数即实际改动的条数
+		                 WHERE id = ANY($1::uuid[]) AND is_builtin AND deleted_at IS NULL
+		                 RETURNING id, seq, code, name, description, body, scenarios, enabled, is_builtin, seed_hash, deleted_at IS NOT NULL, created_at, updated_at)
+		SELECT * FROM gone UNION ALL SELECT * FROM marked ORDER BY seq`
+	// 只改启停与要设的不同的行（被删除的不改）；返回改过的各行（审计要记下改的是哪一条）
 	sqlSetRulesEnabled = `
 		UPDATE approval_rule SET enabled = $2, updated_at = now()
-		 WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL AND enabled <> $2`
+		 WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL AND enabled <> $2
+		 RETURNING id, seq, code, name, description, body, scenarios, enabled, is_builtin, seed_hash, deleted_at IS NOT NULL, created_at, updated_at`
 	sqlRulesOfScenario = `SELECT name FROM approval_rule WHERE $1 = ANY(scenarios) AND deleted_at IS NULL ORDER BY seq`
 )
 
@@ -165,37 +168,52 @@ func (s *RuleStore) missingScenarios(ctx context.Context, codes []string) error 
 	return fmt.Errorf("%w：场景 %s 不存在", ErrInvalid, strings.Join(missing, "、"))
 }
 
-// Delete 删除一条规则：自建的直接删除，出厂的留删除标记（同步不补回，可恢复）。不存在或已被
-// 删除返回 ErrRuleNotFound。已发起的审批保留申请时的规则名称快照。
-func (s *RuleStore) Delete(ctx context.Context, id string) error {
-	n, err := s.DeleteMany(ctx, []string{id})
+// Delete 删除一条规则，返回被删的那一条：自建的直接删除，出厂的留删除标记（同步不补回，可恢复）。
+// 不存在或已被删除返回 ErrRuleNotFound。已发起的审批保留申请时的规则名称快照。
+func (s *RuleStore) Delete(ctx context.Context, id string) (Rule, error) {
+	deleted, err := s.DeleteMany(ctx, []string{id})
 	if err != nil {
-		return err
+		return Rule{}, err
 	}
-	if n == 0 {
-		return ErrRuleNotFound
+	if len(deleted) == 0 {
+		return Rule{}, ErrRuleNotFound
 	}
-	return nil
+	return deleted[0], nil
 }
 
-// DeleteMany 一次删除多条规则（一条语句），口径同 Delete；返回实际删掉的条数（不存在或已被删除的
-// 不计）。
-func (s *RuleStore) DeleteMany(ctx context.Context, ids []string) (int, error) {
-	tag, err := s.pool.Exec(ctx, sqlDeleteRules, ids)
+// DeleteMany 一次删除多条规则（一条语句），口径同 Delete；返回实际删掉的各条（不存在或已被删除的
+// 不计），按编号排。
+func (s *RuleStore) DeleteMany(ctx context.Context, ids []string) ([]Rule, error) {
+	rows, err := s.pool.Query(ctx, sqlDeleteRules, ids)
 	if err != nil {
-		return 0, fmt.Errorf("删除审批规则: %w", err)
+		return nil, fmt.Errorf("删除审批规则: %w", err)
 	}
-	return int(tag.RowsAffected()), nil
+	defer rows.Close()
+	return collectRules(rows)
 }
 
-// SetEnabled 一次启用或停用多条规则（一条语句）；返回实际改动的条数（被删除的、已经是这个状态的
-// 不计）。合计上限由调用方按改完之后的样子先核对。
-func (s *RuleStore) SetEnabled(ctx context.Context, ids []string, enabled bool) (int, error) {
-	tag, err := s.pool.Exec(ctx, sqlSetRulesEnabled, ids, enabled)
+// SetEnabled 一次启用或停用多条规则（一条语句）；返回实际改动的各条，带着改完之后的启停（被删除
+// 的、已经是这个状态的不计）。合计上限由调用方按改完之后的样子先核对。
+func (s *RuleStore) SetEnabled(ctx context.Context, ids []string, enabled bool) ([]Rule, error) {
+	rows, err := s.pool.Query(ctx, sqlSetRulesEnabled, ids, enabled)
 	if err != nil {
-		return 0, fmt.Errorf("改审批规则的启停: %w", err)
+		return nil, fmt.Errorf("改审批规则的启停: %w", err)
 	}
-	return int(tag.RowsAffected()), nil
+	defer rows.Close()
+	return collectRules(rows)
+}
+
+// collectRules 把一条语句返回的各行读成规则；没有一行时是空切片。
+func collectRules(rows pgx.Rows) ([]Rule, error) {
+	out := []Rule{}
+	for rows.Next() {
+		r, err := scanRule(rows)
+		if err != nil {
+			return nil, fmt.Errorf("读取审批规则: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // ruleTable 是出厂规则同步的表描述：触发条件存在 body 列（JSON 文本，见 triggersBody）。出厂规则

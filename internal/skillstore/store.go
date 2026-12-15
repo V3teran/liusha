@@ -95,20 +95,19 @@ func (s *Store) Update(ctx context.Context, code string, fn func(Record) (Conten
 	return updated, err
 }
 
-// Delete 在调用方事务内删除技能（与清理各 agent 的引用原子落定）：自建技能删行；内置技能记
-// 删除标记，出厂同步不再补回。不存在（含已删除）返回 pgx.ErrNoRows。
-func (s *Store) Delete(ctx context.Context, tx pgx.Tx, code string) error {
-	tag, err := tx.Exec(ctx, "DELETE FROM skill WHERE code=$1 AND NOT is_builtin", code)
-	if err == nil && tag.RowsAffected() == 0 {
-		tag, err = tx.Exec(ctx, "UPDATE skill SET deleted_at=now(), updated_at=now() WHERE code=$1 AND is_builtin AND deleted_at IS NULL", code)
+// Delete 在调用方事务内删除技能（与清理各 agent 的引用原子落定），返回被删的那一行（审计要记下
+// 删的是哪一个）：自建技能删行；内置技能记删除标记，出厂同步不再补回。不存在（含已删除）返回
+// pgx.ErrNoRows。
+func (s *Store) Delete(ctx context.Context, tx pgx.Tx, code string) (Record, error) {
+	deleted, err := scan(tx.QueryRow(ctx, "DELETE FROM skill WHERE code=$1 AND NOT is_builtin RETURNING "+cols, code))
+	if errors.Is(err, pgx.ErrNoRows) {
+		deleted, err = scan(tx.QueryRow(ctx,
+			"UPDATE skill SET deleted_at=now(), updated_at=now() WHERE code=$1 AND is_builtin AND deleted_at IS NULL RETURNING "+cols, code))
 	}
 	if err != nil {
-		return fmt.Errorf("删除技能 %s: %w", code, err)
+		return Record{}, fmt.Errorf("删除技能 %s: %w", code, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("技能 %s: %w", code, pgx.ErrNoRows)
-	}
-	return nil
+	return deleted, nil
 }
 
 // Restore 把用户删除的内置技能恢复成当前出厂内容（启用）。不是已删除的内置技能、或出厂已下线

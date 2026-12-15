@@ -177,6 +177,8 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 	})
 
 	creds := credential.NewRedis(rdb)
+	// 操作审计：任务收尾时回收会话身份（runner）、代理捕获流量自动建任务（ingestor）写同一个出口
+	opAudit := audit.NewStore(pool)
 	// 沙盒池：任务钉在其中一台，开跑时按任务所属的那台取客户端
 	sandboxPool := sandbox.NewPool(cfg.Sandboxes, cfg.Sandbox.Token)
 	h := &runner.Handler{
@@ -199,7 +201,7 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		Logger:         logger,
 		Router:         router,
 		Creds:          creds,
-		Audit:          audit.NewStore(pool),
+		Audit:          opAudit,
 		ToolCalls:      st.toolCalls,
 		Skills:         skill.NewStoreReader(cfgStore),
 		ToolsManifest:  toolManifest,
@@ -234,6 +236,7 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		Publisher:     convstream.NewPublisher(rdb),
 		Scenarios:     cfgStore,
 		Enqueuer:      wc,
+		Audit:         opAudit,
 		Logger:        logger,
 	})
 	if err != nil {

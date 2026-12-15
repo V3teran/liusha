@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/V3teran/liusha/internal/agentrun"
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/convstream"
 	"github.com/V3teran/liusha/internal/dbtest"
@@ -54,7 +55,7 @@ func newSteeringFixture(t *testing.T) steeringFixture {
 	graph := explorationgraph.NewStore(pool)
 	return steeringFixture{
 		svc: &Service{DB: pool, Tasks: tasks, Conversations: conversations, Publisher: convstream.NewPublisher(rdb),
-			AgentRuns: agentrun.NewStore(pool), Enq: enq, Approvals: graph},
+			AgentRuns: agentrun.NewStore(pool), Enq: enq, Approvals: graph, Audit: audit.NewStore(pool)},
 		graph:  graph,
 		taskID: tk.ID,
 		convID: conv.ID,
@@ -111,8 +112,9 @@ func TestAdjustGoal(t *testing.T) {
 	assigned := f.action(t, explorationgraph.StateOpen, explorationgraph.SourceUser)
 	running := f.action(t, explorationgraph.StateRunning, explorationgraph.SourcePlanner)
 
-	require.NoError(t, f.svc.AdjustGoal(ctx, f.taskID, "改测 http://b.test 的注册页"))
-
+	adjusted, err := f.svc.AdjustGoal(ctx, f.taskID, "改测 http://b.test 的注册页")
+	require.NoError(t, err)
+	require.True(t, adjusted)
 	tk, err := f.svc.Tasks.GetByID(ctx, f.taskID)
 	require.NoError(t, err)
 	assert.Equal(t, "改测 http://b.test 的注册页", tk.Goal)
@@ -131,12 +133,15 @@ func TestAdjustGoal(t *testing.T) {
 	assert.Equal(t, conversation.SteeringGoalAdjusted, md["op"])
 	assert.EqualValues(t, 1, md["withdrawn"])
 
-	require.NoError(t, f.svc.AdjustGoal(ctx, f.taskID, tk.Goal))
+	adjusted, err = f.svc.AdjustGoal(ctx, f.taskID, tk.Goal)
+	require.NoError(t, err)
+	assert.False(t, adjusted, "内容不变：什么都没做")
 	assert.Len(t, f.receipts(t), 1, "内容不变不写回执")
 
 	_, err = f.svc.Tasks.Abort(ctx, f.taskID, task.EndingStopped, "停止")
 	require.NoError(t, err)
-	assert.ErrorIs(t, f.svc.AdjustGoal(ctx, f.taskID, "迟到的调整"), task.ErrNotActive)
+	_, err = f.svc.AdjustGoal(ctx, f.taskID, "迟到的调整")
+	assert.ErrorIs(t, err, task.ErrNotActive)
 	assert.Len(t, f.receipts(t), 1)
 }
 
@@ -309,6 +314,74 @@ func TestAppendRequirement(t *testing.T) {
 		assert.Equal(t, task.StatusCompleted, tk.Status)
 		assert.Zero(t, f.liveRuns(t))
 	})
+}
+
+// appendAudit 是「追加要求」这条审计的详情。
+type appendAudit struct {
+	RequirementPreview string `json:"requirement_preview"`
+	Reopened           bool   `json:"reopened"`
+}
+
+// taskAudits 返回这个任务上的操作审计（新的在前）。
+func (f steeringFixture) taskAudits(t *testing.T) []audit.Event {
+	t.Helper()
+	page, err := f.svc.Audit.List(context.Background(), audit.Filter{TargetKind: "task", TargetID: f.taskID})
+	require.NoError(t, err)
+	return page.Items
+}
+
+func appendAuditOf(t *testing.T, e audit.Event) appendAudit {
+	t.Helper()
+	require.Equal(t, audit.ActionTaskGoalAppend, e.Action, "动作应是追加要求")
+	var meta appendAudit
+	require.NoError(t, json.Unmarshal(e.Metadata, &meta))
+	return meta
+}
+
+// 对话里追加要求落操作审计：谁追加、追加了什么（预览）、有没有把已结束的任务重新打开。
+// 操作者取自上下文（对话消息的异步分发把它带进来），没有操作者记 system。没追加成的不落。
+func TestAppendRequirement_Audited(t *testing.T) {
+	f := newSteeringFixture(t)
+	ctx := audit.WithActor(context.Background(), "user:admin")
+
+	require.NoError(t, f.svc.appendRequirement(ctx, f.taskID, "再测一下注册页", nil, 0, time.Now()))
+	rows := f.taskAudits(t)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "user:admin", rows[0].Actor)
+	assert.Equal(t, appendAudit{RequirementPreview: "再测一下注册页"}, appendAuditOf(t, rows[0]))
+
+	// 人自己写了「补充要求：」前缀：审计与目标一样只留一层；长要求只记预览
+	require.NoError(t, f.svc.appendRequirement(ctx, f.taskID, "补充要求：再测一下登录页", nil, 0, time.Now()))
+	long := strings.Repeat("测", audit.PreviewRunes+50)
+	require.NoError(t, f.svc.appendRequirement(ctx, f.taskID, long, nil, 0, time.Now()))
+	rows = f.taskAudits(t)
+	require.Len(t, rows, 3)
+	assert.Equal(t, appendAudit{RequirementPreview: audit.Preview(long)}, appendAuditOf(t, rows[0]))
+	assert.Equal(t, appendAudit{RequirementPreview: "再测一下登录页"}, appendAuditOf(t, rows[1]))
+
+	// 超出长度上限：没追加成，不落
+	err := f.svc.appendRequirement(ctx, f.taskID, strings.Repeat("测", task.MaxGoalRunes), nil, 0, time.Now())
+	require.ErrorIs(t, err, errGoalTooLong)
+	assert.Len(t, f.taskAudits(t), 3)
+
+	// 已结束的任务被这条要求重新打开：审计里记下 reopened；上下文里没有操作者记 system
+	require.NoError(t, f.svc.Tasks.CompleteOnBudget(ctx, f.taskID))
+	ended, err := f.svc.Tasks.GetByID(ctx, f.taskID)
+	require.NoError(t, err)
+	require.NoError(t, f.svc.appendRequirement(context.Background(), f.taskID, "继续测越权", nil, 0, ended.EndedAt.Add(-time.Second)))
+	rows = f.taskAudits(t)
+	require.Len(t, rows, 4)
+	assert.Equal(t, audit.ActorSystem, rows[0].Actor)
+	assert.Equal(t, appendAudit{RequirementPreview: "继续测越权", Reopened: true}, appendAuditOf(t, rows[0]))
+
+	// 人在消息之后停止了任务：这条要求没有追加，也就不落审计
+	_, err = f.svc.Tasks.Abort(ctx, f.taskID, task.EndingStopped, "停止")
+	require.NoError(t, err)
+	stopped, err := f.svc.Tasks.GetByID(ctx, f.taskID)
+	require.NoError(t, err)
+	err = f.svc.appendRequirement(ctx, f.taskID, "继续测越权", nil, 0, stopped.EndedAt.Add(-time.Second))
+	require.ErrorIs(t, err, errStoppedAfterMessage)
+	assert.Len(t, f.taskAudits(t), 4)
 }
 
 // 重复停止（连点、或与守夜者判死竞争）幂等，时间线只落一个「已停止」节点。

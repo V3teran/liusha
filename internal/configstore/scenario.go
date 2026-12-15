@@ -220,13 +220,14 @@ func (s *Store) updateScenario(ctx context.Context, code string, fn func(scenari
 	return updated.Scenario, s.cache.Invalidate(ctx, keyScenarios)
 }
 
-// DeleteScenario 删除场景（自建删行，内置记删除标记、可恢复；被定时模板引用不可删）。
-func (s *Store) DeleteScenario(ctx context.Context, code string) error {
-	if err := s.scenarios.Delete(ctx, code); err != nil {
+// DeleteScenario 删除场景，返回被删的场景（自建删行，内置记删除标记、可恢复；被定时模板引用不可删）。
+func (s *Store) DeleteScenario(ctx context.Context, code string) (scenariostore.Scenario, error) {
+	deleted, err := s.scenarios.Delete(ctx, code)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("场景 %q %w", code, ErrNotFound)
+			return scenariostore.Scenario{}, fmt.Errorf("场景 %q %w", code, ErrNotFound)
 		}
-		return err
+		return scenariostore.Scenario{}, err
 	}
-	return s.cache.Invalidate(ctx, keyScenarios)
+	return deleted.Scenario, s.cache.Invalidate(ctx, keyScenarios)
 }

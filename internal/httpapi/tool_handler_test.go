@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,9 +21,12 @@ import (
 	"github.com/V3teran/liusha/internal/toolstore"
 )
 
-// fakeConfig 是 ConfigAPI 的可编程桩：记录最近一次写入的参数。
+// fakeConfig 是 ConfigAPI 的内存桩：改动真的落到智能体上（生效值变了，调用方才比得出改了什么），
+// 同时记下最近一次写入的参数。出厂配置在 defaults 里；没给出厂配置的智能体恢复出厂时什么都不变。
+// 名单字段的「全部减一项」表达不了：名单是 * 时取消某一项按不变处理。
 type fakeConfig struct {
-	agents []agent.Agent
+	agents   []agent.Agent
+	defaults map[string]agent.Config
 
 	toggled struct {
 		code, field, elem string
@@ -55,17 +59,130 @@ func (f *fakeConfig) AgentDetail(ctx context.Context, code string) (configstore.
 
 func (f *fakeConfig) PatchAgent(_ context.Context, code string, changes override.Document) (agent.Agent, error) {
 	f.patched = changes
-	return agent.Agent{Code: code}, f.patchErr
+	if f.patchErr != nil {
+		return agent.Agent{}, f.patchErr
+	}
+	for i := range f.agents {
+		if f.agents[i].Code != code {
+			continue
+		}
+		if err := applyAgent(&f.agents[i], changes); err != nil {
+			return agent.Agent{}, err
+		}
+		return f.agents[i], nil
+	}
+	return agent.Agent{}, fmt.Errorf("agent %q %w", code, configstore.ErrNotFound)
 }
 
 func (f *fakeConfig) ToggleAgent(_ context.Context, code, field, elem string, on bool) (agent.Agent, error) {
 	f.toggled.code, f.toggled.field, f.toggled.elem, f.toggled.on = code, field, elem, on
-	return agent.Agent{Code: code}, nil
+	var setChange struct {
+		On, Off []string
+	}
+	if on {
+		setChange.On = []string{elem}
+	} else {
+		setChange.Off = []string{elem}
+	}
+	raw, _ := json.Marshal(setChange)
+	for i := range f.agents {
+		if f.agents[i].Code != code {
+			continue
+		}
+		if err := applyAgent(&f.agents[i], override.Document{field: raw}); err != nil {
+			return agent.Agent{}, err
+		}
+		return f.agents[i], nil
+	}
+	return agent.Agent{}, fmt.Errorf("agent %q %w", code, configstore.ErrNotFound)
 }
 
 func (f *fakeConfig) ResetAgent(_ context.Context, code string, fields ...string) (agent.Agent, error) {
 	f.resetFields = fields
-	return agent.Agent{Code: code}, nil
+	back := override.Document{}
+	if def, ok := f.defaults[code]; ok {
+		defDoc, err := override.ToDocument(def)
+		if err != nil {
+			return agent.Agent{}, err
+		}
+		if len(fields) == 0 {
+			back = defDoc
+		} else {
+			for _, name := range fields {
+				back[name] = defDoc[name]
+			}
+		}
+	}
+	for i := range f.agents {
+		if f.agents[i].Code != code {
+			continue
+		}
+		if err := applyAgent(&f.agents[i], back); err != nil {
+			return agent.Agent{}, err
+		}
+		return f.agents[i], nil
+	}
+	return agent.Agent{}, fmt.Errorf("agent %q %w", code, configstore.ErrNotFound)
+}
+
+// fieldRef 取一个配置字段的地址：整值字段是它自己的地址，名单字段是名单的地址；认不出的字段
+// 返回 nil。
+func agentFieldRef(a *agent.Agent, name string) any {
+	c := &a.Config
+	switch name {
+	case agent.FieldCharter:
+		return &c.Charter
+	case agent.FieldDescription:
+		return &c.Description
+	case agent.FieldFunctionTools:
+		return &c.FunctionTools
+	case agent.FieldCliTools:
+		return &c.CliTools
+	case agent.FieldSkills:
+		return &c.Skills
+	case agent.FieldMaxIterations:
+		return &c.MaxIterations
+	}
+	return nil
+}
+
+// apply 把一次修改落到一个智能体上：整值字段直接换，名单字段接受新名单或 {on, off} 增减；认不出
+// 的字段忽略（字段合不合法由真正的存储校验）。
+func applyAgent(a *agent.Agent, changes override.Document) error {
+	for name, raw := range changes {
+		ref := agentFieldRef(a, name)
+		if ref == nil {
+			continue
+		}
+		if list, ok := ref.(*[]string); ok {
+			var (
+				next []string
+				diff struct{ On, Off []string }
+			)
+			if json.Unmarshal(raw, &next) == nil {
+				*list = next
+				continue
+			}
+			if err := json.Unmarshal(raw, &diff); err != nil {
+				return fmt.Errorf("%w: %w", override.ErrInvalid, err)
+			}
+			for _, e := range diff.On {
+				if !slices.Contains(*list, e) && !slices.Contains(*list, "*") {
+					*list = append(*list, e)
+				}
+			}
+			for _, e := range diff.Off {
+				if slices.Contains(*list, e) {
+					*list = slices.DeleteFunc(slices.Clone(*list), func(x string) bool { return x == e })
+				}
+			}
+			continue
+		}
+		if err := json.Unmarshal(raw, ref); err != nil {
+			return fmt.Errorf("%w: %w", override.ErrInvalid, err)
+		}
+	}
+	return nil
 }
 
 type fakeToolCatalog struct{ tools []toolstore.Definition }
@@ -98,7 +215,7 @@ func TestToolHandlers_StorageFailureIs5xx(t *testing.T) {
 	r := gin.New()
 	cfg := &fakeConfig{agents: twoAgents()}
 	r.GET("/tools/:name", getToolHandler(brokenToolCatalog{}, cfg, nil, nil))
-	r.PUT("/tools/:name/agents/:code", assignToolHandler(brokenToolCatalog{}, cfg))
+	r.PUT("/tools/:name/agents/:code", assignToolHandler(brokenToolCatalog{}, cfg, nil))
 	if w := serve(r, http.MethodGet, "/tools/nmap", ""); w.Code != http.StatusInternalServerError {
 		t.Fatalf("读取失败应 500，得 %d", w.Code)
 	}
@@ -136,7 +253,7 @@ func toolRouterWith(cfg *fakeConfig, inv SandboxInventoryAPI, ss SearchServicesA
 	}}
 	r.GET("/tools", listToolsHandler(tools, inv, ss))
 	r.GET("/tools/:name", getToolHandler(tools, cfg, inv, ss))
-	r.PUT("/tools/:name/agents/:code", assignToolHandler(tools, cfg))
+	r.PUT("/tools/:name/agents/:code", assignToolHandler(tools, cfg, nil))
 	return r
 }
 

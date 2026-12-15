@@ -5,6 +5,7 @@ package ingestor
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/agentrun"
 	"github.com/V3teran/liusha/internal/assignment"
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/dbtest"
 	"github.com/V3teran/liusha/internal/task"
@@ -160,5 +162,61 @@ func TestSpawnProxyTask_AppendsDispatchedNode(t *testing.T) {
 		msgs[1].Kind != conversation.KindEvent || msgs[1].Content != conversation.TaskDispatchedSummary ||
 		json.Unmarshal(msgs[1].Metadata, &status) != nil || status.Status != conversation.TaskStatusDispatched {
 		t.Fatalf("时间线应是「任务说明」之后紧跟「任务已下发」节点，得 %+v", msgs)
+	}
+}
+
+// 代理捕获自动建成的任务落操作审计（task.create，操作者 system）：详情说明它是代理流量建出来的、
+// 哪个主机、领了多少条与目标预览。目标定稿之后才落——领不到流量而撤销的空任务不落。
+func TestSpawnProxyTask_AuditsCreatedTask(t *testing.T) {
+	const host = "audited.example.com"
+	tr, _, pool := newTestTraffic(t, 3)
+	tr.audit = audit.NewStore(pool)
+	ctx := context.Background()
+	rows := func() []audit.Event {
+		t.Helper()
+		rs, err := pool.Query(ctx, `SELECT actor, action, target_kind, target_id, metadata FROM audit_log ORDER BY id`)
+		if err != nil {
+			t.Fatalf("read audit_log: %v", err)
+		}
+		defer rs.Close()
+		var out []audit.Event
+		for rs.Next() {
+			var e audit.Event
+			if err := rs.Scan(&e.Actor, &e.Action, &e.TargetKind, &e.TargetID, &e.Metadata); err != nil {
+				t.Fatalf("read audit_log: %v", err)
+			}
+			out = append(out, e)
+		}
+		if err := rs.Err(); err != nil {
+			t.Fatalf("read audit_log: %v", err)
+		}
+		return out
+	}
+
+	// 没有可领的流量：任务建了又撤销，不落
+	tr.spawnProxyTask(ctx, "empty.example.com")
+	if got := rows(); len(got) != 0 {
+		t.Fatalf("领不到流量的空任务不落审计，得 %+v", got)
+	}
+
+	seedProxyTraffic(t, tr, host, 2)
+	if won, err := tr.agg.claimAndReset(ctx, host); err != nil || !won {
+		t.Fatalf("claimAndReset: won=%v err=%v", won, err)
+	}
+	tr.spawnProxyTask(ctx, host)
+
+	events := rows()
+	if len(events) != 1 {
+		t.Fatalf("应落一条审计，得 %d 条: %+v", len(events), events)
+	}
+	e := events[0]
+	var meta map[string]any
+	if err := json.Unmarshal(e.Metadata, &meta); err != nil {
+		t.Fatalf("审计详情不是合法 JSON: %v (%s)", err, e.Metadata)
+	}
+	preview, _ := meta["goal_preview"].(string)
+	if e.Actor != audit.ActorSystem || e.Action != audit.ActionTaskCreate || e.TargetKind != "task" || e.TargetID == "" ||
+		meta["source"] != "proxy" || meta["host"] != host || meta["traffic"] != float64(2) || !strings.Contains(preview, host) {
+		t.Fatalf("审计内容不符: %+v %v", e, meta)
 	}
 }

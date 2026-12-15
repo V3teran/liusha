@@ -37,18 +37,18 @@ import (
 type llmStore interface {
 	CreateProvider(ctx context.Context, p llmconfig.ProviderParams) (llmconfig.Provider, error)
 	UpdateProvider(ctx context.Context, p llmconfig.ProviderParams) (llmconfig.Provider, error)
-	DeleteProvider(ctx context.Context, code string) error
+	DeleteProvider(ctx context.Context, code string) (llmconfig.Provider, error)
 	GetProvider(ctx context.Context, code string) (llmconfig.Provider, error)
 	ListProviders(ctx context.Context, onlyEnabled bool) ([]llmconfig.Provider, error)
 
 	ListPoolMembers(ctx context.Context) ([]llmconfig.PoolMember, error)
 	SetPool(ctx context.Context, role string, members []llmconfig.PoolMemberParams) ([]llmconfig.PoolMember, error)
-	ClearPool(ctx context.Context, role string) error
+	ClearPool(ctx context.Context, role string) ([]llmconfig.PoolMember, error)
 
 	// 检索模型配置（单行表，无行 = 全部出厂默认）
 	GetRetrievalModel(ctx context.Context) (llmconfig.RetrievalModel, error)
 	UpsertRetrievalModel(ctx context.Context, p llmconfig.RetrievalParams) (llmconfig.RetrievalModel, error)
-	ClearRetrievalKey(ctx context.Context) error
+	ClearRetrievalKey(ctx context.Context) (bool, error)
 }
 
 // Store 编排模型配置的多级读写：底层 DB store + 共享 cachestore 内核。
@@ -223,13 +223,14 @@ func (s *Store) UpdateProvider(ctx context.Context, p llmconfig.ProviderParams) 
 	return pr, s.cache.Invalidate(ctx, providerKeys(pr.Code)...)
 }
 
-// DeleteProvider 按 code 删 provider，失效其 provider 键 + 列表键。
+// DeleteProvider 按 code 删 provider，返回被删的那一行（操作审计用），失效其 provider 键 + 列表键。
 // 被角色路由 FK 引用（ON DELETE RESTRICT）时撞约束，错误透传给 handler 转 409。
-func (s *Store) DeleteProvider(ctx context.Context, code string) error {
-	if err := s.db.DeleteProvider(ctx, code); err != nil {
-		return err
+func (s *Store) DeleteProvider(ctx context.Context, code string) (llmconfig.Provider, error) {
+	pr, err := s.db.DeleteProvider(ctx, code)
+	if err != nil {
+		return llmconfig.Provider{}, err
 	}
-	return s.cache.Invalidate(ctx, providerKeys(code)...)
+	return pr, s.cache.Invalidate(ctx, providerKeys(code)...)
 }
 
 // SetPool 替换一个角色的模型池（整份原子替换），失效池快照 + 池成员列表键。
@@ -241,12 +242,14 @@ func (s *Store) SetPool(ctx context.Context, role string, members []llmconfig.Po
 	return out, s.cache.Invalidate(ctx, poolKeys()...)
 }
 
-// ClearPool 清空一个角色的模型池（此后落缺省池），失效池快照 + 池成员列表键。
-func (s *Store) ClearPool(ctx context.Context, role string) error {
-	if err := s.db.ClearPool(ctx, role); err != nil {
-		return err
+// ClearPool 清空一个角色的模型池（此后落缺省池），返回被清掉的成员（操作审计用），失效池快照 +
+// 池成员列表键。
+func (s *Store) ClearPool(ctx context.Context, role string) ([]llmconfig.PoolMember, error) {
+	out, err := s.db.ClearPool(ctx, role)
+	if err != nil {
+		return nil, err
 	}
-	return s.cache.Invalidate(ctx, poolKeys()...)
+	return out, s.cache.Invalidate(ctx, poolKeys()...)
 }
 
 // ── 检索模型密钥（单行）───────────────────────────────────────────────
@@ -270,12 +273,13 @@ func (s *Store) SetRetrievalModel(ctx context.Context, p llmconfig.RetrievalPara
 	return r, s.cache.Invalidate(ctx, keyRetrievalModel)
 }
 
-// ClearRetrievalKey 清除检索模型密钥（幂等，保留地址与模型名），失效其缓存键。
-func (s *Store) ClearRetrievalKey(ctx context.Context) error {
-	if err := s.db.ClearRetrievalKey(ctx); err != nil {
-		return err
+// ClearRetrievalKey 清除检索模型密钥，返回是否真的清掉了（本就没有密钥时为 false），失效其缓存键。
+func (s *Store) ClearRetrievalKey(ctx context.Context) (bool, error) {
+	cleared, err := s.db.ClearRetrievalKey(ctx)
+	if err != nil {
+		return false, err
 	}
-	return s.cache.Invalidate(ctx, keyRetrievalModel)
+	return cleared, s.cache.Invalidate(ctx, keyRetrievalModel)
 }
 
 // RetrievalModels 返回知识库运行期的模型来源（api 与 runner 装配用）：每次操作读缓存中的

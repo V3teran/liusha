@@ -439,29 +439,30 @@ func (s *Store) updateSkill(ctx context.Context, code string, fn func(skillstore
 	return updated.Skill, s.cache.Invalidate(ctx, keySkills)
 }
 
-// DeleteSkill 删除技能（自建删行，内置记删除标记、可恢复），并从各 agent 的技能自定义里抹去
-// 对它的引用。
-func (s *Store) DeleteSkill(ctx context.Context, code string) error {
+// DeleteSkill 删除技能并返回被删的技能（自建删行，内置记删除标记、可恢复），同时从各 agent 的
+// 技能自定义里抹去对它的引用。
+func (s *Store) DeleteSkill(ctx context.Context, code string) (skillstore.Skill, error) {
 	// 删除与清理各 agent 的引用在一个事务内落定：任一步失败整体回滚、可原样重试，
 	// 不会留下「技能已删、引用残留」（残留绑定会在日后同名重建时自动生效）。
 	tx, err := s.agents.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("删除技能 %s: %w", code, err)
+		return skillstore.Skill{}, fmt.Errorf("删除技能 %s: %w", code, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := s.skills.Delete(ctx, tx, code); err != nil {
+	deleted, err := s.skills.Delete(ctx, tx, code)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("技能 %q %w", code, ErrNotFound)
+			return skillstore.Skill{}, fmt.Errorf("技能 %q %w", code, ErrNotFound)
 		}
-		return err
+		return skillstore.Skill{}, err
 	}
 	if err := s.removeSkillReferences(ctx, tx, code); err != nil {
-		return err
+		return skillstore.Skill{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("删除技能 %s: %w", code, err)
+		return skillstore.Skill{}, fmt.Errorf("删除技能 %s: %w", code, err)
 	}
-	return s.cache.Invalidate(ctx, keySkills, keyAgentOverrides)
+	return deleted.Skill, s.cache.Invalidate(ctx, keySkills, keyAgentOverrides)
 }
 
 // removeSkillReferences 在调用方事务内从各 agent 技能字段的新增、删除记录里抹去被删技能。

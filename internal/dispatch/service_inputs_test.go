@@ -2,12 +2,14 @@ package dispatch
 
 import (
 	"context"
-
-	"github.com/V3teran/liusha/internal/attachment"
-	fwllm "github.com/V3teran/liusha/internal/framework/llm"
-	"github.com/V3teran/liusha/internal/task"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/V3teran/liusha/internal/attachment"
+	"github.com/V3teran/liusha/internal/audit"
+	fwllm "github.com/V3teran/liusha/internal/framework/llm"
+	"github.com/V3teran/liusha/internal/task"
 
 	"github.com/V3teran/liusha/internal/finding"
 	"github.com/stretchr/testify/assert"
@@ -119,5 +121,27 @@ func TestAuditContext_KeepsConversation(t *testing.T) {
 	}
 	if got := fwllm.CallMetaFromContext(auditContext(context.Background(), "chat")); got.ConversationID != "" || got.Role != "chat" {
 		t.Errorf("没有对话时只有角色，得 %+v", got)
+	}
+}
+
+// 对话消息的异步分发脱离请求生命周期，但操作者要带进来：分发里建任务、追加要求的审计靠它记下
+// 是谁做的（此前纯聊天对话里升级出来的任务，创建审计记成 system）。没有操作者就不带。
+func TestFollowUpContext_CarriesActor(t *testing.T) {
+	ctx, cancel := followUpContext("c-1", "user:admin")
+	defer cancel()
+	if actor, ok := audit.ActorFromContext(ctx); !ok || actor != "user:admin" {
+		t.Errorf("应带上操作者，得 %q %v", actor, ok)
+	}
+	if meta := fwllm.CallMetaFromContext(ctx); meta.ConversationID != "c-1" {
+		t.Errorf("应记下所在对话，得 %+v", meta)
+	}
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > dispatchAnswerTimeout {
+		t.Errorf("应有分发总预算的截止时间，得 %v %v", deadline, ok)
+	}
+
+	ctx, cancel = followUpContext("c-1", "")
+	defer cancel()
+	if _, ok := audit.ActorFromContext(ctx); ok {
+		t.Errorf("没有操作者时不该带")
 	}
 }

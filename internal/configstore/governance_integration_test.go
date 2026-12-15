@@ -32,8 +32,13 @@ func TestStandingConstraints_LifecycleAndStableCodes(t *testing.T) {
 	if _, err := s.StandingConstraints(ctx); err != nil { // 预热缓存
 		t.Fatal(err)
 	}
-	if err := s.DeleteStandingConstraint(ctx, c1.ID); err != nil {
+	// 删除返回被删的那一条：行已经不在了，审计靠它记下删的是哪一条
+	deletedConstraint, err := s.DeleteStandingConstraint(ctx, c1.ID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if deletedConstraint.ID != c1.ID || deletedConstraint.Code != c1.Code || deletedConstraint.Body != "不得删除目标数据" || !deletedConstraint.Enabled {
+		t.Fatalf("删除应返回被删的约束: %+v", deletedConstraint)
 	}
 	c3, err := s.CreateStandingConstraint(ctx, "第三条", false)
 	if err != nil {
@@ -52,7 +57,7 @@ func TestStandingConstraints_LifecycleAndStableCodes(t *testing.T) {
 	if len(list) != 2 || list[0].Code != c2.Code || list[0].Body != "改过的" || list[0].Enabled {
 		t.Fatalf("写后应读到最新（缓存已失效）: %+v", list)
 	}
-	if err := s.DeleteStandingConstraint(ctx, c1.ID); !errors.Is(err, constraint.ErrNotFound) {
+	if _, err := s.DeleteStandingConstraint(ctx, c1.ID); !errors.Is(err, constraint.ErrNotFound) {
 		t.Fatalf("删除不存在的约束应 ErrNotFound: %v", err)
 	}
 }
@@ -71,7 +76,7 @@ func TestApprovalRules_ScenarioReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteScenario(ctx, "audit"); !errors.Is(err, scenariostore.ErrInUse) {
+	if _, err := s.DeleteScenario(ctx, "audit"); !errors.Is(err, scenariostore.ErrInUse) {
 		t.Fatalf("被规则点名的场景不能删除: %v", err)
 	}
 	if _, err := s.PatchScenario(ctx, "audit", override.Document{"enabled": json.RawMessage("false")}); err != nil {
@@ -80,7 +85,7 @@ func TestApprovalRules_ScenarioReferences(t *testing.T) {
 	if _, err := s.UpdateApprovalRule(ctx, rule.ID, approval.RuleDraft{Name: "运行脚本", Description: "运行项目自带脚本之前", Triggers: cmdTrigger, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteScenario(ctx, "audit"); err != nil {
+	if _, err := s.DeleteScenario(ctx, "audit"); err != nil {
 		t.Fatalf("规则不再点名后场景可以删除: %v", err)
 	}
 	rules, err := s.ApprovalRules(ctx)
@@ -206,24 +211,34 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	}
 
 	// 删除出厂规则：留标记、不生效；同步不补回；恢复成出厂内容
-	if err := s.RestoreApprovalRule(ctx, flood.ID); !errors.Is(err, approval.ErrRuleNotFound) {
+	if _, err := s.RestoreApprovalRule(ctx, flood.ID); !errors.Is(err, approval.ErrRuleNotFound) {
 		t.Fatalf("没被删除的规则不能恢复: %v", err)
 	}
-	if err := s.DeleteApprovalRule(ctx, flood.ID); err != nil {
+	// 删除返回被删的那一条（出厂规则带着刚打上的删除标记）：审计靠它记下删的是哪一条
+	deletedRule, err := s.DeleteApprovalRule(ctx, flood.ID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if deletedRule.ID != flood.ID || deletedRule.Code != flood.Code || deletedRule.Description != "改过的说明" || !deletedRule.Builtin || !deletedRule.Deleted {
+		t.Fatalf("删除应返回被删的规则（用户改过的说明也在）: %+v", deletedRule)
 	}
 	resync()
 	if r := bySeed()["flood"]; !r.Deleted || r.AppliesTo(nil) {
 		t.Fatalf("删除的出厂规则留标记、不生效、同步不补回: %+v", r)
 	}
-	if err := s.DeleteApprovalRule(ctx, flood.ID); !errors.Is(err, approval.ErrRuleNotFound) {
+	if _, err := s.DeleteApprovalRule(ctx, flood.ID); !errors.Is(err, approval.ErrRuleNotFound) {
 		t.Fatalf("已删除的不能再删: %v", err)
 	}
 	if _, err := s.UpdateApprovalRule(ctx, flood.ID, approval.RuleDraft{Name: "n", Description: "c", Triggers: cmdTrigger}); !errors.Is(err, approval.ErrRuleNotFound) {
 		t.Fatalf("已删除的不能修改: %v", err)
 	}
-	if err := s.RestoreApprovalRule(ctx, flood.ID); err != nil {
+	// 恢复返回恢复之前那一行（编号与名称）：审计靠它认出恢复的是哪一条
+	restoredRule, err := s.RestoreApprovalRule(ctx, flood.ID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if restoredRule.ID != flood.ID || restoredRule.Code != flood.Code || restoredRule.Name == "" {
+		t.Fatalf("恢复应返回被恢复的规则: %+v", restoredRule)
 	}
 	if r := bySeed()["flood"]; r.Deleted || r.Enabled || r.Modified || r.Description != seedDescription["flood"] || r.ID != flood.ID {
 		t.Fatalf("恢复成出厂内容（与出厂写入时一样停用、没改过、编号不变）: %+v", r)
@@ -245,16 +260,27 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 			builtinIDs = append(builtinIDs, r.ID)
 		}
 	}
-	if n, err := s.SetApprovalRulesEnabled(ctx, builtinIDs, true); err != nil || n != len(seeds)-1 {
-		t.Fatalf("批量启用（power-off 已经启用，不计）: %d %v", n, err)
+	changed, err := s.SetApprovalRulesEnabled(ctx, builtinIDs, true)
+	if err != nil || len(changed) != len(seeds)-1 {
+		t.Fatalf("批量启用（power-off 已经启用，不计）: %d %v", len(changed), err)
+	}
+	for _, r := range changed { // 返回的是改完之后的各行（审计据此记下改的是哪一条）
+		if !r.Enabled || r.Code == "" {
+			t.Fatalf("批量启用返回的规则应带着改完之后的启停与编号: %+v", r)
+		}
 	}
 	for _, r := range rulesNow() {
 		if r.Builtin && !r.Enabled {
 			t.Fatalf("批量启用之后 %s 仍停用", r.Code)
 		}
 	}
-	if n, err := s.SetApprovalRulesEnabled(ctx, builtinIDs, false); err != nil || n != len(seeds) {
-		t.Fatalf("批量停用: %d %v", n, err)
+	if changed, err = s.SetApprovalRulesEnabled(ctx, builtinIDs, false); err != nil || len(changed) != len(seeds) {
+		t.Fatalf("批量停用: %d %v", len(changed), err)
+	}
+	for _, r := range changed {
+		if r.Enabled {
+			t.Fatalf("批量停用返回的规则应是停用: %+v", r)
+		}
 	}
 	// 启用后超出合计上限：一条都不改
 	long, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "长", Description: strings.Repeat("长", approval.MaxRuleDescriptionRunes), Triggers: cmdTrigger})
@@ -281,22 +307,41 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 			t.Fatalf("超出上限的批量启用不改任何一条: %+v", r)
 		}
 	}
-	// 批量删除：出厂的留标记，自建的直接删
-	if n, err := s.DeleteApprovalRules(ctx, append(fillers, long.ID, builtinIDs[0])); err != nil || n != len(fillers)+2 {
-		t.Fatalf("批量删除: %d %v", n, err)
+	// 批量删除：出厂的留标记，自建的直接删；返回被删的各条（按编号排，出厂的带着删除标记）
+	gone, err := s.DeleteApprovalRules(ctx, append(fillers, long.ID, builtinIDs[0]))
+	if err != nil || len(gone) != len(fillers)+2 {
+		t.Fatalf("批量删除: %d %v", len(gone), err)
+	}
+	marked, customs := 0, 0
+	for _, r := range gone {
+		if r.Builtin {
+			if !r.Deleted || r.ID != builtinIDs[0] {
+				t.Fatalf("批量删除返回的出厂规则应带着删除标记: %+v", r)
+			}
+			marked++
+		} else {
+			customs++
+		}
+	}
+	if marked != 1 || customs != len(fillers)+1 {
+		t.Fatalf("批量删除应返回一条出厂规则与全部自建规则: 出厂 %d、自建 %d", marked, customs)
 	}
 	if r := rulesNow(); len(r) != len(seeds)+1 {
 		t.Fatalf("批量删除后自建的没了、出厂的留标记（另有一条自建）: %d 条", len(r))
 	}
 
-	// 自建规则直接删除
-	if err := s.DeleteApprovalRule(ctx, custom.ID); err != nil {
+	// 自建规则直接删除，返回被删的那一条
+	goneCustom, err := s.DeleteApprovalRule(ctx, custom.ID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if goneCustom.ID != custom.ID || goneCustom.Builtin || goneCustom.Name == "" {
+		t.Fatalf("删除应返回被删的自建规则: %+v", goneCustom)
 	}
 	if _, ok := bySeed()["custom"]; ok {
 		t.Fatal("自建规则直接删除")
 	}
-	if err := s.RestoreApprovalRule(ctx, custom.ID); !errors.Is(err, approval.ErrRuleNotFound) {
+	if _, err := s.RestoreApprovalRule(ctx, custom.ID); !errors.Is(err, approval.ErrRuleNotFound) {
 		t.Fatalf("删掉的自建规则无从恢复: %v", err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/agentrun"
 	"github.com/V3teran/liusha/internal/attachment"
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/task"
@@ -30,20 +31,27 @@ const withdrawReason = "目标已调整，撤回未执行的规划"
 
 // AdjustGoal 调整进行中任务的目标：任务行与根目标一同改写（task.SetGoalTx），规划者排好、
 // 还没开始或停在等批准的动作撤回为已中止——它们按旧目标排出（见 explorationgraph.WithdrawPlannedActions）；
-// 用户指派的动作与执行中的动作不动（执行中的由监察者按新目标复核）。内容不变什么都不做。任务已结束返回 task.ErrNotActive。
-func (s *Service) AdjustGoal(ctx context.Context, taskID, goal string) error {
+// 用户指派的动作与执行中的动作不动（执行中的由监察者按新目标复核）。内容不变什么都不做，
+// 返回 false——没有发生的调整不落操作审计。任务已结束返回 task.ErrNotActive。
+func (s *Service) AdjustGoal(ctx context.Context, taskID, goal string) (adjusted bool, err error) {
 	defer s.wake(ctx, taskID)
-	return s.steer(ctx, taskID, func(tx pgx.Tx, convID string) (*conversation.Message, error) {
+	err = s.steer(ctx, taskID, func(tx pgx.Tx, convID string) (*conversation.Message, error) {
 		changed, err := task.SetGoalTx(ctx, tx, taskID, goal)
 		if err != nil || !changed {
 			return nil, err
 		}
+		adjusted = true
 		withdrawn, err := explorationgraph.WithdrawPlannedActions(ctx, tx, taskID, withdrawReason)
 		if err != nil {
 			return nil, err
 		}
 		return s.receipt(ctx, tx, convID, goal, conversation.SteeringGoalAdjusted, map[string]any{"withdrawn": withdrawn})
 	})
+	if err != nil {
+		// 没提交成功就什么都没发生，不让调用方读到一个「改了」
+		return false, err
+	}
+	return adjusted, nil
 }
 
 // AssignAction 在进行中任务的根目标下指派一个动作（来源 user，内容只有指令），返回动作 ID。
@@ -117,6 +125,8 @@ func stoppedAfter(tk task.Task, sentAt time.Time) bool {
 //
 // sentAt 是这条消息落库的时刻。判定做两次：搬附件之前先按不锁行的读判一次（注定不追加的
 // 消息不为它搬附件），锁住任务行之后终判。
+// 追加生效后落操作审计（task.goal_append）：对话是这条路径的唯一入口，审计就写在这里，
+// 与建任务的审计同一层；操作者由 dispatchFollowUp 从请求上下文带进来。
 func (s *Service) appendRequirement(ctx context.Context, taskID, content string, attachments []attachment.Ref, userMsgSeq int64, sentAt time.Time) error {
 	tk, err := s.Tasks.GetByID(ctx, taskID)
 	if err != nil {
@@ -173,8 +183,17 @@ func (s *Service) appendRequirement(ctx context.Context, taskID, content string,
 		}
 		return s.receipt(ctx, tx, convID, addition, conversation.SteeringGoalAppended, map[string]any{"withdrawn": withdrawn})
 	})
-	if err != nil || !reopened {
+	if err != nil {
 		return err
+	}
+	// 追加已经生效，审计紧跟提交落：后面给重开的任务起 run 成不成，都不改变「目标被改了」这件事。
+	// 没追加成的（人在消息之后停了任务、超出长度上限）走不到这里。
+	s.auditTask(ctx, audit.ActionTaskGoalAppend, taskID, map[string]any{
+		audit.RequirementPreviewKey: audit.Preview(strings.TrimPrefix(addition, requirementPrefix)),
+		"reopened":                  reopened,
+	})
+	if !reopened {
+		return nil
 	}
 	if _, err := s.enqueuePlannerRun(ctx, taskID, convID); err != nil {
 		if !errors.Is(err, agentrun.ErrLiveRunExists) {

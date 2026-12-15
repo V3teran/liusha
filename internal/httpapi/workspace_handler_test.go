@@ -11,11 +11,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/workspace"
 )
 
@@ -204,7 +206,7 @@ func (m *memWorkspace) Zip(context.Context, string, io.Writer) error { return ni
 func newWorkspaceCreateServer(m *memWorkspace) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.POST("/workspaces/content", postWorkspaceFileHandler(m))
+	r.POST("/workspaces/content", postWorkspaceFileHandler(m, nil, nil))
 	return r
 }
 
@@ -251,7 +253,7 @@ func TestWorkspaceCreate_InvalidPathIs400(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ws.Close() })
 	r := gin.New()
-	r.POST("/workspaces/content", postWorkspaceFileHandler(localFiles{store: ws}))
+	r.POST("/workspaces/content", postWorkspaceFileHandler(localFiles{store: ws}, nil, nil))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/workspaces/content?path="+url.QueryEscape("../x"), nil))
 	if w.Code != http.StatusBadRequest {
@@ -281,9 +283,9 @@ func TestWorkspaceWrites_RefuseStagingDirs(t *testing.T) {
 		}
 	}
 	r := gin.New()
-	r.PUT("/workspaces/content", putWorkspaceFileHandler(localFiles{store: ws}))
-	r.POST("/workspaces/content", postWorkspaceFileHandler(localFiles{store: ws}))
-	r.DELETE("/workspaces", deleteWorkspacePathHandler(localFiles{store: ws}))
+	r.PUT("/workspaces/content", putWorkspaceFileHandler(localFiles{store: ws}, nil, nil))
+	r.POST("/workspaces/content", postWorkspaceFileHandler(localFiles{store: ws}, nil, nil))
+	r.DELETE("/workspaces", deleteWorkspacePathHandler(localFiles{store: ws}, nil, nil))
 	r.GET("/workspaces/content", getWorkspaceFileHandler(localFiles{store: ws}))
 	r.GET("/workspaces/raw", getWorkspaceRawHandler(localFiles{store: ws}))
 
@@ -343,4 +345,143 @@ func putContent(r *gin.Engine, rel string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/workspaces/content?path="+url.QueryEscape(rel), strings.NewReader("x")))
 	return w
+}
+
+// newWorkspaceAuditServer 起一个带操作审计与目录显示名的完整服务，工作区在本机临时目录。
+func newWorkspaceAuditServer(t *testing.T, aud *fakeOpAudit, labels WorkspaceLabelsAPI) *httptest.Server {
+	t.Helper()
+	ws, err := workspace.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Close() })
+	srv := newTestServer(t, Deps{Workspaces: localFiles{store: ws}, OpAudit: aud, WorkspaceLabels: labels})
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// 删除工作空间里的文件或目录落 workspace_file.delete：目标是路径本身（目录带尾斜杠，原样记）；
+// 路径在批次、任务目录下的，详情带上它们的显示名——路径里只有编号，认不出删的是哪个任务的产物。
+func TestWorkspaceDelete_Audited(t *testing.T) {
+	const asg, tk = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	labels := &fakeDirLabels{}
+	aud := &fakeOpAudit{}
+	srv := newWorkspaceAuditServer(t, aud, labels)
+	del := func(path string, wantMeta map[string]any, wantAssignments, wantTasks []string) {
+		t.Helper()
+		aud.events, labels.gotAssignments, labels.gotTasks = nil, nil, nil
+		code, resp := doJSON(t, "DELETE", srv.URL+"/api/workspaces?path="+url.QueryEscape(path), nil)
+		if code != http.StatusOK {
+			t.Fatalf("删除 %s 应 200，得 %d (%v)", path, code, resp)
+		}
+		if len(aud.events) != 1 {
+			t.Fatalf("删除 %s 应落一条审计，得 %d 条", path, len(aud.events))
+		}
+		assertAuditEvent(t, aud.events[0], audit.ActionWorkspaceFileDelete, "workspace_file", path, wantMeta)
+		if !reflect.DeepEqual(labels.gotAssignments, wantAssignments) || !reflect.DeepEqual(labels.gotTasks, wantTasks) {
+			t.Fatalf("删除 %s 取显示名的编号不符: 批次 %v、任务 %v，要 %v、%v", path, labels.gotAssignments, labels.gotTasks, wantAssignments, wantTasks)
+		}
+	}
+
+	// 任务目录下的目录：批次名与任务目标都带上
+	del(asg+"/"+tk+"/out/evidence/", map[string]any{"batch": "夜间复扫", "task": "测试商城 shop.local"}, []string{asg}, []string{tk})
+	// 批次目录本身：只有批次名，不查任务
+	del(asg+"/", map[string]any{"batch": "夜间复扫"}, []string{asg}, nil)
+	// 工作区根下的散文件、不是编号的目录：不查显示名，没有附注
+	del("scratch/notes.txt", map[string]any{}, nil, nil)
+	del("手工目录/", map[string]any{}, nil, nil)
+	// 路径本就不在盘上：删除是幂等的（照样回成功），审计照记
+	del(asg+"/"+tk+"/out/gone.txt", map[string]any{"batch": "夜间复扫", "task": "测试商城 shop.local"}, []string{asg}, []string{tk})
+}
+
+// 没删成的删除不落审计：系统的中转层、工作区根目录、路径穿越，一律 400。
+func TestWorkspaceDelete_NotAudited(t *testing.T) {
+	aud := &fakeOpAudit{}
+	srv := newWorkspaceAuditServer(t, aud, &fakeDirLabels{})
+	for _, path := range []string{".exec", ".staging/x", "", "../x", "/etc/passwd"} {
+		if code, _ := doJSON(t, "DELETE", srv.URL+"/api/workspaces?path="+url.QueryEscape(path), nil); code != http.StatusBadRequest {
+			t.Fatalf("删除 %q 应 400，得 %d", path, code)
+		}
+	}
+	if len(aud.events) != 0 {
+		t.Fatalf("没删成不该落审计，得 %+v", aud.events)
+	}
+}
+
+// 取不到显示名不影响落审计：详情没有附注，路径本身说清删的是哪一个。
+func TestWorkspaceDelete_AuditedWithoutLabels(t *testing.T) {
+	aud := &fakeOpAudit{}
+	srv := newWorkspaceAuditServer(t, aud, nil)
+	const path = "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/out/a.txt"
+	if code, _ := doJSON(t, "DELETE", srv.URL+"/api/workspaces?path="+url.QueryEscape(path), nil); code != http.StatusOK {
+		t.Fatalf("删除应 200，得 %d", code)
+	}
+	assertAuditEvent(t, aud.events[0], audit.ActionWorkspaceFileDelete, "workspace_file", path, map[string]any{})
+}
+
+// 保存文件、新建文件、新建目录都落审计：目标是路径本身，详情是写入的字节数，路径在批次、任务目录下
+// 的带上它们的显示名。没写成的（系统的中转层、路径穿越、重名新建）不落。
+func TestWorkspaceWrites_Audited(t *testing.T) {
+	const asg, tk = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	aud := &fakeOpAudit{}
+	srv := newWorkspaceAuditServer(t, aud, &fakeDirLabels{})
+	content := srv.URL + "/api/workspaces/content?path="
+	write := func(method, path, body string, want int) {
+		t.Helper()
+		aud.events = nil
+		resp := doReq(t, method, content+url.QueryEscape(path), body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("%s %s 应 %d，得 %d", method, path, want, resp.StatusCode)
+		}
+	}
+
+	// 保存（新建或覆盖）：任务目录下的文件，每次保存都记
+	write(http.MethodPut, asg+"/"+tk+"/out/notes.md", "内容", http.StatusOK)
+	assertOneAudit(t, aud, audit.ActionWorkspaceFileSet, "workspace_file", asg+"/"+tk+"/out/notes.md", map[string]any{
+		"size": float64(len("内容")), "batch": "夜间复扫", "task": "测试商城 shop.local",
+	})
+	write(http.MethodPut, asg+"/"+tk+"/out/notes.md", "改过的内容", http.StatusOK)
+	assertOneAudit(t, aud, audit.ActionWorkspaceFileSet, "workspace_file", asg+"/"+tk+"/out/notes.md", map[string]any{
+		"size": float64(len("改过的内容")), "batch": "夜间复扫", "task": "测试商城 shop.local",
+	})
+
+	// 新建文件：工作区根下的散文件没有附注；空文件的字节数是 0
+	write(http.MethodPost, "scratch/new.txt", "x", http.StatusCreated)
+	assertOneAudit(t, aud, audit.ActionWorkspaceFileCreate, "workspace_file", "scratch/new.txt", map[string]any{"size": float64(1)})
+	write(http.MethodPost, "scratch/empty.txt", "", http.StatusCreated)
+	assertOneAudit(t, aud, audit.ActionWorkspaceFileCreate, "workspace_file", "scratch/empty.txt", map[string]any{"size": float64(0)})
+
+	// 新建目录
+	aud.events = nil
+	if code, _ := doJSON(t, http.MethodPut, content+url.QueryEscape(asg+"/")+"&dir=1", nil); code != http.StatusOK {
+		t.Fatalf("新建目录应 200，得 %d", code)
+	}
+	assertOneAudit(t, aud, audit.ActionWorkspaceDirCreate, "workspace_dir", asg+"/", map[string]any{"batch": "夜间复扫"})
+
+	// 没写成的
+	write(http.MethodPut, ".exec/x", "x", http.StatusBadRequest)
+	write(http.MethodPost, "../x", "x", http.StatusBadRequest)
+	write(http.MethodPost, "scratch/new.txt", "again", http.StatusConflict)
+	assertNoAudit(t, aud, "没写成的")
+}
+
+// dirIDs：第一段是批次编号、第二段是任务编号；第一段不是编号就都不算（任务目录只在批次目录之下）。
+func TestDirIDs(t *testing.T) {
+	const asg, tk = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	for _, tc := range []struct {
+		rel, wantAsg, wantTask string
+	}{
+		{asg + "/" + tk + "/out/a.txt", asg, tk},
+		{asg + "/" + tk + "/", asg, tk},
+		{asg, asg, ""},
+		{asg + "/notes", asg, ""},
+		{"notes/" + tk, "", ""},
+		{"", "", ""},
+		{"/" + asg + "/" + tk, asg, tk},
+	} {
+		if gotAsg, gotTask := dirIDs(tc.rel); gotAsg != tc.wantAsg || gotTask != tc.wantTask {
+			t.Errorf("dirIDs(%q) = %q, %q，要 %q, %q", tc.rel, gotAsg, gotTask, tc.wantAsg, tc.wantTask)
+		}
+	}
 }

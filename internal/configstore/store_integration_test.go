@@ -219,8 +219,12 @@ func TestSkills_CustomLifecycleAndReferenceCleanup(t *testing.T) {
 	if p, _ := s.Agent(ctx, "planner"); !slices.Contains(p.Skills, "mine") {
 		t.Fatalf("planner 应装配 mine: %v", p.Skills)
 	}
-	if err := s.DeleteSkill(ctx, "mine"); err != nil {
+	deleted, err := s.DeleteSkill(ctx, "mine")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if deleted.Code != "mine" || deleted.Name == "" || deleted.IsBuiltin {
+		t.Fatalf("删除应返回被删的自建技能（审计靠它记下删的是哪一个）: %+v", deleted)
 	}
 	if d, _ := s.AgentDetail(ctx, "planner"); len(d.Overrides) != 0 {
 		t.Fatalf("删除自建技能后 agent 不应残留对它的引用: %v", d.Overrides)
@@ -243,7 +247,7 @@ func TestDeleteSkill_ReferencesCleanedEvenIfCacheInvalidationFails(t *testing.T)
 	}
 
 	mr.Close() // 缓存失效广播失败
-	if err := s.DeleteSkill(ctx, "mine"); err == nil {
+	if _, err := s.DeleteSkill(ctx, "mine"); err == nil {
 		t.Fatal("缓存失效失败应上报")
 	}
 
@@ -369,8 +373,12 @@ func TestSkills_DeleteBuiltinSurvivesSyncAndRestores(t *testing.T) {
 	if _, err := s.PatchAgent(ctx, "planner", override.Document{"skills": onOff([]string{"bac"}, nil)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteSkill(ctx, "bac"); err != nil {
+	deleted, err := s.DeleteSkill(ctx, "bac")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if deleted.Code != "bac" || deleted.Name != bac.Name || !deleted.IsBuiltin {
+		t.Fatalf("删除应返回被删的内置技能: %+v", deleted)
 	}
 	if _, err := s.Skill(ctx, "bac"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("删除后不应再列出: %v", err)

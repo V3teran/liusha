@@ -42,27 +42,66 @@ func (f *fakeSkills) CreateSkill(_ context.Context, sk skillstore.Skill) (skills
 	return sk, nil
 }
 
-func (f *fakeSkills) PatchSkill(_ context.Context, code string, _ override.Document) (skillstore.Skill, error) {
-	return skillstore.Skill{Code: code}, nil
+// PatchSkill 把改动落到条目上（生效值真的变了，审计才比得出改了什么）。
+func (f *fakeSkills) PatchSkill(_ context.Context, code string, changes override.Document) (skillstore.Skill, error) {
+	for i := range f.skills {
+		sk := &f.skills[i].Skill
+		if sk.Code != code {
+			continue
+		}
+		raw, _ := json.Marshal(changes)
+		if err := json.Unmarshal(raw, sk); err != nil {
+			return skillstore.Skill{}, fmt.Errorf("%w: %w", override.ErrInvalid, err)
+		}
+		return *sk, nil
+	}
+	return skillstore.Skill{}, fmt.Errorf("技能 %q %w", code, configstore.ErrNotFound)
 }
 
-func (f *fakeSkills) ResetSkill(_ context.Context, code string, _ ...string) (skillstore.Skill, error) {
+// ResetSkill 把指定字段（不给即全部）改回条目带的出厂值；没带出厂值的内置技能什么都不变。
+func (f *fakeSkills) ResetSkill(_ context.Context, code string, fields ...string) (skillstore.Skill, error) {
+	for i := range f.skills {
+		d := &f.skills[i]
+		if d.Skill.Code != code {
+			continue
+		}
+		if !d.Skill.IsBuiltin {
+			return skillstore.Skill{}, configstore.ErrCustomSkill
+		}
+		back := override.Document{}
+		if d.Defaults != nil {
+			defDoc, err := override.ToDocument(*d.Defaults)
+			if err != nil {
+				return skillstore.Skill{}, err
+			}
+			if len(fields) == 0 {
+				back = defDoc
+			} else {
+				for _, name := range fields {
+					raw, ok := defDoc[name]
+					if !ok {
+						return skillstore.Skill{}, fmt.Errorf("%w：字段 %q 不可自定义", override.ErrInvalid, name)
+					}
+					back[name] = raw
+				}
+			}
+		}
+		raw, _ := json.Marshal(back)
+		if err := json.Unmarshal(raw, &d.Skill); err != nil {
+			return skillstore.Skill{}, err
+		}
+		return d.Skill, nil
+	}
+	return skillstore.Skill{}, fmt.Errorf("技能 %q %w", code, configstore.ErrNotFound)
+}
+
+func (f *fakeSkills) DeleteSkill(_ context.Context, code string) (skillstore.Skill, error) {
 	d, err := f.SkillDetail(context.Background(), code)
 	if err != nil {
 		return skillstore.Skill{}, err
 	}
-	if !d.Skill.IsBuiltin {
-		return skillstore.Skill{}, configstore.ErrCustomSkill
-	}
-	return d.Skill, nil
-}
-
-func (f *fakeSkills) DeleteSkill(_ context.Context, code string) error {
-	if _, err := f.SkillDetail(context.Background(), code); err != nil {
-		return err
-	}
 	f.deleted = code
-	return nil
+	return d.Skill, nil
 }
 
 func (f *fakeSkills) DeletedSkills(context.Context) ([]skillstore.Skill, error) {
