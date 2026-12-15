@@ -116,6 +116,22 @@ func saveRetrievalHandler(api ModelAPI, enc KeyEncrypter, index RetrievalModelIn
 			p.APIKeyLast4 = keyLast4(b.APIKey)
 		} else {
 			p.KeepExistingKey = true // 编辑未重填密钥：沿用已存密文
+			// 已存的密钥只属于它原来那家服务：地址换了主机或端口而没有重填时不给沿用
+			prev, err := api.RetrievalModel(c.Request.Context())
+			if err != nil {
+				respondErr(c, http.StatusInternalServerError, err)
+				return
+			}
+			if prev.HasKey() {
+				next := p.BaseURL
+				if next == "" {
+					next = embedding.DefaultBaseURL
+				}
+				if err := llmconfig.StoredKeyError(retrievalBase(prev), next); err != nil {
+					respondErr(c, http.StatusBadRequest, err)
+					return
+				}
+			}
 		}
 		row, err := api.SetRetrievalModel(c.Request.Context(), p)
 		if err != nil {

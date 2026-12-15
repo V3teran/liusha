@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/V3teran/liusha/internal/llmconfig"
 )
 
 // fakeProber 记录收到的规格并返回预置结果。
@@ -35,7 +37,10 @@ var probeTargetCases = []struct {
 }{
 	{"未选协议", nil, map[string]any{"base_url": "https://x", "api_key": "k", "default_model": "m"}, 400},
 	{"Base URL 非法", nil, map[string]any{"type": "anthropic_messages", "base_url": "x", "api_key": "k", "default_model": "m"}, 400},
+	{"Base URL 带账号密码", nil, map[string]any{"type": "anthropic_messages", "base_url": "https://u:p@x.example.com", "api_key": "k", "default_model": "m"}, 400},
 	{"无密钥来源", nil, map[string]any{"type": "anthropic_messages", "base_url": "https://x", "default_model": "m"}, 400},
+	// 用已存的密钥实测、地址却换了：实测器回 ErrInvalid，接口层收敛为 400 并把原因回给表单
+	{"换了地址不重填密钥", llmconfig.StoredKeyError("https://api.example.com", "https://relay.example.com"), map[string]any{"type": "anthropic_messages", "base_url": "https://relay.example.com", "code": "p", "default_model": "m"}, 400},
 	{"已存 provider 不存在", fmt.Errorf("取已存 provider: %w", pgx.ErrNoRows), map[string]any{"type": "anthropic_messages", "base_url": "https://x", "code": "ghost", "default_model": "m"}, 404},
 }
 

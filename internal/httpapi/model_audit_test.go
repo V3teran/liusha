@@ -82,15 +82,150 @@ func TestProviderSave_Audited(t *testing.T) {
 	assertAuditEvent(t, aud.events[0], audit.ActionProviderSet, "provider", "probe", want)
 	assertNoSecret(t, aud.events[0], "sk-plaintext-secret")
 
-	// 重填密钥
+	// 换了地址却不重填密钥：已存的密钥不带过去，400、不落审计
+	aud.events = nil
+	body["base_url"] = "https://relay.example.com/v1"
+	if code, _ = doJSON(t, "PUT", srv.URL+"/api/models/providers/probe", body); code != http.StatusBadRequest || len(aud.events) != 0 {
+		t.Fatalf("换了地址不重填密钥应 400 且不落审计，得 %d、%+v", code, aud.events)
+	}
+
+	// 换了地址并重填密钥
 	aud.events = nil
 	body["api_key"] = "sk-rotated-secret"
 	if code, _ = doJSON(t, "PUT", srv.URL+"/api/models/providers/probe", body); code != http.StatusOK {
 		t.Fatalf("修改应 200，得 %d", code)
 	}
-	want["key_state"] = "set"
+	want["base_url"], want["key_state"] = "https://relay.example.com/v1", "set"
 	assertAuditEvent(t, aud.events[0], audit.ActionProviderSet, "provider", "probe", want)
 	assertNoSecret(t, aud.events[0], "sk-plaintext-secret", "sk-rotated-secret")
+}
+
+// 已存的密钥只属于它原来那家服务：修改时换了主机或端口而没有重填密钥，不给沿用——400，文案说明
+// 已存的地址是哪一个，什么都没写、不落审计。同源改路径、本来就没有密钥的，照常保存。
+func TestStoredKey_StaysWithItsService(t *testing.T) {
+	fm := &fakeModel{
+		providers: []llmconfig.Provider{
+			{
+				Code: "probe", Type: "openai_chat_completions", BaseURL: "https://api.example.com/v1", DefaultModel: "m",
+				DisplayName: "审计实测", EncryptedAPIKey: []byte("sealed:sk-plaintext-secret"), APIKeyLast4: "cret",
+			},
+			{Code: "bare", Type: "openai_chat_completions", BaseURL: "https://api.example.com/v1", DefaultModel: "m"},
+		},
+		retrieval: llmconfig.RetrievalModel{EncryptedAPIKey: []byte("sealed:jina-plaintext-secret"), APIKeyLast4: "cret"},
+	}
+	aud := &fakeOpAudit{}
+	srv := newTestServer(t, Deps{Models: fm, KeyEncrypter: fakeEncrypter{}, OpAudit: aud})
+	defer srv.Close()
+
+	// rejected 发一次应当被挡下的保存：400，文案带已存的地址，不落审计。
+	rejected := func(path string, body map[string]any, storedOrigin string) {
+		t.Helper()
+		aud.events = nil
+		code, resp := doJSON(t, "PUT", srv.URL+path, body)
+		if code != http.StatusBadRequest {
+			t.Fatalf("%s：换了地址不重填密钥应 400，得 %d (%v)", path, code, resp)
+		}
+		if msg, _ := resp["error"].(string); !strings.Contains(msg, "已存的密钥只属于它原来那家服务（"+storedOrigin+"）") {
+			t.Fatalf("%s：报错应说明已存的地址是 %s，得 %q", path, storedOrigin, msg)
+		}
+		if len(aud.events) != 0 {
+			t.Fatalf("%s：没写进去不该落审计，得 %+v", path, aud.events)
+		}
+	}
+
+	body := updateBody()
+	body["base_url"] = "https://relay.example.com/v1"
+	rejected("/api/models/providers/probe", body, "https://api.example.com")
+	body["base_url"] = "https://api.example.com:8443/v1"
+	rejected("/api/models/providers/probe", body, "https://api.example.com")
+	rejected("/api/models/retrieval", map[string]any{"base_url": "https://emb.example.com/v1"}, llmconfig.Origin(embedding.DefaultBaseURL))
+	if fm.providers[0].BaseURL != "https://api.example.com/v1" || fm.retrieval.BaseURL != "" {
+		t.Fatalf("被挡下的保存不该写进去: provider=%q retrieval=%q", fm.providers[0].BaseURL, fm.retrieval.BaseURL)
+	}
+
+	// 同源改路径：沿用已存的密钥
+	body["base_url"] = "https://api.example.com/v2"
+	if code, _ := doJSON(t, "PUT", srv.URL+"/api/models/providers/probe", body); code != http.StatusOK {
+		t.Fatalf("同源改路径应 200，得 %d", code)
+	}
+	want := probeMeta()
+	want["base_url"], want["key_state"] = "https://api.example.com/v2", "kept"
+	assertAuditEvent(t, aud.events[0], audit.ActionProviderSet, "provider", "probe", want)
+	assertNoSecret(t, aud.events[0], "sk-plaintext-secret")
+
+	// 本来就没有密钥的：地址随便换
+	aud.events = nil
+	bare := updateBody()
+	delete(bare, "code")
+	bare["base_url"] = "https://relay.example.com/v1"
+	if code, _ := doJSON(t, "PUT", srv.URL+"/api/models/providers/bare", bare); code != http.StatusOK {
+		t.Fatalf("没有密钥的 provider 换地址应 200，得 %d", code)
+	}
+	assertAuditEvent(t, aud.events[0], audit.ActionProviderSet, "provider", "bare", map[string]any{
+		"name": "审计实测", "type": "openai_chat_completions", "base_url": "https://relay.example.com/v1",
+		"model": "m", "enabled": false, "key_state": "none",
+	})
+
+	// 检索模型：重填了密钥才换得了地址，换过之后同源改路径照常沿用
+	aud.events = nil
+	if code, _ := doJSON(t, "PUT", srv.URL+"/api/models/retrieval", map[string]any{
+		"base_url": "https://emb.example.com/v1", "api_key": "emb-plaintext-secret",
+	}); code != http.StatusOK {
+		t.Fatalf("重填密钥后换地址应 200，得 %d", code)
+	}
+	assertAuditEvent(t, aud.events[0], audit.ActionRetrievalModelSet, "retrieval_model", "default", map[string]any{
+		"base_url": "https://emb.example.com/v1", "embedding_model": embedding.EmbeddingModelName,
+		"rerank_model": embedding.RerankModelName, "key_state": "set",
+	})
+	aud.events = nil
+	if code, _ := doJSON(t, "PUT", srv.URL+"/api/models/retrieval", map[string]any{"base_url": "https://emb.example.com/v2"}); code != http.StatusOK {
+		t.Fatalf("同源改路径应 200，得 %d", code)
+	}
+	assertAuditEvent(t, aud.events[0], audit.ActionRetrievalModelSet, "retrieval_model", "default", map[string]any{
+		"base_url": "https://emb.example.com/v2", "embedding_model": embedding.EmbeddingModelName,
+		"rerank_model": embedding.RerankModelName, "key_state": "kept",
+	})
+	assertNoSecret(t, aud.events[0], "jina-plaintext-secret", "emb-plaintext-secret")
+}
+
+// 地址里写账号密码的保存被校验拦下：地址是明文存放、回显给页面的，账号密码写在这里等于把密钥
+// 摆在列表里。400，不落审计。
+func TestAddressWithUserinfo_Rejected(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   map[string]any
+	}{
+		{"新建 provider", "POST", "/api/models/providers", func() map[string]any {
+			b := probeBody()
+			b["base_url"], b["api_key"] = "https://user:pass@api.example.com/v1", "sk-plaintext-secret"
+			return b
+		}()},
+		{"修改 provider", "PUT", "/api/models/providers/probe", func() map[string]any {
+			b := updateBody()
+			b["base_url"] = "https://user:pass@api.example.com/v1"
+			return b
+		}()},
+		{"保存检索模型", "PUT", "/api/models/retrieval", map[string]any{"base_url": "https://u:p@emb.example.com/v1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			aud := &fakeOpAudit{}
+			srv := newTestServer(t, Deps{Models: &fakeModel{}, KeyEncrypter: fakeEncrypter{}, OpAudit: aud})
+			defer srv.Close()
+			code, resp := doJSON(t, tc.method, srv.URL+tc.path, tc.body)
+			if code != http.StatusBadRequest {
+				t.Fatalf("地址带账号密码应 400，得 %d (%v)", code, resp)
+			}
+			if msg, _ := resp["error"].(string); !strings.Contains(msg, "不要写账号密码") {
+				t.Fatalf("报错应说明原因，得 %q", msg)
+			}
+			if len(aud.events) != 0 {
+				t.Fatalf("没写进去不该落审计，得 %+v", aud.events)
+			}
+		})
+	}
 }
 
 // 删除 provider 落 provider.delete，详情来自被删的那一行（显示名称、地址、模型）；这一行连同

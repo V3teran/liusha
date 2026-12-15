@@ -9,6 +9,10 @@
 //
 // 操作审计：新建、修改、删除与调整先后顺序成功后各落一条（Deps.OpAudit），详情里只有协议、地址、
 // 代理、启用状态与密钥的情形，密钥本身与它的尾号不进审计。
+//
+// 已存的密钥只属于它原来那家服务：修改时换了协议、主机或端口而没有重填密钥，不沿用（400）；
+// 测试一个已保存的服务时同理，表单的地址须与已存的同源（llmconfig.StoredKeyError）——否则带着
+// 密钥的请求会发往另一家。
 
 package httpapi
 
@@ -25,6 +29,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/V3teran/liusha/internal/audit"
+	"github.com/V3teran/liusha/internal/llmconfig"
 	"github.com/V3teran/liusha/internal/search"
 )
 
@@ -142,8 +147,16 @@ func updateSearchServiceHandler(api SearchServicesAPI, enc KeyEncrypter, aud OpA
 			return
 		}
 		key := strings.TrimSpace(b.APIKey)
-		// 已存的密钥属于原来那家服务：换了协议而没有重填，就不能把它带去新的服务
-		keepable := !b.ClearAPIKey && prev.HasKey() && search.Protocol(strings.TrimSpace(b.Protocol)) == prev.Protocol
+		protocol := search.Protocol(strings.TrimSpace(b.Protocol))
+		// 已存的密钥只属于它原来那家服务：换了协议，或同协议换了主机、端口，而没有重填，就不能
+		// 把它带过去
+		keepable := !b.ClearAPIKey && prev.HasKey() && prev.Protocol == protocol
+		if key == "" && keepable {
+			if err := llmconfig.StoredKeyError(prev.Endpoint, serviceEndpoint(protocol, b.Endpoint)); err != nil {
+				respondErr(c, http.StatusBadRequest, err)
+				return
+			}
+		}
 		p, ok := searchServiceParams(c, b, key != "" || keepable)
 		if !ok {
 			return
@@ -295,6 +308,12 @@ func diagnoseSearchServiceHandler(api SearchServicesAPI, dec KeyDecrypter) gin.H
 				return
 			}
 			if prev.HasKey() && prev.Protocol == protocol { // 已存的密钥只发给它原来那家服务
+				// 「那家服务」按同源认（协议、主机、端口都相同）：换了协议本来就换了一家（上面已挡），
+				// 同协议换了主机或端口也一样
+				if err := llmconfig.StoredKeyError(prev.Endpoint, serviceEndpoint(protocol, b.Endpoint)); err != nil {
+					respondErr(c, http.StatusBadRequest, err)
+					return
+				}
 				if key, err = dec.Decrypt(prev.EncryptedAPIKey); err != nil {
 					respondErr(c, http.StatusInternalServerError, errors.New("已存的密钥解不开，请重新填写"))
 					return
@@ -341,6 +360,18 @@ func failureKind(k search.FailureKind) string {
 		return "query_refused"
 	}
 	return "unavailable"
+}
+
+// serviceEndpoint 是一个搜索服务这次要用的地址：表单没填即协议的公共地址（与校验落定的同一个值）。
+// 判断已存的密钥能不能带到这个地址时用它比。
+func serviceEndpoint(protocol search.Protocol, endpoint string) string {
+	if endpoint = strings.TrimSpace(endpoint); endpoint != "" {
+		return endpoint
+	}
+	if spec, ok := protocol.Spec(); ok {
+		return spec.DefaultEndpoint
+	}
+	return ""
 }
 
 // searchServiceParams 校验表单并组出入参（密钥另由调用方处理）。不合法时已写 400，返回 ok=false。

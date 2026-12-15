@@ -15,6 +15,7 @@ package llmconfig
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -226,13 +227,83 @@ func ReasoningEffortError(effort string) error {
 	return nil
 }
 
-// ValidateBaseURL 校验 Base URL 是带主机名的绝对 http(s) 地址。
+// ValidateBaseURL 校验 Base URL 是带主机名的绝对 http(s) 地址，且不带账号密码：地址是明文存放、
+// 回显给页面的，账号密码写在这里就等于把密钥明文摆在了列表里（搜索服务的地址同此口径）。
 func ValidateBaseURL(raw string) error {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	u, ok := httpURL(raw)
+	if !ok {
 		return invalidf("Base URL 必须是 http(s) 开头的完整地址（如 https://api.example.com/v1）")
 	}
+	if u.User != nil {
+		return invalidf("Base URL 里不要写账号密码：密钥填在 API Key 一栏")
+	}
 	return nil
+}
+
+// httpURL 解析一个带主机名的绝对 http(s) 地址；解析不出时 ok=false。
+func httpURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, false
+	}
+	return u, true
+}
+
+// SameOrigin 报告两个地址是否同源：协议、主机（不分大小写）、端口都相同，端口没写按协议的缺省补
+// （https 的 443、http 的 80）；路径与查询串不比。已存的密钥只发给同源的地址（见 StoredKeyError）。
+// 解析不出地址的一律按不同源处理。
+func SameOrigin(a, b string) bool {
+	ua, okA := httpURL(a)
+	ub, okB := httpURL(b)
+	if !okA || !okB {
+		return false
+	}
+	pa, pb := ua.Port(), ub.Port()
+	if pa == "" {
+		pa = defaultPort(ua.Scheme)
+	}
+	if pb == "" {
+		pb = defaultPort(ub.Scheme)
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Hostname(), ub.Hostname()) && pa == pb
+}
+
+// Origin 是一个地址的来源部分（协议 + 主机 + 端口），用于向操作者说明「已存的地址是哪一个」。
+// 不带账号密码，哪怕地址里写了；解析不出地址时返回空串。
+func Origin(raw string) string {
+	u, ok := httpURL(raw)
+	if !ok {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if port := u.Port(); port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]" // 裸 IPv6 字面量要加方括号才认得出是主机
+	}
+	return strings.ToLower(u.Scheme) + "://" + host
+}
+
+func defaultPort(scheme string) string {
+	if scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+// StoredKeyError 报告把已存的密钥用于 next 这个地址行不行。已存的密钥只属于它原来那家服务
+// （stored）：地址换了协议、主机或端口，就不给沿用——带着它发往新地址，等于把密钥交给了另一家；
+// 路径怎么改不算换。改地址时要沿用已存的密钥（保存）与拿已存的密钥去实测（测试连接、拉取模型
+// 列表）都先过这一道，不同源即回 ErrInvalid（HTTP 400）。文案带上已存的地址：操作者看得出是
+// 地址填错了，还是确实换了地方、要重填密钥。
+func StoredKeyError(stored, next string) error {
+	if SameOrigin(stored, next) {
+		return nil
+	}
+	if o := Origin(stored); o != "" {
+		return invalidf("换了服务地址：已存的密钥只属于它原来那家服务（%s），请重新填写密钥", o)
+	}
+	return invalidf("换了服务地址：已存的密钥只属于它原来那家服务，请重新填写密钥")
 }
 
 // ErrConflict 标记与既有状态冲突的写操作（code 已存在、无环境变量可回落时清除

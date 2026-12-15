@@ -365,7 +365,7 @@ func newCorpus(pool *pgxpool.Pool, models *llmstore.Store, cipher *cryptx.Cipher
 // retrievalDiagnoser 实现 httpapi.RetrievalDiagnoser：一次向量 + 一次重排的实测。
 // 规格的空字段按已存值或出厂默认解析（与运行期同一套解析）。上游任何失败都进 Steps
 // （不返回 error）——向量一步含维度校验，换模型的人靠它确认兼容；只有密钥拿不到
-// （未配置 / 解不开）无法发起才返回 error。
+// （未配置 / 解不开 / 换了地址、已存的那把不能带过去）无法发起才返回 error。
 type retrievalDiagnoser struct {
 	models *llmstore.Store
 	cipher *cryptx.Cipher
@@ -378,11 +378,8 @@ func (d retrievalDiagnoser) DiagnoseRetrieval(ctx context.Context, spec httpapi.
 		if err != nil {
 			return httpapi.RetrievalDiagnosis{}, err
 		}
-		if !row.HasKey() {
-			return httpapi.RetrievalDiagnosis{}, errors.New("检索模型密钥未配置，请先填写或保存")
-		}
-		if apiKey, err = d.cipher.Decrypt(row.EncryptedAPIKey); err != nil {
-			return httpapi.RetrievalDiagnosis{}, errors.New("检索模型密钥无法解密，请重新填写")
+		if apiKey, err = retrievalStoredKey(spec.BaseURL, row, d.cipher); err != nil {
+			return httpapi.RetrievalDiagnosis{}, err
 		}
 	}
 	client, err := embedding.NewClient(embedding.Config{
@@ -417,6 +414,30 @@ func (d retrievalDiagnoser) DiagnoseRetrieval(ctx context.Context, spec httpapi.
 	})
 	diag.OK = diag.Steps[0].Status == httpapi.StepOK && diag.Steps[1].Status == httpapi.StepOK
 	return diag, nil
+}
+
+// retrievalStoredKey 取已存的密钥给实测用。已存的密钥只属于它原来那家服务：表单的地址须与已存的
+// 地址同源（空地址按出厂默认比），否则回 llmconfig.StoredKeyError（接口层收敛为 400），换了地址
+// 要重新填写密钥再测。
+func retrievalStoredKey(probeBase string, row llmconfig.RetrievalModel, dec llmconfig.KeyDecrypter) (string, error) {
+	if !row.HasKey() {
+		return "", errors.New("检索模型密钥未配置，请先填写或保存")
+	}
+	storedBase := row.BaseURL
+	if storedBase == "" {
+		storedBase = embedding.DefaultBaseURL
+	}
+	if probeBase == "" {
+		probeBase = embedding.DefaultBaseURL
+	}
+	if err := llmconfig.StoredKeyError(storedBase, probeBase); err != nil {
+		return "", err
+	}
+	key, err := dec.Decrypt(row.EncryptedAPIKey)
+	if err != nil {
+		return "", errors.New("检索模型密钥无法解密，请重新填写")
+	}
+	return key, nil
 }
 
 // retrievalIndex 实现 httpapi.RetrievalModelIndex：保存检索模型后即时补齐向量（不必等 runner

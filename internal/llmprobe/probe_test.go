@@ -296,15 +296,85 @@ func TestDiagnose_ModelFailure(t *testing.T) {
 }
 
 func TestResolveKey_ClassifiesMissingSources(t *testing.T) {
-	p := New(fakeStore{"no-key": {Code: "no-key"}}, nil)
-	if _, err := p.resolveKey(context.Background(), httpapi.ProviderProbeSpec{Code: "ghost"}); !errors.Is(err, pgx.ErrNoRows) {
+	const base = "https://api.example.com/v1"
+	p := New(fakeStore{"no-key": {Code: "no-key", BaseURL: base}}, nil)
+	if _, err := p.resolveKey(context.Background(), httpapi.ProviderProbeSpec{Code: "ghost", BaseURL: base}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("已存 provider 不存在应透传 ErrNoRows（HTTP 404），got %v", err)
 	}
-	if _, err := p.resolveKey(context.Background(), httpapi.ProviderProbeSpec{Code: "no-key"}); !errors.Is(err, fwllm.ErrNotConfigured) {
+	if _, err := p.resolveKey(context.Background(), httpapi.ProviderProbeSpec{Code: "no-key", BaseURL: base}); !errors.Is(err, fwllm.ErrNotConfigured) {
 		t.Fatalf("取不到密钥应是 ErrNotConfigured（HTTP 400），got %v", err)
 	}
-	if _, err := p.ListModels(context.Background(), httpapi.ProviderProbeSpec{Type: llmconfig.ProviderTypeOpenAIChatCompletions, BaseURL: "https://x", Code: "ghost"}); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := p.ListModels(context.Background(), httpapi.ProviderProbeSpec{Type: llmconfig.ProviderTypeOpenAIChatCompletions, BaseURL: base, Code: "ghost"}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("拉取模型列表同样按密钥来源报错，got %v", err)
+	}
+}
+
+// fakeDecrypter 解密总是成功，并数着被调了几次：被挡下的实测不得去解已存的密钥。
+type fakeDecrypter struct{ calls int }
+
+func (f *fakeDecrypter) Decrypt([]byte) (string, error) {
+	f.calls++
+	return key, nil
+}
+
+// 已存的密钥只发给它原来那家服务：表单的地址与已存的地址不同源，两个实测入口都不取密钥、也不发
+// 请求，回 ErrInvalid（HTTP 400）；同源照常取；表单重填了密钥，发往哪里由人定。
+func TestResolveKey_StoredKeyStaysWithStoredOrigin(t *testing.T) {
+	home := &upstream{protocol: llmconfig.ProviderTypeOpenAIChatCompletions, prefix: "/v1"}
+	homeBase := serve(t, home)
+	elsewhere := &upstream{protocol: llmconfig.ProviderTypeOpenAIChatCompletions, prefix: "/v1"}
+	elsewhereBase := serve(t, elsewhere)
+	dec := &fakeDecrypter{}
+	p := New(fakeStore{"p": {
+		Code: "p", Type: llmconfig.ProviderTypeOpenAIChatCompletions, BaseURL: homeBase + "/v1", EncryptedAPIKey: []byte("sealed"),
+	}}, dec)
+	ctx := context.Background()
+	spec := func(base, apiKey string) httpapi.ProviderProbeSpec {
+		return httpapi.ProviderProbeSpec{
+			Code: "p", Type: llmconfig.ProviderTypeOpenAIChatCompletions, BaseURL: base, DefaultModel: "m", APIKey: apiKey,
+		}
+	}
+
+	// 同源（路径换了个写法）：取已存的密钥，请求只发往已存的地址
+	d, err := p.Diagnose(ctx, spec(homeBase+"/v1/chat/completions", ""))
+	if err != nil || !d.OK {
+		t.Fatalf("同源应取已存的密钥并实测通过: err=%v %+v", err, d.Steps)
+	}
+	if len(home.requestedPath) == 0 || len(elsewhere.requestedPath) != 0 || dec.calls != 1 {
+		t.Fatalf("同源只应解密一次、只请求已存的地址: home=%v elsewhere=%v 解密 %d 次", home.requestedPath, elsewhere.requestedPath, dec.calls)
+	}
+
+	// 不同源：换了主机、换了协议
+	for _, base := range []string{elsewhereBase + "/v1", strings.Replace(homeBase, "http://", "https://", 1) + "/v1"} {
+		if _, err := p.Diagnose(ctx, spec(base, "")); !errors.Is(err, llmconfig.ErrInvalid) || !strings.Contains(err.Error(), "已存的密钥只属于") {
+			t.Errorf("%s：测试连接应回 ErrInvalid 并说明原因，got %v", base, err)
+		}
+		if _, err := p.ListModels(ctx, spec(base, "")); !errors.Is(err, llmconfig.ErrInvalid) {
+			t.Errorf("%s：拉取模型列表同样挡，got %v", base, err)
+		}
+	}
+	if len(elsewhere.requestedPath) != 0 || dec.calls != 1 {
+		t.Fatalf("被挡下的实测不得发请求、不得再解密: elsewhere=%v 解密 %d 次", elsewhere.requestedPath, dec.calls)
+	}
+
+	// 表单重填了密钥：带着它去测别的地址，不再取已存的
+	if d, err = p.Diagnose(ctx, spec(elsewhereBase+"/v1", key)); err != nil || !d.OK || len(elsewhere.requestedPath) == 0 {
+		t.Fatalf("表单填了密钥应照常实测: err=%v ok=%v", err, d.OK)
+	}
+	if dec.calls != 1 {
+		t.Fatalf("表单的密钥优先，不应再解密已存的：解密 %d 次", dec.calls)
+	}
+
+	// 没存密钥的模型：没有可带的密钥，照旧报「未配置」，不说「换了服务地址」，也不发请求
+	sent := len(elsewhere.requestedPath)
+	p = New(fakeStore{"bare": {Code: "bare", Type: llmconfig.ProviderTypeOpenAIChatCompletions, BaseURL: homeBase + "/v1"}}, dec)
+	bare := spec(elsewhereBase+"/v1", "")
+	bare.Code = "bare"
+	if _, err := p.Diagnose(ctx, bare); !errors.Is(err, fwllm.ErrNotConfigured) || errors.Is(err, llmconfig.ErrInvalid) {
+		t.Fatalf("没存密钥应报未配置，got %v", err)
+	}
+	if len(elsewhere.requestedPath) != sent {
+		t.Fatalf("没存密钥的实测不得发请求: %v", elsewhere.requestedPath)
 	}
 }
 

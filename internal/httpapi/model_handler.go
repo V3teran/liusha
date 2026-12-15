@@ -10,8 +10,9 @@
 //
 // API Key：前端直填明文，handler 用 cryptx.Cipher 加密成
 // EncryptedAPIKey 才交给 llmstore 落库——本包是唯一见到明文的 Go 层（仅在这次请求处理
-// 期间持有，不落任何字段/日志）。请求体 api_key 留空 = 不改动已存密钥（编辑时的默认行为）。
-// 响应用 key_present 提示「是否已设置」，绝不回显明文或密文。
+// 期间持有，不落任何字段/日志）。请求体 api_key 留空 = 不改动已存密钥（编辑时的默认行为）；
+// 已存的密钥只属于它原来那家服务，地址换了主机或端口而没有重填时不给沿用
+// （llmconfig.StoredKeyError，400）。响应用 key_present 提示「是否已设置」，绝不回显明文或密文。
 //
 // 操作审计：每个写操作成功后落一条（Deps.OpAudit）。密钥换了、带密钥的请求被指到别的地址，
 // 事后要查得到是谁做的；审计详情里只有名称、地址、模型名与密钥的情形（key_state），密钥本身
@@ -283,7 +284,8 @@ func createProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers, a
 }
 
 // updateProviderHandler 处理 PUT /models/providers/:code：只改路径指向的既有 provider
-// （不存在 → 404，不借 PUT 新建）；api_key 留空 = 沿用已存密钥。
+// （不存在 → 404，不借 PUT 新建）；api_key 留空 = 沿用已存密钥——已存的密钥只属于它原来那家
+// 服务，地址换了主机或端口而没有重填时不给沿用（400）。
 func updateProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		code := c.Param("code")
@@ -304,6 +306,19 @@ func updateProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers, a
 		if params, err = validated(params); err != nil {
 			respondErr(c, http.StatusBadRequest, err)
 			return
+		}
+		if b.APIKey == "" {
+			prev, err := api.ProviderByCode(c.Request.Context(), code)
+			if err != nil {
+				respondErr(c, http.StatusInternalServerError, err)
+				return
+			}
+			if prev.HasKey() {
+				if err := llmconfig.StoredKeyError(prev.BaseURL, params.BaseURL); err != nil {
+					respondErr(c, http.StatusBadRequest, err)
+					return
+				}
+			}
 		}
 		p, err := api.UpdateProvider(c.Request.Context(), params)
 		if err != nil {
