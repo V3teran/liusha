@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.22.0](https://github.com/V3teran/liusha/compare/v0.21.1...v0.22.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* GET /logs 的游标与重置、截窗名单按日志文件名给，条目新增 file、文件概况新增 component
+* `llm.account_concurrency` 与 `sandbox.url` 两个配置键删除（账号上限改到「模型」页按行设置、沙盒地址改配 `sandboxes` 表）、`/models/routes` 接口删除、任务的 `step_count` 改名 `round_count`、沙盒镜像必须重建（协议 v3）：部署方要照新模板改 config.yaml、重建沙盒镜像，并在「模型」页为每个 provider 行确认账号并发上限。
+
+### 新功能
+
+* **audit:** 操作审计覆盖控制台里全部会改动东西的操作 ([6d9b7d9](https://github.com/V3teran/liusha/commit/6d9b7d9a9c18145639ba51db74cc94717be826c6))
+* 副本日志自动分文件，任务记下执行进程，概览逐台列出 runner ([#153](https://github.com/V3teran/liusha/issues/153)) ([8190331](https://github.com/V3teran/liusha/commit/8190331c48897854f76ea669ccee661a123bd90b))
+* 每个角色一张模型池，沙盒成池，runner 可多副本 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+
+
+### 问题修复
+
+* **deploy:** api 改挂附件暂存目录不再挂工作区，升级说明对代码改准 ([99680b0](https://github.com/V3teran/liusha/commit/99680b0bbf726297ce8507dbc13dc1c761f09ac3))
+* **models:** 已存的密钥只发给它原来那家服务，地址不许带账号密码 ([fbbdc8c](https://github.com/V3teran/liusha/commit/fbbdc8c98fe0bae7ac14702b65d8243541642a0b))
+* **sandbox:** 停机时释放工作区根目录的句柄 ([b45748b](https://github.com/V3teran/liusha/commit/b45748b3cf29fb7235a7e0a9fddb3785884adf2e))
+* **ui:** 去掉光晕、斜体与全大写，发现卡不再整卡铺色 ([13632d1](https://github.com/V3teran/liusha/commit/13632d1a2b89197e3e4ea8264888c94399edb8ba))
+
 ## [0.21.1](https://github.com/V3teran/liusha/compare/v0.21.0...v0.21.1) (2026-12-11)
 
 
