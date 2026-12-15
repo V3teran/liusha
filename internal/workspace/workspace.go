@@ -1,9 +1,10 @@
-// Package workspace 提供任务工作区的文件检索与 CRUD（api 的文件面）。
+// Package workspace 在一个根目录上做安全的文件操作（建目录、读写、删除、列树、打包）。
 //
-// 工作区根目录即沙盒执行命令的同一目录（<data_dir>/workspace）：树按 <assignment>/<task> 两级分层，沙盒在任务目录下
-// 分 work/out/state 子目录。本包在同一路径树上做安全的文件操作。工作区内容来自不受信沙箱（可创建任意符号链接），所有
-// 文件操作经 os.Root 执行：路径解析由目录句柄在内核侧钳制，任何跟随符号链接
-// 逃出根目录的访问都会失败——不依赖可被 TOCTOU 绕过的字符串前缀比对。
+// 根目录有两种：沙盒的任务工作区（<data_dir>/workspace，树按 <assignment>/<task> 两级分层，沙盒在任务
+// 目录下分 out/state 子目录）与 api 的附件暂存目录（<data_dir>/staging）。任务文件由 api 经沙盒的文件
+// 接口读写，api 自己不打开工作区。工作区内容来自不受信沙箱（可创建任意符号链接），所有文件操作经
+// os.Root 执行：路径解析由目录句柄在内核侧钳制，任何跟随符号链接逃出根目录的访问都会失败——不依赖
+// 可被 TOCTOU 绕过的字符串前缀比对。
 package workspace
 
 import (
@@ -22,15 +23,14 @@ import (
 	"unicode/utf8"
 )
 
-// Store 是工作区文件操作的入口。所有路径参数都是相对工作区根的斜杠路径
-// （顶层段即批次目录）。api 与沙盒看到同一棵树由部署保证：compose 以同一路径
-// 把工作区挂进两个容器。
+// Store 是文件操作的入口。所有路径参数都是相对根目录的斜杠路径（工作区的顶层段
+// 即批次目录；暂存目录的顶层段是 conv / pending）。
 type Store struct {
 	root string   // 根目录真实路径（展示与测试用）
 	r    *os.Root // 全部文件操作的唯一入口
 }
 
-// NewStore 校验并定位工作区根目录（不存在则创建）。
+// NewStore 校验并定位根目录（不存在则创建）。
 func NewStore(root string) (*Store, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
