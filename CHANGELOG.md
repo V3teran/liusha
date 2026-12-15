@@ -1,5 +1,63 @@
 # Changelog
 
+## [0.22.0](https://github.com/V3teran/liusha/compare/v0.21.1...v0.22.0) (2026-12-15)
+
+这一版重做了「一个部署怎么用模型、怎么干活、怎么扩容」：每个角色一张模型池，沙盒成池，runner 与 api 可以起多份。另有操作审计补齐、界面第二轮整理，并修掉一处会把已存密钥发往别处的隐患。
+
+
+### ⚠ 破坏性变更
+
+控制台照常可用，数据库迁移在启动时自动执行；部署方要做的事与新旧对照见[升级文档](https://github.com/V3teran/liusha/blob/v0.22.0/deployments/README.md#从-021-升级)，要点：
+
+* `config.yaml` 改两处：`sandbox.url` 换成沙盒池 `sandboxes`（只有一台也要写成 `main: http://…:8591`，名字留 `main`）；`llm.account_concurrency` 删掉，配置文件里多出不认识的键程序会拒绝启动。账号的同时在途上限改到「模型」页按对话模型的每一行设置（缺省 4，0 = 不限），原来写在配置文件里的值不会自动搬过去 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+* 沙盒镜像必须重建：沙盒协议升到第 3 版（发往目标的流量改从沙盒出去、新增文件接口），旧镜像与新主程序对不上时任务以「需重建沙盒镜像」结束 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+* `/models/routes` 删除，哪个角色用哪些模型改由 `/models/pools` 读写，「简单 / 中等 / 复杂」三档整套取消；升级时迁移按原来的档位与降级次序把现有配置换算成等价的池，不用重新配 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+* `GET /logs` 的游标按日志文件给（`日志名:文件:偏移`），回包里 `reset` 与 `truncated` 列的也是日志名，每条日志多了 `file`；`GET /logs/processes` 的每份概况多了 `component` ([8190331](https://github.com/V3teran/liusha/commit/8190331c48897854f76ea669ccee661a123bd90b))
+* 多镜像部署的 `compose.yaml` 里 api 的挂载换了：不再挂工作区，改挂 `staging/`，自己维护 compose 的照改；升级前传好、还没随任务下发的附件要从 `workspace/.staging/` 挪到 `staging/`，不挪的话对话里再引用会提示重新上传 ([99680b0](https://github.com/V3teran/liusha/commit/99680b0bbf726297ce8507dbc13dc1c761f09ac3))
+
+
+### 新功能
+
+模型与并发：
+
+* 每类调用一张模型池：规划、执行、验证、监察、上下文压缩、经验沉淀、对话七类各排一张有序的模型表，另有缺省池给没单独配置的角色用；前面的不可用才顺延到后面的，同一顺位挑当前最闲的，一轮之内不中途换模型。某个成员中途报配置错误而池里还有别的成员时，熔断它约 5 分钟并换成员重做，任务不再因此终结 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+* 账号的同时在途上限挂在对话模型的每一行上：同一账号（服务地址与密钥都相同）的几行共用一份名额、取其中较小者，保存时不一致当场提示；名额跨进程计数，api 的对话调用与各 runner 副本合起来受同一份上限约束 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+
+沙盒与多副本：
+
+* 沙盒成池：`sandboxes` 里可以配多台，任务建好就钉在一台，命令、浏览器、发往目标的请求与任务文件都在这一台；任务文件经所属沙盒的文件接口读写，api 不再直接碰盘 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+* 发往目标的流量统一从任务所属沙盒出去：`http_request` 与评估者的机器复现原来由 runner 直连目标，现在经沙盒打通隧道，与命令、浏览器同一来源 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+* runner 与 api 可以起多份：任务按队列分给各 runner 副本；回收停摆的任务、各类清扫与定时下发这些只能有一份在跑的活，由 PostgreSQL 的会话锁选一个进程跑，进程被硬杀时自动让位，不用另配 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+* 同一个组件起多份时日志自动分文件（`runner.log`、`runner-2.log`……），进程退出再启动拿回原编号；每轮运行记下执行它的进程，任务详情显示「执行进程」，概览在起了两份以上时逐台列出 runner ([8190331](https://github.com/V3teran/liusha/commit/8190331c48897854f76ea669ccee661a123bd90b))
+
+任务运行：
+
+* 一轮的结局只在一处裁定：四个智能体只报告各自那一侧的事实，做完收尾、停下来等人批准、预算用尽还是叫停，由程序按探索图上的进度统一判定；收尾的理由连同监察者仍不同意的异议一并随任务记下，重启后不再退回通用措辞 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+* 动作的执行与假设的验证都记下认领它的那一轮运行：新旧两轮重叠时旧一轮迟到的结果落空；内容与做法都相同的假设已经验证过的，直接沿用结论；一轮运行只在有新的操作或有期限的等待时才算活着，停摆的由程序回收重投 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+* 对话的执行轨迹按步呈现：每一步先是思考、再是它调起的工具，最后才是结论（原来只有工具与最后一步的思考）；一轮的结论、聊天的回答、流式输出用同一套卡片 ([bce2dc4](https://github.com/V3teran/liusha/commit/bce2dc4bfcc02b88b518c6e7fd08592e60756954))
+
+审计与界面：
+
+* 控制台里每一个会改动东西的操作都落审计：新覆盖运行中引导、对话里追加要求、删除对话、定时模板的新建与启停；对话模型、模型池、检索模型、搜索服务与密钥；智能体、场景、技能、工具装配、系统设置；漏洞处置、知识库、工作空间；代理流量自动建成的任务。没发生的不落（请求不合法、对象不存在、内容没变），审计里不出现密钥的任何部分 ([6d9b7d9](https://github.com/V3teran/liusha/commit/6d9b7d9a9c18145639ba51db74cc94717be826c6))
+* 审计页每个操作与目标都有中文名，详情一行读得懂；审批规则与通用约束显示 H1、C1 这样的永久编号 ([6d9b7d9](https://github.com/V3teran/liusha/commit/6d9b7d9a9c18145639ba51db74cc94717be826c6))
+* 界面第二轮整理：状态与严重度统一成色点加同色文字，间距与字号只用固定几档，等宽字体只用于标识符与地址，表格里一句话的列折两行再截，空态、加载、失败的留白统一，任务列表减为十列，色板按对比度不低于 4.5:1 重新取值 ([df2ee91](https://github.com/V3teran/liusha/commit/df2ee9177eaa61bdcbc0a713b0862804f9b1a146))
+
+
+### 问题修复
+
+安全与密钥：
+
+* 已存的密钥只发给它原来那家服务：「测试连接」与「拉取模型列表」原来按保存的记录取密钥、地址却用表单里现填的，地址栏填一个别的地址再点测试，密钥就发到了另一家。现在修改时换了协议、主机或端口而没有重填密钥，保存被拒；用已存的密钥实测时，表单地址须与已存的同源。对话模型的地址里写账号密码的一律拒绝 ([fbbdc8c](https://github.com/V3teran/liusha/commit/fbbdc8c98fe0bae7ac14702b65d8243541642a0b))
+
+沙盒与部署：
+
+* 沙盒停机时释放工作区根目录的句柄：句柄开着时 Windows 不允许删除或重命名那个目录，挪工作区、备份、清理都会失败 ([b45748b](https://github.com/V3teran/liusha/commit/b45748b3cf29fb7235a7e0a9fddb3785884adf2e))
+
+界面：
+
+* 去掉光晕、斜体与全大写，发现卡不再整卡铺色：颜色与描边只留给能帮人分辨状态的地方 ([13632d1](https://github.com/V3teran/liusha/commit/13632d1a2b89197e3e4ea8264888c94399edb8ba))
+
+
 ## [0.21.1](https://github.com/V3teran/liusha/compare/v0.21.0...v0.21.1) (2026-12-11)
 
 
