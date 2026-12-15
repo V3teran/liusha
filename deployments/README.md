@@ -326,7 +326,7 @@ make dev-down             # 收工（-v 清数据）
 
 ## 从 0.21 升级
 
-`config.yaml` 与 `.env` 各有一处要改，数据库迁移在启动时自动执行。
+`config.yaml` 有两处要改、`.env` 一处，数据库迁移在启动时自动执行。
 
 - **沙盒地址从 `sandbox.url` 改成沙盒池 `sandboxes`。** 一个键换成一段「名字 → 地址」：原来的
   `sandbox.url: http://…:8591` 改为
@@ -338,6 +338,9 @@ make dev-down             # 收工（-v 清数据）
 
   名字必须留 `main`（升级前建立的任务都钉在它上面）。`.env` 里的 `LIUSHA_SANDBOX_URL` 换成
   `LIUSHA_SANDBOXES_MAIN`；多镜像的 `compose.yaml` 已按新键写好，自己维护 compose 的照改。
+- **`llm.account_concurrency` 这个键删掉。** 一个账号的同时在途上限改到「模型」页按对话模型的每一行
+  设置（缺省仍是 4，0 = 不限），配置文件里不再有它。配置文件多出一个不认识的键程序会拒绝启动，
+  升级时记得删。
 - **多副本不再需要自己加 leader 选举**：定时调度器与各类清扫由 `internal/leader` 自动选一个
   进程跑（见「多副本」）。
 - **沙盒镜像必须重建。** 沙盒协议升到第 3 版（发往目标的流量改从沙盒出去、新增文件接口），旧沙盒镜像
@@ -346,6 +349,11 @@ make dev-down             # 收工（-v 清数据）
 - **多镜像的 api 不再挂工作区。** 任务文件改由 api 经沙盒的文件接口读写，`compose.yaml` 里 api 的
   `workspace` 挂载已去掉（附件暂存改在 api 自己的 `staging/`）；自己维护 compose 的可以照删。
   沙盒仍要挂 workspace。
+- **自己调 HTTP API 的注意三处。** `/models/routes` 删除，哪个角色用哪些模型改由 `/models/pools`
+  按角色读写。同一个组件起多份时日志各写一个文件（`runner`、`runner-2`……），采集日志文件的按
+  `<组件>*.log` 匹配。`GET /logs` 的游标按日志文件给（`日志名:文件:偏移`），回包里 `reset` 与
+  `truncated` 列的也是日志名，每条日志多了 `file`；`GET /logs/processes` 的每份概况多了
+  `component`（所属组件）。
 
 ## 从 0.20 升级
 
