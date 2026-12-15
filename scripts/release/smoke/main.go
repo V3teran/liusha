@@ -8,9 +8,10 @@
 //	fresh    全新安装：新包解压到空目录，照包里的 .env.example 填出 .env，接一个空库启动（serve 启动时迁移、
 //	         首次启动建管理员）→ 登录、核对各组件都通、包里程序的架构与包名相符 → 正常停止。
 //	upgrade  上一版升级：上一版的包先从空库装起、登录、建一个场景，正常停止；换上新包（程序、config.yaml、
-//	         .env.example 取新包里的，.env 与数据目录沿用）再启动：升级前登录的会话仍然有效、建的场景原样
-//	         还在、版本已是新版 → 正常停止。新版若新增了必须在 .env 里填的项，这一步不过：升级说明要写明，
-//	         这里的填写也要补上。
+//	         .env.example 取新包里的，.env 沿用——挪端口写的地址换成新包认的变量名——数据目录沿用）再启动：
+//	         升级前登录的会话仍然有效、建的场景原样还在、版本已是新版 → 正常停止。新版若新增了必须在 .env
+//	         里填的项，这一步不过：升级说明要写明，这里的填写也要补上。上一版的包按它自己的配置写法读
+//	         （沙盒池之前的 sandbox.url 也认），不拿这一版的目光去读上一版的 config.yaml。
 //
 // 启停照各平台的部署说明：Linux、macOS 直接运行 serve、停止发 SIGTERM；Windows 注册成服务、经服务控制管理器
 // 启停（要管理员权限）。正常停止 = 收尾后以退出码 0 结束。
@@ -183,7 +184,7 @@ func (r *run) main() int {
 		r.record("解压新包", "", err)
 		return r.report()
 	}
-	if err := copyFile(previous.envFile(), next.envFile()); err != nil {
+	if err := next.carryEnv(previous, r.opts.portOffset); err != nil {
 		r.record("沿用 .env", "", err)
 		return r.report()
 	}
