@@ -48,11 +48,10 @@ export interface SettingSection<T> {
 // useSettingSection 封装一组设置的加载 / 编辑 / 保存 / 恢复出厂生命周期。
 // 三组各持一份独立实例，互不影响（一组失败不阻塞其他）。
 //   - discard：放弃未保存的编辑，回到已保存值；
-//   - resetField：把某字段（不传则整组）恢复为出厂默认（即时的服务端操作，其它字段上
+//   - resetField：把某字段（不传则整组）恢复为出厂值（即时的服务端操作，其它字段上
 //     未保存的编辑保留）。
 export function useSettingSection<G extends SettingsGroup>(
   group: G,
-  onSaved?: () => void,
 ): SettingSection<SettingsByGroup[G]> {
   type T = SettingsByGroup[G]
   const [detail, setDetail] = useState<SettingsDetail<T> | null>(null)
@@ -98,13 +97,12 @@ export function useSettingSection<G extends SettingsGroup>(
       // 请求在途时用户可能继续编辑：只把仍等于提交快照的字段换成新的已保存值，其余保留。
       setDraft((cur) => (cur ? keepEditedSince(cur, submitted, fresh.values) : fresh.values))
       setSaved(true)
-      onSaved?.()
     } catch (e) {
       setError(errorText(e, '保存失败'))
     } finally {
       setSaving(false)
     }
-  }, [draft, detail, group, onSaved])
+  }, [draft, detail, group])
 
   const discard = useCallback(() => {
     setSaved(false)
@@ -126,14 +124,13 @@ export function useSettingSection<G extends SettingsGroup>(
           merged[field] = fresh.values[field]
           return merged
         })
-        onSaved?.()
       } catch (e) {
         setError(errorText(e, '恢复失败'))
       } finally {
         setResetting(null)
       }
     },
-    [detail, draft, group, onSaved],
+    [detail, draft, group],
   )
 
   return { detail, draft, loading, error, saving, saved, isDirty, resetting, patch, onSave, discard, resetField }

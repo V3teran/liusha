@@ -53,8 +53,8 @@ export function DeletedBuiltins({ noun, items, onRestore }: DeletedBuiltinsProps
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
-        <Dialog.Content className="tac-modal fixed inset-0 m-auto flex h-fit max-h-[80vh] w-[520px] max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-border bg-surface shadow-lg outline-none">
-          <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+        <Dialog.Content className="tac-modal fixed inset-0 m-auto flex h-fit max-h-[80vh] w-[520px] max-w-[calc(100vw-32px)] flex-col rounded-xl border border-border bg-surface shadow-lg outline-none">
+          <div className="flex items-center justify-between border-b border-border px-5 py-3">
             <Dialog.Title className="text-base font-semibold text-text">已删除的内置{noun}</Dialog.Title>
             <DialogClose />
           </div>
@@ -62,7 +62,7 @@ export function DeletedBuiltins({ noun, items, onRestore }: DeletedBuiltinsProps
           <ul className="flex min-h-0 flex-col gap-2 overflow-y-auto px-5 py-3" tabIndex={0} aria-label={`已删除的内置${noun}`}>
             {items.length === 0 && <li className="py-6 text-center text-sm text-text-tertiary">没有已删除的内置{noun}</li>}
             {items.map((it) => (
-              <li key={it.code} className="flex items-start justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
+              <li key={it.code} className="flex items-start justify-between gap-3 rounded-lg border border-border px-3 py-2">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium text-text">{it.name}</p>
                   <p className="mt-0.5 line-clamp-2 text-xs text-text-tertiary">{it.description}</p>

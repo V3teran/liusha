@@ -37,8 +37,6 @@ export function chatRequestUrl(protocol: ProviderType, baseUrl: string): string 
   return `${base}/chat/completions`
 }
 
-export { outputLimitParamOf } from '@/api/models'
-
 /** Base URL 必须是带主机名的完整 http(s) 地址；空值不报（必填由 providerInvalid 兜）。 */
 export function baseUrlError(raw: string): string | undefined {
   const v = raw.trim()
@@ -69,11 +67,6 @@ export const REASONING_EFFORT_OPTIONS: { value: ReasoningEffort; label: string }
   { value: 'high', label: '高' },
   { value: 'max', label: '最高' },
 ]
-
-/** 思考深度的展示名；没设置时说明按模型默认。 */
-export function reasoningEffortLabel(effort: ReasoningEffort | ''): string {
-  return REASONING_EFFORT_OPTIONS.find((o) => o.value === effort)?.label ?? '按模型默认'
-}
 
 /**
  * 保存前置：协议已选、base_url/default_model 必填且格式合法、context_window > 0、

@@ -62,7 +62,7 @@ describe('检索模型分区', () => {
     expect(await screen.findByLabelText('服务地址')).toHaveValue('https://api.jina.ai')
     expect(screen.getByLabelText('向量模型')).toHaveValue('jina-embeddings-v5-text-small')
     expect(screen.getByLabelText('重排模型')).toBeInTheDocument()
-    expect(screen.getByLabelText('检索模型 API Key')).toBeInTheDocument()
+    expect(screen.getByLabelText('检索模型密钥')).toBeInTheDocument()
     expect(screen.getByText(/只做字面检索/)).toBeInTheDocument()
     expect(screen.getByText(/1024 维/)).toBeInTheDocument()
   })
@@ -79,7 +79,7 @@ describe('检索模型分区', () => {
     await user.type(screen.getByLabelText('服务地址'), 'https://gw.example.com')
     await user.clear(screen.getByLabelText('向量模型'))
     await user.type(screen.getByLabelText('向量模型'), 'embed-x')
-    await user.type(screen.getByLabelText('检索模型 API Key'), plaintextInput)
+    await user.type(screen.getByLabelText('检索模型密钥'), plaintextInput)
     await user.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() =>
       expect(mSave).toHaveBeenCalledWith({
@@ -113,9 +113,9 @@ describe('检索模型分区', () => {
     mGet.mockResolvedValue(row({ key_present: true, key_last4: '6789', updated_at: '2026-01-01T00:00:00Z' }))
     renderView()
     expect(await screen.findByText('已配置 ····6789')).toBeInTheDocument()
-    expect(screen.queryByLabelText('检索模型 API Key')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('检索模型密钥')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '更换密钥' }))
-    expect(screen.getByLabelText('检索模型 API Key')).toBeInTheDocument()
+    expect(screen.getByLabelText('检索模型密钥')).toBeInTheDocument()
   })
 
   it('测试：按表单当前值实测（含未保存的修改），两步结果就地展示', async () => {

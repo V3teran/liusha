@@ -64,7 +64,7 @@ export function DataTable<T>({ rows, columns, cellPadding = 'px-4', loading, has
   const isEmpty = !loading && rows.length === 0
 
   return (
-    <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-sm">
+    <div className="overflow-hidden rounded-xl border border-border bg-surface">
     {/* 窄屏下表格按设计列宽横向滚动：滚动容器本身可聚焦，键盘用户也能左右滚（空表时没有别的可聚焦元素） */}
     <div role="region" aria-label={ariaLabel ?? `${emptyNoun}列表`} tabIndex={0} className="overflow-x-auto">
       {/* 可选行表格走 WAI-ARIA grid 模式：表格为 grid、行保持原生 row 语义——选中态
@@ -137,11 +137,10 @@ export function DataTable<T>({ rows, columns, cellPadding = 'px-4', loading, has
                       : undefined
                   }
                   style={rowStyle?.(v)}
-                  data-error={rowError?.(v)}
                   className={cn(
                     'border-b border-border text-sm transition-colors last:border-b-0',
                     clickable && 'cursor-pointer hover:bg-surface-2',
-                    clickable && selected && 'bg-accent/12 shadow-[inset_2px_0_0_var(--accent)]',
+                    clickable && selected && 'row-selected',
                     // 错误行带红底：三级文字色只对 --surface 保证 4.5:1，在红底上提升为二级文字色。
                     rowError?.(v) &&
                       'bg-status-error/[0.08] hover:bg-status-error/[0.14] [&_.text-text-tertiary]:text-text-secondary',
@@ -150,7 +149,7 @@ export function DataTable<T>({ rows, columns, cellPadding = 'px-4', loading, has
                 >
                   {row.getVisibleCells().map((cell) => (
                     // 表头与单元格按同一份声明（meta.align）对齐：全站列表同一个规则——数值列靠右
-                    // （按位比大小），文本、时间、徽章列靠左。列定义里不再各写一遍，写了两处就会错位。
+                    // （按位比大小），文本、时间、状态列靠左。列定义里不再各写一遍，写了两处就会错位。
                     // relative 与表头同理：单元格里的 sr-only 文字是绝对定位的，不以单元格为参照就会按页面
                     // 定位、逃出横向滚动区，把整页撑出横向滚动。
                     <td

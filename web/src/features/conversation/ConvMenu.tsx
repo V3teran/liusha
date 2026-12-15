@@ -1,12 +1,15 @@
 import { useRef } from 'react'
 import { Link } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { Clock3, Pencil, Trash2 } from 'lucide-react'
+import { Clock3, Ellipsis, Pencil, Trash2 } from 'lucide-react'
 import type { Conversation } from '@/api/types'
 import { taskJumps } from '@/features/relations/taskJumps'
 
+/** 任务进行中不能删除对话的说明：菜单项的悬停提示与删除被拒时的提示同一句话。 */
+export const TASK_ACTIVE_HINT = '任务进行中，不能删除对话；先在对话页停止任务，任务结束后再删'
+
 const ITEM_CLASS =
-  'flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-text outline-none data-[highlighted]:bg-surface-2'
+  'flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text outline-none data-[highlighted]:bg-surface-2'
 
 /**
  * 对话行的「⋯」菜单（Radix DropdownMenu，层级走 app-menu）：去处 + 重命名 + 删除（任务进行中禁删）。
@@ -53,7 +56,7 @@ export function ConvMenu({
           onClick={(e) => e.stopPropagation()}
           className="hover-reveal mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-surface"
         >
-          <span className="text-base leading-none">⋯</span>
+          <Ellipsis aria-hidden className="h-4 w-4" />
         </button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
@@ -92,7 +95,7 @@ export function ConvMenu({
           {conv.run_status === 'active' ? (
             <DropdownMenu.Item
               disabled
-              title="任务进行中，先在对话页「停止任务」，停止后再删除"
+              title={TASK_ACTIVE_HINT}
               className={`${ITEM_CLASS} cursor-default text-text-secondary opacity-50`}
             >
               <Clock3 className="h-3.5 w-3.5" />

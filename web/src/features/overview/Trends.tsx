@@ -1,5 +1,5 @@
 import type { OverviewSnapshot } from '@/api/overview'
-import { compactNumber } from '@/lib/format'
+import { shortTokens } from '@/lib/format'
 import { SEVERITIES, severityLabel } from '@/lib/severity'
 import { RangePills } from './RangePills'
 import { TrendArea } from './TrendArea'
@@ -34,7 +34,7 @@ export function FindingsTrend({
       <TrendArea
         label="每天新增的发现"
         data={data}
-        color="var(--cat-orange)"
+        color="var(--accent)"
         format={(v) => `${v} 条`}
         axis={String}
         detail={(i) => {
@@ -66,7 +66,7 @@ export function UsageTrend({
   return (
     <Panel
       title={`近 ${days} 天模型消耗`}
-      meta={`${compactNumber(total)} tokens`}
+      meta={`${shortTokens(total)} Token`}
       className={className}
       action={
         <div className="flex items-center gap-3">
@@ -76,15 +76,15 @@ export function UsageTrend({
       }
     >
       <TrendArea
-        label="每天的 token 消耗"
+        label="每天的 Token 消耗"
         data={data}
-        color="var(--cat-sky)"
-        format={(v) => `${compactNumber(v)} tokens`}
-        axis={compactNumber}
+        color="var(--accent)"
+        format={(v) => `${shortTokens(v)} Token`}
+        axis={shortTokens}
         detail={(i) => {
           const d = usage.daily[i]
           return [
-            `${compactNumber(d.in_tokens + d.out_tokens)} tokens（输入 ${compactNumber(d.in_tokens)} · 输出 ${compactNumber(d.out_tokens)}）`,
+            `${shortTokens(d.in_tokens + d.out_tokens)} Token（输入 ${shortTokens(d.in_tokens)} · 输出 ${shortTokens(d.out_tokens)}）`,
             `调用 ${d.calls} 次${d.errors > 0 ? ` · 错误 ${d.errors}` : ''}`,
           ]
         }}

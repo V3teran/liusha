@@ -31,7 +31,7 @@ export function RuntimeSection() {
               onChange={(e) => s.patch({ step_tool_timeout_seconds: Number(e.target.value) })}
             />
           </Field>
-          <Field label="LLM 看门狗（秒）" aside={<SettingStatus s={s} field="step_llm_timeout_seconds" />}>
+          <Field label="模型调用看门狗（秒）" aside={<SettingStatus s={s} field="step_llm_timeout_seconds" />}>
             <input
               type="number"
               min={1}

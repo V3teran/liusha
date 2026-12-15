@@ -1,14 +1,16 @@
 import type { ToolAvailability, ToolDetail } from '@/api/types'
 import { UNAVAILABLE_HINT, categoryLabel, unavailable } from './toolMeta'
-import { KindBadge } from './KindBadge'
+import { KindLabel } from './KindLabel'
 import { SearchServices } from './SearchServices'
 import { AgentAssignSection } from '@/components/AgentAssignSection'
+import { FIELD_LABEL_CLASS, SECTION_TITLE_CLASS } from '@/components/ui/control'
+import { cn } from '@/lib/utils'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 
 // 工具详情面板（主从视图右栏常驻，非 modal）。四态：未选 / 加载中 / 加载失败 / 已选。
-// 已选态展示：种类徽章 + 分类 + 可用性 + 完整描述 +（web_search）搜索服务 + 全量智能体（已装配者
+// 已选态展示：种类标注 + 分类 + 可用性 + 完整描述 +（web_search）搜索服务 + 全量智能体（已装配者
 // 高亮，点击装/卸）。
 // 装配态 involved 由后端权威计算并随 detail 下发，本组件只渲染与回调，不自算成员关系。
 export function ToolDetailPanel({
@@ -33,7 +35,8 @@ export function ToolDetailPanel({
   if (loading && !detail) {
     return (
       <PanelFrame>
-        <LoadingState className="py-16" />
+        {/* 与下面两种状态同一位置：铺满面板后居中 */}
+        <LoadingState className="h-full" />
       </PanelFrame>
     )
   }
@@ -41,7 +44,7 @@ export function ToolDetailPanel({
   if (error && !detail) {
     return (
       <PanelFrame>
-        <ErrorState message={error} onRetry={onRetry} className="h-full py-16" />
+        <ErrorState message={error} onRetry={onRetry} className="h-full" />
       </PanelFrame>
     )
   }
@@ -49,22 +52,22 @@ export function ToolDetailPanel({
   if (!tool) {
     return (
       <PanelFrame>
-        <EmptyState kind="unselected" noun="工具" hint="选择一个工具，查看完整描述并装配到智能体。" className="h-full py-16" />
+        <EmptyState kind="unselected" noun="工具" hint="选择一个工具，查看完整描述并装配到智能体。" className="h-full" />
       </PanelFrame>
     )
   }
 
   return (
     <PanelFrame>
-      <div className="flex items-center gap-2.5 border-b border-border px-5 py-4">
+      <div className="flex items-center gap-2 border-b border-border px-5 py-4">
         <h2 className="truncate font-mono text-base font-semibold text-text">{tool.name}</h2>
-        <KindBadge kind={tool.kind} />
+        <KindLabel kind={tool.kind} />
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
-        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-sm">
-          <dt className="text-text-secondary">分类</dt>
+        <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-2 text-sm">
+          <dt className={FIELD_LABEL_CLASS}>分类</dt>
           <dd className="text-text">{categoryLabel(tool)}</dd>
-          <dt className="text-text-secondary">状态</dt>
+          <dt className={FIELD_LABEL_CLASS}>状态</dt>
           <dd className={missing ? 'text-status-warning' : 'text-text'}>{availabilityLabel(tool.availability)}</dd>
         </dl>
         {missing && allowedCount > 0 && (
@@ -73,8 +76,8 @@ export function ToolDetailPanel({
           </p>
         )}
         <section>
-          <p className="mb-1.5 text-xs font-medium text-text-secondary">描述</p>
-          <p className="whitespace-pre-wrap text-sm leading-relaxed text-text">
+          <h3 className={cn(SECTION_TITLE_CLASS, 'mb-2')}>描述</h3>
+          <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-text">
             {tool.description || '暂无描述'}
           </p>
         </section>
@@ -99,7 +102,7 @@ function availabilityLabel(a: ToolAvailability | null): string {
 // 面板外框：与卡片同质感的圆角描边容器，撑满右栏高度。
 function PanelFrame({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-sm">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-surface">
       {children}
     </div>
   )

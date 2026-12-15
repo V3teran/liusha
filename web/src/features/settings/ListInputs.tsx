@@ -4,7 +4,7 @@ import { codesToText, linesToList, listToLines, textToCodes } from './listText'
 
 // 名单 / 状态码的文本编辑：编辑期间以原始文本为草稿，只把解析结果上报——若每次按键都
 // 「文本 → 数组 → 文本」回写，尚未输入下一项的换行、逗号会被立即归一化吞掉（末尾回车
-// 再输入，两项被拼成一项）。外部值变化（加载、恢复默认、放弃修改）且与当前文本的解析
+// 再输入，两项被拼成一项）。外部值变化（加载、恢复出厂、放弃修改）且与当前文本的解析
 // 结果不同时，才按外部值重排文本。
 
 function useRawText<T>(value: T, format: (v: T) => string, parse: (s: string) => T) {

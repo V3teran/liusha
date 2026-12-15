@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { AlertTriangle, Loader2, X } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowDownToLine, ArrowUp, Loader2, X } from 'lucide-react'
 import { errorText } from '@/api/client'
 import type { ProviderConfig, ModelPool, PoolMemberConfig } from '@/api/types'
 import { ROLE_DEFAULT } from '@/api/types'
@@ -57,7 +57,7 @@ export function PoolView() {
 
   return (
     <section aria-label="模型池">
-      <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-sm">
+      <div className="overflow-hidden rounded-xl border border-border bg-surface">
         <div className="border-b border-border px-4 py-3">
           <h2 className="text-sm font-semibold text-text">模型池</h2>
           <p className="mt-1 text-xs text-text-tertiary">
@@ -91,9 +91,9 @@ export function PoolView() {
       </div>
 
       {actionError && (
-        <div className="mt-2 flex items-start gap-2 rounded-lg border border-status-error/40 bg-status-error/5 px-4 py-2.5">
+        <div className="mt-2 flex items-start gap-2 rounded-lg border border-status-error/40 bg-status-error/5 px-4 py-2">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-status-error" />
-          <p className="min-w-0 flex-1 break-all text-xs text-status-error">{actionError}</p>
+          <p className="min-w-0 flex-1 wrap-anywhere text-xs text-status-error">{actionError}</p>
           <button
             type="button"
             onClick={() => setActionError('')}
@@ -163,10 +163,10 @@ function PoolRow({
   const available = providers.filter((p) => !members.some((m) => m.provider_code === p.code))
 
   return (
-    <div data-testid={`pool-row-${role}`} className="flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-surface-2/50">
+    <div data-testid={`pool-row-${role}`} className="flex flex-col gap-3 px-4 py-3 transition-colors hover:bg-surface-2">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-medium text-text">{ROLE_LABEL[role] ?? role}</span>
-        <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-2xs text-text-tertiary">{role}</code>
+        <code className="font-mono text-xs text-text-tertiary">{role}</code>
         {saving && <Loader2 className="h-3.5 w-3.5 animate-spin text-text-secondary" aria-label="保存中" />}
         {members.length === 0 && (
           <span className="text-2xs text-text-tertiary">
@@ -178,7 +178,7 @@ function PoolRow({
       {groups.length > 0 && (
         <div className="flex flex-col gap-2">
           {groups.map((group, i) => (
-            <div key={i} className="flex flex-wrap items-center gap-1.5 rounded-md bg-surface-2/40 px-3 py-2">
+            <div key={i} className="flex flex-wrap items-center gap-1.5 rounded-md bg-surface-2 px-3 py-2">
               <span className="mr-1 text-2xs text-text-tertiary">顺位 {i + 1}</span>
               {group.map((m) => {
                 const p = byCode.get(m.provider_code)
@@ -229,8 +229,11 @@ function PoolRow({
   )
 }
 
-// 成员胶囊：名称 + 状态告警 + 三个动作（上移 / 下移 / 移除）。
+// 成员胶囊：名称 + 状态告警 + 四个动作（提前一档 / 放到最后 / 推后一档 / 移除）。
 // 上移就是把这一组与上一组互换顺位——顺位是组，不是单个成员的名次。
+const CHIP_ACTION =
+  'flex h-5 w-5 items-center justify-center rounded text-text-tertiary transition-colors hover:bg-surface-2 hover:text-text'
+
 function MemberChip({
   label,
   missing,
@@ -269,23 +272,18 @@ function MemberChip({
       {warn && <AlertTriangle className="h-3 w-3 flex-shrink-0 text-status-warning" />}
       <span className="max-w-48 truncate">{label}</span>
       {onMoveUp && (
-        <button type="button" onClick={onMoveUp} aria-label={`把 ${label} 提前一档`} className="text-text-tertiary hover:text-text">
-          ↑
+        <button type="button" onClick={onMoveUp} aria-label={`把 ${label} 提前一档`} title="提前一档" className={CHIP_ACTION}>
+          <ArrowUp aria-hidden className="h-3 w-3" />
         </button>
       )}
       {onSendToBack && (
-        <button
-          type="button"
-          onClick={onSendToBack}
-          aria-label={`把 ${label} 放到最后一档`}
-          className="text-text-tertiary hover:text-text"
-        >
-          ⇥
+        <button type="button" onClick={onSendToBack} aria-label={`把 ${label} 放到最后一档`} title="放到最后一档" className={CHIP_ACTION}>
+          <ArrowDownToLine aria-hidden className="h-3 w-3" />
         </button>
       )}
       {onMoveDown && (
-        <button type="button" onClick={onMoveDown} aria-label={`把 ${label} 推后一档`} className="text-text-tertiary hover:text-text">
-          ↓
+        <button type="button" onClick={onMoveDown} aria-label={`把 ${label} 推后一档`} title="推后一档" className={CHIP_ACTION}>
+          <ArrowDown aria-hidden className="h-3 w-3" />
         </button>
       )}
       <button type="button" onClick={onRemove} aria-label={`移除 ${label}`} className="text-text-tertiary hover:text-status-error">

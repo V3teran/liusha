@@ -5,19 +5,12 @@ import { cn } from '@/lib/utils'
 
 // ── 展示辅助 ─────────────────────────────────────────────────────────────
 
-// 级别徽标的底是语义色按 15% 混到 --surface 上的不透明色，而不是半透明叠色：行本身带底色
-// （error 行的红底、悬停的 surface-2），半透明徽标会叠出更深的底，文字对比度跌破 4.5:1。
-// 不透明底让徽标在任何行上都与它在 --surface 上一样（语义色 token 的对比度约束即以此为前提）。
-const LEVEL_BADGE: Record<string, string> = {
-  error: 'bg-[color-mix(in_oklab,var(--status-error)_15%,var(--surface))] text-status-error',
-  warn: 'bg-[color-mix(in_oklab,var(--status-warning)_15%,var(--surface))] text-status-warning',
-  warning: 'bg-[color-mix(in_oklab,var(--status-warning)_15%,var(--surface))] text-status-warning',
-  info: 'bg-[color-mix(in_oklab,var(--status-info)_15%,var(--surface))] text-status-info',
-  debug: 'bg-surface-3 text-text-tertiary',
-}
-
-function badgeClass(level: string): string {
-  return LEVEL_BADGE[level] ?? 'bg-surface-3 text-text-tertiary'
+// 级别只给例外着色：error 红、warn 黄；满屏的 info / debug 用三级灰——多数行都是 info，
+// 整列染蓝只会盖住真正要找的那几行。
+const LEVEL_CLASS: Record<string, string> = {
+  error: 'text-status-error',
+  warn: 'text-status-warning',
+  warning: 'text-status-warning',
 }
 
 function fmtTime(iso: string): string {
@@ -147,7 +140,7 @@ export const LogRow = memo(function LogRow({
         }}
         className={cn(
           // 窄屏（< 640）摘要换到第二行：时间 + 级别 + 进程已占满一行宽，同行只剩零宽。
-          'flex cursor-pointer flex-wrap items-baseline gap-x-2.5 whitespace-nowrap px-4 py-[3px] font-mono text-xs leading-relaxed sm:flex-nowrap',
+          'flex cursor-pointer flex-wrap items-baseline gap-x-2 whitespace-nowrap px-4 py-1 font-mono text-xs leading-relaxed sm:flex-nowrap',
           e.level === 'error' ? 'bg-status-error/6 hover:bg-status-error/10' : 'hover:bg-surface-2',
         )}
       >
@@ -156,12 +149,12 @@ export const LogRow = memo(function LogRow({
             对不上）。各列在视觉上靠间距分开、文字里没有空白，所以每列后面跟一个屏幕上看不见的
             空格（Cell），读屏才不会把「info[runner」连着念。完整的时间与实例只在悬停提示里、
             窄屏上的主机名还是短的，作为看不见的补充接在最后。 */}
-        <Cell title={e.time}>{fmtTime(e.time)}</Cell>
-        <Cell className={cn('w-11 shrink-0 rounded px-0 text-center text-2xs font-bold leading-5', badgeClass(e.level))}>
+        <Cell title={fullTime(e.time)}>{fmtTime(e.time)}</Cell>
+        <Cell className={cn('w-11 shrink-0 text-center text-2xs font-medium leading-5', LEVEL_CLASS[e.level] ?? 'text-text-tertiary')}>
           {e.level}
         </Cell>
         <Cell title={e.instance}>
-          [<span className="font-semibold text-accent">{e.service}</span>
+          [<span className="font-medium text-text">{e.service}</span>
           {/* 窄屏让位给消息摘要：实例与调用位置收进展开详情（详情始终含全量字段）。 */}
           <span className="hidden sm:inline">
             {' · '}
@@ -183,7 +176,7 @@ export const LogRow = memo(function LogRow({
       {open && (
         <div
           className={cn(
-            'mb-1.5 ml-[92px] mr-4 whitespace-pre-wrap break-all rounded-lg bg-surface-2 px-3 py-2 font-mono text-xs text-text-secondary',
+            'mb-2 ml-4 mr-4 whitespace-pre-wrap wrap-anywhere rounded-lg bg-surface-2 px-3 py-2 font-mono text-xs text-text-secondary sm:ml-24',
             e.level === 'error' ? 'border-l-2 border-status-error' : 'border-l-2 border-border-strong',
           )}
         >

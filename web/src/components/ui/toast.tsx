@@ -61,7 +61,7 @@ export function Toaster() {
             type={t.tone === 'error' ? 'foreground' : 'background'}
             duration={DURATION[t.tone]}
             onOpenChange={(open) => !open && dismiss(t.id)}
-            className="app-toast flex w-full items-start gap-2.5 rounded-lg border border-border bg-surface px-3.5 py-3 shadow-lg"
+            className="app-toast flex w-full items-start gap-2 rounded-lg border border-border bg-surface px-4 py-3 shadow-lg"
           >
             <Icon aria-hidden className={cn('mt-0.5 h-4 w-4 flex-shrink-0', className)} />
             <ToastPrimitive.Description className="min-w-0 flex-1 break-words text-sm text-text">

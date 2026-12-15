@@ -284,6 +284,47 @@ describe('WorkspacePage', () => {
     })
   })
 
+  // 搜索从全部展开开始（浏览时折起的目录不藏搜到的条目），搜索里折叠照常生效（箭头与下级一致）但只对
+  // 当前搜索词成立，清掉搜索词回到浏览时的样子
+  it('折叠分浏览与搜索两份：搜索不继承浏览时的折叠，换搜索词即作废，不带到浏览里', async () => {
+    mockedTree.mockResolvedValue({ entries: [
+      makeEntry('batch-a/', true),
+      makeEntry('batch-a/task-1/', true),
+      makeEntry('batch-a/task-1/report.md'),
+      makeEntry('batch-b/', true),
+      makeEntry('batch-b/task-2/', true),
+      makeEntry('batch-b/task-2/notes.txt'),
+    ], unreachable: [] })
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByText('report.md')
+    // 浏览时折起一个批次
+    await user.click(screen.getByText('batch-a'))
+    await waitFor(() => expect(screen.queryByText('report.md')).toBeNull())
+    // 搜到它的文件时不会被浏览时折起的目录藏住
+    await user.type(screen.getByLabelText('搜索工作区'), 'report')
+    expect(await screen.findByText('report.md')).toBeTruthy()
+    const batch = screen.getByRole('button', { name: 'batch-a' })
+    expect(batch).toHaveAttribute('aria-expanded', 'true')
+    // 搜索里折叠照常生效：箭头朝右时下级跟着藏起
+    await user.click(screen.getByText('batch-a'))
+    expect(batch).toHaveAttribute('aria-expanded', 'false')
+    await waitFor(() => expect(screen.queryByText('report.md')).toBeNull())
+    // 换一个搜索词：上一次搜索里折起的作废，从全部展开开始
+    await user.clear(screen.getByLabelText('搜索工作区'))
+    await user.type(screen.getByLabelText('搜索工作区'), 'notes')
+    expect(await screen.findByText('notes.txt')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'batch-b' })).toHaveAttribute('aria-expanded', 'true')
+    // 清掉搜索词：浏览时的折叠原样还在，搜索里折起的不带过来
+    await user.clear(screen.getByLabelText('搜索工作区'))
+    await waitFor(() => expect(screen.getByText('notes.txt')).toBeTruthy())
+    expect(screen.queryByText('report.md')).toBeNull()
+    expect(screen.getByRole('button', { name: 'batch-b' })).toHaveAttribute('aria-expanded', 'true')
+    await user.click(screen.getByText('batch-a'))
+    await waitFor(() => expect(screen.getByText('report.md')).toBeTruthy())
+  })
+
   it('删除走确认 + 根相对路径', async () => {
     mockedTree.mockResolvedValue({ entries: [makeEntry('task-abc/work/poc.py')], unreachable: [] })
     ;(deleteWorkspacePath as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(undefined)

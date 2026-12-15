@@ -2,8 +2,9 @@ import { useId, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { errorText } from '@/api/client'
 import { previewCorpusImport, type CorpusImportSection } from '@/api/corpus'
-import { Badge } from '@/components/ui/Badge'
 import { FormDialog } from '@/components/ui/FormDialog'
+import { FIELD_LABEL_CLASS } from '@/components/ui/control'
+import { cn } from '@/lib/utils'
 import { CorpusScopeSelect } from './CorpusScopeSelect'
 import { useImportCorpus } from './useCorpusQueries'
 
@@ -69,13 +70,13 @@ export function CorpusImportDialog({ open, onOpenChange, onImported }: CorpusImp
       }
     >
       <div className="flex flex-col gap-1.5">
-        <label htmlFor={scopeId} className="text-xs font-medium text-text-secondary">
+        <label htmlFor={scopeId} className={FIELD_LABEL_CLASS}>
           适用范围
         </label>
         <CorpusScopeSelect id={scopeId} value={scenario} onChange={setScenario} />
       </div>
       <div className="flex flex-col gap-1.5">
-        <label htmlFor={fileId} className="text-xs font-medium text-text-secondary">
+        <label htmlFor={fileId} className={FIELD_LABEL_CLASS}>
           文件
         </label>
         <input
@@ -106,14 +107,10 @@ export function CorpusImportDialog({ open, onOpenChange, onImported }: CorpusImp
             className="flex max-h-64 flex-col divide-y divide-border-subtle overflow-y-auto rounded-lg border border-border"
           >
             {sections.map((s, i) => (
-              <li key={i} className={s.duplicate ? 'px-3 py-2 opacity-60' : 'px-3 py-2'}>
+              <li key={i} className="px-3 py-2">
                 <p className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate text-sm text-text">{s.title}</span>
-                  {s.duplicate && (
-                    <Badge dot={false} size="sm" color="var(--status-neutral)">
-                      跳过
-                    </Badge>
-                  )}
+                  <span className={cn('min-w-0 flex-1 truncate text-sm', s.duplicate ? 'text-text-tertiary' : 'text-text')}>{s.title}</span>
+                  {s.duplicate && <span className="shrink-0 text-xs text-text-tertiary">跳过</span>}
                 </p>
                 <p className="truncate text-xs text-text-tertiary">
                   {files.length > 1 && `${s.file} · `}

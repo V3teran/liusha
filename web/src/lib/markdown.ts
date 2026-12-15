@@ -1,56 +1,14 @@
-// markdown 渲染：marked 解析 + highlight.js 语法高亮 + DOMPurify 消毒（防 XSS）。
-// 按需注册渗透场景常见语言（bash/http/sql/json/xml/python/php），不引全量 190 种，控体积。
-// 高亮 token 用 style.css 里的 .hljs-* 规则上色（跟随 CSS 变量 + 深浅主题），不引第三方主题 css。
+// markdown 渲染：marked 解析 + DOMPurify 消毒（防 XSS）。代码块不着色（单一正文色）：
+// 语法高亮曾接了 highlight.js，但给它上色的样式从未随 React 重写带过来——每段代码都跑一遍
+// 分词、打出没有任何样式的 span，白白带着十来个语言包。要恢复高亮，先定一套跟状态色分开的
+// 词法配色，再连同样式一起接回来。
 import { marked } from 'marked'
-import { markedHighlight } from 'marked-highlight'
 import DOMPurify, { type Config } from 'dompurify'
-import hljs from 'highlight.js/lib/core'
 
-// —— 按需注册语言（渗透场景：命令 / 流量 / payload / 响应）——
-import bash from 'highlight.js/lib/languages/bash'
-import shell from 'highlight.js/lib/languages/shell'
-import http from 'highlight.js/lib/languages/http'
-import sql from 'highlight.js/lib/languages/sql'
-import json from 'highlight.js/lib/languages/json'
-import xml from 'highlight.js/lib/languages/xml' // HTML / XML 响应体
-import python from 'highlight.js/lib/languages/python'
-import php from 'highlight.js/lib/languages/php'
-import javascript from 'highlight.js/lib/languages/javascript'
-import yaml from 'highlight.js/lib/languages/yaml'
-
-hljs.registerLanguage('bash', bash)
-hljs.registerLanguage('shell', shell)
-hljs.registerLanguage('http', http)
-hljs.registerLanguage('sql', sql)
-hljs.registerLanguage('json', json)
-hljs.registerLanguage('xml', xml)
-hljs.registerLanguage('html', xml)
-hljs.registerLanguage('python', python)
-hljs.registerLanguage('php', php)
-hljs.registerLanguage('javascript', javascript)
-hljs.registerLanguage('yaml', yaml)
-
-// DOMPurify 放行 copy 按钮需要的属性（button/data-*）——高亮后我们把源码存 data-code 供复制。
+// DOMPurify 放行 copy 按钮需要的属性（button/data-*）——我们把源码存 data-code 供复制。
 const PURIFY_CONFIG: Config = {
   ADD_ATTR: ['data-code', 'data-lang', 'aria-label'],
 }
-
-marked.use(
-  markedHighlight({
-    // marked-highlight 用 language-xxx class 传语言；未指定或未注册的走 auto（限已注册语言）。
-    langPrefix: 'hljs language-',
-    highlight(code, lang) {
-      const language = lang && hljs.getLanguage(lang) ? lang : ''
-      try {
-        return language
-          ? hljs.highlight(code, { language }).value
-          : hljs.highlightAuto(code).value
-      } catch {
-        return code // 高亮失败退回原文（已由 marked 转义）
-      }
-    },
-  }),
-)
 
 // GFM 自动链接的裸 URL 规则会吞掉 URL 后紧跟的所有非空格字符（含中文与全角标点），
 // 于是「http://host:port进行全面侦察，产出清单。」被当成一整条超链接。用一个严格的 inline
@@ -103,9 +61,9 @@ export function renderMarkdown(src: string): string {
 // 代码块复制按钮的图标（lucide copy/check 的 path）：默认 copy，复制成功由 .copied
 // class 切换显示 check。注入路径在 DOMPurify 消毒之后，不经过 React 组件树，故内联 SVG。
 const CODE_COPY_ICON =
-  '<svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>'
+  '<svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>'
 const CODE_CHECK_ICON =
-  '<svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
+  '<svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
 
 // wrapBlocks 用 DOMParser 改写两类块（注入路径在 DOMPurify 消毒之后）：
 //   - <pre><code> 包进 .code-block 容器 + 注入复制按钮。按钮纯图标（与全局 CopyButton 同一形态，

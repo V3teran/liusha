@@ -25,7 +25,7 @@ export async function patchSettings<G extends SettingsGroup>(
   return patch<SettingsDetail<SettingsByGroup[G]>>(`/settings/${group}`, changes)
 }
 
-/** 把某组设置的某字段（不传则整组）恢复为出厂默认。 */
+/** 把某组设置的某字段（不传则整组）恢复为出厂值。 */
 export async function resetSettings<G extends SettingsGroup>(
   group: G,
   field?: string,

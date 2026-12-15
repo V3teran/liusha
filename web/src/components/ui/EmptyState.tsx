@@ -30,7 +30,7 @@ const MATCH_HINT: Record<MatchScope, string> = {
   search: '换个关键词试试。',
 }
 
-/** 中文与西文之间留一个空格（「暂无 LLM 调用记录」「未选择 provider」）。 */
+/** 中文与西文之间留一个空格（「暂无 provider」「未选择文件」）。 */
 export function emptyTitle(kind: EmptyKind, noun: string): string {
   const prefix = TITLE_PREFIX[kind]
   return /^[A-Za-z0-9]/.test(noun) ? `${prefix} ${noun}` : `${prefix}${noun}`
@@ -45,13 +45,17 @@ type EmptyStateProps = {
   | { kind: 'no-match'; scope?: MatchScope }
 )
 
-/** 全站统一空态：图标 + 标题 + 一句说明，居中占据所在区域。 */
+/**
+ * 全站统一空态：图标 + 标题 + 一句说明，水平居中、上下留白 20，贴着所在区域的上沿（区域把它拉伸时才在
+ * 区域里垂直居中）——紧挨页头或筛选栏，顺着读下来就看得到，筛选无结果时也挨着成因。
+ * 这是整页、整栏一级的留白，LoadingState / ErrorState 同值；嵌在卡片、分区里的实例自己给更小的留白。
+ */
 export function EmptyState(props: EmptyStateProps) {
   const { kind, noun, className } = props
   const Icon = ICONS[kind]
   const hint = props.kind === 'no-match' ? MATCH_HINT[props.scope ?? 'filter'] : props.hint
   return (
-    <div className={cn('flex flex-col items-center justify-center px-4 py-12 text-center', className)}>
+    <div className={cn('flex flex-col items-center justify-center px-4 py-20 text-center', className)}>
       <span className="flex h-11 w-11 items-center justify-center rounded-full bg-surface-2 text-text-tertiary">
         <Icon aria-hidden className="h-5 w-5" />
       </span>

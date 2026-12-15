@@ -13,8 +13,8 @@ export function SettingStatus<T>({ s, field }: { s: SettingSection<T>; field: ke
       busy={s.resetting === field}
       onReset={async () => {
         const ok = await confirmAction({
-          title: '恢复出厂默认',
-          message: '把该项恢复为出厂默认？当前的自定义值会被清除。',
+          title: '恢复出厂',
+          message: '把该项恢复为出厂值？你的修改会被清除。',
           confirmLabel: '恢复出厂',
         })
         if (ok) void s.resetField(field)
@@ -37,9 +37,9 @@ export function sectionProps<T>(s: SettingSection<T>) {
     resettingAll: s.resetting === 'all',
     onResetAll: async () => {
       const ok = await confirmAction({
-        title: '全部恢复出厂默认',
-        message: '把本组全部自定义恢复为出厂默认？自定义值会被清除。',
-        confirmLabel: '全部恢复',
+        title: '全部恢复出厂',
+        message: '把全部字段恢复为出厂值？你的修改会被清除。',
+        confirmLabel: '全部恢复出厂',
       })
       if (ok) void s.resetField()
     },

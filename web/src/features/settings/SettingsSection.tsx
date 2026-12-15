@@ -38,21 +38,25 @@ export function SettingsSection({
   return (
     <section
       aria-label={title}
-      className="rounded-xl border border-border bg-surface shadow-sm"
+      className="rounded-xl border border-border bg-surface"
     >
       <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
         <div>
-          <h2 className="font-mono text-sm font-semibold text-text">{title}</h2>
+          <h2 className="text-sm font-semibold text-text">{title}</h2>
         </div>
+        {/* 计数是陈述，「全部恢复出厂」是操作：分开写，悬停时只有操作那一段响应（与场景、智能体、技能页同一写法） */}
         {onResetAll && customizedCount > 0 && (
-          <button
-            type="button"
-            disabled={resettingAll || saving}
-            onClick={onResetAll}
-            className="flex-shrink-0 text-xs text-text-secondary underline-offset-2 hover:text-accent hover:underline disabled:opacity-50"
-          >
-            已自定义 {customizedCount} 项 · 全部恢复出厂
-          </button>
+          <span className="flex flex-shrink-0 items-center gap-2 text-xs text-text-secondary">
+            已自定义 {customizedCount} 项
+            <button
+              type="button"
+              disabled={resettingAll || saving}
+              onClick={onResetAll}
+              className="underline-offset-2 hover:text-accent hover:underline disabled:opacity-50"
+            >
+              全部恢复出厂
+            </button>
+          </span>
         )}
       </div>
 
@@ -61,13 +65,16 @@ export function SettingsSection({
       ) : (
         <>
           <div className="flex flex-col gap-4 px-5 py-4">{children}</div>
-          <div className="flex items-center justify-end gap-3 border-t border-border px-5 py-3">
-            {error && <InlineError>{error}</InlineError>}
+          <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border px-5 py-3">
+            {error && <InlineError className="mr-auto">{error}</InlineError>}
             {saved && !error && !isDirty && (
-              <span className="text-xs text-accent">已保存并生效</span>
+              <span className="text-xs text-status-success">已保存并生效</span>
             )}
             {isDirty && !error && (
-              <span className="mr-auto text-xs text-status-warning">● 有未保存改动</span>
+              <span className="mr-auto inline-flex items-center gap-1.5 text-xs text-status-warning">
+                <i aria-hidden className="h-1.5 w-1.5 rounded-full bg-status-warning" />
+                有未保存改动
+              </span>
             )}
             {onDiscard && isDirty && (
               <Button variant="secondary" onClick={onDiscard} disabled={saving}>

@@ -1,8 +1,7 @@
 import { createColumnHelper } from '@tanstack/react-table'
 import { ChevronRight, StickyNote } from 'lucide-react'
 import type { FindingRow } from '@/api/types'
-import { Badge } from '@/components/ui/Badge'
-import { severityColorOf, severityLabel } from '@/lib/severity'
+import { severityColorOf, severityLabel, severityTextColor } from '@/lib/severity'
 import { cn } from '@/lib/utils'
 import { sourceColor, sourceLabel } from '@/lib/source'
 import { findingLocation } from './findingLocation'
@@ -13,7 +12,7 @@ const columnHelper = createColumnHelper<FindingRow>()
 // 发现台账表的列定义：单点声明，表外壳（列宽/骨架/空态/行交互）走 DataTable 通用组件。
 // 设计宽度合计 1126，在 1440 桌面视口内完整放下（DESKTOP_TABLE_BUDGET）；此前合计 1158，
 // 最右的「详情」列被挤出可视区。让出的宽度来自实测有富余的三列：序号（三位数 21px）、
-// 严重度（两字徽章 52px）、类型（六字 72px），以及摘要让出 8px（截断处有悬停全文）。
+// 严重度（两字徽章 52px）、类型（六字 72px），以及摘要让出 8px（摘要折两行、悬停有全文）。
 export const findingColumns = [
   columnHelper.accessor('seq', {
     header: '#',
@@ -28,7 +27,12 @@ export const findingColumns = [
     size: 84,
     cell: (ctx) => {
       const sev = ctx.getValue()
-      return <Badge color={severityColorOf(sev)} size="sm">{severityLabel[sev.toLowerCase()] || sev}</Badge>
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs" style={{ color: severityTextColor(sev) }}>
+          <i aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ background: severityColorOf(sev) }} />
+          {severityLabel[sev.toLowerCase()] || sev}
+        </span>
+      )
     },
   }),
   columnHelper.accessor('summary', {
@@ -37,10 +41,19 @@ export const findingColumns = [
     cell: (ctx) => {
       const f = ctx.row.original
       return (
-        <span className="flex items-center gap-2 overflow-hidden">
-          <span className="truncate" title={f.summary}>{f.summary}</span>
+        // 摘要是这张表的主文本：一句话的结论。一行 363px 放不下（实测五十行都超），折两行再截，悬停给全文
+        <span className="flex items-start gap-2 overflow-hidden">
+          <span className="min-w-0 line-clamp-2 wrap-anywhere" title={f.summary}>
+            {f.summary}
+          </span>
           {f.triage_note && (
-            <StickyNote className="h-3.5 w-3.5 flex-shrink-0 text-text-tertiary" aria-label="有处置备注" />
+            <StickyNote
+              role="img"
+              className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-text-tertiary"
+              aria-label="有处置备注"
+            >
+              <title>有处置备注</title>
+            </StickyNote>
           )}
         </span>
       )
@@ -83,9 +96,9 @@ export const findingColumns = [
     cell: (ctx) => {
       const source = ctx.getValue()
       return (
-        <Badge dot={false} size="sm" color={sourceColor(source)}>
+        <span className="text-xs" style={{ color: sourceColor(source) }}>
           {sourceLabel(source)}
-        </Badge>
+        </span>
       )
     },
   }),
@@ -94,7 +107,12 @@ export const findingColumns = [
     size: 96,
     cell: (ctx) => {
       const meta = findingStatusMeta(ctx.getValue())
-      return <Badge color={meta.color} size="sm">{meta.label}</Badge>
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs" style={{ color: meta.color }}>
+          <i aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ background: meta.color }} />
+          {meta.label}
+        </span>
+      )
     },
   }),
   columnHelper.display({

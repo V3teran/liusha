@@ -16,14 +16,12 @@ const SIZE_CLASS: Record<JumpLinkSize, string> = {
 export function JumpLink({
   to,
   icon: Icon,
-  title,
   size = 'md',
   onClick,
   children,
 }: {
   to: string
   icon: ComponentType<{ className?: string }>
-  title?: string
   size?: JumpLinkSize
   onClick?: () => void
   children: ReactNode
@@ -32,7 +30,6 @@ export function JumpLink({
     <Link
       to={to}
       onClick={onClick}
-      title={title}
       className={`inline-flex flex-shrink-0 items-center border border-border bg-surface-2 text-text-secondary transition-colors hover:border-accent hover:text-accent ${SIZE_CLASS[size]}`}
     >
       <Icon className="h-3.5 w-3.5" />

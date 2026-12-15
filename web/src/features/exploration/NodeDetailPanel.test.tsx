@@ -333,7 +333,7 @@ describe('NodeDetailPanel 无定论的假设', () => {
       />,
     )
     expect(screen.getByText('无定论')).toBeTruthy()
-    expect(screen.getAllByText('人驳回')).toHaveLength(2)
+    expect(screen.getAllByText('人驳回')).toHaveLength(1)
     expect(screen.getByText(detail)).toBeTruthy()
   })
 
@@ -371,7 +371,7 @@ describe('NodeDetailPanel 无定论的假设', () => {
         onClose={vi.fn()}
       />,
     )
-    expect(screen.getAllByText('评估没跑通')).toHaveLength(2)
+    expect(screen.getAllByText('评估没跑通')).toHaveLength(1)
     expect(screen.queryByText('人驳回')).toBeNull()
     // 机器复放跑过了才没有结论：复放的证据与评估理由照常列出
     expect(screen.getByText('机器证据')).toBeTruthy()

@@ -1,12 +1,13 @@
-import { Brain, Braces } from 'lucide-react'
+import { Brain, Braces, Clock } from 'lucide-react'
 import { agentProfile } from '@/lib/agentColor'
 import { humanTokens, shortDuration, shortTokens } from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { CardHeader } from './CardHeader'
 import { Markdown } from './Markdown'
 import { Fold } from '../Fold'
 import type { Expansion } from '../useExpansion'
 
-const chipClass = 'rounded-md bg-surface-2 px-1.5 py-0.5 font-mono text-xs text-text-secondary'
+const chipClass = 'rounded-md bg-surface-2 px-1.5 py-0.5 text-xs tabular-nums text-text-secondary'
 
 /** 一轮走到哪了：live 还在推理（在途或流式），unconcluded 没等到结论就结束了，concluded 已出结论。 */
 export type RoundPhase = 'live' | 'unconcluded' | 'concluded'
@@ -42,24 +43,25 @@ export function RoundHeader({
           {!!round && (
             <span
               className={`${chipClass} font-semibold`}
-              title="本次指令以来这个智能体的第几轮：一轮是它为一件事（一次规划、一个动作、一条假设……）交出一份结论，里面一步一步"
+              title="本次指令以来的第几轮，各智能体合在一起数：一轮是一个智能体为一件事（一次规划、一个动作、一条假设……）交出的一份结论，里面一步一步"
             >
               第 {round} 轮
             </span>
           )}
           {!!inTokens && inTokens > 0 && (
-            <span className={chipClass} title={`输入 ${humanTokens(inTokens)} token`}>
+            <span className={chipClass} title={`输入 ${humanTokens(inTokens)} Token`}>
               ↑ {shortTokens(inTokens)}
             </span>
           )}
           {!!outTokens && outTokens > 0 && (
-            <span className={chipClass} title={`输出 ${humanTokens(outTokens)} token`}>
+            <span className={chipClass} title={`输出 ${humanTokens(outTokens)} Token`}>
               ↓ {shortTokens(outTokens)}
             </span>
           )}
           {!!latencyMs && latencyMs > 0 && (
-            <span className={chipClass} title="耗时">
-              ⏱ {shortDuration(latencyMs)}
+            <span className={cn(chipClass, 'inline-flex items-center gap-1')} title="耗时">
+              <Clock aria-hidden className="h-3 w-3" />
+              {shortDuration(latencyMs)}
             </span>
           )}
         </>

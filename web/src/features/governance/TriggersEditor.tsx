@@ -185,7 +185,7 @@ function TriggerBlock({
     onChange({ ...t, conditions: t.conditions.map((c) => (c.key === key ? { ...c, ...patch } : c)) })
 
   return (
-    <div role="group" aria-label={`触发条件 ${n}`} className="flex flex-col gap-2 rounded-lg border border-border bg-surface-2/50 p-3">
+    <div role="group" aria-label={`触发条件 ${n}`} className="flex flex-col gap-2 rounded-lg border border-border bg-surface-2 p-3">
       <div className="flex items-center gap-2">
         <span className="text-xs text-text-secondary">工具</span>
         <Select size="sm" aria-label={`触发条件 ${n} 的工具`} className="w-56 font-mono" value={t.tool} onChange={(e) => setTool(e.target.value)}>
@@ -255,7 +255,7 @@ function ConditionRow({
   const field = spec?.fields.find((f) => f.name === c.field)
   const values = conditionValues(c)
   return (
-    <div role="group" aria-label={label} className="flex flex-col gap-1.5 rounded-md border border-border bg-surface p-2.5">
+    <div role="group" aria-label={label} className="flex flex-col gap-1.5 rounded-md border border-border bg-surface p-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="w-4 text-xs text-text-tertiary">{first ? '当' : '且'}</span>
         <Select

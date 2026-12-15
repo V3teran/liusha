@@ -6,7 +6,6 @@ import { SearchInput } from '@/components/SearchInput'
 import { Button } from '@/components/ui/Button'
 import { PaginationToolbar } from '@/components/ui/PaginationToolbar'
 import { EmptyState } from '@/components/ui/EmptyState'
-import { cn } from '@/lib/utils'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { ErrorState } from '@/components/ui/ErrorState'
 
@@ -111,14 +110,14 @@ export function ConfigListShell({
 
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
         {loading ? (
-          <LoadingState className="py-20" />
+          <LoadingState />
         ) : error ? (
-          <ErrorState message={error} onRetry={onRetry} className="py-20" />
+          <ErrorState message={error} onRetry={onRetry} />
         ) : empty ? (
           search?.value.trim() ? (
-            <EmptyState kind="no-match" scope="search" noun={noun} className="py-20" />
+            <EmptyState kind="no-match" scope="search" noun={noun} />
           ) : (
-            <EmptyState kind="empty" noun={noun} hint={emptyHint} className="py-20" />
+            <EmptyState kind="empty" noun={noun} hint={emptyHint} />
           )
         ) : (
           <div
@@ -146,7 +145,6 @@ export function ConfigRow({
   right,
   leading,
   meta,
-  active = false,
 }: {
   // 标题支持节点：如「中文名 + 英文标识后缀」的复合标题（字符串照旧）。
   name: ReactNode
@@ -157,22 +155,15 @@ export function ConfigRow({
   meta?: ReactNode
   // 标题左侧的身份位（如图标/色环），可选——用于展示资源自身的视觉身份。
   leading?: ReactNode
-  active?: boolean
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={cn(
-        'group flex min-h-32 flex-col gap-3 rounded-xl border bg-surface p-5 text-left',
-        'transition-[color,background-color,border-color,box-shadow] duration-(--duration-fast)',
-        active
-          ? 'row-selected shadow-md'
-          : 'border-border shadow-sm hover:border-border-strong hover:bg-surface-2 hover:shadow-md'
-      )}
+      className="group flex min-h-32 flex-col gap-3 rounded-xl border border-border bg-surface p-5 text-left transition-[color,background-color,border-color] duration-(--duration-fast) hover:border-border-strong hover:bg-surface-2"
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {leading}
           <span className="min-w-0 flex-1 truncate text-base font-semibold text-text group-hover:text-accent transition-colors">
             {name}

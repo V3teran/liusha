@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { cn } from '@/lib/utils'
 import { Field } from '@/features/config/ConfigDrawer'
 import { NUMBER_INPUT_CLASS } from '@/components/ui/control'
 import { SettingsSection } from './SettingsSection'
@@ -72,16 +73,18 @@ function RatioField({
 }) {
   return (
     <Field label={label} aside={aside}>
-      <span className="flex items-center gap-2">
+      {/* 比例只有三四个字符：手机宽度也不铺满，输入框收窄到放得下它，单位仍紧跟在数值后 */}
+      <span className="flex flex-wrap items-center gap-2">
         <input
           type="number"
           min={0.05}
           max={0.9}
           step={0.05}
-          className={NUMBER_INPUT_CLASS}
+          className={cn(NUMBER_INPUT_CLASS, 'max-sm:w-28')}
           value={value}
           onChange={(e) => onChange(Number(e.target.value))}
         />
+        <span className="whitespace-nowrap text-xs text-text-secondary">× 上下文窗口</span>
       </span>
     </Field>
   )

@@ -21,7 +21,7 @@ export function ProxyFilterSection() {
     >
       {d && (
         <>
-          <Field label="放行 host 白名单" aside={<SettingStatus s={s} field="allow_hosts" />}>
+          <Field label="放行主机白名单" aside={<SettingStatus s={s} field="allow_hosts" />}>
             <ListTextarea
               className={CODE_TEXTAREA_CLASS}
               spellCheck={false}
@@ -30,7 +30,7 @@ export function ProxyFilterSection() {
               onChange={(v) => s.patch({ allow_hosts: v })}
             />
           </Field>
-          <Field label="排除 host 黑名单" aside={<SettingStatus s={s} field="exclude_hosts" />}>
+          <Field label="排除主机黑名单" aside={<SettingStatus s={s} field="exclude_hosts" />}>
             <ListTextarea
               className={CODE_TEXTAREA_CLASS}
               spellCheck={false}
@@ -84,7 +84,7 @@ export function ProxyFilterSection() {
               onChange={(v) => s.patch({ exclude_status_codes: v })}
             />
           </Field>
-          <div className="flex gap-3">
+          <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap">
             <Field label="请求体上限（字节）" aside={<SettingStatus s={s} field="max_request_body_bytes" />}>
               <input
                 type="number"

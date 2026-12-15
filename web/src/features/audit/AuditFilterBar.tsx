@@ -29,7 +29,7 @@ export function AuditFilterBar({ filters, actions, search, onSearchChange, onCha
   const hasFilter = !!(filters.action || filters.start || filters.end || search)
 
   return (
-    <FilterBar label="审计筛选" canReset={hasFilter} onReset={onReset} trailing={trailing}>
+    <FilterBar label="操作筛选" canReset={hasFilter} onReset={onReset} trailing={trailing}>
       <Select
         value={filters.action}
         onChange={(e) => onChange({ ...filters, action: e.target.value })}

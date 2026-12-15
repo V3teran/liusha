@@ -14,7 +14,7 @@ const headClass =
 
 /** 展开后的内容框：超长时框内滚动，可用键盘聚焦滚动（WCAG 2.1.1）。 */
 const bodyClass =
-  'mt-1.5 max-h-56 overflow-y-auto rounded-lg border border-border/60 bg-background/40 px-3 py-2.5 text-xs leading-relaxed text-text-secondary whitespace-pre-wrap'
+  'mt-1.5 max-h-56 overflow-y-auto rounded-lg border border-border bg-background px-3 py-2 text-xs leading-relaxed text-text-secondary whitespace-pre-wrap'
 
 /** 折叠组头：展开指示 + 调用方给的内容（图标、标题、计数、预览）。 */
 export function FoldToggle({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: ReactNode }) {

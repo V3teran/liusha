@@ -7,7 +7,6 @@ import {
   resetAgent,
 } from '@/api/config'
 import type { AgentDetail, SkillListItem, Tool } from '@/api/types'
-import { Badge } from '@/components/ui/Badge'
 import { AutoTextarea } from '@/components/ui/AutoTextarea'
 import { INPUT_CLASS, NUMBER_INPUT_CLASS } from '@/components/ui/control'
 import { AgentMeta } from '@/features/config/AgentMeta'
@@ -33,7 +32,7 @@ import { errorText } from '@/api/client'
 
 // 智能体页（/agents）：四个固定角色。出厂配置随程序发布，这里编辑的是用户自定义：
 // 章程、调度摘要、每轮最多步数、档位与三份白名单。保存只提交改动的字段；与出厂相同的值不算
-// 自定义；每个已自定义字段可对比出厂、单独恢复默认。输出契约随程序固定，只读展示。
+// 自定义；每个已自定义字段可对比出厂、单独恢复出厂。输出契约随程序固定，只读展示。
 export function AgentsPage() {
   const list = useAgentsPagedList()
   const { rows, loading, error, reload } = list
@@ -116,13 +115,13 @@ export function AgentsPage() {
     }
   }
 
-  // 恢复默认是即时的服务端操作；其它字段上未保存的编辑保留。
+  // 恢复出厂是即时的服务端操作；其它字段上未保存的编辑保留。
   const onReset = async (field?: keyof AgentDraft) => {
     if (!detail || !draft || !baseline) return
     const ok = await confirmAction({
-      title: field ? '恢复出厂值' : '全部恢复出厂值',
-      message: `把${field ? '该项' : '全部字段'}恢复为出厂值？自定义内容会被清除。`,
-      confirmLabel: field ? '恢复出厂' : '全部恢复',
+      title: field ? '恢复出厂' : '全部恢复出厂',
+      message: `把${field ? '该项' : '全部字段'}恢复为出厂值？你的修改会被清除。`,
+      confirmLabel: field ? '恢复出厂' : '全部恢复出厂',
     })
     if (!ok) return
     const code = detail.agent.code
@@ -215,7 +214,7 @@ export function AgentsPage() {
               onClick={() => openAgent(h.code)}
               right={
                 <div className="flex items-center gap-2">
-                  {h.customized.length > 0 && <Badge variant="outline">已自定义 {h.customized.length} 项</Badge>}
+                  {h.customized.length > 0 && <span className="text-xs text-text-tertiary">已自定义 {h.customized.length} 项</span>}
                 </div>
               }
             />

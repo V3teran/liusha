@@ -206,6 +206,12 @@
     color: var(--text);
   }
 
+  /* 互相嵌套时取更重的那一档：粗体里的强调不该比它外面的粗体还轻 */
+  strong em,
+  em strong {
+    font-weight: 600;
+  }
+
   /* 删除线 */
   del {
     text-decoration: line-through;

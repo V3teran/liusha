@@ -1,5 +1,4 @@
 import { Fragment } from 'react'
-import { Badge } from '@/components/ui/Badge'
 import { SEVERITIES, severityColorOf, severityEntries, severityLabel, severityTextColor } from '@/lib/severity'
 
 type Counts = Readonly<Record<string, number | undefined>>
@@ -17,35 +16,43 @@ function spelledOut(counts: Counts): string {
 export function SeverityTally({ counts }: { counts: Counts }) {
   return (
     <span className="whitespace-nowrap text-xs tabular-nums" title={spelledOut(counts)}>
-      {SEVERITIES.map((sev, i) => {
-        const n = counts[sev] ?? 0
-        return (
-          <Fragment key={sev}>
-            {i > 0 && <span className="text-text-tertiary">/</span>}
-            <span className={n > 0 ? 'font-semibold' : 'text-text-tertiary'} style={n > 0 ? { color: severityTextColor(sev) } : undefined}>
-              {n}
-            </span>
-          </Fragment>
-        )
-      })}
-      <span className="sr-only">（{spelledOut(counts)}）</span>
+      {/* 五个裸数只给人看（位置就是档名）；读屏只念带档名的说法，不把两遍都念出来 */}
+      <span aria-hidden="true">
+        {SEVERITIES.map((sev, i) => {
+          const n = counts[sev] ?? 0
+          return (
+            <Fragment key={sev}>
+              {i > 0 && <span className="text-text-tertiary">/</span>}
+              <span className={n > 0 ? 'font-medium' : 'text-text-tertiary'} style={n > 0 ? { color: severityTextColor(sev) } : undefined}>
+                {n}
+              </span>
+            </Fragment>
+          )
+        })}
+      </span>
+      <span className="sr-only">{spelledOut(counts)}</span>
     </span>
   )
 }
 
 /**
- * 带档名的气泡形态（任务详情用）：一档一枚徽章，与发现台账的严重度徽章同一套色；为 0 的档不列。
- * 一个发现都没有时留「—」。
+ * 带档名的分档明细（任务详情用）：一档一组「色点 + 档名 + 数量」，与发现列表里的严重度同一写法；
+ * 为 0 的档不列。一个发现都没有时留「—」。
  */
-export function SeverityBadges({ counts }: { counts: Counts }) {
+export function SeverityBreakdown({ counts }: { counts: Counts }) {
   const entries = severityEntries(counts)
   if (entries.length === 0) return <span className="text-text-tertiary">—</span>
   return (
-    <span className="flex flex-wrap gap-1.5">
+    <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
       {entries.map(([sev, n]) => (
-        <Badge key={sev} dot={false} size="sm" color={severityColorOf(sev)} className="tabular-nums">
+        <span
+          key={sev}
+          className="inline-flex items-center gap-1.5 tabular-nums"
+          style={{ color: severityTextColor(sev) }}
+        >
+          <i aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ background: severityColorOf(sev) }} />
           {severityLabel[sev]} {n}
-        </Badge>
+        </span>
       ))}
     </span>
   )

@@ -181,7 +181,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
         `输出 ${humanTokens(usage.tokens.out)}`,
         `其中缓存命中 ${humanTokens(usage.tokens.cached)}`,
         `合计 ${humanTokens(tokenTotal)}`,
-        `${usage.llm_calls} 次 LLM 调用`,
+        `${usage.llm_calls} 次模型调用`,
       ].join(' · ')
     : ''
   // 几个耗时同一种写法，与屏幕上的数字对得上
@@ -189,7 +189,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
     ? [
         `墙钟 ${clockDuration(elapsed ?? 0)}（发起到现在，续接前的停顿不计）`,
         `工作时间 ${clockDuration(usage.llm_latency_ms + usage.tool_duration_ms)}（各调用并行累加，可能大于墙钟）`,
-        `LLM ${clockDuration(usage.llm_latency_ms)} · 工具 ${clockDuration(usage.tool_duration_ms)} · ${usage.tool_calls} 次工具调用`,
+        `模型 ${clockDuration(usage.llm_latency_ms)} · 工具 ${clockDuration(usage.tool_duration_ms)} · ${usage.tool_calls} 次工具调用`,
       ].join(' · ')
     : ''
 
@@ -233,9 +233,9 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-col">
       {hasConv && (
-        <div className="flex flex-shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1.5 whitespace-nowrap border-b border-border px-4 py-2.5">
+        <div className="flex flex-shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 whitespace-nowrap border-b border-border px-4 py-2">
           <div className="inline-flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-            {/* 任务状态不在这里：对话列表的那一行已经带着状态徽章，顶栏再写一遍是重复。 */}
+            {/* 任务状态不在这里：对话列表的那一行已经带着状态，顶栏再写一遍是重复。 */}
             {leading}
             {streamStatus === 'reconnecting' && (
               <span className="inline-flex items-center gap-1.5 text-xs text-status-warning" title="实时连接断开，正在自动重连…">
@@ -245,25 +245,25 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
             )}
           </div>
           <div className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
-            {/* 顶栏的几项同一种写法：浅色的标签，深色等宽的数值 */}
+            {/* 顶栏的几项同一种写法：浅色的标签，深色等宽的数值（正文字体的等宽数字，不用等宽字体） */}
             {startedAt && (
               <span className="inline-flex items-baseline gap-1.5 text-xs">
                 <span className="text-text-secondary">发起</span>
-                <span className="font-mono text-text tabular-nums">{fullTime(startedAt)}</span>
+                <span className="text-text tabular-nums">{fullTime(startedAt)}</span>
               </span>
             )}
-            <span className="inline-flex items-center gap-2.5">
+            <span className="inline-flex items-center gap-2">
               {usage && tokenTotal > 0 && (
-                <span className="inline-flex flex-wrap items-center gap-x-3.5 gap-y-1">
+                <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span className="inline-flex items-baseline gap-1.5 text-xs" title={tokenTip}>
-                    <span className="text-text-secondary">用量</span>
-                    <span className="font-mono text-text">
+                    <span className="text-text-secondary">Token</span>
+                    <span className="text-text">
                       <TokenPair inTokens={usage.tokens.in} outTokens={usage.tokens.out} cachedTokens={usage.tokens.cached} />
                     </span>
                   </span>
                   <span className="inline-flex items-baseline gap-1.5 text-xs" title={durationTip}>
                     <span className="text-text-secondary">耗时</span>
-                    <span className="font-mono text-text tabular-nums">{clockDuration(elapsed ?? 0)}</span>
+                    <span className="text-text tabular-nums">{clockDuration(elapsed ?? 0)}</span>
                   </span>
                 </span>
               )}
@@ -334,7 +334,8 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
         /* 人工下发的新对话：发起引导（对话框就在下方），不是空态 */
         <div className="flex flex-1 min-h-0 items-center justify-center p-6">
           <div className="flex max-w-[420px] flex-col items-center text-center text-text-secondary">
-            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-accent-soft text-accent">
+            {/* 图标圆与全站空态同一种（中性的底与图标） */}
+            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-surface-2 text-text-tertiary">
               <Crosshair aria-hidden className="h-5 w-5" />
             </span>
             <h2 className="mb-1.5 mt-3 text-base font-semibold text-text">发起一次渗透测试任务</h2>

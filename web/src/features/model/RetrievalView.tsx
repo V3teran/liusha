@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import { errorText } from '@/api/client'
 import type { RetrievalDiagnosis, RetrievalModelDraft } from '@/api/types'
+import { shortDuration } from '@/lib/format'
 import { Button } from '@/components/ui/Button'
 import { confirmAction } from '@/components/ui/confirm'
 import { toast } from '@/components/ui/toast'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { InlineError } from '@/components/ui/InlineError'
 import { LoadingState } from '@/components/ui/LoadingState'
+import { controlClass, FIELD_LABEL_CLASS } from '@/components/ui/control'
 import {
   useRetrievalModel,
   useSaveRetrievalModel,
@@ -99,12 +101,11 @@ export function RetrievalView() {
     })
   }
 
-  const inputCls =
-    'w-full rounded-md border border-border bg-surface-2 px-3 py-2 font-mono text-sm text-text placeholder:text-text-tertiary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent'
+  const inputCls = controlClass('md', 'w-full font-mono')
 
   return (
     <section aria-label="检索模型">
-      <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-sm">
+      <div className="overflow-hidden rounded-xl border border-border bg-surface">
         <div className="border-b border-border px-4 py-3">
           <h2 className="text-sm font-semibold text-text">检索模型</h2>
         </div>
@@ -116,8 +117,8 @@ export function RetrievalView() {
           <div className="flex flex-col divide-y divide-border">
             {/* 服务地址与模型名：与「对话模型」表单同密度；空值保存即回出厂默认 */}
             <div className="flex flex-col gap-3 px-4 py-3">
-              <label className="flex flex-col gap-1.5 text-sm">
-                <span className="text-text-secondary">服务地址</span>
+              <label className="flex flex-col gap-1.5">
+                <span className={FIELD_LABEL_CLASS}>服务地址</span>
                 <input
                   value={draft.base_url}
                   onChange={(e) => setDraft((d) => ({ ...d, base_url: e.target.value }))}
@@ -132,8 +133,8 @@ export function RetrievalView() {
                   <p className="text-xs text-status-error">服务地址必须是 http(s) 开头的完整地址（如 https://api.example.com）</p>
                 )}
               </label>
-              <label className="flex flex-col gap-1.5 text-sm">
-                <span className="text-text-secondary">向量模型</span>
+              <label className="flex flex-col gap-1.5">
+                <span className={FIELD_LABEL_CLASS}>向量模型</span>
                 <input
                   value={draft.embedding_model}
                   onChange={(e) => setDraft((d) => ({ ...d, embedding_model: e.target.value }))}
@@ -144,8 +145,8 @@ export function RetrievalView() {
                   className={inputCls}
                 />
               </label>
-              <label className="flex flex-col gap-1.5 text-sm">
-                <span className="text-text-secondary">重排模型</span>
+              <label className="flex flex-col gap-1.5">
+                <span className={FIELD_LABEL_CLASS}>重排模型</span>
                 <input
                   value={draft.rerank_model}
                   onChange={(e) => setDraft((d) => ({ ...d, rerank_model: e.target.value }))}
@@ -162,7 +163,7 @@ export function RetrievalView() {
             <div className="flex flex-col gap-3 px-4 py-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0 text-sm">
-                  <span className="text-text-secondary">密钥</span>
+                  <span className={FIELD_LABEL_CLASS}>密钥</span>
                   {configured && !rotating && (
                     <span className="ml-3 font-mono text-xs text-text">
                       {`已配置 ····${model!.key_last4}`}
@@ -180,8 +181,8 @@ export function RetrievalView() {
                   type="password"
                   value={keyDraft}
                   onChange={(e) => setKeyDraft(e.target.value)}
-                  placeholder="粘贴 API Key（同时启用向量与重排）"
-                  aria-label="检索模型 API Key"
+                  placeholder="粘贴密钥（同时启用向量与重排）"
+                  aria-label="检索模型密钥"
                   autoComplete="new-password"
                   spellCheck={false}
                   className={inputCls}
@@ -224,7 +225,7 @@ export function RetrievalView() {
               <div key={s.key} className="flex items-baseline justify-between gap-4">
                 <span className="text-text-secondary">{STEP_LABEL[s.key] ?? s.key}</span>
                 <span className={s.status === 'ok' ? 'text-status-success' : 'text-status-error'}>
-                  {s.status === 'ok' ? `通过 · ${s.latency_ms ?? 0}ms` : s.detail}
+                  {s.status === 'ok' ? `通过 · ${shortDuration(s.latency_ms ?? 0)}` : s.detail}
                 </span>
               </div>
             ))}

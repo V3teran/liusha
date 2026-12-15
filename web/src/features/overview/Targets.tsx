@@ -20,11 +20,12 @@ export function Targets({ targets, className }: { targets: OverviewTarget[]; cla
           <table className="w-full min-w-[560px] border-collapse text-sm">
             <thead>
               <tr className="border-b border-border-subtle text-left text-xs font-medium text-text-tertiary">
+                {/* 两三个字的表头与时间不折行：中文在任意两字之间都能断，自动表格会把「发现」压成竖排两行 */}
                 <th scope="col" className="py-2 pr-4">目标</th>
                 <th scope="col" className="py-2 pr-4">待处理</th>
-                <th scope="col" className="py-2 pr-4 text-right">发现</th>
-                <th scope="col" className="py-2 pr-4 text-right">任务</th>
-                <th scope="col" className="py-2 pr-4">最近活动</th>
+                <th scope="col" className="whitespace-nowrap py-2 pr-4 text-right">发现</th>
+                <th scope="col" className="whitespace-nowrap py-2 pr-4 text-right">任务</th>
+                <th scope="col" className="whitespace-nowrap py-2 pr-4">最近活动</th>
                 <th scope="col" className="relative py-2 text-right">
                   <span className="sr-only">去处</span>
                 </th>
@@ -36,10 +37,10 @@ export function Targets({ targets, className }: { targets: OverviewTarget[]; cla
                 const open = severityEntries(t.open)
                 return (
                   <tr key={t.host} className="border-b border-border-subtle last:border-b-0">
-                    <td className="max-w-[16rem] truncate py-2.5 pr-4 font-mono text-xs text-text" title={t.host}>
+                    <td className="max-w-[16rem] truncate py-2 pr-4 font-mono text-xs text-text" title={t.host}>
                       {t.host}
                     </td>
-                    <td className="py-2.5 pr-4">
+                    <td className="py-2 pr-4">
                       {open.length === 0 ? (
                         <span className="text-xs text-text-tertiary">无</span>
                       ) : (
@@ -53,15 +54,15 @@ export function Targets({ targets, className }: { targets: OverviewTarget[]; cla
                         </span>
                       )}
                     </td>
-                    <td className="py-2.5 pr-4 text-right tabular-nums text-text">{t.findings}</td>
-                    <td className="py-2.5 pr-4 text-right tabular-nums text-text">
+                    <td className="py-2 pr-4 text-right tabular-nums text-text">{t.findings}</td>
+                    <td className="py-2 pr-4 text-right tabular-nums text-text">
                       {t.tasks}
                       {t.active_tasks > 0 && (
                         <span className="ml-1.5 text-xs text-status-success">{t.active_tasks} 进行中</span>
                       )}
                     </td>
-                    <td className="py-2.5 pr-4 text-xs text-text-secondary">{relativeTime(t.last_activity_at)}</td>
-                    <td className="py-2.5 text-right">
+                    <td className="whitespace-nowrap py-2 pr-4 text-xs text-text-secondary">{relativeTime(t.last_activity_at)}</td>
+                    <td className="py-2 text-right">
                       <span className="inline-flex gap-3 whitespace-nowrap">
                         <Link to={`/tasks?search=${q}`} className={LINK}>
                           任务

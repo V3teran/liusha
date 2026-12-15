@@ -4,7 +4,7 @@ import { hunks, lineDiff } from './lineDiff'
 import { staleOf } from '@/lib/override'
 
 // 字段的自定义状态条：渲染在字段控件下方，说明「这一项是否偏离出厂、出厂是否已更新」，
-// 并提供对比与恢复默认。未自定义的字段不渲染任何东西——出厂即默认，不加噪音。
+// 并提供对比与恢复出厂。未自定义的字段不渲染任何东西——出厂即默认，不加噪音。
 //
 // 对比的重点是「从你修改时到现在，出厂改了什么」：用户据此决定合并出厂的改进，
 // 还是继续用自己的版本。基线未知（升级前的修改）时只能对比当前出厂与你的版本。
@@ -31,9 +31,9 @@ export function OverrideStatus({ state, current, onReset, busy = false, long = f
   const unknownBaseline = !isSet && state.baseline === null && !state.default_changed
 
   return (
-    <div className="flex flex-col gap-2 rounded-md border border-accent/25 bg-accent/5 px-3 py-2 text-xs">
+    <div className="flex flex-col gap-2 rounded-md border border-border bg-surface-2 px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="font-semibold text-accent">已自定义</span>
+        <span className="font-semibold text-text">已自定义</span>
         {isSet && (
           <span className="text-text-secondary">
             相对出厂新增 {state.added?.length ?? 0} 项 · 删除 {state.removed?.length ?? 0} 项
@@ -61,7 +61,7 @@ export function OverrideStatus({ state, current, onReset, busy = false, long = f
               className="text-text-secondary underline-offset-2 hover:text-accent hover:underline disabled:opacity-50"
               onClick={onReset}
             >
-              {busy ? '恢复中…' : '恢复默认'}
+              {busy ? '恢复中…' : '恢复出厂'}
             </button>
           )}
         </span>

@@ -11,8 +11,8 @@ describe('findingStatusMeta', () => {
   })
 
   it('未知/空状态回落到 open（待处理）', () => {
-    expect(findingStatusMeta('bogus').key).toBe('open')
-    expect(findingStatusMeta(undefined).key).toBe('open')
+    expect(findingStatusMeta('bogus').label).toBe('待处理')
+    expect(findingStatusMeta(undefined).label).toBe('待处理')
   })
 
   it('每态都引用状态语义 token（随主题）', () => {

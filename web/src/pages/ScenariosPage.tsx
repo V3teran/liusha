@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { restoreScenario } from '@/api/config'
-import { Badge } from '@/components/ui/Badge'
 import { DeletedBuiltins } from '@/features/config/DeletedBuiltins'
 import { ConfigListShell, ConfigRow } from '@/features/config/ConfigListShell'
 import { useScenariosPagedList } from '@/features/config/useConfigQueries'
@@ -67,12 +66,12 @@ export function ScenariosPage() {
             description={sc.description}
             onClick={() => select(sc.code)}
             right={
-              <div className="flex items-center gap-2">
-                {sc.is_default && <Badge variant="outline">缺省</Badge>}
-                {sc.is_builtin ? <Badge variant="outline">内置</Badge> : <Badge variant="outline">自建</Badge>}
-                {sc.customized.length > 0 && <Badge variant="outline">已自定义</Badge>}
-                {sc.shadows_builtin && <Badge variant="outline">遮蔽同名内置</Badge>}
-                {!sc.enabled && <Badge variant="outline">已停用</Badge>}
+              <div className="flex items-center gap-2 text-xs text-text-tertiary">
+                {sc.is_default && <span>缺省</span>}
+                <span>{sc.is_builtin ? '内置' : '自建'}</span>
+                {sc.customized.length > 0 && <span>已自定义</span>}
+                {sc.shadows_builtin && <span>遮蔽同名内置</span>}
+                {!sc.enabled && <span className="text-text-secondary">已停用</span>}
               </div>
             }
           />

@@ -43,7 +43,7 @@ export function AgentCard({
               color: profile.accent,
               background: profile.soft,
               // @ts-ignore - CSS custom property
-              '--tw-ring-color': profile.accent + '40',
+              '--tw-ring-color': `color-mix(in srgb, ${profile.accent} 25%, transparent)`,
             } as React.CSSProperties}
           >
             <Icon className="h-4 w-4" />

@@ -174,7 +174,7 @@ describe('AgentsPage', () => {
     expect(mPatch.mock.calls[0][1]).toEqual({ cli_tools: { on: ['*', 'nmap', 'nuclei'], off: [] } })
   })
 
-  it('已自定义字段显示状态条；恢复默认后保留其它字段未保存的编辑', async () => {
+  it('已自定义字段显示状态条；恢复出厂后保留其它字段未保存的编辑', async () => {
     const customized = detail(
       { max_iterations: 33 },
       {
@@ -197,15 +197,15 @@ describe('AgentsPage', () => {
     const summary = screen.getByLabelText('调度摘要', { exact: false }) as HTMLInputElement
     await userEvent.clear(summary)
     await userEvent.type(summary, '未保存的摘要')
-    await userEvent.click(screen.getByText('恢复默认'))
-    await userEvent.click(await screen.findByRole('button', { name: '恢复出厂' }))
+    await userEvent.click(screen.getByText('恢复出厂'))
+    await userEvent.click((await screen.findAllByRole('button', { name: '恢复出厂' })).at(-1)!)
     await waitFor(() => expect(mReset).toHaveBeenCalledWith('executor', 'max_iterations'))
     await waitFor(() => expect(screen.queryByText('已自定义')).toBeNull())
     expect((screen.getByLabelText('调度摘要', { exact: false }) as HTMLInputElement).value).toBe('未保存的摘要')
   })
 
   // 恢复请求在途时继续编辑：响应只替换被恢复的字段，期间的新编辑保留。
-  it('恢复默认在途时的新编辑不被响应覆盖', async () => {
+  it('恢复出厂在途时的新编辑不被响应覆盖', async () => {
     const customized = detail(
       { max_iterations: 33 },
       {
@@ -224,8 +224,8 @@ describe('AgentsPage', () => {
     let resolve!: (d: AgentDetail) => void
     mReset.mockImplementation(() => new Promise((r) => (resolve = r)))
     await openEditor()
-    await userEvent.click(screen.getByText('恢复默认'))
-    await userEvent.click(await screen.findByRole('button', { name: '恢复出厂' }))
+    await userEvent.click(screen.getByText('恢复出厂'))
+    await userEvent.click((await screen.findAllByRole('button', { name: '恢复出厂' })).at(-1)!)
     const summary = screen.getByLabelText('调度摘要', { exact: false }) as HTMLInputElement
     await userEvent.clear(summary)
     await userEvent.type(summary, '在途时的编辑')

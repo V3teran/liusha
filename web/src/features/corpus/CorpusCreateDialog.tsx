@@ -2,6 +2,7 @@ import { useId, useState } from 'react'
 import { ApiError, errorText } from '@/api/client'
 import type { CorpusDraft } from '@/api/corpus'
 import { FormDialog } from '@/components/ui/FormDialog'
+import { FIELD_LABEL_CLASS } from '@/components/ui/control'
 import { CorpusScopeSelect } from './CorpusScopeSelect'
 import { CorpusTextFields, draftValid } from './CorpusTextFields'
 import { useCreateCorpusEntry } from './useCorpusQueries'
@@ -53,7 +54,7 @@ export function CorpusCreateDialog({ open, onOpenChange, onOpenEntry }: CorpusCr
       }
     >
       <div className="flex flex-col gap-1.5">
-        <label htmlFor={scopeId} className="text-xs font-medium text-text-secondary">
+        <label htmlFor={scopeId} className={FIELD_LABEL_CLASS}>
           适用范围
         </label>
         <CorpusScopeSelect

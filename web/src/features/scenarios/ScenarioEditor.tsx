@@ -5,7 +5,7 @@ import { createScenario, deleteScenario, patchScenario, resetScenario, type Scen
 import type { ScenarioDetail } from '@/api/types'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { AutoTextarea } from '@/components/ui/AutoTextarea'
-import { INPUT_CLASS } from '@/components/ui/control'
+import { CHECKBOX_CLASS, INPUT_CLASS } from '@/components/ui/control'
 import { ConfigDrawer, Field } from '@/features/config/ConfigDrawer'
 import { OverrideStatus } from '@/features/config/OverrideStatus'
 import { useDirtyDraft } from '@/hooks/useDirtyDraft'
@@ -238,7 +238,7 @@ export function ScenarioEditor({ code, onClose }: ScenarioEditorProps) {
                         />
                       </Field>
                       {nameRunes > MAX_NAME_RUNES && (
-                        <p className="text-xs text-status-error">名称超过 {MAX_NAME_RUNES} 字上限。</p>
+                        <p role="alert" className="text-xs text-status-error">名称超过 {MAX_NAME_RUNES} 字上限。</p>
                       )}
                       <Field label="说明" aside={status('description', true)}>
                         <AutoTextarea
@@ -254,6 +254,7 @@ export function ScenarioEditor({ code, onClose }: ScenarioEditorProps) {
                               type="checkbox"
                               checked={draft.enabled}
                               onChange={(e) => patch({ enabled: e.target.checked })}
+                              className={CHECKBOX_CLASS}
                             />
                             {draft.enabled ? '已启用' : '已停用'}
                           </span>
@@ -296,7 +297,7 @@ export function ScenarioEditor({ code, onClose }: ScenarioEditorProps) {
                         />
                       </Field>
                       {bodyRunes > MAX_BODY_RUNES && (
-                        <p className="text-xs text-status-error">正文超过 {MAX_BODY_RUNES} 字上限，请精简后保存。</p>
+                        <p role="alert" className="text-xs text-status-error">正文超过 {MAX_BODY_RUNES} 字上限，请精简后保存。</p>
                       )}
                     </div>
                   ),
@@ -309,10 +310,10 @@ export function ScenarioEditor({ code, onClose }: ScenarioEditorProps) {
       <ConfirmDialog
         open={pendingReset !== null}
         onOpenChange={(o) => !o && setPendingReset(null)}
-        title="恢复出厂"
-        message={`把${pendingReset === 'all' ? '全部字段' : '该项'}恢复为出厂内容？你的修改将被覆盖，不可撤销。`}
+        title={pendingReset === 'all' ? '全部恢复出厂' : '恢复出厂'}
+        message={`把${pendingReset === 'all' ? '全部字段' : '该项'}恢复为出厂值？你的修改会被清除。`}
         danger
-        confirmLabel="确认恢复"
+        confirmLabel={pendingReset === 'all' ? '全部恢复出厂' : '恢复出厂'}
         onConfirm={() => pendingReset && void onReset(pendingReset)}
       />
       <ConfirmDialog

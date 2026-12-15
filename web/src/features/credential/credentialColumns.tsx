@@ -2,7 +2,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import { Plus, Trash2, X } from 'lucide-react'
 import { CopyButton } from '@/components/CopyButton'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
-import { dateOnly, clockTime } from '@/lib/format'
+import { dateOnly, clockTime, fullTime } from '@/lib/format'
 import { HOST_COLUMN_SIZE } from '@/lib/tableLayout'
 import { taskStatusMeta } from '@/lib/taskStatus'
 import type { CredentialEntry } from '@/api/types'
@@ -33,8 +33,6 @@ export interface CredentialTableMeta {
   onBeginEdit: (rowId: string, field: 'role' | 'cred' | 'cred-add', credIndex?: number) => void
   /** 编辑中草稿的暂存值（页面持有；空串=无编辑）。 */
   editDraft: { rowId: string; field: 'role' | 'cred' | 'cred-add'; credIndex?: number; value: string } | null
-  /** 草稿变更。 */
-  onDraftChange: (value: string) => void
   /** 确认提交（角色=新文本；凭证=新原始行；新增=原始行）。 */
   onCommitEdit: (value?: string) => void
   /** 取消编辑。 */
@@ -128,7 +126,7 @@ const usernameCol = columnHelper.accessor('identity.username', {
           </span>
           {row.identity.task_status && (
             <span className="text-xs text-text-tertiary">
-              会话 · {taskStatusShort(row.identity.task_status)}
+              任务 · {taskStatusShort(row.identity.task_status)}
             </span>
           )}
         </div>
@@ -145,7 +143,9 @@ const usernameCol = columnHelper.accessor('identity.username', {
 /** 角色列：点击即编辑（行内，Enter 提交）。 */
 const roleCol = columnHelper.accessor('identity.role', {
   header: '角色',
-  size: 80,
+  // 96：八个字母的角色名（database、operator，text-xs 实测 58px）加按钮内边距 8、单元格内边距 32 放得下；
+  // 80 时「database」放不下、被截断（全表合计 1120）
+  size: 96,
   cell: (ctx) => {
     const row = ctx.row.original
     const meta = ctx.table.options.meta as CredentialTableMeta
@@ -167,16 +167,14 @@ const roleCol = columnHelper.accessor('identity.role', {
       return <span className="block min-w-0 truncate px-1 py-0.5 text-xs text-text-secondary">{ctx.getValue() || '—'}</span>
     }
     return (
-      <span
-        role="button"
-        tabIndex={0}
+      <button
+        type="button"
         title="点击编辑角色"
         onClick={() => meta.onBeginEdit(row.rowId, 'role')}
-        onKeyDown={(e) => e.key === 'Enter' && meta.onBeginEdit(row.rowId, 'role')}
-        className="block min-w-0 cursor-text truncate rounded px-1 py-0.5 text-xs text-text-secondary hover:bg-surface-2 hover:text-text"
+        className="block w-full min-w-0 cursor-text truncate rounded px-1 py-0.5 [text-align:inherit] text-xs text-text-secondary hover:bg-surface-2 hover:text-text"
       >
-        {ctx.getValue() || <span className="opacity-50">—</span>}
-      </span>
+        {ctx.getValue() || <span className="text-text-tertiary">—</span>}
+      </button>
     )
   },
 })
@@ -186,7 +184,7 @@ const roleCol = columnHelper.accessor('identity.role', {
 const valuesCol = columnHelper.accessor('identity.credentials', {
   id: 'values',
   header: '凭证',
-  // 352：给主机、用户名两列让出宽度后仍放得下典型的「[body] 键: 值」行与两个操作钮（全表合计 1104）
+  // 352：给主机、用户名两列让出宽度后仍放得下典型的「[body] 键: 值」行与两个操作钮（全表合计 1120）
   size: 352,
   cell: (ctx) => {
     const row = ctx.row.original
@@ -250,16 +248,14 @@ const valuesCol = columnHelper.accessor('identity.credentials', {
             }
             return (
               <div key={i} className="flex items-center gap-1">
-                <span
-                  role="button"
-                  tabIndex={0}
+                <button
+                  type="button"
                   title="点击编辑此凭证（原始 HTTP 行）"
                   onClick={() => meta.onBeginEdit(row.rowId, 'cred', i)}
-                  onKeyDown={(e) => e.key === 'Enter' && meta.onBeginEdit(row.rowId, 'cred', i)}
-                  className="block min-w-0 flex-1 cursor-text truncate rounded px-1 font-mono text-xs leading-[1.6] text-text hover:bg-surface-2"
+                  className="block min-w-0 flex-1 cursor-text truncate rounded px-1 font-mono text-xs leading-[1.6] [text-align:inherit] text-text hover:bg-surface-2"
                 >
                   {line}
-                </span>
+                </button>
                 {/* 24×24 命中区（WCAG 2.5.8）：图标仍是 12px，紧挨的几行删除钮不会点错 */}
                 <button
                   type="button"
@@ -309,9 +305,9 @@ const createdCol = columnHelper.accessor('identity.created_at', {
     const iso = ctx.getValue()
     if (!iso) return <span className="text-xs text-text-secondary">—</span>
     return (
-      <span className="flex flex-col gap-px whitespace-nowrap font-mono text-xs text-text" title={iso}>
+      <span className="flex flex-col gap-px whitespace-nowrap text-xs tabular-nums text-text" title={fullTime(iso)}>
         <span>{dateOnly(iso)}</span>
-        <em className="block text-xs font-normal not-italic text-text-tertiary">{clockTime(iso)}</em>
+        <span className="block text-xs text-text-tertiary">{clockTime(iso)}</span>
       </span>
     )
   },
@@ -325,9 +321,9 @@ const updatedCol = columnHelper.accessor('identity.updated_at', {
     const iso = ctx.getValue()
     if (!iso) return <span className="text-xs text-text-secondary">—</span>
     return (
-      <span className="flex flex-col gap-px whitespace-nowrap font-mono text-xs text-text" title={iso}>
+      <span className="flex flex-col gap-px whitespace-nowrap text-xs tabular-nums text-text" title={fullTime(iso)}>
         <span>{dateOnly(iso)}</span>
-        <em className="block text-xs font-normal not-italic text-text-tertiary">{clockTime(iso)}</em>
+        <span className="block text-xs text-text-tertiary">{clockTime(iso)}</span>
       </span>
     )
   },
@@ -351,7 +347,7 @@ const actionCol = columnHelper.display({
           e.stopPropagation()
           ;(ctx.table.options.meta as CredentialTableMeta).onDeleteIdentity(row.host, row.identity.username)
         }}
-        className="rounded p-1.5 text-text-secondary transition-colors hover:bg-surface-hover hover:text-status-error"
+        className="rounded p-1.5 text-text-secondary transition-colors hover:bg-surface-2 hover:text-status-error"
       >
         <Trash2 className="h-4 w-4" />
       </button>

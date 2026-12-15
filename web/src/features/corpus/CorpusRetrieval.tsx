@@ -4,7 +4,7 @@ import { errorText } from '@/api/client'
 import type { CorpusEntry, CorpusSearchResult } from '@/api/corpus'
 import { DataTable } from '@/components/DataTable'
 import { Button } from '@/components/ui/Button'
-import { INPUT_CLASS } from '@/components/ui/control'
+import { FIELD_LABEL_CLASS, INPUT_CLASS } from '@/components/ui/control'
 import { corpusHitColumns } from './corpusColumns'
 import { CorpusScopeSelect } from './CorpusScopeSelect'
 import { useCorpusRetrievalParams, useCorpusSearch } from './useCorpusQueries'
@@ -56,7 +56,7 @@ export function CorpusRetrieval({ selectedId, onOpenEntry, onHits }: CorpusRetri
         }}
       >
         <div className="flex min-w-[14rem] flex-1 flex-col gap-1.5">
-          <label htmlFor={queryId} className="text-xs font-medium text-text-secondary">
+          <label htmlFor={queryId} className={FIELD_LABEL_CLASS}>
             查询
           </label>
           <input
@@ -68,7 +68,7 @@ export function CorpusRetrieval({ selectedId, onOpenEntry, onHits }: CorpusRetri
           />
         </div>
         <div className="flex w-44 flex-col gap-1.5">
-          <label htmlFor={scopeId} className="text-xs font-medium text-text-secondary">
+          <label htmlFor={scopeId} className={FIELD_LABEL_CLASS}>
             任务场景
           </label>
           <CorpusScopeSelect id={scopeId} value={scenario} onChange={setScenario} emptyLabel="无场景" />

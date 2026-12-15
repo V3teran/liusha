@@ -21,7 +21,6 @@ interface CategoryGroup {
 }
 interface KindGroup {
   kind: ToolKind
-  count: number
   categories: CategoryGroup[]
 }
 
@@ -45,18 +44,16 @@ export function groupTools(tools: Tool[]): KindGroup[] {
   for (const kind of KIND_ORDER) {
     const cats = byKind.get(kind)
     if (!cats) continue
-    let count = 0
     const categories: CategoryGroup[] = []
     for (const [category, ts] of cats) {
-      count += ts.length
       categories.push({ category, tools: ts })
     }
-    out.push({ kind, count, categories })
+    out.push({ kind, categories })
   }
   return out
 }
 
-// 左栏主列表：种类分组头（含计数）+ 分类小标题 + 工具行。整栏独立滚动。
+// 左栏主列表：按种类分段，段内是分类小标题 + 工具行。整栏独立滚动。
 // 选中行变化时自动滚入视野（block:nearest 不打断当前视口）——默认选中可能
 // 落在滚动区深处，不滚则高亮不可见。
 export function ToolMasterList({
@@ -114,7 +111,7 @@ export function ToolMasterList({
   }, [selected, loading])
 
   return (
-    <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-sm">
+    <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-surface">
       {/* 顶部种类 tab：整宽等分，切换即过滤，无需滚动到下方分组 */}
       <div className="flex flex-shrink-0 border-b border-border">
         {segments.map((seg) => {
@@ -126,10 +123,10 @@ export function ToolMasterList({
               onClick={() => onKind(seg.value)}
               aria-pressed={active}
               className={
-                'flex-1 border-b-2 px-2 py-2.5 text-sm font-medium transition-colors ' +
+                'flex-1 border-b-2 px-2 py-2 text-sm font-medium transition-colors ' +
                 (active
                   ? 'border-b-accent bg-surface-2 text-text'
-                  : 'border-b-transparent text-text-secondary hover:bg-surface-2/60 hover:text-text')
+                  : 'border-b-transparent text-text-secondary hover:bg-surface-2 hover:text-text')
               }
             >
               {seg.label}
@@ -143,26 +140,26 @@ export function ToolMasterList({
         aria-label="工具列表"
         tabIndex={0}
         onKeyDown={onListKeyDown}
-        className="min-h-0 flex-1 overflow-y-auto focus-visible:outline-none focus-visible:border-accent"
+        className="min-h-0 flex-1 overflow-y-auto focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
       >
         {loading ? (
-          <LoadingState className="py-16" />
+          <LoadingState />
         ) : error ? (
-          <ErrorState message={error} onRetry={onRetry} className="py-16" />
+          <ErrorState message={error} onRetry={onRetry} />
         ) : empty ? (
           filtered ? (
-            <EmptyState kind="no-match" noun="工具" className="py-16" />
+            <EmptyState kind="no-match" noun="工具" />
           ) : (
-            <EmptyState kind="empty" noun="工具" hint="工具目录在服务启动时同步，请查看 api 日志。" className="py-16" />
+            <EmptyState kind="empty" noun="工具" hint="工具目录在服务启动时同步，请查看 api 日志。" />
           )
         ) : (
           groups.map((g) => (
             <section key={g.kind}>
               {g.categories.map((c) => (
                 <div key={c.category}>
-                  <p className="sticky top-0 z-10 border-b border-border bg-surface-2 px-4 pb-1 pt-3 text-xs text-text-tertiary">
+                  <h2 className="sticky top-0 z-10 border-b border-border bg-surface-2 px-4 pb-1 pt-3 text-xs text-text-tertiary">
                     {categoryLabel(c.tools[0])}
-                  </p>
+                  </h2>
                   {c.tools.map((t) => (
                     <ToolListRow
                       key={t.name}
@@ -197,15 +194,10 @@ function ToolListRow({
       type="button"
       onClick={onClick}
       aria-pressed={active}
-      className={
-        'flex w-full flex-col gap-0.5 border-l-2 px-4 py-2 text-left transition-colors ' +
-        (active
-          ? 'border-l-accent bg-surface-2'
-          : 'border-l-transparent hover:bg-surface-2/60')
-      }
+      className={`flex w-full flex-col gap-0.5 px-4 py-2 text-left transition-colors ${active ? 'row-selected' : 'hover:bg-surface-2'}`}
     >
       <span className="flex min-w-0 items-center gap-2">
-        <span className="truncate font-mono text-sm font-semibold text-text">{tool.name}</span>
+        <span className="truncate font-mono text-sm text-text">{tool.name}</span>
         {missing && <span className="flex-shrink-0 text-xs text-status-warning">{UNAVAILABLE_LABEL[missing]}</span>}
       </span>
       <span className="truncate text-xs text-text-secondary">{tool.description || '暂无描述'}</span>

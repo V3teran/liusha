@@ -27,7 +27,7 @@ describe('Composer', () => {
     const onStarted = vi.fn()
     render(<Composer onStarted={onStarted} onAppended={vi.fn()}  />)
 
-    const textarea = screen.getByPlaceholderText(/描述要扫的目标/)
+    const textarea = screen.getByPlaceholderText(/输入任务目标/)
     await userEvent.type(textarea, '扫一下 example.com')
     const sendBtn = screen.getByRole('button', { name: '发送' })
     await userEvent.click(sendBtn)
@@ -41,7 +41,7 @@ describe('Composer', () => {
   it('输入法组字中的 Enter 是选词，不发送', async () => {
     vi.mocked(startConversation).mockResolvedValue({ conversation_id: 'new-conv', task_id: 't-new' })
     render(<Composer onStarted={vi.fn()} onAppended={vi.fn()} />)
-    const textarea = screen.getByPlaceholderText(/描述要扫的目标/)
+    const textarea = screen.getByPlaceholderText(/输入任务目标/)
     fireEvent.change(textarea, { target: { value: 'sao' } })
     fireEvent.keyDown(textarea, { key: 'Enter', isComposing: true })
     fireEvent.keyDown(textarea, { key: 'Enter', keyCode: 229 })
@@ -153,7 +153,7 @@ describe('Composer', () => {
     const onStarted = vi.fn()
     render(<Composer onStarted={onStarted} onAppended={vi.fn()}  />)
 
-    const textarea = screen.getByPlaceholderText(/描述要扫的目标/)
+    const textarea = screen.getByPlaceholderText(/输入任务目标/)
     await userEvent.type(textarea, '扫一下 example.com')
     await userEvent.keyboard('{Enter}')
 
@@ -167,7 +167,7 @@ describe('Composer', () => {
     const onStarted = vi.fn()
     render(<Composer onStarted={onStarted} onAppended={vi.fn()}  />)
 
-    const textarea = screen.getByPlaceholderText(/描述要扫的目标/) as HTMLTextAreaElement
+    const textarea = screen.getByPlaceholderText(/输入任务目标/) as HTMLTextAreaElement
     await userEvent.type(textarea, '第一行')
     await userEvent.keyboard('{Shift>}{Enter}{/Shift}')
     await userEvent.type(textarea, '第二行')

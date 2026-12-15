@@ -10,6 +10,7 @@ import type {
 } from '@/api/types'
 import { Button } from '@/components/ui/Button'
 import { InlineError } from '@/components/ui/InlineError'
+import { shortDuration } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { TYPE_LABEL } from './providerForm'
 import { connectionKey, probeTarget, probeTargetMissing } from './providerRules'
@@ -25,11 +26,11 @@ const STEP_LABEL: Record<DiagnosisStepKey, string> = {
   rerank: '重排',
 }
 
-const STATUS_STYLE: Record<DiagnosisStepStatus, { icon: typeof CheckCircle2; className: string }> = {
-  ok: { icon: CheckCircle2, className: 'text-accent' },
-  fail: { icon: XCircle, className: 'text-status-error' },
-  warn: { icon: AlertTriangle, className: 'text-status-warning' },
-  skip: { icon: CircleDashed, className: 'text-text-tertiary' },
+const STATUS_STYLE: Record<DiagnosisStepStatus, { icon: typeof CheckCircle2; label: string; className: string }> = {
+  ok: { icon: CheckCircle2, label: '通过', className: 'text-status-success' },
+  fail: { icon: XCircle, label: '失败', className: 'text-status-error' },
+  warn: { icon: AlertTriangle, label: '警告', className: 'text-status-warning' },
+  skip: { icon: CircleDashed, label: '跳过', className: 'text-text-tertiary' },
 }
 
 /** 测试结论所对应的配置：连接与模型变了，已有结论就不再代表当前配置。 */
@@ -135,7 +136,7 @@ export function DiagnosisPanel({
 
       {result && (
         <div className={cn('flex flex-col gap-2 rounded-lg border border-border bg-surface px-4 py-3', stale && 'opacity-60')}>
-          <p className={cn('text-xs font-medium', result.ok ? 'text-accent' : 'text-status-error')}>
+          <p className={cn('text-xs font-medium', result.ok ? 'text-status-success' : 'text-status-error')}>
             {result.ok ? '配置可用' : '未通过'}
             {stale && <span className="ml-2 font-normal text-text-tertiary">配置已改动，请重新测试</span>}
           </p>
@@ -145,10 +146,10 @@ export function DiagnosisPanel({
             ))}
           </ol>
           {result.suggestion && (
-            <div className="mt-1 flex items-start gap-3 rounded-lg border border-accent/40 bg-accent/5 px-3 py-2.5">
+            <div className="mt-1 flex items-start gap-3 rounded-lg border border-accent/40 bg-accent/5 px-3 py-2">
               <div className="min-w-0 flex-1 text-xs text-text">
                 <p className="font-medium">建议：{result.suggestion.reason}</p>
-                <p className="mt-0.5 break-all text-text-secondary">
+                <p className="mt-0.5 wrap-anywhere text-text-secondary">
                   协议 {TYPE_LABEL[result.suggestion.type]} · Base URL{' '}
                   <code className="font-mono">{result.suggestion.base_url}</code>
                 </p>
@@ -165,17 +166,17 @@ export function DiagnosisPanel({
 }
 
 function StepRow({ step }: { step: DiagnosisStep }) {
-  const { icon: Icon, className } = STATUS_STYLE[step.status]
+  const { icon: Icon, label, className } = STATUS_STYLE[step.status]
   return (
     <li className="flex items-start gap-2 text-xs" data-step={step.key} data-status={step.status}>
-      <Icon className={cn('mt-0.5 h-3.5 w-3.5 flex-shrink-0', className)} aria-label={step.status} />
+      <Icon role="img" className={cn('mt-0.5 h-3.5 w-3.5 flex-shrink-0', className)} aria-label={label} />
       <div className="min-w-0 flex-1">
         <span className="font-medium text-text">{STEP_LABEL[step.key]}</span>
         {step.detail && <span className="ml-2 text-text-secondary">{step.detail}</span>}
         {step.request && (
-          <span className="block break-all font-mono text-2xs text-text-tertiary">
+          <span className="block wrap-anywhere font-mono text-2xs text-text-tertiary">
             {step.request}
-            {step.latency_ms ? ` · ${step.latency_ms}ms` : ''}
+            {step.latency_ms ? ` · ${shortDuration(step.latency_ms)}` : ''}
           </span>
         )}
       </div>

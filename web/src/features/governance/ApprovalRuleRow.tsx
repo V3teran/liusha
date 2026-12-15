@@ -50,7 +50,7 @@ export function ApprovalRuleRow({
   return (
     <article
       aria-label={`审批规则 ${r.code}`}
-      className="flex items-start gap-3 rounded-lg border border-border bg-surface px-4 py-3"
+      className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 rounded-lg border border-border bg-surface px-4 py-3 max-sm:grid-cols-[auto_auto_minmax(0,1fr)]"
     >
       <input
         type="checkbox"
@@ -59,35 +59,23 @@ export function ApprovalRuleRow({
         checked={checked}
         onChange={(e) => onCheck(e.target.checked)}
       />
-      <Badge variant="outline" size="sm" className="mt-0.5 font-mono">
+      <Badge className="mt-0.5">
         {r.code}
       </Badge>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <p className="text-sm font-medium text-text">{r.name}</p>
-          {r.builtin && (
-            <Badge size="sm" color="var(--status-neutral)" dot={false}>
-              内置
-            </Badge>
-          )}
-          {r.builtin && r.modified && (
-            <Badge size="sm" color="var(--status-info)" dot={false}>
-              已自定义
-            </Badge>
-          )}
-          {!r.enabled && (
-            <Badge variant="outline" size="sm">
-              已停用
-            </Badge>
-          )}
+          {r.builtin && <span className="text-xs text-text-tertiary">内置</span>}
+          {r.builtin && r.modified && <span className="text-xs text-text-tertiary">已自定义</span>}
         </div>
         <p className="mt-0.5 whitespace-pre-wrap text-sm text-text-secondary">{r.description}</p>
-        <p className="mt-1 truncate font-mono text-xs text-text-tertiary" title={triggers}>
-          {triggers}
-        </p>
+        {/* 触发条件是规则的全部内容，折行写全：此前单行截断，八条出厂规则在 1440 宽下全被截掉后半，
+            要害的正则只剩开头。正则没有空格，要能从中间断 */}
+        <p className="mt-1 font-mono text-xs wrap-anywhere text-text-tertiary">{triggers}</p>
         {r.scenarios && <p className="mt-1 text-xs text-text-tertiary">仅限：{r.scenarios.map(scenarioName).join('、')}</p>}
       </div>
-      <div className="flex flex-shrink-0 items-center gap-1">
+      {/* 窄屏开关与两个按钮换到正文下一行：留在右侧会把说明挤成一条窄缝（规则为什么要先问人正写在说明里） */}
+      <div className="flex items-center gap-1 max-sm:col-start-3 max-sm:row-start-2">
         <Switch checked={r.enabled} disabled={save.isPending} aria-label={`${r.enabled ? '停用' : '启用'} ${r.code}`} onCheckedChange={toggle} />
         <Button size="xs" variant="ghost" onClick={onEdit}>
           编辑

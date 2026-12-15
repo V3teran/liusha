@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import CodeMirror, { type Extension } from '@uiw/react-codemirror'
+import { useTheme } from '@/hooks/useTheme'
 
 // 语言包按扩展名动态加载：编辑器核心本身已随本模块懒加载，语言包再细分一层——
 // 打开 .py 不必下载 markdown/javascript 解析器。无匹配返回 null（纯文本）。
@@ -41,6 +42,7 @@ interface FileEditorProps {
 
 /** 工作区文件编辑器：CodeMirror + 按文件扩展名加载的语法高亮。 */
 export function FileEditor({ path, value, onChange }: FileEditorProps) {
+  const { theme } = useTheme()
   const ext = extensionOf(path)
   // 已加载的语言扩展连同其扩展名一起存：切文件时旧语言不会挂到新文件上。
   const [loaded, setLoaded] = useState<{ ext: string; lang: Extension | null } | null>(null)
@@ -66,7 +68,7 @@ export function FileEditor({ path, value, onChange }: FileEditorProps) {
       value={value}
       onChange={onChange}
       extensions={lang ? [lang] : []}
-      theme="dark"
+      theme={theme}
       height="384px"
       basicSetup={{ lineNumbers: true, foldGutter: true, highlightActiveLine: true }}
     />

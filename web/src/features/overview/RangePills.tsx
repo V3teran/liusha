@@ -21,11 +21,11 @@ export function RangePills({ value, onChange }: RangePillsProps) {
           className={cn(
             'rounded-md px-2 py-1 text-xs font-medium tabular-nums transition-colors',
             value === d
-              ? 'bg-surface-3 text-text shadow-xs'
+              ? 'bg-surface-3 text-text'
               : 'text-text-tertiary hover:text-text',
           )}
         >
-          {d}天
+          {d} 天
         </button>
       ))}
     </div>

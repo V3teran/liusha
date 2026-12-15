@@ -140,7 +140,7 @@ describe('TasksPage（任务模块）', () => {
     renderPage()
     await screen.findByText('没有发现的目标')
     const tally = screen.getByTitle('严重 1 / 高危 3 / 中危 2 / 低危 1 / 信息 1')
-    expect(tally.textContent).toMatch(/^1\/3\/2\/1\/1（严重 1 \/ 高危 3 \/ 中危 2 \/ 低危 1 \/ 信息 1）$/)
+    expect(tally.textContent).toMatch(/^1\/3\/2\/1\/1严重 1 \/ 高危 3 \/ 中危 2 \/ 低危 1 \/ 信息 1$/)
     // 有发现的那几档着色（等级色向正文色混 15%，压在选中行的淡底上对比度也够）；没有发现的任务是 0/0/0/0/0
     const digits = within(tally).getAllByText(/^\d$/)
     expect(digits).toHaveLength(5)
@@ -149,6 +149,26 @@ describe('TasksPage（任务模块）', () => {
     expect(screen.getByTitle('严重 0 / 高危 0 / 中危 0 / 低危 0 / 信息 0')).toBeTruthy()
     expect(screen.queryByText(/^8$/)).toBeNull()
     expect(screen.getByRole('columnheader', { name: '发现' }).getAttribute('title')).toContain('严重 / 高危 / 中危 / 低危 / 信息')
+  })
+
+  // 轮数与 Token 并在「进度」一列、上下两行，不再各占一列：省下的宽度让给了目标列。
+  it('进度列：上面一行轮数，下面一行输入与输出的 Token，还没有用量时写 —', async () => {
+    mList.mockResolvedValue({
+      items: [task({ round_count: 6, tokens_in: 76609, tokens_out: 9620 }), task({ id: 't-2', goal: '刚下发的任务', round_count: 0 })],
+      total: 2,
+      page: 1,
+      size: 20,
+    })
+    renderPage()
+    await screen.findByText('刚下发的任务')
+    expect(screen.queryByRole('columnheader', { name: 'Token' })).toBeNull()
+    const row = screen.getByText('DVWA 渗透测试').closest('tr')!
+    const cell = within(row).getByText('6 轮').closest('td')!
+    expect(within(row).getByText('6 轮').getAttribute('title')).toBe('已推理 6 轮')
+    expect(within(cell).getByTitle('输入 76,609 · 输出 9,620')).toBeTruthy()
+    const fresh = screen.getByText('刚下发的任务').closest('tr')!
+    const freshCell = within(fresh).getByText('0 轮').closest('td')!
+    expect(within(freshCell).getByText('—')).toBeTruthy()
   })
 
   it('从对话跳来：列表只剩这个对话的任务并打开详情，筛选栏显示对话标题，可清除', async () => {

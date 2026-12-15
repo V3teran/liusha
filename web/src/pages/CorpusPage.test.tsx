@@ -127,7 +127,7 @@ describe('CorpusPage', () => {
     expect(within(drawer).getByRole('link', { name: /任务/ })).toHaveAttribute('href', expect.stringContaining('selected=t1'))
   })
 
-  it('编辑任务沉淀的条目：提示成为人工内容，只提交改动的字段', async () => {
+  it('编辑任务沉淀的条目：提示成为人工编写，只提交改动的字段', async () => {
     mocked(updateCorpusEntry).mockResolvedValue(entry({ source: 'expert' }))
     renderPage('/corpus?selected=e1')
     const drawer = await screen.findByRole('dialog')
@@ -135,7 +135,7 @@ describe('CorpusPage', () => {
     const content = within(drawer).getByLabelText('正文')
     await userEvent.clear(content)
     await userEvent.type(content, '新正文')
-    expect(within(drawer).getByText('保存后成为人工内容，任务收尾不再改写它')).toBeInTheDocument()
+    expect(within(drawer).getByText('保存后成为人工编写，任务收尾不再改写它')).toBeInTheDocument()
     await userEvent.click(within(drawer).getByRole('button', { name: '保存' }))
     await waitFor(() => expect(mocked(updateCorpusEntry)).toHaveBeenCalledWith('e1', { content: '新正文' }))
   })

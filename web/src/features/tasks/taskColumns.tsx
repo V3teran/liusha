@@ -3,11 +3,11 @@ import { Clock } from 'lucide-react'
 import { Pause, Play, Square } from 'lucide-react'
 import { TokenPair } from '@/components/TokenPair'
 import type { TaskSummary } from '@/api/types'
-import { Badge } from '@/components/ui/Badge'
 import { SeverityTally } from '@/features/finding/SeverityCounts'
 import { clockTime, dateOnly, fullTime } from '@/lib/format'
 import { taskStatusMeta } from '@/lib/taskStatus'
 import { sourceColor, sourceLabel } from '@/lib/source'
+import { cn } from '@/lib/utils'
 
 const columnHelper = createColumnHelper<TaskSummary>()
 
@@ -18,14 +18,17 @@ export function goalHead(goal: string, max = 24): string {
 }
 
 // 任务表列定义。对齐只有一个声明点（lib/tableLayout 的 meta.align），表头与单元格同侧：
-// 数值列（序号、Tokens、进度）靠右，文本、时间、徽章列靠左，操作列跟着它的按钮靠右。
+// 数值列（序号、进度）靠右，文本、时间、状态列靠左，操作列跟着它的按钮靠右。
 // # 是页内序号（offset+index+1）——task id 是 uuid 不可直显，序号仅定位用。
-// 目标列是弹性主列：weight 远大于其它列，收窄时由它承担压缩。
+// 目标列是主列：十列里它分到 246px，正文折两行再截，悬停给全文。
 //
 // 全表设计宽度合计 1122px：1440 视口（侧栏展开）内容区刚好完整放下全部列，不出横向滚动
 // （上限见 lib/tableLayout 的 DESKTOP_TABLE_BUDGET，已扣除列表区常显的纵向滚动条）。
-// 发现列从总数换成五个档的计数后宽了 64px，从批次、进度、操作三列各让出一点、目标列再让 18px 补回来
-// （进度列两位数只占一半、操作列两个图标钮共 54px 都实测有富余；目标列截断处有悬停全文）。
+// 十一列时目标列只有 162px，列表里每一行读出来都是同一个前缀。省出宽度的三处：
+//   - Token 与轮数原是两列（128 + 64），并成一列两行，让出 64px：轮数那列内容只有 29px，
+//     却要占一列的内边距与表头；
+//   - 状态 92 → 84、来源 108 → 96：1440 下实测状态分到 69 只需要 48、来源分到 85 带上时钟图标也只要 64。
+// 其余列都贴着各自内容的最小宽度（时间 67、操作 54），再让也凑不出一行的宽度，所以不动。
 
 function buildTaskColumns(
   offset: number,
@@ -44,25 +47,29 @@ function buildTaskColumns(
     }),
     columnHelper.accessor('status', {
       header: '状态',
-      size: 92,
+      // 84：状态一行（色点 + 三个字）48px，叠在下面的「待批准 99」53px，加内边距 24px 放得下；原为 92
+      size: 84,
       cell: (ctx) => {
         const s = ctx.getValue()
         const paused = ctx.row.original.paused
         const meta = taskStatusMeta(s, paused)
         // 运行中色点呼吸（文字恒定，保对比度）——与对话列表的状态点同一视觉语法；
-        // 暂停中是 active 的子状态：静态徽章，不呼吸。
+        // 暂停中是 active 的子状态：静态色点，不呼吸。
         // 待批准与运行状态是两件事：有事等人批准时其余工作照常推进，只剩它们时运行才停驻，
-        // 所以另起一枚徽章叠在状态下面，不替换状态
+        // 所以另起一行文字叠在状态下面，不替换状态
         const pending = s === 'active' ? ctx.row.original.pending_approvals : 0
         return (
           <span className="flex flex-col items-start gap-1">
-            <Badge dot pulse={meta.key === 'active'} color={meta.color}>
+            <span className="inline-flex items-center gap-1.5 text-xs" style={{ color: meta.color }}>
+              <i
+                aria-hidden
+                className={cn('h-1.5 w-1.5 rounded-full', meta.key === 'active' && 'motion-safe:animate-pulse')}
+                style={{ background: meta.color }}
+              />
               {meta.label}
-            </Badge>
+            </span>
             {pending > 0 && (
-              <Badge size="sm" dot={false} color="var(--status-warning)">
-                待批准 {pending}
-              </Badge>
+              <span className="text-xs text-status-warning">待批准 {pending}</span>
             )}
           </span>
         )
@@ -70,23 +77,24 @@ function buildTaskColumns(
     }),
     columnHelper.accessor('goal', {
       header: '目标',
-      // 162：为发现列让出 18px 后的主列宽度（全表合计见上）；超长目标截断 + 悬停全文
-      size: 162,
+      // 246：十列里的主列宽度（省出来的三处见上）。任务目标一句话起步，一行放不下，折两行再截，悬停给全文。
+      // 这点宽度下第二行读得到网址后面的半句，各行不再只剩同一个前缀
+      size: 246,
       cell: (ctx) => (
-        <span className="block truncate text-sm text-text" title={ctx.getValue()}>
+        <span className="line-clamp-2 wrap-anywhere text-sm text-text" title={ctx.getValue()}>
           {ctx.getValue()}
         </span>
       ),
     }),
     columnHelper.accessor('source', {
       header: '来源',
-      // 108：4 字来源徽章 + 定时触发时钟图标
-      size: 108,
+      // 96：4 字来源 48px，定时触发的行再多一个 12px 的时钟图标与 4px 间隔，加内边距 24px 放得下；原为 108
+      size: 96,
       cell: (ctx) => (
         <span className="flex items-center gap-1">
-          <Badge dot={false} color={sourceColor(ctx.getValue())}>
+          <span className="text-xs" style={{ color: sourceColor(ctx.getValue()) }}>
             {sourceLabel(ctx.getValue())}
-          </Badge>
+          </span>
           {ctx.row.original.scheduled && (
             <Clock
               className="h-3 w-3 shrink-0 text-text-tertiary"
@@ -111,7 +119,7 @@ function buildTaskColumns(
             className="block truncate text-xs text-text-secondary"
             title={title}
           >
-            <span className="font-mono text-text-tertiary">
+            <span className="tabular-nums text-text-tertiary">
               [{t.assignment_index}/{t.assignment_total}]
             </span>
             <span className="ml-1">{title}</span>
@@ -121,43 +129,38 @@ function buildTaskColumns(
     }),
     columnHelper.accessor('findings_by_severity', {
       header: '发现',
-      // 128：五个数各留两位（「12/34/56/78/90」约 91px）；数的顺序见悬停提示
+      // 128：五个数各留两位（「12/34/56/78/90」实测 90px）；数的顺序见悬停提示
       size: 128,
       meta: { headerTitle: '按严重程度：严重 / 高危 / 中危 / 低危 / 信息' },
       cell: (ctx) => <SeverityTally counts={ctx.getValue()} />,
     }),
+    // 进度与用量并在一列、上下两行：轮数说的是做到哪了，Token 说的是花了多少，都是这件任务做了多少的度量
     columnHelper.display({
-      id: 'tokens',
-      header: 'Tokens',
-      // 双向满宽形态「↑1.31M ↓183.33K」实测需 ~120px + 内边距；104 会折行
+      id: 'progress',
+      header: '进度',
+      // 128：轮数那行很短（「999 轮」36px），宽度由 Token 那行定：实测「↑999.9M ↓999.9k」103px，
+      // 加内边距 24px 放得下；两头都上十亿的「↑999.9M ↓999.9M」106px，多出的落在内边距里，不裁切
       size: 128,
-      meta: { align: 'right' },
+      meta: {
+        align: 'right',
+        headerTitle: '上面一行是轮数：各智能体为这次指令交出结论的次数；下面一行是输入与输出的 Token',
+      },
       cell: (ctx) => {
         const t = ctx.row.original
-        if (!t.tokens_in && !t.tokens_out)
-          return <span className="block font-mono text-xs text-text-tertiary">—</span>
-        // TokenPair：与对话页/审计页同一呈现（↑入↓出，中性色——token 是
-        // 度量数据不是风险信号，不借发现色板）
         return (
-          <span className="block">
-            <TokenPair inTokens={t.tokens_in} outTokens={t.tokens_out} />
-          </span>
-        )
-      },
-    }),
-    columnHelper.accessor('round_count', {
-      header: '进度',
-      // 64：「999 轮」约 37px + 内边距 24px；再窄会折行
-      size: 64,
-      meta: { align: 'right' },
-      cell: (ctx) => {
-        const n = ctx.getValue()
-        return (
-          <span
-            className="block whitespace-nowrap text-xs tabular-nums text-text-secondary"
-            title={ctx.row.original.status === 'active' ? `已推理 ${n} 轮` : `共 ${n} 轮`}
-          >
-            {n} 轮
+          <span className="flex flex-col items-end gap-px whitespace-nowrap">
+            <span
+              className="text-xs tabular-nums text-text-secondary"
+              title={t.status === 'active' ? `已推理 ${t.round_count} 轮` : `共 ${t.round_count} 轮`}
+            >
+              {t.round_count} 轮
+            </span>
+            {/* TokenPair：与对话页、模型调用页同一呈现（↑入↓出，中性色——token 是度量数据不是风险信号，不借发现色板） */}
+            {t.tokens_in || t.tokens_out ? (
+              <TokenPair inTokens={t.tokens_in} outTokens={t.tokens_out} />
+            ) : (
+              <span className="text-xs text-text-tertiary">—</span>
+            )}
           </span>
         )
       },
@@ -166,9 +169,9 @@ function buildTaskColumns(
       header: '创建时间',
       size: 96,
       cell: (ctx) => (
-        <span className="flex flex-col gap-px whitespace-nowrap font-mono text-xs text-text" title={fullTime(ctx.getValue())}>
+        <span className="flex flex-col gap-px whitespace-nowrap text-xs tabular-nums text-text" title={fullTime(ctx.getValue())}>
           <span>{dateOnly(ctx.getValue()) || '—'}</span>
-          <em className="block text-xs font-normal not-italic text-text-tertiary">{clockTime(ctx.getValue())}</em>
+          <span className="block text-xs text-text-tertiary">{clockTime(ctx.getValue())}</span>
         </span>
       ),
     }),
@@ -177,11 +180,11 @@ function buildTaskColumns(
       size: 96,
       cell: (ctx) => {
         const iso = ctx.getValue()
-        if (!iso) return <span className="block font-mono text-xs text-text-tertiary">—</span>
+        if (!iso) return <span className="block text-xs text-text-tertiary">—</span>
         return (
-          <span className="flex flex-col gap-px whitespace-nowrap font-mono text-xs text-text" title={fullTime(iso)}>
+          <span className="flex flex-col gap-px whitespace-nowrap text-xs tabular-nums text-text" title={fullTime(iso)}>
             <span>{dateOnly(iso) || '—'}</span>
-            <em className="block text-xs font-normal not-italic text-text-tertiary">{clockTime(iso)}</em>
+            <span className="block text-xs text-text-tertiary">{clockTime(iso)}</span>
           </span>
         )
       },

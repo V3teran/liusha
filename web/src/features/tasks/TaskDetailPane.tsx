@@ -8,14 +8,15 @@ import { jumpContext, taskJumps } from '@/features/relations/taskJumps'
 import { useTaskRun, useTaskUsage } from './useTaskQueries'
 import { useLogIndex } from '@/features/logs/useLogIndex'
 import type { RoleUsage, TaskSummary } from '@/api/types'
-import { SeverityBadges } from '@/features/finding/SeverityCounts'
+import { SeverityBreakdown } from '@/features/finding/SeverityCounts'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { FIELD_LABEL_CLASS, SECTION_TITLE_CLASS } from '@/components/ui/control'
 import { agentAccent, agentLabel, KNOWN_AGENTS } from '@/lib/agentColor'
-import { clockDuration, fullTime, humanDuration } from '@/lib/format'
+import { clockDuration, fullTime } from '@/lib/format'
 import { taskStatusMeta } from '@/lib/taskStatus'
 import { endingLabel } from '@/lib/taskEnding'
 import { TaskSettlement } from './TaskSettlement'
-import { sourceLabel } from '@/lib/source'
+import { sourceColor, sourceLabel } from '@/lib/source'
 import { goalHead } from './taskColumns'
 import { AdjustGoalDialog, AssignActionDialog } from './SteeringDialogs'
 import { BatchConstraintsDialog } from './BatchConstraintsDialog'
@@ -23,6 +24,7 @@ import { Link } from 'react-router-dom'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { toast } from '@/components/ui/toast'
 import { errorText } from '@/api/client'
+import { cn } from '@/lib/utils'
 
 interface TaskDetailPaneProps {
   task: TaskSummary | null
@@ -38,9 +40,9 @@ interface TaskDetailPaneProps {
 
 function Kv({ k, children }: { k: string; children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-[84px_1fr] gap-x-3 gap-y-1.5 py-0.5 text-sm">
-      <dt className="text-text-secondary">{k}</dt>
-      <dd className="min-w-0 break-all text-text">{children}</dd>
+    <div className="grid grid-cols-[84px_1fr] items-baseline gap-x-3 gap-y-1.5 py-0.5 text-sm">
+      <dt className={FIELD_LABEL_CLASS}>{k}</dt>
+      <dd className="min-w-0 wrap-anywhere text-text">{children}</dd>
     </div>
   )
 }
@@ -59,8 +61,8 @@ function rolesInOrder(roles: RoleUsage[]): RoleUsage[] {
  * 控制组与表格操作列/对话页头部同一端点、同一语义——详情是检查面，命中区域更大，
  * 表格行内是快捷路径，两面并存。
  *
- * 这里一次只看一个任务，信息以纯文字为主：状态、来源是带颜色点的文字（列表里用徽章是为了在行与行
- * 之间扫读，详情里没有必要）；只有发现数用气泡——五个严重度的颜色本身就是信息。
+ * 这里一次只看一个任务，信息以纯文字为主：状态、来源、发现数都是带颜色点的文字，与列表同一套写法——
+ * 颜色只落在点和它说明的那个词上。
  */
 export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOperated, onOpenSchedule }: TaskDetailPaneProps) {
   // 暂停/继续合并为随 paused 翻转的切换钮（可逆，直接执行）；
@@ -99,8 +101,8 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
   const runComponent = run?.process ? logs.componentOfFile(run.process) : undefined
 
   return (
-    <div className="flex h-full min-h-0 flex-col border-l border-border bg-surface">
-      <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
+    <div className="flex h-full min-h-0 flex-col border-l border-border bg-surface max-sm:border-l-0">
+      <div className="flex items-center gap-2 border-b border-border px-4 py-3">
         <span className="min-w-0 flex-1 truncate text-sm font-semibold text-text" title={task?.goal}>
           {task ? task.goal : '任务详情'}
         </span>
@@ -127,15 +129,18 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
           <div className="flex flex-col gap-5">
             {/* 跳转排在首位：从任务去对话、发现、探索图与模型调用是最先用到的出口（只看这个任务的）。 */}
             <section>
-              <h2 className="mb-2 text-2xs font-semibold text-text-secondary">跳转</h2>
+              <h2 className={cn(SECTION_TITLE_CLASS, 'mb-2')}>跳转</h2>
               <JumpLinks jumps={taskJumps(jumpContext(task, 'task'), ['conversation', 'findings', 'exploration', 'modelCall'])} />
             </section>
             <section>
-              <h2 className="mb-2 text-2xs font-semibold text-text-secondary">任务信息</h2>
+              <h2 className={cn(SECTION_TITLE_CLASS, 'mb-2')}>任务信息</h2>
               <dl>
                 <Kv k="状态">
-                  <span className="inline-flex items-center gap-1.5 text-xs">
-                    <span aria-hidden className="h-2 w-2 rounded-full" style={{ background: taskStatusMeta(task.status, task.paused).color }} />
+                  <span
+                    className="inline-flex items-center gap-1.5 text-xs"
+                    style={{ color: taskStatusMeta(task.status, task.paused).color }}
+                  >
+                    <span aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ background: taskStatusMeta(task.status, task.paused).color }} />
                     {taskStatusMeta(task.status, task.paused).label}
                   </span>
                 </Kv>
@@ -153,7 +158,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                 )}
                 <Kv k="来源">
                   <span className="inline-flex items-center gap-1.5 text-xs">
-                    <span>{sourceLabel(task.source)}</span>
+                    <span style={{ color: sourceColor(task.source) }}>{sourceLabel(task.source)}</span>
                     {task.scheduled &&
                       (onOpenSchedule ? (
                         <button
@@ -219,7 +224,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                       {rolesInOrder(usage.by_role).map((r) => (
                         <li key={r.role} className="flex flex-wrap items-center gap-x-2 text-xs">
                           <span className="inline-flex w-12 shrink-0 items-center gap-1.5">
-                            <span aria-hidden className="h-2 w-2 rounded-full" style={{ background: agentAccent(r.role).accent }} />
+                            <span aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ background: agentAccent(r.role).accent }} />
                             <span className="truncate">{agentLabel(r.role) || r.role}</span>
                           </span>
                           <span className="text-text-secondary">
@@ -255,32 +260,33 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                   </Kv>
                 )}
                 <Kv k="进度">
-                  <span className="font-mono text-xs">
+                  <span className="text-xs tabular-nums">
                     {task.round_count} 轮
                   </span>
                 </Kv>
                 <Kv k="创建时间">
-                  <span className="font-mono text-xs" title={fullTime(task.created_at)}>
+                  <span className="text-xs tabular-nums" title={fullTime(task.created_at)}>
                     {fullTime(task.created_at)}
                   </span>
                 </Kv>
                 <Kv k="结束时间">
-                  <span className="font-mono text-xs" title={task.ended_at ? fullTime(task.ended_at) : undefined}>
+                  <span className="text-xs tabular-nums" title={task.ended_at ? fullTime(task.ended_at) : undefined}>
                     {task.ended_at ? fullTime(task.ended_at) : '—'}
                   </span>
                 </Kv>
                 <Kv k="耗时">
-                  <span className="font-mono text-xs">
-                    {/* 与对话页顶栏同一个口径、同一种写法（扣除续接前的停顿）；用量还没回来时先按起止时间估 */}
+                  <span className="text-xs tabular-nums">
+                    {/* 与对话页顶栏同一个口径、同一种写法（扣除续接前的停顿）；用量还没回来时先按起止时间估，
+                        写法不变，数值到了也不跳宽度 */}
                     {usage
                       ? clockDuration(usage.elapsed_ms)
                       : task.ended_at
-                        ? humanDuration(new Date(task.ended_at).getTime() - new Date(task.created_at).getTime())
+                        ? clockDuration(new Date(task.ended_at).getTime() - new Date(task.created_at).getTime())
                         : '—'}
                   </span>
                 </Kv>
                 <Kv k="发现">
-                  <SeverityBadges counts={task.findings_by_severity} />
+                  <SeverityBreakdown counts={task.findings_by_severity} />
                 </Kv>
                 <Kv k="结算">
                   <TaskSettlement taskId={task.id} live={task.status === 'active'} />
@@ -289,7 +295,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
 
               {/* 详情是检查面：控制组恒显、任务结束后禁用并在下方说明原因（表格操作列只在进行中出现）。
                   暂停/继续合并为随 paused 翻转的单切换钮，停止独立。 */}
-              <div className="mt-3.5 flex gap-2">
+              <div className="mt-4 flex gap-2">
                 <Button
                   variant="secondary"
                   size="sm"
@@ -316,14 +322,14 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
             </section>
 
             <section aria-labelledby="task-goal-heading">
-              <h2 id="task-goal-heading" className="mb-2 text-2xs font-semibold text-text-secondary">
+              <h2 id="task-goal-heading" className={cn(SECTION_TITLE_CLASS, 'mb-2')}>
                 目标
               </h2>
-              <div className="whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 px-3 py-2.5 text-xs leading-relaxed text-text-secondary">
+              <div className="whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs leading-relaxed text-text-secondary">
                 {task.goal}
               </div>
               {/* 运行中引导：修正往哪跑（与上方控制组「跑不跑」分开）。已结束的任务在对话里续接。 */}
-              <div className="mt-2.5 flex gap-2">
+              <div className="mt-2 flex gap-2">
                 <Button
                   variant="secondary"
                   size="sm"

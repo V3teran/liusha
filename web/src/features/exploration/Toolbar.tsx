@@ -81,7 +81,7 @@ export function Toolbar({
       }}
       trailing={
         showFilters ? (
-          <span className="whitespace-nowrap font-mono text-xs text-text-tertiary">
+          <span className="whitespace-nowrap text-xs tabular-nums text-text-tertiary">
             {stats.total} 节点 · {stats.edgeCount} 边
           </span>
         ) : undefined

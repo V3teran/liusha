@@ -35,11 +35,11 @@ export function latencyLevel(latencyMs: number, outTokens: number): TimingLevel 
 }
 
 /**
- * 输出速率文案（t/s）；无法计算时返回空串。失败的调用由调用方不展示速率（分母不是一次完整的
+ * 输出速率文案（Token/秒）；无法计算时返回空串。失败的调用由调用方不展示速率（分母不是一次完整的
  * 生成）。不拿看门狗配置推断超时：被看门狗打断的调用一律以失败落库（带错误正文），没有错误的
  * 行就是成功返回了结果；拿此刻的配置去比历史耗时，配置调低之后成功的调用会被判成超时。
  */
 export function throughputLabel(v: Pick<ModelCallSummary, 'latency_ms' | 'out_tokens'>): string {
   if (v.latency_ms <= 0 || v.out_tokens <= 0) return ''
-  return `${(v.out_tokens / (v.latency_ms / 1000)).toFixed(1)} t/s`
+  return `${(v.out_tokens / (v.latency_ms / 1000)).toFixed(1)} Token/秒`
 }

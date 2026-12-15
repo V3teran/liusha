@@ -138,7 +138,7 @@ export function LogsPage() {
         canReset={hasFilter}
         onReset={resetFilters}
         trailing={
-          <div className="font-mono text-xs text-text-tertiary">
+          <div className="text-xs tabular-nums text-text-tertiary">
             {stream.error ? (
               <button
                 type="button"
@@ -241,7 +241,7 @@ export function LogsPage() {
           <button
             type="button"
             onClick={followNow}
-            className="absolute inset-x-0 bottom-4 mx-auto flex w-fit items-center gap-1.5 rounded-full border border-accent/30 bg-accent-soft px-3.5 py-1.5 text-xs text-accent shadow-md transition-colors hover:bg-accent/15"
+            className="absolute inset-x-0 bottom-4 mx-auto flex w-fit items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-text shadow-md transition-colors hover:bg-surface-2"
           >
             <ArrowDown aria-hidden className="h-3.5 w-3.5" />
             {pending} 条新日志，回到底部跟随

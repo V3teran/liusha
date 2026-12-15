@@ -121,9 +121,9 @@ describe('SettingsPage', () => {
     mGet.mockImplementation((g: SettingsGroup) => Promise.resolve(g === 'runtime' ? customized : byGroup[g]))
     mReset.mockResolvedValue(byGroup.runtime)
     renderWithQueryClient(<SettingsPage />)
-    await user.click(await screen.findByText('恢复默认'))
+    await user.click(await screen.findByText('恢复出厂'))
     expect(mReset).not.toHaveBeenCalled()
-    await user.click(await screen.findByRole('button', { name: '恢复出厂' }))
+    await user.click((await screen.findAllByRole('button', { name: '恢复出厂' })).at(-1)!)
     await waitFor(() => expect(mReset).toHaveBeenCalledWith('runtime', 'step_llm_timeout_seconds'))
     await waitFor(() => expect(screen.queryByText('已自定义')).toBeNull())
     expect(screen.getByDisplayValue('300')).toBeInTheDocument()
@@ -216,7 +216,7 @@ describe('SettingsPage', () => {
     expect(screen.getByText('上下文压缩')).not.toBeVisible()
     expect(screen.getByText('工具运行时')).not.toBeVisible()
     expect(screen.getByText('代理流量过滤规则')).not.toBeVisible()
-    expect(screen.getByText('未找到匹配的配置项')).toBeVisible()
+    expect(screen.getByText('没有匹配的配置项')).toBeVisible()
   })
 
   it('清空搜索框恢复显示所有分区', async () => {

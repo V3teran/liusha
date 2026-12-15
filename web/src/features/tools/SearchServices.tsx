@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { ArrowDown, ArrowUp, ExternalLink, Pencil, Plus, Trash2 } from 'lucide-react'
 import { ApiError, errorText } from '@/api/client'
 import type {
@@ -8,7 +8,6 @@ import type {
   SearchServiceDraft,
   SearchTarget,
 } from '@/api/searchServices'
-import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { confirmAction } from '@/components/ui/confirm'
 import { ErrorState } from '@/components/ui/ErrorState'
@@ -184,43 +183,37 @@ function ServiceRow({
     )
   }
   return (
-    <li aria-label={`搜索服务 ${index + 1}：${s.label}`} className="group px-4 py-3">
-      <div className="flex items-start gap-3">
-        <span className="mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-surface-2 text-2xs tabular-nums text-text-secondary">
-          {index + 1}
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-sm font-medium text-text">{s.label}</span>
-            {spec && (
-              <Badge variant="outline" size="sm">
-                {protocolKind(spec)}
-              </Badge>
-            )}
-            {!s.enabled && (
-              <Badge variant="outline" size="sm">
-                已停用
-              </Badge>
+    <li aria-label={`搜索服务 ${index + 1}：${s.label}`} className="px-4 py-3">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          {/* 顺位：序号就是尝试的先后，与右边的上移 / 下移对应；行已有读屏名，这个数只给人看 */}
+          <span aria-hidden className="mt-0.5 w-4 flex-shrink-0 text-right text-xs tabular-nums text-text-tertiary">
+            {index + 1}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-sm font-medium text-text">{s.label}</span>
+              {spec && <span className="text-xs text-text-tertiary">{protocolKind(spec)}</span>}
+            </div>
+            <p className="mt-0.5 truncate font-mono text-xs text-text-tertiary" title={s.endpoint}>
+              {s.endpoint}
+            </p>
+            {(s.key_present || s.proxy) && (
+              <p className="mt-1 flex flex-wrap gap-x-3 font-mono text-xs text-text-secondary">
+                {s.key_present && <span>{`密钥 ····${s.key_last4}`}</span>}
+                {s.proxy && <span className="wrap-anywhere">{`代理 ${s.proxy}`}</span>}
+              </p>
             )}
           </div>
-          <p className="mt-0.5 truncate font-mono text-xs text-text-tertiary" title={s.endpoint}>
-            {s.endpoint}
-          </p>
-          {(s.key_present || s.proxy) && (
-            <p className="mt-1 flex flex-wrap gap-x-3 font-mono text-xs text-text-secondary">
-              {s.key_present && <span>{`密钥 ····${s.key_last4}`}</span>}
-              {s.proxy && <span>{`代理 ${s.proxy}`}</span>}
-            </p>
-          )}
         </div>
-        <div className="flex flex-shrink-0 items-center gap-0.5">
+        <div className="flex flex-wrap items-center gap-1 sm:flex-shrink-0">
           <Button size="xs" variant="ghost" disabled={busy || index === 0} onClick={() => onMove(-1)} aria-label="上移">
             <ArrowUp />
           </Button>
           <Button size="xs" variant="ghost" disabled={busy || last} onClick={() => onMove(1)} aria-label="下移">
             <ArrowDown />
           </Button>
-          <Button size="xs" variant="ghost" disabled={diagnose.isPending} onClick={onTest} aria-label="测试">
+          <Button size="xs" variant="ghost" disabled={diagnose.isPending} onClick={onTest}>
             {diagnose.isPending ? '测试中…' : '测试'}
           </Button>
           <Button size="xs" variant="ghost" disabled={busy} onClick={onEdit} aria-label="编辑">
@@ -230,7 +223,7 @@ function ServiceRow({
             <Trash2 />
           </Button>
           <Switch
-            className="ml-1.5"
+            className="ml-2"
             checked={s.enabled}
             disabled={busy}
             onCheckedChange={onToggle}
@@ -238,7 +231,7 @@ function ServiceRow({
           />
         </div>
       </div>
-      {result && <DiagnosisLine result={result} className="ml-8" />}
+      {result && <DiagnosisLine result={result} className="ml-6" />}
     </li>
   )
 }
@@ -263,6 +256,7 @@ function ServiceEditor({
   const [clearKey, setClearKey] = useState(false)
   const [actionError, setActionError] = useState('')
   const [result, setResult] = useState<SearchDiagnosis | null>(null)
+  const keyId = useId()
 
   const spec = protocols.find((p) => p.protocol === protocol)
   const isCode = spec?.target === 'code'
@@ -310,11 +304,11 @@ function ServiceEditor({
   }
 
   return (
-    <div className="flex flex-col gap-4 bg-surface-2/40 px-4 py-4" aria-label={service ? '编辑搜索服务' : '添加搜索服务'}>
+    <section className="flex flex-col gap-4 bg-surface-2 px-4 py-4" aria-label={service ? '编辑搜索服务' : '添加搜索服务'}>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className={cn('flex flex-col gap-1.5', FIELD_LABEL_CLASS)}>
           协议
-          <Select value={protocol} onChange={(e) => onProtocol(e.target.value)} aria-label="搜索服务协议" className="w-full">
+          <Select value={protocol} onChange={(e) => onProtocol(e.target.value)} className="w-full">
             {protocols.map((p) => (
               <option key={p.protocol} value={p.protocol}>
                 {`${p.label}（${protocolKind(p)}）`}
@@ -329,7 +323,6 @@ function ServiceEditor({
             onChange={(e) => setEndpoint(e.target.value)}
             placeholder={spec?.default_endpoint ? '留空 = 官方地址' : '如 http://127.0.0.1:8888/search'}
             title={spec?.default_endpoint || undefined}
-            aria-label="搜索服务地址"
             autoComplete="off"
             spellCheck={false}
             className={cn(INPUT_CLASS, 'font-mono')}
@@ -342,19 +335,18 @@ function ServiceEditor({
             onChange={(e) => setProxy(e.target.value)}
             placeholder="留空 = 直连"
             title="http、https 或 socks5，如 http://127.0.0.1:7890"
-            aria-label="搜索服务代理"
             autoComplete="off"
             spellCheck={false}
             className={cn(INPUT_CLASS, 'font-mono')}
           />
         </label>
-        <div className={cn('flex flex-col gap-1.5', FIELD_LABEL_CLASS)}>
-          <span className="flex items-center justify-between gap-2">
-            <span>
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor={keyId} className={FIELD_LABEL_CLASS}>
               {keyWord}
               {spec?.key_required ? '' : '（可选）'}
               {clearKey && <span className="ml-2 text-status-warning">保存后清除</span>}
-            </span>
+            </label>
             {storedKeyUsable && !rotating && (
               <span className="flex gap-1">
                 <Button size="xs" variant="ghost" onClick={() => setRotating(true)}>
@@ -367,14 +359,14 @@ function ServiceEditor({
                 )}
               </span>
             )}
-          </span>
+          </div>
           {showKeyInput ? (
             <input
+              id={keyId}
               type="password"
               value={key}
               onChange={(e) => setKey(e.target.value)}
               placeholder={`粘贴${keyWord}`}
-              aria-label="搜索服务 API Key"
               autoComplete="new-password"
               spellCheck={false}
               className={cn(INPUT_CLASS, 'font-mono')}
@@ -402,21 +394,22 @@ function ServiceEditor({
           {create.isPending || update.isPending ? '保存中…' : '保存'}
         </Button>
       </div>
-    </div>
+    </section>
   )
 }
 
 /** GitHub 令牌怎么生成：三步，只检索公开仓库，不用勾任何权限。 */
 function GitHubTokenGuide() {
   return (
-    <div className="rounded-lg border border-border bg-surface px-3 py-2.5 text-xs text-text-secondary">
+    <div className="rounded-lg border border-border bg-surface px-3 py-2 text-xs text-text-secondary">
       <p className="mb-1 font-medium text-text">令牌怎么生成</p>
-      <ol className="list-decimal space-y-0.5 pl-4">
+      <ol className="list-decimal space-y-1 pl-4">
         <li>
           打开{' '}
-          <a className="inline-flex items-center gap-0.5 text-accent underline-offset-2 hover:underline" href={GITHUB_TOKEN_URL} target="_blank" rel="noreferrer">
+          <a className="inline-flex items-center gap-1 text-accent underline-offset-2 hover:underline" href={GITHUB_TOKEN_URL} target="_blank" rel="noreferrer">
             GitHub 新建令牌
-            <ExternalLink className="h-3 w-3" />
+            <ExternalLink aria-hidden className="h-3 w-3" />
+            <span className="sr-only">（在新标签页打开）</span>
           </a>
           （Settings → Developer settings → Fine-grained tokens）。
         </li>

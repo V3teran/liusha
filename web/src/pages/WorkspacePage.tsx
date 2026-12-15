@@ -13,7 +13,6 @@ import {
   putWorkspaceFile,
 } from '@/api/workspaces'
 import { searchTree } from '@/features/workspace/searchTree'
-import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { controlClass } from '@/components/ui/control'
 import { cn } from '@/lib/utils'
@@ -46,7 +45,13 @@ const FileEditor = lazy(() =>
 export function WorkspacePage() {
   const qc = useQueryClient()
   const [query, setQuery] = useState('')
+  // 折叠的目录分两份记：浏览时的一份、搜索时的一份（为什么分，见 entries）
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const [collapsedInSearch, setCollapsedInSearch] = useState<Set<string>>(new Set())
+  const searching = query.trim() !== ''
+  const folded = searching ? collapsedInSearch : collapsed
+  const setFolded = searching ? setCollapsedInSearch : setCollapsed
+
   const treeQuery = useQuery({
     queryKey: ['workspace', 'tree'],
     queryFn: getWorkspaceTree,
@@ -56,20 +61,24 @@ export function WorkspacePage() {
   // 连不上的沙盒：树里暂缺它们的文件（不是文件没了），提示里点名，免得当成丢了
   const unreachable = treeQuery.data?.unreachable ?? []
 
-
-  // 树的可见节点 = 搜索过滤 ∩ 折叠过滤。搜索时无视折叠（命中即展开，
-  // 否则搜到的文件被藏进折叠目录里等于搜索失效）；浏览时应用折叠。
+  // 树的可见节点 = 搜索过滤 ∩ 折叠过滤，两种状态下是同一条规则：折起的目录藏起它的下级，箭头与下级一致。
+  // 搜索从全部展开开始——别处折起的目录不去藏搜到的条目，否则等于搜索失效：浏览时的折叠搜索不继承，
+  // 搜索里折起的只对当前这个词成立（换词即作废），清掉搜索词回到浏览时的样子。此前搜索时无视折叠，
+  // 目录的箭头却照常随点击翻转：箭头朝右、下级全在。
   const entries = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (q) return searchTree(allEntries, q)
-    if (collapsed.size > 0) {
-      return allEntries.filter((e) => ![...collapsed].some((d) => e.path.startsWith(d) && e.path !== d))
-    }
-    return allEntries
-  }, [allEntries, query, collapsed])
+    const q = query.trim()
+    const base = q ? searchTree(allEntries, q.toLowerCase()) : allEntries
+    if (folded.size === 0) return base
+    return base.filter((e) => ![...folded].some((d) => e.path.startsWith(d) && e.path !== d))
+  }, [allEntries, query, folded])
+
+  function changeQuery(q: string) {
+    setCollapsedInSearch(new Set())
+    setQuery(q)
+  }
 
   function toggleDir(dirPath: string) {
-    setCollapsed((prev) => {
+    setFolded((prev) => {
       const next = new Set(prev)
       if (next.has(dirPath)) next.delete(dirPath)
       else next.add(dirPath)
@@ -78,7 +87,7 @@ export function WorkspacePage() {
   }
 
   function collapseAll() {
-    setCollapsed(new Set(allEntries.filter((e) => e.is_dir).map((e) => e.path)))
+    setFolded(new Set(allEntries.filter((e) => e.is_dir).map((e) => e.path)))
   }
 
   const [selected, setSelected] = useState<string | null>(null)
@@ -224,18 +233,18 @@ export function WorkspacePage() {
       <FilterBar
         label="工作区筛选"
         canReset={query !== ''}
-        onReset={() => setQuery('')}
+        onReset={() => changeQuery('')}
         trailing={
           allEntries.length > 0 ? (
             <span className="whitespace-nowrap text-sm text-text-secondary">
-              <strong className="font-semibold tabular-nums text-text">{assignmentCount}</strong> 个批次工作区
+              <span className="font-semibold tabular-nums text-text">{assignmentCount}</span> 个批次工作区
             </span>
           ) : undefined
         }
       >
         <SearchInput
           value={query}
-          onChange={setQuery}
+          onChange={changeQuery}
           placeholder="搜索批次、目标、文件…"
           ariaLabel="搜索工作区"
         />
@@ -247,9 +256,10 @@ export function WorkspacePage() {
           连不上沙盒 {unreachable.join('、')}：它们上面的任务文件暂缺在树里（文件没有丢，沙盒恢复后刷新即见）
         </p>
       )}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {/* 文件树是窄列表，编辑器才是干活的地方：左栏定宽，余下全给右栏 */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(280px,340px)_minmax(0,1fr)]">
         {/* 文件树 + 新建工具栏 */}
-        <div className="flex min-h-0 flex-col rounded-xl border border-border bg-surface p-3 shadow-sm">
+        <div className="flex min-h-0 flex-col rounded-xl border border-border bg-surface p-3">
           <div className="mb-3 flex items-center gap-1 border-b border-border pb-2">
             <Button
               variant="ghost"
@@ -319,7 +329,7 @@ export function WorkspacePage() {
           <FileTree
             entries={entries}
             selected={selected}
-            collapsed={collapsed}
+            collapsed={folded}
             onToggleDir={toggleDir}
             onSelect={(p) => void selectFile(p)}
             onDownload={(p) => void download(p)}
@@ -329,7 +339,7 @@ export function WorkspacePage() {
         </div>
 
         {/* 查看 / 编辑 */}
-        <div className="rounded-xl border border-border bg-surface p-3 shadow-sm">
+        <div className="rounded-xl border border-border bg-surface p-3">
           {!selected ? (
             <EmptyState kind="unselected" noun="文件" hint="选择一个文件查看内容。" />
           ) : fileQuery.isLoading ? (
@@ -340,12 +350,12 @@ export function WorkspacePage() {
           ) : fileQuery.data.binary ? (
             <div className="space-y-2 p-2">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Badge size="sm" color="var(--status-neutral)">二进制</Badge>
-                  <span className="text-sm text-text" title={displayPath(selected)}>{displayPath(selected)}</span>
-                  <span className="text-xs text-text-secondary">{fileQuery.data.size} 字节（base64 预览禁用编辑）</span>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 text-xs text-text-tertiary">二进制</span>
+                  <span className="truncate text-sm text-text" title={displayPath(selected)}>{displayPath(selected)}</span>
+                  <span className="shrink-0 text-xs text-text-secondary">{fileQuery.data.size} 字节（base64 预览禁用编辑）</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-2">
                   <Button variant="secondary" size="xs" onClick={() => void download(selected)}>
                     <Download /> 下载
                   </Button>
@@ -388,7 +398,7 @@ export function WorkspacePage() {
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate text-sm text-text" title={displayPath(selected)}>{displayPath(selected)}</span>
                 <div className="flex items-center gap-2">
-                  {dirty && <Badge size="sm" color="var(--status-neutral)">未保存</Badge>}
+                  {dirty && <span className="text-xs text-status-warning">未保存</span>}
                   <Button variant="secondary" size="xs" onClick={() => void download(selected)}>
                     <Download /> 下载
                   </Button>

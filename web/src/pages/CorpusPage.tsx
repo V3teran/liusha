@@ -28,7 +28,7 @@ import { errorText } from '@/api/client'
 const VIEW_RETRIEVAL = 'retrieval'
 
 const TAB_TRIGGER =
-  'relative -mb-px whitespace-nowrap border-b-2 border-transparent px-3 py-2.5 text-sm text-text-secondary outline-none transition-colors hover:text-text focus-visible:text-text data-[state=active]:border-accent data-[state=active]:font-medium data-[state=active]:text-text'
+  'relative -mb-px whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-sm text-text-secondary outline-none transition-colors hover:text-text focus-visible:text-text data-[state=active]:border-accent data-[state=active]:font-medium data-[state=active]:text-text'
 
 /** 范围下拉里「通用」的值：场景标识只含小写字母、数字与连字符，不会与它相撞。 */
 const GENERAL = '*general'

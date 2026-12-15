@@ -40,6 +40,12 @@ export const NUMBER_INPUT_CLASS = controlClass('md', 'w-full tabular-nums sm:w-4
 /** 表单字段标签：控件上方的小号说明文字（配置抽屉 Field 与各弹窗表单共用）。 */
 export const FIELD_LABEL_CLASS = 'text-xs font-medium text-text-secondary'
 
+/**
+ * 详情面（抽屉、详情面板、弹层正文）里小节的标题：与字段标签同一字号和颜色，只重一档——它领着一组
+ * 字段或一段内容，比标签醒目、不与正文和面板标题抢。与下方内容的间距由调用处给（小节正文前 8px）。
+ */
+export const SECTION_TITLE_CLASS = 'text-xs font-semibold text-text-secondary'
+
 /** 多行文本域类名（高度由内容/调用方决定）。 */
 export const TEXTAREA_CLASS = cn(FRAME, 'w-full rounded-lg px-3 py-2 text-sm leading-relaxed')
 

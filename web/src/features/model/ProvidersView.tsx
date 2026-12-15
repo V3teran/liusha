@@ -176,7 +176,7 @@ export function ProvidersView() {
     <section aria-label="对话模型">
       {/* 列表卡：卡内头部（标题 | 搜索+新建）与行同内边距节奏，border-b 分隔；
           点击行在下拉展开编辑面板（手风琴，同刻至多一行） */}
-      <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-sm">
+      <div className="overflow-hidden rounded-xl border border-border bg-surface">
         <div className="flex flex-col gap-3 border-b border-border px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
           <h2 className="min-w-0 text-sm font-semibold text-text">对话模型</h2>
           <div className="flex items-center gap-2 sm:flex-shrink-0">
@@ -197,12 +197,12 @@ export function ProvidersView() {
         {isLoading ? (
           <LoadingState className="py-10" />
         ) : isError ? (
-          <ErrorState message={errorText(error, '加载失败')} onRetry={() => void refetch()} />
+          <ErrorState message={errorText(error, '加载失败')} onRetry={() => void refetch()} className="py-10" />
         ) : filtered.length === 0 && !isNew ? (
           query.trim() ? (
-            <EmptyState kind="no-match" scope="search" noun="provider" />
+            <EmptyState kind="no-match" scope="search" noun="provider" className="py-10" />
           ) : (
-            <EmptyState kind="empty" noun="provider" hint="点击「新建」接入第一个 provider。" />
+            <EmptyState kind="empty" noun="provider" hint="点击「新建」接入第一个 provider。" className="py-10" />
           )
         ) : (
           <ul className="flex flex-col divide-y divide-border">
@@ -237,7 +237,6 @@ export function ProvidersView() {
                     <RowHeader
                       p={p}
                       expanded
-                      dirtySelected={dirty}
                       onToggle={requestCollapse}
                       className="flex-1"
                     />
@@ -274,7 +273,6 @@ export function ProvidersView() {
                   <RowHeader
                     p={p}
                     expanded={false}
-                    dirtySelected={false}
                     onToggle={() => requestSwitch(p)}
                     className="flex-1"
                   />

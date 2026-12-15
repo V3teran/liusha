@@ -13,7 +13,8 @@ type ClassCount = OverviewSnapshot['findings']['classes'][number]
 
 /**
  * 发现类型分布：按全部发现数排序的横向条形——对比十几个类别的多少，条长是最准的编码，类别名
- * 横排也不会挤。每条同一色相分两段：实色是待处理、浅色是已处置，一眼看出哪类还压着没处理。
+ * 横排也不会挤。每条分两段：强调色是待处理、中性灰是已处置——颜色只落在还压着没处理的那一段，
+ * 一眼看出哪类还压着没处理。
  * 每行链到按该类型筛好的发现台账；进入时各条依次从左长出（只动 scale，减少动态效果时不动）。
  */
 export function FindingClasses({ classes, className }: { classes: ClassCount[]; className?: string }) {
@@ -61,11 +62,11 @@ export function FindingClasses({ classes, className }: { classes: ClassCount[]; 
           </ul>
           <p aria-hidden className="flex gap-4 text-2xs text-text-tertiary">
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-sm bg-(--cat-sky)" />
-              待处理
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-sm bg-(--cat-sky)/35" />
+            <span className="h-2 w-2 rounded-sm bg-accent" />
+            待处理
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-sm bg-border-strong" />
               已处置
             </span>
           </p>
@@ -111,8 +112,8 @@ function ClassRow({
           className="flex h-full min-w-0.5 origin-left gap-0.5 overflow-hidden rounded-r-sm motion-safe:animate-[bar-grow_640ms_cubic-bezier(0.16,1,0.3,1)_both]"
           style={grow}
         >
-          {open > 0 && <span className="h-full basis-0 bg-(--cat-sky)" style={{ flexGrow: open }} />}
-          {total > open && <span className="h-full basis-0 bg-(--cat-sky)/35" style={{ flexGrow: total - open }} />}
+          {open > 0 && <span className="h-full basis-0 bg-accent" style={{ flexGrow: open }} />}
+          {total > open && <span className="h-full basis-0 bg-border-strong" style={{ flexGrow: total - open }} />}
         </span>
       </span>
       <span className="text-right text-sm font-medium tabular-nums text-text">{total}</span>
