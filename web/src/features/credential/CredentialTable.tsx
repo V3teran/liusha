@@ -11,22 +11,18 @@ interface CredentialTableProps {
   rows: CredentialRow[]
   loading: boolean
   hasFilter: boolean
-  selectedRowId: string | null
   meta: CredentialTableMeta
-  onRowClick: (row: CredentialRow) => void
 }
 
 const SKELETON_ROWS = 8
 
 // 密集凭证表：真实 <table> 语义（对齐流量表的模式）——列宽由列工厂单点定义，
-// table-fixed + colgroup 百分比宽度随容器等比缩放。行点击右侧滑出详情面板。
+// table-fixed + colgroup 百分比宽度随容器等比缩放。行内直接编辑，无详情面板。
 export function CredentialTable({
   rows,
   loading,
   hasFilter,
-  selectedRowId,
   meta,
-  onRowClick,
 }: CredentialTableProps) {
   // 列定义稳定化 + 不设 getRowId：v8.21.3 下「每渲染新建列数组」或
   // 「getRowId + 整体替换 data」都会让核心行模型缓存陈旧——实测 data
@@ -47,11 +43,11 @@ export function CredentialTable({
   const isEmpty = !loading && rows.length === 0
 
   return (
-    <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-sm">
+    <div className="overflow-hidden rounded-xl border border-border bg-surface">
     {/* 窄屏下表格横向滚动：滚动容器本身可聚焦，键盘用户也能左右滚（空表时没有别的可聚焦元素） */}
     <div role="region" aria-label="凭证列表" tabIndex={0} className="overflow-x-auto">
       {/* min-width 兜底：窄屏出横向滚动条，列不压缩（全站表格统一约定） */}
-      <table role="grid" aria-label="凭证列表" className="w-full border-collapse table-fixed" style={{ minWidth }}>
+      <table aria-label="凭证列表" className="w-full border-collapse table-fixed" style={{ minWidth }}>
         <colgroup>
           {leafColumns.map((col, i) => (
             <col key={col.id} style={{ width: colWidths[i] }} />
@@ -86,25 +82,10 @@ export function CredentialTable({
               </tr>
             ))
           ) : isEmpty ? null : (
-            table.getRowModel().rows.map((row) => {
-              const v = row.original
-              const selected = v.rowId === selectedRowId
-              return (
+            table.getRowModel().rows.map((row) => (
                 <tr
                   key={row.id}
-                  tabIndex={0}
-                  aria-label={`查看用户名 ${v.identity.username} 的凭证`}
-                  aria-selected={selected}
-                  onClick={() => onRowClick(v)}
-                  onKeyDown={(e) => {
-                    // 只在行本身拿着焦点时接手：行内的编辑框与删除按钮冒泡上来的按键归它们自己
-                    if (e.target !== e.currentTarget) return
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      onRowClick(v)
-                    }
-                  }}
-                  className="cursor-pointer border-b border-border text-sm transition-colors last:border-b-0 hover:bg-surface-2 aria-selected:!bg-accent/12 aria-selected:shadow-[inset_2px_0_0_var(--accent)]"
+                  className="border-b border-border text-sm transition-colors last:border-b-0 hover:bg-surface-2"
                 >
                   {row.getVisibleCells().map((cell) => (
                     // 表头与单元格按同一份声明（meta.align）对齐，与 DataTable 同一个规则；relative 的理由见那里
@@ -119,8 +100,7 @@ export function CredentialTable({
                     </td>
                   ))}
                 </tr>
-              )
-            })
+            ))
           )}
         </tbody>
       </table>

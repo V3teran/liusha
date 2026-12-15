@@ -77,12 +77,13 @@ func (s *Store) checkStandingTotal(ctx context.Context, id, body string, enabled
 	return constraint.CheckStandingTotal(others, body, enabled)
 }
 
-// DeleteStandingConstraint 删除一条通用约束。
-func (s *Store) DeleteStandingConstraint(ctx context.Context, id string) error {
-	if err := s.constraints.Delete(ctx, id); err != nil {
-		return err
+// DeleteStandingConstraint 删除一条通用约束，返回被删的那一条。
+func (s *Store) DeleteStandingConstraint(ctx context.Context, id string) (constraint.Standing, error) {
+	c, err := s.constraints.Delete(ctx, id)
+	if err != nil {
+		return constraint.Standing{}, err
 	}
-	return s.cache.Invalidate(ctx, keyStandingConstraints)
+	return c, s.cache.Invalidate(ctx, keyStandingConstraints)
 }
 
 // ── 审批规则 ─────────────────────────────────────────────────────────
@@ -149,12 +150,13 @@ func (s *Store) checkRulesTotal(ctx context.Context, id string, d approval.RuleD
 }
 
 // SetApprovalRulesEnabled 一次启用或停用多条审批规则（一条语句：要么都改、要么都不改）。启用时按
-// 改完之后的样子核对合计上限，超了一条都不改。返回实际改动的条数（被删除的、已经是这个状态的不计）。
-func (s *Store) SetApprovalRulesEnabled(ctx context.Context, ids []string, enabled bool) (int, error) {
+// 改完之后的样子核对合计上限，超了一条都不改。返回实际改动的各条（被删除的、已经是这个状态的
+// 不计）。
+func (s *Store) SetApprovalRulesEnabled(ctx context.Context, ids []string, enabled bool) ([]approval.Rule, error) {
 	if enabled {
 		all, err := s.ApprovalRules(ctx)
 		if err != nil {
-			return 0, fmt.Errorf("读取审批规则: %w", err)
+			return nil, fmt.Errorf("读取审批规则: %w", err)
 		}
 		picked := make(map[string]bool, len(ids))
 		for _, id := range ids {
@@ -168,52 +170,54 @@ func (s *Store) SetApprovalRulesEnabled(ctx context.Context, ids []string, enabl
 			after[i] = r
 		}
 		if err := approval.CheckRulesTotal(after); err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
-	n, err := s.rules.SetEnabled(ctx, ids, enabled)
+	changed, err := s.rules.SetEnabled(ctx, ids, enabled)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return n, s.cache.Invalidate(ctx, keyApprovalRules)
+	return changed, s.cache.Invalidate(ctx, keyApprovalRules)
 }
 
 // DeleteApprovalRules 一次删除多条审批规则（一条语句；出厂规则留删除标记、可恢复，自建规则直接
-// 删除）。返回实际删掉的条数（已被删除的不计）。
-func (s *Store) DeleteApprovalRules(ctx context.Context, ids []string) (int, error) {
-	n, err := s.rules.DeleteMany(ctx, ids)
+// 删除）。返回实际删掉的各条（已被删除的不计）。
+func (s *Store) DeleteApprovalRules(ctx context.Context, ids []string) ([]approval.Rule, error) {
+	deleted, err := s.rules.DeleteMany(ctx, ids)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return n, s.cache.Invalidate(ctx, keyApprovalRules)
+	return deleted, s.cache.Invalidate(ctx, keyApprovalRules)
 }
 
-// DeleteApprovalRule 删除一条审批规则（出厂规则留删除标记、可恢复）。
-func (s *Store) DeleteApprovalRule(ctx context.Context, id string) error {
-	if err := s.rules.Delete(ctx, id); err != nil {
-		return err
+// DeleteApprovalRule 删除一条审批规则（出厂规则留删除标记、可恢复），返回被删的那一条。
+func (s *Store) DeleteApprovalRule(ctx context.Context, id string) (approval.Rule, error) {
+	deleted, err := s.rules.Delete(ctx, id)
+	if err != nil {
+		return approval.Rule{}, err
 	}
-	return s.cache.Invalidate(ctx, keyApprovalRules)
+	return deleted, s.cache.Invalidate(ctx, keyApprovalRules)
 }
 
-// RestoreApprovalRule 把被删除的出厂规则恢复成当前出厂内容（与出厂写入时一样停用）。不是被删除的出厂规则返回
+// RestoreApprovalRule 把被删除的出厂规则恢复成当前出厂内容（与出厂写入时一样停用），返回恢复之前
+// 那一行的样子（编号、名称——审计据它认出恢复的是哪一条）。不是被删除的出厂规则返回
 // approval.ErrRuleNotFound。规则直接读库、不经缓存：恢复按种子标识（Rule.SeedCode）找出厂内容，
 // 而它不进 JSON，经缓存读回的规则上没有它。
-func (s *Store) RestoreApprovalRule(ctx context.Context, id string) error {
+func (s *Store) RestoreApprovalRule(ctx context.Context, id string) (approval.Rule, error) {
 	all, err := s.rules.List(ctx)
 	if err != nil {
-		return fmt.Errorf("读取审批规则: %w", err)
+		return approval.Rule{}, fmt.Errorf("读取审批规则: %w", err)
 	}
 	for _, r := range all {
 		if r.ID != id {
 			continue
 		}
 		if err := s.rules.Restore(ctx, r, BuiltinApprovalRules()); err != nil {
-			return err
+			return approval.Rule{}, err
 		}
-		return s.cache.Invalidate(ctx, keyApprovalRules)
+		return r, s.cache.Invalidate(ctx, keyApprovalRules)
 	}
-	return approval.ErrRuleNotFound
+	return approval.Rule{}, approval.ErrRuleNotFound
 }
 
 // BuiltinApprovalRules 返回出厂审批规则（种子见 internal/builtin）。

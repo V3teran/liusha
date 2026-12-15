@@ -155,7 +155,7 @@ export function TasksPage() {
           <Dialog.Content
             aria-describedby={undefined}
             onCloseAutoFocus={returnFocus}
-            className="app-drawer fixed inset-y-0 right-0 w-[440px] max-w-full shadow-2xl outline-none"
+            className="tac-modal fixed inset-y-0 right-0 flex h-full w-full flex-col bg-surface shadow-2xl outline-none sm:max-w-[440px]"
           >
             <Dialog.Title className="sr-only">任务详情</Dialog.Title>
             {detailPane}

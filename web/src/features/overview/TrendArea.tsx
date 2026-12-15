@@ -14,7 +14,7 @@ interface TrendAreaProps {
   /** 图名（读屏与数据表标题） */
   label: string
   data: TrendPoint[]
-  /** 线与渐变填充的颜色（设计 Token 的 CSS 变量，如 var(--cat-orange)） */
+  /** 线与渐变填充的颜色（设计 Token 的 CSS 变量）。单序列图取强调色 var(--accent)：颜色不区分类别，区块标题即名字 */
   color: string
   /** 数值的完整展示形式（含单位），用于提示框与读屏 */
   format: (v: number) => string
@@ -153,7 +153,7 @@ export function TrendArea({ label, data, color, format, axis = format, detail }:
                   <div
                     role="tooltip"
                     className={cn(
-                      'pointer-events-none absolute bottom-full z-10 mb-1.5 hidden w-max max-w-64 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs shadow-md group-hover:block group-focus-visible:block',
+                      'pointer-events-none absolute bottom-full z-10 mb-1.5 hidden w-max max-w-64 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs shadow-lg group-hover:block group-focus-visible:block',
                       i <= mid ? 'left-0' : 'right-0',
                     )}
                   >

@@ -31,11 +31,20 @@ func (t *testInflight) acquire(ctx context.Context, account string, priority boo
 	return t.inflight.acquire(ctx, account, t.limit, priority)
 }
 
-// fastInflight 构造排队上限很短的 testInflight（等待上限 80ms）。
+// fastInflight 构造排队上限很短的 testInflight（等待上限 80ms），给验证「等不到就放弃」的用例用：
+// 放弃的时刻要快、要确定。
 func fastInflight(limit int) *testInflight {
 	inner := newInflight()
 	inner.maxWait = 80 * time.Millisecond
 	return &testInflight{inflight: inner, limit: limit}
+}
+
+// patientInflight 构造排队上限不压短的 testInflight（缺省一分钟；canQueue 的预算至多让它排 5 秒），
+// 给验证「排队的调用最终都拿得到名额、谁先谁后」的用例用：这些用例里等多久取决于机器与调度，
+// 压到 80ms 的话机器一忙就轮不完——本机压着 CPU 跑 400 遍失败 13 次，CI 的 Windows ARM 作业上
+// 也失败过一次。
+func patientInflight(limit int) *testInflight {
+	return &testInflight{inflight: newInflight(), limit: limit}
 }
 
 func queued(i *inflight, account string) int {
@@ -113,7 +122,7 @@ func TestInflight_Unlimited(t *testing.T) {
 // 同一账户同时在途的请求数不超过上限，超出的排队等前面的归还。
 func TestInflight_CapsConcurrentRequests(t *testing.T) {
 	const limit = 3
-	i := fastInflight(limit)
+	i := patientInflight(limit)
 	var active, peak atomic.Int32
 	var wg sync.WaitGroup
 	for k := 0; k < 24; k++ {
@@ -169,7 +178,7 @@ func TestInflight_IsPerAccount(t *testing.T) {
 
 // 先来先得：排队的调用按到达顺序拿到名额。
 func TestInflight_FirstComeFirstServed(t *testing.T) {
-	i := fastInflight(1)
+	i := patientInflight(1)
 	hold, _ := i.acquire(context.Background(), testAccount, false)
 
 	var mu sync.Mutex
@@ -546,7 +555,7 @@ func (p *inFlightCountingProvider) ProviderID() string { return "p" }
 // 同一账户的各 provider 共用一份名额：两个 provider 实例加起来的在途请求数不超过上限。
 func TestInflight_SharedAcrossProvidersOfOneAccount(t *testing.T) {
 	const limit = 2
-	i := fastInflight(limit)
+	i := patientInflight(limit)
 	g := &governor{cooldown: newCooldown(), quota: i.inflight}
 	inner := &inFlightCountingProvider{}
 	var wg sync.WaitGroup
@@ -723,7 +732,7 @@ func TestInflight_PriorityGivesUpCleanly(t *testing.T) {
 
 // 优先标记穿过重试层生效：普通调用先到，名额空出时先发优先的那个。
 func TestPriorityRequestIsServedBeforeOrdinary(t *testing.T) {
-	i := fastInflight(1)
+	i := patientInflight(1)
 	g := &governor{cooldown: newCooldown(), quota: i.inflight}
 	hold, _ := i.acquire(context.Background(), testAccount, false)
 
@@ -771,7 +780,7 @@ func TestPriorityRequestIsServedBeforeOrdinary(t *testing.T) {
 
 // 优先标记决定调用排进哪条队列：带标记的进优先队列，不进普通队列。
 func TestInflight_AcquireRoutesPriorityToItsQueue(t *testing.T) {
-	i := fastInflight(1)
+	i := patientInflight(1)
 	hold, _ := i.acquire(context.Background(), testAccount, false)
 	defer hold()
 

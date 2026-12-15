@@ -52,8 +52,8 @@ type Batch struct {
 type TaskDispatchAPI interface {
 	// DispatchAssignment 立即下发：1 assignment(direct) → N task → N conversation。
 	DispatchAssignment(ctx context.Context, b Batch) (assignmentID string, items []DispatchedTask, err error)
-	// CreateSchedule 建定时模板（不立即跑）；返回模板 id 与首次触发时间。
-	CreateSchedule(ctx context.Context, b Batch, cronExpr string) (scheduleID string, nextRunAt time.Time, err error)
+	// CreateSchedule 建定时模板（不立即跑）；返回建好的模板（接口层据它落操作审计）。
+	CreateSchedule(ctx context.Context, b Batch, cronExpr string) (cronschedule.Schedule, error)
 }
 
 // 任务列表分页默认值/上限（对齐 traffic 口径）。
@@ -173,8 +173,9 @@ type taskCreateRequest struct {
 	Constraints string   `json:"constraints"` // 批次约束（可空）
 }
 
-// createTasksHandler 处理 POST /tasks。
-func createTasksHandler(api TaskDispatchAPI) gin.HandlerFunc {
+// createTasksHandler 处理 POST /tasks。立即下发的任务在分发服务里落 task.create 审计（建任务的
+// 入口都在那里汇合）；定时模板只在这里建，审计就落在接口层。
+func createTasksHandler(api TaskDispatchAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req taskCreateRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -197,7 +198,7 @@ func createTasksHandler(api TaskDispatchAPI) gin.HandlerFunc {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "cron 表达式非法: " + err.Error()})
 				return
 			}
-			scheduleID, nextRunAt, err := api.CreateSchedule(c.Request.Context(), Batch{
+			sched, err := api.CreateSchedule(c.Request.Context(), Batch{
 				Title: strings.TrimSpace(req.Title), Description: strings.TrimSpace(req.Description),
 				Briefs: briefs, Scenario: req.Scenario, Constraints: req.Constraints,
 			}, cronExpr)
@@ -205,12 +206,13 @@ func createTasksHandler(api TaskDispatchAPI) gin.HandlerFunc {
 				respondErr(c, http.StatusInternalServerError, err) // 目标超长、场景不可用、模型未配置由 respondErr 收敛为 400
 				return
 			}
+			appendOpAudit(c, aud, audit.ActionScheduleSet, "schedule", sched.ID, scheduleAuditMeta(sched))
 			// 此刻只建了模板，一个任务都没建：响应里不带 task_count。同一个名字在下面的立即下发里
 			// 指「建了几个任务」，这里若带上模板里几条目标，读的人会以为任务已经建出来了。
 			c.JSON(http.StatusCreated, gin.H{
 				"scheduled":   true,
-				"schedule_id": scheduleID,
-				"next_run_at": nextRunAt,
+				"schedule_id": sched.ID,
+				"next_run_at": sched.NextRunAt,
 			})
 			return
 		}
@@ -322,7 +324,7 @@ type TaskControlAPI interface {
 // 控制是人对运行中任务的人工干预，成功即落审计（谁在什么时候对哪个任务做了什么）：停止是
 // 破坏性操作，操作审计里它是最有价值的一类事件。冲突（终态任务收到暂停/继续）没有发生状态
 // 迁移，不落。aud 为 nil（单测装配）时跳过。
-func taskControlHandler(api TaskControlAPI, aud TaskAudit) gin.HandlerFunc {
+func taskControlHandler(api TaskControlAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
 		var req struct {
@@ -354,33 +356,11 @@ func taskControlHandler(api TaskControlAPI, aud TaskAudit) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		appendTaskAudit(c, aud, id, map[string]string{
+		appendOpAudit(c, aud, map[string]string{
 			"pause":  audit.ActionTaskPause,
 			"resume": audit.ActionTaskResume,
 			"stop":   audit.ActionTaskStop,
-		}[req.Action])
+		}[req.Action], "task", id, nil)
 		c.JSON(http.StatusOK, gin.H{"ok": true, "action": req.Action})
-	}
-}
-
-// TaskAudit 是任务操作审计出口（*audit.Store 满足 AuthAudit 的形态）；nil 时控制不落审计（单测），生产必配。
-type TaskAudit = AuthAudit
-
-// appendTaskAudit 落一条任务操作审计：操作者取认证层写入的账号；写入失败只记日志不阻塞控制本身。
-func appendTaskAudit(c *gin.Context, aud TaskAudit, taskID, action string) {
-	if aud == nil {
-		return
-	}
-	actor := authActorAnon
-	if name := c.GetString(ctxAccountName); name != "" {
-		actor = authActorPrefix + name
-	}
-	if _, err := aud.Append(c.Request.Context(), audit.Event{
-		Actor:      actor,
-		Action:     action,
-		TargetKind: "task",
-		TargetID:   taskID,
-	}); err != nil {
-		apiLog.Error().Err(err).Str("action", action).Str("task", taskID).Msg("任务控制审计写入失败")
 	}
 }

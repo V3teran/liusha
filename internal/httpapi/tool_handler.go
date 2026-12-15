@@ -5,7 +5,7 @@
 // 装配态的读与写都在后端（单一权威）：读按 agent 生效名单计算，写记为名单的单项勾选或取消。
 // 每个工具附可用性 availability（available / not_installed / not_connected；判定所依赖的沙盒或
 // 搜索服务配置读不到时为 null）：工具实际可用 = 已装配 ∩ 可用。
-
+// 装配与卸载成功后落操作审计（Deps.OpAudit）；装配态没变的不落。
 package httpapi
 
 import (
@@ -16,6 +16,7 @@ import (
 
 	agent "github.com/V3teran/liusha/internal/agent"
 	"github.com/V3teran/liusha/internal/allowlist"
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/sandbox"
 	"github.com/V3teran/liusha/internal/search"
 	"github.com/V3teran/liusha/internal/tools"
@@ -170,7 +171,7 @@ func getToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI, inv SandboxInventoryA
 // assignToolHandler 处理 PUT /tools/:name/agents/:code {involved}：把工具装配到某 agent
 // 或从其卸载，记录为该 agent 对应名单的单项勾选或取消（「全部」状态下卸载即「全部减此项」，
 // 以后新增的工具仍自动装配）。工具不存在 → 404。
-func assignToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI) gin.HandlerFunc {
+func assignToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		involved, ok := bindInvolved(c)
 		if !ok {
@@ -183,10 +184,17 @@ func assignToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err) // 无行 → 404，其余为存储故障
 			return
 		}
-		if _, err := cfg.ToggleAgent(ctx, code, agentToolField(t.Kind), t.Name, involved); err != nil {
+		before, err := agentOf(ctx, cfg.Agents, code)
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		after, err := cfg.ToggleAgent(ctx, code, agentToolField(t.Kind), t.Name, involved)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		auditAssignment(c, aud, audit.ActionToolAssign, "tool", t.Name, code, before, after, involved)
 		c.JSON(http.StatusOK, gin.H{"code": code, "involved": involved})
 	}
 }

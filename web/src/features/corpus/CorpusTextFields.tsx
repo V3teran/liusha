@@ -1,11 +1,11 @@
 import { useId } from 'react'
 import type { CorpusDraft } from '@/api/corpus'
 import { AutoTextarea } from '@/components/ui/AutoTextarea'
-import { INPUT_CLASS } from '@/components/ui/control'
+import { FIELD_LABEL_CLASS, INPUT_CLASS } from '@/components/ui/control'
 import { cn } from '@/lib/utils'
 
 // 知识的标题与正文输入（新建对话框与详情抽屉的编辑态共用）。上限与后端一致：标题 80 字、
-// 正文 1000 字（正文上限对齐重排模型单篇文档的有效长度）；接近上限时计数变色。
+// 正文 1000 字（正文上限对齐重排模型单篇文档的有效长度）；超出上限时计数变红。
 
 export const MAX_TITLE = 80
 export const MAX_CONTENT = 1000
@@ -39,7 +39,7 @@ export function CorpusTextFields({ value, onChange, contentRows = 10, autoFocus 
     <>
       <div className="flex flex-col gap-1.5">
         <div className="flex items-baseline justify-between">
-          <label htmlFor={titleId} className="text-xs font-medium text-text-secondary">
+          <label htmlFor={titleId} className={FIELD_LABEL_CLASS}>
             标题
           </label>
           <Counter n={titleLen} max={MAX_TITLE} />
@@ -55,7 +55,7 @@ export function CorpusTextFields({ value, onChange, contentRows = 10, autoFocus 
       </div>
       <div className="flex flex-col gap-1.5">
         <div className="flex items-baseline justify-between">
-          <label htmlFor={contentId} className="text-xs font-medium text-text-secondary">
+          <label htmlFor={contentId} className={FIELD_LABEL_CLASS}>
             正文
           </label>
           <Counter n={contentLen} max={MAX_CONTENT} />

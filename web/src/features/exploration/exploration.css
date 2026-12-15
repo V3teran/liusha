@@ -11,7 +11,6 @@
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: var(--shadow-sm);
 }
 
 .react-flow__controls-button {
@@ -117,9 +116,7 @@
 .react-flow__node.exp-path .exp-card {
   background: color-mix(in srgb, var(--exp-accent) 24%, var(--surface)) !important;
   border-color: color-mix(in srgb, var(--exp-accent) 85%, var(--border)) !important;
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--exp-accent) 20%, transparent),
-    var(--shadow-md) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--exp-accent) 20%, transparent) !important;
 }
 
 .react-flow__node.exp-selected .exp-card {

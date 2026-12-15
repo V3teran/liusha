@@ -2,12 +2,14 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/V3teran/liusha/internal/cronschedule"
 	"github.com/V3teran/liusha/internal/task"
 )
 
@@ -18,8 +20,8 @@ func (overlongDispatch) DispatchAssignment(context.Context, Batch) (string, []Di
 	return "", nil, fmt.Errorf("第 2 行: %w", task.ErrGoalTooLong)
 }
 
-func (overlongDispatch) CreateSchedule(context.Context, Batch, string) (string, time.Time, error) {
-	return "", time.Time{}, fmt.Errorf("第 1 行: %w", task.ErrGoalTooLong)
+func (overlongDispatch) CreateSchedule(context.Context, Batch, string) (cronschedule.Schedule, error) {
+	return cronschedule.Schedule{}, fmt.Errorf("第 1 行: %w", task.ErrGoalTooLong)
 }
 
 // 目标超长是调用方可修复的输入错误：批量下发与定时模板都回 400，而不是 500。
@@ -41,8 +43,8 @@ func TestCreateTasks_OverlongGoalIs400(t *testing.T) {
 // scheduleStoreDown 模拟建定时模板时存储故障。
 type scheduleStoreDown struct{ overlongDispatch }
 
-func (scheduleStoreDown) CreateSchedule(context.Context, Batch, string) (string, time.Time, error) {
-	return "", time.Time{}, errors.New("insert cron_schedule: connection refused")
+func (scheduleStoreDown) CreateSchedule(context.Context, Batch, string) (cronschedule.Schedule, error) {
+	return cronschedule.Schedule{}, errors.New("insert cron_schedule: connection refused")
 }
 
 // 建定时模板：cron 写错是调用方可修复的输入错误（400，且不触达服务层）；存储故障是服务端
@@ -69,8 +71,20 @@ func (okDispatch) DispatchAssignment(context.Context, Batch) (string, []Dispatch
 	return "asg-1", []DispatchedTask{{TaskID: "t-1", ConversationID: "c-1"}, {TaskID: "t-2", ConversationID: "c-2"}}, nil
 }
 
-func (okDispatch) CreateSchedule(context.Context, Batch, string) (string, time.Time, error) {
-	return "sch-1", time.Date(2026, 12, 11, 3, 0, 0, 0, time.UTC), nil
+// CreateSchedule 照服务层的做法建出一行：每条目标到点展开成一个任务，记在 payload 里。
+func (okDispatch) CreateSchedule(_ context.Context, b Batch, cronExpr string) (cronschedule.Schedule, error) {
+	payload, _ := json.Marshal(briefItems(b.Briefs))
+	next := time.Date(2026, 12, 11, 3, 0, 0, 0, time.UTC)
+	return cronschedule.Schedule{ID: "sch-1", CronExpr: cronExpr, Payload: payload, Title: b.Title, Enabled: true, NextRunAt: &next}, nil
+}
+
+// briefItems 把目标清单排成模板 payload 里的条目（测试替身用）。
+func briefItems(briefs []string) []cronschedule.Item {
+	items := make([]cronschedule.Item, 0, len(briefs))
+	for _, b := range briefs {
+		items = append(items, cronschedule.Item{Brief: b})
+	}
+	return items
 }
 
 // task_count 只在立即下发的响应里有，数的是建了几个任务。定时下发此刻只建了模板，此前也带着

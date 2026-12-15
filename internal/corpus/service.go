@@ -347,8 +347,8 @@ func (s *Service) Confirm(ctx context.Context, entryID, taskID string) error {
 	return s.store.confirm(ctx, entryID, taskID)
 }
 
-// Delete 删除一条知识（连同印证记录）。
-func (s *Service) Delete(ctx context.Context, id string) error {
+// Delete 删除一条知识（连同印证记录），返回被删的那一条。
+func (s *Service) Delete(ctx context.Context, id string) (Entry, error) {
 	return s.store.delete(ctx, id)
 }
 

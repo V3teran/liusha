@@ -1,6 +1,5 @@
 import { createColumnHelper } from '@tanstack/react-table'
 import type { TrafficSummary } from '@/api/types'
-import { Badge } from '@/components/ui/Badge'
 import { CopyButton } from '@/components/CopyButton'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { clockTime, dateOnly, fullTime, humanBytes } from '@/lib/format'
@@ -11,7 +10,7 @@ const columnHelper = createColumnHelper<TrafficSummary>()
 
 // # 抓包序号列：直显 bigserial id（单调、跨分页稳定、可引用）。
 // 紧凑右对齐、等宽数字，不喧宾夺主。
-// 数值列统一「表头与值同靠右」（tabular-nums 按位对齐便于比大小）；文本/徽章列同靠左。
+// 数值列统一「表头与值同靠右」（tabular-nums 按位对齐便于比大小）；文本列同靠左。
 const seqCol = columnHelper.accessor('id', {
   header: '#',
   size: 68,
@@ -48,9 +47,9 @@ const timeCol = columnHelper.accessor('captured_at', {
   cell: (ctx) => {
     const iso = ctx.getValue()
     return (
-      <span className="flex flex-col gap-px whitespace-nowrap font-mono text-xs text-text" title={fullTime(iso)}>
+      <span className="flex flex-col gap-px whitespace-nowrap text-xs tabular-nums text-text" title={fullTime(iso)}>
         <span>{dateOnly(iso) || '—'}</span>
-        <em className="block text-xs font-normal not-italic text-text-tertiary">{clockTime(iso)}</em>
+        <span className="block text-xs text-text-tertiary">{clockTime(iso)}</span>
       </span>
     )
   },
@@ -62,9 +61,9 @@ const methodCol = columnHelper.accessor('method', {
   cell: (ctx) => {
     const m = ctx.getValue()
     return (
-      <Badge dot={false} color={methodColor(m)}>
+      <span className="text-xs font-medium" style={{ color: methodColor(m) }}>
         {m || '—'}
-      </Badge>
+      </span>
     )
   },
 })
@@ -75,7 +74,7 @@ const statusCol = columnHelper.accessor('status_code', {
   cell: (ctx) => {
     const code = ctx.getValue()
     return (
-      <span className="text-sm font-semibold tabular-nums" style={{ color: statusColor(code) }}>
+      <span className="text-sm font-medium tabular-nums" style={{ color: statusColor(code) }}>
         {code || '—'}
       </span>
     )
@@ -97,7 +96,10 @@ const urlCol = columnHelper.accessor('url', {
 
 const contentTypeCol = columnHelper.accessor('content_type', {
   header: '类型',
-  size: 132,
+  // 164：最常见的「application/json」「text/event-stream」（16 字符，text-xs 等宽实测 122px）加单元格内边距放得下。
+  // 132 时它们在 1440 宽下截成「application/j…」——被截掉的恰是说明类型的那一半。加宽后全表设计宽度合计 1126
+  //（DESKTOP_TABLE_BUDGET）；更长的类型（application/javascript）仍截断，悬停给全文。
+  size: 164,
   cell: (ctx) => {
     const ct = ctx.getValue()
     return (

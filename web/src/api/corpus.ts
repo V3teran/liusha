@@ -162,7 +162,7 @@ export async function previewCorpusImport(files: File[]): Promise<CorpusImportSe
   ).sections
 }
 
-/** 导入 Markdown：按标题切成条目，作为人工内容写入；scenario 为 null 即通用。 */
+/** 导入 Markdown：按标题切成条目，作为人工编写写入；scenario 为 null 即通用。 */
 export function importCorpus(
   files: File[],
   scenario: string | null,

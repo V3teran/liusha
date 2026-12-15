@@ -25,8 +25,8 @@ export function TokenPair({
       className={cn('whitespace-nowrap text-xs tabular-nums text-text', className)}
       title={title.join(' · ')}
     >
-      <span title="输入">↑{shortTokens(inTokens)}</span>{' '}
-      <span title="输出">↓{shortTokens(outTokens)}</span>
+      <span>↑{shortTokens(inTokens)}</span>{' '}
+      <span>↓{shortTokens(outTokens)}</span>
     </span>
   )
 }

@@ -6,12 +6,13 @@ import { NavLink, useSearchParams } from 'react-router-dom'
 import { Bug, ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react'
 import { deleteConversation, listConversations, renameConversation } from '@/api/conversations'
 import type { Conversation } from '@/api/types'
-import { ConvMenu } from './ConvMenu'
+import { ConvMenu, TASK_ACTIVE_HINT } from './ConvMenu'
 import { fullTime, relativeTime } from '@/lib/format'
 import { taskStatusMeta } from '@/lib/taskStatus'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/Button'
 import { PageSizeSelect } from '@/components/ui/PageSizeSelect'
+import { PAGER_BTN } from '@/components/ui/PaginationToolbar'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { toast } from '@/components/ui/toast'
@@ -49,7 +50,6 @@ function fullTitle(c: Conversation): string {
   return (c.title || '').trim() || c.id
 }
 
-const TASK_ACTIVE_HINT = '任务进行中，无法删除。请先在对话页停止任务，删除前先等任务结束。'
 
 // 会话侧栏：按页拉会话（offset 翻页，见 api/client.ts listConversations 注释），点击向上抛选中 ID；
 // 顶部「新对话」抛 new。列表项展示序号 + 真实状态点 + 标题 + 相对时间，hover 出 ⋯ 更多菜单
@@ -234,8 +234,8 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
             to="/conversations/direct"
             className={({ isActive }) =>
               cn(
-                'flex-1 rounded-md py-1.5 text-center text-sm font-semibold text-text-secondary transition-colors hover:text-text',
-                isActive && 'bg-surface text-accent shadow-sm',
+                'flex-1 rounded-md py-1.5 text-center text-sm font-medium text-text-secondary transition-colors hover:text-text',
+                isActive && 'bg-surface text-text',
               )
             }
           >
@@ -245,8 +245,8 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
             to="/conversations/proxy"
             className={({ isActive }) =>
               cn(
-                'flex-1 rounded-md py-1.5 text-center text-sm font-semibold text-text-secondary transition-colors hover:text-text',
-                isActive && 'bg-surface text-accent shadow-sm',
+                'flex-1 rounded-md py-1.5 text-center text-sm font-medium text-text-secondary transition-colors hover:text-text',
+                isActive && 'bg-surface text-text',
               )
             }
           >
@@ -260,7 +260,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
             新对话
           </Button>
         )}
-        <div className="flex flex-shrink-0 items-center gap-1.5 border-b border-border pb-2.5">
+        <div className="flex flex-shrink-0 items-center gap-1.5 border-b border-border pb-2">
           <SearchInput
             className="min-w-0 flex-1"
             value={query}
@@ -273,7 +273,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
           </Button>
         </div>
         {items.length > 0 && (
-          <div className="flex-shrink-0 px-0.5 pb-0.5 font-mono text-xs text-text-secondary">
+          <div className="flex-shrink-0 px-0.5 pb-0.5 text-xs tabular-nums text-text-secondary">
             {/* 区间+总数：一行同时表达「看到哪了」与「总量」（搜索时是匹配结果的区间与总数） */}
             {`第 ${offset + 1}–${offset + items.length} 条 · ${shownQuery ? '匹配' : '共'} ${total} 条`}
           </div>
@@ -287,14 +287,14 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
                 key={c.id}
                 onClick={() => renamingId !== c.id && onSelect(c.id)}
                 className={cn(
-                  'hover-reveal-scope flex flex-shrink-0 items-start gap-2 rounded-lg px-2.5 py-2.5 cursor-pointer transition-colors hover:bg-surface-2',
-                  c.id === activeId && 'bg-surface-2 shadow-[inset_2px_0_0_var(--accent)]',
+                  'hover-reveal-scope flex flex-shrink-0 items-start gap-2 rounded-lg px-2 py-2 cursor-pointer transition-colors hover:bg-surface-2',
+                  c.id === activeId && 'row-selected',
                 )}
               >
                 <span
                   className={cn(
-                    'mt-[7px] h-2 w-2 flex-shrink-0 rounded-full',
-                    // 运行中只让状态点呼吸；文字胶囊恒定不透明（脉冲会把文字对比度拉到 AA 以下）
+                    'mt-[7px] h-1.5 w-1.5 flex-shrink-0 rounded-full',
+                    // 运行中只让状态点呼吸；状态文字恒定，不跟着闪
                     meta.key === 'active' && 'motion-safe:animate-pulse',
                   )}
                   style={{ background: meta.color }}
@@ -339,24 +339,18 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
                         {displayTitle(c)}
                       </button>
                       <span
-                        className="flex-shrink-0 whitespace-nowrap font-mono text-xs text-text-tertiary"
+                        className="flex-shrink-0 whitespace-nowrap text-xs tabular-nums text-text-tertiary"
                         title={fullTime(c.created_at)}
                       >
                         {relativeTime(c.created_at)}
                       </span>
                     </div>
                   )}
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                    <span
-                      className="inline-flex items-center rounded-full px-1.5 py-0.5 text-xs font-semibold leading-none"
-                      style={{ color: meta.color, background: `color-mix(in srgb, ${meta.color} 16%, var(--surface))` }}
-                    >
-                      {meta.label}
-                    </span>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                    <span style={{ color: meta.color }}>{meta.label}</span>
                     {!!c.finding_count && (
                       <span
-                        className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-xs font-semibold leading-none text-sev-high"
-                        style={{ background: 'color-mix(in srgb, var(--sev-high) 16%, var(--surface))' }}
+                        className="inline-flex items-center gap-1 text-text-secondary"
                         title={`${c.finding_count} 个发现`}
                       >
                         <Bug className="h-3 w-3" />
@@ -364,10 +358,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
                       </span>
                     )}
                     {!!c.pending_approvals && (
-                      <span
-                        className="inline-flex items-center rounded-full px-1.5 py-0.5 text-xs font-semibold leading-none text-status-warning"
-                        style={{ background: 'color-mix(in srgb, var(--status-warning) 16%, var(--surface))' }}
-                      >
+                      <span className="text-status-warning">
                         待批准 {c.pending_approvals}
                       </span>
                     )}
@@ -402,32 +393,34 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
             <EmptyState kind="empty" noun={emptyState.noun} hint={emptyState.hint} className="min-h-0 flex-1" />
           )
         )}
-        {/* 翻页：offset 分页（非 keyset）。常显（单页时按钮禁用）——「第 X / Y 页」总页数
-            来自后端同口径 count，翻页能力始终可见可发现。 */}
+        {/* 翻页：offset 分页（非 keyset）。常显（单页时按钮禁用）——总页数来自后端同口径 count，
+            翻页能力始终可见可发现。总数已在列表上方写过，这里不重复。 */}
         {items.length > 0 && (
-          <div className="flex flex-shrink-0 items-center gap-1.5 pt-0.5">
-            <button
-              type="button"
-              aria-label="上一页"
-              disabled={offset <= 0 || loading}
-              onClick={prevPage}
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-border bg-surface-2 text-text-secondary transition-colors hover:border-border-strong hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </button>
-            <span className="whitespace-nowrap font-mono text-xs text-text-secondary">
-              第 {pageNo}/{totalPages} 页
-            </span>
-            <button
-              type="button"
-              aria-label="下一页"
-              disabled={!hasMore || loading}
-              onClick={nextPage}
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-border bg-surface-2 text-text-secondary transition-colors hover:border-border-strong hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-            <PageSizeSelect value={size} onChange={setSize} className="ml-auto" />
+          <div className="flex flex-shrink-0 items-center justify-end gap-3 pt-0.5">
+            <PageSizeSelect value={size} onChange={setSize} />
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="上一页"
+                disabled={offset <= 0 || loading}
+                onClick={prevPage}
+                className={PAGER_BTN}
+              >
+                <ChevronLeft aria-hidden className="h-4 w-4" />
+              </button>
+              <span className="min-w-[3.5rem] text-center text-sm tabular-nums text-text-secondary">
+                {pageNo} / {totalPages}
+              </span>
+              <button
+                type="button"
+                aria-label="下一页"
+                disabled={!hasMore || loading}
+                onClick={nextPage}
+                className={PAGER_BTN}
+              >
+                <ChevronRight aria-hidden className="h-4 w-4" />
+              </button>
+            </div>
           </div>
         )}
       </aside>

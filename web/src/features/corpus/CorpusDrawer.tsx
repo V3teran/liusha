@@ -3,8 +3,8 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { Pencil, Trash2 } from 'lucide-react'
 import { errorText } from '@/api/client'
 import type { CorpusDraft, CorpusEntry } from '@/api/corpus'
-import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import { FIELD_LABEL_CLASS, SECTION_TITLE_CLASS } from '@/components/ui/control'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { confirmDiscard } from '@/components/ui/confirm'
 import { JumpLinks } from '@/features/relations/TaskJumpLinks'
@@ -98,29 +98,28 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
         <Dialog.Overlay className="app-overlay" />
         <Dialog.Content
           className={cn(
-            'tac-modal fixed inset-y-0 right-0 flex h-full w-full flex-col sm:max-w-[640px]',
-            'border-border bg-surface shadow-2xl sm:rounded-l-2xl sm:border-l',
+            // 窄屏占满宽度（定宽会把左半截推出屏幕），sm 起是右侧定宽抽屉：贴边不圆角，一道左描边与页面分界
+            'tac-modal fixed inset-y-0 right-0 flex h-full w-full flex-col bg-surface shadow-2xl sm:max-w-[640px] sm:border-l sm:border-border',
           )}
           onCloseAutoFocus={returnFocus}
         >
-          <div className="flex items-start justify-between gap-4 border-b border-border px-6 py-5">
+          <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
             <div className="min-w-0 flex-1">
               {entry && (
-                <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
-                  <Badge dot={false} size="md" color={corpusSourceColor(entry.source)}>
-                    {corpusSourceLabel(entry.source)}
-                  </Badge>
+                // 来源与列表同一写法（同色文字）；适用范围、索引状态是说明文字
+                <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                  <span style={{ color: corpusSourceColor(entry.source) }}>{corpusSourceLabel(entry.source)}</span>
                   <span className="text-text-secondary">{corpusScopeLabel(entry.scenario)}</span>
-                  {semantic && !entry.indexed && <span className="text-text-tertiary">· 待建索引</span>}
+                  {semantic && !entry.indexed && <span className="text-text-tertiary">待建索引</span>}
                 </div>
               )}
-              <Dialog.Title className="text-lg font-semibold text-text">{entry?.title ?? '知识'}</Dialog.Title>
+              <Dialog.Title className="break-words text-base font-semibold leading-snug text-text">{entry?.title ?? '知识'}</Dialog.Title>
               <Dialog.Description className="sr-only">知识条目详情</Dialog.Description>
             </div>
             <DialogClose />
           </div>
 
-          <div className="flex-1 overflow-y-auto px-6 py-5">
+          <div className="flex-1 overflow-y-auto px-5 py-4">
             {detail.isError && !entry ? (
               <ErrorState message={errorText(detail.error, '加载失败')} onRetry={() => void detail.refetch()} />
             ) : !entry ? (
@@ -128,7 +127,7 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
             ) : draft ? (
               <div className="flex flex-col gap-4">
                 <div className="flex flex-col gap-1.5">
-                  <label htmlFor={scopeId} className="text-xs font-medium text-text-secondary">
+                  <label htmlFor={scopeId} className={FIELD_LABEL_CLASS}>
                     适用范围
                   </label>
                   <CorpusScopeSelect
@@ -140,27 +139,27 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
                 <CorpusTextFields value={draft} onChange={edit.setDraft} contentRows={14} />
               </div>
             ) : (
-              <div className="flex flex-col gap-8">
+              <div className="flex flex-col gap-6">
                 <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-text">{entry.content}</p>
 
                 <section aria-labelledby={`${scopeId}-confirmations`}>
-                  <h3 id={`${scopeId}-confirmations`} className="mb-3 text-sm font-semibold text-text">
+                  <h3 id={`${scopeId}-confirmations`} className={cn(SECTION_TITLE_CLASS, 'mb-2')}>
                     印证{' '}
-                    <span className="font-mono text-xs font-normal text-text-tertiary">{confirmations.length}</span>
+                    <span className="font-normal tabular-nums text-text-tertiary">{confirmations.length}</span>
                   </h3>
                   {confirmations.length === 0 ? (
                     <p className="text-xs text-text-tertiary">
-                      {entry.source === 'expert' ? '尚无任务印证这条人工内容。' : '沉淀它的任务已被删除。'}
+                      {entry.source === 'expert' ? '尚无任务印证这条人工编写的知识。' : '沉淀它的任务已被删除。'}
                     </p>
                   ) : (
                     <ul className="flex flex-col divide-y divide-border-subtle rounded-lg border border-border">
                       {confirmations.map((c) => (
-                        <li key={c.task_id} className="flex items-center gap-3 px-3 py-2.5">
+                        <li key={c.task_id} className="flex items-center gap-3 px-3 py-2">
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-sm text-text" title={c.task_goal}>
                               {c.task_goal.replace(/\s+/g, ' ')}
                             </p>
-                            <p className="font-mono text-2xs text-text-tertiary">{fullTime(c.confirmed_at)}</p>
+                            <p className="text-2xs tabular-nums text-text-tertiary">{fullTime(c.confirmed_at)}</p>
                           </div>
                           <JumpLinks
                             size="sm"
@@ -182,23 +181,23 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
                 </section>
 
                 <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-                  <dt className="text-text-tertiary">创建</dt>
-                  <dd className="font-mono text-text-secondary">{fullTime(entry.created_at)}</dd>
-                  <dt className="text-text-tertiary">更新</dt>
-                  <dd className="font-mono text-text-secondary">{fullTime(entry.updated_at)}</dd>
+                  <dt className={FIELD_LABEL_CLASS}>创建</dt>
+                  <dd className="tabular-nums text-text-secondary">{fullTime(entry.created_at)}</dd>
+                  <dt className={FIELD_LABEL_CLASS}>更新</dt>
+                  <dd className="tabular-nums text-text-secondary">{fullTime(entry.updated_at)}</dd>
                 </dl>
               </div>
             )}
           </div>
 
           {entry && (
-            <div className="flex flex-wrap items-center gap-2.5 border-t border-border bg-surface-2/50 px-6 py-3.5">
+            <div className="flex flex-wrap items-center gap-2 border-t border-border bg-surface-2 px-5 py-3">
               {editing ? (
                 <>
                   {update.isError ? (
                     <InlineError className="mr-auto">{errorText(update.error, '保存失败')}</InlineError>
                   ) : entry.source === 'agent' && textChanged ? (
-                    <p className="mr-auto text-xs text-text-secondary">保存后成为人工内容，任务收尾不再改写它</p>
+                    <p className="mr-auto text-xs text-text-secondary">保存后成为人工编写，任务收尾不再改写它</p>
                   ) : (
                     <span className="mr-auto" />
                   )}

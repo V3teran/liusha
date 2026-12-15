@@ -169,7 +169,7 @@ func TestConversationStore_MissingConversationIsNotFound(t *testing.T) {
 	if err := store.SetTitle(ctx, missing, "t"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("SetTitle 不存在的会话应返回 ErrNoRows，得 %v", err)
 	}
-	if err := store.DeleteConversation(ctx, missing); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := store.DeleteConversation(ctx, missing); !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("DeleteConversation 不存在的会话应返回 ErrNoRows，得 %v", err)
 	}
 	if _, err := store.ListMessages(ctx, missing, 0, 10); !errors.Is(err, pgx.ErrNoRows) {
@@ -181,7 +181,7 @@ func TestConversationStore_MissingConversationIsNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("建会话: %v", err)
 	}
-	defer func() { _ = store.DeleteConversation(context.Background(), c.ID) }()
+	defer func() { _, _ = store.DeleteConversation(context.Background(), c.ID) }()
 	msgs, err := store.ListMessages(ctx, c.ID, 0, 10)
 	if err != nil || len(msgs) != 0 {
 		t.Errorf("零消息会话应返回空列表无错误，得 len=%d err=%v", len(msgs), err)

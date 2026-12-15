@@ -16,14 +16,14 @@ export function AuditTable({
 }) {
   return (
     <DataTable
-      ariaLabel="审计事件列表"
+      ariaLabel="操作记录列表"
       rows={rows}
       columns={buildAuditColumns() as never}
       stickyHeader
       loading={loading}
       hasFilter={hasFilter}
-      emptyNoun="审计事件"
-      emptyHint="登录、任务创建与中止、凭证写删等敏感操作都会记录在这里。"
+      emptyNoun="操作记录"
+      emptyHint="登录、任务创建与停止、凭证写删等敏感操作都会记录在这里。"
       meta={meta as never}
       getRowId={(row) => String(row.id)}
     />

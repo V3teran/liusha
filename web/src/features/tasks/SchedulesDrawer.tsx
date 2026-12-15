@@ -57,11 +57,11 @@ export function SchedulesDrawer({ open, onOpenChange, focusId }: SchedulesDrawer
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
-        <Dialog.Content className="tac-modal fixed inset-y-0 right-0 flex h-full w-full flex-col bg-surface shadow-2xl focus:outline-none sm:max-w-[560px]" onCloseAutoFocus={returnFocus}>
+        <Dialog.Content className="tac-modal fixed inset-y-0 right-0 flex h-full w-full flex-col bg-surface shadow-2xl outline-none sm:max-w-[560px] sm:border-l sm:border-border" onCloseAutoFocus={returnFocus}>
           <header className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
             <div className="min-w-0">
               <Dialog.Title className="flex items-center gap-2 text-base font-semibold text-text">
-                <CalendarClock className="h-4 w-4 text-accent" aria-hidden />
+                <CalendarClock className="h-4 w-4 text-text-tertiary" aria-hidden />
                 定时模板
               </Dialog.Title>
               <Dialog.Description className="sr-only">定时模板列表</Dialog.Description>
@@ -81,11 +81,11 @@ export function SchedulesDrawer({ open, onOpenChange, focusId }: SchedulesDrawer
               </p>
             )}
             {query.isPending ? (
-              <LoadingState className="py-16" />
+              <LoadingState />
             ) : query.isError ? (
-              <ErrorState message={errorText(query.error, '加载定时模板失败')} onRetry={() => void query.refetch()} className="py-16" />
+              <ErrorState message={errorText(query.error, '加载定时模板失败')} onRetry={() => void query.refetch()} />
             ) : rows.length === 0 ? (
-              <EmptyState kind="empty" noun="定时模板" hint="新建任务时开启「定时执行」即可创建。" className="py-16" />
+              <EmptyState kind="empty" noun="定时模板" hint="新建任务时开启「定时执行」即可创建。" />
             ) : (
               <ul className="flex flex-col gap-3">
                 {rows.map((r) => (

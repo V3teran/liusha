@@ -21,8 +21,10 @@ type Deps struct {
 	Auth AuthStore
 	// AuthAudit 是登录事件审计出口（*audit.Store 满足）；nil 时不落审计（单测），生产必配。
 	AuthAudit AuthAudit
-	// TaskAudit 是任务操作审计出口（*audit.Store 满足）；nil 时控制与引导不落审计（单测），生产必配。
-	TaskAudit TaskAudit
+	// OpAudit 是操作审计出口（*audit.Store 满足）：控制台里每一个会改动东西的接口都落审计，只读接口、
+	// 对话里的消息与附件、实测接口不落。建任务与对话里追加要求不在接口层落，由分发服务落。
+	// nil 时都不落（单测），生产必配。
+	OpAudit OpAudit
 	// WebUI 是控制台前端的静态资源（web.Assets()）；nil 时不提供前端。
 	WebUI fs.FS
 

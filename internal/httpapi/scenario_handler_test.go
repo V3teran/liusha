@@ -46,39 +46,72 @@ func (f *fakeScenarios) CreateScenario(_ context.Context, sc scenariostore.Scena
 	return sc, nil
 }
 
+// PatchScenario 把改动落到条目上（生效值真的变了，审计才比得出改了什么）。
 func (f *fakeScenarios) PatchScenario(_ context.Context, code string, changes override.Document) (scenariostore.Scenario, error) {
-	d, err := f.ScenarioDetail(context.Background(), code)
-	if err != nil {
-		return scenariostore.Scenario{}, err
-	}
-	if string(changes["enabled"]) == "false" {
-		if f.inUse[code] {
+	for i := range f.items {
+		sc := &f.items[i].Scenario
+		if sc.Code != code {
+			continue
+		}
+		if string(changes["enabled"]) == "false" && f.inUse[code] {
 			return scenariostore.Scenario{}, fmt.Errorf("%w：定时模板「每日」在使用它", scenariostore.ErrInUse)
 		}
+		raw, _ := json.Marshal(changes)
+		if err := json.Unmarshal(raw, sc); err != nil {
+			return scenariostore.Scenario{}, fmt.Errorf("%w: %w", override.ErrInvalid, err)
+		}
+		return *sc, nil
 	}
-	return d.Scenario, nil
+	return scenariostore.Scenario{}, fmt.Errorf("场景 %q %w", code, configstore.ErrNotFound)
 }
 
-func (f *fakeScenarios) ResetScenario(_ context.Context, code string, _ ...string) (scenariostore.Scenario, error) {
+// ResetScenario 把指定字段（不给即全部）改回条目带的出厂值；没带出厂值的什么都不变。
+func (f *fakeScenarios) ResetScenario(_ context.Context, code string, fields ...string) (scenariostore.Scenario, error) {
+	for i := range f.items {
+		d := &f.items[i]
+		if d.Scenario.Code != code {
+			continue
+		}
+		if !d.Scenario.IsBuiltin {
+			return scenariostore.Scenario{}, scenariostore.ErrCustom
+		}
+		back := override.Document{}
+		if d.Defaults != nil {
+			defDoc, err := override.ToDocument(*d.Defaults)
+			if err != nil {
+				return scenariostore.Scenario{}, err
+			}
+			if len(fields) == 0 {
+				back = defDoc
+			} else {
+				for _, name := range fields {
+					raw, ok := defDoc[name]
+					if !ok {
+						return scenariostore.Scenario{}, fmt.Errorf("%w：字段 %q 不可自定义", override.ErrInvalid, name)
+					}
+					back[name] = raw
+				}
+			}
+		}
+		raw, _ := json.Marshal(back)
+		if err := json.Unmarshal(raw, &d.Scenario); err != nil {
+			return scenariostore.Scenario{}, err
+		}
+		return d.Scenario, nil
+	}
+	return scenariostore.Scenario{}, fmt.Errorf("场景 %q %w", code, configstore.ErrNotFound)
+}
+
+func (f *fakeScenarios) DeleteScenario(_ context.Context, code string) (scenariostore.Scenario, error) {
 	d, err := f.ScenarioDetail(context.Background(), code)
 	if err != nil {
 		return scenariostore.Scenario{}, err
 	}
-	if !d.Scenario.IsBuiltin {
-		return scenariostore.Scenario{}, scenariostore.ErrCustom
-	}
-	return d.Scenario, nil
-}
-
-func (f *fakeScenarios) DeleteScenario(_ context.Context, code string) error {
-	if _, err := f.ScenarioDetail(context.Background(), code); err != nil {
-		return err
-	}
 	if f.inUse[code] {
-		return fmt.Errorf("%w：定时模板「每日」在使用它", scenariostore.ErrInUse)
+		return scenariostore.Scenario{}, fmt.Errorf("%w：定时模板「每日」在使用它", scenariostore.ErrInUse)
 	}
 	f.deleted = code
-	return nil
+	return d.Scenario, nil
 }
 
 func (f *fakeScenarios) DeletedScenarios(context.Context) ([]scenariostore.Scenario, error) {
@@ -98,7 +131,8 @@ func (f *fakeScenarios) RestoreScenario(_ context.Context, code string) (scenari
 func newFakeScenarios() *fakeScenarios {
 	return &fakeScenarios{
 		items: []configstore.ScenarioDetail{
-			{Scenario: scenariostore.Scenario{Code: "pentest", Name: "渗透测试", Body: "b", Enabled: true, IsBuiltin: true},
+			{Scenario: scenariostore.Scenario{Code: "pentest", Name: "渗透测试", Body: "改过的正文", Enabled: true, IsBuiltin: true},
+				Defaults:  &scenariostore.Content{Name: "渗透测试", Body: "出厂正文", Enabled: true},
 				Overrides: map[string]override.State{"body": {Kind: "replace"}}},
 			{Scenario: scenariostore.Scenario{Code: "audit", Name: "审计", Body: "b", Enabled: true}, Overrides: map[string]override.State{}},
 			{Scenario: scenariostore.Scenario{Code: "used", Name: "被引用", Body: "b", Enabled: true}, Overrides: map[string]override.State{}},

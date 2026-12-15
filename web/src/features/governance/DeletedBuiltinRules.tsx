@@ -2,7 +2,7 @@ import { errorText } from '@/api/client'
 import type { ApprovalRule } from '@/api/governance'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
-import { FIELD_LABEL_CLASS } from '@/components/ui/control'
+import { SECTION_TITLE_CLASS } from '@/components/ui/control'
 import { toast } from '@/components/ui/toast'
 import { useRestoreApprovalRule } from './useGovernanceQueries'
 
@@ -11,14 +11,14 @@ export function DeletedBuiltinRules({ rules }: { rules: ApprovalRule[] }) {
   const restore = useRestoreApprovalRule()
   return (
     <section aria-label="已删除的内置规则" className="mt-4 flex flex-col gap-2">
-      <h2 className={FIELD_LABEL_CLASS}>已删除的内置规则</h2>
+      <h2 className={SECTION_TITLE_CLASS}>已删除的内置规则</h2>
       {rules.map((r) => (
         <article
           key={r.id}
           aria-label={`已删除的审批规则 ${r.code}`}
           className="flex items-start gap-3 rounded-lg border border-dashed border-border px-4 py-3"
         >
-          <Badge variant="outline" size="sm" className="mt-0.5 font-mono text-text-tertiary">
+          <Badge className="mt-0.5 text-text-tertiary">
             {r.code}
           </Badge>
           <div className="min-w-0 flex-1">

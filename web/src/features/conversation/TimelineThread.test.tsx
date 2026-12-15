@@ -64,7 +64,7 @@ describe('TimelineThread', () => {
     render(<TimelineThread {...unfiltered} />)
     expect(screen.getByText('↑ 4.3k')).toBeTruthy()
     expect(screen.getByText('↓ 800')).toBeTruthy()
-    expect(screen.getByText('⏱ 58.9s')).toBeTruthy()
+    expect(screen.getByText('58.9s')).toBeTruthy()
   })
 
   it('任务活跃时悬挂 tool_call 组头显示「执行中」；非活跃不显示', () => {

@@ -12,13 +12,14 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/V3teran/liusha/internal/attachment"
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/logx"
 )
 
 // ErrConversationTaskActive 表示会话关联任务仍在进行。
-// 业界做法（GitHub Actions / 云控制台）：活跃作业不许删，只能先 Cancel。否则删了会话 = 扫描脱缰
-// 后台跑、UI 再停不掉、还在烧 token 的孤儿。Deleter 实现据此返回，handler 映射为 409。
+// 活跃作业不许删，只能先停：删了会话 = 扫描脱缰后台跑、UI 再停不掉、还在烧 token 的孤儿。
+// Deleter 实现据此返回，handler 映射为 409。
 var ErrConversationTaskActive = errors.New("会话关联任务进行中，请先停止再删除")
 
 // sseLog 是 SSE 流的诊断 logger（连接/订阅/补历史/实时转发/退出全链路）。
@@ -148,17 +149,21 @@ func followUpHandler(api FollowUpAPI) gin.HandlerFunc {
 	}
 }
 
-// ConversationDeleter 删除会话及其消息（*conversation.Store 满足）。小接口、可选注册。
+// ConversationDeleter 删除会话及其消息（*dispatch.Service 满足），返回被删的会话——行已经不在了，
+// 操作审计靠它说清删的是哪一个。小接口、可选注册。
 type ConversationDeleter interface {
-	DeleteConversation(ctx context.Context, id string) error
+	DeleteConversation(ctx context.Context, id string) (conversation.Conversation, error)
 }
 
-// deleteConversationHandler 处理 DELETE /conversations/:id：删会话+消息（不动 scan/finding 成果）。
+// deleteConversationHandler 处理 DELETE /conversations/:id：删会话+消息（不动 scan/finding 成果），
+// 成功后落操作审计（conversation.delete）。
 // 关联任务仍在跑时返回 409（ErrConversationTaskActive）——后端兜底「先停后删」，前端守卫可被绕过，
 // 不变量必须在服务端把守，否则单次删除就能制造停不掉的孤儿扫描。
-func deleteConversationHandler(api ConversationDeleter) gin.HandlerFunc {
+func deleteConversationHandler(api ConversationDeleter, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if err := api.DeleteConversation(c.Request.Context(), c.Param("id")); err != nil {
+		id := c.Param("id")
+		deleted, err := api.DeleteConversation(c.Request.Context(), id)
+		if err != nil {
 			if errors.Is(err, ErrConversationTaskActive) {
 				c.JSON(http.StatusConflict, gin.H{"error": err.Error(), "task_active": true})
 				return
@@ -166,8 +171,22 @@ func deleteConversationHandler(api ConversationDeleter) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionConversationDelete, "conversation", id, conversationAuditMeta(deleted))
 		c.JSON(http.StatusOK, gin.H{"deleted": true})
 	}
+}
+
+// conversationAuditMeta 是被删对话在操作审计详情里的写法：靠标题认得出删的是哪一个，关联了
+// 任务的再带上任务编号（任务本身保留，只是不再连着对话）。
+func conversationAuditMeta(c conversation.Conversation) gin.H {
+	meta := gin.H{}
+	if c.Title != "" {
+		meta["title"] = c.Title
+	}
+	if c.TaskID != "" {
+		meta["task_id"] = c.TaskID
+	}
+	return meta
 }
 
 // maxConversationTitleRunes 手动重命名标题上限（rune 计）。与 dispatch.BriefTitle 自动摘要的 40 留同量级余量。

@@ -147,7 +147,12 @@ func (fakeConstraints) UpdateStandingConstraint(_ context.Context, id, body stri
 	return constraint.Standing{ID: id, Code: "C1", Body: body, Enabled: enabled}, nil
 }
 
-func (fakeConstraints) DeleteStandingConstraint(context.Context, string) error { return nil }
+func (fakeConstraints) DeleteStandingConstraint(_ context.Context, id string) (constraint.Standing, error) {
+	if id == missingID {
+		return constraint.Standing{}, constraint.ErrNotFound
+	}
+	return constraint.Standing{ID: id, Code: "C1", Body: "不得删除数据", Enabled: true}, nil
+}
 
 func TestConstraintHandlers(t *testing.T) {
 	srv := newTestServer(t, Deps{Constraints: fakeConstraints{}})
@@ -174,7 +179,8 @@ var rulesCatalog = []registry.OperationSpec{
 }
 
 // fakeRules 是 ApprovalRulesAPI 的替身：内容按真实实现对照工具目录校验，记下最后一次写入的入参
-// （归一之后的），保存结果带着入参。deletedID 是唯一一条被删除、可恢复的出厂规则。
+// （归一之后的），保存结果带着入参。deletedRuleID 是唯一一条被删除、可恢复的出厂规则；删除别的
+// 规则当作删掉一条自建的「写操作」。
 type fakeRules struct {
 	last     approval.RuleDraft
 	restored string
@@ -212,30 +218,43 @@ func (f *fakeRules) UpdateApprovalRule(_ context.Context, id string, d approval.
 	return f.rule(id, d)
 }
 
-func (f *fakeRules) DeleteApprovalRule(context.Context, string) error { return nil }
+func (f *fakeRules) DeleteApprovalRule(_ context.Context, id string) (approval.Rule, error) {
+	if id == missingID {
+		return approval.Rule{}, approval.ErrRuleNotFound
+	}
+	return approval.Rule{ID: id, Code: "H2", Name: "写操作", Enabled: true}, nil
+}
 
-func (f *fakeRules) RestoreApprovalRule(_ context.Context, id string) error {
+func (f *fakeRules) RestoreApprovalRule(_ context.Context, id string) (approval.Rule, error) {
 	if id != deletedRuleID {
-		return approval.ErrRuleNotFound
+		return approval.Rule{}, approval.ErrRuleNotFound
 	}
 	f.restored = id
-	return nil
+	return approval.Rule{ID: id, Code: "H1", Name: "删库删表", Builtin: true}, nil
 }
 
 // 批量启用时第一条点名 tooLongID 视为超出合计上限（真实实现按改完之后的样子核对）。
 const tooLongID = "66666666-6666-4666-8666-666666666666"
 
-func (f *fakeRules) SetApprovalRulesEnabled(_ context.Context, ids []string, enabled bool) (int, error) {
+func (f *fakeRules) SetApprovalRulesEnabled(_ context.Context, ids []string, enabled bool) ([]approval.Rule, error) {
 	if enabled && ids[0] == tooLongID {
-		return 0, approval.ErrInvalid
+		return nil, approval.ErrInvalid
 	}
 	f.batchIDs, f.batchOp = ids, map[bool]string{true: "enable", false: "disable"}[enabled]
-	return len(ids), nil
+	out := make([]approval.Rule, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, approval.Rule{ID: id, Code: "H2", Name: "写操作", Enabled: enabled})
+	}
+	return out, nil
 }
 
-func (f *fakeRules) DeleteApprovalRules(_ context.Context, ids []string) (int, error) {
+func (f *fakeRules) DeleteApprovalRules(_ context.Context, ids []string) ([]approval.Rule, error) {
 	f.batchIDs, f.batchOp = ids, "delete"
-	return len(ids), nil
+	out := make([]approval.Rule, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, approval.Rule{ID: id, Code: "H2", Name: "写操作", Enabled: true})
+	}
+	return out, nil
 }
 
 // 批量操作：ids 与 action 都要合法；启用超出合计上限 400、一条不改；成功返回实际改动的条数。

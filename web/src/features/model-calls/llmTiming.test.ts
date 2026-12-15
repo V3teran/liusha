@@ -49,8 +49,8 @@ describe('latencyLevel', () => {
 
 
 describe('throughputLabel', () => {
-  it('正常调用给出 t/s', () => {
-    expect(throughputLabel({ latency_ms: 2_000, out_tokens: 100 })).toBe('50.0 t/s')
+  it('正常调用给出 Token/秒', () => {
+    expect(throughputLabel({ latency_ms: 2_000, out_tokens: 100 })).toBe('50.0 Token/秒')
   })
 
   it('无输出或无耗时不给速率', () => {
@@ -60,6 +60,6 @@ describe('throughputLabel', () => {
 
   // 耗时长的成功调用照样给速率：速率是这次调用自己的事实，与此刻的看门狗配置无关
   it('长耗时的成功调用照样给速率', () => {
-    expect(throughputLabel({ latency_ms: 300_000, out_tokens: 6_000 })).toBe('20.0 t/s')
+    expect(throughputLabel({ latency_ms: 300_000, out_tokens: 6_000 })).toBe('20.0 Token/秒')
   })
 })

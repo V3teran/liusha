@@ -14,10 +14,9 @@ import {
 } from '@/api/config'
 import type { SkillAgent, SkillDetail } from '@/api/types'
 import { AgentAssignSection } from '@/components/AgentAssignSection'
-import { Badge } from '@/components/ui/Badge'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { AutoTextarea } from '@/components/ui/AutoTextarea'
-import { INPUT_CLASS } from '@/components/ui/control'
+import { CHECKBOX_CLASS, INPUT_CLASS } from '@/components/ui/control'
 import { ConfigDrawer, Field } from '@/features/config/ConfigDrawer'
 import { ConfigListShell, ConfigRow } from '@/features/config/ConfigListShell'
 import { DeletedBuiltins } from '@/features/config/DeletedBuiltins'
@@ -29,7 +28,7 @@ import { toast } from '@/components/ui/toast'
 import { confirmAction, confirmDiscard } from '@/components/ui/confirm'
 
 // 技能页（/skills）。内置技能的出厂内容随版本更新（没改过的自动跟随新版）：可修改名称、描述、正文、启用，
-// 可对比出厂与恢复默认，可删除（升级不再补回，可在「已删除的内置」里恢复）；自建技能可增删改。同标识时
+// 可对比出厂与恢复出厂，可删除（升级不再补回，可在「已删除的内置」里恢复）；自建技能可增删改。同标识时
 // 自建技能优先（内置版本被遮蔽）。
 
 interface SkillDraft {
@@ -163,13 +162,13 @@ export function SkillsPage() {
     }
   }
 
-  // 恢复默认是即时的服务端操作；其它字段上未保存的编辑保留。
+  // 恢复出厂是即时的服务端操作；其它字段上未保存的编辑保留。
   const onReset = async (field?: ContentField) => {
     if (!draft || !baseline) return
     const ok = await confirmAction({
-      title: field ? '恢复出厂内容' : '全部恢复出厂内容',
-      message: `把${field ? '该项' : '全部字段'}恢复为出厂内容？自定义内容会被清除。`,
-      confirmLabel: field ? '恢复出厂' : '全部恢复',
+      title: field ? '恢复出厂' : '全部恢复出厂',
+      message: `把${field ? '该项' : '全部字段'}恢复为出厂值？你的修改会被清除。`,
+      confirmLabel: field ? '恢复出厂' : '全部恢复出厂',
     })
     if (!ok) return
     const code = draft.code
@@ -266,12 +265,12 @@ export function SkillsPage() {
             description={sk.description}
             onClick={() => openSkill(sk.code)}
             right={
-              <div className="flex items-center gap-2">
-                <Badge variant="outline">{sk.category}</Badge>
-                {sk.is_builtin ? <Badge variant="outline">内置</Badge> : <Badge variant="outline">自建</Badge>}
-                {sk.customized.length > 0 && <Badge variant="outline">已自定义</Badge>}
-                {sk.shadows_builtin && <Badge variant="outline">遮蔽同名内置</Badge>}
-                {!sk.enabled && <Badge variant="outline">已停用</Badge>}
+              <div className="flex items-center gap-2 text-xs text-text-tertiary">
+                <span>{sk.category}</span>
+                <span>{sk.is_builtin ? '内置' : '自建'}</span>
+                {sk.customized.length > 0 && <span>已自定义</span>}
+                {sk.shadows_builtin && <span>遮蔽同名内置</span>}
+                {!sk.enabled && <span className="text-text-secondary">已停用</span>}
               </div>
             }
           />
@@ -329,6 +328,7 @@ export function SkillsPage() {
                               type="checkbox"
                               checked={draft.enabled}
                               onChange={(e) => patch({ enabled: e.target.checked })}
+                              className={CHECKBOX_CLASS}
                             />
                             {draft.enabled ? '已启用' : '已停用'}
                           </span>

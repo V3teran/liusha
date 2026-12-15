@@ -54,8 +54,9 @@ export function OverviewPage() {
         </Button>
       </PageHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto flex max-w-[1400px] flex-col gap-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+        {/* 限宽、靠左：与页头同一条左缘；大屏上不居中 */}
+        <div className="flex max-w-[1400px] flex-col gap-4">
           {health.data ? (
             <HealthStrip health={health.data} logs={logs} />
           ) : health.isError ? (
@@ -63,12 +64,11 @@ export function OverviewPage() {
           ) : null}
 
           {snapshot.isPending ? (
-            <LoadingState className="py-20" />
+            <LoadingState />
           ) : snapshot.isError || !snap ? (
             <ErrorState
               message={errorText(snapshot.error, '加载失败')}
               onRetry={() => void snapshot.refetch()}
-              className="py-20"
             />
           ) : (
             // 六个区块回答六个问题，按「要处理什么 → 在哪里、什么在跑 → 近期走势」读下来。每个区块

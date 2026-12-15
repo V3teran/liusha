@@ -36,7 +36,7 @@ describe('ListTextarea', () => {
     expect((box as HTMLTextAreaElement).value).toBe('a.example\nb.example')
   })
 
-  it('外部值变化（加载 / 恢复默认 / 放弃）时重排文本', async () => {
+  it('外部值变化（加载 / 恢复出厂 / 放弃）时重排文本', async () => {
     render(<ListHarness initial={['a.example']} />)
     await userEvent.click(screen.getByText('外部重置'))
     expect((screen.getByLabelText('名单') as HTMLTextAreaElement).value).toBe('reset.example')

@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
  */
 export function Phrases({ parts, className }: { parts: string[]; className?: string }) {
   return (
-    <span className={cn('flex flex-wrap gap-x-2.5 gap-y-0.5', className)}>
+    <span className={cn('flex flex-wrap gap-x-2 gap-y-0.5', className)}>
       {parts.map((part, i) => (
         <span key={part} className="whitespace-nowrap">
           {part}

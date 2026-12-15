@@ -41,23 +41,12 @@ export function severityEntries(counts: Readonly<Record<string, number | undefin
 }
 
 /**
- * 把等级色当裸文字用时的取色：向正文色混 15%。等级 token 是按「色字 / 自身的淡底徽章」校准的，
+ * 把等级色当裸文字用时的取色：向正文色混 15%。等级 token 是按「色点 / 色字」校准的，
  * 直接当裸文字压在选中行的淡底上，深色主题下红色会跌到 AA 以下（实测 4.43）；混一点正文色后，
  * 各档在普通行、悬停行、选中行上都不低于 5.3，色相不变。
  */
 export function severityTextColor(sev: string): string {
   return `color-mix(in oklab, ${severityColorOf(sev)} 85%, var(--text))`
-}
-
-// 生成标签徽章的三件套配色（淡底 + 同色字 + 同色边），供 FindingCard 徽章用。
-// 底与边用 color-mix 派生——token 是 var() 引用，不能再拼十六进制透明度后缀。
-export function severityTagColor(sev: string) {
-  const c = severityColorOf(sev)
-  return {
-    color: `color-mix(in srgb, ${c} 13%, var(--surface))`,
-    textColor: c,
-    borderColor: `color-mix(in srgb, ${c} 33%, var(--surface))`,
-  }
 }
 
 // 严重度排序权重：critical 最前，未知最后。

@@ -2,10 +2,9 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { errorText } from '@/api/client'
 import { actorLabel, type ApprovalItem, type ApprovalStatus, type Operation } from '@/api/governance'
-import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { FormDialog } from '@/components/ui/FormDialog'
-import { TEXTAREA_CLASS } from '@/components/ui/control'
+import { FIELD_LABEL_CLASS, SECTION_TITLE_CLASS, TEXTAREA_CLASS } from '@/components/ui/control'
 import { toast } from '@/components/ui/toast'
 import { shortDateTime } from '@/lib/format'
 import { taskJumps } from '@/features/relations/taskJumps'
@@ -78,9 +77,10 @@ export function ApprovalPanel({
   return (
     <div className={cn('flex flex-col gap-2 text-sm', className)}>
       <div className="flex flex-wrap items-center gap-2">
-        <Badge size="sm" color={status.color}>
+        <span className="inline-flex items-center gap-1.5 text-xs" style={{ color: status.color }}>
+          <i aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ background: status.color }} />
           {a.status === 'pending' && !a.task_active ? '任务已结束' : status.label}
-        </Badge>
+        </span>
         <span className="font-medium text-text">
           {a.rule_code}「{a.rule_name}」
         </span>
@@ -148,8 +148,8 @@ export function ApprovalSubject({ approval: a, showTask }: { approval: ApprovalI
 function OperationList({ operations }: { operations: Operation[] }) {
   return (
     <div>
-      <p className="mb-1 text-xs font-medium text-text-secondary">要做的操作</p>
-      <ul className="flex flex-col gap-1.5">
+      <h3 className={cn(SECTION_TITLE_CLASS, 'mb-2')}>要做的操作</h3>
+      <ul className="flex flex-col gap-2">
         {operations.map((op, i) => (
           <li key={i} className="rounded-md border border-border bg-surface-2 px-3 py-2">
             <p className="font-mono text-xs font-semibold text-text">{op.tool}</p>
@@ -157,7 +157,7 @@ function OperationList({ operations }: { operations: Operation[] }) {
               {operationFields(op).map(([k, v]) => (
                 <div key={k} className="contents">
                   <dt className="text-text-tertiary">{k}</dt>
-                  <dd className="whitespace-pre-wrap break-all text-text">{v}</dd>
+                  <dd className="whitespace-pre-wrap wrap-anywhere text-text">{v}</dd>
                 </div>
               ))}
             </dl>
@@ -225,7 +225,7 @@ function DecisionButtons({ approval: a, showTask }: { approval: ApprovalItem; sh
       >
         <ApprovalSubject approval={a} showTask={showTask} />
         {(a.operations?.length ?? 0) > 0 && <OperationList operations={a.operations!} />}
-        <label className="flex flex-col gap-1.5 text-xs font-medium text-text-secondary">
+        <label className={cn('flex flex-col gap-1.5', FIELD_LABEL_CLASS)}>
           {approving ? '批注（可选）' : vetoing ? '否决理由（必填）' : '驳回理由（必填）'}
           <textarea
             className={TEXTAREA_CLASS}

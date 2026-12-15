@@ -1,9 +1,8 @@
 import { createColumnHelper } from '@tanstack/react-table'
 import { ChevronRight } from 'lucide-react'
 import type { CorpusEntry, CorpusSearchResult } from '@/api/corpus'
-import { Badge } from '@/components/ui/Badge'
 import { corpusScopeLabel, corpusSourceColor, corpusSourceLabel } from './corpus'
-import { shortDateTime } from '@/lib/format'
+import { fullTime, shortDateTime } from '@/lib/format'
 
 // 知识列表与检索结果共用的单元格：同一条目，同一种呈现。
 
@@ -30,9 +29,9 @@ function ScopeCell({ entry }: { entry: CorpusEntry }) {
 
 function SourceCell({ entry }: { entry: CorpusEntry }) {
   return (
-    <Badge dot={false} size="sm" color={corpusSourceColor(entry.source)}>
+    <span className="text-xs" style={{ color: corpusSourceColor(entry.source) }}>
       {corpusSourceLabel(entry.source)}
-    </Badge>
+    </span>
   )
 }
 
@@ -83,7 +82,7 @@ export const corpusColumns = [
   entryColumn.accessor('updated_at', {
     header: '更新',
     size: 120,
-    cell: (c) => <span className="font-mono text-xs text-text-tertiary">{shortDateTime(c.getValue())}</span>,
+    cell: (c) => <span className="text-xs tabular-nums text-text-tertiary" title={fullTime(c.getValue())}>{shortDateTime(c.getValue())}</span>,
   }),
   entryColumn.display(expandColumn),
 ]

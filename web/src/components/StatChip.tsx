@@ -1,5 +1,6 @@
+import { cn } from '@/lib/utils'
+
 interface StatChipProps {
-  color: string
   label: string
   value: string
   title?: string
@@ -9,19 +10,21 @@ interface StatChipProps {
  * StatChip - 统计芯片组件
  *
  * 指标条惯例（可观测面板的通用读法）：
- * 1. 彩色左边框而非小圆点（更醒目）
- * 2. 标签小灰字，数值大黑字（视觉层次）
- * 3. 紧凑布局，悬停轻微提升
+ * 1. 标签小灰字，数值主色字（视觉层次）
+ * 2. 紧凑布局，带悬停提示的芯片在悬停时换一档底色（看得出有提示）
+ * 颜色只留给数据本身：芯片不带彩色边条，并排的几个指标靠标签区分，不靠颜色。
  */
-export function StatChip({ color, label, value, title }: StatChipProps) {
+export function StatChip({ label, value, title }: StatChipProps) {
   return (
     <span
-      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-surface pl-2 pr-2.5 text-xs transition-[border-color,box-shadow] hover:border-border-strong hover:shadow-sm"
-      style={{ borderLeftWidth: '3px', borderLeftColor: color }}
+      className={cn(
+        'inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-xs',
+        title != null && 'transition-colors hover:border-border-strong hover:bg-surface-2',
+      )}
       title={title}
     >
       <span className="text-text-secondary">{label}</span>
-      <b className="text-sm font-semibold tabular-nums text-text">{value}</b>
+      <span className="text-sm font-medium tabular-nums text-text">{value}</span>
     </span>
   )
 }

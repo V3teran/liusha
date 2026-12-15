@@ -28,7 +28,7 @@ interface RoundStepsProps {
 export function RoundSteps({ process, expansion, runningSeqs, pairs, ended, conclusion }: RoundStepsProps) {
   const steps = groupSteps(process)
   return (
-    <div className="mt-2.5 flex flex-col gap-3">
+    <div className="mt-2 flex flex-col gap-3">
       {steps.map((s) => (
         <div key={s.key} data-step className="flex flex-col gap-1.5">
           {s.thought && (

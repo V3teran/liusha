@@ -24,9 +24,10 @@ describe('renderMarkdown', () => {
     expect(html).not.toContain('>复制<')
   })
 
-  it('bash 代码块带 hljs 高亮 class', () => {
+  it('代码块标出语言、正文原样保留', () => {
     const html = renderMarkdown('```bash\ncurl http://x\n```')
-    expect(html).toContain('hljs')
+    expect(html).toContain('language-bash')
+    expect(html).toContain('curl http://x')
   })
 
   it('原始 HTML 作为文本显示，不执行也不渲染（payload 原样可读）', () => {

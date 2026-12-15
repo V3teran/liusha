@@ -41,7 +41,15 @@ export function AgentFilter({ agents, value, onChange }: AgentFilterProps) {
               active ? 'font-semibold' : 'border-border bg-surface text-text-secondary hover:bg-surface-2 hover:text-text',
             )}
             // 激活态 = 淡底 + 同色描边；文字保持中性色——小号彩字在浅色主题保不住对比度
-            style={active ? { borderColor: profile.accent + '66', background: profile.accent + '14' } : undefined}
+            // profile.accent 是 var(--cat-*)，不能直接拼十六进制透明度，用 color-mix
+            style={
+              active
+                ? {
+                    borderColor: `color-mix(in srgb, ${profile.accent} 40%, transparent)`,
+                    background: `color-mix(in srgb, ${profile.accent} 10%, var(--surface))`,
+                  }
+                : undefined
+            }
           >
             <Icon aria-hidden className="h-3.5 w-3.5" style={{ color: profile.accent }} />
             {profile.label}

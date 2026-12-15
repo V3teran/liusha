@@ -10,10 +10,10 @@ import (
 	"github.com/V3teran/liusha/internal/task"
 )
 
-// fakeTaskAudit 收集控制面写下的审计事件。
-type fakeTaskAudit struct{ events []audit.Event }
+// fakeOpAudit 收集接口层写下的审计事件。
+type fakeOpAudit struct{ events []audit.Event }
 
-func (f *fakeTaskAudit) Append(_ context.Context, e audit.Event) (int64, error) {
+func (f *fakeOpAudit) Append(_ context.Context, e audit.Event) (int64, error) {
 	f.events = append(f.events, e)
 	return int64(len(f.events)), nil
 }
@@ -41,8 +41,8 @@ func TestTaskControl_Audited(t *testing.T) {
 		{"stop", "task.stop"},
 	} {
 		fake := &fakeTaskControl{}
-		aud := &fakeTaskAudit{}
-		srv := newTestServer(t, Deps{TaskControl: fake, TaskAudit: aud})
+		aud := &fakeOpAudit{}
+		srv := newTestServer(t, Deps{TaskControl: fake, OpAudit: aud})
 		resp := doControl(t, srv.URL, `{"action":"`+tc.action+`"}`)
 		srv.Close()
 		if resp.StatusCode != 200 {
@@ -60,8 +60,8 @@ func TestTaskControl_Audited(t *testing.T) {
 
 // 冲突（对终态任务暂停/继续）没有发生状态迁移，不落审计。
 func TestTaskControl_ConflictNotAudited(t *testing.T) {
-	aud := &fakeTaskAudit{}
-	srv := newTestServer(t, Deps{TaskControl: &fakeTaskControl{err: task.ErrNotActive}, TaskAudit: aud})
+	aud := &fakeOpAudit{}
+	srv := newTestServer(t, Deps{TaskControl: &fakeTaskControl{err: task.ErrNotActive}, OpAudit: aud})
 	defer srv.Close()
 	resp := doControl(t, srv.URL, `{"action":"pause"}`)
 	if resp.StatusCode != 409 {

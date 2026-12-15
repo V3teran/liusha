@@ -135,7 +135,7 @@ function SidebarLink({ item, rail, active, onNavigate }: { item: NavItem; rail: 
           （「审批 待批准 3」）。不用 aria-label 盖住内容——盖住了角标就读不到 */}
       {rail && <span className="sr-only">{item.label}</span>}
       <span className="relative flex-shrink-0">
-        <Icon className="h-4.5 w-4.5" />
+        <Icon className="h-4 w-4" />
         {rail && item.badge && <NavBadge kind={item.badge} rail />}
       </span>
       {!rail && <span className="truncate">{item.label}</span>}
@@ -152,7 +152,7 @@ function NavBadge({ kind, rail }: { kind: NonNullable<NavItem['badge']>; rail: b
   // 数字对读屏藏起来，免得读成「待批准3」
   const shown = count > 99 ? '99+' : count
   return (
-    <span className={rail ? 'absolute -right-1 -top-1 h-2 w-2 rounded-full bg-status-warning' : 'ml-auto rounded-full bg-status-warning px-1.5 text-xs font-semibold leading-5 tabular-nums text-on-accent'}>
+    <span className={rail ? 'absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-status-warning' : 'ml-auto rounded-full bg-status-warning/15 px-1.5 text-xs font-semibold leading-5 tabular-nums text-status-warning'}>
       <span className="sr-only">待批准 {shown}</span>
       {!rail && <span aria-hidden="true">{shown}</span>}
     </span>

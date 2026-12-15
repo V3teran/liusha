@@ -41,7 +41,7 @@ export function ActiveTasks({
             const to = taskJumps(jumpContext(t, 'task'), ['task'])[0]?.to ?? '/tasks'
             return (
               <li key={t.id}>
-                <Link to={to} className="-mx-2 flex min-w-0 items-start gap-2.5 rounded-md px-2 py-2.5 transition-colors hover:bg-surface-2">
+                <Link to={to} className="-mx-2 flex min-w-0 items-start gap-2 rounded-md px-2 py-2 transition-colors hover:bg-surface-2">
                   <span
                     aria-hidden
                     className="mt-1.5 h-1.5 w-1.5 flex-shrink-0 rounded-full"
@@ -51,7 +51,7 @@ export function ActiveTasks({
                     <span className="block truncate text-sm text-text" title={t.goal}>
                       {t.goal}
                     </span>
-                    <span className="mt-0.5 flex flex-wrap gap-x-2.5 text-xs tabular-nums text-text-secondary">
+                    <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs tabular-nums text-text-secondary">
                       <span>{taskStatusMeta(t.status, t.paused).label}</span>
                       <span>第 {t.round_count} 轮</span>
                       {t.finding_count > 0 && <span>发现 {t.finding_count}</span>}

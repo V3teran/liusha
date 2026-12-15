@@ -32,21 +32,23 @@ export function ConfirmDialog({ open, onOpenChange, title, message, confirmLabel
         <Dialog.Content
           role="alertdialog"
           aria-modal
-          className="tac-modal fixed inset-0 m-auto h-fit w-[360px] max-w-[calc(100vw-48px)] rounded-xl border border-border bg-surface p-5 shadow-lg outline-none"
+          className="tac-modal fixed inset-0 m-auto h-fit w-[360px] max-w-[calc(100vw-32px)] overflow-hidden rounded-xl border border-border bg-surface shadow-lg outline-none"
           onCloseAutoFocus={(e) => {
             if (!returnFocusTo?.isConnected) return returnFocus(e)
             e.preventDefault()
             returnFocusTo.focus()
           }}
         >
-          <Dialog.Title className="flex items-center gap-2 text-base font-semibold text-text">
-            {danger && <AlertTriangle className="h-4 w-4 text-status-error" aria-hidden />}
-            {title}
-          </Dialog.Title>
-          <Dialog.Description className="mt-2 text-xs leading-relaxed text-text-secondary">
-            {message}
-          </Dialog.Description>
-          <div className="mt-4 flex justify-end gap-2">
+          <div className="px-5 py-4">
+            <Dialog.Title className="flex items-center gap-2 text-base font-semibold text-text">
+              {danger && <AlertTriangle className="h-4 w-4 text-status-error" aria-hidden />}
+              {title}
+            </Dialog.Title>
+            <Dialog.Description className="mt-2 text-xs leading-relaxed text-text-secondary">
+              {message}
+            </Dialog.Description>
+          </div>
+          <div className="flex justify-end gap-2 border-t border-border bg-surface-2 px-5 py-3">
             <Button variant="secondary" size="sm" onClick={() => onOpenChange(false)}>
               取消
             </Button>

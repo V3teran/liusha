@@ -133,16 +133,17 @@ func (s *Store) Update(ctx context.Context, id string, p Params) (Record, error)
 	return r, nil
 }
 
-// Delete 删除一个搜索服务；不存在返回 ErrNotFound。
-func (s *Store) Delete(ctx context.Context, id string) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM search_service WHERE id = $1`, id)
+// Delete 删除一个搜索服务，返回被删的那一行——行已经不在了，操作审计靠它说清删的是哪一个。
+// 不存在返回 ErrNotFound。
+func (s *Store) Delete(ctx context.Context, id string) (Record, error) {
+	r, err := scanRecord(s.pool.QueryRow(ctx, `DELETE FROM search_service WHERE id = $1 RETURNING `+recordColumns, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Record{}, ErrNotFound
+	}
 	if err != nil {
-		return fmt.Errorf("delete search service: %w", err)
+		return Record{}, fmt.Errorf("delete search service: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return r, nil
 }
 
 // Reorder 按 ids 的顺序重排检索顺序。ids 必须恰好是全部搜索服务（不多不少、不重复），否则

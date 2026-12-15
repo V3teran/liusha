@@ -7,6 +7,9 @@
 //	  internal（agent sandbox 自产）→ 反查 agent 得 task_id → 落 agent_traffic（不 enqueue，防自激震荡）
 //
 // 这里不做二次过滤：是否丢弃流量完全由 proxy 端 filter chain 决定。
+//
+// 代理捕获自动建成的任务落操作审计（task.create，操作者 system）：它与人工下发、定时下发一样是
+// 一个会跑起来的任务，事后要查得到它是什么时候、因为哪些流量建出来的。
 package ingestor
 
 import (
@@ -25,6 +28,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/agentrun"
 	"github.com/V3teran/liusha/internal/assignment"
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/config"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/proxy"
@@ -111,6 +115,7 @@ type Traffic struct {
 	publisher     MessagePublisher    // 广播会话消息（nil 只落库不广播）
 	scenarios     ScenarioResolver    // 代理捕获任务的场景（缺省场景；nil 只用于测试：不带场景）
 	enq           *worker.Client
+	audit         AuditSink // 代理捕获自动建任务的审计（nil 不落，单测）
 	logger        zerolog.Logger
 }
 
@@ -128,7 +133,13 @@ type Deps struct {
 	Publisher     MessagePublisher
 	Scenarios     ScenarioResolver
 	Enqueuer      *worker.Client
+	Audit         AuditSink // 生产必注入；nil 时代理捕获建的任务不落审计
 	Logger        zerolog.Logger
+}
+
+// AuditSink 是操作审计出口（*audit.Store 满足）。
+type AuditSink interface {
+	Append(ctx context.Context, e audit.Event) (int64, error)
 }
 
 // MessagePublisher 把落库的会话消息广播给对话的实时订阅者（*convstream.Publisher 满足）。
@@ -168,6 +179,7 @@ func NewTraffic(ctx context.Context, deps Deps) (*Traffic, error) {
 		publisher:     deps.Publisher,
 		scenarios:     deps.Scenarios,
 		enq:           deps.Enqueuer,
+		audit:         deps.Audit,
 		logger:        deps.Logger,
 		internalCh:    make(chan *proxy.TrafficSnapshot, internalQueueSize),
 	}
@@ -509,6 +521,8 @@ func (t *Traffic) spawnProxyTask(ctx context.Context, host string) {
 		_, _ = t.tasks.Abort(ctx, tk.ID, task.EndingFailed, "定稿任务目标失败")
 		return
 	}
+	// 目标定稿之后这个任务就留下了（后面几步失败都不再撤销它）：从这里起它是一个建成了的任务
+	t.auditTaskCreate(ctx, tk.ID, host, goal, claimed)
 	conversationID := t.ensureConversation(ctx, taskLogger, tk.ID, host, goal)
 	conversationLogger := taskLogger.With().Str("conversation_id", conversationID).Logger()
 	if err := t.enqueueProxyTask(ctx, tk.ID, conversationID); err != nil {
@@ -519,6 +533,25 @@ func (t *Traffic) spawnProxyTask(ctx context.Context, host string) {
 	conversationLogger.Info().
 		Str("host", host).Int64("traffic", claimed).
 		Msg("代理捕获 task 已建并入 executor 队列")
+}
+
+// auditTaskCreate 落一条代理捕获自动建任务的审计（task.create，操作者 system）：目标预览、是哪个
+// 主机的流量、领了多少条。best-effort：写不进去不阻塞下发，记 Warn 留痕迹。
+func (t *Traffic) auditTaskCreate(ctx context.Context, taskID, host, goal string, claimed int64) {
+	if t.audit == nil {
+		return
+	}
+	raw, err := json.Marshal(map[string]any{
+		"source": "proxy", audit.GoalPreviewKey: audit.Preview(goal), "host": host, "traffic": claimed,
+	})
+	if err == nil {
+		_, err = t.audit.Append(ctx, audit.Event{
+			Actor: audit.ActorSystem, Action: audit.ActionTaskCreate, TargetKind: "task", TargetID: taskID, Metadata: raw,
+		})
+	}
+	if err != nil {
+		t.logger.Warn().Err(err).Str("task_id", taskID).Msg("代理捕获任务的审计写入失败（不阻塞下发）")
+	}
 }
 
 // appendDispatched 在会话时间线落「任务已下发」节点并广播：代理捕获的任务与人工下发、定时下发

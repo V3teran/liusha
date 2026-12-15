@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { SeverityBadges, SeverityTally } from './SeverityCounts'
+import { SeverityBreakdown, SeverityTally } from './SeverityCounts'
 
 // 列表里是五个数的紧凑写法：固定顺序、各档用自己的颜色、0 也占位。顺序本身没有写出来，
 // 所以格子的悬停提示与读屏要给出带档名的说法。
@@ -8,7 +8,7 @@ describe('SeverityTally', () => {
   it('五个数按 严重 / 高危 / 中危 / 低危 / 信息 排列，用斜线隔开', () => {
     render(<SeverityTally counts={{ critical: 1, high: 3, medium: 2, low: 1, info: 1 }} />)
     expect(screen.getByTitle('严重 1 / 高危 3 / 中危 2 / 低危 1 / 信息 1').textContent).toBe(
-      '1/3/2/1/1（严重 1 / 高危 3 / 中危 2 / 低危 1 / 信息 1）',
+      '1/3/2/1/1严重 1 / 高危 3 / 中危 2 / 低危 1 / 信息 1',
     )
   })
 
@@ -29,10 +29,10 @@ describe('SeverityTally', () => {
   })
 })
 
-// 任务详情里的气泡：一档一枚徽章，与发现台账同一套色；为 0 的档不列。
-describe('SeverityBadges', () => {
-  it('各档一枚徽章，按严重程度从高到低', () => {
-    render(<SeverityBadges counts={{ low: 7, critical: 1, medium: 12 }} />)
+// 任务详情里的分档明细：一档一组色点加文字，与发现列表同一套色；为 0 的档不列。
+describe('SeverityBreakdown', () => {
+  it('各档一组「档名 数量」，按严重程度从高到低', () => {
+    render(<SeverityBreakdown counts={{ low: 7, critical: 1, medium: 12 }} />)
     expect(screen.getByText('严重 1').getAttribute('style')).toContain('--sev-critical')
     expect(screen.getByText('中危 12').getAttribute('style')).toContain('--sev-medium')
     expect(screen.getByText('低危 7').getAttribute('style')).toContain('--sev-low')
@@ -40,7 +40,7 @@ describe('SeverityBadges', () => {
   })
 
   it('一个发现都没有时留「—」', () => {
-    render(<SeverityBadges counts={{ high: 0 }} />)
+    render(<SeverityBreakdown counts={{ high: 0 }} />)
     expect(screen.getByText('—')).toBeTruthy()
   })
 })

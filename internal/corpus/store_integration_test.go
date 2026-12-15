@@ -281,11 +281,17 @@ func TestConfirm_IdempotentAndCascades(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, got.Confirmations, "同一任务重复印证只计一次")
 
-	require.NoError(t, s.Delete(ctx, e.ID))
+	// 删除返回被删的那一条（审计靠它记下删的是哪一条，印证数是删除之前的）；印证记录随之清掉
+	deleted, err := s.Delete(ctx, e.ID)
+	require.NoError(t, err)
+	assert.Equal(t, e.ID, deleted.ID)
+	assert.Equal(t, "甲", deleted.Title)
+	assert.Equal(t, 1, deleted.Confirmations)
 	var n int
 	require.NoError(t, store.pool.QueryRow(ctx, `SELECT count(*) FROM corpus_confirmation`).Scan(&n))
 	assert.Zero(t, n)
-	assert.ErrorIs(t, s.Delete(ctx, e.ID), ErrNotFound)
+	_, err = s.Delete(ctx, e.ID)
+	assert.ErrorIs(t, err, ErrNotFound)
 }
 
 func TestListAndFacets(t *testing.T) {

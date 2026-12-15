@@ -98,13 +98,15 @@ func (s *Store) Update(ctx context.Context, code string, fn func(Record) (Conten
 	return updated, err
 }
 
-// Delete 删除场景：自建场景删行；内置场景记删除标记，出厂同步不再补回。被定时模板或审批规则
-// 引用返回 ErrInUse；不存在（含已删除）返回 pgx.ErrNoRows。已建任务读自身快照，不受影响。
+// Delete 删除场景，返回被删的那一行（审计要记下删的是哪一个）：自建场景删行；内置场景记删除标记，
+// 出厂同步不再补回。被定时模板或审批规则引用返回 ErrInUse；不存在（含已删除）返回 pgx.ErrNoRows。
+// 已建任务读自身快照，不受影响。
 //
 // 审批规则只拦删除、不拦停用：停用的场景仍有已建的任务在用，规则对它们照常适用。删除时若只是
 // 从规则里去掉这个场景，只点名了它的规则就成了「全部任务适用」——宁可拒绝。
-func (s *Store) Delete(ctx context.Context, code string) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+func (s *Store) Delete(ctx context.Context, code string) (Record, error) {
+	var deleted Record
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		cur, err := lockRow(ctx, tx, code)
 		if err != nil {
 			return err
@@ -126,8 +128,10 @@ func (s *Store) Delete(ctx context.Context, code string) error {
 		if _, err := tx.Exec(ctx, sql, code); err != nil {
 			return fmt.Errorf("删除场景 %s: %w", code, err)
 		}
+		deleted = cur
 		return nil
 	})
+	return deleted, err
 }
 
 // Restore 把用户删除的内置场景恢复成当前出厂内容（启用）。不是已删除的内置场景、或出厂已下线

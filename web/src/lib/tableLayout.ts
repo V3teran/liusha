@@ -13,7 +13,7 @@
 import type { RowData } from '@tanstack/react-table'
 // 列对齐的单一声明点：columnDef.meta.align 声明该列对齐方向，表头渲染器据此与
 // 单元格保持同侧——数值列（# 序号 / 长度 / 字节等）表头与值一起靠右（tabular-nums
-// 按位对齐便于比大小），文本/徽章列同靠左。此前 traffic/findings 两表的数值列
+// 按位对齐便于比大小），文本/状态列同靠左。此前 traffic/findings 两表的数值列
 // 「表头靠左、值靠右」互相错位，即缺这一声明导致的。
 declare module '@tanstack/react-table' {
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type

@@ -86,14 +86,21 @@ func (s *Store) UpsertRetrievalModel(ctx context.Context, p RetrievalParams) (Re
 	return r, nil
 }
 
-// ClearRetrievalKey 清除检索模型密钥（幂等），保留地址与模型名的自定义——密钥缺失即字面
-// 检索，用户不必为「临时停用语义检索」丢掉填好的配置。行不存在（本就未配置）时静默成功。
-func (s *Store) ClearRetrievalKey(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, `
+// ClearRetrievalKey 清除检索模型密钥，保留地址与模型名的自定义——密钥缺失即字面检索，用户不必
+// 为「临时停用语义检索」丢掉填好的配置。返回是否真的清掉了一把密钥：行不存在（本就未配置）或
+// 密钥早已清除时为 false，不算错误——什么都没清掉，操作审计据此不记。
+func (s *Store) ClearRetrievalKey(ctx context.Context) (bool, error) {
+	var cleared bool
+	err := s.pool.QueryRow(ctx, `
 		UPDATE retrieval_model
 		SET encrypted_api_key = '', api_key_last4 = '', updated_at = now()
-		WHERE id = true AND encrypted_api_key <> ''`); err != nil {
-		return fmt.Errorf("clear retrieval key: %w", err)
+		WHERE id = true AND encrypted_api_key <> ''
+		RETURNING true`).Scan(&cleared)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	return nil
+	if err != nil {
+		return false, fmt.Errorf("clear retrieval key: %w", err)
+	}
+	return cleared, nil
 }

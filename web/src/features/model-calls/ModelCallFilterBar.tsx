@@ -54,7 +54,7 @@ export function ModelCallFilterBar({ filters, roles, models, search, onSearchCha
         aria-label="按角色筛选"
       >
         <option value="">全部角色</option>
-        {/* 选项显示中文名（与表格里的徽章同一份身份登记）；没登记过的角色名原样显示 */}
+        {/* 选项显示中文名（与表格里的角色文字同一份身份登记）；没登记过的角色名原样显示 */}
         {roles.map((r) => (
           <option key={r} value={r}>
             {agentLabel(r)}
@@ -81,7 +81,7 @@ export function ModelCallFilterBar({ filters, roles, models, search, onSearchCha
         onChange={query.setDraft}
         onSubmit={query.submit}
         onRefresh={onRefresh}
-        placeholder="任务、对话或批次 ID"
+        placeholder="搜索任务、对话或批次 ID…"
         ariaLabel="按任务、对话或批次 ID 搜索"
       />
 

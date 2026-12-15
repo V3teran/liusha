@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   clockTime,
-  compactNumber,
   dateOnly,
   dayKey,
   dayLabel,
@@ -72,17 +71,6 @@ describe('format', () => {
     it('0 或负数返回 0', () => {
       expect(humanTokens(0)).toBe('0')
       expect(humanTokens(-5)).toBe('0')
-    })
-  })
-
-  describe('compactNumber', () => {
-    it('大数字压缩为紧凑格式', () => {
-      expect(compactNumber(5249357)).toMatch(/^5\.2\d?M$/)
-      expect(compactNumber(12345)).toMatch(/^12\.\d+K$/)
-    })
-    it('0 或负数返回 0', () => {
-      expect(compactNumber(0)).toBe('0')
-      expect(compactNumber(-1)).toBe('0')
     })
   })
 

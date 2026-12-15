@@ -21,21 +21,16 @@ export function ModeChip({ status }: { status: CorpusStatus | undefined }) {
       title={title}
       className={cn(
         // 手机宽度不显示：页头固定一行，让给标题与动作
-        'hidden h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs sm:inline-flex md:px-3',
-        semantic && !degraded ? 'border-border text-text-secondary' : 'border-status-warning/40 text-status-warning',
+        'hidden items-center gap-1.5 text-xs sm:inline-flex',
+        semantic && !degraded ? 'text-status-success' : 'text-status-warning',
       )}
     >
-      <span
-        aria-hidden
-        className={cn(
-          'h-1.5 w-1.5 rounded-full',
-          semantic && !degraded ? 'bg-status-success' : 'bg-status-warning',
-        )}
-      />
+      <span aria-hidden className={cn('h-1.5 w-1.5 rounded-full bg-current')} />
       {degraded ? '语义检索已降级' : semantic ? '语义检索' : '字面检索'}
       {semantic && !degraded && status.pending > 0 && (
         <span className="hidden text-text-tertiary lg:inline">· {status.pending} 条待建索引</span>
       )}
+      <span className="sr-only">。{title}</span>
     </span>
   )
 }

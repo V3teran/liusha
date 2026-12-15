@@ -56,19 +56,27 @@ func (f *fakeSearchServices) Update(_ context.Context, id string, p search.Param
 	return search.Record{}, search.ErrNotFound
 }
 
-func (f *fakeSearchServices) Delete(_ context.Context, id string) error {
+func (f *fakeSearchServices) Delete(_ context.Context, id string) (search.Record, error) {
 	for i, r := range f.recs {
 		if r.ID == id {
 			f.recs = slices.Delete(f.recs, i, i+1)
-			return nil
+			return r, nil
 		}
 	}
-	return search.ErrNotFound
+	return search.Record{}, search.ErrNotFound
 }
 
+// Reorder 没列全即冲突；否则把位置按新顺序落下来（位置真的变了，调用方才比得出顺序有没有变）。
 func (f *fakeSearchServices) Reorder(_ context.Context, ids []string) error {
 	if len(ids) != len(f.recs) {
 		return search.ErrOrderMismatch
+	}
+	for i, id := range ids {
+		for j := range f.recs {
+			if f.recs[j].ID == id {
+				f.recs[j].Position = i + 1
+			}
+		}
 	}
 	return nil
 }
@@ -195,6 +203,38 @@ func TestSearchServices_Update(t *testing.T) {
 			t.Fatalf("换成同样要密钥的协议必须重填密钥，得 %d", w.Code)
 		}
 	})
+	t.Run("同协议换了主机或端口、没重填密钥：已存的密钥不带过去", func(t *testing.T) {
+		f := newF()
+		for _, endpoint := range []string{"https://relay.example.com/search", "https://api.tavily.com:8443/search"} {
+			w := serve(searchServiceRouter(f), http.MethodPut, "/search-services/"+svcA, `{"protocol":"tavily_search","endpoint":"`+endpoint+`"}`)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "已存的密钥只属于它原来那家服务（https://api.tavily.com）") {
+				t.Fatalf("%s：%d %s", endpoint, w.Code, w.Body.String())
+			}
+		}
+		if f.saved != nil || !f.recs[0].HasKey() || f.recs[0].Endpoint != "https://api.tavily.com/search" {
+			t.Fatalf("被挡下的修改不该写进去：%+v", f.saved)
+		}
+		w := serve(searchServiceRouter(f), http.MethodPut, "/search-services/"+svcA, `{"protocol":"tavily_search","endpoint":"https://relay.example.com/search","api_key":"k"}`)
+		if w.Code != http.StatusOK || f.saved.KeepExistingKey {
+			t.Fatalf("重填了密钥才换得了地址：%d %s %+v", w.Code, w.Body.String(), f.saved)
+		}
+	})
+	t.Run("地址留空即协议的公共地址：自建地址上存着密钥，留空也是换了服务", func(t *testing.T) {
+		f := &fakeSearchServices{recs: []search.Record{
+			{ID: svcA, Protocol: search.ProtocolGitHubCode, Endpoint: "https://relay.example.com/search", EncryptedAPIKey: []byte("sealed:old-key1"), Enabled: true},
+		}}
+		w := serve(searchServiceRouter(f), http.MethodPut, "/search-services/"+svcA, `{"protocol":"github_code_search"}`)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "已存的密钥只属于它原来那家服务（https://relay.example.com）") {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("同源改路径照常沿用", func(t *testing.T) {
+		f := newF()
+		w := serve(searchServiceRouter(f), http.MethodPut, "/search-services/"+svcA, `{"protocol":"tavily_search","endpoint":"https://api.tavily.com/other"}`)
+		if w.Code != http.StatusOK || !f.saved.KeepExistingKey || !f.recs[0].HasKey() {
+			t.Fatalf("%d %s %+v", w.Code, w.Body.String(), f.saved)
+		}
+	})
 	t.Run("改成自建实例并清除密钥", func(t *testing.T) {
 		f := newF()
 		w := serve(searchServiceRouter(f), http.MethodPut, "/search-services/"+svcA, `{"protocol":"searxng_search","endpoint":"http://10.0.0.2/search","clear_api_key":true}`)
@@ -240,7 +280,9 @@ type diagnoseResp struct {
 
 func TestSearchServices_Diagnose(t *testing.T) {
 	var gotAuth, gotQuery string
+	var hits int
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
 		gotAuth, gotQuery = r.Header.Get("Authorization"), r.URL.Query().Get("q")
 		switch r.URL.Path {
 		case "/broken":
@@ -265,6 +307,16 @@ func TestSearchServices_Diagnose(t *testing.T) {
 	w := serve(r, http.MethodPost, "/search-services/diagnose", `{"id":"`+svcA+`","protocol":"searxng_search","endpoint":"`+upstream.URL+`"}`)
 	if resp := decode(w); w.Code != http.StatusOK || !resp.OK || resp.ResultCount != 1 || gotAuth != "Bearer stored-k" {
 		t.Fatalf("测已保存的服务应带已存的密钥：%d %s auth=%q", w.Code, w.Body.String(), gotAuth)
+	}
+
+	// 测已保存的服务、地址却换了主机：已存的密钥不带过去（400），一个请求都不发
+	before := hits
+	w = serve(r, http.MethodPost, "/search-services/diagnose", `{"id":"`+svcA+`","protocol":"searxng_search","endpoint":"https://elsewhere.example/search"}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "已存的密钥只属于它原来那家服务（"+upstream.URL+"）") {
+		t.Fatalf("换了地址不应带着已存的密钥去测：%d %s", w.Code, w.Body.String())
+	}
+	if hits != before {
+		t.Fatalf("被挡下的实测不该发请求：多发了 %d 个", hits-before)
 	}
 
 	w = serve(r, http.MethodPost, "/search-services/diagnose", `{"protocol":"searxng_search","endpoint":"`+upstream.URL+`/broken"}`)

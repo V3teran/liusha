@@ -141,7 +141,7 @@ export function ConversationsPage({ source }: ConversationsPageProps) {
       {/* 主从双栏（窄屏单栏） */}
       <div className={cn('grid min-h-0 flex-1 grid-cols-1', showList && 'md:grid-cols-[304px_1fr]')}>
         {showList && (
-          <div id="conversation-list-pane" className="flex h-full min-h-0 flex-col p-2.5 md:border-r md:border-border">
+          <div id="conversation-list-pane" className="flex h-full min-h-0 flex-col p-2 md:border-r md:border-border">
             <ConversationList
               ref={convListRef}
               activeId={currentConv || undefined}

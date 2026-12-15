@@ -15,7 +15,7 @@ export function NotFoundPage() {
         </span>
         <div>
           <p className="text-sm text-text">没有找到这个页面</p>
-          <p className="mt-1 break-all font-mono text-xs text-text-tertiary">{pathname}</p>
+          <p className="mt-1 wrap-anywhere font-mono text-xs text-text-tertiary">{pathname}</p>
         </div>
         <Link
           to="/tasks"

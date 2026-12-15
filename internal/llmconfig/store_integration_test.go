@@ -63,8 +63,8 @@ func TestStoreSemanticsPostgres(t *testing.T) {
 	if _, err := s.UpdateProvider(ctx, other); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "显示名称") {
 		t.Fatalf("改名撞上已有名称应 ErrConflict，got %v", err)
 	}
-	if err := s.DeleteProvider(ctx, "other"); err != nil {
-		t.Fatalf("清理 other: %v", err)
+	if deleted, err := s.DeleteProvider(ctx, "other"); err != nil || deleted.Code != "other" || deleted.DisplayName != "备用" {
+		t.Fatalf("删除应返回被删的那一行（操作审计据此说清删的是谁）: %+v, %v", deleted, err)
 	}
 
 	update := keyed
@@ -88,7 +88,7 @@ func TestStoreSemanticsPostgres(t *testing.T) {
 		t.Fatalf("更新不存在应包装 ErrNoRows，got %v", err)
 	}
 
-	if err := s.DeleteProvider(ctx, "ghost"); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := s.DeleteProvider(ctx, "ghost"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("删除不存在应包装 ErrNoRows，got %v", err)
 	}
 
@@ -108,11 +108,15 @@ func TestStoreSemanticsPostgres(t *testing.T) {
 	if err != nil || len(members) != 1 || members[0].Role != "planner" || members[0].ProviderCode != "keyed" {
 		t.Fatalf("池成员回读不对: %+v, %v", members, err)
 	}
-	if err := s.ClearPool(ctx, "planner"); err != nil {
-		t.Fatal(err)
+	removed, err := s.ClearPool(ctx, "planner")
+	if err != nil || len(removed) != 1 || removed[0].Role != "planner" || removed[0].ProviderCode != "keyed" || removed[0].Tier != 1 {
+		t.Fatalf("清空应返回被清掉的成员: %+v, %v", removed, err)
 	}
-	if members, err := s.ListPoolMembers(ctx); err != nil || len(members) != 0 {
+	if members, err = s.ListPoolMembers(ctx); err != nil || len(members) != 0 {
 		t.Fatalf("清空后应无成员: %+v, %v", members, err)
+	}
+	if removed, err = s.ClearPool(ctx, "planner"); err != nil || len(removed) != 0 {
+		t.Fatalf("池已空时再清应返回空（什么都没清掉）: %+v, %v", removed, err)
 	}
 
 	if _, err := s.CreateProvider(ctx, ProviderParams{Code: "bad", Type: ProviderTypeOpenAIChatCompletions, BaseURL: "u", DefaultModel: "m", ContextWindow: 1}); !errors.Is(err, ErrInvalid) {
@@ -189,10 +193,14 @@ func TestRetrievalModel_SingleRow(t *testing.T) {
 		t.Fatalf("KeepExistingKey 其余字段应照常更新: %+v", row)
 	}
 
-	// 清除只清密钥，保留配置
+	// 清除只清密钥，保留配置；本就没有密钥时回 false（什么都没清掉）
 	for i := 0; i < 2; i++ {
-		if err = store.ClearRetrievalKey(ctx); err != nil {
+		cleared, err := store.ClearRetrievalKey(ctx)
+		if err != nil {
 			t.Fatalf("第 %d 次清除: %v", i+1, err)
+		}
+		if cleared != (i == 0) {
+			t.Fatalf("第 %d 次清除应回 %v，得 %v", i+1, i == 0, cleared)
 		}
 	}
 	if row, err = store.GetRetrievalModel(ctx); err != nil || row.HasKey() {

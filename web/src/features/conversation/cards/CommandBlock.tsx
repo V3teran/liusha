@@ -19,7 +19,7 @@ export function CommandBlock({ content, createdAt, attachments, copied, onCopy }
     <div data-card="command" className="flex justify-end pb-6">
       <div className="flex w-full max-w-3xl flex-col items-end">
         <div className="flex w-full gap-3">
-          <div className="w-full rounded-2xl rounded-tr-md bg-accent-soft px-4 py-2.5">
+          <div className="w-full rounded-2xl rounded-tr-md bg-accent-soft px-4 py-2">
             <div className={`text-accent ${TITLE_CLASS}`}>指令</div>
             {content && (
               <div className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-text">{content}</div>
@@ -32,7 +32,7 @@ export function CommandBlock({ content, createdAt, attachments, copied, onCopy }
                     href={attachmentDownloadUrl(a.path)}
                     download={a.name}
                     title={`下载 ${a.name}（${humanBytes(a.size)}）`}
-                    className="inline-flex max-w-[240px] items-center gap-1.5 rounded-lg border border-accent/20 bg-background/60 px-2 py-1 text-xs text-accent transition-colors hover:border-accent hover:bg-accent/10"
+                    className="inline-flex max-w-[240px] items-center gap-1.5 rounded-lg border border-accent/20 bg-background px-2 py-1 text-xs text-accent transition-colors hover:border-accent hover:bg-accent/10"
                   >
                     <Download className="h-3 w-3 flex-shrink-0" />
                     <span className="truncate">{a.name}</span>

@@ -10,8 +10,13 @@
 //
 // API Key：前端直填明文，handler 用 cryptx.Cipher 加密成
 // EncryptedAPIKey 才交给 llmstore 落库——本包是唯一见到明文的 Go 层（仅在这次请求处理
-// 期间持有，不落任何字段/日志）。请求体 api_key 留空 = 不改动已存密钥（编辑时的默认行为）。
-// 响应用 key_present 提示「是否已设置」，绝不回显明文或密文。
+// 期间持有，不落任何字段/日志）。请求体 api_key 留空 = 不改动已存密钥（编辑时的默认行为）；
+// 已存的密钥只属于它原来那家服务，地址换了主机或端口而没有重填时不给沿用
+// （llmconfig.StoredKeyError，400）。响应用 key_present 提示「是否已设置」，绝不回显明文或密文。
+//
+// 操作审计：每个写操作成功后落一条（Deps.OpAudit）。密钥换了、带密钥的请求被指到别的地址，
+// 事后要查得到是谁做的；审计详情里只有名称、地址、模型名与密钥的情形（key_state），密钥本身
+// 与它的尾号不进审计。
 
 package httpapi
 
@@ -19,11 +24,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/V3teran/liusha/internal/audit"
 	fwllm "github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/llmconfig"
 )
@@ -41,15 +48,15 @@ type ModelAPI interface {
 	ProviderByCode(ctx context.Context, code string) (llmconfig.Provider, error)
 	CreateProvider(ctx context.Context, p llmconfig.ProviderParams) (llmconfig.Provider, error)
 	UpdateProvider(ctx context.Context, p llmconfig.ProviderParams) (llmconfig.Provider, error)
-	DeleteProvider(ctx context.Context, code string) error
+	DeleteProvider(ctx context.Context, code string) (llmconfig.Provider, error)
 	// 模型池（角色 → 有序成员）
 	ListPoolMembers(ctx context.Context) ([]llmconfig.PoolMember, error)
 	SetPool(ctx context.Context, role string, members []llmconfig.PoolMemberParams) ([]llmconfig.PoolMember, error)
-	ClearPool(ctx context.Context, role string) error
+	ClearPool(ctx context.Context, role string) ([]llmconfig.PoolMember, error)
 	// 检索模型配置（单行）
 	RetrievalModel(ctx context.Context) (llmconfig.RetrievalModel, error)
 	SetRetrievalModel(ctx context.Context, p llmconfig.RetrievalParams) (llmconfig.RetrievalModel, error)
-	ClearRetrievalKey(ctx context.Context) error
+	ClearRetrievalKey(ctx context.Context) (bool, error)
 }
 
 // AccountPeers 是保存 provider 时的一个可选能力：认出与某一行同一个账号（服务地址与密钥都
@@ -60,6 +67,95 @@ type ModelAPI interface {
 // 没有这条提示。
 type AccountPeers interface {
 	SameAccount(ctx context.Context, code string) []llmconfig.Provider
+}
+
+// ── 操作审计的详情 ────────────────────────────────────────────────────
+
+// 审计详情里 key_state 的取值：这次写入之后密钥的情形。密钥本身（明文、密文、尾号）一律不进
+// 审计——审计回答的是「谁在什么时候把带密钥的请求指到了哪里、动没动密钥」，不是密钥是什么。
+const (
+	keySet     = "set"     // 换上了新密钥
+	keyKept    = "kept"    // 沿用已存的密钥
+	keyCleared = "cleared" // 清掉了原先的密钥
+	keyNone    = "none"    // 没有密钥：本来就没有，这次也没设
+)
+
+// keyStateOf 由「这次请求带没带密钥」「写之前有没有」「写之后有没有」定密钥的情形。
+func keyStateOf(provided, hadBefore, hasAfter bool) string {
+	switch {
+	case provided:
+		return keySet
+	case hasAfter:
+		return keyKept
+	case hadBefore:
+		return keyCleared
+	default:
+		return keyNone
+	}
+}
+
+// putURL 把一个地址写进审计详情：去掉账号密码与查询串（见 audit.URL）；不是地址的值不记。
+func putURL(meta gin.H, key, raw string) {
+	if u := audit.URL(raw); u != "" {
+		meta[key] = u
+	}
+}
+
+// providerAuditMeta 是 provider 的写操作进审计详情的内容：认得出是哪一行（显示名称）、请求
+// 发往哪里、用哪个模型、启没启用、密钥动没动。keyState 为空表示这次操作不涉及密钥的去留
+// （删除：那一行连同密钥一起没了）。
+func providerAuditMeta(p llmconfig.Provider, keyState string) gin.H {
+	meta := gin.H{"name": p.DisplayName, "type": p.Type, "model": p.DefaultModel, "enabled": p.Enabled}
+	putURL(meta, "base_url", p.BaseURL)
+	if keyState != "" {
+		meta["key_state"] = keyState
+	}
+	return meta
+}
+
+// poolAuditMeta 是模型池的写操作进审计详情的内容：成员按顺位列出，带 provider 的显示名称——
+// 编号在审计页的行内认不出是谁。取不到名称（读列表失败）时只列编号。
+func poolAuditMeta(ctx context.Context, api ModelAPI, members []llmconfig.PoolMember) gin.H {
+	names := providerNames(ctx, api, members)
+	sorted := slices.Clone(members)
+	slices.SortFunc(sorted, func(a, b llmconfig.PoolMember) int {
+		if a.Tier != b.Tier {
+			return a.Tier - b.Tier
+		}
+		return strings.Compare(a.ProviderCode, b.ProviderCode)
+	})
+	list := make([]gin.H, 0, len(sorted))
+	for _, m := range sorted {
+		item := gin.H{"provider_code": m.ProviderCode, "tier": m.Tier}
+		if name := names[m.ProviderCode]; name != "" {
+			item["name"] = name
+		}
+		list = append(list, item)
+	}
+	return gin.H{"members": list}
+}
+
+// providerNames 取这些成员的 provider 显示名称（编号 → 名称）。读失败只记日志、返回空表：
+// 审计不因为取不到名称就不落。
+func providerNames(ctx context.Context, api ModelAPI, members []llmconfig.PoolMember) map[string]string {
+	names := make(map[string]string, len(members))
+	for _, m := range members {
+		names[m.ProviderCode] = ""
+	}
+	if len(names) == 0 {
+		return names
+	}
+	providers, err := api.ListProviders(ctx, false)
+	if err != nil {
+		apiLog.Warn().Err(err).Msg("取 provider 显示名称失败（审计详情里只列编号）")
+		return names
+	}
+	for _, p := range providers {
+		if _, ok := names[p.Code]; ok {
+			names[p.Code] = p.DisplayName
+		}
+	}
+	return names
 }
 
 // ── provider ──────────────────────────────────────────────────────────
@@ -151,7 +247,7 @@ func validated(p llmconfig.ProviderParams) (llmconfig.ProviderParams, error) {
 }
 
 // createProviderHandler 处理 POST /models/providers：新建必须带密钥；code 已存在 → 409。
-func createProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers) gin.HandlerFunc {
+func createProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b providerBody
 		if err := c.ShouldBindJSON(&b); err != nil {
@@ -180,6 +276,7 @@ func createProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers) g
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionProviderSet, "provider", p.Code, providerAuditMeta(p, keySet))
 		out := gin.H{"provider": providerJSON(p)}
 		putConcurrencyWarning(c.Request.Context(), out, peers, p)
 		c.JSON(http.StatusOK, out)
@@ -187,8 +284,9 @@ func createProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers) g
 }
 
 // updateProviderHandler 处理 PUT /models/providers/:code：只改路径指向的既有 provider
-// （不存在 → 404，不借 PUT 新建）；api_key 留空 = 沿用已存密钥。
-func updateProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers) gin.HandlerFunc {
+// （不存在 → 404，不借 PUT 新建）；api_key 留空 = 沿用已存密钥——已存的密钥只属于它原来那家
+// 服务，地址换了主机或端口而没有重填时不给沿用（400）。
+func updateProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		code := c.Param("code")
 		var b providerBody
@@ -209,11 +307,26 @@ func updateProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers) g
 			respondErr(c, http.StatusBadRequest, err)
 			return
 		}
+		if b.APIKey == "" {
+			prev, err := api.ProviderByCode(c.Request.Context(), code)
+			if err != nil {
+				respondErr(c, http.StatusInternalServerError, err)
+				return
+			}
+			if prev.HasKey() {
+				if err := llmconfig.StoredKeyError(prev.BaseURL, params.BaseURL); err != nil {
+					respondErr(c, http.StatusBadRequest, err)
+					return
+				}
+			}
+		}
 		p, err := api.UpdateProvider(c.Request.Context(), params)
 		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionProviderSet, "provider", p.Code,
+			providerAuditMeta(p, keyStateOf(b.APIKey != "", false, p.HasKey())))
 		out := gin.H{"provider": providerJSON(p)}
 		putConcurrencyWarning(c.Request.Context(), out, peers, p)
 		c.JSON(http.StatusOK, out)
@@ -222,9 +335,10 @@ func updateProviderHandler(api ModelAPI, enc KeyEncrypter, peers AccountPeers) g
 
 // deleteProviderHandler 处理 DELETE /models/providers/:code。
 // 被模型池引用（FK ON DELETE RESTRICT）时撞约束（23503）→ 409 中文提示。
-func deleteProviderHandler(api ModelAPI) gin.HandlerFunc {
+func deleteProviderHandler(api ModelAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if err := api.DeleteProvider(c.Request.Context(), c.Param("code")); err != nil {
+		deleted, err := api.DeleteProvider(c.Request.Context(), c.Param("code"))
+		if err != nil {
 			if isForeignKeyViolation(err) {
 				c.JSON(http.StatusConflict, gin.H{"error": "该 provider 仍被模型池引用，请先从池里移除再删除"})
 				return
@@ -232,6 +346,7 @@ func deleteProviderHandler(api ModelAPI) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionProviderDelete, "provider", deleted.Code, providerAuditMeta(deleted, ""))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
 }
@@ -319,7 +434,7 @@ type poolMemberBody struct {
 // savePoolHandler 处理 PUT /models/pools/:role：一个角色的池整份原子替换——顺位是同一角色内的
 // 次序，逐行增删会让「谁在前」在两次写之间出现空洞，整份替换没有这个问题。
 // 角色不在词表内 → 400；provider 不存在 → 409（外键）。
-func savePoolHandler(api ModelAPI) gin.HandlerFunc {
+func savePoolHandler(api ModelAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		role := c.Param("role")
 		var b poolBody
@@ -345,16 +460,25 @@ func savePoolHandler(api ModelAPI) gin.HandlerFunc {
 			respondErr(c, http.StatusBadRequest, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionModelPoolSet, "model_pool", role,
+			poolAuditMeta(c.Request.Context(), api, members))
 		c.JSON(http.StatusOK, gin.H{"pool": poolJSON(role, members)})
 	}
 }
 
 // clearPoolHandler 处理 DELETE /models/pools/:role：清空一个角色的池（此后落在缺省池上）。幂等。
-func clearPoolHandler(api ModelAPI) gin.HandlerFunc {
+// 池本来是空的时候什么都没发生，不落审计。
+func clearPoolHandler(api ModelAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if err := api.ClearPool(c.Request.Context(), c.Param("role")); err != nil {
+		role := c.Param("role")
+		removed, err := api.ClearPool(c.Request.Context(), role)
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
+		}
+		if len(removed) > 0 {
+			appendOpAudit(c, aud, audit.ActionModelPoolClear, "model_pool", role,
+				poolAuditMeta(c.Request.Context(), api, removed))
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}

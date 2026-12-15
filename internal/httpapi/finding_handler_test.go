@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -89,8 +90,26 @@ func TestFindings_GetOne(t *testing.T) {
 	}
 }
 
-func (f *fakeFindings) UpdateTriage(_ context.Context, id, _, _, _ string) (finding.Finding, error) {
-	return finding.Finding{ID: id}, f.triageErr
+// UpdateTriage 把处置落到条目上（处置前后的值审计要比），状态与严重级别按真实实现校验；
+// triageErr 非空时原样返回，不改条目。
+func (f *fakeFindings) UpdateTriage(_ context.Context, id, status, severity, note string) (finding.Finding, error) {
+	if f.triageErr != nil {
+		return finding.Finding{ID: id}, f.triageErr
+	}
+	if !finding.ValidStatus(status) {
+		return finding.Finding{}, fmt.Errorf("%w：状态 %q 须为 open/confirmed/fixed/false_positive/accepted", finding.ErrInvalidTriage, status)
+	}
+	for i := range f.rows {
+		if f.rows[i].ID != id {
+			continue
+		}
+		f.rows[i].Status, f.rows[i].TriageNote = status, note
+		if severity != "" {
+			f.rows[i].Severity = severity
+		}
+		return f.rows[i].Finding, nil
+	}
+	return finding.Finding{}, fmt.Errorf("update finding triage %s: %w", id, pgx.ErrNoRows)
 }
 
 // TestFindingsRoutes_StatRegistered 回归：GET /findings/stat 必须注册。
@@ -279,7 +298,7 @@ func TestUpdateFindingStatus_ErrorMapping(t *testing.T) {
 		{fmt.Errorf("update finding triage %s: %w", id, pgx.ErrNoRows), 404},
 		{errors.New("connection refused"), 500},
 	} {
-		fk := &fakeFindings{triageErr: tc.err}
+		fk := &fakeFindings{rows: []finding.LedgerRow{{Finding: finding.Finding{ID: id, Status: "open"}}}, triageErr: tc.err}
 		srv := newTestServer(t, Deps{Findings: fk})
 		resp := doReq(t, "PATCH", srv.URL+"/api/findings/"+id+"/status", `{"status":"open"}`)
 		_ = resp.Body.Close()
@@ -287,5 +306,14 @@ func TestUpdateFindingStatus_ErrorMapping(t *testing.T) {
 		if resp.StatusCode != tc.want {
 			t.Errorf("%v 应 %d，得 %d", tc.err, tc.want, resp.StatusCode)
 		}
+	}
+
+	// 发现不存在：处置之前先读这一条（审计要比处置前后的值），读不到就是 404
+	srv := newTestServer(t, Deps{Findings: &fakeFindings{}})
+	defer srv.Close()
+	resp := doReq(t, "PATCH", srv.URL+"/api/findings/"+id+"/status", `{"status":"open"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("发现不存在应 404，得 %d", resp.StatusCode)
 	}
 }

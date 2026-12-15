@@ -28,7 +28,9 @@ func (f *fakeLLM) CreateProvider(_ context.Context, p llmconfig.ProviderParams) 
 func (f *fakeLLM) UpdateProvider(_ context.Context, p llmconfig.ProviderParams) (llmconfig.Provider, error) {
 	return llmconfig.Provider{Code: p.Code}, nil
 }
-func (f *fakeLLM) DeleteProvider(_ context.Context, _ string) error { return nil }
+func (f *fakeLLM) DeleteProvider(_ context.Context, code string) (llmconfig.Provider, error) {
+	return llmconfig.Provider{Code: code}, nil
+}
 
 // GetProvider 按 code 回列表里的那一行（与真实 store 同义：列表是事实源）；
 // 不在列表里时只回 code——那是「行存在但没有别的字段」的默认形状。
@@ -51,7 +53,9 @@ func (f *fakeLLM) SetPool(_ context.Context, role string, members []llmconfig.Po
 	}
 	return out, nil
 }
-func (f *fakeLLM) ClearPool(_ context.Context, _ string) error { return nil }
+func (f *fakeLLM) ClearPool(_ context.Context, _ string) ([]llmconfig.PoolMember, error) {
+	return nil, nil
+}
 func (f *fakeLLM) ListPoolMembers(_ context.Context) ([]llmconfig.PoolMember, error) {
 	atomic.AddInt64(&f.poolHit, 1)
 	return f.poolMembers, nil
@@ -68,10 +72,11 @@ func (f *fakeLLM) UpsertRetrievalModel(_ context.Context, p llmconfig.RetrievalP
 	}
 	return f.retrievalRow, nil
 }
-func (f *fakeLLM) ClearRetrievalKey(context.Context) error {
+func (f *fakeLLM) ClearRetrievalKey(context.Context) (bool, error) {
+	had := f.retrievalRow.HasKey()
 	f.retrievalRow.EncryptedAPIKey = nil
 	f.retrievalRow.APIKeyLast4 = ""
-	return nil
+	return had, nil
 }
 
 // newLLMTestStore 用 miniredis + 假底层 store 构造 Store。
@@ -246,8 +251,8 @@ func TestRetrievalModel_CachedAndInvalidated(t *testing.T) {
 		t.Fatalf("写后应读到新值: %+v", row)
 	}
 
-	if err := st.ClearRetrievalKey(ctx); err != nil {
-		t.Fatal(err)
+	if cleared, err := st.ClearRetrievalKey(ctx); err != nil || !cleared {
+		t.Fatalf("清掉了一把密钥应回 true，得 %v、%v", cleared, err)
 	}
 	row, err = st.RetrievalModel(ctx)
 	if err != nil {

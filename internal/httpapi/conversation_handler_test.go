@@ -83,17 +83,19 @@ func TestFollowUpHandler_ActionIdle_200(t *testing.T) {
 	}
 }
 
-type deleteFn func(context.Context, string) error
+type deleteFn func(context.Context, string) (conversation.Conversation, error)
 
-func (f deleteFn) DeleteConversation(ctx context.Context, id string) error { return f(ctx, id) }
+func (f deleteFn) DeleteConversation(ctx context.Context, id string) (conversation.Conversation, error) {
+	return f(ctx, id)
+}
 
 // TestDeleteHandler_TaskActive_409：关联扫描仍在跑 → 409（先停后删的服务端兜底）。
 func TestDeleteHandler_TaskActive_409(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.DELETE("/conversations/:id", deleteConversationHandler(deleteFn(func(_ context.Context, _ string) error {
-		return ErrConversationTaskActive
-	})))
+	r.DELETE("/conversations/:id", deleteConversationHandler(deleteFn(func(_ context.Context, _ string) (conversation.Conversation, error) {
+		return conversation.Conversation{}, ErrConversationTaskActive
+	}), nil))
 	req := httptest.NewRequest("DELETE", "/conversations/c1", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -110,10 +112,10 @@ func TestDeleteHandler_OK_200(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	called := ""
 	r := gin.New()
-	r.DELETE("/conversations/:id", deleteConversationHandler(deleteFn(func(_ context.Context, id string) error {
+	r.DELETE("/conversations/:id", deleteConversationHandler(deleteFn(func(_ context.Context, id string) (conversation.Conversation, error) {
 		called = id
-		return nil
-	})))
+		return conversation.Conversation{ID: id}, nil
+	}), nil))
 	req := httptest.NewRequest("DELETE", "/conversations/c1", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)

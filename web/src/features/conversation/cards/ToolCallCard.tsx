@@ -61,12 +61,12 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
         aria-expanded={open}
         style={accent ? { borderLeftColor: accent } : undefined}
         className={cn(
-          'group/tool inline-flex w-full items-center gap-2.5 rounded-lg border-l-2 border-r border-y',
+          'group/tool inline-flex w-full items-center gap-2 rounded-lg border-l-2 border-r border-y',
           'bg-surface px-3 py-2 text-sm text-text',
           'transition-colors duration-(--duration-fast)',
           failed
             ? 'border-r-status-error border-y-status-error bg-status-error/5 hover:bg-status-error/10'
-            : 'border-r-border border-y-border hover:border-r-accent/40 hover:border-y-accent/40 hover:bg-surface-2',
+            : 'border-r-border border-y-border hover:bg-surface-2',
           !accent && 'border-l-accent/30',
         )}
       >
@@ -100,12 +100,12 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
             aria-label="已中断"
           />
         ) : (
-          <span className="h-2 w-2 flex-shrink-0 rounded-full bg-accent motion-safe:animate-pulse" />
+          <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-text-tertiary" />
         )}
 
         {/* 工具信息 */}
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-          <code className="font-mono text-sm font-semibold text-accent">{tool}</code>
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+          <code className="font-mono text-sm text-text">{tool}</code>
 
           {/* 耗时 */}
           {!running && result && (

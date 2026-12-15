@@ -46,46 +46,45 @@ export function ApprovalRulesPage() {
           </Button>
         )}
       </PageHeader>
+      {/* 内容列限宽、靠左（与页头同一条左缘）；加载、出错、空态直接占满滚动区，在整页里居中 */}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-4xl flex-col gap-3 px-6 py-6">
-          {editing === 'new' && <ApprovalRuleEditor rule={null} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />}
-          {q.isLoading ? (
-            <LoadingState className="py-12" />
-          ) : q.isError ? (
-            <ErrorState message={errorText(q.error, '读取审批规则失败')} onRetry={() => void q.refetch()} />
-          ) : rules.length === 0 && editing !== 'new' ? (
-            <EmptyState
-              kind="empty"
-              noun="审批规则"
-              hint="执行者、评估者调用工具前逐条比对，比中即暂停、等你批准；同一任务里同样的操作只问一次。点「新建」添加。"
-            />
-          ) : (
-            <>
-              {rules.length > 0 && (
-                <ApprovalRuleBatchBar
-                  rules={rules}
-                  selected={selected}
-                  onSelectAll={(on) => setChecked(new Set(on ? rules.map((r) => r.id) : []))}
-                  onDone={() => setChecked(new Set())}
+        {q.isLoading ? (
+          <LoadingState />
+        ) : q.isError ? (
+          <ErrorState message={errorText(q.error, '读取审批规则失败')} onRetry={() => void q.refetch()} />
+        ) : rules.length === 0 && editing !== 'new' ? (
+          <EmptyState
+            kind="empty"
+            noun="审批规则"
+            hint="执行者、评估者调用工具前逐条比对，比中即暂停、等你批准；同一任务里同样的操作只问一次。点「新建」添加。"
+          />
+        ) : (
+          <div className="flex max-w-4xl flex-col gap-3 px-6 py-4">
+            {editing === 'new' && <ApprovalRuleEditor rule={null} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />}
+            {rules.length > 0 && (
+              <ApprovalRuleBatchBar
+                rules={rules}
+                selected={selected}
+                onSelectAll={(on) => setChecked(new Set(on ? rules.map((r) => r.id) : []))}
+                onDone={() => setChecked(new Set())}
+              />
+            )}
+            {rules.map((r) =>
+              editing === r.id ? (
+                <ApprovalRuleEditor key={r.id} rule={r} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />
+              ) : (
+                <ApprovalRuleRow
+                  key={r.id}
+                  rule={r}
+                  checked={checked.has(r.id)}
+                  onCheck={(on) => toggleOne(r.id, on)}
+                  onEdit={() => void switchTo(r.id)}
                 />
-              )}
-              {rules.map((r) =>
-                editing === r.id ? (
-                  <ApprovalRuleEditor key={r.id} rule={r} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />
-                ) : (
-                  <ApprovalRuleRow
-                    key={r.id}
-                    rule={r}
-                    checked={checked.has(r.id)}
-                    onCheck={(on) => toggleOne(r.id, on)}
-                    onEdit={() => void switchTo(r.id)}
-                  />
-                ),
-              )}
-            </>
-          )}
-          {deleted.length > 0 && <DeletedBuiltinRules rules={deleted} />}
-        </div>
+              ),
+            )}
+            {deleted.length > 0 && <DeletedBuiltinRules rules={deleted} />}
+          </div>
+        )}
       </div>
     </div>
   )

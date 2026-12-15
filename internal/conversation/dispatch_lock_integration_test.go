@@ -91,26 +91,31 @@ func TestDeleteConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := store.DeleteConversation(ctx, c.ID); !errors.Is(err, conversation.ErrTaskActive) {
+	if _, err := store.DeleteConversation(ctx, c.ID); !errors.Is(err, conversation.ErrTaskActive) {
 		t.Fatalf("任务进行中应拒删，得 %v", err)
 	}
 	if _, err := tasks.Abort(ctx, tk.ID, task.EndingStopped, "停"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.DeleteConversation(ctx, c.ID); err != nil {
+	deleted, err := store.DeleteConversation(ctx, c.ID)
+	if err != nil {
 		t.Fatalf("任务已结束应可删，得 %v", err)
+	}
+	// 返回被删的对话：行已经不在了，操作审计靠它说清删的是哪一个
+	if deleted.ID != c.ID || deleted.Title != "c" || deleted.TaskID != tk.ID {
+		t.Fatalf("应返回被删的对话（编号、标题、关联任务），得 %+v", deleted)
 	}
 	if _, err := store.GetConversation(ctx, c.ID); err == nil {
 		t.Fatal("对话应已删除")
 	}
 
-	// 纯聊天对话（无任务）照常删
+	// 纯聊天对话（无任务）照常删，返回的那一份没有关联任务
 	chat, err := store.CreateConversation(ctx, "chat", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.DeleteConversation(ctx, chat.ID); err != nil {
-		t.Fatalf("无任务的对话应可删，得 %v", err)
+	if deleted, err := store.DeleteConversation(ctx, chat.ID); err != nil || deleted.TaskID != "" {
+		t.Fatalf("无任务的对话应可删且返回的那一份没有任务，得 %+v %v", deleted, err)
 	}
 }
 

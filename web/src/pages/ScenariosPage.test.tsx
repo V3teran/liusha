@@ -209,7 +209,7 @@ describe('ScenariosPage', () => {
     await user.clear(desc)
     await user.type(desc, '新说明')
     await user.click(screen.getByText('全部恢复出厂'))
-    await user.click(await screen.findByRole('button', { name: '确认恢复' }))
+    await user.click((await screen.findAllByRole('button', { name: '全部恢复出厂' })).at(-1)!)
     await waitFor(() => expect(mReset).toHaveBeenCalledWith('pentest', undefined))
     await waitFor(() => expect(screen.getByDisplayValue('原说明')).toBeTruthy())
   })

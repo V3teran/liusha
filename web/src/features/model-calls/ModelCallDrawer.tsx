@@ -13,9 +13,11 @@ import { throughputLabel } from './llmTiming'
 import { toToolCalls } from './toolCalls'
 import { RequestedToolCall } from './RequestedToolCall'
 import { DialogClose } from '@/components/ui/DialogClose'
+import { FIELD_LABEL_CLASS, SECTION_TITLE_CLASS } from '@/components/ui/control'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { useReturnFocus } from '@/hooks/useReturnFocus'
+import { cn } from '@/lib/utils'
 
 interface ModelCallDrawerProps {
   open: boolean
@@ -26,7 +28,7 @@ interface ModelCallDrawerProps {
   onOpenChange: (open: boolean) => void
 }
 
-// LLM 调用详情抽屉：点审计表某行 → 右侧滑出，展示跳转 + 元信息 KV + 输入消息 + 返回结果原文。
+// 模型调用详情抽屉：点审计表某行 → 右侧滑出，展示跳转 + 元信息 KV + 输入消息 + 返回结果原文。
 // messages 是 OpenAI 风格消息数组，按条渲染（role 标签 + 正文）；结构不符时退化为 JSON 展示。
 // 解析逻辑（contentToText/toMsgView/reasoning 提取）已抽到同目录 llmMessage.ts 独立测试；
 // 复制状态机抽到 useCopyToClipboard；重复的「标题+复制按钮+内容」结构抽到 CopySection。
@@ -73,29 +75,32 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
-        <Dialog.Content className="tac-modal fixed inset-y-0 right-0 flex h-full w-full flex-col bg-surface shadow-2xl focus:outline-none sm:max-w-[620px]" onCloseAutoFocus={returnFocus}>
-          <Dialog.Title className="sr-only">LLM 调用详情</Dialog.Title>
-          <div
-            className="border-b border-border border-l-4 px-5 py-4"
-            style={{ borderLeftColor: roleColor }}
-          >
-            <div className="flex items-center gap-2.5">
+        <Dialog.Content
+          className="tac-modal fixed inset-y-0 right-0 flex h-full w-full flex-col bg-surface shadow-2xl outline-none sm:max-w-[620px] sm:border-l sm:border-border"
+          onCloseAutoFocus={returnFocus}
+        >
+          <Dialog.Title className="sr-only">模型调用详情</Dialog.Title>
+          {/* 头部：角色以身份色文字标明；状态与列表同一写法（色点加同色文字），没有异常时写结束原因 */}
+          <div className="border-b border-border px-5 py-4">
+            <div className="flex items-center gap-2">
               <span className="text-sm font-semibold" style={{ color: roleColor }}>
                 {detail ? agentLabel(detail.role) || detail.role || '调用详情' : '调用详情'}
               </span>
               {status ? (
                 <span
-                  className="rounded px-2 py-0.5 text-xs font-semibold"
-                  style={{
-                    color: `var(--sev-${status.level === 'critical' ? 'critical' : 'medium'})`,
-                    background: `color-mix(in srgb, var(--sev-${status.level === 'critical' ? 'critical' : 'medium'}) 14%, var(--surface))`,
-                  }}
+                  className="inline-flex items-center gap-1.5 text-xs"
+                  style={{ color: `var(--${status.level === 'critical' ? 'status-error' : 'status-warning'})` }}
                   title={status.detail}
                 >
+                  <i
+                    aria-hidden
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ background: `var(--${status.level === 'critical' ? 'status-error' : 'status-warning'})` }}
+                  />
                   {status.label}
                 </span>
               ) : detail ? (
-                <span className="rounded bg-surface-2 px-2 py-0.5 text-xs font-semibold text-text-secondary">{detail.finish_reason || '完成'}</span>
+                <span className="text-xs text-text-tertiary">{detail.finish_reason || '完成'}</span>
               ) : null}
               <DialogClose className="ml-auto" />
             </div>
@@ -118,23 +123,23 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
                     发起的调用（问答、意图分类、标题生成）没有任务，只有所在对话一个去处。 */}
                 {jumps.length > 0 && (
                   <section>
-                    <h3 className="mb-2.5 text-sm font-semibold text-text">跳转</h3>
+                    <h3 className={cn(SECTION_TITLE_CLASS, 'mb-2')}>跳转</h3>
                     <JumpLinks jumps={jumps} />
                   </section>
                 )}
 
                 {/* 元信息：语义化定义列表，屏幕阅读器能理解字段-值对应关系。 */}
                 <section>
-                  <h3 className="mb-2.5 text-sm font-semibold text-text">元信息</h3>
+                  <h3 className={cn(SECTION_TITLE_CLASS, 'mb-2')}>元信息</h3>
                   <dl className="grid grid-cols-[84px_1fr] items-baseline gap-x-3 gap-y-1.5">
-                    <dt className="text-xs text-text-secondary">编号</dt>
-                    <dd className="flex items-center gap-2 break-all font-mono text-sm text-text">
+                    <dt className={FIELD_LABEL_CLASS}>编号</dt>
+                    <dd className="flex items-center gap-2 wrap-anywhere font-mono text-sm text-text">
                       #{detail.id}
                       <CopyButton copied={copiedKey === 'id'} onClick={() => void copy('id', String(detail.id))} />
                     </dd>
-                    <dt className="text-xs text-text-secondary">时间</dt>
-                    <dd className="font-mono text-sm text-text">{fullTime(detail.created_at)}</dd>
-                    <dt className="text-xs text-text-secondary">Tokens</dt>
+                    <dt className={FIELD_LABEL_CLASS}>时间</dt>
+                    <dd className="text-sm tabular-nums text-text">{fullTime(detail.created_at)}</dd>
+                    <dt className={FIELD_LABEL_CLASS}>Token</dt>
                     <dd className="font-mono text-sm text-text">
                       输入 {humanTokens(detail.in_tokens)} · 输出 {humanTokens(detail.out_tokens)}
                       {detail.cached_tokens > 0 && (
@@ -142,7 +147,7 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
                           {' · 缓存 '}
                           {humanTokens(detail.cached_tokens)}
                           {detail.in_tokens + detail.cached_tokens > 0 && (
-                            <span className="font-semibold text-status-warning">
+                            <span className="text-text-secondary">
                               {' ('}
                               {cacheRatePct(detail.in_tokens, detail.cached_tokens).toFixed(1)}
                               {'%)'}
@@ -151,14 +156,14 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
                         </>
                       )}
                     </dd>
-                    <dt className="text-xs text-text-secondary">响应耗时</dt>
+                    <dt className={FIELD_LABEL_CLASS}>响应耗时</dt>
                     <dd className="font-mono text-sm text-text">
                       总时长 {humanDuration(detail.latency_ms)}
                       {!detail.error_message && throughputLabel(detail) && ` · ${throughputLabel(detail)}`}
                     </dd>
                     {detail.agent_run_id && (
                       <>
-                        <dt className="text-xs text-text-secondary">agent_run_id</dt>
+                        <dt className={FIELD_LABEL_CLASS}>执行编号</dt>
                         <dd className="font-mono text-sm text-text">{detail.agent_run_id}</dd>
                       </>
                     )}
@@ -168,8 +173,8 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
                 {/* 错误单独成节，最先看到 */}
                 {detail.error_message && (
                   <section>
-                    <h3 className="mb-2.5 text-sm font-semibold text-text">错误</h3>
-                    <pre tabIndex={0} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border px-2.5 py-2 font-mono text-xs leading-relaxed text-status-error" style={{ borderColor: 'color-mix(in srgb, var(--status-error) 40%, var(--border))' }}>
+                    <h3 className={cn(SECTION_TITLE_CLASS, 'mb-2')}>错误</h3>
+                    <pre tabIndex={0} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border px-3 py-2 font-mono text-xs leading-relaxed text-status-error" style={{ borderColor: 'color-mix(in srgb, var(--status-error) 40%, var(--border))' }}>
                       {detail.error_message}
                     </pre>
                   </section>
@@ -184,14 +189,14 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
                   onCopy={() => void copy('msgs', JSON.stringify(detail.messages, null, 2))}
                 >
                   {inputDelta && (
-                    <div className="border-l-[3px] pl-2.5" style={{ borderColor: msgColor(inputDelta.role) }}>
+                    <div className="border-l-[3px] pl-3" style={{ borderColor: msgColor(inputDelta.role) }}>
                       <div className="mb-1">
                         <span className="text-xs font-semibold" style={{ color: msgColor(inputDelta.role) }}>
                           {inputDelta.role}
                         </span>
                       </div>
                       {inputDelta.text && (
-                        <pre tabIndex={0} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 px-2.5 py-2 font-mono text-xs leading-relaxed text-text">
+                        <pre tabIndex={0} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 px-3 py-2 font-mono text-xs leading-relaxed text-text">
                           {inputDelta.text}
                         </pre>
                       )}
@@ -202,7 +207,7 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
                     </div>
                   )}
                   {messagesRaw && (
-                    <pre tabIndex={0} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 px-2.5 py-2 font-mono text-xs leading-relaxed text-text">
+                    <pre tabIndex={0} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 px-3 py-2 font-mono text-xs leading-relaxed text-text">
                       {messagesRaw}
                     </pre>
                   )}
@@ -219,7 +224,7 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
                   >
                     <pre
                       tabIndex={0}
-                      className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border-l-[3px] bg-surface-2 px-2.5 py-2 font-mono text-xs leading-relaxed text-text-secondary"
+                      className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border-l-[3px] bg-surface-2 px-3 py-2 font-mono text-xs leading-relaxed text-text-secondary"
                       style={{ borderLeftColor: 'color-mix(in srgb, var(--accent) 30%, var(--border))' }}
                     >
                       {reasoning}
@@ -235,7 +240,7 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
                   onCopy={() => void copy('res', resultCopyText)}
                 >
                   {resultText && (
-                    <pre tabIndex={0} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 px-2.5 py-2 font-mono text-xs leading-relaxed text-text">
+                    <pre tabIndex={0} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 px-3 py-2 font-mono text-xs leading-relaxed text-text">
                       {resultText}
                     </pre>
                   )}
@@ -248,7 +253,7 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
                     </>
                   )}
                   {resultRaw && (
-                    <pre tabIndex={0} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 px-2.5 py-2 font-mono text-xs leading-relaxed text-text">
+                    <pre tabIndex={0} className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-2 px-3 py-2 font-mono text-xs leading-relaxed text-text">
                       {resultRaw}
                     </pre>
                   )}
@@ -259,7 +264,7 @@ export function ModelCallDrawer({ open, detail, loading, error, onRetry, onOpenC
                   {/* 原始响应：取证用，含思考过程/extra/response_meta 等完整字段。
                       右对齐——与各节标题行的复制按钮同侧，孤零零留在左下角像误放的。 */}
                   {detail.result != null && (
-                    <div className="mt-3 flex justify-end border-t border-dashed border-border pt-2.5">
+                    <div className="mt-3 flex justify-end border-t border-dashed border-border pt-2">
                       <CopyButton
                         copied={copiedKey === 'raw'}
                         onClick={() => void copy('raw', JSON.stringify(detail.result, null, 2))}

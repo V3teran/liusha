@@ -3,6 +3,10 @@
 // 知识库是跨任务的长期知识：任务收尾沉淀与人工编写。页面提供浏览、检索测试（与 agent 的
 // corpus_search 同一检索）、录入、Markdown 导入、修改与删除。每条知识归属一个场景或通用；
 // 改了标题或正文的条目成为人工内容，此后任务收尾整合只能印证、不再改写它。
+//
+// 操作审计：录入、修改、删除与导入成功后各落一条（Deps.OpAudit）。修改记各字段写入前后的值，
+// 录入与删除记这条知识的身份（标题、正文的预览、归属与来源），导入记条数与文件名；什么都没写
+// 进去的（修改没改动、导入全是重复）不落。
 package httpapi
 
 import (
@@ -18,6 +22,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/configstore"
 	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/retrievalstatus"
@@ -31,7 +36,7 @@ type CorpusAPI interface {
 	Get(ctx context.Context, id string) (corpus.Entry, []corpus.Confirmation, error)
 	Create(ctx context.Context, d corpus.Draft) (corpus.Entry, error)
 	Update(ctx context.Context, id string, p corpus.Patch) (corpus.Entry, error)
-	Delete(ctx context.Context, id string) error
+	Delete(ctx context.Context, id string) (corpus.Entry, error)
 	Search(ctx context.Context, q corpus.Query) (corpus.Result, error)
 	Import(ctx context.Context, md string, scenario *string) (corpus.ImportResult, error)
 	PreviewImport(ctx context.Context, docs []string) ([][]corpus.ImportSection, error)
@@ -60,7 +65,7 @@ func registerCorpusRoutes(r gin.IRouter, d Deps) {
 	if d.Corpus == nil || d.ScenarioStore == nil {
 		return
 	}
-	h := corpusHandlers{kb: d.Corpus, scenarios: d.ScenarioStore, health: d.RetrievalHealth}
+	h := corpusHandlers{kb: d.Corpus, scenarios: d.ScenarioStore, health: d.RetrievalHealth, aud: d.OpAudit}
 	// 静态子路由先于 :id 注册
 	r.GET("/corpus", h.list)
 	r.GET("/corpus/facets", h.facets)
@@ -77,6 +82,7 @@ type corpusHandlers struct {
 	kb        CorpusAPI
 	scenarios CorpusScenarios
 	health    RetrievalHealthReader
+	aud       OpAudit
 }
 
 // scenarioNames 取全部现存场景的「标识 → 名称」。
@@ -284,6 +290,7 @@ func (h corpusHandlers) create(c *gin.Context) {
 		respondCorpusErr(c, err)
 		return
 	}
+	appendOpAudit(c, h.aud, audit.ActionCorpusSet, "corpus", e.ID, corpusMeta(e))
 	h.respondEntry(c, http.StatusCreated, e)
 }
 
@@ -330,20 +337,48 @@ func (h corpusHandlers) update(c *gin.Context) {
 		}
 		p.Scenario = scenario
 	}
-	e, err := h.kb.Update(c.Request.Context(), c.Param("id"), p)
+	ctx, id := c.Request.Context(), c.Param("id")
+	before, _, err := h.kb.Get(ctx, id)
+	if err != nil {
+		respondErr(c, http.StatusInternalServerError, err) // 条目不存在收敛为 404
+		return
+	}
+	e, err := h.kb.Update(ctx, id, p)
 	if err != nil {
 		respondCorpusErr(c, err)
 		return
 	}
+	auditChanges(c, h.aud, audit.ActionCorpusSet, "corpus", id, corpusViewOf(before), corpusViewOf(e))
 	h.respondEntry(c, http.StatusOK, e)
+}
+
+// corpusView 是知识条目里人能改的字段：比较与审计只看它们。
+type corpusView struct {
+	Title    string  `json:"title"`
+	Content  string  `json:"content"`
+	Scenario *string `json:"scenario"`
+	Source   string  `json:"source"`
+}
+
+func corpusViewOf(e corpus.Entry) corpusView {
+	return corpusView{Title: e.Title, Content: e.Content, Scenario: e.Scenario, Source: e.Source}
+}
+
+// corpusMeta 是一条知识在审计详情里的身份（录入、删除时记）：标题、正文的预览、归属的场景与来源。
+func corpusMeta(e corpus.Entry) gin.H {
+	return gin.H{
+		"title": e.Title, "content": audit.Preview(e.Content), "scenario": e.Scenario, "source": e.Source,
+	}
 }
 
 // delete 处理 DELETE /corpus/:id → 204。
 func (h corpusHandlers) delete(c *gin.Context) {
-	if err := h.kb.Delete(c.Request.Context(), c.Param("id")); err != nil {
+	deleted, err := h.kb.Delete(c.Request.Context(), c.Param("id"))
+	if err != nil {
 		respondErr(c, http.StatusInternalServerError, err)
 		return
 	}
+	appendOpAudit(c, h.aud, audit.ActionCorpusDelete, "corpus", deleted.ID, corpusMeta(deleted))
 	c.Status(http.StatusNoContent)
 }
 
@@ -410,6 +445,7 @@ func (h corpusHandlers) importMarkdown(c *gin.Context) {
 		return
 	}
 	docs := make([]string, 0, len(files))
+	names := make([]string, 0, len(files))
 	for _, fh := range files {
 		if !strings.HasSuffix(strings.ToLower(fh.Filename), ".md") {
 			c.JSON(http.StatusBadRequest, gin.H{"error": fh.Filename + " 不是 Markdown（.md）文件"})
@@ -431,6 +467,7 @@ func (h corpusHandlers) importMarkdown(c *gin.Context) {
 			return
 		}
 		docs = append(docs, string(b))
+		names = append(names, fh.Filename)
 	}
 	if v := form.Value["dry_run"]; len(v) > 0 && v[0] == "true" {
 		preview, err := h.kb.PreviewImport(c.Request.Context(), docs)
@@ -453,9 +490,22 @@ func (h corpusHandlers) importMarkdown(c *gin.Context) {
 		total.Imported += res.Imported
 		total.Duplicates += res.Duplicates
 		if err != nil {
+			// 中途失败：出错的那份之前已经导进去的照记
+			h.auditImport(c, total, scenario, names[:i+1])
 			respondCorpusErr(c, fmt.Errorf("%s: %w", files[i].Filename, err))
 			return
 		}
 	}
+	h.auditImport(c, total, scenario, names)
 	c.JSON(http.StatusOK, gin.H{"imported": total.Imported, "duplicates": total.Duplicates})
+}
+
+// auditImport 落一条导入知识的操作审计。一条都没导进去（全是重复的）不算发生过的操作，不落。
+func (h corpusHandlers) auditImport(c *gin.Context, res corpus.ImportResult, scenario *string, files []string) {
+	if res.Imported == 0 {
+		return
+	}
+	appendOpAudit(c, h.aud, audit.ActionCorpusImport, "corpus", targetAll, gin.H{
+		"imported": res.Imported, "duplicates": res.Duplicates, "scenario": scenario, "files": files,
+	})
 }

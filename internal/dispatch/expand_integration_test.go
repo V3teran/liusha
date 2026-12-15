@@ -4,11 +4,13 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/V3teran/liusha/internal/attachment"
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/task"
 )
 
@@ -100,4 +102,50 @@ func TestExpandItem_GoalIsCompleteFromCreation(t *testing.T) {
 			t.Fatalf("附件应落位到这个任务名下，得 %+v", att.dests)
 		}
 	})
+}
+
+// 建任务的审计记下是谁发起的：上下文里有操作者（HTTP 下发、对话消息的异步分发）记 user:名，
+// 没有（定时下发等系统路径）记 system；详情是目标预览与排下的那一轮运行。
+func TestExpandItem_AuditActor(t *testing.T) {
+	r, pool := newTestScheduler(t)
+	s := r.Dispatcher
+	s.Audit = audit.NewStore(pool)
+	var assignmentID string
+	if err := pool.QueryRow(context.Background(), `INSERT INTO assignment (source, title) VALUES ('direct', 't') RETURNING id::text`).Scan(&assignmentID); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{"带操作者", audit.WithActor(context.Background(), "user:admin"), "user:admin"},
+		{"系统路径", context.Background(), audit.ActorSystem},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, runID, err := s.expandItem(tc.ctx, assignmentID, "扫描 http://a.test", "", nil, 0, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page, err := s.Audit.List(context.Background(), audit.Filter{TargetKind: "task", TargetID: taskID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if page.Total != 1 || len(page.Items) != 1 {
+				t.Fatalf("应落一条建任务的审计，得 %d 条", page.Total)
+			}
+			e := page.Items[0]
+			var meta map[string]string
+			if err := json.Unmarshal(e.Metadata, &meta); err != nil {
+				t.Fatalf("详情不是合法 JSON: %v (%s)", err, e.Metadata)
+			}
+			if e.Action != audit.ActionTaskCreate || e.Actor != tc.want {
+				t.Fatalf("审计内容不符: %+v", e)
+			}
+			if meta[audit.GoalPreviewKey] != "扫描 http://a.test" || meta["agent_run_id"] != runID {
+				t.Fatalf("详情应记目标预览与排下的运行，得 %v", meta)
+			}
+		})
+	}
 }

@@ -1,6 +1,5 @@
 import { createColumnHelper } from '@tanstack/react-table'
 import type { ModelCallSummary } from '@/api/types'
-import { Badge } from '@/components/ui/Badge'
 import { TokenPair } from '@/components/TokenPair'
 import { agentAccent, agentLabel } from '@/lib/agentColor'
 import { clockTime, dateOnly, fullTime, humanDuration } from '@/lib/format'
@@ -52,9 +51,9 @@ export function buildModelCallColumns(showProvider: boolean) {
       cell: (ctx) => {
         const iso = ctx.getValue()
         return (
-          <span className="flex flex-col gap-px whitespace-nowrap font-mono text-xs text-text" title={fullTime(iso)}>
+          <span className="flex flex-col gap-px whitespace-nowrap text-xs tabular-nums text-text" title={fullTime(iso)}>
             <span>{dateOnly(iso) || '—'}</span>
-            <em className="block text-xs font-normal not-italic text-text-tertiary">{clockTime(iso)}</em>
+            <span className="block text-xs text-text-tertiary">{clockTime(iso)}</span>
           </span>
         )
       },
@@ -65,7 +64,7 @@ export function buildModelCallColumns(showProvider: boolean) {
       cell: (ctx) => {
         const role = ctx.getValue()
         const { accent } = agentAccent(role)
-        return <Badge color={accent}>{agentLabel(role) || role || '—'}</Badge>
+        return <span className="text-xs" style={{ color: accent }}>{agentLabel(role) || role || '—'}</span>
       },
     }),
     columnHelper.accessor('model', {
@@ -76,16 +75,16 @@ export function buildModelCallColumns(showProvider: boolean) {
         return (
           <span className="overflow-hidden" title={`${v.model} · ${v.provider}`}>
             <span className="block truncate font-mono text-sm" title={v.model || undefined}>{v.model || '—'}</span>
-            {showProvider && <em className="block truncate text-xs font-normal not-italic text-text-tertiary">{v.provider}</em>}
+            {showProvider && <span className="block truncate text-xs text-text-tertiary">{v.provider}</span>}
           </span>
         )
       },
     }),
     columnHelper.display({
       id: 'tokens',
-      header: 'Tokens',
+      header: 'Token',
       size: 120,
-      // 数值列：与任务列表的 Tokens 列同靠右（此前这里靠左、任务列表靠右，同一列数据两种对齐）
+      // 数值列：与任务列表里的 Token 同靠右（在那边它排在「进度」列的第二行；此前这里靠左、任务列表靠右，同一列数据两种对齐）
       meta: { align: 'right' },
       cell: (ctx) => {
         const v = ctx.row.original
@@ -103,7 +102,7 @@ export function buildModelCallColumns(showProvider: boolean) {
       header: '响应耗时',
       size: 136,
       // 不按数值列靠右：这一列由状态点打头，各行的点竖着对成一列才扫得出来；靠右会按耗时长短把点冲散
-      meta: { headerTitle: '模型响应耗时。流式另显首字延迟（TTFT）与输出速率（token/秒）；异常态（失败/截断/内容过滤）内联显示在此列' },
+      meta: { headerTitle: '模型响应耗时。流式另显首字延迟（TTFT）与输出速率（Token/秒）；异常态（失败/截断/内容过滤）内联显示在此列' },
       cell: (ctx) => {
         const v = ctx.row.original
         const status = modelCallStatus(v)
@@ -114,17 +113,17 @@ export function buildModelCallColumns(showProvider: boolean) {
         return (
           <span className="flex flex-col gap-px whitespace-nowrap text-sm">
             <span className="flex items-center gap-1.5">
-              <i className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${dot}`} />
+              <i aria-hidden className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${dot}`} />
               <span className="tabular-nums">{humanDuration(v.latency_ms)}</span>
               {status?.level !== 'critical' && throughputLabel(v) && (
-                <em className="text-xs font-normal not-italic text-text-tertiary">{throughputLabel(v)}</em>
+                <span className="text-xs text-text-tertiary">{throughputLabel(v)}</span>
               )}
             </span>
             {status && (
-              <em className={`block truncate text-xs font-normal not-italic ${statusColor}`} title={status.detail}>
+              <span className={`block truncate text-xs ${statusColor}`} title={status.detail}>
                 {status.label}
                 {v.error_message ? ` · ${v.error_message}` : ''}
-              </em>
+              </span>
             )}
           </span>
         )

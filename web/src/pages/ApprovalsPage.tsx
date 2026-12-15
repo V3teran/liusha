@@ -112,24 +112,25 @@ export function ApprovalsPage() {
           </>
         )}
       </FilterBar>
+      {/* 内容列限宽、靠左（与页头、筛选栏同一条左缘）；加载、出错、空态直接占满滚动区，在整页里居中 */}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-4xl flex-col gap-3 px-6 py-6">
-          {q.isLoading ? (
-            <LoadingState className="py-12" />
-          ) : q.isError ? (
-            <ErrorState message={errorText(q.error, '读取审批失败')} onRetry={() => void q.refetch()} />
-          ) : items.length === 0 ? (
-            <EmptyState
-              kind="empty"
-              noun={tab === 'pending' ? '待批准的审批' : '审批'}
-              hint={
-                taskId
-                  ? '这个任务下没有符合条件的审批。'
-                  : '比中审批规则的操作会停下，在这里等你批准。'
-              }
-            />
-          ) : (
-            items.map((a) => (
+        {q.isLoading ? (
+          <LoadingState />
+        ) : q.isError ? (
+          <ErrorState message={errorText(q.error, '读取审批失败')} onRetry={() => void q.refetch()} />
+        ) : items.length === 0 ? (
+          <EmptyState
+            kind="empty"
+            noun={tab === 'pending' ? '待批准的审批' : '审批'}
+            hint={
+              taskId
+                ? '这个任务下没有符合条件的审批。'
+                : '比中审批规则的操作会停下，在这里等你批准。'
+            }
+          />
+        ) : (
+          <div className="flex max-w-4xl flex-col gap-3 px-6 py-4">
+            {items.map((a) => (
               <ApprovalRow
                 key={a.id}
                 approval={a}
@@ -137,9 +138,9 @@ export function ApprovalsPage() {
                 checked={checked.has(a.id)}
                 onCheck={(on) => toggle(a.id, on)}
               />
-            ))
-          )}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )

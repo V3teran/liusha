@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { AlertTriangle, CheckCircle2, HelpCircle, XCircle, type LucideIcon } from 'lucide-react'
 import type { HealthState, OverviewHealth } from '@/api/overview'
-import { humanBytes, relativeTime } from '@/lib/format'
+import { humanBytes, relativeTime, shortDuration } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { shortInstance } from '@/features/logs/LogRow'
 import { Phrases } from './Phrases'
@@ -39,9 +39,9 @@ interface Item {
   rows?: Row[]
 }
 
-/** 往返延迟：同处内网常在 1 毫秒以内。 */
+/** 往返延迟：同处内网常在 1 毫秒以内，不到 1 毫秒如实写 <1ms。 */
 function latency(ms: number): string {
-  return `延迟 ${ms < 1 ? '<1' : Math.round(ms)} ms`
+  return `延迟 ${ms < 1 ? '<1ms' : shortDuration(ms)}`
 }
 
 type RunnerInstance = OverviewHealth['runner']['instances'][number]

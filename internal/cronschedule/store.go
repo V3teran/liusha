@@ -144,17 +144,15 @@ func (s *Store) SetEnabled(ctx context.Context, id string, enabled bool) (Schedu
 	return c, nil
 }
 
-// Delete 删除定时模板。已触发的批次与其任务保留（assignment.schedule_id 外键 ON DELETE
-// SET NULL），只是不再标为定时触发。不存在的 id 包装 pgx.ErrNoRows。
-func (s *Store) Delete(ctx context.Context, id string) error {
-	tag, err := s.pool.Exec(ctx, "DELETE FROM cron_schedule WHERE id=$1", id)
-	if err != nil {
-		return fmt.Errorf("delete cron_schedule %s: %w", id, err)
+// Delete 删除定时模板，返回被删的模板（行已经不在了，操作审计靠它说清删的是哪一个）。
+// 已触发的批次与其任务保留（assignment.schedule_id 外键 ON DELETE SET NULL），只是不再标为
+// 定时触发。不存在的 id 包装 pgx.ErrNoRows。
+func (s *Store) Delete(ctx context.Context, id string) (Schedule, error) {
+	var c Schedule
+	if err := scan(s.pool.QueryRow(ctx, "DELETE FROM cron_schedule WHERE id=$1 RETURNING "+colsSelect, id), &c); err != nil {
+		return Schedule{}, fmt.Errorf("delete cron_schedule %s: %w", id, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("delete cron_schedule %s: %w", id, pgx.ErrNoRows)
-	}
-	return nil
+	return c, nil
 }
 
 // ListDue 返回到点（enabled 且 next_run_at <= now）的定时模板，按 next_run_at 升序

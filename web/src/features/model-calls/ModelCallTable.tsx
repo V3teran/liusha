@@ -15,14 +15,14 @@ interface ModelCallTableProps {
 export function ModelCallTable({ rows, loading, hasFilter, showProvider, meta, onRowClick }: ModelCallTableProps) {
   return (
     <DataTable
-      ariaLabel="LLM 调用列表"
+      ariaLabel="模型调用列表"
       rows={rows}
       columns={buildModelCallColumns(showProvider) as never}
       stickyHeader
       loading={loading}
       hasFilter={hasFilter}
-      emptyNoun="LLM 调用记录"
-      emptyHint="任务运行和对话中的每次 LLM 调用都会记录在这里。"
+      emptyNoun="模型调用记录"
+      emptyHint="任务运行和对话中的每次模型调用都会记录在这里。"
       meta={meta as never}
       getRowId={(row) => String(row.id)}
       onRowClick={onRowClick}

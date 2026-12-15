@@ -6,19 +6,30 @@
 // 列表一起给出，页面据此渲染表单）、服务地址（有公共地址的协议留空即用缺省）、代理（连不上的
 // 服务经它访问）、密钥（加密落库，与模型密钥同一套机制；前端直填的明文只在本次请求内持有，响应
 // 里只给有没有设置与尾号）。runner 每轮运行开始时按当下的配置装配，保存即在下一轮运行生效。
+//
+// 操作审计：新建、修改、删除与调整先后顺序成功后各落一条（Deps.OpAudit），详情里只有协议、地址、
+// 代理、启用状态与密钥的情形，密钥本身与它的尾号不进审计。
+//
+// 已存的密钥只属于它原来那家服务：修改时换了协议、主机或端口而没有重填密钥，不沿用（400）；
+// 测试一个已保存的服务时同理，表单的地址须与已存的同源（llmconfig.StoredKeyError）——否则带着
+// 密钥的请求会发往另一家。
 
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/V3teran/liusha/internal/audit"
+	"github.com/V3teran/liusha/internal/llmconfig"
 	"github.com/V3teran/liusha/internal/search"
 )
 
@@ -28,7 +39,7 @@ type SearchServicesAPI interface {
 	Get(ctx context.Context, id string) (search.Record, error)
 	Create(ctx context.Context, p search.Params) (search.Record, error)
 	Update(ctx context.Context, id string, p search.Params) (search.Record, error)
-	Delete(ctx context.Context, id string) error
+	Delete(ctx context.Context, id string) (search.Record, error)
 	Reorder(ctx context.Context, ids []string) error
 	AnyEnabled(ctx context.Context, t search.Target) (bool, error)
 }
@@ -61,12 +72,12 @@ func registerSearchServiceRoutes(r gin.IRouter, d Deps) {
 		return
 	}
 	r.GET("/search-services", listSearchServicesHandler(d.SearchServices))
-	r.DELETE("/search-services/:id", uuidID, deleteSearchServiceHandler(d.SearchServices))
-	r.PUT("/search-services/order", reorderSearchServicesHandler(d.SearchServices))
+	r.DELETE("/search-services/:id", uuidID, deleteSearchServiceHandler(d.SearchServices, d.OpAudit))
+	r.PUT("/search-services/order", reorderSearchServicesHandler(d.SearchServices, d.OpAudit))
 	// 保存路径必须能加密明文密钥才开
 	if d.KeyEncrypter != nil {
-		r.POST("/search-services", createSearchServiceHandler(d.SearchServices, d.KeyEncrypter))
-		r.PUT("/search-services/:id", uuidID, updateSearchServiceHandler(d.SearchServices, d.KeyEncrypter))
+		r.POST("/search-services", createSearchServiceHandler(d.SearchServices, d.KeyEncrypter, d.OpAudit))
+		r.PUT("/search-services/:id", uuidID, updateSearchServiceHandler(d.SearchServices, d.KeyEncrypter, d.OpAudit))
 	}
 	if d.KeyDecrypter != nil {
 		r.POST("/search-services/diagnose", diagnoseSearchServiceHandler(d.SearchServices, d.KeyDecrypter))
@@ -91,7 +102,7 @@ func listSearchServicesHandler(api SearchServicesAPI) gin.HandlerFunc {
 }
 
 // createSearchServiceHandler 处理 POST /search-services：新建一个搜索服务，排在最后。
-func createSearchServiceHandler(api SearchServicesAPI, enc KeyEncrypter) gin.HandlerFunc {
+func createSearchServiceHandler(api SearchServicesAPI, enc KeyEncrypter, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b searchServiceBody
 		if err := c.ShouldBindJSON(&b); err != nil {
@@ -111,12 +122,14 @@ func createSearchServiceHandler(api SearchServicesAPI, enc KeyEncrypter) gin.Han
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionSearchServiceSet, "search_service", rec.ID,
+			searchServiceAuditMeta(rec, keyStateOf(key != "", false, rec.HasKey())))
 		c.JSON(http.StatusCreated, gin.H{"service": searchServiceJSON(rec)})
 	}
 }
 
 // updateSearchServiceHandler 处理 PUT /search-services/:id：修改一个搜索服务（顺序不在这里改）。
-func updateSearchServiceHandler(api SearchServicesAPI, enc KeyEncrypter) gin.HandlerFunc {
+func updateSearchServiceHandler(api SearchServicesAPI, enc KeyEncrypter, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b searchServiceBody
 		if err := c.ShouldBindJSON(&b); err != nil {
@@ -134,8 +147,16 @@ func updateSearchServiceHandler(api SearchServicesAPI, enc KeyEncrypter) gin.Han
 			return
 		}
 		key := strings.TrimSpace(b.APIKey)
-		// 已存的密钥属于原来那家服务：换了协议而没有重填，就不能把它带去新的服务
-		keepable := !b.ClearAPIKey && prev.HasKey() && search.Protocol(strings.TrimSpace(b.Protocol)) == prev.Protocol
+		protocol := search.Protocol(strings.TrimSpace(b.Protocol))
+		// 已存的密钥只属于它原来那家服务：换了协议，或同协议换了主机、端口，而没有重填，就不能
+		// 把它带过去
+		keepable := !b.ClearAPIKey && prev.HasKey() && prev.Protocol == protocol
+		if key == "" && keepable {
+			if err := llmconfig.StoredKeyError(prev.Endpoint, serviceEndpoint(protocol, b.Endpoint)); err != nil {
+				respondErr(c, http.StatusBadRequest, err)
+				return
+			}
+		}
 		p, ok := searchServiceParams(c, b, key != "" || keepable)
 		if !ok {
 			return
@@ -159,14 +180,16 @@ func updateSearchServiceHandler(api SearchServicesAPI, enc KeyEncrypter) gin.Han
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionSearchServiceSet, "search_service", rec.ID,
+			searchServiceAuditMeta(rec, keyStateOf(key != "", prev.HasKey(), rec.HasKey())))
 		c.JSON(http.StatusOK, gin.H{"service": searchServiceJSON(rec)})
 	}
 }
 
 // deleteSearchServiceHandler 处理 DELETE /search-services/:id。
-func deleteSearchServiceHandler(api SearchServicesAPI) gin.HandlerFunc {
+func deleteSearchServiceHandler(api SearchServicesAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		err := api.Delete(c.Request.Context(), c.Param("id"))
+		deleted, err := api.Delete(c.Request.Context(), c.Param("id"))
 		if errors.Is(err, search.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 			return
@@ -175,14 +198,15 @@ func deleteSearchServiceHandler(api SearchServicesAPI) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionSearchServiceDelete, "search_service", deleted.ID, searchServiceAuditMeta(deleted, ""))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
 }
 
 // reorderSearchServicesHandler 处理 PUT /search-services/order {ids}：ids 是全部搜索服务的新顺序
 // （各检索对象的都在；页面只调整一组时其余原样列出）。没有恰好列出全部服务（列表在别处被改过）
-// → 409，页面刷新后再排。
-func reorderSearchServicesHandler(api SearchServicesAPI) gin.HandlerFunc {
+// → 409，页面刷新后再排。顺序变了才落操作审计，详情是新的顺序。
+func reorderSearchServicesHandler(api SearchServicesAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b struct {
 			IDs []string `json:"ids"`
@@ -197,7 +221,15 @@ func reorderSearchServicesHandler(api SearchServicesAPI) gin.HandlerFunc {
 				return
 			}
 		}
-		err := api.Reorder(c.Request.Context(), b.IDs)
+		ctx := c.Request.Context()
+		current, err := api.List(ctx)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		// 有没有变按排之前的顺序判断；审计等排成了再落
+		reordered := !sameOrder(current, b.IDs)
+		err = api.Reorder(ctx, b.IDs)
 		if errors.Is(err, search.ErrOrderMismatch) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
@@ -206,8 +238,43 @@ func reorderSearchServicesHandler(api SearchServicesAPI) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		if reordered {
+			appendOpAudit(c, aud, audit.ActionSearchServiceReorder, "search_service", targetAll, gin.H{"order": searchOrderMeta(current, b.IDs)})
+		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
+}
+
+// sameOrder 报告服务按位置排起来之后是不是恰好这个顺序。
+func sameOrder(current []search.Record, ids []string) bool {
+	if len(current) != len(ids) {
+		return false
+	}
+	byPos := slices.Clone(current)
+	slices.SortFunc(byPos, func(a, b search.Record) int { return cmp.Compare(a.Position, b.Position) })
+	for i, r := range byPos {
+		if r.ID != ids[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// searchOrderMeta 是新的顺序在审计详情里的写法：逐个列出协议与地址（按新顺序；编号在审计页的
+// 行内认不出是哪个服务）。
+func searchOrderMeta(current []search.Record, ids []string) []gin.H {
+	byID := make(map[string]search.Record, len(current))
+	for _, r := range current {
+		byID[r.ID] = r
+	}
+	order := make([]gin.H, 0, len(ids))
+	for _, id := range ids {
+		r := byID[id]
+		item := gin.H{"protocol": string(r.Protocol)}
+		putURL(item, "endpoint", r.Endpoint)
+		order = append(order, item)
+	}
+	return order
 }
 
 // diagnoseSearchServiceHandler 处理 POST /search-services/diagnose：按表单当前值实测一次检索（不落库）。
@@ -241,6 +308,12 @@ func diagnoseSearchServiceHandler(api SearchServicesAPI, dec KeyDecrypter) gin.H
 				return
 			}
 			if prev.HasKey() && prev.Protocol == protocol { // 已存的密钥只发给它原来那家服务
+				// 「那家服务」按同源认（协议、主机、端口都相同）：换了协议本来就换了一家（上面已挡），
+				// 同协议换了主机或端口也一样
+				if err := llmconfig.StoredKeyError(prev.Endpoint, serviceEndpoint(protocol, b.Endpoint)); err != nil {
+					respondErr(c, http.StatusBadRequest, err)
+					return
+				}
 				if key, err = dec.Decrypt(prev.EncryptedAPIKey); err != nil {
 					respondErr(c, http.StatusInternalServerError, errors.New("已存的密钥解不开，请重新填写"))
 					return
@@ -289,6 +362,18 @@ func failureKind(k search.FailureKind) string {
 	return "unavailable"
 }
 
+// serviceEndpoint 是一个搜索服务这次要用的地址：表单没填即协议的公共地址（与校验落定的同一个值）。
+// 判断已存的密钥能不能带到这个地址时用它比。
+func serviceEndpoint(protocol search.Protocol, endpoint string) string {
+	if endpoint = strings.TrimSpace(endpoint); endpoint != "" {
+		return endpoint
+	}
+	if spec, ok := protocol.Spec(); ok {
+		return spec.DefaultEndpoint
+	}
+	return ""
+}
+
 // searchServiceParams 校验表单并组出入参（密钥另由调用方处理）。不合法时已写 400，返回 ok=false。
 func searchServiceParams(c *gin.Context, b searchServiceBody, hasKey bool) (search.Params, bool) {
 	cfg, err := search.Validate(search.Config{
@@ -314,6 +399,18 @@ func sealKey(c *gin.Context, enc KeyEncrypter, key string, p *search.Params) boo
 	}
 	p.EncryptedAPIKey, p.APIKeyLast4 = sealed, keyLast4(key)
 	return true
+}
+
+// searchServiceAuditMeta 是搜索服务的写操作进审计详情的内容：协议、服务地址、代理、启没启用、
+// 密钥的情形。keyState 为空表示这次操作不涉及密钥的去留（删除：那一行连同密钥一起没了）。
+func searchServiceAuditMeta(r search.Record, keyState string) gin.H {
+	meta := gin.H{"protocol": string(r.Protocol), "enabled": r.Enabled}
+	putURL(meta, "endpoint", r.Endpoint)
+	putURL(meta, "proxy", r.Proxy)
+	if keyState != "" {
+		meta["key_state"] = keyState
+	}
+	return meta
 }
 
 // searchServiceJSON 是搜索服务响应的单一序列化点。绝不回显明文或密文。

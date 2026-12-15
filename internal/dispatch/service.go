@@ -89,7 +89,7 @@ type Service struct {
 	Tasks         *task.Store
 	AgentRuns     *agentrun.Store
 	Enq           *worker.Client
-	Audit         *audit.Store        // 建任务写 task.create 审计事件；nil 跳过
+	Audit         *audit.Store        // 建任务、对话里追加要求落操作审计（见 auditTask）；nil 跳过
 	Conversations *conversation.Store // 每个任务绑定一个会话：下发入口建会话并落用户 brief
 	Schedules     *cronschedule.Store // 任务模块「定时执行」：CreateSchedule 建模板
 
@@ -268,24 +268,24 @@ func (s *Service) DispatchAssignment(ctx context.Context, b httpapi.Batch) (stri
 
 // CreateSchedule 满足 httpapi.TaskDispatchAPI：定时执行——只建 cron_schedule 模板
 // （含批次名/描述与目标清单），不立即执行；到点由 Scheduler 克隆 assignment 展开
-// （见 Scheduler.fireOne）。cron 表达式当场校验（cronschedule.NextRun）。
-func (s *Service) CreateSchedule(ctx context.Context, b httpapi.Batch, cronExpr string) (string, time.Time, error) {
+// （见 Scheduler.fireOne）。cron 表达式当场校验（cronschedule.NextRun）。返回建好的模板。
+func (s *Service) CreateSchedule(ctx context.Context, b httpapi.Batch, cronExpr string) (cronschedule.Schedule, error) {
 	briefs := b.Briefs
 	if err := validateBriefs(briefs); err != nil {
-		return "", time.Time{}, err
+		return cronschedule.Schedule{}, err
 	}
 	constraints, err := constraint.NormalizeBatch(b.Constraints)
 	if err != nil {
-		return "", time.Time{}, err
+		return cronschedule.Schedule{}, err
 	}
 	// 模板创建时就校验：不许创建到点必败的模板（LLM 未配置时每次触发都失败）。
 	if err := s.requireLLMReady(ctx); err != nil {
-		return "", time.Time{}, err
+		return cronschedule.Schedule{}, err
 	}
 	// 模板引用活场景：没指定就记下此刻的缺省场景（缺省不可用即无场景），到点按它当时的内容快照。
 	scenarioCode, err := s.resolveScenarioCode(ctx, b.Scenario)
 	if err != nil {
-		return "", time.Time{}, err
+		return cronschedule.Schedule{}, err
 	}
 	items := make([]cronschedule.Item, 0, len(briefs))
 	for _, brief := range briefs {
@@ -300,7 +300,7 @@ func (s *Service) CreateSchedule(ctx context.Context, b httpapi.Batch, cronExpr 
 		Constraints: constraints,
 	})
 	if err != nil {
-		return "", time.Time{}, err
+		return cronschedule.Schedule{}, err
 	}
 	next := time.Time{}
 	if sched.NextRunAt != nil {
@@ -311,7 +311,7 @@ func (s *Service) CreateSchedule(ctx context.Context, b httpapi.Batch, cronExpr 
 		Int("task_count", len(briefs)).
 		Time("next_run_at", next).
 		Msg("定时下发模板已创建")
-	return sched.ID, next, nil
+	return sched, nil
 }
 
 // appendTaskStatus 落一条任务生命周期状态节点并广播 SSE（迁移写者共用；
@@ -391,28 +391,32 @@ func (s *Service) expandItem(ctx context.Context, assignmentID, brief, conversat
 		return "", "", err
 	}
 
-	// task 创建成功 → 审计事件。metadata 记目标前 200 字便于事后查（完整目标在 task.goal 列）。
-	if s.Audit != nil {
-		meta, _ := json.Marshal(map[string]string{"goal_preview": textx.TruncateRunes(goal, 200, "…"), "agent_run_id": tid})
-		// 操作者由认证层写入 request context（HTTP 下发 → user:名）；cron 等系统
-		// 路径无操作者 → system。如实区分"谁"发起，而非统一静态标签。
-		actor := audit.ActorSystem
-		if a, ok := audit.ActorFromContext(ctx); ok {
-			actor = a
-		}
-		if _, err := s.Audit.Append(ctx, audit.Event{
-			Actor:      actor,
-			Action:     audit.ActionTaskCreate,
-			TargetKind: "task",
-			TargetID:   tk.ID,
-			Metadata:   meta,
-		}); err != nil {
-			// best-effort：审计失败不阻塞业务返回，但记 Warn 留可见痕迹
-			auditLog.Warn().Err(err).Str("action", string(audit.ActionTaskCreate)).Str("target", tk.ID).Msg("task 创建审计写入失败（不阻塞业务）")
-		}
-	}
+	// task 创建成功 → 审计事件。metadata 记目标预览便于事后查（完整目标在 task.goal 列）。
+	s.auditTask(ctx, audit.ActionTaskCreate, tk.ID, map[string]any{audit.GoalPreviewKey: audit.Preview(goal), "agent_run_id": tid})
 
 	return tk.ID, tid, nil
+}
+
+// auditTask 落一条任务上的操作审计（建任务、对话里追加要求）。操作者取自上下文：HTTP 层与
+// 对话消息的异步分发都带着认证层写入的操作者（user:名），定时下发等系统路径没有操作者 → system，
+// 如实区分「谁」发起而不是统一贴静态标签。best-effort：审计失败不阻塞业务，但记 Warn 留可见痕迹。
+func (s *Service) auditTask(ctx context.Context, action, taskID string, meta map[string]any) {
+	if s.Audit == nil {
+		return
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		auditLog.Warn().Err(err).Str("action", action).Str("target", taskID).Msg("任务审计详情序列化失败")
+		return
+	}
+	actor := audit.ActorSystem
+	if a, ok := audit.ActorFromContext(ctx); ok {
+		actor = a
+	}
+	event := audit.Event{Actor: actor, Action: action, TargetKind: "task", TargetID: taskID, Metadata: raw}
+	if _, err := s.Audit.Append(ctx, event); err != nil {
+		auditLog.Warn().Err(err).Str("action", action).Str("target", taskID).Msg("任务审计写入失败（不阻塞业务）")
+	}
 }
 
 // enqueuePlannerRun 建 planner agent run 并入队——首跑（expandItem）、继续（ResumeTask）与
@@ -535,12 +539,14 @@ func (s *Service) StopTask(ctx context.Context, taskID string) error {
 // 「先停后删」的服务端把关——返回 httpapi.ErrConversationTaskActive → handler 映射 409。
 // 防「删了会话、任务脱缰后台跑、UI 再停不掉、还在烧 token」的孤儿：不变量在服务端守，不靠前端；
 // 判定与删除同事务、与续接串行（见 conversation.Store.DeleteConversation）。
-func (s *Service) DeleteConversation(ctx context.Context, conversationID string) error {
-	if err := s.Conversations.DeleteConversation(ctx, conversationID); err != nil {
+// 返回被删的对话（标题、关联的任务）：行已经不在了，操作审计靠它说清删的是哪一个。
+func (s *Service) DeleteConversation(ctx context.Context, conversationID string) (conversation.Conversation, error) {
+	deleted, err := s.Conversations.DeleteConversation(ctx, conversationID)
+	if err != nil {
 		if errors.Is(err, conversation.ErrTaskActive) {
-			return httpapi.ErrConversationTaskActive
+			return conversation.Conversation{}, httpapi.ErrConversationTaskActive
 		}
-		return err
+		return conversation.Conversation{}, err
 	}
 	// 会话删除收口：暂存区附件随会话消失（从未随消息下发的中转件没有存在意义）。
 	// best-effort——删除失败不回滚会话删除，仅留 Warn 痕迹。
@@ -549,7 +555,7 @@ func (s *Service) DeleteConversation(ctx context.Context, conversationID string)
 			chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("清理会话暂存附件失败")
 		}
 	}
-	return nil
+	return deleted, nil
 }
 
 // dispatchAnswerTimeout 是异步分发的总预算：意图分类（秒级）+ 一次完整回答生成。
@@ -588,17 +594,31 @@ func (s *Service) HandleMessage(ctx context.Context, conversationID, content str
 	if err := s.Publisher.PublishMessage(ctx, conversationID, msg); err != nil {
 		chatLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("人的消息广播失败（已落库，刷新可见）")
 	}
-	go s.dispatchFollowUp(conversationID, fetched.TaskID, content, attachments, msg.Seq, msg.CreatedAt, sc) //nolint:gosec // G118：分发独立于请求生命周期
+	// 异步分发脱离请求生命周期：操作者（认证层写在请求上下文里）要显式带过去，
+	// 分发里建任务、追加要求的审计才记得是谁做的
+	actor, _ := audit.ActorFromContext(ctx)
+	go s.dispatchFollowUp(conversationID, fetched.TaskID, content, attachments, msg.Seq, msg.CreatedAt, sc, actor) //nolint:gosec // G118：分发独立于请求生命周期
 	return "accepted", nil
 }
 
-// dispatchFollowUp 追加消息的异步分发：意图闸 → 分流。detached ctx，
-// 独立于请求生命周期（请求 ctx 会随响应返回被取消，不能用于 LLM/落库）。
+// followUpContext 是对话消息异步分发的上下文：独立于请求生命周期（请求 ctx 随响应返回被取消，
+// 不能用于 LLM / 落库），但操作者要带进来——分发里建任务、追加要求的审计靠它记下是谁。
+// 请求上下文里没有账号（actor 为空）就不带，下游照「没有操作者」处理。
+func followUpContext(conversationID, actor string) (context.Context, context.CancelFunc) {
+	ctx := withConversation(context.Background(), conversationID)
+	if actor != "" {
+		ctx = audit.WithActor(ctx, actor)
+	}
+	return context.WithTimeout(ctx, dispatchAnswerTimeout)
+}
+
+// dispatchFollowUp 追加消息的异步分发：意图闸 → 分流。
 // attachments 随消息元数据已落库；分流到这里只决定它们的去向——
 // qa/chat 内联小文本进回答 prompt，action 随下发 / 追加要求收口进任务 inbox。
 // sentAt 是这条消息落库的时刻：追加要求时据此判「人是不是在消息之后停了任务」（见 appendRequirement）。
-func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attachments []attachment.Ref, userMsgSeq int64, sentAt time.Time, sc *task.Scenario) {
-	ctx, cancel := context.WithTimeout(withConversation(context.Background(), conversationID), dispatchAnswerTimeout)
+// actor 是发这条消息的操作者（见 followUpContext）。
+func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attachments []attachment.Ref, userMsgSeq int64, sentAt time.Time, sc *task.Scenario, actor string) {
+	ctx, cancel := followUpContext(conversationID, actor)
 	defer cancel()
 
 	// 纯附件消息先折算再分类——空文本分类是噪音输入，且必须与 StartChatTask

@@ -4,6 +4,9 @@
 // 路由段即分组取值。生效值 = 出厂默认（代码 + config.yaml 部署值）叠加用户自定义；
 // 写入只记录用户改动的字段。读写一律经 settingstore（读走三级缓存，写后广播失效：
 // runner 下次现读即新值，proxy 收到 proxy_filter 失效后热换过滤链）。
+//
+// 操作审计：修改与恢复出厂成功后各落一条（Deps.OpAudit），详情是各字段写入前后的值；生效值没变
+// 的写入不算发生过的操作，不落。
 package httpapi
 
 import (
@@ -13,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/override"
 	"github.com/V3teran/liusha/internal/settingstore"
 )
@@ -47,7 +51,7 @@ func getSettingsHandler(api SettingsAPI) gin.HandlerFunc {
 
 // patchSettingsHandler 处理 PATCH /settings/:group。请求体只含改动的字段：数值提交新值，
 // 名单提交 {on, off}。与出厂默认相同的字段不算自定义；整组校验通过才写入。
-func patchSettingsHandler(api SettingsAPI) gin.HandlerFunc {
+func patchSettingsHandler(api SettingsAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		g, ok := settingGroup(c)
 		if !ok {
@@ -62,17 +66,29 @@ func patchSettingsHandler(api SettingsAPI) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "没有要修改的字段"})
 			return
 		}
-		if err := api.Patch(c.Request.Context(), g, changes); err != nil {
+		ctx := c.Request.Context()
+		before, err := api.Detail(ctx, g)
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		respondSettings(c, api, g)
+		if err := api.Patch(ctx, g, changes); err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		after, err := api.Detail(ctx, g)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		auditChanges(c, aud, audit.ActionSettingsSet, "settings", string(g), before.Values, after.Values)
+		c.JSON(http.StatusOK, after)
 	}
 }
 
 // resetSettingsHandler 处理 DELETE /settings/:group/overrides[/:field]：恢复出厂默认
 // （不带字段 = 整组）。
-func resetSettingsHandler(api SettingsAPI) gin.HandlerFunc {
+func resetSettingsHandler(api SettingsAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		g, ok := settingGroup(c)
 		if !ok {
@@ -82,11 +98,23 @@ func resetSettingsHandler(api SettingsAPI) gin.HandlerFunc {
 		if f := c.Param("field"); f != "" {
 			fields = append(fields, f)
 		}
-		if err := api.Reset(c.Request.Context(), g, fields...); err != nil {
+		ctx := c.Request.Context()
+		before, err := api.Detail(ctx, g)
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		respondSettings(c, api, g)
+		if err := api.Reset(ctx, g, fields...); err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		after, err := api.Detail(ctx, g)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		auditChanges(c, aud, audit.ActionSettingsReset, "settings", string(g), before.Values, after.Values)
+		c.JSON(http.StatusOK, after)
 	}
 }
 

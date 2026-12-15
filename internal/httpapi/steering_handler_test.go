@@ -20,11 +20,13 @@ const (
 )
 
 // fakeSteering 是 TaskSteeringAPI 的替身：missingID 按真实实现包装 pgx.ErrNoRows / ErrActionNotFound，
-// err 非空时所有操作返回它；记录最后一次调用的参数。
+// err 非空时所有操作返回它；unchanged 置真时调整目标报告「内容与原来一样、什么都没做」；
+// 记录最后一次调用的参数。
 type fakeSteering struct {
-	err      error
-	goal     string
-	assigned struct {
+	err       error
+	unchanged bool
+	goal      string
+	assigned  struct {
 		instruction string
 	}
 	rejectReason string
@@ -37,12 +39,15 @@ func (f *fakeSteering) check(taskID string) error {
 	return f.err
 }
 
-func (f *fakeSteering) AdjustGoal(_ context.Context, taskID, goal string) error {
+func (f *fakeSteering) AdjustGoal(_ context.Context, taskID, goal string) (bool, error) {
 	if err := f.check(taskID); err != nil {
-		return err
+		return false, err
+	}
+	if f.unchanged {
+		return false, nil
 	}
 	f.goal = goal
-	return nil
+	return true, nil
 }
 
 func (f *fakeSteering) AssignAction(_ context.Context, taskID, instruction string) (string, error) {

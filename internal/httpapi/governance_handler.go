@@ -38,19 +38,20 @@ type ConstraintsAPI interface {
 	StandingConstraints(ctx context.Context) ([]constraint.Standing, error)
 	CreateStandingConstraint(ctx context.Context, body string, enabled bool) (constraint.Standing, error)
 	UpdateStandingConstraint(ctx context.Context, id, body string, enabled bool) (constraint.Standing, error)
-	DeleteStandingConstraint(ctx context.Context, id string) error
+	DeleteStandingConstraint(ctx context.Context, id string) (constraint.Standing, error)
 }
 
-// ApprovalRulesAPI 读写审批规则（*configstore.Store 满足）。
+// ApprovalRulesAPI 读写审批规则（*configstore.Store 满足）。删除与恢复返回被删、被恢复的那一条——
+// 审计要记下是哪一条；批量启停返回真正改了启停的规则编号。
 type ApprovalRulesAPI interface {
 	ApprovalRules(ctx context.Context) ([]approval.Rule, error)
 	OperationCatalog() []registry.OperationSpec
 	CreateApprovalRule(ctx context.Context, d approval.RuleDraft) (approval.Rule, error)
 	UpdateApprovalRule(ctx context.Context, id string, d approval.RuleDraft) (approval.Rule, error)
-	DeleteApprovalRule(ctx context.Context, id string) error
-	RestoreApprovalRule(ctx context.Context, id string) error
-	SetApprovalRulesEnabled(ctx context.Context, ids []string, enabled bool) (int, error)
-	DeleteApprovalRules(ctx context.Context, ids []string) (int, error)
+	DeleteApprovalRule(ctx context.Context, id string) (approval.Rule, error)
+	RestoreApprovalRule(ctx context.Context, id string) (approval.Rule, error)
+	SetApprovalRulesEnabled(ctx context.Context, ids []string, enabled bool) ([]approval.Rule, error)
+	DeleteApprovalRules(ctx context.Context, ids []string) ([]approval.Rule, error)
 }
 
 // ApprovalsAPI 读审批（*approval.Store 满足）。
@@ -70,29 +71,29 @@ type GovernanceAPI interface {
 func registerGovernanceRoutes(r gin.IRouter, d Deps) {
 	if d.Constraints != nil {
 		r.GET("/constraints", listConstraintsHandler(d.Constraints))
-		r.POST("/constraints", createConstraintHandler(d.Constraints, d.TaskAudit))
-		r.PUT("/constraints/:id", uuidID, updateConstraintHandler(d.Constraints, d.TaskAudit))
-		r.DELETE("/constraints/:id", uuidID, deleteConstraintHandler(d.Constraints, d.TaskAudit))
+		r.POST("/constraints", createConstraintHandler(d.Constraints, d.OpAudit))
+		r.PUT("/constraints/:id", uuidID, updateConstraintHandler(d.Constraints, d.OpAudit))
+		r.DELETE("/constraints/:id", uuidID, deleteConstraintHandler(d.Constraints, d.OpAudit))
 	}
 	if d.ApprovalRules != nil {
 		r.GET("/approval-rules", listApprovalRulesHandler(d.ApprovalRules))
 		r.GET("/approval-rules/catalog", approvalCatalogHandler(d.ApprovalRules))
-		r.POST("/approval-rules", createApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
-		r.POST("/approval-rules/batch", batchApprovalRulesHandler(d.ApprovalRules, d.TaskAudit))
-		r.PUT("/approval-rules/:id", uuidID, updateApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
-		r.DELETE("/approval-rules/:id", uuidID, deleteApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
-		r.POST("/approval-rules/:id/restore", uuidID, restoreApprovalRuleHandler(d.ApprovalRules, d.TaskAudit))
+		r.POST("/approval-rules", createApprovalRuleHandler(d.ApprovalRules, d.OpAudit))
+		r.POST("/approval-rules/batch", batchApprovalRulesHandler(d.ApprovalRules, d.OpAudit))
+		r.PUT("/approval-rules/:id", uuidID, updateApprovalRuleHandler(d.ApprovalRules, d.OpAudit))
+		r.DELETE("/approval-rules/:id", uuidID, deleteApprovalRuleHandler(d.ApprovalRules, d.OpAudit))
+		r.POST("/approval-rules/:id/restore", uuidID, restoreApprovalRuleHandler(d.ApprovalRules, d.OpAudit))
 	}
 	if d.Approvals != nil {
 		r.GET("/approvals", listApprovalsHandler(d.Approvals))
 		r.GET("/approvals/count", countApprovalsHandler(d.Approvals))
 		r.GET("/approvals/:id", uuidID, getApprovalHandler(d.Approvals))
 		if d.Governance != nil {
-			r.POST("/approvals/:id/decision", uuidID, decideApprovalHandler(d.Approvals, d.Governance, d.TaskAudit))
+			r.POST("/approvals/:id/decision", uuidID, decideApprovalHandler(d.Approvals, d.Governance, d.OpAudit))
 		}
 	}
 	if d.Governance != nil {
-		r.PUT("/assignments/:id/constraints", uuidID, updateBatchConstraintsHandler(d.Governance, d.TaskAudit))
+		r.PUT("/assignments/:id/constraints", uuidID, updateBatchConstraintsHandler(d.Governance, d.OpAudit))
 	}
 }
 
@@ -125,7 +126,7 @@ func listConstraintsHandler(api ConstraintsAPI) gin.HandlerFunc {
 	}
 }
 
-func createConstraintHandler(api ConstraintsAPI, aud TaskAudit) gin.HandlerFunc {
+func createConstraintHandler(api ConstraintsAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b constraintBody
 		if err := c.ShouldBindJSON(&b); err != nil {
@@ -142,7 +143,7 @@ func createConstraintHandler(api ConstraintsAPI, aud TaskAudit) gin.HandlerFunc 
 	}
 }
 
-func updateConstraintHandler(api ConstraintsAPI, aud TaskAudit) gin.HandlerFunc {
+func updateConstraintHandler(api ConstraintsAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b constraintBody
 		if err := c.ShouldBindJSON(&b); err != nil {
@@ -168,18 +169,21 @@ func updateConstraintHandler(api ConstraintsAPI, aud TaskAudit) gin.HandlerFunc 
 	}
 }
 
-func deleteConstraintHandler(api ConstraintsAPI, aud TaskAudit) gin.HandlerFunc {
+func deleteConstraintHandler(api ConstraintsAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
-		if err := api.DeleteStandingConstraint(c.Request.Context(), id); err != nil {
-			if errors.Is(err, constraint.ErrNotFound) {
-				c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-				return
-			}
+		deleted, err := api.DeleteStandingConstraint(c.Request.Context(), id)
+		if errors.Is(err, constraint.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		}
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		appendOpAudit(c, aud, audit.ActionConstraintDelete, "constraint", id, nil)
+		// 行已经不在了，审计是它唯一的痕迹：编号、正文与启停都记下来
+		appendOpAudit(c, aud, audit.ActionConstraintDelete, "constraint", deleted.ID,
+			gin.H{"code": deleted.Code, "body": deleted.Body, "enabled": deleted.Enabled})
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
 }
@@ -218,18 +222,19 @@ func approvalCatalogHandler(api ApprovalRulesAPI) gin.HandlerFunc {
 	}
 }
 
-func restoreApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerFunc {
+func restoreApprovalRuleHandler(api ApprovalRulesAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
-		if err := api.RestoreApprovalRule(c.Request.Context(), id); err != nil {
-			if errors.Is(err, approval.ErrRuleNotFound) {
-				c.JSON(http.StatusNotFound, gin.H{"error": "不是被删除的出厂规则"})
-				return
-			}
+		restored, err := api.RestoreApprovalRule(c.Request.Context(), id)
+		if errors.Is(err, approval.ErrRuleNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "不是被删除的出厂规则"})
+			return
+		}
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		appendOpAudit(c, aud, audit.ActionApprovalRuleSet, "approval_rule", id, gin.H{"restored": true})
+		appendOpAudit(c, aud, audit.ActionApprovalRuleRestore, "approval_rule", id, gin.H{"code": restored.Code, "name": restored.Name})
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
 }
@@ -245,7 +250,7 @@ func listApprovalRulesHandler(api ApprovalRulesAPI) gin.HandlerFunc {
 	}
 }
 
-func createApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerFunc {
+func createApprovalRuleHandler(api ApprovalRulesAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b approvalRuleBody
 		if err := c.ShouldBindJSON(&b); err != nil {
@@ -262,7 +267,7 @@ func createApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerF
 	}
 }
 
-func updateApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerFunc {
+func updateApprovalRuleHandler(api ApprovalRulesAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b approvalRuleBody
 		if err := c.ShouldBindJSON(&b); err != nil {
@@ -288,18 +293,20 @@ func updateApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerF
 	}
 }
 
-func deleteApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerFunc {
+func deleteApprovalRuleHandler(api ApprovalRulesAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
-		if err := api.DeleteApprovalRule(c.Request.Context(), id); err != nil {
-			if errors.Is(err, approval.ErrRuleNotFound) {
-				c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-				return
-			}
+		deleted, err := api.DeleteApprovalRule(c.Request.Context(), id)
+		if errors.Is(err, approval.ErrRuleNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		}
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		appendOpAudit(c, aud, audit.ActionApprovalRuleDelete, "approval_rule", id, nil)
+		// 自建规则删了行就没了，审计是它唯一的痕迹：整条规则的内容都记下来
+		appendOpAudit(c, aud, audit.ActionApprovalRuleDelete, "approval_rule", deleted.ID, ruleAuditMeta(deleted))
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
 }
@@ -308,8 +315,9 @@ func deleteApprovalRuleHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerF
 const maxBatchRules = 200
 
 // batchApprovalRulesHandler 一次启用、停用或删除多条规则：一条语句做完，要么都成、要么都不成；
-// 启用时按改完之后的样子核对合计上限（超了 400，一条都不改）。返回实际改动的条数。
-func batchApprovalRulesHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerFunc {
+// 启用时按改完之后的样子核对合计上限（超了 400，一条都不改）。返回实际改动的条数，审计也只记
+// 真正改了的那些（已经是这个状态的、已被删除的不算）。
+func batchApprovalRulesHandler(api ApprovalRulesAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b struct {
 			IDs    []string `json:"ids"`
@@ -330,31 +338,32 @@ func batchApprovalRulesHandler(api ApprovalRulesAPI, aud TaskAudit) gin.HandlerF
 			}
 		}
 		ctx := c.Request.Context()
-		var (
-			n      int
-			err    error
-			action = audit.ActionApprovalRuleSet
-			meta   gin.H
-		)
 		switch b.Action {
 		case "enable", "disable":
-			n, err = api.SetApprovalRulesEnabled(ctx, b.IDs, b.Action == "enable")
-			meta = gin.H{"enabled": b.Action == "enable", "batch": true}
+			changed, err := api.SetApprovalRulesEnabled(ctx, b.IDs, b.Action == "enable")
+			if err != nil {
+				respondErr(c, http.StatusInternalServerError, err)
+				return
+			}
+			for _, r := range changed {
+				meta := ruleAuditMeta(r)
+				meta["batch"] = true
+				appendOpAudit(c, aud, audit.ActionApprovalRuleSet, "approval_rule", r.ID, meta)
+			}
+			c.JSON(http.StatusOK, gin.H{"affected": len(changed)})
 		case "delete":
-			n, err = api.DeleteApprovalRules(ctx, b.IDs)
-			action, meta = audit.ActionApprovalRuleDelete, gin.H{"batch": true}
+			deleted, err := api.DeleteApprovalRules(ctx, b.IDs)
+			if err != nil {
+				respondErr(c, http.StatusInternalServerError, err)
+				return
+			}
+			for _, r := range deleted {
+				appendOpAudit(c, aud, audit.ActionApprovalRuleDelete, "approval_rule", r.ID, ruleAuditMeta(r))
+			}
+			c.JSON(http.StatusOK, gin.H{"affected": len(deleted)})
 		default:
 			c.JSON(http.StatusBadRequest, gin.H{"error": "action 只能是 enable、disable 或 delete"})
-			return
 		}
-		if err != nil {
-			respondErr(c, http.StatusInternalServerError, err)
-			return
-		}
-		for _, id := range b.IDs {
-			appendOpAudit(c, aud, action, "approval_rule", id, meta)
-		}
-		c.JSON(http.StatusOK, gin.H{"affected": n})
 	}
 }
 
@@ -432,7 +441,7 @@ type decisionBody struct {
 	VetoAction bool   `json:"veto_action"`
 }
 
-func decideApprovalHandler(api ApprovalsAPI, gov GovernanceAPI, aud TaskAudit) gin.HandlerFunc {
+func decideApprovalHandler(api ApprovalsAPI, gov GovernanceAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b decisionBody
 		if err := c.ShouldBindJSON(&b); err != nil {
@@ -491,7 +500,7 @@ func decideApprovalHandler(api ApprovalsAPI, gov GovernanceAPI, aud TaskAudit) g
 
 // ── 批次约束 ─────────────────────────────────────────────────────────
 
-func updateBatchConstraintsHandler(gov GovernanceAPI, aud TaskAudit) gin.HandlerFunc {
+func updateBatchConstraintsHandler(gov GovernanceAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b struct {
 			Constraints string `json:"constraints"`
@@ -512,6 +521,12 @@ func updateBatchConstraintsHandler(gov GovernanceAPI, aud TaskAudit) gin.Handler
 
 // ── 公共 ─────────────────────────────────────────────────────────────
 
+// OpAudit 是操作审计出口（*audit.Store 满足）：控制台里会改动东西的接口在成功后经 appendOpAudit
+// 落一条，详情记什么见各处理器。nil 时不落（单测装配），生产必配。
+type OpAudit interface {
+	Append(ctx context.Context, e audit.Event) (int64, error)
+}
+
 // actorName 是当前操作者在审计与审批记录里的写法。
 func actorName(c *gin.Context) string {
 	if name := c.GetString(ctxAccountName); name != "" {
@@ -521,7 +536,7 @@ func actorName(c *gin.Context) string {
 }
 
 // appendOpAudit 落一条操作审计（写入失败只记日志，不阻塞操作本身）。
-func appendOpAudit(c *gin.Context, aud TaskAudit, action, kind, id string, meta gin.H) {
+func appendOpAudit(c *gin.Context, aud OpAudit, action, kind, id string, meta gin.H) {
 	if aud == nil {
 		return
 	}

@@ -218,7 +218,7 @@ describe('CredentialsPage（列表形态）', () => {
     await screen.findByText(`Cookie: ${PLAINTEXT}`)
 
     await user.click(screen.getByRole('button', { name: /录入/ }))
-    const hostInput = await screen.findByPlaceholderText('目标 host:port')
+    const hostInput = await screen.findByPlaceholderText('主机:端口')
     await user.type(hostInput, 'c.com:9090')
     await user.type(screen.getByPlaceholderText('用户名'), 'bob')
     await user.type(
@@ -270,7 +270,7 @@ describe('CredentialsPage（列表形态）', () => {
     await screen.findByText(`Cookie: ${PLAINTEXT}`)
 
     await user.click(screen.getByRole('button', { name: /录入/ }))
-    await user.type(await screen.findByPlaceholderText('目标 host:port'), 'c.com')
+    await user.type(await screen.findByPlaceholderText('主机:端口'), 'c.com')
     await user.type(screen.getByPlaceholderText('用户名'), 'bob')
     await user.type(screen.getByPlaceholderText('Cookie: PHPSESSID=…（或 [query] token: xxx）'), 'Cookie: x{Enter}')
 

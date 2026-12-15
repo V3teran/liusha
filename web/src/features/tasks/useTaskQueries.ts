@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { createTasks, getTaskDetail, getTaskRun, getTaskUsage, listTasks } from '@/api/tasks'
+import { getTaskDetail, getTaskRun, getTaskUsage, listTasks } from '@/api/tasks'
 import type { TaskFilters } from '@/api/types'
 import { getTaskSettlement } from '@/api/explorationgraph'
 
@@ -74,4 +74,3 @@ export function useTaskSettlement(id: string, live: boolean) {
 
 /** 「新建任务」mutation key（组件内 useMutation 直用 createTasks，此导出供列表失效）。 */
 export const TASK_LIST_KEY = ['tasks', 'list'] as const
-export { createTasks }

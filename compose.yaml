@@ -13,8 +13,10 @@
 # 配置文件与数据都在 LIUSHA_DATA_DIR（缺省 ~/data/liusha）下：配置文件 ${LIUSHA_DATA_DIR}/config.yaml
 # 只读挂成各 liusha 容器的 /data/config.yaml（与单镜像同一位置），编辑宿主上的文件、重启服务生效；
 # 文件不存在时拒绝启动（不让 Docker 在原处建出空目录）。liusha 的数据目录（data_dir）在容器里就是
-# LIUSHA_DATA_DIR 这个宿主路径，workspace / logs / certs 以同一绝对路径挂进需要的容器：
-# 附件清单交给 agent 的路径在 api 与沙盒两侧一致，宿主上直接运行的开发进程也看到同一路径。
+# LIUSHA_DATA_DIR 这个宿主路径，workspace / staging / logs / certs 以同一绝对路径挂进需要的容器：
+# 附件清单交给 agent 的路径在沙盒与宿主上直接运行的开发进程两侧一致。workspace 只挂给沙盒——任务
+# 文件由 api 经沙盒的文件接口读写，api 不碰盘；staging 只挂给 api——任务建立之前上传的附件暂存在
+# 这里，挂在宿主上容器重建不丢，同一台机器上的几份 api 也共用它。
 #
 # .env 由 docker compose 读取，只把各服务需要的变量逐个传进容器。其中不对应配置键的部署变量
 # （数据库密码、宿主端口、镜像）只在这里使用，liusha 不读。
@@ -47,6 +49,7 @@ x-config: &config
 
 x-logs: &logs ${LIUSHA_DATA_DIR:-$HOME/data/liusha}/logs:${LIUSHA_DATA_DIR:-$HOME/data/liusha}/logs
 x-workspace: &workspace ${LIUSHA_DATA_DIR:-$HOME/data/liusha}/workspace:${LIUSHA_DATA_DIR:-$HOME/data/liusha}/workspace
+x-staging: &staging ${LIUSHA_DATA_DIR:-$HOME/data/liusha}/staging:${LIUSHA_DATA_DIR:-$HOME/data/liusha}/staging
 
 x-ready: &ready
   postgres:
@@ -121,7 +124,7 @@ services:
     networks: [default, console]
     volumes:
       - *config
-      - *workspace
+      - *staging
       - *logs
     depends_on: *ready
     healthcheck:

@@ -437,6 +437,8 @@ func (d *probeRun) modelIDs(ctx context.Context, t profileTarget, scheme fwllm.A
 }
 
 // resolveKey 决定实测用哪把密钥：请求明文优先，否则据 code 取已存并解密。
+// 已存的密钥只发给它原来那家服务：表单里的地址与已存的地址不同源（协议、主机、端口有一个不同）
+// 就不取，回 llmconfig.StoredKeyError（HTTP 400），换了地址要重新填写密钥再测。
 // 已存 provider 不存在时透传 pgx.ErrNoRows（HTTP 404）；取不到密钥是可修复的配置问题，
 // 包装 fwllm.ErrNotConfigured（HTTP 400）。
 func (p *Prober) resolveKey(ctx context.Context, spec httpapi.ProviderProbeSpec) (string, error) {
@@ -446,6 +448,11 @@ func (p *Prober) resolveKey(ctx context.Context, spec httpapi.ProviderProbeSpec)
 	stored, err := p.store.ProviderByCode(ctx, spec.Code)
 	if err != nil {
 		return "", fmt.Errorf("取已存 provider %q 失败: %w", spec.Code, err)
+	}
+	if stored.HasKey() { // 没存密钥的没有什么可带的，按未配置报，不说「换了服务地址」
+		if err := llmconfig.StoredKeyError(stored.BaseURL, spec.BaseURL); err != nil {
+			return "", err
+		}
 	}
 	key, err := llmconfig.ResolveAPIKey(stored, p.dec)
 	if err != nil {

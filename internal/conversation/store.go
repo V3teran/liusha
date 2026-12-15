@@ -58,16 +58,20 @@ func (s *Store) GetConversation(ctx context.Context, id string) (Conversation, e
 // ErrTaskActive 表示对话关联的任务仍在进行，拒绝删除对话（先停后删）。
 var ErrTaskActive = errors.New("对话关联的任务仍在进行")
 
-// DeleteConversation 删除对话及其消息（不存在返回包装的 pgx.ErrNoRows），前提是它关联的任务不在进行中（没有任务的照常删）。
+// DeleteConversation 删除对话及其消息，返回被删的对话（行已经不在了，操作审计靠它说清删的是
+// 哪一个）；不存在返回包装的 pgx.ErrNoRows。前提是它关联的任务不在进行中（没有任务的照常删）。
 // 判定与删除在同一事务里、并以共享锁读任务行：对话里追加要求重开任务时先锁任务行，两者
 // 串行——不会在判定之后、删除之前被续接，留下一个正在跑、对话却没了的任务；续接若排在
 // 删除之后，它写不进已删的对话，整笔回滚。
-func (s *Store) DeleteConversation(ctx context.Context, id string) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+func (s *Store) DeleteConversation(ctx context.Context, id string) (Conversation, error) {
+	var deleted Conversation
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var active bool
 		err := tx.QueryRow(ctx, `
-			SELECT COALESCE((SELECT t.status = 'active' FROM task t WHERE t.id = c.task_id FOR SHARE OF t), false)
-			FROM conversation c WHERE c.id = $1 FOR UPDATE OF c`, id).Scan(&active)
+			SELECT COALESCE((SELECT t.status = 'active' FROM task t WHERE t.id = c.task_id FOR SHARE OF t), false),
+				`+conversationCols+`
+			FROM conversation c WHERE c.id = $1 FOR UPDATE OF c`, id).
+			Scan(&active, &deleted.ID, &deleted.Title, &deleted.TaskID, &deleted.CreatedAt, &deleted.UpdatedAt)
 		if err != nil {
 			return fmt.Errorf("delete conversation %s: %w", id, err)
 		}
@@ -79,6 +83,10 @@ func (s *Store) DeleteConversation(ctx context.Context, id string) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return Conversation{}, err
+	}
+	return deleted, nil
 }
 
 // ExclusiveDispatch 在对话级的分流锁下执行 fn：「对话还没有任务就为它建一个」是读后写，

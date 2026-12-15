@@ -1,6 +1,8 @@
 import { SearchInput } from '@/components/SearchInput'
 import { PageHeader } from '@/components/PageHeader'
 import { FilterBar } from '@/components/FilterBar'
+import { EmptyState } from '@/components/ui/EmptyState'
+import { cn } from '@/lib/utils'
 import { CompactionSection } from '@/features/settings/CompactionSection'
 import { RuntimeSection } from '@/features/settings/RuntimeSection'
 import { ProxyFilterSection } from '@/features/settings/ProxyFilterSection'
@@ -8,7 +10,7 @@ import { useState, useMemo } from 'react'
 
 // 「系统」页：三组设置（会话压缩 / 工具运行时 / 代理流量过滤）分区独立保存。
 // 出厂默认来自程序与 config.yaml，这里编辑的是用户自定义：只提交改动的字段，与出厂
-// 相同的值不算自定义，每个已自定义字段可对比出厂、单独恢复默认。保存后经后端失效广播
+// 相同的值不算自定义，每个已自定义字段可对比出厂、单独恢复出厂。保存后经后端失效广播
 // 生效——runner 现读即新值，proxy 热换过滤链（无需重启）。
 export function SettingsPage() {
   const [query, setQuery] = useState('')
@@ -24,7 +26,7 @@ export function SettingsPage() {
     {
       id: 'runtime',
       title: '工具运行时',
-      keywords: '工具 运行时 超时 看门狗 llm 输出 尾部 截尾 字节 钳制',
+      keywords: '工具 运行时 超时 看门狗 模型 llm 输出 尾部 截尾 字节 钳制',
       component: <RuntimeSection />,
     },
     {
@@ -60,12 +62,11 @@ export function SettingsPage() {
       </FilterBar>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-4xl flex-col gap-6 px-6 py-6">
-          {visibleIds.size === 0 && (
-            <div className="py-12 text-center text-sm text-text-secondary">
-              未找到匹配的配置项
-            </div>
-          )}
+        {visibleIds.size === 0 && <EmptyState kind="no-match" scope="search" noun="配置项" />}
+        {/* 内容列限宽、靠左：与页头、筛选栏同一条左缘；没有匹配时整列不占位（分区仍挂着，草稿不丢） */}
+        <div
+          className={cn('flex max-w-4xl flex-col gap-6 px-6 py-4', visibleIds.size === 0 && 'hidden')}
+        >
           {sections.map((section) => (
             <div key={section.id} hidden={!visibleIds.has(section.id)}>
               {section.component}

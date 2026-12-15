@@ -109,7 +109,7 @@ describe('ModelCallsPage', () => {
       items: [makeSummary({ latency_ms: 400_000, out_tokens: 8_000 })],
     })
     renderPage()
-    expect(await screen.findByText('20.0 t/s')).toBeInTheDocument()
+    expect(await screen.findByText('20.0 Token/秒')).toBeInTheDocument()
     expect(screen.queryByText('超时')).toBeNull()
   })
 
@@ -168,7 +168,7 @@ describe('ModelCallsPage', () => {
     mockedSearch.mockResolvedValue({ total: 0, page: 1, size: 50, items: [] })
     renderPage()
 
-    expect(await screen.findByText('暂无 LLM 调用记录')).toBeTruthy()
+    expect(await screen.findByText('暂无模型调用记录')).toBeTruthy()
   })
 
   it('加载失败显示错误态，重试重新请求', async () => {

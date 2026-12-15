@@ -1,8 +1,9 @@
 import { X } from 'lucide-react'
 import type { TrafficConsumer, TrafficDetail } from '@/api/types'
-import { Badge } from '@/components/ui/Badge'
+import { SECTION_TITLE_CLASS } from '@/components/ui/control'
 import { fullTime, humanBytes } from '@/lib/format'
 import { taskStatusMeta } from '@/lib/taskStatus'
+import { cn } from '@/lib/utils'
 import { JumpLinks } from '@/features/relations/TaskJumpLinks'
 import { taskJumps } from '@/features/relations/taskJumps'
 import { methodColor, statusColor } from './httpStatus'
@@ -26,11 +27,18 @@ function ConsumerRow({ c }: { c: TrafficConsumer }) {
     ['task', 'conversation', 'findings', 'exploration'],
   )
   return (
-    <li className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface-2/50 px-3 py-2.5">
-      <span className="inline-flex min-w-0 items-center gap-1.5 text-xs">
-        <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full" style={{ background: taskStatusMeta(c.status).color }} aria-hidden="true" />
-        <span className="truncate text-text">{c.host}</span>
-        {c.status && <span className="text-text-tertiary">（{taskStatusMeta(c.status).label}）</span>}
+    <li className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface-2 px-3 py-2">
+      <span className="flex min-w-0 items-center gap-2 text-xs">
+        <span className="min-w-0 truncate text-text">{c.host}</span>
+        {c.status && (
+          <span
+            className="inline-flex flex-shrink-0 items-center gap-1.5"
+            style={{ color: taskStatusMeta(c.status).color }}
+          >
+            <span className="h-1.5 w-1.5 rounded-full" style={{ background: taskStatusMeta(c.status).color }} aria-hidden="true" />
+            {taskStatusMeta(c.status).label}
+          </span>
+        )}
       </span>
       <JumpLinks jumps={jumps} />
     </li>
@@ -56,14 +64,15 @@ export function TrafficDetailPane({ detail, loading, error, onRetry, onClose }: 
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* 元信息行：详情区自明条目身份（孤儿报文场景下仍可辨认）；关闭按钮同行右对齐，Esc 亦可关闭。 */}
-      <div className="flex flex-shrink-0 items-center gap-2.5 border-b border-border px-4 py-2">
+      {/* 元信息行：详情区自明条目身份（孤儿报文场景下仍可辨认）；关闭按钮同行右对齐，Esc 亦可关闭。
+          方法与状态码和列表同一写法（方法着色，状态码按结果着色）。 */}
+      <div className="flex flex-shrink-0 items-center gap-2 border-b border-border px-4 py-2">
         <span className="flex-shrink-0 text-xs tabular-nums text-text-tertiary">#{detail.id}</span>
-        <Badge dot={false} color={methodColor(detail.method)}>
+        <span className="flex-shrink-0 text-xs font-medium" style={{ color: methodColor(detail.method) }}>
           {detail.method}
-        </Badge>
+        </span>
         <span
-          className="flex-shrink-0 text-sm font-semibold tabular-nums"
+          className="flex-shrink-0 text-sm font-medium tabular-nums"
           style={{ color: statusColor(detail.status_code) }}
         >
           {detail.status_code || '—'}
@@ -71,23 +80,24 @@ export function TrafficDetailPane({ detail, loading, error, onRetry, onClose }: 
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-text" title={detail.url || detail.path}>
           {detail.url || detail.path || '—'}
         </span>
-        <span className="flex-shrink-0 font-mono text-xs text-text-secondary" title={fullTime(detail.captured_at)}>
+        {/* 手机宽度藏起完整时刻（网址的悬停提示里仍有）：这一行不折行，先保住网址的可读宽度 */}
+        <span className="hidden flex-shrink-0 text-xs tabular-nums text-text-secondary sm:inline" title={fullTime(detail.captured_at)}>
           {fullTime(detail.captured_at)}
         </span>
         <button
           type="button"
           onClick={onClose}
           aria-label="关闭详情"
-          className="inline-flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-2 hover:text-text"
+          className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-2 hover:text-text"
         >
           <X aria-hidden className="h-4 w-4" />
         </button>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4 pt-1">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4 pt-1">
         {consumers.length > 0 && (
           <section>
-            <h2 className="mb-2 text-xs font-semibold text-text-tertiary">消费任务</h2>
+            <h2 className={cn(SECTION_TITLE_CLASS, 'mb-2')}>消费任务</h2>
             <ul className="flex flex-col gap-2">
               {consumers.map((c) => (
                 <ConsumerRow key={c.task_id} c={c} />

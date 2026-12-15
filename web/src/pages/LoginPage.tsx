@@ -76,12 +76,12 @@ export function LoginPage() {
         <div className="flex flex-col items-center gap-3">
           <img src="/brand/app-icon.svg" alt="liusha" className="h-12 w-12" />
           <div className="text-center">
-            <span className="brand-mark block font-mono text-xl font-semibold leading-tight">liusha</span>
+            <h1 className="brand-mark block font-mono text-xl font-semibold leading-tight">liusha</h1>
             <span className="mt-0.5 block text-xs text-text-tertiary">LLM 智能化渗透测试平台</span>
           </div>
         </div>
 
-        <form className="mt-7 flex flex-col gap-4" onSubmit={submit}>
+        <form className="mt-6 flex flex-col gap-4" onSubmit={submit}>
           <div>
             <label htmlFor="login-username" className={cn(FIELD_LABEL_CLASS, 'mb-1.5 block')}>
               用户名
@@ -93,7 +93,6 @@ export function LoginPage() {
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="用户名"
               autoFocus
             />
           </div>
@@ -110,7 +109,6 @@ export function LoginPage() {
                 autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="密码"
               />
               <RevealToggle revealed={reveal} onToggle={() => setReveal((v) => !v)} noun="密码" />
             </div>

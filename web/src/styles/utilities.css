@@ -23,10 +23,12 @@
   box-shadow: var(--focus-ring);
 }
 
-/* 列表行选中：左侧竖条 + 描边（用 inset 竖条避免占位）*/
+/* 行选中（全站唯一写法）：淡强调底 + 左侧 2px 竖条（inset，不占位）。数据表格、凭证表、对话列表、
+   工具列表都用它。写在层外：元素自己的底色工具类（bg-surface、悬停的 bg-surface-2）都在 utilities 层里，
+   层外的这条恒定胜出——选中的行悬停时不会被洗成悬停底色。 */
 .row-selected {
-  box-shadow: inset 3px 0 0 var(--accent), var(--focus-ring);
-  border-color: var(--accent) !important;
+  background-color: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 /* ========== 动画入场 ========== */

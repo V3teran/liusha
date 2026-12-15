@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react'
 import { CopyButton } from './CopyButton'
+import { SECTION_TITLE_CLASS } from './ui/control'
 
 interface CopySectionProps {
   title: string
   hint?: ReactNode // 标题旁的补充说明（如「增量（上下文共 N 条）」）
-  copyLabel?: string // 复制按钮文案，默认「复制」
   copyText?: string // 有值才渲染复制按钮；空/undefined 则不显示（该节没有可复制的正文）
   copied: boolean
   onCopy: () => void
@@ -16,9 +16,9 @@ interface CopySectionProps {
 export function CopySection({ title, hint, copyText, copied, onCopy, children }: CopySectionProps) {
   return (
     <section>
-      <h3 className="mb-2.5 flex items-baseline gap-2 text-sm font-semibold text-text">
+      <h3 className={`${SECTION_TITLE_CLASS} mb-2 flex items-center gap-2`}>
         {title}
-        {hint && <span className="text-xs font-normal text-text-secondary">{hint}</span>}
+        {hint && <span className="text-text-tertiary">{hint}</span>}
         {copyText && <CopyButton copied={copied} onClick={onCopy} className="ml-auto" />}
       </h3>
       {children}

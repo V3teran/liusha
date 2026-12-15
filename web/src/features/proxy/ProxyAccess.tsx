@@ -5,6 +5,7 @@ import { PROXY_CA_URL } from '@/api/proxy'
 import { errorText } from '@/api/client'
 import type { ProxyStatus } from '@/api/types'
 import { Button, buttonVariants } from '@/components/ui/Button'
+import { SECTION_TITLE_CLASS } from '@/components/ui/control'
 import { CopyButton } from '@/components/CopyButton'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { fullTime, relativeTime } from '@/lib/format'
@@ -23,10 +24,11 @@ function phaseOf(s: ProxyStatus | undefined): Phase {
   return s?.last_seen_at ? 'stopped' : 'never'
 }
 
-const PHASE_META: Record<Phase, { label: string; dot: string }> = {
-  online: { label: '运行中', dot: 'bg-status-success' },
-  stopped: { label: '已停止', dot: 'bg-status-error' },
-  never: { label: '未启动', dot: 'bg-status-neutral' },
+// 色点取色类、状态词取同一个颜色的文字类（色点 + 同色文字）
+const PHASE_META: Record<Phase, { label: string; dot: string; text: string }> = {
+  online: { label: '运行中', dot: 'bg-status-success', text: 'text-status-success' },
+  stopped: { label: '已停止', dot: 'bg-status-error', text: 'text-status-error' },
+  never: { label: '未启动', dot: 'bg-status-neutral', text: 'text-status-neutral' },
 }
 
 /**
@@ -45,14 +47,14 @@ export function ProxyAccess() {
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild>
         <Button variant="secondary" aria-label={known ? `代理接入（代理${meta.label}）` : '代理接入'}>
-          {known && <span aria-hidden className={cn('h-2 w-2 rounded-full', meta.dot)} />}
+          {known && <span aria-hidden className={cn('h-1.5 w-1.5 rounded-full', meta.dot)} />}
           代理接入
         </Button>
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
         <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit max-h-[calc(100vh-32px)] w-[560px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-xl border border-border bg-surface shadow-lg outline-none">
-          <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+          <div className="flex items-center justify-between border-b border-border px-5 py-3">
             <Dialog.Title className="text-base font-semibold text-text">代理接入</Dialog.Title>
             <DialogClose />
           </div>
@@ -78,7 +80,7 @@ function ProxyAccessBody({ status, phase }: { status: ProxyStatus; phase: Phase 
 
   if (phase === 'never') {
     return (
-      <StatusLine dot={meta.dot} label={meta.label}>
+      <StatusLine meta={meta}>
         代理还没有运行过。启动 proxy 组件后，这里会显示代理地址与根证书。
       </StatusLine>
     )
@@ -87,7 +89,7 @@ function ProxyAccessBody({ status, phase }: { status: ProxyStatus; phase: Phase 
   const address = proxyAddress(status.public_addr, window.location.hostname)
   return (
     <>
-      <StatusLine dot={meta.dot} label={meta.label}>
+      <StatusLine meta={meta}>
         {phase === 'online'
           ? status.last_request_at
             ? `最近收到请求：${relativeTime(status.last_request_at)}`
@@ -114,12 +116,12 @@ function ProxyAccessBody({ status, phase }: { status: ProxyStatus; phase: Phase 
           不信任这张证书，浏览器会拦下所有 HTTPS 站点。核对已安装的证书时看 SHA-256 指纹：
         </p>
         <div className="flex items-start gap-1 rounded-lg border border-border bg-surface-2 py-1 pl-3 pr-1">
-          <code className="min-w-0 flex-1 break-all py-1 font-mono text-2xs leading-5 text-text-secondary">
+          <code className="min-w-0 flex-1 wrap-anywhere py-1 font-mono text-2xs leading-5 text-text-secondary">
             {status.ca_fingerprint}
           </code>
           <CopyButton size="sm" copied={copiedKey === 'fp'} onClick={() => void copy('fp', status.ca_fingerprint)} />
         </div>
-        <ul className="flex flex-col gap-1.5 text-xs leading-5 text-text-secondary">
+        <ul className="flex flex-col gap-2 text-xs leading-5 text-text-secondary">
           <InstallStep os="Windows">双击证书，「安装证书」，存储位置选「受信任的根证书颁发机构」。</InstallStep>
           <InstallStep os="macOS">双击加入「钥匙串访问」，打开「liusha CA」，信任设为「始终信任」。</InstallStep>
           <InstallStep os="Linux · Chrome">设置 → 隐私和安全 → 安全 → 管理证书 → 授权机构 → 导入。</InstallStep>
@@ -135,11 +137,13 @@ function ProxyAccessBody({ status, phase }: { status: ProxyStatus; phase: Phase 
   )
 }
 
-function StatusLine({ dot, label, children }: { dot: string; label: string; children: ReactNode }) {
+function StatusLine({ meta, children }: { meta: { label: string; dot: string; text: string }; children: ReactNode }) {
   return (
     <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-      <span aria-hidden className={cn('h-2 w-2 rounded-full', dot)} />
-      <span className="font-medium text-text">代理{label}</span>
+      <span className={cn('inline-flex items-center gap-1.5 font-medium', meta.text)}>
+        <span aria-hidden className={cn('h-1.5 w-1.5 rounded-full bg-current')} />
+        代理{meta.label}
+      </span>
       <span className="text-text-secondary">{children}</span>
     </div>
   )
@@ -148,7 +152,7 @@ function StatusLine({ dot, label, children }: { dot: string; label: string; chil
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-2">
-      <h3 className="text-sm font-semibold text-text">{title}</h3>
+      <h3 className={SECTION_TITLE_CLASS}>{title}</h3>
       {children}
     </section>
   )

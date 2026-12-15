@@ -7,10 +7,9 @@ import { ModelCallDrawer } from '@/features/model-calls/ModelCallDrawer'
 import { useModelCallFilters } from '@/features/model-calls/useModelCallFilters'
 import { useModelCallFacets, useModelCallSearch, useModelCallStat, useModelCallDetail } from '@/features/model-calls/useModelCallQueries'
 import type { ModelCallSummary } from '@/api/types'
-import { cacheRatePct, compactNumber, humanTokens } from '@/lib/format'
+import { cacheRatePct, humanTokens, shortTokens } from '@/lib/format'
 import { PaginationToolbar } from '@/components/ui/PaginationToolbar'
 import { StatChip } from '@/components/StatChip'
-import { catColor } from '@/lib/categoricalColor'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { errorText } from '@/api/client'
 
@@ -62,12 +61,11 @@ export function ModelCallsPage() {
       <div className="flex min-h-[52px] flex-shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle px-6 py-3">
         {stats && (
           <>
-            <StatChip color="var(--accent)" label="调用" value={humanTokens(stats.calls)} />
-            <StatChip color={catColor('sky')} label="输入" value={compactNumber(stats.in_tokens)} title={humanTokens(stats.in_tokens)} />
-            <StatChip color={catColor('emerald')} label="输出" value={compactNumber(stats.out_tokens)} title={humanTokens(stats.out_tokens)} />
-            <StatChip color={catColor('violet')} label="缓存" value={compactNumber(stats.cached_tokens)} title={humanTokens(stats.cached_tokens)} />
+            <StatChip label="调用" value={humanTokens(stats.calls)} />
+            <StatChip label="输入" value={shortTokens(stats.in_tokens)} title={humanTokens(stats.in_tokens)} />
+            <StatChip label="输出" value={shortTokens(stats.out_tokens)} title={humanTokens(stats.out_tokens)} />
+            <StatChip label="缓存" value={shortTokens(stats.cached_tokens)} title={humanTokens(stats.cached_tokens)} />
             <StatChip
-              color={catColor('orange')}
               label="缓存率"
               value={`${cacheRatePct(stats.in_tokens, stats.cached_tokens).toFixed(1)}%`}
               title={`${humanTokens(stats.cached_tokens)} / ${humanTokens(stats.in_tokens + stats.cached_tokens)}`}

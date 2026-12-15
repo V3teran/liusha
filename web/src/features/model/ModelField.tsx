@@ -92,7 +92,7 @@ export function ModelField({
 // 拉取结论：取到了只报条数（下拉本身就是结果），旁路来源与「不提供列表」如实说明，失败带原因与实际请求。
 function FetchNote({ id, fetched }: { id: string; fetched: Fetched }) {
   const request = fetched.status !== 'ok' && fetched.request && (
-    <span className="block break-all font-mono text-2xs text-text-tertiary">{fetched.request}</span>
+    <span className="block wrap-anywhere font-mono text-2xs text-text-tertiary">{fetched.request}</span>
   )
   if (fetched.status === 'fail') {
     return (

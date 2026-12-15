@@ -1,6 +1,5 @@
 import { AlertTriangle, RotateCcw, X, XCircle } from 'lucide-react'
 import type { ProviderConfig } from '@/api/types'
-import { Badge } from '@/components/ui/Badge'
 import { ProviderFormBody } from './providerForm'
 import { DiagnosisPanel } from './DiagnosisPanel'
 import { Button } from '@/components/ui/Button'
@@ -43,16 +42,12 @@ export function ProviderEditor({
   onDismissError,
 }: ProviderEditorProps) {
   return (
-    <div data-editor-surface className="border-t border-border-subtle bg-surface-2/30 px-4 py-4">
+    <div data-editor-surface className="border-t border-border-subtle bg-surface-2 px-4 py-4">
       <div data-editor-surface className="mb-3 flex items-center justify-between gap-3">
         <h3 className="text-sm font-semibold text-text">
           {isNew ? '新建 provider' : `编辑 ${draft.display_name}`}
         </h3>
-        {dirty && (
-          <Badge variant="outline" className="border-accent/60 text-accent">
-            未保存
-          </Badge>
-        )}
+        {dirty && <span className="text-xs text-status-warning">未保存</span>}
       </div>
       <div className="max-w-xl">
         <ProviderFormBody
@@ -65,7 +60,7 @@ export function ProviderEditor({
 
       {/* dirty 收起确认条：丢弃 / 继续编辑。 */}
       {pendingIntent !== null && (
-        <div className="mt-3 flex items-center gap-3 rounded-lg border border-status-warning/40 bg-status-warning/5 px-3.5 py-2.5">
+        <div className="mt-3 flex items-center gap-3 rounded-lg border border-status-warning/40 bg-status-warning/5 px-3 py-2">
           <AlertTriangle className="h-4 w-4 flex-shrink-0 text-status-warning" />
           <p className="min-w-0 flex-1 text-xs text-text">
             有未保存更改——{pendingIntent === 'switch' ? '切换到其他行' : '收起'}将丢弃这些更改
@@ -81,9 +76,9 @@ export function ProviderEditor({
 
       {/* 保存/删除失败回显条。 */}
       {actionError && (
-        <div className="mt-3 flex items-start gap-2 rounded-lg border border-status-error/40 bg-status-error/5 px-3.5 py-2.5">
+        <div className="mt-3 flex items-start gap-2 rounded-lg border border-status-error/40 bg-status-error/5 px-3 py-2">
           <XCircle className="mt-0.5 h-4 w-4 flex-shrink-0 text-status-error" />
-          <p className="min-w-0 flex-1 break-all text-xs text-status-error">{actionError}</p>
+          <p className="min-w-0 flex-1 wrap-anywhere text-xs text-status-error">{actionError}</p>
           <button
             type="button"
             onClick={onDismissError}
@@ -95,7 +90,7 @@ export function ProviderEditor({
         </div>
       )}
 
-      <div data-editor-surface className="mt-4 flex items-center gap-2.5">
+      <div data-editor-surface className="mt-4 flex items-center gap-2">
         {dirty && (
           <Button variant="secondary" size="sm" onClick={onReset} disabled={saving} title="放弃草稿，恢复到打开时的值">
             <RotateCcw />

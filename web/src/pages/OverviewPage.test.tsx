@@ -162,7 +162,7 @@ describe('OverviewPage', () => {
     expect(sandbox).toHaveAttribute('href', '/logs?process=sandbox')
     expect(sandbox).toHaveTextContent('有隐患')
     const pg = within(strip).getByText(/^PostgreSQL/).closest('li')
-    expect(pg).toHaveTextContent('延迟 1 ms，连接 12/100')
+    expect(pg).toHaveTextContent('延迟 1ms，连接 12/100')
     expect(pg).toHaveAttribute('title', 'PostgreSQL 17.2')
     expect(within(pg as HTMLElement).queryByRole('link')).toBeNull()
     const redis = within(strip).getByText(/^Redis/).closest('li')
@@ -275,7 +275,7 @@ describe('OverviewPage', () => {
     expect(within(panel).getByRole('img', { name: '11/21（今天）：3 条，高危 2、中危 1' })).toBeInTheDocument()
     expect(within(panel).getByRole('img', { name: '11/8：0 条' })).toBeInTheDocument()
     const usage = screen.getByRole('region', { name: '近 14 天模型消耗' })
-    expect(within(usage).getByRole('img', { name: /^11\/21（今天）：10K tokens（输入 9K · 输出 1K），调用 10 次/ })).toBeInTheDocument()
+    expect(within(usage).getByRole('img', { name: /^11\/21（今天）：10.0k Token（输入 9.0k · 输出 1.0k），调用 10 次/ })).toBeInTheDocument()
   })
 
   // 可访问名由内容生成：以屏幕上可见的「类型名」「总数」开头（两格相邻，读作「SQL 注入 2」；语音控制

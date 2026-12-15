@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -13,7 +14,11 @@ import (
 	"github.com/V3teran/liusha/internal/settingstore"
 )
 
+// fakeSettings 是系统设置的内存桩：一组生效值（改动真的落上来，审计才比得出改了什么）与它的出厂值，
+// 并记下最近一次写入的入参。
 type fakeSettings struct {
+	values override.Document // 生效值；第一次读之前是空的，读出来即出厂值
+
 	patchedGroup settingstore.Group
 	patched      override.Document
 	resetGroup   settingstore.Group
@@ -21,21 +26,45 @@ type fakeSettings struct {
 	patchErr     error
 }
 
+var settingsDefaults = override.Document{"tool_output_window_bytes": json.RawMessage(`65536`)}
+
+// Detail 返回生效值的一份拷贝：调用方会拿写入前后的两份比，不能是同一个映射。
 func (f *fakeSettings) Detail(_ context.Context, g settingstore.Group) (settingstore.GroupDetail, error) {
+	if f.values == nil {
+		f.values = override.Document{}
+		for k, v := range settingsDefaults {
+			f.values[k] = v
+		}
+	}
+	values := make(override.Document, len(f.values))
+	for k, v := range f.values {
+		values[k] = v
+	}
 	return settingstore.GroupDetail{
-		Values:    override.Document{"tool_output_window_bytes": json.RawMessage(`65536`)},
-		Defaults:  override.Document{"tool_output_window_bytes": json.RawMessage(`65536`)},
+		Values:    values,
+		Defaults:  settingsDefaults,
 		Overrides: map[string]override.State{},
 	}, nil
 }
 
 func (f *fakeSettings) Patch(_ context.Context, g settingstore.Group, changes override.Document) error {
 	f.patchedGroup, f.patched = g, changes
-	return f.patchErr
+	if f.patchErr != nil {
+		return f.patchErr
+	}
+	for k, v := range changes {
+		f.values[k] = v
+	}
+	return nil
 }
 
 func (f *fakeSettings) Reset(_ context.Context, g settingstore.Group, fields ...string) error {
 	f.resetGroup, f.resetFields = g, fields
+	for k := range f.values {
+		if len(fields) == 0 || slices.Contains(fields, k) {
+			f.values[k] = settingsDefaults[k]
+		}
+	}
 	return nil
 }
 

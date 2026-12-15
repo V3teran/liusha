@@ -202,7 +202,6 @@ export function CredentialsPage() {
     startIndex: (page - 1) * size,
     onBeginEdit: beginEdit,
     editDraft: edit,
-    onDraftChange: (value) => setEdit((e) => (e ? { ...e, value } : e)),
     onCommitEdit: (value?: string) => commitEdit(value),
     onCancelEdit: () => setEdit(null),
     onDeleteIdentity: handleDeleteIdentity,
@@ -275,7 +274,7 @@ export function CredentialsPage() {
                 <input
                   autoFocus
                   className={INLINE_INPUT + ' font-mono'}
-                  placeholder="目标 host:port"
+                  placeholder="主机:端口"
                   aria-label="目标主机"
                   value={newRow.host}
                   onChange={(e) => setNewRow({ ...newRow, host: e.target.value })}
@@ -318,9 +317,7 @@ export function CredentialsPage() {
               rows={rows}
               loading={query.isPending}
               hasFilter={hasFilter}
-              selectedRowId={null}
               meta={meta}
-              onRowClick={() => {}}
             />
           </div>
         )}

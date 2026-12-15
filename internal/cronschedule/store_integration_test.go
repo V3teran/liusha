@@ -181,8 +181,13 @@ func TestStore_Delete(t *testing.T) {
 		t.Fatalf("create cloned assignment: %v", err)
 	}
 
-	if err := s.Delete(ctx, c.ID); err != nil {
+	deleted, err := s.Delete(ctx, c.ID)
+	if err != nil {
 		t.Fatalf("delete: %v", err)
+	}
+	// 返回被删的模板：行已经不在了，操作审计靠它说清删的是哪一个
+	if deleted.ID != c.ID || deleted.Title != "b" || deleted.CronExpr != "0 4 * * *" {
+		t.Fatalf("应返回被删的模板，得 %+v", deleted)
 	}
 	if _, err := s.GetByID(ctx, c.ID); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("删除后读应为 ErrNoRows，得 %v", err)
@@ -194,7 +199,7 @@ func TestStore_Delete(t *testing.T) {
 	if scheduleID != nil {
 		t.Fatalf("已触发批次的 schedule_id 应置空，得 %v", *scheduleID)
 	}
-	if err := s.Delete(ctx, c.ID); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := s.Delete(ctx, c.ID); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("重复删除应包装 pgx.ErrNoRows，得 %v", err)
 	}
 }

@@ -3,16 +3,15 @@ import { useState, type ReactNode } from 'react'
 import { render as rtlRender, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
+import { outputLimitParamOf } from '@/api/models'
 import { ProviderFormBody } from './providerForm'
 import {
   baseUrlError,
   blankProvider,
   chatRequestUrl,
   normalizeBaseUrl,
-  outputLimitParamOf,
   providerInvalid,
   REASONING_EFFORT_OPTIONS,
-  reasoningEffortLabel,
 } from './providerRules'
 import type { ProviderConfig } from '@/api/types'
 
@@ -138,11 +137,9 @@ describe('providerForm 校验（与后端 llmconfig.Validate 同口径）', () =
     })
   }
 
-  it('思考深度的档位表与展示名', () => {
+  it('思考深度的档位表', () => {
     expect(blankProvider().reasoning_effort).toBe('')
     expect(REASONING_EFFORT_OPTIONS.map((o) => o.value)).toEqual(['low', 'medium', 'high', 'max'])
-    expect(reasoningEffortLabel('max')).toBe('最高')
-    expect(reasoningEffortLabel('')).toBe('按模型默认')
   })
 
   it('选择思考深度即回写草稿', async () => {

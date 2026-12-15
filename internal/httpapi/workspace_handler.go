@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/workspace"
 )
 
@@ -171,18 +172,19 @@ func getWorkspaceRawHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 }
 
 // putWorkspaceFileHandler 处理 PUT /workspaces/content?path=：创建/覆盖
-// 文件（body 为原始字节；query dir=1 时创建目录）。
-func putWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
+// 文件（body 为原始字节；query dir=1 时创建目录）。成功后落操作审计。
+func putWorkspaceFileHandler(api WorkspaceFileAPI, aud OpAudit, labels WorkspaceLabelsAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if refuseStaging(c) {
 			return
 		}
-		rel := c.Query("path")
+		ctx, rel := c.Request.Context(), c.Query("path")
 		if c.Query("dir") == "1" {
-			if err := api.Mkdir(c.Request.Context(), rel); err != nil {
+			if err := api.Mkdir(ctx, rel); err != nil {
 				respondErr(c, http.StatusBadRequest, err)
 				return
 			}
+			appendOpAudit(c, aud, audit.ActionWorkspaceDirCreate, "workspace_dir", rel, workspaceAuditMeta(ctx, labels, rel))
 			c.JSON(http.StatusOK, gin.H{"path": rel, "created": "dir"})
 			return
 		}
@@ -195,22 +197,24 @@ func putWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "内容超过 8MiB 上限"})
 			return
 		}
-		if err := api.Write(c.Request.Context(), rel, data); err != nil {
+		if err := api.Write(ctx, rel, data); err != nil {
 			respondErr(c, http.StatusBadRequest, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionWorkspaceFileSet, "workspace_file", rel, workspaceWriteMeta(ctx, labels, rel, len(data)))
 		c.JSON(http.StatusOK, gin.H{"path": rel, "size": len(data)})
 	}
 }
 
 // postWorkspaceFileHandler 处理 POST /workspaces/content?path=：新建文件（body 为原始字节，可为空）。
 // 与 PUT 的创建或覆盖不同，同名文件或目录已存在即 409、原内容不动——页面的「新建文件」走这里。
-func postWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
+// 成功后落操作审计。
+func postWorkspaceFileHandler(api WorkspaceFileAPI, aud OpAudit, labels WorkspaceLabelsAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if refuseStaging(c) {
 			return
 		}
-		rel := c.Query("path")
+		ctx, rel := c.Request.Context(), c.Query("path")
 		data, err := io.ReadAll(io.LimitReader(c.Request.Body, maxUploadBytes+1))
 		if err != nil {
 			respondErr(c, http.StatusBadRequest, err)
@@ -220,7 +224,7 @@ func postWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "内容超过 8MiB 上限"})
 			return
 		}
-		if err := api.Create(c.Request.Context(), rel, data); err != nil {
+		if err := api.Create(ctx, rel, data); err != nil {
 			if errors.Is(err, workspace.ErrExists) {
 				respondErr(c, http.StatusConflict, fmt.Errorf("%s 已存在，换一个名字或直接打开它编辑", rel))
 				return
@@ -228,23 +232,84 @@ func postWorkspaceFileHandler(api WorkspaceFileAPI) gin.HandlerFunc {
 			respondErr(c, http.StatusBadRequest, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionWorkspaceFileCreate, "workspace_file", rel, workspaceWriteMeta(ctx, labels, rel, len(data)))
 		c.JSON(http.StatusCreated, gin.H{"path": rel, "size": len(data)})
 	}
 }
 
 // deleteWorkspacePathHandler 处理 DELETE /workspaces?path=：删文件/目录
-// （目录递归；工作区根目录受保护）。
-func deleteWorkspacePathHandler(api WorkspaceFileAPI) gin.HandlerFunc {
+// （目录递归；工作区根目录受保护），成功后落操作审计（workspace_file.delete）。
+func deleteWorkspacePathHandler(api WorkspaceFileAPI, aud OpAudit, labels WorkspaceLabelsAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if refuseStaging(c) {
 			return
 		}
-		if err := api.Delete(c.Request.Context(), c.Query("path")); err != nil {
+		rel := c.Query("path")
+		if err := api.Delete(c.Request.Context(), rel); err != nil {
 			respondErr(c, http.StatusBadRequest, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"deleted": c.Query("path")})
+		appendOpAudit(c, aud, audit.ActionWorkspaceFileDelete, "workspace_file", rel,
+			workspaceAuditMeta(c.Request.Context(), labels, rel))
+		c.JSON(http.StatusOK, gin.H{"deleted": rel})
 	}
+}
+
+// workspaceWriteMeta 是一次工作空间写入（新建文件、保存文件）在操作审计详情里的内容：写入的字节数，
+// 加上路径所在批次目录与任务目录的显示名（见 workspaceAuditMeta）。
+func workspaceWriteMeta(ctx context.Context, labels WorkspaceLabelsAPI, rel string, size int) gin.H {
+	meta := gin.H{"size": size}
+	for k, v := range workspaceAuditMeta(ctx, labels, rel) {
+		meta[k] = v
+	}
+	return meta
+}
+
+// workspaceAuditMeta 是路径所在的批次目录与任务目录的显示名——路径里只有编号，认不出是哪个任务的
+// 产物。路径不在任何批次、任务目录下（工作区根下的散文件）或取名失败时返回 nil：是哪一个由路径
+// 本身说清。
+func workspaceAuditMeta(ctx context.Context, labels WorkspaceLabelsAPI, rel string) gin.H {
+	assignmentID, taskID := dirIDs(rel)
+	if labels == nil || assignmentID == "" {
+		return nil
+	}
+	var taskIDs []string
+	if taskID != "" {
+		taskIDs = []string{taskID}
+	}
+	asgLabels, taskLabels, err := labels.DirectoryLabels(ctx, []string{assignmentID}, taskIDs)
+	if err != nil {
+		apiLog.Warn().Err(err).Msg("取工作区目录显示名失败（审计详情里只有路径）")
+		return nil
+	}
+	meta := gin.H{}
+	if title := asgLabels[assignmentID]; title != "" {
+		meta["batch"] = audit.Preview(title)
+	}
+	if goal := taskLabels[taskID]; goal != "" {
+		meta["task"] = audit.Preview(goal)
+	}
+	if len(meta) == 0 {
+		return nil
+	}
+	return meta
+}
+
+// dirIDs 取一条路径所在的批次目录与任务目录：工作区布局是 <批次ID>/<任务ID>/…，第一段是批次
+// 编号、第二段是任务编号。第一段不是 UUID（手工建的目录、工作区根下的散文件）就都不算：任务
+// 目录只在批次目录之下。
+func dirIDs(rel string) (assignmentID, taskID string) {
+	segs := strings.Split(strings.Trim(strings.ReplaceAll(rel, "\\", "/"), "/"), "/")
+	if _, err := uuid.Parse(segs[0]); err != nil {
+		return "", ""
+	}
+	assignmentID = segs[0]
+	if len(segs) > 1 {
+		if _, err := uuid.Parse(segs[1]); err == nil {
+			taskID = segs[1]
+		}
+	}
+	return assignmentID, taskID
 }
 
 // attachmentDisposition 生成下载头：文件名经 RFC 2231 编码——工作区允许中文与带引号的名字，

@@ -2,7 +2,9 @@
 // 列出全量智能体，已装配（involved）者为选中态，点击即装/卸；写入中的胶囊转圈
 // 并禁用防重复点。装配态由调用方随详情下发（后端单一权威），本组件不自算。
 import type { ToolAgent } from '@/api/types'
+import { SECTION_TITLE_CLASS } from '@/components/ui/control'
 import { ToggleChip } from '@/components/ui/ToggleChip'
+import { cn } from '@/lib/utils'
 
 export function AgentAssignSection({
   agents,
@@ -15,7 +17,7 @@ export function AgentAssignSection({
 }) {
   return (
     <section>
-      <h3 className="mb-2 text-xs font-medium text-text-secondary">装配到智能体</h3>
+      <h3 className={cn(SECTION_TITLE_CLASS, 'mb-2')}>装配到智能体</h3>
       {agents.length === 0 ? (
         <p className="text-sm text-text-secondary">暂无智能体</p>
       ) : (

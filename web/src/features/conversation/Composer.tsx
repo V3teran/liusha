@@ -137,7 +137,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
 
   const effectivePlaceholder = placeholder ?? (convId
     ? '继续提问 / 追加指令…'
-    : '描述要扫的目标 / 任务（URL、账号、测试方向）…')
+    : '输入任务目标…')
 
   return (
     <div className="flex flex-shrink-0 flex-col gap-3 border-t border-border bg-surface px-5 py-4">
@@ -151,7 +151,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
         )}
       >
         {attachments.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 border-b border-border px-3 py-2.5">
+          <div className="flex flex-wrap gap-1.5 border-b border-border px-3 py-2">
             {attachments.map((a) => (
               <span
                 key={a.path}
@@ -182,7 +182,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
           onKeyDown={onKeyDown}
           placeholder={effectivePlaceholder}
           className={cn(
-            'w-full min-h-[72px] max-h-[240px] resize-y bg-transparent px-4 pt-3.5 pb-2',
+            'w-full min-h-[72px] max-h-[240px] resize-y bg-transparent px-4 pt-3 pb-2',
             'text-sm max-sm:text-base leading-relaxed text-text placeholder:text-text-tertiary',
             'outline-none disabled:opacity-50 disabled:cursor-not-allowed'
           )}
@@ -190,7 +190,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
 
         {/* 底部操作栏：状态一行收口，优先级 错误 > 上传中 > 字数 > 快捷键提示。
             📎 附件按钮贴输入（业界 IM 惯例位置），点击即唤起文件选择。 */}
-        <div className="flex items-center justify-between gap-3 border-t border-border px-3 py-2.5">
+        <div className="flex items-center justify-between gap-3 border-t border-border px-3 py-2">
           <div className="flex min-w-0 items-center gap-2">
             <input
               ref={fileInputRef}

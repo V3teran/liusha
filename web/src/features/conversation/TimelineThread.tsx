@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Brain } from 'lucide-react'
+import { ArrowDown, Brain } from 'lucide-react'
 import type { Message } from '@/api/types'
 import { useConversationStore } from '@/stores/conversation'
 import { dayKey, dayLabel } from '@/lib/format'
@@ -178,9 +178,9 @@ export function TimelineThread({
             if (r.kind === 'round') return renderRound(r.key, r.agent, r.process)
             if (r.kind === 'divider') {
               return (
-                <div key={r.key} className="ml-10 my-2.5 flex items-center gap-3 text-xs text-text-secondary">
+                <div key={r.key} className="ml-10 my-2 flex items-center gap-3 text-xs text-text-secondary">
                   <span className="h-px flex-1 bg-border" />
-                  <span className="flex-shrink-0 font-mono">{r.label}</span>
+                  <span className="flex-shrink-0 tabular-nums">{r.label}</span>
                   <span className="h-px flex-1 bg-border" />
                 </div>
               )
@@ -239,7 +239,7 @@ export function TimelineThread({
                   // 聊天回答与一轮同构：身份 → 内部思考（折叠）→ 正文
                   <>
                     <CardHeader agentName={name} activity="答复" />
-                    <div className="mt-2.5 flex flex-col gap-1.5">
+                    <div className="mt-2 flex flex-col gap-1.5">
                       {typeof r.msg.metadata?.thinking === 'string' && r.msg.metadata.thinking.trim() !== '' && (
                         <Fold
                           icon={Brain}
@@ -288,7 +288,7 @@ export function TimelineThread({
             只占住回应将出现的位置（与智能体卡的气泡同一左缘、同一个样子） */}
         {awaitingReply && (
           <div className="pb-6 pl-10" role="status" aria-live="polite" data-thinking-node>
-            <div className="inline-flex items-center gap-2.5 rounded-xl rounded-tl-md bg-surface px-4 py-3">
+            <div className="inline-flex items-center gap-2 rounded-xl rounded-tl-md bg-surface px-4 py-3">
               <span className="flex items-center gap-1" aria-hidden>
                 <span className="h-1.5 w-1.5 rounded-full bg-text-tertiary motion-safe:animate-pulse [animation-delay:0ms]" />
                 <span className="h-1.5 w-1.5 rounded-full bg-text-tertiary motion-safe:animate-pulse [animation-delay:160ms]" />
@@ -318,10 +318,10 @@ export function TimelineThread({
         <button
           type="button"
           onClick={scrollToBottom}
-          className="absolute inset-x-0 bottom-4 z-10 mx-auto flex w-fit items-center gap-1.5 rounded-full bg-accent-soft px-4 py-1.5 text-sm font-medium text-accent shadow-lg hover:bg-accent/10 hover:text-accent-hover"
+          className="absolute inset-x-0 bottom-4 z-10 mx-auto flex w-fit items-center gap-1.5 rounded-lg border border-border bg-surface px-4 py-1.5 text-sm font-medium text-text shadow-lg hover:bg-surface-2"
         >
           <span>{unread > 0 ? `${unread > 99 ? '99+' : unread} 条新动态` : '回到最新'}</span>
-          <span className="text-sm leading-none">↓</span>
+          <ArrowDown aria-hidden className="h-4 w-4" />
         </button>
       )}
     </div>
@@ -353,7 +353,7 @@ function LiveLane({
       ) : (
         <RoundHeader agentName={agentName} phase="live" />
       )}
-      <div className="mt-2.5 flex flex-col gap-1.5">
+      <div className="mt-2 flex flex-col gap-1.5">
         {lane.thinking.trim() !== '' && <LiveThinking text={lane.thinking} />}
         <LiveText text={typed} agentName={agentName} />
       </div>

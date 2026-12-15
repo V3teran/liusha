@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,15 +30,17 @@ const corpusID = "11111111-2222-4333-8444-555555555555"
 
 // fakeCorpus 是知识库的内存假实现：只有一条 ID 为 corpusID 的条目。
 type fakeCorpus struct {
-	semantic bool // Status 返回语义模式（降级合并用）
-	entry    corpus.Entry
-	listed   corpus.ListQuery
-	created  corpus.Draft
-	patched  corpus.Patch
-	searched corpus.Query
-	imported []string
-	importSc *string
-	dupOn    string // 正文等于它时 Create 报重复
+	semantic    bool // Status 返回语义模式（降级合并用）
+	entry       corpus.Entry
+	listed      corpus.ListQuery
+	created     corpus.Draft
+	patched     corpus.Patch
+	searched    corpus.Query
+	imported    []string
+	importSc    *string
+	importRes   *corpus.ImportResult // 非空时导入结果用它（默认每份文件导入 2 条、重复 1 条）
+	importErrOn string               // 非空时正文等于它的那一份导入报错（之前几份照常）
+	dupOn       string               // 正文等于它时 Create 报重复
 }
 
 func (f *fakeCorpus) Status(context.Context) (corpus.Status, error) {
@@ -82,19 +87,29 @@ func (f *fakeCorpus) Create(_ context.Context, d corpus.Draft) (corpus.Entry, er
 	return corpus.Entry{ID: corpusID, Title: d.Title, Content: d.Content, Scenario: d.Scenario, Source: d.Source}, nil
 }
 
+// Update 把改动落到条目上（生效值真的变了，审计才比得出改了什么）。
 func (f *fakeCorpus) Update(_ context.Context, id string, p corpus.Patch) (corpus.Entry, error) {
 	if id != corpusID {
 		return corpus.Entry{}, fmt.Errorf("%w: %w", corpus.ErrNotFound, pgx.ErrNoRows)
 	}
 	f.patched = p
+	if p.Title != nil {
+		f.entry.Title = *p.Title
+	}
+	if p.Content != nil {
+		f.entry.Content = *p.Content
+	}
+	if p.ScenarioSet {
+		f.entry.Scenario = p.Scenario
+	}
 	return f.entry, nil
 }
 
-func (f *fakeCorpus) Delete(_ context.Context, id string) error {
+func (f *fakeCorpus) Delete(_ context.Context, id string) (corpus.Entry, error) {
 	if id != corpusID {
-		return fmt.Errorf("%w: %w", corpus.ErrNotFound, pgx.ErrNoRows)
+		return corpus.Entry{}, fmt.Errorf("%w: %w", corpus.ErrNotFound, pgx.ErrNoRows)
 	}
-	return nil
+	return f.entry, nil
 }
 
 func (f *fakeCorpus) Search(_ context.Context, q corpus.Query) (corpus.Result, error) {
@@ -118,6 +133,12 @@ func (f *fakeCorpus) PreviewImport(_ context.Context, docs []string) ([][]corpus
 func (f *fakeCorpus) Import(_ context.Context, md string, scenario *string) (corpus.ImportResult, error) {
 	f.imported = append(f.imported, md)
 	f.importSc = scenario
+	if f.importErrOn != "" && md == f.importErrOn {
+		return corpus.ImportResult{}, errors.New("向量化接口超时")
+	}
+	if f.importRes != nil {
+		return *f.importRes, nil
+	}
 	return corpus.ImportResult{Imported: 2, Duplicates: 1}, nil
 }
 
@@ -248,14 +269,15 @@ func TestCorpusSearch(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, serve(r, http.MethodPost, "/corpus/search", `{"query":"  "}`).Code)
 }
 
+// corpusImportBody 拼一份导入请求：文件按文件名排序写入（服务端按收到的先后逐份导入，顺序要定得下来）。
 func corpusImportBody(t *testing.T, files map[string]string, scenario string) (*bytes.Buffer, string) {
 	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	for name, content := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		fw, err := mw.CreateFormFile("files", name)
 		require.NoError(t, err)
-		_, _ = fw.Write([]byte(content))
+		_, _ = fw.Write([]byte(files[name]))
 	}
 	if scenario != "" {
 		require.NoError(t, mw.WriteField("scenario", scenario))

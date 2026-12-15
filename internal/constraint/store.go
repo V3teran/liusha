@@ -72,14 +72,15 @@ func (s *Store) Update(ctx context.Context, id, body string, enabled bool) (Stan
 	return c, nil
 }
 
-// Delete 删除一条通用约束；不存在返回 ErrNotFound。编号不会被以后的约束复用。
-func (s *Store) Delete(ctx context.Context, id string) error {
-	tag, err := s.pool.Exec(ctx, "DELETE FROM standing_constraint WHERE id = $1", id)
+// Delete 删除一条通用约束，返回被删的那一条（审计要记下删的是哪一个）；不存在返回 ErrNotFound。
+// 编号不会被以后的约束复用。
+func (s *Store) Delete(ctx context.Context, id string) (Standing, error) {
+	c, err := scanStanding(s.pool.QueryRow(ctx, "DELETE FROM standing_constraint WHERE id = $1 RETURNING "+standingCols, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Standing{}, ErrNotFound
+	}
 	if err != nil {
-		return fmt.Errorf("删除通用约束: %w", err)
+		return Standing{}, fmt.Errorf("删除通用约束: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return c, nil
 }

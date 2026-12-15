@@ -69,7 +69,7 @@ export function FormDialog({
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit(e)
             }}
           >
-            <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+            <div className="flex items-center justify-between border-b border-border px-5 py-3">
               <Dialog.Title className="flex items-center gap-2 text-base font-semibold text-text">
                 {danger && <AlertTriangle className="h-4 w-4 text-status-error" aria-hidden />}
                 {title}
@@ -89,7 +89,7 @@ export function FormDialog({
                 <InlineError>{error}</InlineError>
               )}
             </div>
-            <div className="flex items-center justify-end gap-2.5 border-t border-border bg-surface-2/50 px-5 py-3.5">
+            <div className="flex items-center justify-end gap-2 border-t border-border bg-surface-2 px-5 py-3">
               <Button type="button" variant="secondary" disabled={pending} onClick={() => void cancel()}>
                 取消
               </Button>

@@ -3,7 +3,7 @@ import { errorText } from '@/api/client'
 import type { ApprovalItem } from '@/api/governance'
 import { Button } from '@/components/ui/Button'
 import { FormDialog } from '@/components/ui/FormDialog'
-import { TEXTAREA_CLASS } from '@/components/ui/control'
+import { FIELD_LABEL_CLASS, TEXTAREA_CLASS } from '@/components/ui/control'
 import { toast } from '@/components/ui/toast'
 import { ApprovalSubject } from './ApprovalPanel'
 import { operationLine, REQUESTER_LABEL } from './approvalText'
@@ -86,7 +86,7 @@ export function BatchApprove({ approvals, onDone }: { approvals: ApprovalItem[];
             </li>
           ))}
         </ul>
-        <label className="flex flex-col gap-1.5 text-xs font-medium text-text-secondary">
+        <label className={`flex flex-col gap-1.5 ${FIELD_LABEL_CLASS}`}>
           批注（可选）
           <textarea className={TEXTAREA_CLASS} rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} />
         </label>

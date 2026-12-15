@@ -278,10 +278,10 @@ describe('ConversationDetail', () => {
     await waitFor(() => expect(apiClient.listMessages).toHaveBeenCalledWith('c2'))
   })
 
-  it('token 用量存在时显示 tokens/耗时 metrics', async () => {
+  it('有 Token 用量时显示 Token / 耗时', async () => {
     vi.mocked(tasksClient.getTaskUsage).mockResolvedValue(usageOf({ tokens: { in: 100, out: 50, cached: 0 }, elapsed_ms: 5000 }))
     render(<Detail convId="c1" source="direct" onStarted={vi.fn()} onRunningChanged={vi.fn()} />)
-    expect(await screen.findByText('用量')).toBeTruthy()
+    expect(await screen.findByText('Token')).toBeTruthy()
     expect(screen.getByText('耗时')).toBeTruthy()
     // 已结束的任务显示服务端给的总耗时，走秒的形态（秒位恒两位，不带小数）
     expect(screen.getByText('5秒')).toBeTruthy()

@@ -227,7 +227,7 @@ describe('ConversationList', () => {
     await userEvent.click(delBtn)
     await userEvent.click(await screen.findByRole('button', { name: '确认删除' }))
 
-    expect(await screen.findByText(/任务进行中，无法删除/)).toBeTruthy()
+    expect(await screen.findByText(/任务进行中，不能删除对话/)).toBeTruthy()
   })
 
   it('删除失败的其余原因照服务端给的原文显示，不换成通用提示', async () => {
@@ -382,7 +382,7 @@ describe('ConversationList', () => {
     renderList()
     await waitFor(() => expect(screen.getByText(/only\.com/)).toBeTruthy())
     // 常显总页数（「第 X / Y 页」），单页时前后按钮都在且禁用
-    expect(screen.getByText(/第 1\/1 页/)).toBeTruthy()
+    expect(screen.getByText(/^1 \/ 1$/)).toBeTruthy()
     expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '上一页' })).toBeDisabled()
   })

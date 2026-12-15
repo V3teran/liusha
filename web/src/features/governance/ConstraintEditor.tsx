@@ -3,7 +3,7 @@ import { errorText } from '@/api/client'
 import type { StandingConstraint } from '@/api/governance'
 import { Button } from '@/components/ui/Button'
 import { InlineError } from '@/components/ui/InlineError'
-import { TEXTAREA_CLASS } from '@/components/ui/control'
+import { FIELD_LABEL_CLASS, TEXTAREA_CLASS } from '@/components/ui/control'
 import { toast } from '@/components/ui/toast'
 import { useSaveConstraint } from './useGovernanceQueries'
 
@@ -37,7 +37,7 @@ export function ConstraintEditor({
     )
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-accent/40 bg-surface px-4 py-3">
-      <label className="flex flex-col gap-1.5 text-xs font-medium text-text-secondary">
+      <label className={`flex flex-col gap-1.5 ${FIELD_LABEL_CLASS}`}>
         {constraint ? `编辑 ${constraint.code}` : '新的通用约束'}
         <textarea
           className={TEXTAREA_CLASS}

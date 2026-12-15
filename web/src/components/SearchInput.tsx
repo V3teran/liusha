@@ -3,7 +3,7 @@ import { RefreshCw, Search, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { InFilterBar } from './FilterBar'
 
-// 全站唯一的搜索框规格（单一事实源）：36px 高、圆角 12px、左放大镜（12px 处 16px 三级灰）、
+// 全站唯一的搜索框规格（单一事实源）：36px 高、圆角 lg（4px）、左放大镜（12px 处 16px 三级灰）、
 // text-sm、占位符三级灰、聚焦 accent 描边。
 //
 // 宽度：位于筛选栏内时由这里统一定为 w-64（栏窄时随网格通栏），使用点不再各写一个宽度——
@@ -97,7 +97,7 @@ export function SearchInput({
           title="按当前的词重新取最新的数据"
           disabled={refreshing}
           className={cn(
-            'flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg border border-border bg-surface shadow-xs',
+            'flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg border border-border bg-surface',
             'text-text-secondary transition-colors hover:border-border-strong hover:text-text active:bg-surface-2',
             'disabled:cursor-not-allowed disabled:opacity-40',
           )}

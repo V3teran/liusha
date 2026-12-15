@@ -99,50 +99,52 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
-        <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[440px] max-w-[calc(100vw-48px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onOpenAutoFocus={focusFirstField} onCloseAutoFocus={returnFocus}>
-          <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+        <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[440px] max-w-[calc(100vw-32px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onOpenAutoFocus={focusFirstField} onCloseAutoFocus={returnFocus}>
+          <div className="flex items-center justify-between border-b border-border px-5 py-3">
             <Dialog.Title className="text-base font-semibold text-text">修改密码</Dialog.Title>
             <DialogClose />
           </div>
 
-          <form className="flex flex-col gap-4 px-5 py-4" onSubmit={submit}>
-            {(
-              [
-                ['current', '当前密码', current, setCurrent, 'current-password'],
-                ['next', '新密码', next, setNext, 'new-password'],
-                ['confirm', '确认新密码', confirm, setConfirm, 'new-password'],
-              ] as const
-            ).map(([id, label, value, setValue, autoComplete]) => (
-              <div key={id}>
-                <label htmlFor={`pwd-${id}`} className={cn(FIELD_LABEL_CLASS, 'mb-1.5 block')}>
-                  {label}
-                </label>
-                <div className="relative">
-                  <input
-                    id={`pwd-${id}`}
-                    type={reveal ? 'text' : 'password'}
-                    className={cn(INPUT_CLASS, 'pr-9')}
-                    autoComplete={autoComplete}
-                    value={value}
-                    onChange={(e) => setValue(e.target.value)}
-                    placeholder={id === 'next' ? '至少 8 位' : undefined}
-                  />
-                  {id === 'next' && <RevealToggle revealed={reveal} onToggle={() => setReveal((v) => !v)} noun="密码" />}
+          <form className="flex flex-col" onSubmit={submit}>
+            <div className="flex flex-col gap-4 px-5 py-4">
+              {(
+                [
+                  ['current', '当前密码', current, setCurrent, 'current-password'],
+                  ['next', '新密码', next, setNext, 'new-password'],
+                  ['confirm', '确认新密码', confirm, setConfirm, 'new-password'],
+                ] as const
+              ).map(([id, label, value, setValue, autoComplete]) => (
+                <div key={id}>
+                  <label htmlFor={`pwd-${id}`} className={cn(FIELD_LABEL_CLASS, 'mb-1.5 block')}>
+                    {label}
+                  </label>
+                  <div className="relative">
+                    <input
+                      id={`pwd-${id}`}
+                      type={reveal ? 'text' : 'password'}
+                      className={cn(INPUT_CLASS, 'pr-9')}
+                      autoComplete={autoComplete}
+                      value={value}
+                      onChange={(e) => setValue(e.target.value)}
+                      placeholder={id === 'next' ? '至少 8 位' : undefined}
+                    />
+                    {id === 'next' && <RevealToggle revealed={reveal} onToggle={() => setReveal((v) => !v)} noun="密码" />}
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
 
-            {error && (
-              <InlineError>{error}</InlineError>
-            )}
-            {success && (
-              <div className="flex items-center gap-1.5 text-xs text-status-success">
-                <Check aria-hidden className="h-3.5 w-3.5 flex-shrink-0" />
-                密码已修改，全部会话已下线，正在前往登录页…
-              </div>
-            )}
+              {error && (
+                <InlineError>{error}</InlineError>
+              )}
+              {success && (
+                <div className="flex items-center gap-1.5 text-xs text-status-success">
+                  <Check aria-hidden className="h-3.5 w-3.5 flex-shrink-0" />
+                  密码已修改，全部会话已下线，正在前往登录页…
+                </div>
+              )}
+            </div>
 
-            <div className="mt-1 flex justify-end gap-2.5">
+            <div className="flex items-center justify-end gap-2 rounded-b-xl border-t border-border bg-surface-2 px-5 py-3">
               <Dialog.Close asChild>
                 <Button variant="secondary">取消</Button>
               </Dialog.Close>

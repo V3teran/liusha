@@ -61,8 +61,8 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
       <div
         className={cn(
           'exp-card group relative flex h-26 w-[264px] flex-col overflow-hidden rounded-xl border border-border',
-          'pl-3 shadow-xs transition-[background-color,border-color,box-shadow] duration-(--duration-fast)',
-          'hover:border-border-strong hover:shadow-md',
+          'pl-3 transition-[background-color,border-color] duration-(--duration-fast)',
+          'hover:border-border-strong',
           node.state === 'running' && 'exp-card-running',
           approval !== null && 'exp-card-approval',
           leadState === 'idle' && 'exp-card-lead',
@@ -96,7 +96,7 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
           )}
           {chips.urgent && (
             <span
-              className="ml-auto rounded border border-status-warning/60 bg-status-warning/10 px-1.5 py-px text-2xs font-semibold text-status-warning"
+              className="ml-auto rounded bg-surface-2 px-1 py-px text-2xs font-semibold text-status-warning"
               title="加急：规划者判定这一步不做、同批其余动作都做不成或白做；空位不够时先派"
             >
               加急

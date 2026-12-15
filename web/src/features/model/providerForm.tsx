@@ -3,7 +3,7 @@ import { KeyRound, RefreshCw } from 'lucide-react'
 import type { AuthScheme, OutputLimitParam, ProviderConfig, ProviderType, ReasoningEffort } from '@/api/types'
 import { Switch } from '@/components/ui/Switch'
 import { Field } from '@/features/config/ConfigDrawer'
-import { FIELD_LABEL_CLASS, INPUT_CLASS, NUMBER_INPUT_CLASS } from '@/components/ui/control'
+import { FIELD_LABEL_CLASS, INPUT_CLASS, NUMBER_INPUT_CLASS, SECTION_TITLE_CLASS } from '@/components/ui/control'
 import { Select } from '@/components/ui/Select'
 import { RevealToggle } from '@/components/ui/RevealToggle'
 import { cn } from '@/lib/utils'
@@ -83,7 +83,7 @@ function ProtocolPicker({
               aria-label={TYPE_LABEL[p.value]}
               onClick={() => onChange(p.value)}
               className={cn(
-                'flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors',
+                'flex items-start gap-2 rounded-lg border px-3 py-2 text-left transition-colors',
                 checked
                   ? 'border-accent bg-accent-soft ring-1 ring-accent'
                   : 'border-border bg-surface hover:border-border-strong',
@@ -140,7 +140,7 @@ function BaseUrlField({
         </p>
       ) : (
         preview && (
-          <p className="mt-1 break-all font-mono text-2xs text-text-tertiary">
+          <p className="mt-1 wrap-anywhere font-mono text-2xs text-text-tertiary">
             实际请求：POST {preview}
           </p>
         )
@@ -202,7 +202,7 @@ function ApiKeyField({
         </span>
         <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-2 px-3 py-2">
           <span className="flex min-w-0 items-center gap-2 text-sm text-text">
-            <KeyRound className="h-3.5 w-3.5 flex-shrink-0 text-accent" />
+            <KeyRound className="h-3.5 w-3.5 flex-shrink-0 text-text-tertiary" />
             已配置
             <code className="font-mono text-text-secondary">···· {draft.key_last4}</code>
           </span>
@@ -316,11 +316,7 @@ function NumberField({
 // 分组小标题：单页表单内用轻量标题分「连接 / 能力」两组，替代原二级 Radix Tabs——
 // provider 字段总量不大，一屏滚动比「点 tab 找字段」更快，也避免 tab 内部态与重挂载的耦合。
 function GroupLabel({ children }: { children: ReactNode }) {
-  return (
-    <h3 className="mt-1 text-xs font-semibold text-text-tertiary">
-      {children}
-    </h3>
-  )
+  return <h3 className={cn('mt-1', SECTION_TITLE_CLASS)}>{children}</h3>
 }
 
 
@@ -336,7 +332,7 @@ function ToggleField({
   onCheckedChange: (v: boolean) => void
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-surface-2/50 px-4 py-2.5">
+    <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-surface-2 px-4 py-2">
       <span className="min-w-0 text-sm text-text">{label}</span>
       <Switch checked={checked} onCheckedChange={onCheckedChange} aria-label={label} />
     </div>
@@ -403,7 +399,7 @@ export function ProviderFormBody({
             onValue={(v) => patch({ context_window: v })}
           />
           <NumberField
-            label="单次最大输出 tokens"
+            label="单次最大输出 Token"
             hint={`缺省 ${DEFAULT_MAX_TOKENS}；以模型文档的输出上限为准，高出时被上游拒绝后会自动下调`}
             value={draft.max_tokens}
             min={0}

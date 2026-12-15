@@ -19,7 +19,7 @@ interface TaskTableProps {
   onRowClick: (row: TaskSummary) => void
   /** 操作列动作完成后的刷新回调（失效任务列表查询）。 */
   onOperated?: () => void
-  /** 紧凑列：与详情并排时只留主列，其余信息（来源、批次、用量、时间、控制）都在旁边的详情里 */
+  /** 紧凑列：与详情并排时只留主列，其余信息（来源、批次、进度与用量、时间、控制）都在旁边的详情里 */
   compact?: boolean
 }
 
@@ -27,8 +27,7 @@ interface TaskTableProps {
 const COMPACT_HIDDEN: VisibilityState = {
   source: false,
   assignment_title: false,
-  tokens: false,
-  round_count: false,
+  progress: false,
   created_at: false,
   ended_at: false,
   actions: false,

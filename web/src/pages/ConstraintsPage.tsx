@@ -49,19 +49,20 @@ export function ConstraintsPage() {
           </Button>
         )}
       </PageHeader>
+      {/* 内容列限宽、靠左（与页头同一条左缘）；加载、出错、空态直接占满滚动区，在整页里居中 */}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-4xl flex-col gap-3 px-6 py-6">
-          {editing === 'new' && (
-            <ConstraintEditor constraint={null} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />
-          )}
-          {q.isLoading ? (
-            <LoadingState className="py-12" />
-          ) : q.isError ? (
-            <ErrorState message={errorText(q.error, '读取约束失败')} onRetry={() => void q.refetch()} />
-          ) : list.length === 0 && editing !== 'new' ? (
-            <EmptyState kind="empty" noun="通用约束" hint="点「新建」添加一条，全部任务都会遵守它。" />
-          ) : (
-            list.map((c) =>
+        {q.isLoading ? (
+          <LoadingState />
+        ) : q.isError ? (
+          <ErrorState message={errorText(q.error, '读取约束失败')} onRetry={() => void q.refetch()} />
+        ) : list.length === 0 && editing !== 'new' ? (
+          <EmptyState kind="empty" noun="通用约束" hint="点「新建」添加一条，全部任务都会遵守它。" />
+        ) : (
+          <div className="flex max-w-4xl flex-col gap-3 px-6 py-4">
+            {editing === 'new' && (
+              <ConstraintEditor constraint={null} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />
+            )}
+            {list.map((c) =>
               editing === c.id ? (
                 <ConstraintEditor key={c.id} constraint={c} onCancel={() => void switchTo(null)} onSaved={finish} onDirtyChange={setDirty} />
               ) : (
@@ -70,16 +71,11 @@ export function ConstraintsPage() {
                   aria-label={`通用约束 ${c.code}`}
                   className="flex items-start gap-3 rounded-lg border border-border bg-surface px-4 py-3"
                 >
-                  <Badge variant="outline" size="sm" className="mt-0.5 font-mono">
+                  <Badge className="mt-0.5">
                     {c.code}
                   </Badge>
                   <div className="min-w-0 flex-1">
                     <p className="whitespace-pre-wrap text-sm text-text">{c.body}</p>
-                    {!c.enabled && (
-                      <Badge variant="outline" size="sm" className="mt-1">
-                        已停用
-                      </Badge>
-                    )}
                   </div>
                   <div className="flex flex-shrink-0 items-center gap-1">
                     <Switch
@@ -97,9 +93,9 @@ export function ConstraintsPage() {
                   </div>
                 </article>
               ),
-            )
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )

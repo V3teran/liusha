@@ -13,7 +13,8 @@ interface PaginationToolbarProps {
   className?: string
 }
 
-const PAGER_BTN =
+/** 翻页按钮（上一页 / 下一页）：各列表的翻页条共用。 */
+export const PAGER_BTN =
   'inline-flex h-8 w-8 items-center justify-center rounded-md border border-border text-text-secondary transition-colors hover:border-border-strong hover:bg-surface-2 hover:text-text disabled:pointer-events-none disabled:opacity-40'
 
 /**
@@ -38,7 +39,7 @@ export function PaginationToolbar({
   return (
     <nav aria-label="分页" className={cn('flex items-center gap-3', className)}>
       <span className="whitespace-nowrap text-sm text-text-secondary">
-        共 <strong className="font-semibold tabular-nums text-text">{total}</strong> 条
+        共 <span className="font-semibold tabular-nums text-text">{total}</span> 条
       </span>
 
       <PageSizeSelect value={pageSize} onChange={onPageSizeChange} />

@@ -111,16 +111,16 @@ func nullableText(s string) any {
 	return s
 }
 
-// DeleteProvider 按 code 删 provider。被模型池 FK 引用（ON DELETE RESTRICT）时撞约束，错误透传。
-func (s *Store) DeleteProvider(ctx context.Context, code string) error {
-	tag, err := s.pool.Exec(ctx, "DELETE FROM llm_provider WHERE code=$1", code)
-	if err != nil {
-		return fmt.Errorf("delete provider %q: %w", code, err)
+// DeleteProvider 按 code 删 provider，返回被删的那一行——行已经不在了，操作审计靠它说清删的是
+// 哪一个（接口层只取名称、地址这类非密钥字段）。被模型池 FK 引用（ON DELETE RESTRICT）时撞约束，
+// 错误透传。
+func (s *Store) DeleteProvider(ctx context.Context, code string) (Provider, error) {
+	row := s.pool.QueryRow(ctx, "DELETE FROM llm_provider WHERE code=$1 RETURNING "+provColsSelect, code)
+	var pr Provider
+	if err := scanProvider(row, &pr); err != nil {
+		return Provider{}, fmt.Errorf("delete provider %q: %w", code, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("delete provider %q: %w", code, pgx.ErrNoRows)
-	}
-	return nil
+	return pr, nil
 }
 
 // GetProvider 按 key 读一行 provider（运行期热路径 + admin :key）。
@@ -198,12 +198,25 @@ func (s *Store) SetPool(ctx context.Context, role string, members []PoolMemberPa
 	return s.poolMembers(ctx, role)
 }
 
-// ClearPool 清空一个角色的池（此后该角色落缺省池）。幂等：池本来为空也成功。
-func (s *Store) ClearPool(ctx context.Context, role string) error {
-	if _, err := s.pool.Exec(ctx, "DELETE FROM llm_pool_member WHERE role=$1", role); err != nil {
-		return fmt.Errorf("clear pool %q: %w", role, err)
+// ClearPool 清空一个角色的池（此后该角色落缺省池），返回被清掉的成员。幂等：池本来为空也成功，
+// 此时返回空——什么都没清掉，操作审计据此不记。
+func (s *Store) ClearPool(ctx context.Context, role string) ([]PoolMember, error) {
+	rows, err := s.pool.Query(ctx, `
+		DELETE FROM llm_pool_member WHERE role=$1
+		RETURNING role, provider_code, tier, created_at, updated_at`, role)
+	if err != nil {
+		return nil, fmt.Errorf("clear pool %q: %w", role, err)
 	}
-	return nil
+	defer rows.Close()
+	var out []PoolMember
+	for rows.Next() {
+		var m PoolMember
+		if err := rows.Scan(&m.Role, &m.ProviderCode, &m.Tier, &m.CreatedAt, &m.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("clear pool %q: %w", role, err)
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 // poolMembers 读池成员；role 为空时读全部。

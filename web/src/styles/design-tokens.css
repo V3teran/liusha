@@ -5,7 +5,10 @@
 
 /* 字体家族：IBM Plex 自托管（main.tsx 引入，按 Unicode 区段分片、只下载用到的字符；离线部署不依赖外网）。
    中文没有打包字体，走系统字体（苹方 / 微软雅黑）。等宽字体只用于标识符、地址与代码；
-   数字用正文字体的等宽数字（tabular-nums），与同一行的文字同一字形。 */
+   数字用正文字体的等宽数字（tabular-nums），与同一行的文字同一字形。
+   长标识符（网址、路径、哈希）与夹着它的句子的折行一律用 wrap-anywhere：先在词间、斜杠后断，
+   一段实在放不下再从中间断；不用 break-all——它一律从中间断，「GET 地址」会把地址的最后一个
+   字母挤到下一行。整段正文用 break-words 即可。 */
 @theme {
   --font-sans: "IBM Plex Sans Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, "PingFang SC", "Microsoft YaHei", monospace;
@@ -16,6 +19,20 @@
      lg 18px 抽屉内的数值强调 / 2xl 24px 统计主数字 */
   --text-2xs: 0.6875rem;
   --text-2xs--line-height: 1rem;
+
+  /* 间距刻度（结构性间距只用这几级，不写 p-[Npx]、gap-x-2.5 这类值）：4 / 8 / 12 / 16 / 20 / 24px。
+     6px（1.5）只用于同一组内部的从属距离——标签到它的控件、属性表的行距、图标与文字之间；
+     控件内部的尺寸（徽章、胶囊、下拉项的内边距）不在此列。 */
+
+  /* 阴影：中性、软、小。浅色只在抬起的东西底下留一层；深色主题靠表面阶梯与描边分层次，
+     阴影只留很淡的一层。写在 @theme 里才是 shadow-xs…shadow-2xl 的值（Tailwind 默认值
+     不认 :root 里的同名变量）。 */
+  --shadow-xs: 0 1px 2px oklch(0% 0 0 / 0.04);
+  --shadow-sm: 0 1px 3px oklch(0% 0 0 / 0.06), 0 1px 2px oklch(0% 0 0 / 0.04);
+  --shadow-md: 0 4px 6px oklch(0% 0 0 / 0.07), 0 2px 4px oklch(0% 0 0 / 0.05);
+  --shadow-lg: 0 10px 15px oklch(0% 0 0 / 0.08), 0 4px 6px oklch(0% 0 0 / 0.04);
+  --shadow-xl: 0 20px 25px oklch(0% 0 0 / 0.1), 0 10px 10px oklch(0% 0 0 / 0.04);
+  --shadow-2xl: 0 24px 32px oklch(0% 0 0 / 0.12);
 }
 
 :root {
@@ -51,8 +68,11 @@
   --on-accent: oklch(100% 0 0);
 
   /* 语义色同时承担「填充」与「文字」两种用法（色点/色条 + 徽章字/彩字），
-     取值以文字用法为约束：对 --surface ≥4.5:1，且对自身 16% 软徽章底 ≥4.5:1（WCAG AA）。
-     浅色主题因此整体压到 L≈48–52；深色主题天然满足（L≥65 对 L17 底）。 */
+     取值以文字用法为约束：对 --surface ≥4.5:1，对自身 16% 软徽章底 ≥4.5:1，对选中行底
+     （accent-soft 叠在 surface 上）也 ≥4.5:1（WCAG AA）——表格里的状态、严重度、来源都是彩字，
+     选中一行时它们正落在这层底上。
+     浅色主题因此整体压到 L≈48–52；深色主题 L≥65 对 L17 底已经过线，但红、蓝两色在同一
+     感知明度下 WCAG 亮度偏低，要再提一档才过得了选中行底。 */
 
   /* 语义色：威胁等级 */
   --sev-critical: oklch(52% 0.21 25);
@@ -87,20 +107,6 @@
   --cat-lime: oklch(46% 0.14 131);
   --cat-neutral: oklch(47.5% 0 0);
 
-  /* ========== 空间系统 ========== */
-  --space-0: 0;
-  --space-1: 0.25rem;
-  --space-2: 0.5rem;
-  --space-3: 0.75rem;
-  --space-4: 1rem;
-  --space-5: 1.25rem;
-  --space-6: 1.5rem;
-  --space-8: 2rem;
-  --space-10: 2.5rem;
-  --space-12: 3rem;
-  --space-16: 4rem;
-  --space-20: 5rem;
-
   /* ========== 圆角系统 ==========
      小圆角（2–8px）：控件与面板边缘利落；胶囊形（rounded-full）只留给徽章与头像。 */
   --radius-sm: 2px;
@@ -109,14 +115,6 @@
   --radius-xl: 6px;
   --radius-2xl: 8px;
   --radius-full: 9999px;
-
-  /* ========== 阴影系统 ========== */
-  --shadow-none: none;
-  --shadow-xs: 0 1px 2px oklch(0% 0 0 / 0.04);
-  --shadow-sm: 0 1px 3px oklch(0% 0 0 / 0.06), 0 1px 2px oklch(0% 0 0 / 0.04);
-  --shadow-md: 0 4px 6px oklch(0% 0 0 / 0.07), 0 2px 4px oklch(0% 0 0 / 0.05);
-  --shadow-lg: 0 10px 15px oklch(0% 0 0 / 0.08), 0 4px 6px oklch(0% 0 0 / 0.04);
-  --shadow-xl: 0 20px 25px oklch(0% 0 0 / 0.1), 0 10px 10px oklch(0% 0 0 / 0.04);
 
   /* ========== 聚焦与选中描边：实线，不发散光晕 ========== */
   --focus-ring: 0 0 0 1px var(--accent-soft);
@@ -158,15 +156,16 @@
   --text-tertiary: oklch(66% 0.005 285);
   --text-disabled: oklch(40% 0.005 285);
 
-  /* 强调色：深色主题用浅蓝灰（微量饱和度，保持克制）*/
+  /* 强调色：深色主题用浅蓝灰（微量饱和度，保持克制）。accent-soft 与浅色同取 12%：它是选中行
+     的底，深色底上每加一档，落在上面的文字就暗一截——15% 时 tertiary 只剩 4.49、红蓝彩字不到 4.5。*/
   --accent: oklch(85% 0.02 250);
   --accent-hover: oklch(88% 0.02 250);
   --accent-active: oklch(92% 0.02 250);
-  --accent-soft: oklch(85% 0.02 250 / 0.15);
+  --accent-soft: oklch(85% 0.02 250 / 0.12);
   --accent-softer: oklch(85% 0.02 250 / 0.08);
   --on-accent: oklch(17% 0.004 285);
 
-  --sev-critical: oklch(65% 0.22 25);
+  --sev-critical: oklch(68% 0.22 25);
   --sev-high: oklch(70% 0.18 45);
   --sev-medium: oklch(80% 0.15 90);
   --sev-low: oklch(72% 0.19 150);
@@ -179,7 +178,7 @@
   --corpus-expert: oklch(79% 0.13 70);
 
   --status-success: oklch(70% 0.16 162);
-  --status-error: oklch(65% 0.22 25);
+  --status-error: oklch(68% 0.22 25);
   --status-warning: oklch(80% 0.15 90);
   --status-info: oklch(65% 0.15 240);
   --status-neutral: oklch(66% 0.02 260);
@@ -191,13 +190,7 @@
   --cat-cyan: oklch(79.7% 0.134 211.5);
   --cat-orange: oklch(75.8% 0.159 55.9);
   --cat-lime: oklch(84.1% 0.203 130.9);
-  --cat-neutral: oklch(64.5% 0 0);
-
-  --shadow-xs: 0 1px 2px oklch(0% 0 0 / 0.3);
-  --shadow-sm: 0 1px 3px oklch(0% 0 0 / 0.4), 0 1px 2px oklch(0% 0 0 / 0.3);
-  --shadow-md: 0 4px 6px oklch(0% 0 0 / 0.5), 0 2px 4px oklch(0% 0 0 / 0.4);
-  --shadow-lg: 0 10px 15px oklch(0% 0 0 / 0.6), 0 4px 6px oklch(0% 0 0 / 0.5);
-  --shadow-xl: 0 20px 25px oklch(0% 0 0 / 0.7), 0 10px 10px oklch(0% 0 0 / 0.6);
+  --cat-neutral: oklch(66% 0 0);
 
   color-scheme: dark;
 }

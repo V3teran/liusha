@@ -37,7 +37,10 @@ export function fullTime(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-/** 干活耗时（ms → 人类可读）：>=1h 用 X时Y分；>=1min 用 X分Y秒；否则 X.X秒。 */
+/**
+ * 一次模型调用的耗时（列表的「耗时」列与详情抽屉）：>=1h 用 X时Y分；>=1min 用 X分Y秒；否则 X.X秒。
+ * 任务墙钟的耗时不走这里——那个逐秒走动，用 clockDuration（秒位恒两位）。
+ */
 export function humanDuration(ms: number): string {
   if (!ms || ms < 0) return '0秒'
   const totalSec = Math.round(ms / 1000)
@@ -105,12 +108,6 @@ export function humanBytes(n: number): string {
 export function humanTokens(n: number): string {
   if (!n || n < 0) return '0'
   return n.toLocaleString('en-US')
-}
-
-/** 紧凑数字（chip 展示）：5249357 → "5.25M"、12345 → "12.3K"。 */
-export function compactNumber(n: number): string {
-  if (!n || n < 0) return '0'
-  return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(n)
 }
 
 /**

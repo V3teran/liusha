@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import * as Tabs from '@radix-ui/react-tabs'
 import { CopyButton } from '@/components/CopyButton'
+import { cn } from '@/lib/utils'
+import { SECTION_TITLE_CLASS } from '@/components/ui/control'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { canPretty, contentTypeFromRaw, prettyRaw } from './rawMessage'
 
@@ -11,7 +13,7 @@ interface RawMessageBlockProps {
 }
 
 const PRE_CLASS =
-  'max-h-[38vh] overflow-auto whitespace-pre-wrap break-words rounded-b-lg border border-t-0 border-border bg-surface-2 px-3 py-2.5 font-mono text-xs leading-relaxed text-text'
+  'max-h-[38vh] overflow-auto whitespace-pre-wrap break-words rounded-b-lg border border-t-0 border-border bg-surface-2 px-3 py-2 font-mono text-xs leading-relaxed text-text'
 
 // 整条报文块：一个标题栏（含 原文/美化 tab + 复制），下方等宽字体渲染整条报文文本。
 // 「美化」仅在 body 为可解析 JSON 时出现；切到美化只格式化 body 段，头段原样保留。
@@ -26,7 +28,7 @@ export function RawMessageBlock({ title, raw, emptyHint }: RawMessageBlockProps)
   if (!raw) {
     return (
       <section className="min-w-0">
-        <h3 className="mb-2 text-sm font-semibold text-text">{title}</h3>
+        <h2 className={cn(SECTION_TITLE_CLASS, 'mb-2')}>{title}</h2>
         <div className="rounded-lg border border-border bg-surface-2 px-3 py-4 text-sm text-text-tertiary">{emptyHint}</div>
       </section>
     )
@@ -38,19 +40,19 @@ export function RawMessageBlock({ title, raw, emptyHint }: RawMessageBlockProps)
   return (
     <section className="min-w-0">
       <Tabs.Root value={active} onValueChange={(v) => setMode(v === 'pretty' ? 'pretty' : 'raw')}>
-        <div className="flex items-center gap-2 rounded-t-lg border border-border bg-surface px-2.5 py-1.5">
-          <h3 className="text-sm font-semibold text-text">{title}</h3>
+        <div className="flex items-center gap-2 rounded-t-lg border border-border bg-surface px-2 py-1.5">
+          <h2 className={cn(SECTION_TITLE_CLASS, 'px-2')}>{title}</h2>
           <Tabs.List className="ml-2 flex items-center gap-0.5 rounded-md bg-surface-2 p-0.5" aria-label={`${title}报文视图`}>
             <Tabs.Trigger
               value="raw"
-              className="rounded px-2 py-0.5 text-xs text-text-secondary transition-colors data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-sm"
+              className="rounded px-2 py-0.5 text-xs text-text-secondary transition-colors data-[state=active]:bg-surface data-[state=active]:text-text"
             >
               原文
             </Tabs.Trigger>
             {showPretty && (
               <Tabs.Trigger
                 value="pretty"
-                className="rounded px-2 py-0.5 text-xs text-text-secondary transition-colors data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-sm"
+                className="rounded px-2 py-0.5 text-xs text-text-secondary transition-colors data-[state=active]:bg-surface data-[state=active]:text-text"
               >
                 美化
               </Tabs.Trigger>

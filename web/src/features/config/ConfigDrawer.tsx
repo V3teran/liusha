@@ -49,10 +49,10 @@ export function ConfigDrawer({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
-        <Dialog.Content className="tac-modal fixed inset-0 m-auto flex h-[88vh] w-[820px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-lg focus:outline-none" onCloseAutoFocus={returnFocus}>
+        <Dialog.Content className="tac-modal fixed inset-0 m-auto flex h-[88vh] w-[820px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-lg outline-none" onCloseAutoFocus={returnFocus}>
           <Tabs.Root value={active} onValueChange={setActive} className="flex min-h-0 flex-1 flex-col">
             <div className="flex items-center justify-between border-b border-border px-5 py-4">
-              <Dialog.Title className="truncate text-lg font-semibold text-text">{title}</Dialog.Title>
+              <Dialog.Title className="truncate text-base font-semibold leading-snug text-text">{title}</Dialog.Title>
               <DialogClose />
             </div>
 
@@ -87,7 +87,7 @@ export function ConfigDrawer({
               ))}
             </div>
 
-            <div className="flex items-center gap-2.5 border-t border-border px-5 py-4">
+            <div className="flex items-center gap-2 border-t border-border bg-surface-2 px-5 py-3">
               {onDelete && (
                 <Button variant="danger" onClick={onDelete} disabled={saving}>
                   删除
@@ -114,7 +114,7 @@ export function Field({
 }: {
   label: string
   hint?: string
-  // aside 渲染在 <label> 之外（控件下方），用于放可交互的状态条（如「恢复默认」）——
+  // aside 渲染在 <label> 之外（控件下方），用于放可交互的状态条（如「恢复出厂」）——
   // 按钮嵌在 label 里会把点击转发给控件，也破坏无障碍语义。
   aside?: ReactNode
   children: ReactNode

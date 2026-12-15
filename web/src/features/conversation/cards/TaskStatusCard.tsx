@@ -18,7 +18,7 @@ function statusShape(md: TimelineEventMeta): StatusShape {
     case 'dispatched':
       return { icon: Rocket, label: '任务已下发', color: 'var(--color-accent)' }
     case 'completed':
-      return { icon: CheckCircle2, label: '任务完成', color: 'var(--status-success)' }
+      return { icon: CheckCircle2, label: '任务完成', color: 'var(--status-info)' }
     case 'aborted':
       // 「停止」只说人停下的；超时、中断次数达上限是系统中止的（与任务状态「已中止」同一个词）
       return { icon: Square, label: md.ending === 'stopped' ? '任务已停止' : '任务已中止', color: 'var(--status-neutral)' }
@@ -62,7 +62,7 @@ export function TaskStatusCard({ md }: TaskStatusCardProps) {
   return (
     <div className="flex justify-center py-1.5" data-card="task-status">
       <div
-        className="inline-flex max-w-[85%] flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-xl border border-border bg-surface-2/60 px-4 py-1.5 text-xs"
+        className="inline-flex max-w-[85%] flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-xl border border-border bg-surface-2 px-4 py-1.5 text-xs"
         role="status"
       >
         <span className="inline-flex items-center gap-1.5 font-medium" style={{ color: shape.color }}>

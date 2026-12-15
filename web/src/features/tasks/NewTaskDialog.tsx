@@ -8,7 +8,7 @@ import { TASK_LIST_KEY } from './useTaskQueries'
 import { SCHEDULES_KEY } from './useScheduleQueries'
 import { cronHuman } from './cron'
 import { Button } from '@/components/ui/Button'
-import { FIELD_LABEL_CLASS, INPUT_CLASS, TEXTAREA_CLASS } from '@/components/ui/control'
+import { CHECKBOX_CLASS, FIELD_LABEL_CLASS, INPUT_CLASS, TEXTAREA_CLASS } from '@/components/ui/control'
 import { ScenarioSelect } from '@/features/scenarios/ScenarioSelect'
 import { DialogClose } from '@/components/ui/DialogClose'
 import { focusFirstField } from '@/components/ui/focusFirstField'
@@ -49,10 +49,10 @@ function LinedTextarea({
       <div
         ref={gutterRef}
         aria-hidden
-        className="w-9 shrink-0 select-none overflow-hidden border-r border-border-subtle bg-surface-2/60 py-2.5 text-right font-mono text-2xs leading-6 text-text-tertiary"
+        className="w-9 shrink-0 select-none overflow-hidden border-r border-border-subtle bg-surface-2 py-2 text-right font-mono text-2xs leading-6 text-text-tertiary"
       >
         {Array.from({ length: lineCount }, (_, i) => (
-          <div key={i} className="pr-2.5">
+          <div key={i} className="pr-3">
             {i + 1}
           </div>
         ))}
@@ -69,7 +69,7 @@ function LinedTextarea({
         rows={5}
         wrap="off"
         placeholder={'每行一个任务，例如：\n对 http://目标一 做渗透测试，重点检查注入\n对 http://目标二 做指纹识别与端口排查'}
-        className="min-h-28 min-w-0 flex-1 resize-y border-0 bg-transparent px-3 py-2.5 text-sm max-sm:text-base leading-6 text-text outline-none placeholder:text-text-tertiary"
+        className="min-h-28 min-w-0 flex-1 resize-y border-0 bg-transparent px-3 py-2 text-sm max-sm:text-base leading-6 text-text outline-none placeholder:text-text-tertiary"
       />
     </div>
   )
@@ -150,8 +150,8 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
     <Dialog.Root open={open} onOpenChange={(next) => (next ? onOpenChange(true) : void cancel())}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
-        <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[620px] max-w-[calc(100vw-48px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onOpenAutoFocus={focusFirstField} onCloseAutoFocus={returnFocus}>
-          <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+        <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[620px] max-w-[calc(100vw-32px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onOpenAutoFocus={focusFirstField} onCloseAutoFocus={returnFocus}>
+          <div className="flex items-center justify-between border-b border-border px-5 py-3">
             <Dialog.Title className="text-base font-semibold text-text">新建任务</Dialog.Title>
             <DialogClose />
           </div>
@@ -203,18 +203,18 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-3.5">
+            <div className="flex flex-wrap items-center gap-4">
               <label className={cn(FIELD_LABEL_CLASS, 'inline-flex cursor-pointer items-center gap-2')}>
                 <input
                   type="checkbox"
                   checked={cronOn}
                   onChange={(e) => setCronOn(e.target.checked)}
-                  className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
+                  className={CHECKBOX_CLASS}
                 />
                 定时执行
               </label>
               {cronOn && (
-                <span className="flex min-w-0 flex-1 items-center gap-2.5">
+                <span className="flex min-w-0 flex-1 items-center gap-2">
                   <input
                     value={cron}
                     onChange={(e) => setCron(e.target.value)}
@@ -239,7 +239,7 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
             {error && <InlineError>{error}</InlineError>}
           </div>
 
-          <div className="flex items-center justify-end gap-2.5 border-t border-border bg-surface-2/50 px-5 py-3.5">
+          <div className="flex items-center justify-end gap-2 border-t border-border bg-surface-2 px-5 py-3">
             <span className="mr-auto text-2xs text-text-tertiary">
               {briefs.length > 0 && `共 ${briefs.length} 个任务`}
             </span>

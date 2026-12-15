@@ -3,6 +3,9 @@
 // 场景是任务所处情境的说明，建任务时快照到任务行。内置场景（出厂种子）可编辑、停用、恢复出厂、
 // 删除（升级不再补回，可在「已删除的内置」里恢复）；自建场景可增删改。被定时模板引用的场景不可
 // 删除、停用（409）。
+//
+// 操作审计：五个写操作成功后各落一条（Deps.OpAudit）。修改与恢复出厂记各字段写入前后的值，生效值
+// 没变的不落；新建、删除、恢复内置记场景的身份（名称与说明、正文的预览）。
 package httpapi
 
 import (
@@ -16,6 +19,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/configstore"
 	"github.com/V3teran/liusha/internal/override"
 	"github.com/V3teran/liusha/internal/scenariostore"
@@ -28,7 +32,7 @@ type ScenarioAPI interface {
 	CreateScenario(ctx context.Context, sc scenariostore.Scenario) (scenariostore.Scenario, error)
 	PatchScenario(ctx context.Context, code string, changes override.Document) (scenariostore.Scenario, error)
 	ResetScenario(ctx context.Context, code string, fields ...string) (scenariostore.Scenario, error)
-	DeleteScenario(ctx context.Context, code string) error
+	DeleteScenario(ctx context.Context, code string) (scenariostore.Scenario, error)
 	DeletedScenarios(ctx context.Context) ([]scenariostore.Scenario, error)
 	RestoreScenario(ctx context.Context, code string) (scenariostore.Scenario, error)
 }
@@ -81,7 +85,7 @@ func getScenarioHandler(api ScenarioAPI) gin.HandlerFunc {
 }
 
 // createScenarioHandler 处理 POST /scenarios：新建自建场景。与内置或已有场景同名 → 409。
-func createScenarioHandler(api ScenarioAPI) gin.HandlerFunc {
+func createScenarioHandler(api ScenarioAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
 			Code        string `json:"code"`
@@ -100,12 +104,13 @@ func createScenarioHandler(api ScenarioAPI) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionScenarioSet, "scenario", created.Code, scenarioMeta(created))
 		c.JSON(http.StatusCreated, scenarioJSON(created))
 	}
 }
 
 // patchScenarioHandler 处理 PATCH /scenarios/:code。请求体只含改动的字段（name/description/body/enabled）。
-func patchScenarioHandler(api ScenarioAPI) gin.HandlerFunc {
+func patchScenarioHandler(api ScenarioAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var changes override.Document
 		if err := c.ShouldBindJSON(&changes); err != nil {
@@ -116,51 +121,76 @@ func patchScenarioHandler(api ScenarioAPI) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "没有要修改的字段"})
 			return
 		}
-		if _, err := api.PatchScenario(c.Request.Context(), c.Param("code"), changes); err != nil {
+		ctx, code := c.Request.Context(), c.Param("code")
+		before, err := api.ScenarioDetail(ctx, code)
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		respondScenarioDetail(c, api, c.Param("code"))
+		after, err := api.PatchScenario(ctx, code, changes)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		auditChanges(c, aud, audit.ActionScenarioSet, "scenario", code, before.Scenario, after)
+		respondScenarioDetail(c, api, code)
 	}
 }
 
 // resetScenarioHandler 处理 DELETE /scenarios/:code/overrides[/:field]：内置场景恢复出厂内容。
-func resetScenarioHandler(api ScenarioAPI) gin.HandlerFunc {
+func resetScenarioHandler(api ScenarioAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var fields []string
 		if f := c.Param("field"); f != "" {
 			fields = append(fields, f)
 		}
-		if _, err := api.ResetScenario(c.Request.Context(), c.Param("code"), fields...); err != nil {
+		ctx, code := c.Request.Context(), c.Param("code")
+		before, err := api.ScenarioDetail(ctx, code)
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		respondScenarioDetail(c, api, c.Param("code"))
+		after, err := api.ResetScenario(ctx, code, fields...)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		auditChanges(c, aud, audit.ActionScenarioReset, "scenario", code, before.Scenario, after)
+		respondScenarioDetail(c, api, code)
 	}
 }
 
 // deleteScenarioHandler 处理 DELETE /scenarios/:code：删除场景（内置记删除标记、可恢复）；
 // 被定时模板引用 → 409。已建任务读自身快照，不受影响。
-func deleteScenarioHandler(api ScenarioAPI) gin.HandlerFunc {
+func deleteScenarioHandler(api ScenarioAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if err := api.DeleteScenario(c.Request.Context(), c.Param("code")); err != nil {
+		deleted, err := api.DeleteScenario(c.Request.Context(), c.Param("code"))
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionScenarioDelete, "scenario", deleted.Code, scenarioMeta(deleted))
 		c.Status(http.StatusNoContent)
 	}
 }
 
 // restoreScenarioHandler 处理 POST /scenarios/:code/restore：把删除的内置场景恢复成当前出厂内容。
 // 不是已删除的内置场景 → 404。
-func restoreScenarioHandler(api ScenarioAPI) gin.HandlerFunc {
+func restoreScenarioHandler(api ScenarioAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if _, err := api.RestoreScenario(c.Request.Context(), c.Param("code")); err != nil {
+		restored, err := api.RestoreScenario(c.Request.Context(), c.Param("code"))
+		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		appendOpAudit(c, aud, audit.ActionScenarioRestore, "scenario", restored.Code, scenarioMeta(restored))
 		respondScenarioDetail(c, api, c.Param("code"))
 	}
+}
+
+// scenarioMeta 是一个场景在审计详情里的身份（见 contentMeta）。
+func scenarioMeta(sc scenariostore.Scenario) gin.H {
+	return contentMeta(sc.Name, sc.Description, sc.Body, sc.IsBuiltin, sc.Enabled)
 }
 
 func respondScenarioDetail(c *gin.Context, api ScenarioAPI, code string) {

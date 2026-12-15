@@ -110,7 +110,7 @@ export function AppShell() {
           className={cn(
             // 收起 / 展开不做宽度过渡：宽度动画逐帧重排整个主区（大表格、探索图画布），代价远大于收益。
             // relative 的缘由同 main：裁剪容器得是里面绝对定位后代的包含块。
-            'relative flex-shrink-0 overflow-hidden border-r border-border bg-surface shadow-sm print:hidden',
+            'relative flex-shrink-0 overflow-hidden border-r border-border bg-surface print:hidden',
             rail ? 'w-20' : 'w-64',
           )}
         >

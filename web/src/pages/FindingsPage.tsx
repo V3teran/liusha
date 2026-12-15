@@ -152,21 +152,21 @@ export function FindingsPage() {
 
       {/* 指标卡：台账总量 + 处置进度 + 严重度分布（分布条与图例可点击按等级筛选） */}
       <section aria-label="发现概况" className="flex-shrink-0 px-6 pt-4">
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl border border-border bg-surface px-6 py-3 shadow-sm">
-          <div className="text-2xl font-bold tabular-nums text-text" aria-label={`共 ${total} 个发现`}>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl border border-border bg-surface px-6 py-3">
+          <div className="text-2xl font-semibold tabular-nums text-text" aria-label={`共 ${total} 个发现`}>
             {total}
           </div>
 
-          <div className="h-10 w-px bg-border" aria-hidden />
+          <div className="h-8 w-px bg-border" aria-hidden />
 
           <dl className="flex flex-1 items-center gap-4 whitespace-nowrap text-xs">
             <div className="flex items-baseline gap-2">
               <dt className="text-text-tertiary">待处理</dt>
-              <dd className="text-lg font-semibold tabular-nums text-text">{stat?.by_status?.open ?? 0}</dd>
+              <dd className="text-lg font-medium tabular-nums text-text">{stat?.by_status?.open ?? 0}</dd>
             </div>
             <div className="flex items-baseline gap-2">
               <dt className="text-text-tertiary">已确认</dt>
-              <dd className="text-lg font-semibold tabular-nums text-text">{stat?.by_status?.confirmed ?? 0}</dd>
+              <dd className="text-lg font-medium tabular-nums text-text">{stat?.by_status?.confirmed ?? 0}</dd>
             </div>
           </dl>
 
@@ -207,7 +207,7 @@ export function FindingsPage() {
                 >
                   <span className="h-2 w-2 rounded-sm" style={{ background: severityColorOf(x.sev) }} />
                   <span className="text-text-secondary">{severityLabel[x.sev]}</span>
-                  <span className="font-semibold tabular-nums text-text">{x.n}</span>
+                  <span className="font-medium tabular-nums text-text">{x.n}</span>
                 </button>
               ))}
             </div>

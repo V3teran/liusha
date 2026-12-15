@@ -48,10 +48,6 @@ export function useTypewriter(source: string): string {
         displayedRef.current = target
         setDisplayed(target)
         lastTsRef.current = ts
-        if (target.length >= target.length) {
-          stop()
-          return
-        }
       }
 
       const backlog = target.length - displayedRef.current.length
@@ -90,7 +86,7 @@ export function useTypewriter(source: string): string {
       setDisplayed(source)
       stop()
     } else {
-      start() // 内容变更（非前缀增长）→ step 内会对齐后继续
+      start() // 内容变更（非前缀增长）→ step 内先对齐到新内容（已追平即停），之后随内容增长继续揭示
     }
 
     return stop
