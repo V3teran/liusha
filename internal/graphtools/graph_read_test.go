@@ -1,4 +1,4 @@
-package planner
+package graphtools
 
 import (
 	"context"
@@ -13,6 +13,51 @@ import (
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 )
+
+// graph_read 里被更正的事实仍列在事实清单里（旧值不删），但写明它已被更正、被谁更正，不再标线索；
+// 执行者报告与前提不符的照样标出；概览不再把它列进「已确认事实」，只报条数。规划者与监察者读的是
+// 同一份，此前事实的更正要在两份实现里各改一遍。
+func TestGraphReadTool_MarksCorrectedFacts(t *testing.T) {
+	store := explorationgraph.NewMemoryStore()
+	ctx := WithTaskID(context.Background(), "t-corrected")
+	seed := func(n explorationgraph.Node) {
+		t.Helper()
+		n.TaskID = "t-corrected"
+		_, err := store.CreateNode(ctx, n)
+		require.NoError(t, err)
+	}
+	old := explorationgraph.Node{ID: "f-old", Kind: core.KindObservation, SourceType: explorationgraph.SourceExecutor,
+		Content:       []byte(`{"category":"access","statement":"admin 可以登录"}`),
+		Lead:          &explorationgraph.LeadSpec{Next: "登录后台", Question: "有哪些模块", Potential: "一条主张"},
+		FactCorrected: &explorationgraph.FactCorrection{ByObservationID: "f-new", Reason: "账户已被禁用", At: time.Now()},
+	}
+	seed(old)
+	seed(explorationgraph.Node{ID: "f-new", Kind: core.KindObservation, SourceType: explorationgraph.SourceExecutor,
+		Content: []byte(`{"category":"access","statement":"带原会话请求返回 401","premise_overturned":"管理员会话可以一直用"}`)})
+
+	tool := NewGraphReadTool(store)
+	res, err := tool.Execute(ctx, json.RawMessage(`{"kind":"fact"}`))
+	require.NoError(t, err)
+	require.Empty(t, res.Error)
+	assert.Contains(t, res.Output, "- [f-old] [access] [已被更正：账户已被禁用；更正者 [f-new]] admin 可以登录\n")
+	assert.NotContains(t, res.Output, "[线索]", "被更正的事实上的线索已随更正关闭，不再标线索")
+	assert.Contains(t, res.Output, "- [f-new] [access] 带原会话请求返回 401（执行者报告：与前提「管理员会话可以一直用」不符）\n")
+
+	res, err = tool.Execute(ctx, json.RawMessage(`{"node_id":"f-old"}`))
+	require.NoError(t, err)
+	require.Empty(t, res.Error)
+	assert.Contains(t, res.Output, "- 已被更正：账户已被禁用；更正者 [f-new]\n")
+	res, err = tool.Execute(ctx, json.RawMessage(`{"node_id":"f-new"}`))
+	require.NoError(t, err)
+	assert.Contains(t, res.Output, "- 执行者报告：与前提「管理员会话可以一直用」不符\n")
+
+	res, err = tool.Execute(ctx, json.RawMessage(`{}`))
+	require.NoError(t, err)
+	require.Empty(t, res.Error)
+	assert.Contains(t, res.Output, "### 已被更正的事实（1 条，不再作依据；传 kind=\"fact\" 查看明细）")
+	assert.Contains(t, res.Output, "带原会话请求返回 401")
+	assert.NotContains(t, res.Output, "- admin 可以登录", "概览的已确认事实不列被更正的")
+}
 
 // 观察图状态的「已坐实结果」一节按结果的陈述（statement，与假设同名）渲染，优先级取节点层。
 func TestRenderFindings_ShowsResultStatement(t *testing.T) {

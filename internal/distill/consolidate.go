@@ -97,7 +97,7 @@ func (s *Service) decide(ctx context.Context, cands []candidate) (map[int]decisi
 	var payload struct {
 		Decisions []rawDecision `json:"decisions"`
 	}
-	ok, err := s.complete(ctx, consolidateSystemPrompt, prompt, &payload)
+	ok, err := completeInto(s, ctx, consolidateSystemPrompt, prompt, "decisions", &payload)
 	if err != nil || !ok {
 		return map[int]decision{}, err
 	}

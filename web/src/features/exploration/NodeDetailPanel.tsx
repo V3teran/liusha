@@ -31,6 +31,7 @@ import {
   COMPLEXITY_META,
   OBSERVATION_CATEGORY_META,
   VERIFICATION_META,
+  correctionText,
 } from './kindTheme'
 import { RejectActionDialog } from './RejectActionDialog'
 import { LEAD_STATUS_LABEL, type LeadStatus } from './layout'
@@ -57,6 +58,7 @@ const CONTENT_FIELD_LABELS: Record<string, string> = {
   repro: '复现配方',
   impact: '影响',
   suggestion: '建议',
+  premise_overturned: '与前提不符',
   host: '主机线索',
   target: '目标指向',
 }
@@ -129,6 +131,7 @@ export function NodeDetailPanel({
   verification,
   corroborationCount = 0,
   sourceHypothesis,
+  corrector,
   direction,
   leadStatus,
   onSelectNode,
@@ -142,6 +145,8 @@ export function NodeDetailPanel({
   corroborationCount?: number
   /** 坐实本结果的来源假设节点（仅 result 节点有） */
   sourceHypothesis?: GraphNode
+  /** 更正本事实的节点（仅被更正的事实观察有）：更晚的事实观察或已坐实的结果 */
+  corrector?: GraphNode
   /** 动作所属的方向（挂在派生目标下的动作才有）：来路上紧挨着它的那一步 */
   direction?: GraphNode
   /** 选中同图的其他节点（如从结果跳往来源假设） */
@@ -170,7 +175,7 @@ export function NodeDetailPanel({
   const contentEntries = Object.entries(content).filter(
     ([k, v]) => v != null && v !== '' && String(v) !== title && !(hideRawRepro && k === 'repro'),
   )
-  const hasRichSections = Boolean(showVerification || lead || direction || sourceHypothesis)
+  const hasRichSections = Boolean(showVerification || lead || direction || sourceHypothesis || node.fact_corrected)
   const outcomeLabel = verification ? VERIFICATION_META[verification.outcome] : ''
   // 待执行或执行中的动作可由用户否决（任务已结束时后端 409，弹层内如实提示）。
   const rejectable = node.kind === 'action' && (node.state === 'open' || node.state === 'running')
@@ -261,6 +266,33 @@ export function NodeDetailPanel({
                 <button
                   type="button"
                   onClick={() => onSelectNode(sourceHypothesis.id)}
+                  className="flex w-full items-center gap-1.5 text-left transition-colors hover:text-text"
+                >
+                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                  <ArrowUpRight aria-hidden className="h-3.5 w-3.5 flex-shrink-0 text-text-tertiary" />
+                </button>
+              ) : (
+                <div className="truncate">{label}</div>
+              )
+            })()}
+          </section>
+        )}
+
+        {node.fact_corrected && (
+          <section
+            aria-label="更正"
+            className="space-y-1 rounded-lg border border-border bg-background px-3 py-2 text-xs text-text-secondary"
+          >
+            {/* 事实的更正是规划者的裁定：旧陈述留在图上，不再作依据。不按告警色显示 */}
+            {correctionText(node) && (
+              <div className="whitespace-pre-line break-words">已被更正：{correctionText(node)}</div>
+            )}
+            {corrector && (() => {
+              const label = `更正依据：${nodeTitle(corrector)}`
+              return onSelectNode ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectNode(corrector.id)}
                   className="flex w-full items-center gap-1.5 text-left transition-colors hover:text-text"
                 >
                   <span className="min-w-0 flex-1 truncate">{label}</span>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { approvalHint, inconclusiveDetail, leadHasSpec, leadHint, leadMeta, nodeTitle, nodeChips, rejectionScope, resultClassLabel, stateOptions } from './kindTheme'
+import { approvalHint, correctionText, inconclusiveDetail, leadHasSpec, leadHint, leadMeta, nodeTitle, nodeChips, rejectionScope, resultClassLabel, stateOptions } from './kindTheme'
 import type { LeadSpec, GraphNode } from '@/api/explorationgraph'
 import type { ApprovalRecord } from '@/api/governance'
 
@@ -128,17 +128,17 @@ describe('kindTheme（线索与否决范围）', () => {
   })
 
   it('关闭原因由类别与理由拼成；类别不在词表里按原值，缺理由只剩类别', () => {
-    expect(leadMeta(fact({ lead: SPEC, lead_closed: { kind: 'dry', reason: '' } }))).toEqual({
+    expect(leadMeta(fact({ lead: SPEC, lead_closure: { kind: 'dry', reason: '' } }))).toEqual({
       closed: true,
       detail: '干涸',
       spec: SPEC,
     })
-    expect(leadMeta(fact({ lead: SPEC, lead_closed: { kind: 'out_of_scope', reason: ' 不在本期范围 ' } }))).toEqual({
+    expect(leadMeta(fact({ lead: SPEC, lead_closure: { kind: 'out_of_scope', reason: ' 不在本期范围 ' } }))).toEqual({
       closed: true,
       detail: '超出任务目标：不在本期范围',
       spec: SPEC,
     })
-    expect(leadMeta(fact({ lead: SPEC, lead_closed: { kind: 'odd', reason: '' } }))).toEqual({
+    expect(leadMeta(fact({ lead: SPEC, lead_closure: { kind: 'odd', reason: '' } }))).toEqual({
       closed: true,
       detail: 'odd',
       spec: SPEC,
@@ -161,7 +161,7 @@ describe('kindTheme（线索与否决范围）', () => {
 
   it('卡片的线索标记：开着与关闭的都带三样，关闭的带上关闭类别与理由', () => {
     expect(nodeChips(fact({ lead: SPEC })).lead).toEqual({ closed: false, detail: '', spec: SPEC })
-    expect(nodeChips(fact({ lead: SPEC, lead_closed: { kind: 'dry', reason: '' } })).lead).toEqual({
+    expect(nodeChips(fact({ lead: SPEC, lead_closure: { kind: 'dry', reason: '' } })).lead).toEqual({
       closed: true,
       spec: SPEC,
       detail: '干涸',
@@ -227,5 +227,30 @@ describe('stateOptions', () => {
       { value: 'completed', label: '已完成', count: 3 },
       { value: 'failed', label: '失败', count: 0 },
     ])
+  })
+
+  it('被规划层更正的事实：上面的线索随之关闭（说法同「前提已证伪」），卡片徽章带「已被更正」；仍作依据的都不带', () => {
+    const stale = node({
+      id: 'n-stale',
+      kind: 'observation',
+      lead: SPEC,
+      content: { statement: 'admin 可以登录' },
+      fact_corrected: { by_observation: 'n-fresh', reason: ' 账户已被禁用 ', at: '2026-06-11T00:00:00Z' },
+      // 线索随更正关闭是后端推导的（与规划者看到的同一份），页面照它显示
+      lead_closure: { kind: 'premise_refuted', reason: '依据的事实已被更正：账户已被禁用' },
+    })
+    expect(correctionText(stale)).toBe('账户已被禁用')
+    expect(leadMeta(stale)).toEqual({
+      closed: true,
+      detail: '前提已证伪：依据的事实已被更正：账户已被禁用',
+      spec: SPEC,
+    })
+    expect(nodeChips(stale).corrected).toBe(true)
+    expect(nodeChips(stale).lead?.closed).toBe(true)
+
+    const live = node({ id: 'n-live', kind: 'observation', lead: SPEC, content: {} })
+    expect(correctionText(live)).toBe('')
+    expect(nodeChips(live).corrected).toBeUndefined()
+    expect(leadMeta(live)?.closed).toBe(false)
   })
 })

@@ -41,6 +41,7 @@ type fakeCorpus struct {
 	importRes   *corpus.ImportResult // 非空时导入结果用它（默认每份文件导入 2 条、重复 1 条）
 	importErrOn string               // 非空时正文等于它的那一份导入报错（之前几份照常）
 	dupOn       string               // 正文等于它时 Create 报重复
+	adoptions   []corpus.Adoption    // Adoptions 的返回（缺省一条做成、一条未了）
 }
 
 func (f *fakeCorpus) Status(context.Context) (corpus.Status, error) {
@@ -73,6 +74,19 @@ func (f *fakeCorpus) Get(_ context.Context, id string) (corpus.Entry, []corpus.C
 		return corpus.Entry{}, nil, fmt.Errorf("%w: %w", corpus.ErrNotFound, pgx.ErrNoRows)
 	}
 	return f.entry, []corpus.Confirmation{{TaskID: "t1", TaskGoal: "目标", ConfirmedAt: time.Unix(0, 0)}}, nil
+}
+
+func (f *fakeCorpus) Adoptions(context.Context, string) ([]corpus.Adoption, error) {
+	if f.adoptions != nil {
+		return f.adoptions, nil
+	}
+	at := time.Unix(1700000000, 0).UTC() // 库里读出的时刻是 UTC（与 pgx 一致）
+	return []corpus.Adoption{
+		{TaskID: "t1", TaskGoal: "目标", TaskStatus: "completed", ActionID: "a1", ActionStatus: "completed",
+			Instruction: "照 K1 的做法", Outcome: corpus.AdoptionSucceeded, AdoptedAt: at, SettledAt: &at},
+		{TaskID: "t2", TaskGoal: "目标二", TaskStatus: "active", ActionID: "a2", ActionStatus: "running",
+			Instruction: "再试一次", Outcome: corpus.AdoptionUnresolved, AdoptedAt: at},
+	}, nil
 }
 
 func (f *fakeCorpus) Create(_ context.Context, d corpus.Draft) (corpus.Entry, error) {
@@ -166,18 +180,32 @@ func corpusBody(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
 func TestCorpusList_ParsesFiltersAndNamesScenario(t *testing.T) {
 	r, kb := newCorpusRouter(t)
 
-	w := serve(r, http.MethodGet, "/corpus?search=%E8%AF%B1&scenario=ctf&source=agent&page=2&size=10", "")
+	w := serve(r, http.MethodGet, "/corpus?search=%E8%AF%B1&scenario=ctf&source=agent&sort=failed&page=2&size=10", "")
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.Equal(t, corpus.ListQuery{Search: "诱", Scenario: "ctf", Source: "agent", Offset: 10, Limit: 10}, kb.listed)
+	assert.Equal(t, corpus.ListQuery{Search: "诱", Scenario: "ctf", Source: "agent", Sort: corpus.SortFailed, Offset: 10, Limit: 10}, kb.listed)
 	item := corpusBody(t, w)["items"].([]any)[0].(map[string]any)
 	assert.Equal(t, map[string]any{"code": "ctf", "name": "CTF", "deleted": false}, item["scenario"])
 	assert.EqualValues(t, 2, item["confirmations"])
+	assert.Equal(t, "K0", item["code"], "没设编号的条目（单测假数据）写成 K0")
+	assert.Equal(t, map[string]any{"succeeded": float64(0), "failed": float64(0)}, item["adoptions"])
+}
+
+func TestCorpusList_EntryCarriesCodeAndAdoptions(t *testing.T) {
+	r, kb := newCorpusRouter(t)
+	kb.entry.Seq, kb.entry.Adoptions = 12, corpus.AdoptionStats{Succeeded: 3, Failed: 1}
+
+	w := serve(r, http.MethodGet, "/corpus", "")
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	item := corpusBody(t, w)["items"].([]any)[0].(map[string]any)
+	assert.Equal(t, "K12", item["code"])
+	assert.Equal(t, map[string]any{"succeeded": float64(3), "failed": float64(1)}, item["adoptions"])
 }
 
 func TestCorpusList_RejectsBadFilters(t *testing.T) {
 	r, _ := newCorpusRouter(t)
-	for _, q := range []string{"scenario=ctf&general=true", "source=bogus"} {
+	for _, q := range []string{"scenario=ctf&general=true", "source=bogus", "sort=bogus"} {
 		w := serve(r, http.MethodGet, "/corpus?"+q, "")
 		assert.Equal(t, http.StatusBadRequest, w.Code, q)
 	}
@@ -199,7 +227,22 @@ func TestCorpusGet(t *testing.T) {
 
 	w := serve(r, http.MethodGet, "/corpus/"+corpusID, "")
 	require.Equal(t, http.StatusOK, w.Code)
-	assert.Len(t, corpusBody(t, w)["confirmations"], 1)
+	body := corpusBody(t, w)
+	assert.Len(t, body["confirmations"], 1)
+
+	adoptions := body["adoptions"].([]any)
+	require.Len(t, adoptions, 2)
+	first := adoptions[0].(map[string]any)
+	assert.Equal(t, "a1", first["action_id"])
+	assert.Equal(t, "completed", first["task_status"])
+	assert.Equal(t, "completed", first["action_status"])
+	assert.Equal(t, "照 K1 的做法", first["instruction"])
+	assert.Equal(t, "succeeded", first["outcome"])
+	assert.Equal(t, "2023-11-14T22:13:20Z", first["adopted_at"])
+	assert.Equal(t, "2023-11-14T22:13:20Z", first["settled_at"])
+	second := adoptions[1].(map[string]any)
+	assert.Equal(t, "unresolved", second["outcome"])
+	assert.Nil(t, second["settled_at"], "还没了结的采用没有落定时刻")
 
 	assert.Equal(t, http.StatusNotFound, serve(r, http.MethodGet, "/corpus/22222222-2222-4333-8444-555555555555", "").Code)
 	assert.Equal(t, http.StatusBadRequest, serve(r, http.MethodGet, "/corpus/not-a-uuid", "").Code)

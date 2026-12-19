@@ -109,15 +109,26 @@ func buildReplanSection(reasons []string) string {
 	return sb.String()
 }
 
+// actionBudgetLine 是动作预算在摘要与进展评估里的同一句话：只在设了上限时才有（0 = 不限）。used
+// 是执行过的动作数（口径同动作预算的判定，见 explorationgraph.TaskStats.ExecutedActions）。
+func actionBudgetLine(used, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("- 动作预算: 已用 %d / 上限 %d\n", used, limit)
+}
+
 // buildStatisticsSection 构建统计信息部分。跟进线索的动作是深挖（利用），不追线索的动作
 // 是铺开对象面（探索）：两者各有多少、各有多少在办，如实摆出来；在办的动作分属几条路线
-// 也一并摆出来——路线不到两条就是本轮要交代的事。
+// 也一并摆出来——路线不到两条就是本轮要交代的事。设了动作预算时写出已用与上限：规划者据它
+// 决定何时收口（用尽后系统不再派发新动作，见章程）。
 func buildStatisticsSection(ctx *PlanningContext) string {
 	var sb strings.Builder
 	sb.WriteString("## 当前探索统计\n")
 	fmt.Fprintf(&sb, "- 已完成动作: %d\n", len(ctx.CompletedActions))
 	fmt.Fprintf(&sb, "- 进行中动作: %d\n", len(ctx.PendingActions))
 	fmt.Fprintf(&sb, "- 已坐实结果: %d\n", len(ctx.Results))
+	sb.WriteString(actionBudgetLine(ctx.Stats.ExecutedActions, ctx.ActionBudget))
 	if len(ctx.PendingActions) > 0 {
 		lines := make(map[string]bool)
 		for _, action := range ctx.PendingActions {
@@ -600,75 +611,121 @@ var inventoryFactCategories = []explorationgraph.ObservationCategory{
 	explorationgraph.CategoryNote,
 }
 
-// buildFactsSection 构建已确认事实部分——规划基底。事实由产出它的动作背书（写入即
-// 终态），怎样利用由章程说明。
-//
-// 去重按陈述全文：陈述完全相同的事实说的是同一件事；只按截断后的文本去重，会把开头
-// 相同、后半不同的两条事实错并成一条，被并掉的那条就此从规划者眼前消失。
-//
-// 逐条渲染的名额只分给对象清单类：它们说明「有什么」，侦查期产出最多，合计只留最新的
-// inventoryRenderLimit 条，更早的折叠成计数行、细节经 graph_read 按需读。另外三类（怎么
-// 进入 / 怎么连接 / 怎么反应）不占这个名额，全量渲染。
-func buildFactsSection(facts []Fact) string {
+// buildFactsSection 构建已确认事实部分——规划基底。每条带短号（F…），更正事实时按短号引用。
+// 事实由产出它的动作背书（写入即成立），怎样利用由章程说明；执行者报告「与前提不符」的，
+// 把那条前提的文字标在行上——是哪条事实要更正，由规划者对照认定。
+func buildFactsSection(ctx *PlanningContext) string {
+	if len(ctx.Facts) == 0 && ctx.FactsFolded == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("## 已确认的事实\n")
+	if ctx.FactsFolded > 0 {
+		fmt.Fprintf(&sb, "- （另有 %d 条较早的对象类事实未逐条列出，需要时用 graph_read 深挖）\n", ctx.FactsFolded)
+	}
+	if len(ctx.Facts) == 0 {
+		sb.WriteString("\n")
+		return sb.String()
+	}
+	lastCategory := explorationgraph.ObservationCategory("")
+	for i, fact := range ctx.Facts {
+		if category := factCategory(fact); category != lastCategory {
+			fmt.Fprintf(&sb, "### %s\n", factCategoryHeadings[category])
+			lastCategory = category
+		}
+		fmt.Fprintf(&sb, "- [%s] %s", ordinal(factPrefix, i), textx.TruncateRunes(fact.Statement(), factClampRunes, "…（截断）"))
+		// 与前提不符的标记放在行尾：摘要极端超预算时从行尾缩写，短号与陈述留得住。
+		if note := fact.OverturnedNote(); note != "" {
+			fmt.Fprintf(&sb, "（%s）", note)
+		}
+		sb.WriteString("\n")
+	}
+	sb.WriteString("\n")
+	return sb.String()
+}
+
+// buildCorrectedFactsSection 构建已被更正的事实：旧陈述不再成立，带着更正它的事实与理由。规划者
+// 据此不再依据旧陈述——取而代之的那条仍在「已确认的事实」里。它们只增不减，尾部逐条渲染、
+// 更早的折叠成计数行（与已关闭的线索同一口径）。
+func buildCorrectedFactsSection(facts []CorrectedFact) string {
 	if len(facts) == 0 {
 		return ""
 	}
+	shown, folded := foldTail(facts, closedLeadFoldLimit)
+	var sb strings.Builder
+	sb.WriteString("## 已被更正的事实（旧陈述不再成立，不要再作依据）\n")
+	sb.WriteString(foldLine("已被更正的事实", folded))
+	for _, fact := range shown {
+		fmt.Fprintf(&sb, "- %s（已被更正：%s", textx.TruncateRunes(fact.Statement, factClampRunes, "…（截断）"),
+			textx.TruncateRunes(fact.By, factClampRunes, "…（截断）"))
+		if reason := strings.TrimSpace(fact.Reason); reason != "" {
+			fmt.Fprintf(&sb, "；理由：%s", textx.TruncateRunes(reason, reasonClampRunes, "…（截断）"))
+		}
+		sb.WriteString("）\n")
+	}
+	sb.WriteString("\n")
+	return sb.String()
+}
 
-	// 事实按创建序传入，自最新向回收纳；同文只留最新的一条。归不了已知类别的记入「其他」。
-	dedup := make([]Fact, 0, len(facts))
-	seen := make(map[string]bool, len(facts))
-	for i := len(facts) - 1; i >= 0; i-- {
-		statement := facts[i].Statement
+// factCategory 返回事实在规划提示里的类别：归不了已知类别的记入「其他」。
+func factCategory(fact explorationgraph.Node) explorationgraph.ObservationCategory {
+	if _, known := factCategoryHeadings[fact.Category()]; !known {
+		return explorationgraph.CategoryNote
+	}
+	return fact.Category()
+}
+
+// indexFacts 从任务的全部事实里挑出摘要逐条列出的那些：按陈述全文去重（同文只留最新的一条），
+// 对象清单类合计只留最新的 inventoryRenderLimit 条，再按类别分组、组内近者在前——短号按这个
+// 顺序编（第 i 个是 F{i+1}）。返回列出的那些与被折叠的条数。
+//
+// 去重按陈述全文：陈述完全相同的事实说的是同一件事；只按截断后的文本去重，会把开头相同、
+// 后半不同的两条事实错并成一条，被并掉的那条就此从规划者眼前消失。
+//
+// 逐条渲染的名额只分给对象清单类：它们说明「有什么」，侦查期产出最多，更早的折叠成计数行、
+// 细节经 graph_read 按需读。另外三类（怎么进入 / 怎么连接 / 怎么反应）不占这个名额，全量渲染。
+func indexFacts(all []explorationgraph.Node) (listed []explorationgraph.Node, folded int) {
+	if len(all) == 0 {
+		return nil, 0
+	}
+	// 新旧按创建时刻定，不依赖传入的顺序；自最新向回收纳，同文只留最新的一条。
+	ordered := slices.Clone(all)
+	slices.SortStableFunc(ordered, func(a, b explorationgraph.Node) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	dedup := make([]explorationgraph.Node, 0, len(ordered))
+	seen := make(map[string]bool, len(ordered))
+	for i := len(ordered) - 1; i >= 0; i-- {
+		statement := ordered[i].Statement()
 		if statement == "" || seen[statement] {
 			continue
 		}
 		seen[statement] = true
-		category := facts[i].Category
-		if _, known := factCategoryHeadings[category]; !known {
-			category = explorationgraph.CategoryNote
-		}
-		dedup = append(dedup, Fact{Category: category, Statement: statement})
+		dedup = append(dedup, ordered[i])
 	}
 
-	// 对象清单类的名额在 dedup 上取：它是跨类别的新旧序，两个类别合起来留最新的。分桶之后
-	// 再取就只剩桶内先后，一类会把另一类更近的挤掉。dedup 新的在前，转成时间序才能截尾部。
-	inventory := make([]Fact, 0, len(dedup))
+	// 对象清单类的名额在 dedup 上取：它是跨类别的新旧序，两个类别合起来留最新的。分桶之后再取
+	// 就只剩桶内先后，一类会把另一类更近的挤掉。dedup 新的在前，转成时间序才能截尾部。
+	inventory := make([]explorationgraph.Node, 0, len(dedup))
 	for i := len(dedup) - 1; i >= 0; i-- {
-		if slices.Contains(inventoryFactCategories, dedup[i].Category) {
+		if slices.Contains(inventoryFactCategories, factCategory(dedup[i])) {
 			inventory = append(inventory, dedup[i])
 		}
 	}
-	inventory, inventoryFolded := foldTail(inventory, inventoryRenderLimit)
-	kept := make(map[string]bool, len(inventory))
-	for _, f := range inventory {
-		kept[f.Statement] = true
+	shown, inventoryFolded := foldTail(inventory, inventoryRenderLimit)
+	kept := make(map[string]bool, len(shown))
+	for _, fact := range shown {
+		kept[fact.ID] = true
 	}
 
 	// 按类别分桶（桶内近者在前）；被折叠的对象清单类事实不再逐条渲染。
-	byCategory := make(map[explorationgraph.ObservationCategory][]Fact, len(explorationgraph.FactCategories))
-	for _, f := range dedup {
-		if slices.Contains(inventoryFactCategories, f.Category) && !kept[f.Statement] {
-			continue
-		}
-		byCategory[f.Category] = append(byCategory[f.Category], f)
-	}
-
-	var sb strings.Builder
-	sb.WriteString("## 已确认的事实\n")
-	if inventoryFolded > 0 {
-		fmt.Fprintf(&sb, "- （另有 %d 条较早的对象类事实未逐条列出，需要时用 graph_read 深挖）\n", inventoryFolded)
-	}
+	listed = make([]explorationgraph.Node, 0, len(dedup))
 	for _, category := range explorationgraph.FactCategories {
-		if len(byCategory[category]) == 0 {
-			continue
-		}
-		fmt.Fprintf(&sb, "### %s\n", factCategoryHeadings[category])
-		for _, f := range byCategory[category] {
-			fmt.Fprintf(&sb, "- %s\n", textx.TruncateRunes(f.Statement, factClampRunes, "…（截断）"))
+		for _, fact := range dedup {
+			if factCategory(fact) == category && (kept[fact.ID] || !slices.Contains(inventoryFactCategories, category)) {
+				listed = append(listed, fact)
+			}
 		}
 	}
-	sb.WriteString("\n")
-	return sb.String()
+	return listed, inventoryFolded
 }
 
 // factCategoryHeadings 是事实各类别在规划提示里的标题（与 FactCategories 一一对应）。

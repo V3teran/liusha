@@ -29,7 +29,9 @@ type Kind interface {
 	Name() string
 	// Recognizes 判断漏写 kind 的配方是否属于本形状（按本形状特有字段嗅探）。
 	Recognizes(fields map[string]json.RawMessage) bool
-	// Normalize 把配方矫正成本形状的 recipe 与 assert；形状不对时返回可行动的报错。
+	// Normalize 把配方矫正成本形状的 recipe 与 assert；形状不对时返回可行动的报错——它面向写配方
+	// 的模型（执行者交终稿时据它重写），一次说出全部问题。没有机器复现通道的形状，归一化通过即
+	// 是配方成立；有机器通道的形状，归一化通过与机器跑得起来是同一件事，两边同一出处。
 	Normalize(fields map[string]json.RawMessage) (recipe, assert json.RawMessage, err error)
 	// Example 是本形状配方的正确写法（漏写 kind 时随报错教给 LLM）。
 	Example() string
@@ -78,9 +80,10 @@ func (r *Registry) EvidenceContracts() string {
 	return strings.Join(parts, "\n")
 }
 
-// Normalize 把 LLM 提交的配方归一化成信封并按形状校验。容忍常见笔误：配方写成步骤
-// 列表、assert 误放进 recipe、漏写 kind（按形状嗅探）。返回（信封，教学提示（可空），
-// 错误）；教学提示随工具输出回给 LLM。
+// Normalize 把 LLM 提交的配方归一化成信封并按形状校验。容忍常见笔误：配方写成步骤列表、
+// assert 误放进 recipe、assert 写成一段话、漏写 kind（按形状嗅探）。返回（信封，矫正提示
+// （可空），错误）。执行者在两处调用它：交终稿时的验收（错误随收尾请求交还模型重写）与落图时
+// 的归一化（矫正提示记进日志）；复现门按同一套形状规则判定配方跑不跑得起来。
 func (r *Registry) Normalize(raw json.RawMessage) (json.RawMessage, string, error) {
 	raw = convertStepList(raw)
 	var fields map[string]json.RawMessage
@@ -88,6 +91,7 @@ func (r *Registry) Normalize(raw json.RawMessage) (json.RawMessage, string, erro
 		return nil, "", fmt.Errorf("repro 解析失败: %w", err)
 	}
 	note := promoteAssertFromRecipe(fields)
+	wrapProseAssert(fields)
 
 	var name string
 	if v, ok := fields["kind"]; ok {
@@ -165,6 +169,19 @@ func promoteAssertFromRecipe(fields map[string]json.RawMessage) string {
 		fields["recipe"] = b
 	}
 	return "\n\nℹ️ 注意：assert 应写在 repro 顶层（与 kind/recipe 平级），本次已自动从 recipe 中提升——下次请直接写对位置。"
+}
+
+// wrapProseAssert 处理 assert 写成一段话的常见笔误：判据是一段自然语言，包成 {"description": …}
+// 交由各形状校验——没有机器通道的形状（steps）的判据本来就是描述，据此成立；有机器通道的形状
+// 报「只有说明、没有谓词」。
+func wrapProseAssert(fields map[string]json.RawMessage) {
+	var prose string
+	if json.Unmarshal(fields["assert"], &prose) != nil || strings.TrimSpace(prose) == "" {
+		return
+	}
+	if b, err := json.Marshal(map[string]string{"description": strings.TrimSpace(prose)}); err == nil {
+		fields["assert"] = b
+	}
 }
 
 // convertStepList 把写成步骤列表的配方（["step1", "step2", ...]）转换成 steps 信封——

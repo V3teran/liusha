@@ -47,10 +47,13 @@ type graphStore interface {
 	ClaimHypothesis(ctx context.Context, taskID, nodeID, runID string) (bool, error)
 	// ClaimPendingHypotheses 原子批量认领（pending→verifying，FOR UPDATE SKIP LOCKED）。
 	ClaimPendingHypotheses(ctx context.Context, taskID, runID string, limit int) ([]explorationgraph.Node, error)
-	// ReleaseHypothesis 把单个 verifying 假设交还 pending（失败重试路径）。
-	ReleaseHypothesis(ctx context.Context, taskID, nodeID, runID string, newAttempts int) (bool, error)
-	// ReleaseVerifyingHypotheses 把本 run 认领的全部 verifying 假设交还 pending（run 结束时）。
-	ReleaseVerifyingHypotheses(ctx context.Context, taskID, runID string) (int, error)
+	// ReleaseHypothesis 把单个 verifying 假设交还 pending（不计失败的路径：累计失败次数不动）。
+	ReleaseHypothesis(ctx context.Context, taskID, nodeID, runID string) (bool, error)
+	// ReleaseHypothesisAfterFailure 记一次验证失败并交还 pending：累计失败次数写成 attempts。
+	ReleaseHypothesisAfterFailure(ctx context.Context, taskID, nodeID, runID string, attempts int) (bool, error)
+	// ReleaseVerifyingHypotheses 把本任务的全部 verifying 假设交还 pending（run 开始时）：
+	// 交还不看认领者——被硬杀的 run 不会再交还自己认领的那部分。
+	ReleaseVerifyingHypotheses(ctx context.Context, taskID string) (int, error)
 	ListResults(ctx context.Context, taskID string) ([]explorationgraph.Node, error)
 	RootObjectiveOf(ctx context.Context, taskID string) (explorationgraph.Node, bool, error)
 	ConfirmedResultReader
@@ -109,6 +112,8 @@ type Claim struct {
 	// TakeResume 取走人对上一次被拦下的验证的决定（nil = 没有要取的）：判定在一切就绪之后才调它，
 	// 有断点的从断点继续（见 JudgeInput.TakeResume）。
 	TakeResume func(context.Context) (*explorationgraph.Resumption, error)
+	// ClaimedBy 是认领这条假设的那一轮 run：结论落定时以前置核对——假设仍由它认领才落得上去。
+	ClaimedBy string
 }
 
 // Verdict 是 LLM 判定的两态结论字面量。
@@ -148,7 +153,7 @@ const (
 // 前三种既可由机器（护栏、质量门）判出，也可由评估者在判定里给出；最后一种只属于复现通道，
 // 评估者不能给出。
 const (
-	RefuteNotReproducible         = "not_reproducible"          // 证据没拿到：断言未命中、复放失败或评估者取证不足——主张未被否定，可换配方重试
+	RefuteNotReproducible         = "not_reproducible"          // 证据没拿到：断言一条都没命中、复放失败或评估者取证不足——主张未被否定，可换配方重试
 	RefuteClaimInvalid            = "claim_invalid"             // 主张不成立：证据到手但不支持主张——方向作废
 	RefuteAssertNotDiscriminative = "assert_not_discriminative" // 断言无鉴别力：命中的特征在正常情况下也出现，配方构不成证据——须换断言重提
 	RefuteInvalidRecipe           = "invalid_recipe"            // 确定性配方缺陷：重放必然同样失败，快速终局出圈
@@ -459,6 +464,7 @@ func (g *PromotionGate) settle(
 		Mark:            m.metadataWithHash(hash),
 		Result:          result,
 		ResultUniqueKey: uniqueKey,
+		ClaimedBy:       a.ClaimedBy,
 	})
 	if err != nil {
 		return "", fmt.Errorf("verifier: 落定验证结论失败: %w", err)
@@ -617,19 +623,30 @@ func withDuplicateInfo(evaluation json.RawMessage, existingID, basis, key string
 
 // withReplayLog 把最终证据、评估理由与完整重放链（预跑 + 评估者复放，含失败）聚合成一份审计 JSON。
 // 保留原证据顶层字段（url/method 等）不套壳——下游（finding host 抽取等）依赖其形状。
-// assertPassedInEvidence 从机器证据中读 executor 断言的命中情况。
-// 证据无 assert_passed 字段（如无复现通道时的配方回显）返回 true——不阻断 judge 受理。
-func assertPassedInEvidence(evidence json.RawMessage) bool {
-	if len(evidence) == 0 {
-		return true
+
+// assertVerdict 是机器证据里配方断言的判定：有机器复现通道的形状给出，没有通道的配方回显里没有。
+type assertVerdict struct {
+	Passed *bool `json:"assert_passed"`
+	Hit    *int  `json:"assert_hit"` // 命中的谓词条数
+	Total  *int  `json:"assert_total"`
+}
+
+// allMissed 报告配方断言是否一条都没命中。只有复现通道数得清才下这个结论（命中数与总数都在、
+// 总数不为零）；证据里没有这些数，或者自己就说不通（说全部通过却一条没命中），都不算——
+// 机器护栏只在拿得准的时候出手，拿不准的交评估者。
+func (v assertVerdict) allMissed() bool {
+	return !v.passed() && v.Hit != nil && *v.Hit == 0 && v.Total != nil && *v.Total > 0
+}
+
+func (v assertVerdict) passed() bool { return v.Passed != nil && *v.Passed }
+
+// assertVerdictIn 从机器证据中读出 executor 断言的命中情况；读不出、没有这些字段的为零值。
+func assertVerdictIn(evidence json.RawMessage) assertVerdict {
+	var v assertVerdict
+	if len(evidence) > 0 {
+		_ = json.Unmarshal(evidence, &v)
 	}
-	var e struct {
-		AssertPassed *bool `json:"assert_passed"`
-	}
-	if json.Unmarshal(evidence, &e) != nil || e.AssertPassed == nil {
-		return true
-	}
-	return *e.AssertPassed
+	return v
 }
 
 // refuteByQualityGate 把"断言无鉴别力"的质量拒绝落成正式证伪：审计链留档
@@ -659,7 +676,7 @@ func (g *PromotionGate) refuteByQualityGate(ctx context.Context, a Claim, cause 
 	return nil, nil
 }
 
-// refuteEarly 断言未命中时的机器证伪路径：不打扰 judge，审计与 refuted 标记一同落定
+// refuteEarly 断言一条都没命中时的机器证伪路径：不打扰 judge，审计与 refuted 标记一同落定
 // （node=nil 即证伪）。
 func (g *PromotionGate) refuteEarly(ctx context.Context, a Claim, res Result, replays []replayRecord) (*explorationgraph.Node, error) {
 	const reasoning = "机器护栏：复现断言全部未命中（配方声称的特征未出现），无支持坐实的证据，不经评估者直接证伪"

@@ -51,8 +51,8 @@ type Agent struct {
 	agentRunID    string         // 本轮认知循环的 agent_run.id（模型调用归属）
 	gate          *PromotionGate // 使用具体类型
 	eventBus      bus.EventBus
-	graph         *explorationgraph.Store // 探索图存储
-	approvals     approval.Gate           // 审批的门：机器预跑之前对配方里的请求把关（零值 = 没有规则）
+	graph         agentGraph    // 探索图
+	approvals     approval.Gate // 审批的门：机器预跑之前对配方里的请求把关（零值 = 没有规则）
 	onApproval    func(ctx context.Context, req approval.Request)
 	narrator      reasoning.Tap // 讲述者：没有复现就落定的那一轮由这里收尾（nil = 不讲述）
 	logger        zerolog.Logger
@@ -107,13 +107,27 @@ func reusable(status explorationgraph.VerificationStatus, refuteReason string) b
 	return false
 }
 
+// agentGraph 是评估者这一层用到的探索图子集：复现门的那一份（graphStore，见 verifier.go）加上
+// 验证生命周期的几个入口。*explorationgraph.Store 满足它；测试可以拿真的内存图包一层，
+// 只让其中一处出错。
+type agentGraph interface {
+	graphStore
+	// ClaimedHypotheses 列出仍由 run 认领的验证中假设：评估者每轮轮询据此交还没交还成的。
+	ClaimedHypotheses(ctx context.Context, taskID, runID string, limit int) ([]explorationgraph.Node, error)
+	TakeDecision(ctx context.Context, taskID, nodeID, runID string) (*explorationgraph.Resumption, error)
+	SuspendVerification(ctx context.Context, taskID, hypothesisID, runID string, d approval.Draft) (approval.Request, error)
+	FindSettledByClaimHash(ctx context.Context, taskID, hash string) (*explorationgraph.Node, error)
+	LatestVerificationOf(ctx context.Context, taskID, nodeID string, outcome explorationgraph.VerificationStatus) (explorationgraph.Verification, bool, error)
+	GeneratedResultOf(ctx context.Context, taskID, hypothesisID string) (*explorationgraph.Node, error)
+}
+
 // AgentConfig 配置
 type AgentConfig struct {
 	TaskID        string
 	AgentRunID    string // 本轮认知循环的 agent_run.id（模型调用归属）
 	Gate          *PromotionGate
 	EventBus      bus.EventBus
-	Graph         *explorationgraph.Store // 探索图存储
+	Graph         agentGraph // 探索图
 	Logger        zerolog.Logger
 	MaxConcurrent int
 	PollInterval  time.Duration // 轮询间隔，默认 5 秒
@@ -205,7 +219,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 }
 
-// isVerifying 报告假设是否在途（排队或验证中）。只读快照：真正的占用仍以 tryAcquire 的原子
+// isVerifying 报告假设是否在途（排队或验证中）。只读快照：真正的占用以图上的认领与 hold 的原子
 // 判断为准，这里只用来让轮询跳过在途假设、省掉无谓的解析。
 func (a *Agent) isVerifying(observationID string) bool {
 	a.verifyingMu.Lock()
@@ -214,51 +228,79 @@ func (a *Agent) isVerifying(observationID string) bool {
 	return exists
 }
 
-// tryAcquire 把假设抢占为验证中：先在进程内 map 占位防重入，再 CAS 写图（pending→verifying）。
-// 图层 CAS 冲突（已被另一进程先抢走）时清掉进程内占位并返回 false。
-// 图层写失败（节点不存在、临时故障）只告警，仍以进程内 map 为准继续——保持原有单进程语义。
-func (a *Agent) tryAcquire(ctx context.Context, observationID string) bool {
+// hold 在进程内登记一条假设在验证中，防同一进程的下一轮轮询重复派发；已登记过返回 false。
+// 图上的占用由认领（ClaimPendingHypotheses：pending→verifying，记下认领的 run）负责，跨进程
+// 也成立；这里只是进程内的那一半。
+func (a *Agent) hold(observationID string) bool {
 	a.verifyingMu.Lock()
+	defer a.verifyingMu.Unlock()
 	if _, exists := a.verifying[observationID]; exists {
-		a.verifyingMu.Unlock()
 		return false
 	}
 	a.verifying[observationID] = struct{}{}
-	a.verifyingMu.Unlock()
-
-	if a.graph != nil {
-		ok, err := a.graph.ClaimHypothesis(ctx, a.taskID, observationID, a.agentRunID)
-		if err != nil {
-			// 写图失败（节点不存在于测试 / 临时故障）：以进程内 map 为准继续
-			a.logger.Debug().Err(err).Str("obs_id", observationID).Msg("ClaimHypothesis 写图失败，以进程内锁为准")
-			return true
-		}
-		if !ok {
-			// 被另一进程先抢走
-			a.verifyingMu.Lock()
-			delete(a.verifying, observationID)
-			a.verifyingMu.Unlock()
-			return false
-		}
-	}
 	return true
 }
 
-// release 解除"验证中"标记（判定落定或出错重试前调用）。attempts 是交还后应记在节点上的
-// 累计失败次数（非失败路径传入 -1，视为 0）。总是尝试写图（verifying→pending）：成功路径
-// 时 SettleHypothesis 已将节点迁至终态，CAS 守卫不满足、写图静默落空，无副作用。
-func (a *Agent) release(ctx context.Context, observationID string, attempts int) {
+// release 解除进程内的在途登记，并把假设交还待验证，节点上累计的失败次数不动。验证没有得出结论、
+// 又不是这条假设失败的时候走这一种：验证被取消、读不到约束与审批规则、复现通道暂不可用、模型服务
+// 瞬时故障，以及读不到节点、数不了这次失败（见 recordVerifyFailure）。
+func (a *Agent) release(ctx context.Context, observationID string) {
+	a.releaseHypothesis(ctx, observationID, nil)
+}
+
+// releaseAfterFailure 同 release，另把这次失败后的累计次数记在节点上（跨 run 有效）。
+func (a *Agent) releaseAfterFailure(ctx context.Context, observationID string, attempts int) {
+	a.releaseHypothesis(ctx, observationID, &attempts)
+}
+
+func (a *Agent) releaseHypothesis(ctx context.Context, observationID string, attempts *int) {
+	// 先写图、后解除进程内的登记：写在途的时候它仍在集合里，releaseOrphans 不会把它当成没人验的
+	// 而抢着不计次数地交还（那会把这次要记的失败次数冲掉）。
+	if a.graph != nil {
+		var (
+			released bool
+			err      error
+		)
+		if attempts == nil {
+			released, err = a.graph.ReleaseHypothesis(ctx, a.taskID, observationID, a.agentRunID)
+		} else {
+			released, err = a.graph.ReleaseHypothesisAfterFailure(ctx, a.taskID, observationID, a.agentRunID, *attempts)
+		}
+		switch {
+		case err != nil:
+			// 假设还停在验证中：留给自己愈（releaseOrphans，每轮轮询扫一遍）
+			a.logger.Warn().Err(err).Str("obs_id", observationID).Msg("交还假设写图失败")
+		case !released:
+			// 另一轮先落定了它，或它已被交还、由后继 run 重新认领：这一轮不再动它
+			a.logger.Info().Str("observation_id", observationID).Msg("假设已不在本轮验证的名下，不交还")
+		}
+	}
 	a.verifyingMu.Lock()
 	delete(a.verifying, observationID)
 	a.verifyingMu.Unlock()
+}
+
+// orphanScanLimit 是每轮轮询自愈时至多检查的本轮认领的验证中假设数。
+const orphanScanLimit = 500
+
+// releaseOrphans 交还本 run 认领、却不在进程内在途集合里的验证中假设。正常情况下没有这种假设
+// ——认领的都在途集合里，验证结束就落定或交还；交还写图失败（库故障）时它会留下来：认领只取
+// 待验证，没有人会再验它，任务却等它落定。每轮轮询扫一遍，库恢复之后下一轮就好，不必等运行超时。
+func (a *Agent) releaseOrphans(ctx context.Context) {
 	if a.graph == nil {
 		return
 	}
-	if attempts < 0 {
-		attempts = 0
+	claimed, err := a.graph.ClaimedHypotheses(ctx, a.taskID, a.agentRunID, orphanScanLimit)
+	if err != nil {
+		a.logger.Warn().Err(err).Msg("读取本轮认领的验证中假设失败")
+		return
 	}
-	if _, err := a.graph.ReleaseHypothesis(ctx, a.taskID, observationID, a.agentRunID, attempts); err != nil {
-		a.logger.Warn().Err(err).Str("obs_id", observationID).Msg("ReleaseHypothesis 写图失败")
+	for _, h := range claimed {
+		if a.isVerifying(h.ID) {
+			continue
+		}
+		a.logger.Warn().Str("observation_id", h.ID).Msg("验证中却没有人在验的假设，交还待验证")
+		a.release(context.WithoutCancel(ctx), h.ID)
 	}
 }
 
@@ -268,6 +310,9 @@ func (a *Agent) release(ctx context.Context, observationID string, attempts int)
 // 无流转、无晋升、不消耗验证预算——planner 直接从图读取。result 节点因此只承载
 // 经判定坐实的主张，不承载事实。
 func (a *Agent) pollAndVerify(ctx context.Context, sem chan struct{}) error {
+	// 先交还上一轮没交还成的（见 releaseOrphans），再认领新的：留在验证中的假设认领不到
+	a.releaseOrphans(ctx)
+
 	// ClaimPendingHypotheses 一次 UPDATE … FOR UPDATE SKIP LOCKED 把 pending→verifying，
 	// 避免多进程重复领取同一假设。
 	batchSize := a.maxConcurrent * 2
@@ -287,18 +332,9 @@ func (a *Agent) pollAndVerify(ctx context.Context, sem chan struct{}) error {
 
 	dispatched := 0
 	for _, obs := range observations {
-		// 节点已由 ClaimPendingHypotheses 原子抢占（verifying），进程内 map 也需要登记
-		// 防止同一进程内的下一轮轮询重复派发。
-		a.verifyingMu.Lock()
-		already := false
-		if _, exists := a.verifying[obs.ID]; exists {
-			already = true
-		} else {
-			a.verifying[obs.ID] = struct{}{}
-		}
-		a.verifyingMu.Unlock()
-		if already {
-			// 已在进程内进行中，ClaimPendingHypotheses 不会选它（节点已是 verifying），不应到这里
+		// 节点已由 ClaimPendingHypotheses 原子认领（verifying），进程内也登记一笔，防同一进程的
+		// 下一轮轮询重复派发。已在进程内进行中的不会被认领（节点已是 verifying），不应到这里
+		if !a.hold(obs.ID) {
 			continue
 		}
 
@@ -331,7 +367,7 @@ func (a *Agent) dispatchVerificationClaimed(ctx context.Context, observationID s
 		defer func() {
 			if r := recover(); r != nil {
 				a.logger.Error().Interface("panic", r).Str("observation_id", observationID).Msg("验证goroutine panic，已捕获并释放锁")
-				a.release(context.WithoutCancel(ctx), observationID, -1)
+				a.release(context.WithoutCancel(ctx), observationID)
 			}
 		}()
 		select {
@@ -339,7 +375,7 @@ func (a *Agent) dispatchVerificationClaimed(ctx context.Context, observationID s
 			defer func() { <-sem }()
 		case <-ctx.Done():
 			a.logger.Debug().Str("observation_id", observationID).Msg("等待信号量期间 ctx 取消，跳过验证")
-			a.release(context.WithoutCancel(ctx), observationID, -1)
+			a.release(context.WithoutCancel(ctx), observationID)
 			return
 		}
 		a.logger.Info().Str("observation_id", observationID).Msg("开始验证 observation")
@@ -355,16 +391,21 @@ func (a *Agent) dispatchVerificationClaimed(ctx context.Context, observationID s
 	return true
 }
 
-// recordVerifyFailure 记一次验证失败；达上限后把假设出圈（证伪：verification_status=refuted、
-// refute_reason 记原因；评估环节没跑通的落无定论：inconclusive、inconclusive_reason），轮询不再
-// 圈定，审计链留档失败原因。
+// recordVerifyFailure 记一次验证失败；达上限后把假设出圈（见 exhaustHypothesis），轮询不再圈定，
+// 审计链留档失败原因。
 //
-// 分流规则：
+// 分流规则——不计入上限的失败只交还待验证，节点上已累计的次数不动（它们不是这条假设的失败，
+// 不得让假设更接近出圈，也不得把已累计的次数冲掉）：
 //   - LLM 侧瞬时故障（provider 网络/限流/超时）不计入重试阶梯——与具体假设无关，重试有意义；
+//   - 验证被取消（任务停止、暂停、停机、致命错误终结本轮）不计入，哪一环被取消都一样：调用方
+//     放弃了，不说明假设的任何事；
 //   - 目标侧不可达（复现通道包装为 ErrTargetUnreachable）计入阶梯，耗尽按复放失败
 //     （not_reproducible）出圈：目标可能长期宕机，无限重试会让任务永不收敛并持续打目标；
 //   - 确定性配方缺陷（复现通道包装为 ErrInvalidRecipe）——重放同样配方必然同样失败，
 //     立即终局出圈，不烧重试阶梯（通用原则：确定性错误 fail-fast）。
+//
+// 目标侧不可达的判定先于瞬时故障的豁免：后者按文本识别网络 / 超时，会把目标宕机、挂起误当作
+// LLM provider 抖动无限豁免。
 func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, claim Claim, cause error) {
 	// 模型配置错误与具体假设无关：不进单条重试阶梯（否则每条假设都被误标验证失败
 	// 出圈），上报为 evaluator 致命错误。
@@ -375,51 +416,62 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 		}
 		return
 	}
+	// 两个判据任一成立即是被取消：错误链里有取消，或者验证所在的上下文已经结束——流被掐断之后
+	// 错误未必带着取消（可能表现为判定输出解析失败），只认错误链会漏
+	if errors.Is(cause, context.Canceled) || ctx.Err() != nil {
+		a.logger.Info().Str("observation_id", observationID).Msg("验证被取消，交还待验证（不计入失败上限）")
+		a.release(context.WithoutCancel(ctx), observationID)
+		return
+	}
 	// 读不到约束与审批规则：验证没有开始，与具体假设无关，不计入失败上限
 	if errors.Is(cause, ErrContextUnavailable) {
 		a.logger.Warn().Str("observation_id", observationID).Err(cause).Msg("读不到约束与审批规则，验证将重试（不计入失败上限）")
-		a.release(context.WithoutCancel(ctx), observationID, -1)
+		a.release(context.WithoutCancel(ctx), observationID)
 		return
 	}
 	// 复现通道自身暂不可用：请求没有发到目标，与具体假设无关，不计入失败上限
 	if errors.Is(cause, ErrReplayUnavailable) {
 		a.logger.Warn().Str("observation_id", observationID).Err(cause).Msg("复现通道暂不可用，验证将重试（不计入失败上限）")
-		a.release(context.WithoutCancel(ctx), observationID, -1)
+		a.release(context.WithoutCancel(ctx), observationID)
 		return
 	}
-	// 目标侧判定必须先于下面的豁免：它按文本识别网络 / 超时，会把目标宕机、挂起误当作 LLM
-	// provider 抖动无限豁免。任务停止导致的在途重放取消不算目标故障。
-	targetUnreachable := errors.Is(cause, ErrTargetUnreachable)
-	if targetUnreachable && errors.Is(cause, context.Canceled) {
-		a.release(context.WithoutCancel(ctx), observationID, -1)
-		return
-	}
-	if !targetUnreachable && isTransientProviderError(cause) {
+	if !errors.Is(cause, ErrTargetUnreachable) && isTransientProviderError(cause) {
 		a.logger.Info().
 			Str("observation_id", observationID).
 			Msg("验证因 provider 瞬时故障失败（不计入失败上限）")
-		a.release(context.WithoutCancel(ctx), observationID, -1)
+		a.release(context.WithoutCancel(ctx), observationID)
 		return
 	}
 
-	// 从节点读当前累计失败次数（跨 run 共享），本次失败后 +1
-	node, nodeErr := a.graph.GetNode(ctx, observationID)
-	prevAttempts := 0
-	if nodeErr == nil && node != nil {
-		prevAttempts = node.VerifyAttempts
-	}
 	if errors.Is(cause, ErrInvalidRecipe) {
-		// 确定性缺陷：重试无意义，直接视为耗尽
-		prevAttempts = maxVerifyAttempts - 1
+		// 确定性缺陷：重试无意义，直接视为耗尽——不必读已有的次数
+		a.exhaustHypothesis(ctx, observationID, claim, cause, maxVerifyAttempts)
+		return
 	}
-	attempts := prevAttempts + 1
 
+	// 从节点读当前累计失败次数（跨 run 共享），本次失败后 +1。
+	// ctx 在验证被取消时已经关闭；用去掉取消的副本读节点。
+	node, nodeErr := a.graph.GetNode(context.WithoutCancel(ctx), observationID)
+	if nodeErr != nil || node == nil {
+		// 读不到已有的次数就不记这次失败：按 0 起算会把已累计的次数冲掉（凭空多出重试），
+		// 按耗尽处理会把没数满的假设出圈。次数原样留着，假设照常交还——少记一次只是多一次重试。
+		a.logger.Warn().Str("observation_id", observationID).Err(nodeErr).
+			Msg("读不到假设的累计失败次数，这次失败不入账，假设交还待验证")
+		a.release(context.WithoutCancel(ctx), observationID)
+		return
+	}
+	attempts := node.VerifyAttempts + 1
 	if attempts < maxVerifyAttempts {
 		// 交还 pending 并记下累计次数，下轮轮询重试
-		a.release(context.WithoutCancel(ctx), observationID, attempts)
+		a.releaseAfterFailure(context.WithoutCancel(ctx), observationID, attempts)
 		return
 	}
+	a.exhaustHypothesis(ctx, observationID, claim, cause, attempts)
+}
 
+// exhaustHypothesis 把失败达上限的假设出圈：评估者侧反复失败落无定论，其余证伪，审计与出圈标记
+// 一同落定。
+func (a *Agent) exhaustHypothesis(ctx context.Context, observationID string, claim Claim, cause error, attempts int) {
 	// 耗尽出圈分流：评估者侧基础设施失败（LLM 调用/输出解析反复失败）→ 无定论
 	// （judge_unavailable）——机器重放可能全过、主张可能为真，只是评估环节没跑通，
 	// 主张没有被检验，planner 可原方向重试；混标证伪会把真实主张当成走错的路（实测真漏洞
@@ -464,15 +516,18 @@ func (a *Agent) recordVerifyFailure(ctx context.Context, observationID string, c
 			Evidence:  mustJSON(audit),
 			CreatedAt: time.Now(),
 		},
-		Mark: mark.metadata(),
+		Mark:      mark.metadata(),
+		ClaimedBy: a.agentRunID,
 	})
 	switch {
 	case errors.Is(err, explorationgraph.ErrHypothesisSettled):
-		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，出圈作废")
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已不在本轮验证的名下，出圈作废")
 		return
 	case err != nil:
-		// 没落定：假设仍待验证，下轮轮询会重新派发
-		a.logger.Error().Err(err).Str("observation_id", observationID).Msg("出圈结论落定失败")
+		// 没落定（库故障，或验证所在的上下文已取消）：交还待验证，次数不动，下轮轮询重新派发。
+		// 留在验证中就没有人再领它——认领只取待验证——任务等它落定，等到的是运行超时。
+		a.logger.Error().Err(err).Str("observation_id", observationID).Msg("出圈结论落定失败，交还待验证")
+		a.release(context.WithoutCancel(ctx), observationID)
 		return
 	}
 	if mark.status == explorationgraph.VerificationInconclusive {
@@ -544,20 +599,10 @@ func (a *Agent) claimFromHypothesis(obs explorationgraph.Node) (Claim, error) {
 // 复现门；判定途中被拦下的一步让假设转给人（见 suspend），人批准后从断点继续。判定落定（坐实/证伪/
 // 无定论）后假设节点的验证状态随之流转，轮询不再圈定；门本身出错则保持待验证，下轮轮询自然重试。
 //
-// 正常路径由 dispatchVerification 先 ClaimHypothesis（pending→verifying）再调本方法；测试或
-// 恢复路径可直接调用，此时若节点仍 pending 则在此补一次抢占（CAS 失败说明被别人先抢到，不再继续）。
+// 调用前假设已由本轮认领（pollAndVerify 经 ClaimPendingHypotheses）：落定、挂起、交还都以「仍由
+// 本轮认领」为前置，不在这里补认领——没认领过的假设落不上任何结论。
 func (a *Agent) verifyObservation(ctx context.Context, observationID string, claim Claim) error {
 	startTime := time.Now()
-
-	// 若节点尚未被本 run 抢占（直接调用路径：测试、续跑），尝试在此完成 pending→verifying。
-	// dispatchVerification 路径已经完成了抢占，这里的 CAS 会因 Guard 不满足而跳过（节点
-	// 已是 verifying），两种调用路径最终都在 verifying 状态下进行判定。
-	if a.graph != nil {
-		if _, err := a.graph.ClaimHypothesis(ctx, a.taskID, observationID, a.agentRunID); err != nil {
-			// 写图失败（非 CAS 冲突）：降级继续，防止测试环境中无图时中断
-			a.logger.Debug().Err(err).Str("obs_id", observationID).Msg("verifyObservation: ClaimHypothesis 失败，继续验证")
-		}
-	}
 
 	// 一轮 = 一条假设的验证：没有复现就落定的那一轮，终稿由 closeRound 写
 	ctx = reasoning.BeginRound(ctx)
@@ -588,6 +633,8 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 		return err
 	}
 
+	// 落定时以前置核对：这条假设须仍由本轮认领（见 Claim.ClaimedBy）
+	claim.ClaimedBy = a.agentRunID
 	// 调用 PromotionGate 验证
 	node, err := a.gate.Promote(ctx, claim)
 	var suspended *SuspendedError
@@ -596,9 +643,9 @@ func (a *Agent) verifyObservation(ctx context.Context, observationID string, cla
 		return a.suspend(ctx, observationID, approval.Draft{Suspension: suspended.Suspension, Checkpoint: suspended.Checkpoint})
 	}
 	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
-		// 另一轮验证（新旧 run 重叠）先落定了它：本轮作废，
+		// 另一轮验证（新旧 run 重叠）先落定了它，或它已被交还、由后继 run 重新认领：本轮作废，
 		// 不发事件、不计失败
-		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，本轮结论作废")
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已不在本轮验证的名下，本轮结论作废")
 		return nil
 	}
 	if err != nil {
@@ -672,11 +719,12 @@ func (a *Agent) settleNotApproved(ctx context.Context, observationID string, cla
 			Evidence:  mustJSON(audit),
 			CreatedAt: time.Now(),
 		},
-		Mark: hypothesisMark{status: explorationgraph.VerificationInconclusive, reason: explorationgraph.InconclusiveNotApproved, detail: detail}.metadata(),
+		Mark:      hypothesisMark{status: explorationgraph.VerificationInconclusive, reason: explorationgraph.InconclusiveNotApproved, detail: detail}.metadata(),
+		ClaimedBy: a.agentRunID,
 	})
 	switch {
 	case errors.Is(err, explorationgraph.ErrHypothesisSettled):
-		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，不再落无定论")
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已不在本轮验证的名下，不再落无定论")
 		return nil
 	case err != nil:
 		return fmt.Errorf("落定无定论失败: %w", err)
@@ -699,9 +747,9 @@ func (a *Agent) closeRound(ctx context.Context, summary string) {
 // 拦下的调用、比中规则的操作与断点），并通知人。人批准后假设回到待验证，评估者领取后从断点继续；
 // 驳回则落为无定论。另一轮验证先落定了它时什么都不做。
 func (a *Agent) suspend(ctx context.Context, observationID string, draft approval.Draft) error {
-	req, err := a.graph.SuspendVerification(ctx, a.taskID, observationID, draft)
+	req, err := a.graph.SuspendVerification(ctx, a.taskID, observationID, a.agentRunID, draft)
 	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
-		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，不再转给人")
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已不在本轮验证的名下，不再转给人")
 		return nil
 	}
 	if err != nil {
@@ -746,10 +794,11 @@ func (a *Agent) adoptPriorVerdict(ctx context.Context, observationID string, cla
 			Evidence:  mustJSON(audit),
 			CreatedAt: time.Now(),
 		},
-		Mark: hypothesisMark{status: prev.status, reason: prev.refuteReason, detail: prev.refuteDetail}.metadata(),
+		Mark:      hypothesisMark{status: prev.status, reason: prev.refuteReason, detail: prev.refuteDetail}.metadata(),
+		ClaimedBy: a.agentRunID,
 	})
 	if errors.Is(err, explorationgraph.ErrHypothesisSettled) {
-		a.logger.Info().Str("observation_id", observationID).Msg("假设已由另一轮验证落定，不再沿用")
+		a.logger.Info().Str("observation_id", observationID).Msg("假设已不在本轮验证的名下，不再沿用")
 		return nil
 	}
 	if err != nil {

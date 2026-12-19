@@ -3,6 +3,7 @@ import type { Edge } from '@xyflow/react'
 import {
   applyFocus,
   buildFlowGraph,
+  correctorOf,
   EDGE_LOOKS,
   EDGE_LOOK_LABELS,
   EDGE_LOOK_ORDER,
@@ -310,5 +311,55 @@ describe('执行中', () => {
     expect(edges.some((e) => e.animated)).toBe(false)
     expect(stats.edgeCount).toBe(5)
     expect(stats.byState).toEqual({ open: 1, completed: 1 })
+  })
+})
+
+describe('correctorOf', () => {
+  const stale = node({
+    id: 'n-stale',
+    kind: 'observation',
+    content: { statement: 'admin 可以登录' },
+    fact_corrected: { by_observation: 'n-res', reason: '账户已被禁用', at: '2026-06-11T00:00:00Z' },
+  })
+  const graph: ExplorationGraph = { nodes: [...GRAPH.nodes, stale], edges: GRAPH.edges }
+
+  it('返回更正批注指向的节点（事实或结果）', () => {
+    expect(correctorOf(graph, 'n-stale')?.id).toBe('n-res')
+  })
+
+  it('没有更正批注的节点、或批注指向的节点不在图上时返回 undefined', () => {
+    expect(correctorOf(graph, 'n-act-a')).toBeUndefined()
+    expect(correctorOf({ nodes: [stale], edges: [] }, 'n-stale')).toBeUndefined()
+  })
+})
+
+describe('buildFlowGraph 的线索状态', () => {
+  const SPEC = { next: '再走一步', question: '结论是什么', potential: '一条主张' }
+  const leadOf = (graph: ExplorationGraph, id: string) =>
+    buildFlowGraph(graph, 'all', 'all', new Map()).nodes.find((n) => n.id === id)?.data.leadStatus
+
+  it('线索开着还是关了，按后端推导的关闭（lead_closure）：跟进结局与事实更正推导出的关闭也算，不只看规划层的批注', () => {
+    const graph: ExplorationGraph = {
+      nodes: [
+        node(),
+        // 从没被认领过、依据的事实被更正：关闭（不是「待深挖」）
+        node({
+          id: 'n-corrected',
+          kind: 'observation',
+          lead: SPEC,
+          content: { statement: 'admin 可以登录' },
+          fact_corrected: { by_observation: 'n-res', reason: '账户已被禁用', at: '2026-06-11T00:00:00Z' },
+          lead_closure: { kind: 'premise_refuted', reason: '依据的事实已被更正：账户已被禁用' },
+        }),
+        // 跟进它的动作做完、什么都没留下：干涸关闭，曾被认领所以是「已走过」
+        node({ id: 'n-dry', kind: 'observation', lead: SPEC, content: { statement: '后台路径' }, lead_closure: { kind: 'dry', reason: '' } }),
+        node({ id: 'n-act', kind: 'action', state: 'completed', content: { instruction: '跟进后台路径' } }),
+        node({ id: 'n-open', kind: 'observation', lead: SPEC, content: { statement: '还开着的' } }),
+      ],
+      edges: [edge('n-act', 'n-dry', 'pursues')],
+    }
+    expect(leadOf(graph, 'n-corrected')).toBe('closed')
+    expect(leadOf(graph, 'n-dry')).toBe('walked')
+    expect(leadOf(graph, 'n-open')).toBe('idle')
   })
 })

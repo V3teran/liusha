@@ -71,8 +71,15 @@ func TestAgent_SettledByAnotherRoundIsNoop(t *testing.T) {
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
 	b := bus.New(context.Background())
 	sub := b.SubscribeTask("asg-1")
-	a := NewAgent(AgentConfig{TaskID: "asg-1", Gate: gate, EventBus: b, Graph: explorationgraph.NewMemoryStore(), Logger: zerolog.New(io.Discard)})
-	if err := a.verifyObservation(context.Background(), "node-source", baseClaim()); err != nil {
+	graph := explorationgraph.NewMemoryStore()
+	if _, err := graph.CreateNode(context.Background(), explorationgraph.Node{
+		ID: "node-source", TaskID: "asg-1", Kind: core.KindObservation, Content: json.RawMessage(`{"statement":"s"}`),
+		VerificationStatus: pendingStatus(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "asg-1", Gate: gate, EventBus: b, Graph: graph, Logger: zerolog.New(io.Discard)})
+	if err := verifyClaimed(a, "node-source", baseClaim()); err != nil {
 		t.Fatalf("已被落定不是失败: %v", err)
 	}
 	select {
@@ -87,7 +94,7 @@ func TestRecordVerifyFailure_ExhaustionDoesNotOverrideSettled(t *testing.T) {
 	g := explorationgraph.NewMemoryStore()
 	b := bus.New(context.Background())
 	sub := b.SubscribeTask("t1")
-	a := NewAgent(AgentConfig{TaskID: "t1", EventBus: b, Graph: g, Logger: zerolog.New(io.Discard)})
+	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t1", EventBus: b, Graph: g, Logger: zerolog.New(io.Discard)})
 	confirmed := explorationgraph.VerificationConfirmed
 	if _, err := g.CreateNode(context.Background(), explorationgraph.Node{ID: "obs-s", TaskID: "t1", Kind: core.KindObservation,
 		Content: json.RawMessage(`{"statement":"S"}`), VerificationStatus: &confirmed}); err != nil {
@@ -116,7 +123,7 @@ func TestAgent_AdoptedVerdictIsTraceable(t *testing.T) {
 	gate := gateWith(g, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
 	b := bus.New(context.Background())
-	a := NewAgent(AgentConfig{TaskID: "t-tr", Gate: gate, EventBus: b, Graph: g, Logger: zerolog.New(io.Discard)})
+	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t-tr", Gate: gate, EventBus: b, Graph: g, Logger: zerolog.New(io.Discard)})
 	for _, id := range []string{"obs-1", "obs-2"} {
 		if _, err := g.CreateNode(context.Background(), explorationgraph.Node{ID: id, TaskID: "t-tr", Kind: core.KindObservation,
 			Content: json.RawMessage(`{"statement":"same"}`), VerificationStatus: pendingStatus()}); err != nil {
@@ -124,7 +131,7 @@ func TestAgent_AdoptedVerdictIsTraceable(t *testing.T) {
 		}
 	}
 	claim := func(id string) Claim { c := baseClaim(); c.TaskID, c.NodeID = "t-tr", id; return c }
-	if err := a.verifyObservation(context.Background(), "obs-1", claim("obs-1")); err != nil {
+	if err := verifyClaimed(a, "obs-1", claim("obs-1")); err != nil {
 		t.Fatal(err)
 	}
 	results, err := g.ListResults(context.Background(), "t-tr")
@@ -133,7 +140,7 @@ func TestAgent_AdoptedVerdictIsTraceable(t *testing.T) {
 	}
 	resultID := results[0].ID
 	sub := b.SubscribeTask("t-tr")
-	if err := a.verifyObservation(context.Background(), "obs-2", claim("obs-2")); err != nil {
+	if err := verifyClaimed(a, "obs-2", claim("obs-2")); err != nil {
 		t.Fatal(err)
 	}
 	v, ok, err := g.LatestVerificationOf(context.Background(), "t-tr", "obs-2", explorationgraph.VerificationConfirmed)
@@ -165,7 +172,7 @@ func TestAgent_NotReproducibleIsNotAdopted(t *testing.T) {
 			judged++
 			return Verdict{Verdict: VerdictRefuted, RefuteReason: RefuteNotReproducible, Reasoning: "目标限流"}, nil
 		}))
-	a := NewAgent(AgentConfig{TaskID: "t-nr", Gate: gate, EventBus: bus.New(context.Background()), Graph: g, Logger: zerolog.New(io.Discard)})
+	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t-nr", Gate: gate, EventBus: bus.New(context.Background()), Graph: g, Logger: zerolog.New(io.Discard)})
 	for _, id := range []string{"obs-1", "obs-2"} {
 		if _, err := g.CreateNode(context.Background(), explorationgraph.Node{ID: id, TaskID: "t-nr", Kind: core.KindObservation,
 			Content: json.RawMessage(`{"statement":"same"}`), VerificationStatus: pendingStatus()}); err != nil {
@@ -174,7 +181,7 @@ func TestAgent_NotReproducibleIsNotAdopted(t *testing.T) {
 	}
 	claim := func(id string) Claim { c := baseClaim(); c.TaskID, c.NodeID = "t-nr", id; return c }
 	for _, id := range []string{"obs-1", "obs-2"} {
-		if err := a.verifyObservation(context.Background(), id, claim(id)); err != nil {
+		if err := verifyClaimed(a, id, claim(id)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -198,7 +205,7 @@ func TestAgent_AdoptFromFoldedHypothesisPointsToExistingResult(t *testing.T) {
 	gate := gateWith(g, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictConfirmed, fingerprint: fp})
 	b := bus.New(context.Background())
-	a := NewAgent(AgentConfig{TaskID: "t-fold", Gate: gate, EventBus: b, Graph: g, Logger: zerolog.New(io.Discard)})
+	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t-fold", Gate: gate, EventBus: b, Graph: g, Logger: zerolog.New(io.Discard)})
 	statements := map[string]string{"obs-a": "首次的说法", "obs-b": "换个说法", "obs-c": "换个说法"}
 	for _, id := range []string{"obs-a", "obs-b", "obs-c"} {
 		if _, err := g.CreateNode(context.Background(), explorationgraph.Node{ID: id, TaskID: "t-fold", Kind: core.KindObservation,
@@ -213,7 +220,7 @@ func TestAgent_AdoptFromFoldedHypothesisPointsToExistingResult(t *testing.T) {
 		return c
 	}
 	for _, id := range []string{"obs-a", "obs-b"} {
-		if err := a.verifyObservation(context.Background(), id, claim(id)); err != nil {
+		if err := verifyClaimed(a, id, claim(id)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -222,7 +229,7 @@ func TestAgent_AdoptFromFoldedHypothesisPointsToExistingResult(t *testing.T) {
 		t.Fatalf("同指纹只应有一条结果: %v %+v", err, results)
 	}
 	sub := b.SubscribeTask("t-fold")
-	if err := a.verifyObservation(context.Background(), "obs-c", claim("obs-c")); err != nil {
+	if err := verifyClaimed(a, "obs-c", claim("obs-c")); err != nil {
 		t.Fatal(err)
 	}
 	v, ok, err := g.LatestVerificationOf(context.Background(), "t-fold", "obs-c", explorationgraph.VerificationConfirmed)

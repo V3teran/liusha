@@ -85,20 +85,23 @@ func (g *PromotionGate) executePrerun(ctx context.Context, replay func(context.C
 	return res, nil
 }
 
-// checkMachineGuard 机器护栏：检查断言是否通过
+// checkMachineGuard 机器护栏：executor 声明的断言一条都没命中——配方声称的特征根本没出现，
+// 不存在任何支持坐实的机器证据——直接 refuted、不进 judge。
+//
+// 命中了一部分的照常交给评估者。命中的算不算主张成立的证据（核心证据齐备、只差一条辅助谓词，
+// 还是只命中了碰巧也成立的弱谓词）要对着响应判断，那是判定权的一部分：机器替评估者把这类
+// 主张一律证伪，实测把文件读取、命令执行这类核心证据已经在响应里的真主张按「证据没拿到」出圈。
 func (g *PromotionGate) checkMachineGuard(
 	ctx context.Context,
 	a Claim,
 	res Result,
 	replays []replayRecord,
 ) (*explorationgraph.Node, bool, error) {
-	// 机器护栏：executor 声明的断言全部未命中 = 配方声称的特征根本没出现
-	// 不存在任何支持坐实的机器证据，直接 refuted、不进 judge
-	if !assertPassedInEvidence(res.Evidence) {
-		node, err := g.refuteEarly(ctx, a, res, replays)
-		return node, false, err
+	if !assertVerdictIn(res.Evidence).allMissed() {
+		return nil, true, nil
 	}
-	return nil, true, nil
+	node, err := g.refuteEarly(ctx, a, res, replays)
+	return node, false, err
 }
 
 // judgeContext 是判定所处的任务情境：任务目标原文与本任务已坐实的结果。

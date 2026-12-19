@@ -101,6 +101,9 @@ func TestStoreSemanticsPostgres(t *testing.T) {
 	if _, err := s.SetPool(ctx, "planner", []PoolMemberParams{{ProviderCode: "keyed", Tier: 0}}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("顺位必须从 1 开始，got %v", err)
 	}
+	if _, err := s.SetPool(ctx, "planner", []PoolMemberParams{{ProviderCode: "keyed", Tier: 2}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("顺位中间留空档应 ErrInvalid（移走一名成员后，后面的要往前补上），got %v", err)
+	}
 	if _, err := s.SetPool(ctx, "planner", []PoolMemberParams{{ProviderCode: "keyed", Tier: 1}}); err != nil {
 		t.Fatalf("合法角色: %v", err)
 	}

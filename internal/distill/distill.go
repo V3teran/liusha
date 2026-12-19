@@ -49,12 +49,21 @@ type Service struct {
 	graph  GraphReader
 	tasks  TaskReader
 	corpus *corpus.Service
-	logger zerolog.Logger
+	// adoptions 是采用回执的读写（知识库在沉淀这里的窄面）；没有装配知识库时为 nil。
+	adoptions AdoptionLedger
+	logger    zerolog.Logger
 }
 
-// New 构造经验沉淀服务。
+// AdoptionLedger 是经验沉淀要用的采用回执：读出一个任务里哪些动作用到了哪条知识，按动作的
+// 结局落定它们。*corpus.Service 满足。
+type AdoptionLedger interface {
+	AdoptionsOfTask(ctx context.Context, taskID string) ([]corpus.Adoption, error)
+	SettleAdoptions(ctx context.Context, taskID string, outcomes map[string]corpus.AdoptionOutcome) error
+}
+
+// New 构造经验沉淀服务。kb 可为 nil（单测、没有装配知识库的部署）：此时不读不记采用回执。
 func New(router *fwllm.Router, graph GraphReader, tasks TaskReader, kb *corpus.Service, logger zerolog.Logger) *Service {
-	return &Service{
+	s := &Service{
 		router: router,
 		role:   fwllm.RoleDistill,
 		graph:  graph,
@@ -62,6 +71,10 @@ func New(router *fwllm.Router, graph GraphReader, tasks TaskReader, kb *corpus.S
 		corpus: kb,
 		logger: logger.With().Str("component", "distill").Logger(),
 	}
+	if kb != nil {
+		s.adoptions = kb // 不直接把可能为 nil 的指针交给接口：那是一个非空的接口包着空指针
+	}
+	return s
 }
 
 // Outcome 是一次沉淀的结果。
@@ -142,8 +155,9 @@ func (s *Service) completedTask(ctx context.Context, taskID string) (task.Task, 
 	return tk, true, nil
 }
 
-// complete 发一次 LLM 调用并把回复解析进 v。解析失败记日志并返回 ok=false。
-func (s *Service) complete(ctx context.Context, system, user string, v any) (bool, error) {
+// completeInto 发一次 LLM 调用并把回复里的输出对象——带 key 字段的 JSON 对象——解进 v。解析失败
+// 记日志并返回 ok=false。它是包内函数而不是方法：方法带不了类型参数。
+func completeInto[T any](s *Service, ctx context.Context, system, user, key string, v *T) (bool, error) {
 	provider, err := s.router.For(ctx, s.role)
 	if err != nil {
 		return false, fmt.Errorf("provider: %w", err)
@@ -157,7 +171,7 @@ func (s *Service) complete(ctx context.Context, system, user string, v any) (boo
 	if err != nil {
 		return false, fmt.Errorf("complete: %w", err)
 	}
-	if err := fwllm.ParseJSON(resp.Content, v); err != nil {
+	if err := fwllm.FindOutput(resp.Content, v, nil, key); err != nil {
 		s.logger.Warn().Err(err).Str("raw", resp.Content).Msg("经验沉淀的 LLM 输出解析失败（按无结果处理）")
 		return false, nil
 	}

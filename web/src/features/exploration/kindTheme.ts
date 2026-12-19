@@ -218,19 +218,27 @@ function metadataOf(node: GraphNode): Record<string, unknown> {
 
 /**
  * 线索是事实观察带的延伸说明（节点的顶层字段 lead）：这条路走得通、还没走到结论，连同
- * 下一步做什么、要弄清什么、能换来什么。假设观察不成线索；规划层关闭它时记下类别与理由
- * （lead_closed）。
+ * 下一步做什么、要弄清什么、能换来什么。假设观察不成线索。开着还是关了、为什么关，按后端推导的
+ * lead_closure（规划层的决定、跟进的结局、依据的事实被更正），页面不自己再推一遍。
  */
 export function leadMeta(node: GraphNode): LeadMeta | null {
   if (node.kind !== 'observation' || node.verification_status || !node.lead) return null
   const spec = node.lead
-  const closure: LeadClosure | undefined = node.lead_closed
+  const closure: LeadClosure | undefined = node.lead_closure
   if (!closure) return { closed: false, detail: '', spec }
   const kindLabel = LEAD_CLOSURE_META[closure.kind] ?? closure.kind
   const reasonText = closure.reason.trim()
   const head = kindLabel && reasonText ? `${kindLabel}：${reasonText}` : kindLabel || reasonText
   const detail = closure.objection ? `${head}\n监察者的异议：${closure.objection}` : head
   return { closed: true, detail, spec }
+}
+
+/**
+ * 事实的更正说明：规划层判定这条事实不再成立时记下的理由（fact_corrected）。旧陈述留在图上
+ * 不删不改，但不再作依据。仍作依据的事实返回空串。
+ */
+export function correctionText(node: GraphNode): string {
+  return node.fact_corrected ? node.fact_corrected.reason.trim() : ''
 }
 
 /** 动作否决的范围（metadata.rejected_scope）：只否决这一步，还是连它跟进的线索一起。用户否决一律只否决这一步。 */
@@ -358,6 +366,8 @@ export interface NodeChips {
   urgent?: true
   /** 线索（事实观察带的 lead）：卡片上的标记见 ExplorationNodeCard */
   lead?: { closed: boolean; detail: string; spec: LeadSpec }
+  /** 已被更正（事实观察）：旧陈述不再成立，卡片上的主文本划掉 */
+  corrected?: true
 }
 
 /** 卡片底部徽章行的取值（详情面板另有更全的展示） */
@@ -379,6 +389,7 @@ export function nodeChips(node: GraphNode): NodeChips {
 
   const lead = leadMeta(node)
   if (lead) chips.lead = { closed: lead.closed, detail: lead.detail, spec: lead.spec }
+  if (node.fact_corrected) chips.corrected = true
 
   if (node.kind === 'action' && node.urgent) chips.urgent = true
 

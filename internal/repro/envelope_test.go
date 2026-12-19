@@ -116,6 +116,22 @@ func TestRegistry_DispatchAndSniff(t *testing.T) {
 	}
 }
 
+// 判据写成一段话（不是对象）：包成 description 交由形状校验——steps 的判据本来就是描述，据此成立。
+func TestNormalize_ProseAssertBecomesDescription(t *testing.T) {
+	out, _, err := NewRegistry().Normalize(mustJSON(t, `{"kind":"steps","recipe":{"steps":"1. 登录 2. 请求 /index.php"},"assert":"步骤 2 返回 302 且 Location 指向 index.php"}`))
+	if err != nil {
+		t.Fatalf("一段话的判据应包成 description 通过: %v", err)
+	}
+	var env struct {
+		Assert struct {
+			Description string `json:"description"`
+		} `json:"assert"`
+	}
+	if err := json.Unmarshal(out, &env); err != nil || env.Assert.Description != "步骤 2 返回 302 且 Location 指向 index.php" {
+		t.Fatalf("assert 应为 {description: 那段话}: %s err=%v", out, err)
+	}
+}
+
 // 写成步骤列表的配方转成 steps 信封。
 func TestNormalize_StepListBecomesSteps(t *testing.T) {
 	out, _, err := NewRegistry().Normalize(mustJSON(t, `["打开页面","提交表单"]`))

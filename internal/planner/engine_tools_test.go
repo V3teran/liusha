@@ -26,15 +26,15 @@ func (s *stubTool) Execute(context.Context, json.RawMessage) (registry.ToolResul
 
 type wrappedStub struct{ registry.Tool }
 
-// 额外工具由装配层包装后注入，引擎只包装自有的图读工具：再包一层会让每次调用
-// 在审计链里落两条记录（实测 corpus_search 每次调用都成对出现）。
+// 额外工具由装配层包装后注入，引擎只把自有的图读工具包进共享拦截链：再包一层会让
+// 每次调用在审计链里落两条记录（实测 corpus_search 每次调用都成对出现）。
 func TestPlanTools_WrapsOnlyGraphTools(t *testing.T) {
 	extra := &stubTool{name: "corpus_search"}
 	e := NewEngine(nil, zerolog.Nop()).
 		WithExtraTools([]registry.Tool{extra}).
 		WithToolWrapper(func(t registry.Tool) registry.Tool { return wrappedStub{t} })
 
-	got := e.planTools(nil, []string{"*"})
+	got := e.planTools(nil, []string{"*"}, 0)
 
 	byName := map[string]registry.Tool{}
 	for _, tool := range got {
@@ -53,7 +53,7 @@ func TestPlanTools_RecordsKnowledgeQueries(t *testing.T) {
 	e := NewEngine(nil, zerolog.Nop()).WithExtraTools([]registry.Tool{&stubTool{name: "corpus_search"}})
 
 	for _, args := range []string{`{"query":" 诱饵 真假分辨 "}`, `{"query":""}`, `{"query":"诱饵 真假分辨"}`, `not json`} {
-		for _, tool := range e.planTools(nil, []string{"*"}) {
+		for _, tool := range e.planTools(nil, []string{"*"}, 0) {
 			if tool.Name() == "corpus_search" {
 				_, _ = tool.Execute(context.Background(), json.RawMessage(args))
 			}
@@ -70,7 +70,7 @@ func TestPlanTools_FiltersByWhitelist(t *testing.T) {
 	e := NewEngine(nil, zerolog.Nop()).
 		WithExtraTools([]registry.Tool{&stubTool{name: "corpus_search"}})
 
-	got := e.planTools(nil, []string{"graph_read"})
+	got := e.planTools(nil, []string{"graph_read"}, 0)
 
 	names := make([]string, 0, len(got))
 	for _, tool := range got {

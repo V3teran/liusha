@@ -39,12 +39,19 @@ func (p leadPlan) describe() []string { return describeProblems(p.problems) }
 // accountLeads 核对规划输出对每条待深挖线索的交代：每条恰一次——被本轮某个动作的 pursues
 // 引用，或在 leads 里有一条成立的处置（close / leave）。规划开始之后才出现的线索例外：模型
 // 这一轮没有见过它们，没提到就是留待下一轮，不算缺口（提到了但交代不成立的照常列出）。
-// 不成立的地方原样列出，成立的部分照常保留：一条交代不成立不让其余的跟着作废。
+// 依据的事实本轮被更正的线索同样例外：它随更正关闭（见 fact_correction.go），不必再交代——
+// 再认领或处置它是重复交代。不成立的地方原样列出，成立的部分照常保留：一条交代不成立不让
+// 其余的跟着作废。
 func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 	plan := leadPlan{claims: map[int][]string{}}
 	// accounted 是已有成立交代的线索；touched 是输出里提到过的线索（交代成立与否不论）。
 	accounted := make(map[string]bool, len(planCtx.OpenLeads))
 	touched := make(map[string]bool, len(planCtx.OpenLeads))
+	for _, lead := range planCtx.OpenLeads {
+		if planCtx.corrections.closes(lead.ID) {
+			accounted[lead.ID] = true
+		}
+	}
 	// 输出里提到了这条线索：交代不成立的已就那条交代报过，末尾不再报一次「还没有交代」。
 	touch := func(ids []string) {
 		for _, id := range ids {
@@ -61,9 +68,14 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 		}
 		return true
 	}
+	// 依据的事实本轮被更正：线索随更正关闭，这一条交代多余的。
+	correctedLead := func(ids []string) bool {
+		return slices.ContainsFunc(ids, func(id string) bool { return planCtx.corrections.closes(id) })
+	}
 	const (
-		duplicated  = "被重复交代：一条线索本轮只由一个动作跟进、只交代一次——多出的认领去掉 pursues"
-		unknownLead = "不是「待深挖的线索」里的编号"
+		duplicated    = "被重复交代：一条线索本轮只由一个动作跟进、只交代一次——多出的认领去掉 pursues"
+		unknownLead   = "不是「待深挖的线索」里的编号"
+		correctedAway = "依据的事实本轮已被更正，线索随之关闭：去掉对它的认领与处置"
 	)
 
 	for i, action := range resp.Actions {
@@ -75,6 +87,10 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 				continue
 			}
 			touch(ids)
+			if correctedLead(ids) {
+				plan.problems = append(plan.problems, planningProblem{handle, correctedAway})
+				continue
+			}
 			if !admit(ids) {
 				plan.problems = append(plan.problems, planningProblem{handle, duplicated})
 				continue
@@ -101,6 +117,10 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 			continue
 		}
 		touch(ids)
+		if correctedLead(ids) {
+			plan.problems = append(plan.problems, planningProblem{handle, correctedAway})
+			continue
+		}
 		// 先校验、后登记：交代不成立的线索不算已交代，模型给的下一个版本仍可成立。
 		switch strings.ToLower(strings.TrimSpace(d.Decision)) {
 		case "close":
@@ -136,11 +156,18 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 		}
 	}
 
-	// 输出里一条都没提到的线索按输入里的行报：同一行上的线索一起列出来。规划开始之后才出现
-	// 的不报：同一行上若有开轮时就在的线索，它们照常把这一行报出来。
+	plan.problems = append(plan.problems, unmentionedLeads(planCtx, touched)...)
+	return plan
+}
+
+// unmentionedLeads 报出输出里一条都没提到的线索（touched 是提到过的）：按输入里的行报，同一行上的
+// 线索一起列出来。规划开始之后才出现的、与随事实更正关闭的不报：同一行上若有开轮时就在、也没被
+// 更正的线索，它们照常把这一行报出来。
+func unmentionedLeads(planCtx *PlanningContext, touched map[string]bool) []planningProblem {
+	var out []planningProblem
 	reported := make(map[string]bool, len(planCtx.OpenLeads))
 	for _, lead := range planCtx.OpenLeads {
-		if touched[lead.ID] || reported[lead.ID] || planCtx.lateLeads[lead.ID] {
+		if touched[lead.ID] || reported[lead.ID] || planCtx.lateLeads[lead.ID] || planCtx.corrections.closes(lead.ID) {
 			continue
 		}
 		handles := make([]string, 0, 1)
@@ -150,9 +177,9 @@ func accountLeads(planCtx *PlanningContext, resp *PlanningResponse) leadPlan {
 				reported[sibling.ID] = true
 			}
 		}
-		plan.problems = append(plan.problems, planningProblem{strings.Join(handles, "、"), "还没有交代"})
+		out = append(out, planningProblem{strings.Join(handles, "、"), "还没有交代"})
 	}
-	return plan
+	return out
 }
 
 // closureLabel 是线索关闭类别在规划输入与时间线里的说法。

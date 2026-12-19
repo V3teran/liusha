@@ -44,7 +44,10 @@ func TestDecideApprovalInMemory_VetoAction(t *testing.T) {
 	assert.Empty(t, n.RejectedBy(), "否决还没落图：由执行者收尾时写")
 
 	seedNode(t, store, hypothesisNode("h1"))
-	claim, err := store.SuspendVerification(ctx, revTask, "h1", testDraft(`{}`, nil))
+	ok, err = store.ClaimHypothesis(ctx, revTask, "h1", "run-1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	claim, err := store.SuspendVerification(ctx, revTask, "h1", "run-1", testDraft(`{}`, nil))
 	require.NoError(t, err)
 	err = store.DecideApprovalInMemory(ctx, claim.ID, approval.Decision{VetoAction: true, Note: "不要这样做"})
 	require.ErrorIs(t, err, approval.ErrVetoNotAllowed, "假设的申请驳回后本来就落为无定论")

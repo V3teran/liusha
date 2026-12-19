@@ -108,10 +108,10 @@ func (l *reviewLedger) wrapUpObjection() string {
 }
 
 // settle 按一次落了图的修订结清结论：关闭了的（结论已随关闭落图）、被推进了的（认领了线索、方向
-// 名下排了动作；为任务排了动作或立了方向即推进了任务，收尾本身的结论也撤掉）都撤掉——之后再提出
-// 时从头审。
+// 名下排了动作；为任务排了动作或立了方向即推进了任务，收尾本身的结论也撤掉）、随事实的更正
+// 关闭了的线索，都撤掉——之后再提出时从头审。
 func (l *reviewLedger) settle(report explorationgraph.RevisionReport) {
-	for _, ids := range [][]string{report.ClosedLeads, report.ClosedDirections, report.ClaimedLeads, report.AdvancedDirections} {
+	for _, ids := range [][]string{report.ClosedLeads, report.ClosedDirections, report.CorrectedFacts, report.ClaimedLeads, report.AdvancedDirections} {
 		for _, id := range ids {
 			delete(l.verdicts, id)
 		}

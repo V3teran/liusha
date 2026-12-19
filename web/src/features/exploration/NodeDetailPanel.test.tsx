@@ -156,7 +156,7 @@ describe('NodeDetailPanel 线索', () => {
   it('已关闭的线索带关闭原因（类别与理由）', () => {
     render(
       <NodeDetailPanel
-        node={lead({ lead_closed: { kind: 'blocked', reason: '需要管理员凭据' } })}
+        node={lead({ lead_closure: { kind: 'blocked', reason: '需要管理员凭据' } })}
         onClose={vi.fn()}
       />,
     )
@@ -377,5 +377,41 @@ describe('NodeDetailPanel 无定论的假设', () => {
     expect(screen.getByText('机器证据')).toBeTruthy()
     expect(screen.getByText('评估理由')).toBeTruthy()
     expect(screen.getByText(/^验证时刻/)).toBeTruthy()
+  })
+
+  // 被规划层更正的事实：详情写明理由，并可跳到更正它的那条；执行者报告的前提按中文名列在内容里。
+  it('被更正的事实写明理由并能跳到更正依据；执行者报告的前提有中文名', () => {
+    const corrector: GraphNode = {
+      ...node,
+      id: 'n-fresh',
+      kind: 'observation',
+      state: undefined,
+      content: { statement: 'admin 已被禁用' },
+    }
+    const stale: GraphNode = {
+      ...node,
+      id: 'n-stale',
+      kind: 'observation',
+      state: undefined,
+      content: { statement: 'admin 可以登录', premise_overturned: '管理员会话可以一直用' },
+      fact_corrected: { by_observation: 'n-fresh', reason: '账户已被禁用', at: '2026-06-11T00:00:00Z' },
+    }
+    const onSelectNode = vi.fn()
+    render(<NodeDetailPanel node={stale} corrector={corrector} onSelectNode={onSelectNode} onClose={vi.fn()} />)
+    expect(within(screen.getByRole('region', { name: '更正' })).getByText('已被更正：账户已被禁用')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /更正依据：admin 已被禁用/ }))
+    expect(onSelectNode).toHaveBeenCalledWith('n-fresh')
+    expect(screen.getByText('与前提不符')).toBeTruthy()
+    expect(screen.getByText('管理员会话可以一直用')).toBeTruthy()
+  })
+
+  it('没有更正批注的事实不出现「更正」一节', () => {
+    render(
+      <NodeDetailPanel
+        node={{ ...node, kind: 'observation', state: undefined, content: { statement: '一条事实' } }}
+        onClose={vi.fn()}
+      />,
+    )
+    expect(screen.queryByRole('region', { name: '更正' })).toBeNull()
   })
 })

@@ -125,7 +125,8 @@ func TestRecordVerifyFailure_SplitsJudgeFromRecipe(t *testing.T) {
 			memGraph := explorationgraph.NewMemoryStore()
 			b := bus.New(context.Background())
 			a := NewAgent(AgentConfig{
-				TaskID: "t1", EventBus: b, Graph: memGraph,
+				AgentRunID: "run-1",
+				TaskID:     "t1", EventBus: b, Graph: memGraph,
 				Logger: zerolog.New(io.Discard),
 			})
 			pending := explorationgraph.VerificationPending
@@ -140,6 +141,14 @@ func TestRecordVerifyFailure_SplitsJudgeFromRecipe(t *testing.T) {
 
 			attempt := Claim{TaskID: "t1", NodeID: "obs-x", Repro: obs.Content}
 			for i := 0; i < maxVerifyAttempts; i++ {
+				// 每次重试都重新认领：失败后假设交还待验证，下一轮轮询再领（失败次数以「仍由本轮认领」为前提才记）
+				ok, err := memGraph.ClaimHypothesis(context.Background(), "t1", "obs-x", "run-1")
+				if err != nil {
+					t.Fatalf("第 %d 次认领假设失败: %v", i, err)
+				}
+				if !ok {
+					break // 已经出圈（确定性缺陷一次就落定），此后没有可记的失败
+				}
 				a.recordVerifyFailure(context.Background(), "obs-x", attempt, tc.cause)
 			}
 
@@ -208,7 +217,7 @@ func TestRecordVerifyFailure_ConfigErrorIsFatalNotPerHypothesis(t *testing.T) {
 // 不是目标不可达，不得计入上限把假设标成复放失败出圈。
 func TestRecordVerifyFailure_CanceledReplayNotCounted(t *testing.T) {
 	memGraph := explorationgraph.NewMemoryStore()
-	a := NewAgent(AgentConfig{TaskID: "t1", EventBus: bus.New(context.Background()), Graph: memGraph, Logger: zerolog.New(io.Discard)})
+	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t1", EventBus: bus.New(context.Background()), Graph: memGraph, Logger: zerolog.New(io.Discard)})
 	pending := explorationgraph.VerificationPending
 	obs := explorationgraph.Node{ID: "obs-c", TaskID: "t1", Kind: core.KindObservation, Content: json.RawMessage(`{"statement":"S"}`), VerificationStatus: &pending}
 	if _, err := memGraph.CreateNode(context.Background(), obs); err != nil {
@@ -216,6 +225,13 @@ func TestRecordVerifyFailure_CanceledReplayNotCounted(t *testing.T) {
 	}
 	cause := fmt.Errorf("http 复现: 重发失败: %w", fmt.Errorf("%w: %w", ErrTargetUnreachable, context.Canceled))
 	for i := 0; i < maxVerifyAttempts+1; i++ {
+		ok, err := memGraph.ClaimHypothesis(context.Background(), "t1", "obs-c", "run-1")
+		if err != nil {
+			t.Fatalf("第 %d 次认领假设失败: %v", i, err)
+		}
+		if !ok {
+			t.Fatal("上一轮没有交还：取消不计失败，假设应回到待验证")
+		}
 		a.recordVerifyFailure(context.Background(), "obs-c", Claim{TaskID: "t1", NodeID: "obs-c"}, cause)
 	}
 	node, err := memGraph.GetNode(context.Background(), "obs-c")

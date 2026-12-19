@@ -1,5 +1,6 @@
 // Package graphtools 提供探索图的只读工具（graph_read）与 task-ID ctx 注入。
-// 供规划者、监察者共用，二者互不依赖。
+// 供规划者、监察者共用，二者互不依赖：摘要与态势快照里折叠掉的条目都经这一份工具深挖，
+// 图上新增要给模型看的东西（如事实的更正）只在这里改一处。
 package graphtools
 
 import (
@@ -20,7 +21,7 @@ type graphToolsCtxKey string
 
 const ctxKeyTaskID graphToolsCtxKey = "task_id"
 
-// WithTaskID 向 ctx 注入 task_id（graph_read 经它取归属）。
+// WithTaskID 向 ctx 注入 task_id（graph_read 与规划者的 progress_evaluate 经它取归属）。
 func WithTaskID(ctx context.Context, taskID string) context.Context {
 	return context.WithValue(ctx, ctxKeyTaskID, taskID)
 }
@@ -143,6 +144,7 @@ func (t *GraphReadTool) Execute(ctx context.Context, argsJSON json.RawMessage) (
 	if id := strings.TrimSpace(input.NodeID); id != "" {
 		return t.readNodeDetail(ctx, taskID, id), nil
 	}
+	// 方向编号与节点编号同一口径：模型常只写编号的开头，先解析成完整编号再按它筛选
 	if dir := strings.TrimSpace(input.DirectionID); dir != "" {
 		dirNode, err := t.graph.NodeByRef(ctx, taskID, dir)
 		if err != nil {
@@ -156,6 +158,8 @@ func (t *GraphReadTool) Execute(ctx context.Context, argsJSON json.RawMessage) (
 	return t.readOverview(ctx, taskID, input), nil
 }
 
+// readNodeDetail 读取单个节点的完整详情与其相邻边（所属方向、认领的线索、产出的观察/结果）。
+// nodeID 是完整编号或本任务里唯一的编号开头（explorationgraph.NodeByRef）。
 func (t *GraphReadTool) readNodeDetail(ctx context.Context, taskID, nodeID string) registry.ToolResult {
 	node, err := t.graph.NodeByRef(ctx, taskID, nodeID)
 	if err != nil {
@@ -198,6 +202,12 @@ func (t *GraphReadTool) readNodeDetail(ctx context.Context, taskID, nodeID strin
 	if node.LeadClosed != nil {
 		fmt.Fprintf(&b, "- 线索关闭: %s（%s）\n", closureLabel(node.LeadClosed.Kind), node.LeadClosed.Reason)
 	}
+	if note := node.CorrectionNote(); note != "" {
+		fmt.Fprintf(&b, "- %s\n", note)
+	}
+	if note := node.OverturnedNote(); note != "" {
+		fmt.Fprintf(&b, "- %s\n", note)
+	}
 	fmt.Fprintf(&b, "- 内容: %s\n", string(node.Content))
 
 	var incoming, outgoing []string
@@ -228,6 +238,7 @@ func (t *GraphReadTool) readNodeDetail(ctx context.Context, taskID, nodeID strin
 	return registry.ToolResult{Output: b.String()}
 }
 
+// readByKind 按单一类别分页列出明细，兑现摘要折叠时「用 graph_read 深挖」的指引。
 func (t *GraphReadTool) readByKind(ctx context.Context, taskID, kind string, in graphReadInput) registry.ToolResult {
 	switch kind {
 	case "objective":
@@ -336,10 +347,18 @@ func (t *GraphReadTool) readFacts(ctx context.Context, taskID string, in graphRe
 	fmt.Fprintf(&b, "## 已确认事实（共 %d，显示 %d–%d）\n\n", total, start, start+len(shown))
 	for _, f := range shown {
 		leadMark := ""
-		if f.IsLead() {
+		// 已被更正的事实仍在清单里（旧值不删）：它上面的线索已随更正关闭，不再标线索，写明已被更正。
+		switch {
+		case f.IsCorrected():
+			leadMark = " [" + f.CorrectionNote() + "]"
+		case f.IsLead():
 			leadMark = " [线索]"
 		}
-		fmt.Fprintf(&b, "- [%s] [%s]%s %s\n", f.ID, f.Category(), leadMark, f.Statement())
+		fmt.Fprintf(&b, "- [%s] [%s]%s %s", f.ID, f.Category(), leadMark, f.Statement())
+		if note := f.OverturnedNote(); note != "" {
+			fmt.Fprintf(&b, "（%s）", note)
+		}
+		b.WriteByte('\n')
 	}
 	return registry.ToolResult{Output: b.String()}
 }
@@ -428,6 +447,8 @@ func (t *GraphReadTool) readResults(ctx context.Context, taskID string, in graph
 	return registry.ToolResult{Output: b.String()}
 }
 
+// readOverview 是无参数调用时的全图紧凑概览：目标与方向、动作状态统计与在办明细、待深挖线索、
+// 待验证假设、已坐实结果与最近事实。
 func (t *GraphReadTool) readOverview(ctx context.Context, taskID string, in graphReadInput) registry.ToolResult {
 	objectives, err := t.graph.ListNodesByKind(ctx, taskID, core.KindObjective)
 	if err != nil {
@@ -498,8 +519,12 @@ func (t *GraphReadTool) readOverview(ctx context.Context, taskID string, in grap
 	}
 
 	var facts, pendingHyps, refutedHyps, inconclusiveHyps []explorationgraph.Node
+	corrected := 0
 	for _, obs := range observations {
 		switch {
+		case obs.IsCorrected():
+			// 已被更正的事实不再当依据：概览不列，只报条数（明细经 kind="fact" 查看）。
+			corrected++
 		case obs.IsFact():
 			facts = append(facts, obs)
 		case obs.HasVerificationStatus(explorationgraph.VerificationPending),
@@ -525,6 +550,9 @@ func (t *GraphReadTool) readOverview(ctx context.Context, taskID string, in grap
 		fmt.Fprintf(&b, "### 已确认事实（共 %d，以下列最新 %d 条；传 kind=\"fact\" 分页查看更早条目）\n", len(facts), len(shownFacts))
 		b.WriteString(renderStatements(shownFacts))
 		b.WriteByte('\n')
+	}
+	if corrected > 0 {
+		fmt.Fprintf(&b, "### 已被更正的事实（%d 条，不再作依据；传 kind=\"fact\" 查看明细）\n\n", corrected)
 	}
 
 	fmt.Fprintf(&b, "### 已坐实结果 (%d)\n", len(results))
@@ -558,6 +586,7 @@ func (t *GraphReadTool) directionObservationSet(ctx context.Context, taskID, dir
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
+// actionOwnerMap 建立「动作 ID → 所属方向 ID」映射（只记挂在派生目标下的，排除根目标）。
 func actionOwnerMap(objectives []explorationgraph.Node, edges []explorationgraph.Edge) map[string]string {
 	dirs := map[string]bool{}
 	for _, obj := range objectives {
@@ -675,6 +704,9 @@ func directionClosureLabel(kind explorationgraph.DirectionClosureKind) string {
 	return string(kind)
 }
 
+// renderStatements 渲染节点列表的 statement 行——读的一方要的是世界状态陈述，不是观察的全部
+// 载荷（repro/trace 是噪音，整包倾倒会撑爆 graph_read 输出）。缺 statement 的载荷行跳过
+// （解析失败不渲染噪音）。
 func renderStatements(nodes []explorationgraph.Node) string {
 	var b strings.Builder
 	for _, n := range nodes {
@@ -689,6 +721,8 @@ func renderStatements(nodes []explorationgraph.Node) string {
 	return b.String()
 }
 
+// renderFindings 渲染 result 节点行：ID + statement（priority 随行）——优先级是排后续动作的
+// 输入，其余载荷（impact/suggestion/repro）属交付。
 func renderFindings(nodes []explorationgraph.Node) string {
 	var b strings.Builder
 	for _, n := range nodes {

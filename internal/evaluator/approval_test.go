@@ -86,6 +86,7 @@ func newApprovalFixture(t *testing.T, rules []approval.Rule, judgeErrs ...error)
 	f := &approvalFixture{graph: explorationgraph.NewMemoryStore(), replayer: &countingReplayer{}, judge: &scriptedJudge{errs: judgeErrs}}
 	gate := gateWith(f.graph, f.replayer, &fakeClaimSink{}).WithJudge(f.judge)
 	f.agent = NewAgent(AgentConfig{
+
 		TaskID: approvalTask, AgentRunID: "run-1", Gate: gate, EventBus: bus.New(context.Background()), Graph: f.graph,
 		Logger: zerolog.Nop(),
 		Approvals: approval.Gate{
@@ -118,7 +119,7 @@ func (f *approvalFixture) verify(t *testing.T, id string) {
 	require.NoError(t, err)
 	claim, err := f.agent.claimFromHypothesis(*node)
 	require.NoError(t, err)
-	require.NoError(t, f.agent.verifyObservation(context.Background(), id, claim))
+	require.NoError(t, verifyClaimed(f.agent, id, claim))
 }
 
 func (f *approvalFixture) node(t *testing.T, id string) *explorationgraph.Node {
@@ -255,7 +256,7 @@ func TestJudgeSuspension_DecisionSurvivesUnreadableRules(t *testing.T) {
 	require.NoError(t, err)
 	claim, err := f.agent.claimFromHypothesis(*node)
 	require.NoError(t, err)
-	err = f.agent.verifyObservation(context.Background(), id, claim)
+	err = verifyClaimed(f.agent, id, claim)
 	require.ErrorIs(t, err, ErrContextUnavailable, "读不到规则：这一轮不开始，不计失败")
 	all, err := f.graph.TaskApprovals(context.Background(), approvalTask)
 	require.NoError(t, err)

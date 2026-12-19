@@ -25,14 +25,18 @@ type Store struct{ pool *pgxpool.Pool }
 // NewStore 用连接池构造。
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
+// adoptionCols 是条目被采用的次数（做成 / 没做成，只数已了结的；a 是 corpus_adoption 的别名）。
+const adoptionCols = `(SELECT count(*) FROM corpus_adoption a WHERE a.entry_id = c.id AND a.outcome = 'succeeded'),
+	(SELECT count(*) FROM corpus_adoption a WHERE a.entry_id = c.id AND a.outcome = 'failed')`
+
 // entryCols 是读取条目的列（与 scanEntry 一一对应；c 是 corpus 的别名）。
-const entryCols = `c.id, c.title, c.content, c.scenario, c.source, coalesce(c.embedding_model, ''),
-	(SELECT count(*) FROM corpus_confirmation f WHERE f.entry_id = c.id), c.created_at, c.updated_at`
+const entryCols = `c.id, c.seq, c.title, c.content, c.scenario, c.source, coalesce(c.embedding_model, ''),
+	(SELECT count(*) FROM corpus_confirmation f WHERE f.entry_id = c.id), ` + adoptionCols + `, c.created_at, c.updated_at`
 
 func scanEntry(row pgx.Row) (Entry, error) {
 	var e Entry
-	err := row.Scan(&e.ID, &e.Title, &e.Content, &e.Scenario, &e.Source, &e.vectorModel,
-		&e.Confirmations, &e.CreatedAt, &e.UpdatedAt)
+	err := row.Scan(&e.ID, &e.Seq, &e.Title, &e.Content, &e.Scenario, &e.Source, &e.vectorModel,
+		&e.Confirmations, &e.Adoptions.Succeeded, &e.Adoptions.Failed, &e.CreatedAt, &e.UpdatedAt)
 	return e, err
 }
 
@@ -266,9 +270,18 @@ type ListQuery struct {
 	Scenario string
 	General  bool
 	Source   string
-	Offset   int
-	Limit    int
+	// Sort 是列表的排序：空或 SortUpdated（最近更新在前），SortFailed（被采用而没做成的次数多的
+	// 在前——照它做却不成的知识最该人去看一眼）。
+	Sort   string
+	Offset int
+	Limit  int
 }
+
+// 列表的排序方式。
+const (
+	SortUpdated = "updated"
+	SortFailed  = "failed"
+)
 
 // Validate 校验筛选参数。
 func (q ListQuery) Validate() error {
@@ -278,7 +291,18 @@ func (q ListQuery) Validate() error {
 	if q.Source != "" && q.Source != SourceAgent && q.Source != SourceExpert {
 		return fmt.Errorf("%w：来源 %q 不合法", ErrInvalid, q.Source)
 	}
+	if q.Sort != "" && q.Sort != SortUpdated && q.Sort != SortFailed {
+		return fmt.Errorf("%w：排序 %q 不合法", ErrInvalid, q.Sort)
+	}
 	return nil
+}
+
+// order 是列表的排序：按没做成的采用次数（同数按更新时间），或只按更新时间。
+func (q ListQuery) order() string {
+	if q.Sort == SortFailed {
+		return `(SELECT count(*) FROM corpus_adoption a WHERE a.entry_id = c.id AND a.outcome = 'failed') DESC, c.updated_at DESC, c.id`
+	}
+	return "c.updated_at DESC, c.id"
 }
 
 // filter 拼出筛选条件；skip 指定的维度不参与（分面计数时每个维度不受自身筛选影响）。
@@ -317,7 +341,7 @@ func (s *Store) list(ctx context.Context, q ListQuery) ([]Entry, int, error) {
 	}
 	args = append(args, q.Limit, q.Offset)
 	rows, err := s.pool.Query(ctx, `SELECT `+entryCols+` FROM corpus c`+where+
-		` ORDER BY c.updated_at DESC, c.id LIMIT $`+strconv.Itoa(len(args)-1)+` OFFSET $`+strconv.Itoa(len(args)), args...)
+		` ORDER BY `+q.order()+` LIMIT $`+strconv.Itoa(len(args)-1)+` OFFSET $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("列出知识条目: %w", err)
 	}
@@ -387,8 +411,8 @@ func (s *Store) facets(ctx context.Context, q ListQuery) (Facets, error) {
 	return out, rows.Err()
 }
 
-// merge 在一个事务里把 absorbed 并入 keep：keep 改写为新文本，absorbed 的印证转给 keep 后删除
-// absorbed，再记下 taskID 的印证。任一条目已不是读到时的版本（被改过或删除）返回 ErrStale。
+// merge 在一个事务里把 absorbed 并入 keep：keep 改写为新文本，absorbed 的印证与采用回执转给 keep 后
+// 删除 absorbed，再记下 taskID 的印证。任一条目已不是读到时的版本（被改过或删除）返回 ErrStale。
 func (s *Store) merge(ctx context.Context, keep Entry, absorbed []Entry, f fields, vec vector, taskID string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -433,6 +457,16 @@ func (s *Store) merge(ctx context.Context, keep Entry, absorbed []Entry, f field
 		WHERE entry_id::text = ANY($2) GROUP BY task_id
 		ON CONFLICT DO NOTHING`, keep.ID, absorbedIDs); err != nil {
 		return fmt.Errorf("转移印证: %w", err)
+	}
+	// 采用回执同样转给保留的条目：照被合并的那条做的动作，做的正是合并后讲的这件事。同一个动作
+	// 两条都采用过时，已了结的结局盖过还没了结的。
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO corpus_adoption (entry_id, action_id, task_id, outcome, created_at, settled_at)
+		SELECT $1, action_id, task_id, outcome, min(created_at), max(settled_at) FROM corpus_adoption
+		WHERE entry_id::text = ANY($2) GROUP BY action_id, task_id, outcome
+		ON CONFLICT (entry_id, action_id) DO UPDATE SET outcome = EXCLUDED.outcome, settled_at = EXCLUDED.settled_at
+		WHERE corpus_adoption.outcome = 'unresolved' AND EXCLUDED.outcome <> 'unresolved'`, keep.ID, absorbedIDs); err != nil {
+		return fmt.Errorf("转移采用回执: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM corpus WHERE id::text = ANY($1)`, absorbedIDs); err != nil {
 		return fmt.Errorf("删除被合并的条目: %w", err)

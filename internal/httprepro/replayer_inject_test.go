@@ -135,3 +135,27 @@ func TestReplaceSessionHeaders_OnlyTargetHost(t *testing.T) {
 		t.Fatalf("别的主机的请求不应被换上会话头，得 %s", out)
 	}
 }
+
+// 配方显式带的会话头优先，不分大小写：模型写的是 Cookie（首字母大写），池里的会话只能补缺。
+// 此前按原样查键，查不到就把池里的会话另加成一个只差大小写的键，发请求时谁生效看 map 的遍历顺序。
+func TestInjectSessionContext_ExplicitHeaderWinsRegardlessOfCase(t *testing.T) {
+	r := NewReplayer(http.DefaultClient).WithCredentials(&stubCredProvider{identities: []credential.Identity{{
+		Username:    "admin",
+		Credentials: []credential.Credential{{Type: credential.TypeHeaders, Key: "Cookie", Value: "PHPSESSID=durable"}},
+	}}}, "t.local:8080")
+
+	out := r.injectSessionContext(context.Background(), json.RawMessage(
+		`{"request":{"method":"GET","url":"http://t.local:8080/admin","headers":{"Cookie":"PHPSESSID=low-privilege","Authorization":"Bearer mine"}}}`))
+
+	var rc struct {
+		Request struct {
+			Headers map[string]string `json:"headers"`
+		} `json:"request"`
+	}
+	if err := json.Unmarshal(out, &rc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(rc.Request.Headers) != 2 || rc.Request.Headers["Cookie"] != "PHPSESSID=low-privilege" || rc.Request.Headers["Authorization"] != "Bearer mine" {
+		t.Fatalf("配方显式带的会话头原样保留、不被池里的身份顶掉: %v", rc.Request.Headers)
+	}
+}

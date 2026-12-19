@@ -104,7 +104,11 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
           )}
         </div>
 
-        <p className="mt-1 line-clamp-2 pr-3 text-xs leading-[18px] text-text" title={title}>
+        {/* 被更正的事实：主文本划掉——它留在图上，但不再是真的（理由在详情面板） */}
+        <p
+          className={cn('mt-1 line-clamp-2 pr-3 text-xs leading-[18px] text-text', chips.corrected && 'line-through')}
+          title={title}
+        >
           {title}
         </p>
 
@@ -123,6 +127,7 @@ export const ExplorationNodeCard = memo(({ data }: NodeProps<ExplorationFlowNode
             </span>
           )}
           {chips.verification && <span className="flex-shrink-0">{chips.verification}</span>}
+          {chips.corrected && <span className="flex-shrink-0">已被更正</span>}
         </div>
 
         <Handle

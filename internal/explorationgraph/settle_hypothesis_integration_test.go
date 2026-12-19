@@ -37,7 +37,20 @@ func settlement(taskID, hypID string, status VerificationStatus, result *Node) H
 		Mark:            map[string]interface{}{metaVerification: string(status)},
 		Result:          result,
 		ResultUniqueKey: "claim_fingerprint",
+		ClaimedBy:       claimingRun,
 	}
+}
+
+// claimingRun 是这些测试里认领假设的那一轮 run。
+const claimingRun = "run-1"
+
+// claimHypothesis 让 claimingRun 认领一条待验证的假设（pending→verifying）：生产路径里评估者总是
+// 先认领再落定，落定以「仍由它认领」为前置。
+func claimHypothesis(t *testing.T, store *Store, taskID, hypID, run string) {
+	t.Helper()
+	ok, err := store.ClaimHypothesis(context.Background(), taskID, hypID, run)
+	require.NoError(t, err)
+	require.True(t, ok, "认领假设 %s", hypID)
 }
 
 func keyedResult(taskID, key string) *Node {
@@ -46,9 +59,10 @@ func keyedResult(taskID, key string) *Node {
 		Content: []byte(`{"statement":"s"}`), Metadata: meta, CreatedAt: time.Now(), UpdatedAt: time.Now()}
 }
 
-// 审计、结果节点与溯源边、假设标记一同落定；假设已落定之后，另一轮的结论整体作废（不留审计、
-// 不建结果）。
-func TestSettleHypothesis_AtomicAndGuardedByPending(t *testing.T) {
+// 审计、结果节点与溯源边、假设标记一同落定。落定以「仍验证中、且仍由认领它的 run 持有」为前置：
+// 还在待验证的不属于任何一轮、由别的 run 认领的不归本轮、已落定的不能再落——都整体作废（不留审计、
+// 不建结果）；没写认领者是编程错误。
+func TestSettleHypothesis_AtomicAndGuardedByClaimant(t *testing.T) {
 	ctx := context.Background()
 	pool := setupTestDB(t)
 	defer pool.Close()
@@ -56,6 +70,30 @@ func TestSettleHypothesis_AtomicAndGuardedByPending(t *testing.T) {
 	taskID := uuid.NewString()
 	dbtest.SeedTask(t, pool, taskID)
 	hyp := seedHypothesis(t, store, taskID)
+	counted := func(what string) {
+		t.Helper()
+		results, err := store.ListResults(ctx, taskID)
+		require.NoError(t, err)
+		assert.Empty(t, results, what+"不得建结果")
+		vers, err := store.ListVerificationsByTask(ctx, taskID, 10)
+		require.NoError(t, err)
+		assert.Empty(t, vers, what+"不得留审计")
+	}
+
+	require.ErrorIs(t, store.SettleHypothesis(ctx, settlement(taskID, hyp, VerificationConfirmed, keyedResult(taskID, "k0"))),
+		ErrHypothesisSettled, "还没被认领的假设：不属于任何一轮")
+	counted("落空的第一回")
+	claimHypothesis(t, store, taskID, hyp, claimingRun)
+
+	byAnother := settlement(taskID, hyp, VerificationConfirmed, keyedResult(taskID, "k0"))
+	byAnother.ClaimedBy = "run-2"
+	require.ErrorIs(t, store.SettleHypothesis(ctx, byAnother), ErrHypothesisSettled, "由 run-1 认领：run-2 落不上")
+	counted("别的 run 的落定")
+
+	anonymous := settlement(taskID, hyp, VerificationConfirmed, keyedResult(taskID, "k0"))
+	anonymous.ClaimedBy = ""
+	require.Error(t, store.SettleHypothesis(ctx, anonymous), "没写认领者")
+	counted("没写认领者的落定")
 
 	require.NoError(t, store.SettleHypothesis(ctx, settlement(taskID, hyp, VerificationConfirmed, keyedResult(taskID, "k1"))))
 
@@ -89,6 +127,7 @@ func TestSettleHypothesis_ConcurrentSameKeyYieldsOneResult(t *testing.T) {
 	hyps := make([]string, n)
 	for i := range hyps {
 		hyps[i] = seedHypothesis(t, store, taskID)
+		claimHypothesis(t, store, taskID, hyps[i], claimingRun)
 	}
 	var wg sync.WaitGroup
 	errs := make([]error, n)
@@ -169,6 +208,7 @@ func TestSettleHypothesis_ClaimHashLookup(t *testing.T) {
 	dbtest.SeedTask(t, pool, taskID)
 
 	settledHyp := seedHypothesis(t, store, taskID)
+	claimHypothesis(t, store, taskID, settledHyp, claimingRun)
 	st := settlement(taskID, settledHyp, VerificationConfirmed, keyedResult(taskID, "k-hash"))
 	st.Mark[metaClaimHash] = "h1"
 	require.NoError(t, store.SettleHypothesis(ctx, st))
@@ -195,4 +235,131 @@ func TestSettleHypothesis_ClaimHashLookup(t *testing.T) {
 	_, ok, err = store.LatestVerificationOf(ctx, taskID, settledHyp, VerificationRefuted)
 	require.NoError(t, err)
 	assert.False(t, ok)
+}
+
+// 被回收的旧 run 迟到的结论落空：新 run 开始时假设被交还、由它重新认领之后，旧 run 的落定与
+// 交还都以「仍由本 run 认领」为前置——后继 run 正在验证的假设不被盖掉，失败次数也不被别人改写。
+func TestSettleHypothesis_StaleRunLosesToSuccessor(t *testing.T) {
+	ctx := context.Background()
+	pool := setupTestDB(t)
+	defer pool.Close()
+	store := NewStore(pool)
+	taskID := uuid.NewString()
+	dbtest.SeedTask(t, pool, taskID)
+	hyp := seedHypothesis(t, store, taskID)
+	claimHypothesis(t, store, taskID, hyp, "run-old")
+
+	released, err := store.ReleaseVerifyingHypotheses(ctx, taskID)
+	require.NoError(t, err)
+	require.Equal(t, 1, released)
+	claimHypothesis(t, store, taskID, hyp, "run-new")
+
+	stale := settlement(taskID, hyp, VerificationRefuted, nil)
+	stale.ClaimedBy = "run-old"
+	require.ErrorIs(t, store.SettleHypothesis(ctx, stale), ErrHypothesisSettled, "旧 run 迟到的结论落空")
+	ok, err := store.ReleaseHypothesisAfterFailure(ctx, taskID, hyp, "run-old", 3)
+	require.NoError(t, err)
+	assert.False(t, ok, "旧 run 交还不了后继 run 认领的假设")
+	node, err := store.GetNode(ctx, hyp)
+	require.NoError(t, err)
+	require.NotNil(t, node.VerificationStatus)
+	assert.Equal(t, VerificationVerifying, *node.VerificationStatus, "后继 run 的验证不受打扰")
+	assert.Equal(t, "run-new", node.VerifyClaimedBy)
+
+	fresh := settlement(taskID, hyp, VerificationConfirmed, keyedResult(taskID, "k-new"))
+	fresh.ClaimedBy = "run-new"
+	require.NoError(t, store.SettleHypothesis(ctx, fresh))
+	vers, err := store.ListVerificationsByTask(ctx, taskID, 10)
+	require.NoError(t, err)
+	require.Len(t, vers, 1, "只有后继 run 的结论留下审计")
+	assert.Equal(t, VerificationConfirmed, vers[0].Outcome)
+}
+
+// 交还假设的两种写法：不计失败的交还不碰节点上累计的失败次数，记一次失败的交还把次数写成新的
+// 累计值。此前交还一律写次数、不计失败的按 0 写——一条已经失败过两次的假设，遇到一次模型服务
+// 限流就从头再数，上限形同虚设。
+func TestReleaseHypothesis_CountWrittenOnlyWhenRecordingFailure(t *testing.T) {
+	ctx := context.Background()
+	pool := setupTestDB(t)
+	defer pool.Close()
+	store := NewStore(pool)
+	taskID := uuid.NewString()
+	dbtest.SeedTask(t, pool, taskID)
+	hyp := seedHypothesis(t, store, taskID)
+
+	backToPending := func(wantAttempts int) {
+		t.Helper()
+		node, err := store.GetNode(ctx, hyp)
+		require.NoError(t, err)
+		require.NotNil(t, node.VerificationStatus)
+		assert.Equal(t, VerificationPending, *node.VerificationStatus, "交还之后回到待验证")
+		assert.Empty(t, node.VerifyClaimedBy, "交还之后不再有认领者")
+		assert.Equal(t, wantAttempts, node.VerifyAttempts)
+	}
+
+	claimHypothesis(t, store, taskID, hyp, claimingRun)
+	ok, err := store.ReleaseHypothesis(ctx, taskID, hyp, claimingRun)
+	require.NoError(t, err)
+	require.True(t, ok)
+	backToPending(0)
+
+	claimHypothesis(t, store, taskID, hyp, claimingRun)
+	ok, err = store.ReleaseHypothesisAfterFailure(ctx, taskID, hyp, claimingRun, 1)
+	require.NoError(t, err)
+	require.True(t, ok)
+	backToPending(1)
+
+	// 不计失败的交还（验证被取消、模型服务限流……）：已累计的一次留着
+	claimHypothesis(t, store, taskID, hyp, claimingRun)
+	ok, err = store.ReleaseHypothesis(ctx, taskID, hyp, claimingRun)
+	require.NoError(t, err)
+	require.True(t, ok)
+	backToPending(1)
+
+	// 旧 run 迟到的计数落不到后继 run 认领的假设上
+	claimHypothesis(t, store, taskID, hyp, claimingRun)
+	released, err := store.ReleaseVerifyingHypotheses(ctx, taskID)
+	require.NoError(t, err)
+	require.Equal(t, 1, released)
+	claimHypothesis(t, store, taskID, hyp, "run-new")
+	ok, err = store.ReleaseHypothesisAfterFailure(ctx, taskID, hyp, "run-old", 2)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	node, err := store.GetNode(ctx, hyp)
+	require.NoError(t, err)
+	require.NotNil(t, node.VerificationStatus)
+	assert.Equal(t, VerificationVerifying, *node.VerificationStatus)
+	assert.Equal(t, 1, node.VerifyAttempts, "后继 run 认领的假设，次数不被旧 run 改写")
+}
+
+// 认领之后没落定也没交还的假设按 run 列得出（评估者每轮轮询据此自愈）：交还之后不再列出，
+// 别的 run 认领的不在本 run 的清单里。
+func TestClaimedHypotheses_Postgres(t *testing.T) {
+	ctx := context.Background()
+	pool := setupTestDB(t)
+	defer pool.Close()
+	store := NewStore(pool)
+	taskID := uuid.NewString()
+	dbtest.SeedTask(t, pool, taskID)
+	mine, theirs := seedHypothesis(t, store, taskID), seedHypothesis(t, store, taskID)
+	claimHypothesis(t, store, taskID, mine, "run-1")
+	claimHypothesis(t, store, taskID, theirs, "run-2")
+
+	claimed, err := store.ClaimedHypotheses(ctx, taskID, "run-1", 10)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1, "待验证的不算，别的 run 认领的不算")
+	assert.Equal(t, mine, claimed[0].ID)
+	assert.Equal(t, "run-1", claimed[0].VerifyClaimedBy)
+
+	ok, err := store.ReleaseHypothesis(ctx, taskID, mine, "run-1")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	claimed, err = store.ClaimedHypotheses(ctx, taskID, "run-1", 10)
+	require.NoError(t, err)
+	assert.Empty(t, claimed, "交还之后不再由本 run 认领")
+	claimed, err = store.ClaimedHypotheses(ctx, taskID, "run-2", 10)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	assert.Equal(t, theirs, claimed[0].ID)
 }

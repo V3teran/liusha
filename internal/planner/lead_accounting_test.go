@@ -2,6 +2,7 @@ package planner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -396,7 +397,7 @@ func followUpEngine() *Engine {
 func firstPlan(t *testing.T, planCtx *PlanningContext) (*PlanningResponse, leadPlan) {
 	t.Helper()
 	var response PlanningResponse
-	require.NoError(t, llm.ParseJSON(firstPlanJSON, &response))
+	require.NoError(t, json.Unmarshal([]byte(firstPlanJSON), &response))
 	return &response, accountLeads(planCtx, &response)
 }
 
@@ -409,7 +410,7 @@ func TestCompleteAccounting_TakesTheCompletedAnswer(t *testing.T) {
 
 	provider := &scriptedProvider{responses: []llm.Response{{Content: nudgedPlanJSON, Usage: llm.Usage{InTokens: 1500, OutTokens: 300}}}}
 	response, merged, plan, _, problems, err := followUpEngine().completeAccounting(
-		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
+		context.Background(), provider, "章程与契约", "task-1", nil, firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.NoError(t, err)
 
 	assert.Equal(t, "补全线索的交代", response.Reasoning, "交下去的是补全后的输出")
@@ -433,7 +434,7 @@ func TestCompleteAccounting_SharesTheRoundsStepBudget(t *testing.T) {
 	spent.maxIt = 2 // firstRound 已走了 2 步
 	provider := &scriptedProvider{responses: []llm.Response{{Content: nudgedPlanJSON}}}
 	got, _, _, _, problems, err := spent.completeAccounting(
-		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
+		context.Background(), provider, "章程与契约", "task-1", nil, firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.NoError(t, err)
 	assert.Empty(t, provider.requests, "步数用完了不再追问")
 	assert.Same(t, response, got, "交还上一版")
@@ -458,7 +459,7 @@ func TestCompleteAccounting_FollowUpContinuesTheConversation(t *testing.T) {
 
 	provider := &scriptedProvider{responses: []llm.Response{{Content: nudgedPlanJSON}}}
 	_, _, _, _, _, err := followUpEngine().completeAccounting(
-		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
+		context.Background(), provider, "章程与契约", "task-1", nil, firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 1, "只追问一次")
 
@@ -486,7 +487,7 @@ func TestCompleteAccounting_KeepsTheFirstAnswerWhenFollowUpFails(t *testing.T) {
 			firstResponse, firstPlan := firstPlan(t, planCtx)
 
 			response, merged, plan, _, _, err := followUpEngine().completeAccounting(
-				context.Background(), provider, "章程与契约", "task-1", firstRound(), firstResponse, firstPlan, directionPlan{}, firstPlan.problems, planCtx)
+				context.Background(), provider, "章程与契约", "task-1", nil, firstRound(), firstResponse, firstPlan, directionPlan{}, firstPlan.problems, planCtx)
 			require.NoError(t, err)
 
 			assert.Equal(t, *firstResponse, *response, "按上一版输出落图")
@@ -512,7 +513,7 @@ func TestCompleteAccounting_ProseAnswerIsRestatedBeforeParsing(t *testing.T) {
 		{Content: nudgedPlanJSON},
 	}}
 	_, merged, plan, _, problems, err := followUpEngine().completeAccounting(
-		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
+		context.Background(), provider, "章程与契约", "task-1", nil, firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2, "追问一次，加上运行时要求重述的一次")
 	assert.Equal(t, nudgedPlanJSON, merged.FinalAnswer)
@@ -528,7 +529,7 @@ func TestCompleteAccounting_CancelledRunReturnsTheError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	provider := &scriptedProvider{errs: []error{context.Canceled}}
-	got, merged, _, _, _, err := followUpEngine().completeAccounting(ctx, provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
+	got, merged, _, _, _, err := followUpEngine().completeAccounting(ctx, provider, "章程与契约", "task-1", nil, firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.ErrorIs(t, err, context.Canceled)
 	// 调用方拿它们结束时间线上的这一轮：交还 nil 曾让被取消的规划在收尾时空指针崩溃
 	require.NotNil(t, merged)
@@ -542,7 +543,7 @@ func TestCompleteAccounting_WrapUpInFollowUpStillAccounts(t *testing.T) {
 
 	provider := &scriptedProvider{responses: []llm.Response{{Content: `{"should_continue":false,"reasoning":"目标已达成"}`}}}
 	response, _, _, _, problems, err := followUpEngine().completeAccounting(
-		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
+		context.Background(), provider, "章程与契约", "task-1", nil, firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.NoError(t, err)
 	assert.False(t, response.ShouldContinue)
 	assert.NotEmpty(t, problems, "收尾没有逐条关闭线索")
@@ -554,7 +555,7 @@ func TestCompleteAccounting_WrapUpInFollowUpStillAccounts(t *testing.T) {
 		{"id":"L2","decision":"close","kind":"moot","reason":"目标已有答案"},
 		{"id":"L4","decision":"close","kind":"moot","reason":"目标已有答案"}]}`}}}
 	response, _, plan, _, problems, err = followUpEngine().completeAccounting(
-		context.Background(), provider, "章程与契约", "task-1", firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
+		context.Background(), provider, "章程与契约", "task-1", nil, firstRound(), response, plan, directionPlan{}, plan.problems, planCtx)
 	require.NoError(t, err)
 	assert.False(t, response.ShouldContinue)
 	assert.Empty(t, problems)

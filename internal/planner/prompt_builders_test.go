@@ -283,6 +283,18 @@ func TestBuildStatisticsSection_SplitsFollowingAndExploring(t *testing.T) {
 	}
 }
 
+// 设了动作预算时统计里写出已用与上限，规划者据它决定何时收口；不设（0 = 不限）就没有这一行。
+func TestBuildStatisticsSection_ShowsTheActionBudget(t *testing.T) {
+	ctx := &PlanningContext{Stats: explorationgraph.TaskStats{ExecutedActions: 12}}
+	if got := buildStatisticsSection(ctx); strings.Contains(got, "动作预算") {
+		t.Fatalf("不限动作预算时不应渲染，得:\n%s", got)
+	}
+	ctx.ActionBudget = 20
+	if got := buildStatisticsSection(ctx); !strings.Contains(got, "- 动作预算: 已用 12 / 上限 20\n") {
+		t.Fatalf("应写出已用与上限，得:\n%s", got)
+	}
+}
+
 // 待深挖的线索逐条渲染、带短号（供动作认领）：同一陈述的并成一行、短号都列出，没有哪条
 // 线索是看不见的；每条带它由图上推导的处境。没有时不渲染该节。
 func TestBuildOpenLeadsSection(t *testing.T) {

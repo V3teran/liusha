@@ -176,7 +176,7 @@ func (e *Engine) buildReActConfigWithMonitoring(
 		// Executor 的结构化输出格式
 		OutputFormatPrompt: "你刚才完成了动作的执行，现在需要按输出契约输出终稿。",
 		OutputFormatSchema: executorcontract.Render(e.repro), // 收尾时重申输出契约（含已注册配方形状）
-		OutputCheck:        outputCheck,                      // 终稿按执行输出解析器验收：说明文字 + JSON 照常交付
+		OutputCheck:        e.finalAnswerCheck,               // 终稿按执行输出验收：取得到输出 JSON，主张的配方机器跑得起来
 		// 收回止血：在途步骤由 action 级 context 取消即刻中断；以下两道闸门让
 		// 已排队的后续步骤（下一轮迭代 / 同一轮剩余工具）不再启动。
 		EarlyStopCondition: func(string) bool { return own.Lost() },
@@ -267,7 +267,7 @@ func (e *Engine) executeReActRuntime(
 		// 审计面保存）。终稿里取得到输出 JSON 就按协议叙述——模型在 JSON 前写的
 		// 说明留在原文里；取不到的散文终稿原样留着，不被兜底摘要覆盖。
 		round := reasoning.RoundOf(result)
-		if output, ok := outputInText(result.FinalAnswer); ok {
+		if output, err := outputInText(result.FinalAnswer); err == nil {
 			round.Summary = outputNarrative(output, vetoed)
 		}
 		e.narrator.Done(ctx, round)
@@ -390,9 +390,11 @@ func (e *Engine) harvestObservation(
 		obs.Category = explorationgraph.CategoryNote
 	}
 
-	// 配方只在落图时归一化这一次：节点存的就是矫正后的信封，评估者只从节点读配方。
-	// 矫正失败保留原始配方，由复现门以 invalid_recipe 终局。只有 hypothesis 带配方——
-	// 事实即便被模型误填 repro 也不归一化（createObservationNode 会按类别丢弃它）。
+	// 配方只在落图时归一化这一次：节点存的就是矫正后的信封，评估者只从节点读配方。只有 hypothesis
+	// 带配方——事实即便被模型误填 repro 也不归一化（createObservationNode 会按类别丢弃它）。
+	// 配方合不合格在交终稿时已经验收过（见 finalAnswerCheck）：不合格的带着原因退回过模型一次。
+	// 到这里仍归一化不了的，是验收够不着的终稿——重述后仍不合格，或终稿取自循环被中止后的收尾
+	// （那一条路运行时不验收）——原样落图，由复现门以 invalid_recipe 终局。
 	if obs.Category == explorationgraph.CategoryHypothesis && len(obs.Repro) > 0 {
 		if normalized, note, nErr := e.repro.Normalize(obs.Repro); nErr == nil {
 			obs.Repro = normalized

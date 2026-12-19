@@ -67,7 +67,7 @@ func TestNormalize_RelativeURLRejected(t *testing.T) {
 	}
 }
 
-// 鉴别力：写入侧与复现门同一口径，只拒短子串（曾有 ["1","2","3"] 合规过审进 finding 的假阳性）；
+// 鉴别力：写入侧与复现门同一出处，只拒短子串（曾有 ["1","2","3"] 合规过审进 finding 的假阳性）；
 // 常规状态码等弱断言放行并完成形状矫正，鉴别力交 LLM 评估者终判。
 func TestNormalize_Discriminative(t *testing.T) {
 	short := `{"kind":"http","recipe":{"request":{"method":"GET","url":"http://h/api?id=1'+UNION+SELECT+1,2,3--","headers":{},"body":""}},"assert":{"body_contains":["1","2","3"]}}`
@@ -76,8 +76,7 @@ func TestNormalize_Discriminative(t *testing.T) {
 		t.Fatalf("短子串断言应被拒: err=%v", err)
 	}
 
-	// 无 baseline 的常规状态码：放行且矫正形状——若在此报错，收割侧会保留未矫正的
-	// 原始配方（"200" 字符串），复现门解析失败直接判死，评估者根本看不到。
+	// 无 baseline 的常规状态码：放行且矫正形状（数字字符串转数字），落图的就是矫正后的断言。
 	bare := `{"kind":"http","recipe":{"request":{"method":"GET","url":"http://h/api","headers":{},"body":""}},"assert":{"status_code":"200"}}`
 	out, _, err := normalize(mustJSON(t, bare))
 	if err != nil {

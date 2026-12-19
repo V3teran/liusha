@@ -58,7 +58,7 @@ describe('ExplorationNodeCard 的线索标记', () => {
 
   it('已关闭且被认领过的线索（图上有 pursues 边）：脚印与描边同换次级文字色——这条路走过了', () => {
     const { card, container } = renderCard(
-      fact({ lead: SPEC, lead_closed: { kind: 'exhausted', reason: '之前的动作已做过' } }),
+      fact({ lead: SPEC, lead_closure: { kind: 'exhausted', reason: '之前的动作已做过' } }),
       { leadStatus: 'walked' },
     )
 
@@ -79,7 +79,7 @@ describe('ExplorationNodeCard 的线索标记', () => {
 
   it('已关闭但没有认领边的线索：什么标记都没有——图上看不见因果的「走过」不算走过', () => {
     const { card, container } = renderCard(
-      fact({ lead: SPEC, lead_closed: { kind: 'exhausted', reason: '之前的动作已做过' } }),
+      fact({ lead: SPEC, lead_closure: { kind: 'exhausted', reason: '之前的动作已做过' } }),
     )
 
     expect(card.classList.contains('exp-card-lead')).toBe(false)
@@ -279,3 +279,24 @@ describe('ExplorationNodeCard 的审批标记', () => {
   })
 })
 
+describe('ExplorationNodeCard 的已更正事实', () => {
+  it('被更正的事实：主文本划掉、徽章行写「已被更正」；上面的线索随更正关闭，不留脚印', () => {
+    const { card, container } = renderCard(
+      fact({
+        lead: SPEC,
+        fact_corrected: { by_observation: 'n-fresh', reason: '账户已被禁用', at: '2026-06-11T00:00:00Z' },
+        lead_closure: { kind: 'premise_refuted', reason: '依据的事实已被更正：账户已被禁用' },
+      }),
+    )
+    expect((card.querySelector('p') as HTMLElement).className).toContain('line-through')
+    expect(within(card).getByText('已被更正')).toBeTruthy()
+    expect(container.querySelector('.exp-card-mark')).toBeNull()
+    expect(card.classList.contains('exp-card-lead')).toBe(false)
+  })
+
+  it('仍作依据的事实：主文本不划掉，没有这个徽章', () => {
+    const { card } = renderCard(fact())
+    expect((card.querySelector('p') as HTMLElement).className).not.toContain('line-through')
+    expect(within(card).queryByText('已被更正')).toBeNull()
+  })
+})

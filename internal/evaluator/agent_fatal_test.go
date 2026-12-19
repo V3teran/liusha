@@ -45,7 +45,8 @@ func TestRun_FatalWaitsForInFlightVerifications(t *testing.T) {
 		WithJudge(judge)
 	memGraph := explorationgraph.NewMemoryStore()
 	a := NewAgent(AgentConfig{
-		TaskID: "t-fatal", Gate: gate, EventBus: bus.New(context.Background()), Graph: memGraph,
+		AgentRunID: "run-1",
+		TaskID:     "t-fatal", Gate: gate, EventBus: bus.New(context.Background()), Graph: memGraph,
 		MaxConcurrent: 2, PollInterval: time.Hour, Logger: zerolog.Nop(),
 	})
 	for _, id := range []string{"obs-slow", "obs-bad"} {

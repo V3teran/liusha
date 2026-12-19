@@ -5,6 +5,7 @@ package evaluator_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/V3teran/liusha/internal/dbtest"
@@ -59,21 +60,25 @@ func TestEvaluator_PromoteAgainstRealStore(t *testing.T) {
 		// 且 ID 是合法 uuid（exploration_verification.node_id 为 uuid 列）。
 		hypID := uuid.New().String()
 		if _, err := store.CreateNode(ctx, explorationgraph.Node{
-			ID:      hypID,
-			TaskID:  taskID,
-			Kind:    core.KindObservation,
-			Content: json.RawMessage(`{"statement":"SQLi at ` + loc + `","repro":{}}`),
-			// 待验证：结论只落给仍待验证的假设
+			ID:                 hypID,
+			TaskID:             taskID,
+			Kind:               core.KindObservation,
+			Content:            json.RawMessage(`{"statement":"SQLi at ` + loc + `","repro":{}}`),
 			VerificationStatus: &pending,
 		}); err != nil {
 			t.Fatalf("预建假设节点失败: %v", err)
 		}
+		// 评估者先认领（pending→verifying），结论只落在仍由它认领的假设上
+		if ok, err := store.ClaimHypothesis(ctx, taskID, hypID, "run-1"); err != nil || !ok {
+			t.Fatalf("认领假设失败: ok=%v err=%v", ok, err)
+		}
 		return evaluator.Claim{
-			TaskID:   taskID,
-			NodeID:   hypID,
-			Repro:    json.RawMessage(`{"kind":"stub","recipe":{"request":{"method":"GET","url":"http://` + loc + `/api?id=1","headers":{},"body":""}},"assert":{"body_contains":["leaked"]}}`),
-			Content:  json.RawMessage(`{"severity":"high","host":"` + loc + `","statement":"SQLi at ` + loc + `"}`),
-			Priority: "high",
+			TaskID:    taskID,
+			NodeID:    hypID,
+			ClaimedBy: "run-1",
+			Repro:     json.RawMessage(`{"kind":"stub","recipe":{"request":{"method":"GET","url":"http://` + loc + `/api?id=1","headers":{},"body":""}},"assert":{"body_contains":["leaked"]}}`),
+			Content:   json.RawMessage(`{"severity":"high","host":"` + loc + `","statement":"SQLi at ` + loc + `"}`),
+			Priority:  "high",
 		}
 	}
 
@@ -152,20 +157,24 @@ func TestEvaluator_WritesOnlyResultNodes(t *testing.T) {
 		// 晋升门会落 observation → result 溯源边：被验证的假设节点必须真实在图
 		hypID := uuid.New().String()
 		if _, err := store.CreateNode(ctx, explorationgraph.Node{
-			ID:      hypID,
-			TaskID:  taskID,
-			Kind:    core.KindObservation,
-			Content: json.RawMessage(`{"statement":"s","repro":{}}`),
-			// 待验证：结论只落给仍待验证的假设
+			ID:                 hypID,
+			TaskID:             taskID,
+			Kind:               core.KindObservation,
+			Content:            json.RawMessage(`{"statement":"s","repro":{}}`),
 			VerificationStatus: &pending,
 		}); err != nil {
 			return nil, err
 		}
+		// 评估者先认领（pending→verifying），结论只落在仍由它认领的假设上
+		if ok, err := store.ClaimHypothesis(ctx, taskID, hypID, "run-1"); err != nil || !ok {
+			return nil, errors.New("认领假设失败：假设已不在待验证")
+		}
 
 		return v.Promote(ctx, evaluator.Claim{
 			TaskID: taskID, NodeID: hypID,
-			Repro:   json.RawMessage(`{"kind":"stub","recipe":{"request":{"method":"GET","url":"http://t.local/x","headers":{},"body":""}},"assert":{"body_contains":["y"]}}`),
-			Content: json.RawMessage(`{"statement":"s","severity":"high"}`),
+			ClaimedBy: "run-1",
+			Repro:     json.RawMessage(`{"kind":"stub","recipe":{"request":{"method":"GET","url":"http://t.local/x","headers":{},"body":""}},"assert":{"body_contains":["y"]}}`),
+			Content:   json.RawMessage(`{"statement":"s","severity":"high"}`),
 		})
 	}
 

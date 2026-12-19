@@ -167,6 +167,10 @@ type Node struct {
 	// 这条批注：线索仍开着，或由跟进它的动作的结局推导关闭（见 lead.go）。
 	LeadClosed *LeadClosure `json:"lead_closed,omitempty"`
 
+	// FactCorrected 是这条事实观察被更正的批注（见 FactCorrection）：nil 表示它仍成立。
+	// 更正只加批注不改内容——内容是写入那一刻的世界状态，批注记它何时不再成立。
+	FactCorrected *FactCorrection `json:"fact_corrected,omitempty"`
+
 	// DirectionClosed 是规划层关闭这个方向时记下的类别、理由与支撑它的结果（见
 	// DirectionClosure）。只有派生目标有；nil 表示方向仍开着。
 	DirectionClosed *DirectionClosure `json:"direction_closed,omitempty"`
@@ -178,7 +182,8 @@ type Node struct {
 	// VerifyClaimedBy 是验证中假设的认领者（agent_run.id）：从 pending 抢占
 	// 时写入，落定（confirmed/refuted/inconclusive）或交还（pending）时清空。
 	VerifyClaimedBy string `json:"verify_claimed_by,omitempty"`
-	// VerifyAttempts 是假设累计验证失败次数，跨 run 共享，达上限即标出圈。
+	// VerifyAttempts 是假设累计验证失败次数，跨 run 共享，达上限即标出圈。只增不减：不计失败的交还
+	// 不动它（ReleaseHypothesis），只有记一次失败的交还改写它（ReleaseHypothesisAfterFailure）。
 	VerifyAttempts int `json:"verify_attempts,omitempty"`
 	// ClaimHash 是假设的验证键（陈述+配方联合哈希）：只在可沿用的结论落定时随结论写入，同一
 	// 「陈述+配方」的假设（含别的 run、重启之后）据此沿用这条结论。
@@ -256,6 +261,11 @@ func (n *Node) IsLead() bool {
 	return n.IsFact() && n.Lead != nil
 }
 
+// IsCorrected 判断节点是不是一条已被更正的事实：批注落图后它不再是规划的基底。
+func (n *Node) IsCorrected() bool {
+	return n.IsFact() && n.FactCorrected != nil
+}
+
 // metaUrgent 是动作加急的存储键（与 Node.Urgent 同一事实）。
 const metaUrgent = "urgent"
 
@@ -267,8 +277,8 @@ const metaWrapUpNote = "wrap_up_note"
 // pending → verifying 时记下，新 run 开始时据此交还。
 const metaVerifyClaimedBy = "verify_claimed_by"
 
-// metaVerifyAttempts 是假设累计验证失败次数的存储键：评估者每次失败递增，
-// 达上限即标记出圈；跨 run 共享同一份计数。
+// metaVerifyAttempts 是假设累计验证失败次数的存储键：评估者每记一次失败改写一次，
+// 达上限即标记出圈；跨 run 共享同一份计数，不计失败的交还不碰它。
 const metaVerifyAttempts = "verify_attempts"
 
 // metaClaimHash 是假设节点验证键哈希的存储键：
@@ -283,6 +293,21 @@ const metaLeadClosed = "lead_closed"
 
 // metaLead 是线索写法的存储键（与 Node.Lead 同一事实）。
 const metaLead = "lead"
+
+// metaFactCorrected 是事实上更正批注的存储键（与 Node.FactCorrected 同一事实）：值是
+// {"by_observation": …, "reason": …, "at": …}。批注一次性写入（RevisePlan 里 Once 前置），
+// 同一条事实不会被更正两遍——再次需要更正时，由新事实另立条目表达。
+const metaFactCorrected = "fact_corrected"
+
+// FactCorrection 是规划层对一条事实的更正批注：哪条观察表明它不再成立、为什么、何时记下。
+// 事实节点不删不改，只加批注——与线索的关闭批注（LeadClosure）同一种做法：旧值留在图上，
+// 读它的人据批注知道它已被更正、依据是什么。ByObservationID 指向表明前提不成立的观察节点
+// （本任务里更晚创建的事实观察，执行者在其上带「与前提不符」标记）。
+type FactCorrection struct {
+	ByObservationID string    `json:"by_observation"`
+	Reason          string    `json:"reason"`
+	At              time.Time `json:"at"`
+}
 
 // LeadClosure 是一条线索因何关闭：类别与理由。Objection 是复核时监察者对这条关闭的异议
 // （同 DirectionClosure.Objection）。
@@ -319,6 +344,22 @@ func (n *Node) Statement() string {
 		return ""
 	}
 	return c.Statement
+}
+
+// PremiseOverturned 返回事实观察上执行者写下的「与哪条前提不符」（没有为空）。执行者只报告
+// 前提的文字——它看不到事实清单；指的是哪条事实、要不要更正，由规划者对照认定（见
+// FactCorrection）。
+func (n *Node) PremiseOverturned() string {
+	if !n.IsFact() || len(n.Content) == 0 {
+		return ""
+	}
+	var c struct {
+		PremiseOverturned string `json:"premise_overturned"`
+	}
+	if json.Unmarshal(n.Content, &c) != nil {
+		return ""
+	}
+	return c.PremiseOverturned
 }
 
 // IsAction 判断节点是否是 action

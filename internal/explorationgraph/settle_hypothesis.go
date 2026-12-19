@@ -130,25 +130,24 @@ func (s *Store) ClaimHypothesis(ctx context.Context, taskID, nodeID, runID strin
 	return true, nil
 }
 
-// ReleaseVerifyingHypotheses 把本任务中由 runID 认领的 verifying 假设交还 pending。
-// 新 run 开始时调用（同动作的 ReclaimRunningActions），守夜者把它算作在途，不会重投。
-func (s *Store) ReleaseVerifyingHypotheses(ctx context.Context, taskID, runID string) (int, error) {
+// ReleaseVerifyingHypotheses 把本任务中全部 verifying 假设交还 pending。新 run 开始时调用
+// （同动作的 ReclaimRunningActions）：本 run 此刻独占任务，任何 verifying 都是之前的 run 留下的
+// ——崩溃或被硬杀的 run 不会再交还，交还因此不看认领者，否则这些假设永远停在验证中、无人再领
+// （认领只取 pending），任务卡到守夜者重投上限。仍活着的旧 run 迟到的落定不破坏交还：结论照常
+// 记账，新 run 的再次验证按已落定作废（ErrHypothesisSettled）。
+func (s *Store) ReleaseVerifyingHypotheses(ctx context.Context, taskID string) (int, error) {
 	hyps, err := s.ListHypotheses(ctx, taskID, VerificationVerifying, 500)
 	if err != nil {
 		return 0, fmt.Errorf("读取验证中假设: %w", err)
 	}
 	released := 0
 	for _, h := range hyps {
-		// 只交还属于本 run 认领的：新旧 run 短暂重叠时，新 run 不打断旧 run 仍在进行中的验证
-		if h.VerifyClaimedBy != runID {
-			continue
-		}
 		err := s.graphStore.ApplyChangeSet(ctx, core.GraphChangeSet{
 			Annotations: []core.GraphNodeAnnotation{{
 				TaskID:   taskID,
 				NodeID:   h.ID,
 				Metadata: map[string]interface{}{metaVerification: string(VerificationPending), metaVerifyClaimedBy: ""},
-				Guard:    map[string]string{metaVerification: string(VerificationVerifying), metaVerifyClaimedBy: runID},
+				Guard:    map[string]string{metaVerification: string(VerificationVerifying)},
 			}},
 		})
 		if err != nil && !errors.Is(err, core.ErrGraphStateConflict) {
@@ -161,35 +160,73 @@ func (s *Store) ReleaseVerifyingHypotheses(ctx context.Context, taskID, runID st
 	return released, nil
 }
 
-// ReleaseHypothesis 把单个 verifying 假设交还 pending，并记下本次失败后的累计次数。
-// 评估者每次非终止性失败调用（见 recordVerifyFailure）：次数记在节点上，跨 run 有效。
-// 已被另一轮落定（verifying → confirmed/refuted/inconclusive）返回 false，不改写。
-// 节点已是 pending（未经 ClaimHypothesis 的直接调用路径）时也接受，只更新 verify_attempts。
-func (s *Store) ReleaseHypothesis(ctx context.Context, taskID, nodeID, runID string, newAttempts int) (bool, error) {
-	for _, guard := range []map[string]string{
-		{metaVerification: string(VerificationVerifying), metaVerifyClaimedBy: runID},
-		{metaVerification: string(VerificationPending)},
-	} {
-		err := s.graphStore.ApplyChangeSet(ctx, core.GraphChangeSet{
-			Annotations: []core.GraphNodeAnnotation{{
-				TaskID: taskID,
-				NodeID: nodeID,
-				Metadata: map[string]interface{}{
-					metaVerification:    string(VerificationPending),
-					metaVerifyClaimedBy: "",
-					metaVerifyAttempts:  newAttempts,
-				},
-				Guard: guard,
-			}},
-		})
-		if err == nil {
-			return true, nil
-		}
-		if !errors.Is(err, core.ErrGraphStateConflict) {
-			return false, fmt.Errorf("交还假设 %s: %w", nodeID, err)
-		}
+// ReleaseHypothesis 把单个 verifying 假设交还 pending，节点上累计的失败次数不动：不计入上限的
+// 失败（验证被取消、复现通道暂不可用、模型服务瞬时故障）与评估者读不到节点的失败走这一种——
+// 已累计的次数不得因此被清掉或改写。
+//
+// ReleaseHypothesisAfterFailure 记一次验证失败并交还：前置相同，成立时累计失败次数写成 attempts
+// （跨 run 有效）。次数与交还在同一次写入里落定——分开写，交还之后被后继 run 重新认领的假设
+// 会被这一轮迟到的计数改写。
+//
+// 两者都以「仍由 runID 认领」为前置：已被另一轮落定（verifying → confirmed/refuted/inconclusive）、
+// 或已被交还并由后继 run 重新认领的，返回 false，什么都不写——后者的失败次数是它自己的。
+func (s *Store) ReleaseHypothesis(ctx context.Context, taskID, nodeID, runID string) (bool, error) {
+	return s.releaseHypothesis(ctx, taskID, nodeID, runID, nil)
+}
+
+func (s *Store) ReleaseHypothesisAfterFailure(ctx context.Context, taskID, nodeID, runID string, attempts int) (bool, error) {
+	return s.releaseHypothesis(ctx, taskID, nodeID, runID, &attempts)
+}
+
+func (s *Store) releaseHypothesis(ctx context.Context, taskID, nodeID, runID string, attempts *int) (bool, error) {
+	metadata := map[string]interface{}{
+		metaVerification:    string(VerificationPending),
+		metaVerifyClaimedBy: "",
 	}
-	return false, nil
+	if attempts != nil {
+		metadata[metaVerifyAttempts] = *attempts
+	}
+	err := s.graphStore.ApplyChangeSet(ctx, core.GraphChangeSet{
+		Annotations: []core.GraphNodeAnnotation{{
+			TaskID:   taskID,
+			NodeID:   nodeID,
+			Metadata: metadata,
+			Guard: map[string]string{
+				metaVerification:    string(VerificationVerifying),
+				metaVerifyClaimedBy: runID,
+			},
+		}},
+	})
+	if err != nil {
+		if errors.Is(err, core.ErrGraphStateConflict) {
+			return false, nil
+		}
+		return false, fmt.Errorf("交还假设 %s: %w", nodeID, err)
+	}
+	return true, nil
+}
+
+// ClaimedHypotheses 列出本任务中仍由 runID 认领的验证中假设：认领之后既没落定、也没交还的那些，
+// 按认领先后至多 limit 条。评估者每轮轮询据此自愈——交还时写图失败（库故障）的假设停在这里，
+// 而认领只取待验证，没有任何人会再验它。
+func (s *Store) ClaimedHypotheses(ctx context.Context, taskID, runID string, limit int) ([]Node, error) {
+	if runID == "" {
+		return nil, fmt.Errorf("claimed hypotheses: run id is required")
+	}
+	nodes, err := s.graphStore.ListNodes(ctx, core.GraphNodeQuery{
+		Kind: string(core.KindObservation),
+		Filters: map[string]interface{}{
+			"task_id":                         taskID,
+			"metadata." + metaVerification:    string(VerificationVerifying),
+			"metadata." + metaVerifyClaimedBy: runID,
+		},
+		OrderBy: "created_at",
+		Limit:   limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("读取本轮认领的验证中假设: %w", err)
+	}
+	return s.convertGraphNodesToNodes(nodes), nil
 }
 
 // GeneratedResultOf 返回假设坐实时生成的那条结果节点（沿 generates 溯源边）：
@@ -209,9 +246,9 @@ func (s *Store) GeneratedResultOf(ctx context.Context, taskID, hypothesisID stri
 	return nil, nil
 }
 
-// ErrHypothesisSettled 表示假设已不在待验证状态：另一轮验证先落定了它的结论（新旧 run 重叠、
-// 验证锁被强制释放后重复派发）。本轮的结论整体作废，什么都没写。
-var ErrHypothesisSettled = errors.New("假设已不在待验证状态")
+// ErrHypothesisSettled 表示假设已不在本轮验证的名下：另一轮验证先落定了它的结论，或它已被交还、
+// 由后继 run 重新认领（新旧 run 重叠）。本轮的结论整体作废，什么都没写。
+var ErrHypothesisSettled = errors.New("假设已不在本轮验证的名下")
 
 // ResultExistsError 表示同任务已有结果节点带着同一个唯一键值（见 HypothesisSettlement.
 // ResultUniqueKey）：这次坐实是那条结果的再次确认，调用方应折叠到 ID 上重新落定。
@@ -233,43 +270,31 @@ type HypothesisSettlement struct {
 	// 并行的两轮验证各自判定「还没有这条主张」时，只有一轮能建出结果，另一轮得到
 	// *ResultExistsError。
 	ResultUniqueKey string
+	// ClaimedBy 是认领这条假设的那一轮 run（agent_run.id）：结论只落在仍由它认领的假设上。
+	ClaimedBy string
 }
 
-// SettleHypothesis 落定一条假设的验证结论（见 HypothesisSettlement），以假设仍验证中为前置：
-// 已被另一轮落定时返回 ErrHypothesisSettled；同一主张的结果已存在时返回 *ResultExistsError。
+// SettleHypothesis 落定一条假设的验证结论（见 HypothesisSettlement），以「假设仍验证中、且仍由
+// ClaimedBy 认领」为前置——与动作的结束同一个原则：被回收的旧 run 迟到的结论落空，不盖到后继
+// run 正在验证的假设上。前置不成立（另一轮先落定了它，或它已被交还、由后继 run 重新认领）时
+// 返回 ErrHypothesisSettled，什么都没写；同一主张的结果已存在时返回 *ResultExistsError。
 //
-// 正常路径由评估者先 ClaimHypothesis（pending→verifying）再落定；为向后兼容测试与直接调用路径，
-// 也接受节点仍在 pending 状态（先尝试 verifying 守卫，失败再尝试 pending 守卫）。
+// 评估者总是先认领（pending→verifying）再落定；还在待验证的假设不属于任何一轮，不能落定。
 func (s *Store) SettleHypothesis(ctx context.Context, st HypothesisSettlement) error {
 	v := st.Verification
 	if v.ID == "" || v.TaskID == "" || v.NodeID == "" {
 		return fmt.Errorf("verification id/task_id/node_id is required")
 	}
+	if st.ClaimedBy == "" {
+		return fmt.Errorf("settlement claimed_by is required")
+	}
 	if len(st.Mark) == 0 {
 		return fmt.Errorf("settlement mark is required")
 	}
-	for _, guard := range []VerificationStatus{VerificationVerifying, VerificationPending} {
-		err := s.settleWithGuard(ctx, st, guard)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, core.ErrGraphStateConflict) {
-			return err
-		}
-	}
-	return fmt.Errorf("%w: %s", ErrHypothesisSettled, v.NodeID)
-}
-
-// settleWithGuard 是 SettleHypothesis 的单次尝试（给定守卫状态）。守卫不满足时返回原始
-// core.ErrGraphStateConflict（不经 settleError 包装），让调用方重试另一个守卫。
-func (s *Store) settleWithGuard(ctx context.Context, st HypothesisSettlement, guard VerificationStatus) error {
-	changes := s.settlementChanges(st, guard)
+	changes := s.settlementChanges(st)
 	if s.pool == nil {
 		// 内存后端（测试用）：变更集在单锁内生效，审计记进内存
 		if err := s.graphStore.ApplyChangeSet(ctx, changes); err != nil {
-			if errors.Is(err, core.ErrGraphStateConflict) {
-				return err // 原始冲突，让 SettleHypothesis 重试下一个守卫
-			}
 			return settleError(err, st.Verification.NodeID)
 		}
 		s.memVerifications.append(st.Verification)
@@ -288,12 +313,8 @@ func (s *Store) settleWithGuard(ctx context.Context, st HypothesisSettlement, gu
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := applier.ApplyChangeSetTx(ctx, tx, changes); err != nil {
-		if errors.Is(err, core.ErrGraphStateConflict) {
-			return err // 原始冲突，让 SettleHypothesis 重试下一个守卫
-		}
-		return settleError(err, st.Verification.NodeID)
+		return settleError(err, v.NodeID)
 	}
-	v := st.Verification
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO exploration_verification (id, task_id, node_id, repro, outcome, evidence, duration_ms, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
@@ -306,16 +327,18 @@ func (s *Store) settleWithGuard(ctx context.Context, st HypothesisSettlement, gu
 	return nil
 }
 
-// settlementChanges 把结论译成图变更：假设节点的结论批注（以仍验证中为前置）；坐实新主张时
-// 再加结果节点、溯源边与结果唯一键的前置。评估者从 pending 抢占到 verifying 后才落定，
-// 因此前置从 pending 改为 verifying。
-func (s *Store) settlementChanges(st HypothesisSettlement, guard VerificationStatus) core.GraphChangeSet {
+// settlementChanges 把结论译成图变更：假设节点的结论批注（以仍验证中、且仍由 ClaimedBy 认领
+// 为前置）；坐实新主张时再加结果节点、溯源边与结果唯一键的前置。
+func (s *Store) settlementChanges(st HypothesisSettlement) core.GraphChangeSet {
 	v := st.Verification
 	changes := core.GraphChangeSet{Annotations: []core.GraphNodeAnnotation{{
 		TaskID:   v.TaskID,
 		NodeID:   v.NodeID,
 		Metadata: st.Mark,
-		Guard:    map[string]string{metaVerification: string(guard)},
+		Guard: map[string]string{
+			metaVerification:    string(VerificationVerifying),
+			metaVerifyClaimedBy: st.ClaimedBy,
+		},
 	}}}
 	if st.Result == nil {
 		return changes
@@ -339,8 +362,8 @@ func (s *Store) settlementChanges(st HypothesisSettlement, guard VerificationSta
 	return changes
 }
 
-// settleError 把图层的前置冲突译成本包的语义：结论批注的前置不成立即假设已被落定，唯一前置
-// 不成立即同一主张的结果已存在。
+// settleError 把图层的前置冲突译成本包的语义：结论批注的前置不成立即假设已不在本轮验证的
+// 名下（见 ErrHypothesisSettled），唯一前置不成立即同一主张的结果已存在。
 func settleError(err error, hypothesisID string) error {
 	var unique *core.GraphUniqueConflict
 	if errors.As(err, &unique) {

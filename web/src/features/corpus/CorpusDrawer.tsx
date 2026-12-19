@@ -9,7 +9,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { confirmDiscard } from '@/components/ui/confirm'
 import { JumpLinks } from '@/features/relations/TaskJumpLinks'
 import { taskJumps } from '@/features/relations/taskJumps'
-import { corpusScopeLabel, corpusSourceColor, corpusSourceLabel } from './corpus'
+import { adoptionOutcomeColor, adoptionOutcomeLabel, corpusScopeLabel, corpusSourceColor, corpusSourceLabel } from './corpus'
 import { useDirtyDraft } from '@/hooks/useDirtyDraft'
 import { fullTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -53,6 +53,7 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
   const detail = useCorpusDetail(id)
   const entry = detail.data?.entry ?? placeholder
   const confirmations = detail.data?.confirmations ?? []
+  const adoptions = detail.data?.adoptions ?? []
   const update = useUpdateCorpusEntry()
   const remove = useDeleteCorpusEntry()
   const edit = useDirtyDraft<CorpusDraft>()
@@ -108,6 +109,7 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
               {entry && (
                 // 来源与列表同一写法（同色文字）；适用范围、索引状态是说明文字
                 <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                  <span className="text-text-tertiary">{entry.code}</span>
                   <span style={{ color: corpusSourceColor(entry.source) }}>{corpusSourceLabel(entry.source)}</span>
                   <span className="text-text-secondary">{corpusScopeLabel(entry.scenario)}</span>
                   {semantic && !entry.indexed && <span className="text-text-tertiary">待建索引</span>}
@@ -180,6 +182,54 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
                   )}
                 </section>
 
+                <section aria-labelledby={`${scopeId}-adoptions`}>
+                  <h3 id={`${scopeId}-adoptions`} className={cn(SECTION_TITLE_CLASS, 'mb-2')}>
+                    采用{' '}
+                    <span className="font-normal tabular-nums text-text-tertiary">{adoptions.length}</span>
+                  </h3>
+                  {adoptions.length === 0 ? (
+                    <p className="text-xs text-text-tertiary">还没有任务的动作照着这条知识做过。</p>
+                  ) : (
+                    <ul className="flex flex-col divide-y divide-border-subtle rounded-lg border border-border">
+                      {adoptions.map((a) => (
+                        <li key={a.action_id} className="flex items-center gap-3 px-3 py-2">
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm text-text" title={a.instruction}>
+                              {a.instruction}
+                            </p>
+                            <p className="truncate text-xs text-text-tertiary" title={a.task_goal}>
+                              {a.task_goal.replace(/\s+/g, ' ')}
+                            </p>
+                            <p className="text-2xs tabular-nums text-text-tertiary">
+                              采用于 {fullTime(a.adopted_at)}
+                              {a.settled_at && ` · 落定于 ${fullTime(a.settled_at)}`}
+                            </p>
+                          </div>
+                          <span className={cn('text-xs', adoptionOutcomeColor(a.outcome))}>{adoptionOutcomeLabel(a)}</span>
+                          <JumpLinks
+                            size="sm"
+                            onNavigate={onClose}
+                            jumps={taskJumps(
+                              {
+                                taskId: a.task_id,
+                                conversationId: '',
+                                source: '',
+                                from: 'task',
+                              },
+                              ['task'],
+                            )}
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {adoptions.length > 0 && (
+                    <p className="mt-2 text-xs text-text-tertiary">
+                      照这条知识做的动作做完且留下了观察算做成，失败或做完没有产出算没做成。任务还在做的是未了结；动作被人否决、被收回后没再排上的没有检验到这条知识，记为没检验。
+                    </p>
+                  )}
+                </section>
+
                 <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
                   <dt className={FIELD_LABEL_CLASS}>创建</dt>
                   <dd className="tabular-nums text-text-secondary">{fullTime(entry.created_at)}</dd>
@@ -231,7 +281,7 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
             onOpenChange={setConfirmDelete}
             danger
             title="删除知识"
-            message={`「${entry?.title ?? ''}」删除后不可恢复，印证记录一并删除。`}
+            message={`「${entry?.title ?? ''}」删除后不可恢复，印证与采用记录一并删除。`}
             confirmLabel="确认删除"
             onConfirm={() => entry && remove.mutate(entry.id, { onSuccess: onClose })}
           />

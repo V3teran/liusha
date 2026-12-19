@@ -8,18 +8,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 规划终稿的验收就是解析器本身：裸 JSON、json 围栏、说明文字夹着 JSON 都认——模型在 JSON
-// 前后写的说明不是不合格。取不出 JSON 对象、或 JSON 里没有 should_continue 的不认。
+// 规划终稿的验收就是解析器本身：裸 JSON、json 围栏、说明文字夹着 JSON、说明里引用了别的 JSON
+// 都认——模型在 JSON 外写的说明不是不合格。取不出规划对象、should_continue 没写明 true 或 false、
+// 认不出哪个是规划的都不认。
 func TestPlanningOutputCheck(t *testing.T) {
 	for answer, ok := range map[string]bool{
-		`{"should_continue":true,"actions":[]}`:                                     true,
-		"```json\n{\"should_continue\":false,\"reasoning\":\"收口\"}\n```":            true,
-		"先摸清对象面，再沿线索深挖。\n\n```json\n{\"should_continue\":true,\"actions\":[]}\n```": true,
-		`{"reasoning":"还没想好"}`:                                                      false,
-		`{"should_continue":null,"reasoning":"还没想好"}`:                               false,
-		`{"should_continue":"false"}`:                                               false,
-		"无需再规划。":                                                                    false,
-		"":                                                                          false,
+		`{"should_continue":true,"actions":[]}`:                                                       true,
+		"```json\n{\"should_continue\":false,\"reasoning\":\"收口\"}\n```":                              true,
+		"先摸清对象面，再沿线索深挖。\n\n```json\n{\"should_continue\":true,\"actions\":[]}\n```":                   true,
+		"上一步读到节点 {\"id\":\"n1\",\"state\":\"completed\"}。\n{\"should_continue\":true,\"actions\":[]}": true,
+		`{"should_continue":true} {"should_continue":false}`:                                          false,
+		`{"reasoning":"还没想好"}`:                                                                        false,
+		`{"should_continue":null,"reasoning":"还没想好"}`:                                                 false,
+		`{"should_continue":"false"}`:                                                                 false,
+		"无需再规划。":                                                                                      false,
+		"":                                                                                            false,
 	} {
 		err := planningOutputCheck(answer)
 		if ok {

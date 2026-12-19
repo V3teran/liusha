@@ -9,6 +9,8 @@ import { API_BASE, apiFetch, del, get, patch, post, raise } from './client'
 
 export type CorpusSource = 'agent' | 'expert'
 export type CorpusMode = 'semantic' | 'lexical'
+/** 列表排序：最近更新在前 / 被采用而没做成的次数多的在前 */
+export type CorpusSort = 'updated' | 'failed'
 
 export interface CorpusScenarioRef {
   code: string
@@ -18,6 +20,8 @@ export interface CorpusScenarioRef {
 
 export interface CorpusEntry {
   id: string
+  /** 永久编号（K…）：智能体在检索结果里按它引用、在动作上标注用到了哪条；修改条目不变 */
+  code: string
   title: string
   content: string
   scenario: CorpusScenarioRef | null
@@ -25,6 +29,8 @@ export interface CorpusEntry {
   /** 已有向量（语义召回可见）；向量化失败的条目由后台补齐 */
   indexed: boolean
   confirmations: number
+  /** 被任务的动作采用的次数，按结局分（没做成的不含被人否决、没排上的那些：它们没检验这条知识） */
+  adoptions: { succeeded: number; failed: number }
   created_at: string
   updated_at: string
 }
@@ -35,9 +41,28 @@ export interface CorpusConfirmation {
   confirmed_at: string
 }
 
+/**
+ * 一次采用：哪个任务的哪个动作用到了这条知识，后来做没做成。outcome 是 unresolved 的没有可判的
+ * 结局——任务还在进行、动作未了的是「未了结」（以后会落定），动作已了结或任务已结束的是「没检验」
+ * （被人否决、被收回后没再排上），靠 task_status 与 action_status 分辨。
+ */
+export interface CorpusAdoption {
+  task_id: string
+  task_goal: string
+  task_status: 'active' | 'completed' | 'aborted' | ''
+  action_id: string
+  action_status: string
+  instruction: string
+  outcome: 'succeeded' | 'failed' | 'unresolved'
+  adopted_at: string
+  /** 结局落定的时刻；没有可判的结局时为 null */
+  settled_at: string | null
+}
+
 export interface CorpusDetail {
   entry: CorpusEntry
   confirmations: CorpusConfirmation[]
+  adoptions: CorpusAdoption[]
 }
 
 /** 列表筛选：scenario 与 general 互斥（只看某场景 / 只看通用），都空 = 不按场景筛选。 */
@@ -46,6 +71,7 @@ export interface CorpusFilters {
   scenario: string
   general: boolean
   source: string
+  sort: CorpusSort
 }
 
 export interface CorpusFacets {
@@ -99,11 +125,14 @@ export function listCorpus(
   size: number,
 ): Promise<{ items: CorpusEntry[]; total: number }> {
   const p = filterParams(f)
+  // 缺省排序不写进参数
+  if (f.sort === 'failed') p.set('sort', f.sort)
   p.set('page', String(page))
   p.set('size', String(size))
   return get(`/corpus?${p}`)
 }
 
+/** 分面只按筛选统计，与排序无关（请求不带排序）。 */
 export function getCorpusFacets(f: CorpusFilters): Promise<CorpusFacets> {
   const q = filterParams(f).toString()
   return get(`/corpus/facets${q ? '?' + q : ''}`)

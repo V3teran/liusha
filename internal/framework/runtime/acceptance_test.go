@@ -19,16 +19,12 @@ func lastUserMessage(req llm.Request) string {
 	return messages[len(messages)-1].Content
 }
 
-// planCheck 是规划者那样的验收：取得到的 JSON 必须带 should_continue。
+// planCheck 是规划者那样的验收：终稿里取得到带 should_continue 的 JSON 对象。
 func planCheck(answer string) error {
-	var shape map[string]json.RawMessage
-	if err := llm.ParseJSON(answer, &shape); err != nil {
-		return errors.New("取不出 JSON 对象")
+	var shape struct {
+		ShouldContinue *bool `json:"should_continue"`
 	}
-	if _, ok := shape["should_continue"]; !ok {
-		return errors.New("JSON 里没有 should_continue")
-	}
-	return nil
+	return llm.FindOutput(answer, &shape, nil, "should_continue")
 }
 
 const planJSON = `{"should_continue":true,"actions":[]}`
@@ -73,7 +69,7 @@ func TestRun_RejectedFinalAnswerIsRestatedWithReason(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2)
 	ask := lastUserMessage(provider.requests[2-1])
-	assert.True(t, strings.HasPrefix(ask, "上一版终稿没通过验收（JSON 里没有 should_continue）。\n\n你是规划者。"), ask)
+	assert.True(t, strings.HasPrefix(ask, "上一版终稿没通过验收（输出里没有带齐 should_continue 的 JSON 对象）。\n\n你是规划者。"), ask)
 	assert.Contains(t, ask, "契约", "收尾请求重申输出契约")
 	messages := provider.requests[1].Messages
 	assert.Equal(t, `{"reasoning":"还没想好"}`, messages[len(messages)-2].Content, "模型看得到自己没通过验收的那一版")

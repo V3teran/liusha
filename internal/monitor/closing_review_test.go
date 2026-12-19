@@ -59,6 +59,11 @@ func TestParseReview(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"dir-a": "目标要查全，这个方向一个动作都没有", "root": "还有路"}, v)
 
+	// 分析里引用了别的 JSON 对象：不妨碍认出复核对象
+	v, err = parseReview("核对：{\"lead\":\"L1\",\"state\":\"open\"}\n{\"reasoning\":\"x\",\"objections\":[{\"id\":\"d1\",\"reason\":\"还有路\"}]}", handles)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"dir-a": "还有路"}, v)
+
 	for _, bad := range []string{
 		`{"objections":[{"id":"D9","reason":"x"}]}`,
 		`{"objections":[{"id":"D1","reason":"  "}]}`,

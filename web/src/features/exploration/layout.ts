@@ -25,7 +25,7 @@
 import dagre from '@dagrejs/dagre'
 import { MarkerType, type BuiltInEdge, type Edge, type Node } from '@xyflow/react'
 import type { ExplorationGraph, GraphEdge, GraphNode, Verification } from '@/api/explorationgraph'
-import { awaitingApproval, PURSUES_ACCENT } from './kindTheme'
+import { awaitingApproval, leadMeta, PURSUES_ACCENT } from './kindTheme'
 
 export const NODE_WIDTH = 264
 export const NODE_HEIGHT = 104 // h-26
@@ -129,6 +129,15 @@ export function sourceHypothesisOf(graph: ExplorationGraph, resultId: string): G
 }
 
 /**
+ * 更正一条事实的节点：事实观察的更正批注（fact_corrected.by_observation）指向的节点——更晚的
+ * 事实观察或已坐实的结果；没有更正批注、或图上找不到它时返回 undefined。
+ */
+export function correctorOf(graph: ExplorationGraph, factId: string): GraphNode | undefined {
+  const by = graph.nodes.find((n) => n.id === factId)?.fact_corrected?.by_observation
+  return by ? graph.nodes.find((n) => n.id === by) : undefined
+}
+
+/**
  * 为图节点建立验证审计索引（verifications 按时间倒序传入）：
  *  - 假设观察节点直接按 v.node_id 索引其最新一条验证记录；
  *  - 结果节点本身不直接出现在 v.node_id 中，沿「假设 —generates→ 结果」入边回挂坐实它的那条
@@ -218,7 +227,7 @@ export function buildFlowGraph(
       data: {
         node: n,
         verification: verificationsByNode.get(n.id),
-        leadStatus: n.lead ? leadStatusOf(!!n.lead_closed, n.id, claims) : undefined,
+        leadStatus: n.lead ? leadStatusOf(leadMeta(n)?.closed ?? false, n.id, claims) : undefined,
       },
     }))
 

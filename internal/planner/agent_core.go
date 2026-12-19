@@ -79,7 +79,14 @@ type Agent struct {
 
 	// planBackoffBase 是冷却时长的起点（缺省 5 秒，见 planBackoff）；测试把它调小。
 	planBackoffBase time.Duration
+
+	// recordAdoption 记下动作对知识的采用（装配处注入知识库；nil = 不记）。
+	recordAdoption RecordAdoption
 }
+
+// RecordAdoption 记下 taskID 的动作 actionID 用到了编号 entryCode 的知识（装配处注入知识库）。
+// 不与动作落图同一个事务：记不上只记日志，不影响动作——采用回执是尽力而为的记录。
+type RecordAdoption func(ctx context.Context, taskID, actionID, entryCode string) error
 
 // AgentConfig 配置
 type AgentConfig struct {
@@ -97,6 +104,9 @@ type AgentConfig struct {
 	// Activity 把规划失败后的冷却期登记到所属 run 的存活心跳（nil = 不登记）：冷却是有期限的
 	// 等待，不是停摆，见 holdCooldown。
 	Activity RunActivity
+	// RecordAdoption 记下新排的动作用到了哪些知识（nil = 不记）：知识被采用过、后来做没做成，
+	// 是它有没有用的回执。
+	RecordAdoption RecordAdoption
 }
 
 // NewAgent 创建 planner Agent。
@@ -106,20 +116,21 @@ func NewAgent(cfg AgentConfig) *Agent {
 	}
 
 	return &Agent{
-		taskID:        cfg.TaskID,
-		agentRunID:    cfg.AgentRunID,
-		graph:         cfg.Graph,
-		planner:       cfg.Planner,
-		eventBus:      cfg.EventBus,
-		logger:        cfg.Logger.With().Str("agent", constants.AgentCodePlanner).Logger(),
-		functionTools: cfg.FunctionTools,
-		actionBudget:  cfg.ActionBudget,
-		activity:      cfg.Activity,
-		pollInterval:  cfg.PollInterval,
-		onIdle:        cfg.OnIdle,
-		reviewer:      cfg.Reviewer,
-		replanCh:      make(chan struct{}, 1),
-		stopCh:        make(chan struct{}),
+		taskID:         cfg.TaskID,
+		agentRunID:     cfg.AgentRunID,
+		graph:          cfg.Graph,
+		planner:        cfg.Planner,
+		eventBus:       cfg.EventBus,
+		logger:         cfg.Logger.With().Str("agent", constants.AgentCodePlanner).Logger(),
+		functionTools:  cfg.FunctionTools,
+		actionBudget:   cfg.ActionBudget,
+		activity:       cfg.Activity,
+		recordAdoption: cfg.RecordAdoption,
+		pollInterval:   cfg.PollInterval,
+		onIdle:         cfg.OnIdle,
+		reviewer:       cfg.Reviewer,
+		replanCh:       make(chan struct{}, 1),
+		stopCh:         make(chan struct{}),
 	}
 }
 

@@ -16,34 +16,45 @@ import (
 
 const outputJSON = `{"status":"completed","summary":"登录成功并建立了会话","observations":[{"category":"access","statement":"admin/password 可登录"}]}`
 
-// 终稿里取得到输出 JSON 就算验收通过：裸 JSON、json 围栏、说明文字前后夹着 JSON 都认——
-// 模型在 JSON 外写的说明不是不合格。取不到带 status 的 JSON（纯散文、别的 JSON）才不通过。
-func TestOutputCheck(t *testing.T) {
+// 验收用的引擎：配方形状只有内置的 steps（验收与配方形状无关的部分用它）。
+func stepsEngine() *Engine {
+	return NewEngine(EngineConfig{Logger: zerolog.Nop()})
+}
+
+// 终稿里取得到输出对象，这一关就算过：裸 JSON、json 围栏、说明文字前后夹着 JSON、说明里引用
+// 了别的 JSON 都认——模型在 JSON 外写的说明不是不合格。取不到的（纯散文、别的 JSON、缺字段、
+// 认不出哪个是输出）才不通过。
+func TestFinalAnswerCheck_OutputJSON(t *testing.T) {
+	e := stepsEngine()
 	for name, answer := range map[string]string{
-		"裸 JSON":      outputJSON,
-		"json 围栏":     "```json\n" + outputJSON + "\n```",
-		"说明 + 围栏":     "验证完成——匿名 POST 成功触发数据库重置。\n\n```json\n" + outputJSON + "\n```\n",
-		"说明 + 裸 JSON": "执行完毕，结果如下：\n" + outputJSON + "\n以上。",
-		"字符串里有裸反斜杠":   "```json\n" + strings.Replace(outputJSON, "登录成功并建立了会话", "读了 C:\\www\\config", 1) + "\n```",
+		"裸 JSON":            outputJSON,
+		"json 围栏":           "```json\n" + outputJSON + "\n```",
+		"说明 + 围栏":           "验证完成——匿名 POST 成功触发数据库重置。\n\n```json\n" + outputJSON + "\n```\n",
+		"说明 + 裸 JSON":       "执行完毕，结果如下：\n" + outputJSON + "\n以上。",
+		"字符串里有裸反斜杠":         "```json\n" + strings.Replace(outputJSON, "登录成功并建立了会话", "读了 C:\\www\\config", 1) + "\n```",
+		"说明里引用带 status 的响应": "健康检查返回 {\"status\":\"ok\",\"db\":\"up\"}。\n" + outputJSON,
 	} {
-		assert.NoError(t, outputCheck(answer), name)
+		assert.NoError(t, e.finalAnswerCheck(answer), name)
 	}
 	for name, answer := range map[string]string{
-		"纯散文":      "验证完成，四个路径都是 404。",
-		"别的 JSON":  `{"instruction":"再探一次"}`,
-		"空终稿":      "",
-		"缺 status": `{"summary":"没有状态","observations":[]}`,
-		"围栏外才有括号":  "输出形如 {\"a\":1} 的对象。",
+		"纯散文":            "验证完成，四个路径都是 404。",
+		"别的 JSON":        `{"instruction":"再探一次"}`,
+		"空终稿":            "",
+		"缺 status":       `{"summary":"没有状态","observations":[]}`,
+		"缺 observations": `{"status":"completed","summary":"没有观察"}`,
+		"status 是空串":     `{"status":"","summary":"没有状态","observations":[]}`,
+		"认不出哪个是输出":       outputJSON + "\n" + outputJSON,
+		"围栏外才有括号":        "输出形如 {\"a\":1} 的对象。",
 	} {
-		assert.Error(t, outputCheck(answer), name)
+		assert.Error(t, e.finalAnswerCheck(answer), name)
 	}
 }
 
 // ParseOutput 先看终稿正文；终稿里没有时往前找带 observations 的助手消息；都没有才给空输出，
 // 不报错。
 func TestParseOutput_WhereTheOutputComesFrom(t *testing.T) {
-	fromFinal, ok := outputInText("说明\n" + outputJSON)
-	require.True(t, ok)
+	fromFinal, err := outputInText("说明\n" + outputJSON)
+	require.NoError(t, err)
 	require.Len(t, fromFinal.Observations, 1)
 	assert.Equal(t, "admin/password 可登录", fromFinal.Observations[0].Statement)
 
@@ -95,7 +106,7 @@ func finalAnswerConfig(provider llm.Provider) *runtime.ReActConfig {
 		SystemPrompt:       "章程与契约",
 		LLMProvider:        provider,
 		MaxIterations:      5,
-		OutputCheck:        outputCheck,
+		OutputCheck:        stepsEngine().finalAnswerCheck,
 		OutputFormatPrompt: "你刚才完成了动作的执行，现在需要按输出契约输出终稿。",
 		OutputFormatSchema: "契约",
 	}
@@ -128,7 +139,7 @@ func TestExecute_ProseFinalIsRestatedOnce(t *testing.T) {
 	result, err := e.executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), "a1", false)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2)
-	assert.Contains(t, provider.requests[1].Messages[len(provider.requests[1].Messages)-1].Content, "上一版终稿没通过验收（取不到带 status 的输出 JSON）")
+	assert.Contains(t, provider.requests[1].Messages[len(provider.requests[1].Messages)-1].Content, "上一版终稿没通过验收（输出里没有 JSON 对象）")
 	assert.Equal(t, outputJSON, result.FinalAnswer, "重述的 JSON 成为终稿")
 	assert.Equal(t, "执行完成 · 1 条观察\n\n登录成功并建立了会话", tap.rounds[0].Summary)
 

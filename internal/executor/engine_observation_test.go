@@ -203,6 +203,43 @@ func TestHarvestObservation_FactWithoutReproIsNotNormalized(t *testing.T) {
 	}
 }
 
+// 执行者报告「与前提不符」的事实：前提的文字随观察落进内容（与类别无关），规划者据它更正图上的
+// 旧事实；没有报告的不带这个字段。
+func TestHarvestObservation_CarriesTheOverturnedPremise(t *testing.T) {
+	graph := explorationgraph.NewMemoryStore()
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
+	action := explorationgraph.Node{
+		ID: "act-premise", TaskID: "t-premise", Kind: core.KindAction,
+		Content: json.RawMessage(`{"instruction":"i"}`),
+	}
+	if _, err := graph.CreateNode(context.Background(), action); err != nil {
+		t.Fatalf("建 action 失败: %v", err)
+	}
+	holdAction(t, graph, action.TaskID, action.ID)
+
+	node := harvested(e, context.Background(), action, Observation{
+		Category:          explorationgraph.CategoryAccess,
+		Statement:         "带此前的管理员会话请求管理接口返回 401",
+		PremiseOverturned: " 管理员会话可以一直用 ",
+	})
+	if node == nil {
+		t.Fatal("事实观察应落图")
+	}
+	if got := node.PremiseOverturned(); got != "管理员会话可以一直用" {
+		t.Fatalf("与前提不符的前提文字应随观察落图（去首尾空白），得 %q", got)
+	}
+	if node.IsCorrected() {
+		t.Fatal("执行者只报告，更正由规划者裁定")
+	}
+
+	plain := harvested(e, context.Background(), action, Observation{
+		Category: explorationgraph.CategoryAccess, Statement: "登录接口在 /login",
+	})
+	if plain == nil || plain.PremiseOverturned() != "" {
+		t.Fatalf("没有报告前提的事实不带这个字段: %+v", plain)
+	}
+}
+
 // 优先级只在节点层存一份：观察给出的优先级归一后写进节点（图与界面据此展示），
 // 内容里不再另存。
 func TestHarvestObservation_PriorityLivesOnNode(t *testing.T) {

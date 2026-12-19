@@ -53,17 +53,17 @@ func TestConvertProposals_ContentHoldsOnlyTheAction(t *testing.T) {
 // 规划者的说明；收尾不说成任务收敛（在途工作落定后才收敛）。
 func TestPlanningNarrative(t *testing.T) {
 	base := "继续执行，本轮派发 1 个动作：\n1. 深挖参数甲"
-	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{{Instruction: "深挖参数甲"}}}, directionPlan{}); got != base {
+	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{{Instruction: "深挖参数甲"}}}, directionPlan{}, factCorrections{}); got != base {
 		t.Fatalf("只有动作时得:\n%s", got)
 	}
-	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{{Instruction: "先续会话", Urgent: true}}}, directionPlan{}); got != "继续执行，本轮派发 1 个动作：\n1. 先续会话（加急）" {
+	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{{Instruction: "先续会话", Urgent: true}}}, directionPlan{}, factCorrections{}); got != "继续执行，本轮派发 1 个动作：\n1. 先续会话（加急）" {
 		t.Fatalf("加急的动作在叙述里标出来，得:\n%s", got)
 	}
-	if got := planningNarrative(PlanningResponse{ShouldContinue: true}, directionPlan{}); got != "等待在途工作落定，本轮不派发新动作。" {
+	if got := planningNarrative(PlanningResponse{ShouldContinue: true}, directionPlan{}, factCorrections{}); got != "等待在途工作落定，本轮不派发新动作。" {
 		t.Fatalf("没有动作也没有处置就是等待，得:\n%s", got)
 	}
 	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Leads: []LeadDecisionProposal{{ID: "L1", Decision: "leave"}},
-		Directions: []DirectionDecisionProposal{{ID: "D1", Decision: "leave"}}}, directionPlan{}); got != "等待在途工作落定，本轮不派发新动作。" {
+		Directions: []DirectionDecisionProposal{{ID: "D1", Decision: "leave"}}}, directionPlan{}, factCorrections{}); got != "等待在途工作落定，本轮不派发新动作。" {
 		t.Fatalf("只留待与没有处置是同一局面，得:\n%s", got)
 	}
 
@@ -73,10 +73,10 @@ func TestPlanningNarrative(t *testing.T) {
 	}
 	directions := []DirectionDecisionProposal{{ID: "D2", Decision: "close", Kind: "exhausted", Reason: "能做的都做了"}}
 	rest := "关闭的方向（已走到头）：能做的都做了\n关闭的线索（超出任务目标）：范围外\n关闭的线索（受阻）：需要管理员凭据"
-	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{{Instruction: "深挖参数甲"}}, Leads: leads, Directions: directions}, directionPlan{}); got != base+"\n"+rest {
+	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{{Instruction: "深挖参数甲"}}, Leads: leads, Directions: directions}, directionPlan{}, factCorrections{}); got != base+"\n"+rest {
 		t.Fatalf("有动作与处置时得:\n%s\n期望:\n%s", got, base+"\n"+rest)
 	}
-	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Leads: leads, Directions: directions}, directionPlan{}); got != rest {
+	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Leads: leads, Directions: directions}, directionPlan{}, factCorrections{}); got != rest {
 		t.Fatalf("只有处置时不写派发 0 个动作，得:\n%s", got)
 	}
 	founded := directionPlan{objectives: []explorationgraph.ObjectiveDraft{
@@ -84,18 +84,18 @@ func TestPlanningNarrative(t *testing.T) {
 	}}
 	want := "新立的方向：打访问控制；换一个入口\n" + rest
 	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Leads: leads, Directions: directions,
-		NewDirections: []DirectionProposal{{Description: "与既有方向重复、被拦下的"}}}, founded); got != want {
+		NewDirections: []DirectionProposal{{Description: "与既有方向重复、被拦下的"}}}, founded, factCorrections{}); got != want {
 		t.Fatalf("新立的方向取交代核对后成立的那几条，得:\n%s", got)
 	}
 	single := "继续执行，本轮派发 2 个动作：\n1. 甲\n2. 乙\n本轮只有一条路线在走：开局先摸清对象面"
 	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{{Instruction: "甲"}, {Instruction: "乙"}},
-		SingleLineReason: " 开局先摸清对象面 "}, directionPlan{singleLine: true}); got != single {
+		SingleLineReason: " 开局先摸清对象面 "}, directionPlan{singleLine: true}, factCorrections{}); got != single {
 		t.Fatalf("单线路线带着说明，得:\n%s", got)
 	}
-	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{{Instruction: "甲"}, {Instruction: "乙"}}}, directionPlan{singleLine: true}); got != "继续执行，本轮派发 2 个动作：\n1. 甲\n2. 乙\n本轮只有一条路线在走，规划者没有说明为什么不留另一条路。" {
+	if got := planningNarrative(PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{{Instruction: "甲"}, {Instruction: "乙"}}}, directionPlan{singleLine: true}, factCorrections{}); got != "继续执行，本轮派发 2 个动作：\n1. 甲\n2. 乙\n本轮只有一条路线在走，规划者没有说明为什么不留另一条路。" {
 		t.Fatalf("追问后仍没有说明时如实写出来，得:\n%s", got)
 	}
-	if got := planningNarrative(PlanningResponse{}, directionPlan{}); got != "提议收尾：不再派发新动作，开着的线索与方向逐条关闭；经复核后落定，在途工作落定后任务收敛。" {
+	if got := planningNarrative(PlanningResponse{}, directionPlan{}, factCorrections{}); got != "提议收尾：不再派发新动作，开着的线索与方向逐条关闭；经复核后落定，在途工作落定后任务收敛。" {
 		t.Fatalf("收尾时得:\n%s", got)
 	}
 }
