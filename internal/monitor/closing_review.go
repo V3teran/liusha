@@ -137,28 +137,34 @@ type reviewJSON struct {
 	} `json:"objections"`
 }
 
-// parseReview 解析复核终稿，返回异议（节点 → 异议）：异议只能点名输入里的编号、各带理由、不重复；
-// 它同时是运行时的验收（不成立就带着原因请模型重述）。
+// parseReview 解析复核终稿，返回异议（节点 → 异议）：恰好一个带 objections 的 JSON 对象，异议只能
+// 点名输入里的编号、各带理由、不重复；它同时是运行时的验收（不成立就带着原因请模型重述）。
 func parseReview(answer string, handles map[string]string) (map[string]string, error) {
-	var r reviewJSON
-	if err := llm.ParseJSON(answer, &r); err != nil {
+	var review reviewJSON
+	err := llm.FindOutput(answer, &review, func(r *reviewJSON) error {
+		seen := make(map[string]bool, len(r.Objections))
+		for _, o := range r.Objections {
+			handle := strings.ToUpper(strings.TrimSpace(o.ID))
+			_, known := handles[handle]
+			switch {
+			case !known:
+				return fmt.Errorf("objections 里的 %q 不是输入里的编号", o.ID)
+			case strings.TrimSpace(o.Reason) == "":
+				return fmt.Errorf("%s 的异议缺少 reason", handle)
+			case seen[handle]:
+				return fmt.Errorf("%s 被重复点名", handle)
+			}
+			seen[handle] = true
+		}
+		return nil
+	}, "objections")
+	if err != nil {
 		return nil, fmt.Errorf("取不出复核 JSON: %w", err)
 	}
-	objections := make(map[string]string, len(r.Objections))
-	seen := make(map[string]bool, len(r.Objections))
-	for _, o := range r.Objections {
-		handle := strings.ToUpper(strings.TrimSpace(o.ID))
-		id, ok := handles[handle]
-		switch {
-		case !ok:
-			return nil, fmt.Errorf("objections 里的 %q 不是输入里的编号", o.ID)
-		case strings.TrimSpace(o.Reason) == "":
-			return nil, fmt.Errorf("%s 的异议缺少 reason", handle)
-		case seen[handle]:
-			return nil, fmt.Errorf("%s 被重复点名", handle)
-		}
-		seen[handle] = true
-		objections[id] = strings.TrimSpace(o.Reason)
+	objections := make(map[string]string, len(review.Objections))
+	for _, o := range review.Objections {
+		objections[handles[strings.ToUpper(strings.TrimSpace(o.ID))]] = strings.TrimSpace(o.Reason)
 	}
+
 	return objections, nil
 }

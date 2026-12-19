@@ -79,7 +79,7 @@ func TestFinalAnswerCheck_Recipes(t *testing.T) {
 		{name: "几条都不合格，一次列全",
 			answer: outputOf(pickyBad, `{"category":"hypothesis","statement":"可读任意文件","reasoning":"r","priority":"high"}`, pickyGood),
 			wants:  []string{"第 1 条观察", "第 2 条观察"}},
-		{name: "取不到输出 JSON", answer: "都做完了。", wants: []string{"取不到带 status 的输出 JSON"}},
+		{name: "取不到输出 JSON", answer: "都做完了。", wants: []string{"输出里没有 JSON 对象"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

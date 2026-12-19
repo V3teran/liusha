@@ -267,7 +267,7 @@ func (e *Engine) executeReActRuntime(
 		// 审计面保存）。终稿里取得到输出 JSON 就按协议叙述——模型在 JSON 前写的
 		// 说明留在原文里；取不到的散文终稿原样留着，不被兜底摘要覆盖。
 		round := reasoning.RoundOf(result)
-		if output, ok := outputInText(result.FinalAnswer); ok {
+		if output, err := outputInText(result.FinalAnswer); err == nil {
 			round.Summary = outputNarrative(output, vetoed)
 		}
 		e.narrator.Done(ctx, round)

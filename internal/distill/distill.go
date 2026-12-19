@@ -155,8 +155,9 @@ func (s *Service) completedTask(ctx context.Context, taskID string) (task.Task, 
 	return tk, true, nil
 }
 
-// complete 发一次 LLM 调用并把回复解析进 v。解析失败记日志并返回 ok=false。
-func (s *Service) complete(ctx context.Context, system, user string, v any) (bool, error) {
+// completeInto 发一次 LLM 调用并把回复里的输出对象——带 key 字段的 JSON 对象——解进 v。解析失败
+// 记日志并返回 ok=false。它是包内函数而不是方法：方法带不了类型参数。
+func completeInto[T any](s *Service, ctx context.Context, system, user, key string, v *T) (bool, error) {
 	provider, err := s.router.For(ctx, s.role)
 	if err != nil {
 		return false, fmt.Errorf("provider: %w", err)
@@ -170,7 +171,7 @@ func (s *Service) complete(ctx context.Context, system, user string, v any) (boo
 	if err != nil {
 		return false, fmt.Errorf("complete: %w", err)
 	}
-	if err := fwllm.ParseJSON(resp.Content, v); err != nil {
+	if err := fwllm.FindOutput(resp.Content, v, nil, key); err != nil {
 		s.logger.Warn().Err(err).Str("raw", resp.Content).Msg("经验沉淀的 LLM 输出解析失败（按无结果处理）")
 		return false, nil
 	}

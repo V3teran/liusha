@@ -1001,25 +1001,12 @@ func (e *Engine) buildPlannerSystemPrompt(ctx context.Context, rejected []approv
 	}.Build(ctx)
 }
 
-// planningOutputCheck 是规划终稿的验收：终稿里取得到的 JSON 必须是带 should_continue 的规划
-// 对象。模型在 JSON 前后写的说明不影响验收——解析器本来就取得出 JSON。它同时是运行时的
-// 验收（ReActConfig.OutputCheck：不通过就带着原因请模型重述）与解析的前置：少了
-// should_continue 的对象不再被读成「收尾」。
+// planningOutputCheck 是规划终稿的验收：终稿里取得到规划对象（见 parsePlanningOutput）。模型在
+// JSON 前后写的说明、说明里夹着的别的 JSON 都不妨碍验收。它由运行时调用（ReActConfig.
+// OutputCheck：不通过就带着原因请模型重述）。
 func planningOutputCheck(answer string) error {
-	var shape map[string]json.RawMessage
-	if err := llm.ParseJSON(answer, &shape); err != nil {
-		return fmt.Errorf("取不出 JSON 对象: %w", err)
-	}
-	raw, ok := shape["should_continue"]
-	if !ok {
-		return errors.New("JSON 里没有 should_continue")
-	}
-	// null 解进 bool 不报错、读成 false——没有结论的输出会被当成「收尾」把任务收掉
-	var decided bool
-	if string(raw) == "null" || json.Unmarshal(raw, &decided) != nil {
-		return fmt.Errorf("should_continue 必须是 true 或 false，得 %s", raw)
-	}
-	return nil
+	_, err := parsePlanningOutput(answer)
+	return err
 }
 
 // parsePlanningResponse 从 ReAct 最终答案解析规划 JSON。
@@ -1058,15 +1045,35 @@ func capUrgent(actions []ActionProposal) int {
 	return ignored
 }
 
+// parsePlanningOutput 从终稿取出规划对象：恰好一个带 should_continue、且它写明了 true 或 false
+// 的 JSON 对象。它同时是解析的前置：少了 should_continue 的对象不再被读成「收尾」。
 func parsePlanningOutput(content string) (*PlanningResponse, error) {
-	if err := planningOutputCheck(content); err != nil {
+	// 以原文为值：should_continue 是不是写明了要看原文——null 解进 bool 不报错、读成 false，
+	// 没有结论的输出会被当成「收尾」把任务收掉。
+	var object json.RawMessage
+	if err := llm.FindOutput(content, &object, planningDecided, "should_continue"); err != nil {
 		return nil, err
 	}
 	var response PlanningResponse
-	if err := llm.ParseJSON(content, &response); err != nil {
+	if err := json.Unmarshal(object, &response); err != nil {
 		return nil, err
 	}
 	return &response, nil
+}
+
+// planningDecided 判定规划对象写明了结论：should_continue 是 true 或 false。
+func planningDecided(object *json.RawMessage) error {
+	var shape struct {
+		ShouldContinue json.RawMessage `json:"should_continue"`
+	}
+	if err := json.Unmarshal(*object, &shape); err != nil {
+		return err
+	}
+	var decided *bool
+	if err := json.Unmarshal(shape.ShouldContinue, &decided); err != nil || decided == nil {
+		return fmt.Errorf("should_continue 必须是 true 或 false，得 %s", shape.ShouldContinue)
+	}
+	return nil
 }
 
 // filterKnownIDs 过滤 LLM 引用的节点 ID：非 UUID（如 "0"）与图中不存在的 ID（多为

@@ -63,7 +63,7 @@ func (s *Service) generate(ctx context.Context, goal string, sc *task.Scenario, 
 	var payload struct {
 		Lessons []Lesson `json:"lessons"`
 	}
-	if ok, err := s.complete(ctx, lessonsSystemPrompt, user.String(), &payload); err != nil || !ok {
+	if ok, err := completeInto(s, ctx, lessonsSystemPrompt, user.String(), "lessons", &payload); err != nil || !ok {
 		return nil, err
 	}
 	kept, dropped := admit(payload.Lessons, ms, sc != nil)

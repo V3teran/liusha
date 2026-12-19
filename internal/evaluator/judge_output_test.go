@@ -10,17 +10,21 @@ import (
 	evaluatorcontract "github.com/V3teran/liusha/internal/evaluator/contract"
 )
 
-// 判定终稿的验收就是判定解析器本身：说明文字夹着 JSON 也认——模型在 JSON 前后写的说明不是
-// 不合格。取不出 JSON、或 verdict 不是 confirmed / refuted 的不认。
+// 判定终稿的验收就是判定解析器本身：说明文字夹着 JSON、分析里引用了响应片段（片段自己就是
+// JSON 对象）也认——模型在 JSON 外写的说明不是不合格。取不出判定、verdict 不是 confirmed /
+// refuted、认不出哪个是判定的不认。
 func TestVerdictOutputCheck(t *testing.T) {
 	for answer, ok := range map[string]bool{
 		`{"verdict":"confirmed","confidence":0.9}`: true,
 		"复现成功，基线与利用请求差分明显。\n\n```json\n{\"verdict\":\"confirmed\",\"confidence\":0.95}\n```": true,
-		`{"verdict":"refuted","confidence":0.6}`: true,
-		`{"confidence":0.9}`:                     false,
-		`{"verdict":"judge_unavailable"}`:        false,
-		"假设坐实。":                                  false,
-		"":                                       false,
+		"匿名返回 401，正文 `{\"error\":\"login required\"}`；登录后返回 200，正文 {\"items\":[{\"id\":1}]}。\n\n" +
+			`{"verdict":"refuted","confidence":0.8,"reasoning":"匿名拿不到数据"}`: true,
+		`{"verdict":"refuted","confidence":0.6}`:        true,
+		`{"verdict":"confirmed"} {"verdict":"refuted"}`: false,
+		`{"confidence":0.9}`:                            false,
+		`{"verdict":"judge_unavailable"}`:               false,
+		"假设坐实。":                                         false,
+		"":                                              false,
 	} {
 		err := verdictOutputCheck(answer)
 		if ok {

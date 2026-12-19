@@ -426,8 +426,8 @@ func (j *RouterJudge) resources() string {
 // 不计入失败上限。
 var ErrContextUnavailable = errors.New("读不到判定所需的约束与审批规则")
 
-// verdictJSON 是判定契约的形状：verdict 的取值合法与否见 verdictOutputCheck；duplicate_of 是
-// 评估者写的既有结果短号，落定成结果节点 ID 见 settleDuplicate。
+// verdictJSON 是判定契约的形状：verdict 的取值合法与否见 verdictIn；duplicate_of 是评估者写的
+// 既有结果短号，落定成结果节点 ID 见 settleDuplicate。
 type verdictJSON struct {
 	Verdict      string          `json:"verdict"`
 	Confidence   float64         `json:"confidence"`
@@ -437,32 +437,38 @@ type verdictJSON struct {
 	DuplicateOf  string          `json:"duplicate_of"`
 }
 
-// verdictOutputCheck 是判定终稿的验收：终稿里取得到的 JSON 必须带合法的 verdict（confirmed /
-// refuted）。模型在 JSON 前后写的说明不影响验收；运行时据它决定终稿是原样交付，还是带着
-// 原因请模型重述。它同时是解析的前置。
+// verdictOutputCheck 是判定终稿的验收：终稿里取得到判定（见 verdictIn）。模型在 JSON 前后写的
+// 分析、分析里引用的响应片段都不妨碍验收；运行时据它决定终稿是原样交付，还是带着原因请模型
+// 重述。
 func verdictOutputCheck(content string) error {
-	var v verdictJSON
-	if err := llm.ParseJSON(content, &v); err != nil {
-		return fmt.Errorf("取不出判定 JSON: %w", err)
-	}
-	switch v.Verdict {
-	case VerdictConfirmed, VerdictRefuted:
-		return nil
-	}
-	return fmt.Errorf("verdict %q 不是 %s / %s", v.Verdict, VerdictConfirmed, VerdictRefuted)
+	_, err := verdictIn(content)
+	return err
 }
 
-// parseVerdict 从终稿提取判定（含坐实发现的结构化指纹）；验收不过时带上原文片段报错。
-func parseVerdict(content string) (Verdict, error) {
-	if err := verdictOutputCheck(content); err != nil {
-		return Verdict{}, fmt.Errorf("judge: %w (输出: %.200s)", err, content)
-	}
+// verdictIn 从终稿取出判定：恰好一个带合法 verdict（confirmed / refuted）的 JSON 对象。
+func verdictIn(content string) (*verdictJSON, error) {
 	var v verdictJSON
-	if err := llm.ParseJSON(content, &v); err != nil {
+	err := llm.FindOutput(content, &v, func(v *verdictJSON) error {
+		switch v.Verdict {
+		case VerdictConfirmed, VerdictRefuted:
+			return nil
+		}
+		return fmt.Errorf("verdict %q 不是 %s / %s", v.Verdict, VerdictConfirmed, VerdictRefuted)
+	}, "verdict")
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// parseVerdict 从终稿提取判定（含坐实发现的结构化指纹）；取不出时带上原文片段报错。
+func parseVerdict(content string) (Verdict, error) {
+	v, err := verdictIn(content)
+	if err != nil {
 		return Verdict{}, fmt.Errorf("judge: %w (输出: %.200s)", err, content)
 	}
-	// 两个结构的字段一一对应：验收已经判过 verdict 的取值。
-	return Verdict(v), nil
+	// 两个结构的字段一一对应：verdict 的取值已经判过。
+	return Verdict(*v), nil
 }
 
 func stringOrEmpty(b json.RawMessage) string {

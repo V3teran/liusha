@@ -2,6 +2,7 @@ package planner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -396,7 +397,7 @@ func followUpEngine() *Engine {
 func firstPlan(t *testing.T, planCtx *PlanningContext) (*PlanningResponse, leadPlan) {
 	t.Helper()
 	var response PlanningResponse
-	require.NoError(t, llm.ParseJSON(firstPlanJSON, &response))
+	require.NoError(t, json.Unmarshal([]byte(firstPlanJSON), &response))
 	return &response, accountLeads(planCtx, &response)
 }
 
