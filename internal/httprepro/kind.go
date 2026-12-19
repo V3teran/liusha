@@ -1,6 +1,7 @@
 // Package httprepro 是 http 配方形状：配方是一个完整的 HTTP 请求（可带对照请求），判据
 // 是状态码、响应体、响应头与耗时谓词。它向中立核心提供两样东西——配方的形状矫正
-// （repro.Kind）与机器复现通道（evaluator.Replayer）。
+// （repro.Kind）与机器复现通道（evaluator.Replayer）；两者对「一份配方机器跑不跑得起来」的判定
+// 是同一处（recipe.go 的 parseRecipe）。
 package httprepro
 
 import (
@@ -57,13 +58,13 @@ func (Kind) RecipeContract() string {
 
 - ` + "`recipe.request`" + `：完整的验证请求，四个字段齐全（` + "`headers`" + ` 可为 ` + "`{}`" + `、` + "`body`" + ` 可为 ` + "`\"\"`" + `），` + "`url`" + ` 带 ` + "`http://`" + ` 或 ` + "`https://`" + `
 - ` + "`recipe.baseline`" + `（可选）：对照请求。提供后差分自动生效——断言须命中验证响应、且对照响应不命中
-- ` + "`assert`" + `：验证响应的**独有特征**，至少一条，全部满足才算复现：
+- ` + "`assert`" + `：验证响应的**独有特征**，逐条写成下面的机器谓词，至少一条，全部满足才算复现。说明文字机器不读（` + "`description`" + ` 一类字段只是注记），只写它等于没有断言
   - ` + "`status_code`" + `：响应码等于此值
   - ` + "`body_contains`" + ` / ` + "`body_not_contains`" + `：响应体含全部子串 / 不含任一子串（子串至少 4 个字符）
-  - ` + "`header_contains`" + `：响应头存在并含子串（子串为空即只要求该头存在）
-  - ` + "`header_not_contains`" + `：响应头不存在或不含子串（子串为空即要求该头不存在）
+  - ` + "`header_contains`" + `：响应头存在并含子串，写成「头名 → 子串」的对象（子串为空即只要求该头存在）
+  - ` + "`header_not_contains`" + `：响应头不存在或不含子串，写成「头名 → 子串」的对象（子串为空即要求该头不存在）
   - ` + "`min_duration_ms`" + `：响应耗时至少 N 毫秒
-- 只描述目标自身某种属性、没有触发输入的主张，不带 baseline，断言直接描述该属性
+- 只描述目标自身某种属性、没有触发输入的主张，不带 baseline，断言直接写该属性在响应上的机器特征（状态码、正文片段、响应头）
 - 单独的 ` + "`status_code`" + `、页面常态内容（通用标题、导航文字）在任何响应里都会出现，不是独有特征`
 }
 
@@ -77,7 +78,8 @@ func (Kind) EvidenceContract() string {
   - 指纹 ` + "`target`" + ` 写验证请求的「方法 + 不带查询串的 URL」（如 ` + "`GET http://host.local/items`" + `）`
 }
 
-// Normalize 实现 repro.Kind：扁平形状包装 + assert 形状矫正 + request 与鉴别力校验。
+// Normalize 实现 repro.Kind：扁平形状包装 → assert 形状矫正（写得出的笔误在写入侧补全）→ 请求
+// 字段的写法约定 → 与复现门同一道解析（parseRecipe）。报错面向写配方的模型，一次说出全部问题。
 func (Kind) Normalize(fields map[string]json.RawMessage) (recipe, assert json.RawMessage, err error) {
 	switch {
 	case len(fields["recipe"]) > 0:
@@ -96,26 +98,25 @@ func (Kind) Normalize(fields map[string]json.RawMessage) (recipe, assert json.Ra
 	}
 	assert = fields["assert"]
 	if len(assert) == 0 {
-		return nil, nil, fmt.Errorf("repro 缺少 assert 字段。\n\n" +
-			"http 配方的 assert 可用字段: status_code, body_contains, body_not_contains, header_contains, header_not_contains, min_duration_ms")
+		return nil, nil, invalidRecipe("repro 缺少 assert 字段。%s", machinePredicates)
 	}
 	assert = coerceAssertShape(assert)
-	if err := validateRequestRecipe(recipe); err != nil {
+	if err := requireRequestFields(recipe); err != nil {
 		return nil, nil, err
 	}
-	if err := teachAssertDiscriminative(assert); err != nil {
+	// 与复现门同一出处：走到这里的配方机器跑不起来，就是这里报的这些问题。
+	if _, err := parseRecipe(recipe, assert); err != nil {
 		return nil, nil, err
 	}
 	return recipe, assert, nil
 }
 
-// coerceAssertShape 对 assert 做宽容形状矫正（LLM 输出形状不可靠，写入侧统一归一到
-// 复现通道期望的类型）：
-//   - body_contains/body_not_contains 传单个字符串时自动包装成单元素数组；
-//   - header_contains/header_not_contains 传数组（对象数组/字符串数组）时合并成 key→value map；
-//   - status_code/min_duration_ms 传数字字符串时转成数字。
-//
-// 矫正不了的形状原样透传（复现通道报错兜底）。
+// coerceAssertShape 对 assert 做宽容形状矫正（LLM 输出形状不可靠：写得出的笔误在写入侧补全，
+// 机器猜不出的一律不猜，留给 parseRecipe 报出该怎么写）：
+//   - body_contains / body_not_contains 传单个字符串时自动包装成单元素数组；
+//   - header_contains / header_not_contains 传数组或裸字符串时并成「头名 → 子串」的对象
+//     （见 coerceHeaderPredicate；有一个头条件认不出就不猜）；
+//   - status_code / min_duration_ms 传数字字符串时转成数字。
 func coerceAssertShape(assert json.RawMessage) json.RawMessage {
 	var raw map[string]json.RawMessage
 	if json.Unmarshal(assert, &raw) != nil {
@@ -135,14 +136,13 @@ func coerceAssertShape(assert json.RawMessage) json.RawMessage {
 		}
 	}
 
-	// 响应头谓词数组 → map（复现通道期望 key→value；形状放任会在通道侧解析失败，该观察
-	// 永远无法验证）
+	// 响应头谓词 → 对象（复现通道要的是「头名 → 子串」；形状放任下去，机器解析不了这份断言）
 	for _, field := range []string{"header_contains", "header_not_contains"} {
 		v, ok := raw[field]
-		if !ok || len(v) == 0 || !strings.HasPrefix(strings.TrimSpace(string(v)), "[") {
+		if !ok || len(v) == 0 {
 			continue
 		}
-		if m := mergeHeaderArray(v); m != nil {
+		if m := coerceHeaderPredicate(v); m != nil {
 			if b, err := json.Marshal(m); err == nil {
 				raw[field] = b
 				changed = true
@@ -175,52 +175,73 @@ func coerceAssertShape(assert json.RawMessage) json.RawMessage {
 	return b
 }
 
-// mergeHeaderArray 把响应头谓词的数组形状合并成 map：
-// [{"X-Foo":"a"},{"X-Bar":"b"}] / ["X-Foo: a","X-Bar=b","X-Baz"] → {"x-foo":"a","x-bar":"b","x-baz":""}。
-// 只写头名即子串为空（header_contains 要求头存在，header_not_contains 要求头不存在）。
-// 键统一小写（与复现通道 HTTP 头匹配口径一致）；无法辨认的元素跳过，一个都拆不出时
-// 返回 nil（原样透传，让复现通道报出真实形状）。
-func mergeHeaderArray(v json.RawMessage) map[string]string {
-	var elems []json.RawMessage
-	if json.Unmarshal(v, &elems) != nil {
-		return nil
-	}
-	merged := map[string]string{}
-	for _, e := range elems {
-		var obj map[string]json.RawMessage
-		var str string
-		switch {
-		case json.Unmarshal(e, &obj) == nil:
-			for k, rv := range obj {
-				var s string
-				if json.Unmarshal(rv, &s) == nil {
+// coerceHeaderPredicate 把响应头谓词矫正成「头名 → 子串」的对象，认三种写法：
+//   - 空数组：没有要约束的响应头（空对象）；
+//   - 数组：每个元素是一个头条件（对象、或字符串，见 headerEntry），合并；
+//   - 裸字符串：一个头条件。
+//
+// 有一个头条件认不出就返回 nil（原样透传，由 parseRecipe 报出正确的写法）——认不出不等于没有：
+// 把认不出的丢掉、只留下认得出的，这条断言就被悄悄改写了；只有值没有头名的数组若并成空对象，
+// 更是整条悄悄丢了。
+func coerceHeaderPredicate(v json.RawMessage) map[string]string {
+	trimmed := strings.TrimSpace(string(v))
+	switch {
+	case strings.HasPrefix(trimmed, "["):
+		var elems []json.RawMessage
+		if json.Unmarshal(v, &elems) != nil {
+			return nil
+		}
+		merged := make(map[string]string, len(elems))
+		for _, e := range elems {
+			var obj map[string]json.RawMessage
+			var str string
+			switch {
+			case json.Unmarshal(e, &obj) == nil:
+				for k, rv := range obj {
+					var s string
+					if json.Unmarshal(rv, &s) != nil {
+						return nil
+					}
 					merged[strings.ToLower(strings.TrimSpace(k))] = s
 				}
-			}
-		case json.Unmarshal(e, &str) == nil:
-			if k, val, ok := splitHeaderPair(str); ok {
+			case json.Unmarshal(e, &str) == nil:
+				k, val, ok := headerEntry(str)
+				if !ok {
+					return nil
+				}
 				merged[strings.ToLower(k)] = val
-			} else if name := strings.TrimSpace(str); isHeaderName(name) {
-				merged[strings.ToLower(name)] = ""
+			default:
+				return nil
 			}
 		}
+		return merged
+	case strings.HasPrefix(trimmed, `"`):
+		var str string
+		if json.Unmarshal(v, &str) != nil {
+			return nil
+		}
+		k, val, ok := headerEntry(str)
+		if !ok {
+			return nil
+		}
+		return map[string]string{strings.ToLower(k): val}
 	}
-	if len(merged) == 0 {
-		return nil
-	}
-	return merged
+	return nil
 }
 
-// splitHeaderPair 拆 "Key: value" / "Key=value" 头对。
-func splitHeaderPair(s string) (key, val string, ok bool) {
+// headerEntry 认一个字符串写的头条件：「头名: 子串」「头名=子串」，或只写头名——子串为空，
+// header_contains 据此要求该头存在、header_not_contains 要求该头不存在。认不出即不是头条件。
+func headerEntry(s string) (key, value string, ok bool) {
 	for _, sep := range []string{": ", ":", "="} {
 		if idx := strings.Index(s, sep); idx > 0 {
-			k := strings.TrimSpace(s[:idx])
-			v := strings.TrimSpace(s[idx+len(sep):])
+			k, v := strings.TrimSpace(s[:idx]), strings.TrimSpace(s[idx+len(sep):])
 			if k != "" && v != "" {
 				return k, v, true
 			}
 		}
+	}
+	if name := strings.TrimSpace(s); isHeaderName(name) {
+		return name, "", true
 	}
 	return "", "", false
 }
@@ -255,8 +276,9 @@ func isJSONInt(s string) bool {
 	return true
 }
 
-// validateRequestRecipe 校验 recipe：request 四字段齐全 + URL 绝对。
-func validateRequestRecipe(recipe json.RawMessage) error {
+// requireRequestFields 是请求的写法约定：验证请求的四个字段齐全（headers 可为 {}、body 可为 ""）。
+// 这只是约定，只在写入侧要求；请求合不合法由 parseRecipe 判定，与复现门同一出处。
+func requireRequestFields(recipe json.RawMessage) error {
 	var rc struct {
 		Request struct {
 			Method  string                 `json:"method"`
@@ -285,29 +307,6 @@ func validateRequestRecipe(recipe json.RawMessage) error {
 	if len(missing) > 0 {
 		return fmt.Errorf("recipe.request 缺少必需字段: %v\n\n"+
 			"request 必须四字段齐全（headers 可 {}、body 可 \"\"），url 须含 http:// 或 https://", missing)
-	}
-	if !strings.HasPrefix(req.URL, "http://") && !strings.HasPrefix(req.URL, "https://") {
-		return fmt.Errorf("url 必须是完整 URL（包含 http:// 或 https://），当前 %q", req.URL)
-	}
-	return nil
-}
-
-// teachAssertDiscriminative 断言鉴别力的早期反馈，与复现通道的 assertDiscriminative
-// 同一口径：只拒 body_contains 短子串（几乎必命中任意页面）。常规状态码等弱断言不在此
-// 拦——鉴别力由 LLM 评估者结合 baseline 差分与完整响应终判；在此报错只会让收割侧保留
-// 未矫正的原始配方，复现通道因形状错误直接判死，评估者反而看不到。
-func teachAssertDiscriminative(assert json.RawMessage) error {
-	var ac struct {
-		BodyContains []string `json:"body_contains"`
-	}
-	if err := json.Unmarshal(assert, &ac); err != nil {
-		return nil //nolint:nilerr // 结构留给复现通道判定，写入侧不做硬失败
-	}
-	for _, want := range ac.BodyContains {
-		if len(strings.TrimSpace(want)) < MinBodyContainsLen {
-			return fmt.Errorf("无鉴别力断言——body_contains 子串 %q 过短（几乎必命中任意页面）。\n\n"+
-				"断言应捕捉验证响应独有的特征：只在主张成立时才出现的完整内容片段", want)
-		}
 	}
 	return nil
 }

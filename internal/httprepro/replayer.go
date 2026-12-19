@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -20,81 +19,10 @@ import (
 	"github.com/V3teran/liusha/internal/sandbox"
 )
 
-// SelfContainedRequest 是自包含的完整 HTTP 请求（repro.request 的形状）。
-// 配方不引用 traffic_id——工具自发的流量（http_request 等）直接以完整请求
-// 形态进配方，可移植（可导出为 curl）、无外部状态依赖。
-type SelfContainedRequest struct {
-	Method  string            `json:"method"`
-	URL     string            `json:"url"`
-	Headers map[string]string `json:"headers"`
-	Body    string            `json:"body"`
-}
-
-// toSource 把自包含请求投影成 httpreplay.Source（headers key 统一小写）。
-func (r SelfContainedRequest) toSource() (httpreplay.Source, error) {
-	method := strings.ToUpper(strings.TrimSpace(r.Method))
-	if method == "" {
-		method = "GET"
-	}
-	if !strings.HasPrefix(r.URL, "http://") && !strings.HasPrefix(r.URL, "https://") {
-		return httpreplay.Source{}, invalidRecipe("url 必须是完整 URL（含 http:// 或 https://），当前 %q", r.URL)
-	}
-	if _, err := url.Parse(r.URL); err != nil {
-		return httpreplay.Source{}, invalidRecipe("url 解析失败: %v", err)
-	}
-	headers := make(map[string]string, len(r.Headers))
-	for k, v := range r.Headers {
-		headers[strings.ToLower(k)] = v
-	}
-	hdrJSON, err := json.Marshal(headers)
-	if err != nil {
-		return httpreplay.Source{}, fmt.Errorf("marshal headers: %w", err)
-	}
-	return httpreplay.Source{
-		Method:  method,
-		URL:     r.URL,
-		Headers: hdrJSON,
-		Body:    []byte(r.Body),
-	}, nil
-}
-
-// ReplayRecipe 是 http 配方的 recipe 段（evaluator.Claim.Repro 信封里的形状）。
-// 机器可判的坐实配方：完整验证请求 + 断言，可选对照请求做差分。
-// Resolve 准备请求已删除：它绕过审批门（Operations 没有对它的准备请求做审批比对），
-// 且多步主张本就应该用 steps 配方——http 配方专做单次独立 replay，不支持多步准备。
-type ReplayRecipe struct {
-	Request  SelfContainedRequest  `json:"request"`
-	Baseline *SelfContainedRequest `json:"baseline,omitempty"`
-	Assert   Assertion             `json:"assert"`
-}
-
-// Assertion 是坐实断言：全部满足才算复现坐实。至少要有一条谓词，
-// 否则是橡皮图章（空断言"确认"一切）——拒绝坐实。
-type Assertion struct {
-	StatusCode      *int     `json:"status_code,omitempty"`       // 响应码须等于此值
-	BodyContains    []string `json:"body_contains,omitempty"`     // 响应体须含全部子串
-	BodyNotContains []string `json:"body_not_contains,omitempty"` // 响应体须不含任一子串
-	// 响应头 key→子串：头须存在且含子串（子串为空即只要求头存在）。
-	HeaderContains map[string]string `json:"header_contains,omitempty"`
-	// 响应头 key→子串：头不存在，或存在但不含子串（子串为空即要求头不存在）——
-	// 缺失安全头、Cookie 缺 HttpOnly 这类配置弱点的证据。
-	HeaderNotContains map[string]string `json:"header_not_contains,omitempty"`
-	MinDurationMs     *int              `json:"min_duration_ms,omitempty"` // 响应耗时至少 N ms
-}
-
-func (a Assertion) empty() bool {
-	return a.StatusCode == nil && len(a.BodyContains) == 0 && len(a.BodyNotContains) == 0 &&
-		len(a.HeaderContains) == 0 && len(a.HeaderNotContains) == 0 && a.MinDurationMs == nil
-}
-
-// invalidRecipe 包装确定性配方缺陷（形状不对、缺字段）：重放必然同样失败，复现门据
-// evaluator.ErrInvalidRecipe 快速终局出圈。
-func invalidRecipe(format string, args ...any) error {
-	return fmt.Errorf("%w: "+format, append([]any{evaluator.ErrInvalidRecipe}, args...)...)
-}
-
 // Replayer 是 http 配方的机器复现通道（evaluator.Replayer）：确定性重发配方里的完整
 // HTTP 请求并按断言采证。不依赖任何流量存储——配方自包含（工具自发流量同样可复现）。
+// 只做单次独立重放、不带准备步骤：准备请求绕得过审批门（Operations 只列出要重放的请求），
+// 多步主张用 steps 配方。
 type Replayer struct {
 	client *http.Client        // 发请求的客户端：出口由它决定（runner 给的是经沙盒出去的，sandbox.Egress）
 	creds  credential.Provider // 可选：按 host 注入会话上下文（配方缺 Cookie 时补全）
@@ -284,16 +212,13 @@ func (r *Replayer) Operations(envelope json.RawMessage) ([]registry.Operation, e
 	if err := json.Unmarshal(envelope, &env); err != nil {
 		return nil, invalidRecipe("解析配方信封失败: %v", err)
 	}
-	var core struct {
-		Request  SelfContainedRequest  `json:"request"`
-		Baseline *SelfContainedRequest `json:"baseline"`
+	request, baseline, err := decodeRecipe(env.Recipe)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(env.Recipe, &core); err != nil {
-		return nil, invalidRecipe("解析 recipe 失败: %v", err)
-	}
-	reqs := []SelfContainedRequest{core.Request}
-	if core.Baseline != nil {
-		reqs = append([]SelfContainedRequest{*core.Baseline}, reqs...)
+	reqs := []SelfContainedRequest{request}
+	if baseline != nil {
+		reqs = append([]SelfContainedRequest{*baseline}, reqs...)
 	}
 	ops := make([]registry.Operation, len(reqs))
 	for i, q := range reqs {
@@ -477,7 +402,7 @@ func replaceSessionHeaders(recipe json.RawMessage, headers map[string]string, ho
 	return out
 }
 
-// replayEnvelope 信封化 http 配方并重放：结构校验 → 首轮重放 →
+// replayEnvelope 解析 http 配方并重放（解析与写入侧同一出处，见 parseRecipe）：首轮重放 →
 // 认证弹跳时按池凭据刷新会话重试（会话新鲜度守卫）。
 //
 // 守卫动因：配方是执行时刻的冻结快照，内嵌的会话材料（PHPSESSID 等）在
@@ -487,26 +412,12 @@ func replaceSessionHeaders(recipe json.RawMessage, headers map[string]string, ho
 // 证据返回，都不全过则交出命中最多的那一轮（并列时换过会话的优先），全部尝试记入
 // 证据链（评估者可分辨环境失效与主张不成立）。
 func (r *Replayer) replayEnvelope(ctx context.Context, env repro.Envelope) (evaluator.Result, error) {
-	if len(env.Recipe) == 0 {
-		return evaluator.Result{}, invalidRecipe("recipe 为空（需 {\"request\": {...}, \"baseline\": {...}?}）")
-	}
-	var core struct {
-		Request  SelfContainedRequest  `json:"request"`
-		Baseline *SelfContainedRequest `json:"baseline"`
-	}
-	if err := json.Unmarshal(env.Recipe, &core); err != nil {
-		return evaluator.Result{}, invalidRecipe("解析 recipe 失败: %v", err)
-	}
-	var assert Assertion
-	if len(env.Assert) == 0 {
-		return evaluator.Result{}, invalidRecipe("assert 为空，无坐实谓词（至少给一条 status_code/body_contains/body_not_contains/header_contains/header_not_contains/min_duration_ms）")
-	}
-	if err := json.Unmarshal(env.Assert, &assert); err != nil {
-		return evaluator.Result{}, invalidRecipe("解析 assert 失败: %v", err)
+	recipe, err := parseRecipe(env.Recipe, env.Assert)
+	if err != nil {
+		return evaluator.Result{}, err
 	}
 
 	// 首轮重放（补缺后的配方原样）
-	recipe := ReplayRecipe{Request: core.Request, Baseline: core.Baseline, Assert: assert}
 	ev, lastRes, err := r.replayOnce(ctx, recipe)
 	if err != nil {
 		return evaluator.Result{}, err
@@ -520,18 +431,13 @@ func (r *Replayer) replayEnvelope(ctx context.Context, env repro.Envelope) (eval
 		best, bestIsFirst := ev, true
 		var attempts []sessionRefreshAttempt
 		for _, cand := range r.sessionRefreshCandidates(ctx) {
-			refreshedRaw := replaceSessionHeaders(env.Recipe, cand.headers, r.host)
-			var refreshedCore struct {
-				Request  SelfContainedRequest  `json:"request"`
-				Baseline *SelfContainedRequest `json:"baseline"`
-			}
-			if json.Unmarshal(refreshedRaw, &refreshedCore) != nil {
+			// 换过会话头的配方照样过同一道解析（必然成立：换的是已解析得开的请求里的会话头）。
+			refreshed, rErr := parseRecipe(replaceSessionHeaders(env.Recipe, cand.headers, r.host), env.Assert)
+			if rErr != nil {
 				continue
 			}
 			attempt := sessionRefreshAttempt{Source: cand.label}
-			ev2, _, err2 := r.replayOnce(ctx, ReplayRecipe{
-				Request: refreshedCore.Request, Baseline: refreshedCore.Baseline, Assert: assert,
-			})
+			ev2, _, err2 := r.replayOnce(ctx, refreshed)
 			if err2 != nil {
 				attempt.Note = err2.Error()
 				attempts = append(attempts, attempt)
@@ -563,37 +469,11 @@ func marshalEvidence(ev replayEvidence, durMs int64) (evaluator.Result, error) {
 	return evaluator.Result{Evidence: evJSON, DurationMs: durMs}, nil
 }
 
-// assertDiscriminative 闸门鉴别力守卫（假阳性第一道机器防线）：
-//   - body_contains 每个子串须 ≥ MinBodyContainsLen 个字符（修剪后按字节计）
-//
-// 自指与「无 baseline 须有强谓词」不在机器侧判定，交 LLM 评估者终判；写入侧
-// （Kind.Normalize）与本守卫同一口径。
-func assertDiscriminative(a Assertion) error {
-	for _, want := range a.BodyContains {
-		if len(strings.TrimSpace(want)) < MinBodyContainsLen {
-			return fmt.Errorf("%w: body_contains 子串 %q 短于 %d 字符（几乎必命中任意页面）。断言应捕捉验证响应独有的特征：只在主张成立时才出现的完整内容片段", evaluator.ErrAssertNotDiscriminative, want, MinBodyContainsLen)
-		}
-	}
-	return nil
-}
-
-// replayOnce 单轮机器复放：结构校验 → 鉴别力守卫
-// → baseline 差分对照 → 验证请求重发 → 采证。返回证据与验证响应（供调用方
-// 做认证弹跳检测）。机器不产出坐实结论——语义判定权在 LLM 评估者。
-func (r *Replayer) replayOnce(ctx context.Context, recipe ReplayRecipe) (replayEvidence, httpreplay.Result, error) {
+// replayOnce 单轮机器复放：对照请求的差分 → 验证请求重发 → 按断言采证。配方在进来之前已经
+// 解析得开（parseRecipe），这里只有发请求与判定。返回证据与验证响应（供调用方做认证弹跳检测）。
+// 机器不产出坐实结论——语义判定权在 LLM 评估者。
+func (r *Replayer) replayOnce(ctx context.Context, recipe parsedRecipe) (replayEvidence, httpreplay.Result, error) {
 	var ev replayEvidence
-	// 空断言不可坐实：机器无从判定即无法晋升（拒绝橡皮图章）。
-	if recipe.Assert.empty() {
-		return ev, httpreplay.Result{}, invalidRecipe("assert 为空，无坐实谓词（至少给一条 status_code/body_contains/body_not_contains/header_contains/header_not_contains/min_duration_ms）")
-	}
-	// 结构先行（request 形状），语义随后（断言鉴别力）——错误信息指向首个真问题。
-	requestSrc, err := recipe.Request.toSource()
-	if err != nil {
-		return ev, httpreplay.Result{}, fmt.Errorf("http 复现: request 非法——%w", err)
-	}
-	if dErr := assertDiscriminative(recipe.Assert); dErr != nil {
-		return ev, httpreplay.Result{}, fmt.Errorf("http 复现: %w", dErr)
-	}
 
 	// 差分复现（业界基线对照法）：配方提供 baseline 时先放良性基线——
 	// 断言在基线上也全命中 = 断言无鉴别力。机器护栏不在此提前证伪
@@ -601,12 +481,8 @@ func (r *Replayer) replayOnce(ctx context.Context, recipe ReplayRecipe) (replayE
 	var baseline *httpreplay.Result
 	var baseDur int64
 	if recipe.Baseline != nil {
-		baseSrc, bErr := recipe.Baseline.toSource()
-		if bErr != nil {
-			return ev, httpreplay.Result{}, fmt.Errorf("http 复现: baseline 非法——%w", bErr)
-		}
 		baseStart := time.Now()
-		bres, bErr := httpreplay.Replay(ctx, r.client, baseSrc)
+		bres, bErr := httpreplay.Replay(ctx, r.client, *recipe.Baseline)
 		baseDur = time.Since(baseStart).Milliseconds()
 		if bErr != nil {
 			return ev, httpreplay.Result{}, fmt.Errorf("http 复现: 基线重放失败: %w", bErr)
@@ -616,7 +492,7 @@ func (r *Replayer) replayOnce(ctx context.Context, recipe ReplayRecipe) (replayE
 
 	// 验证请求：配方 request 原样重发。
 	start := time.Now()
-	res, err := httpreplay.Replay(ctx, r.client, requestSrc)
+	res, err := httpreplay.Replay(ctx, r.client, recipe.Request)
 	dur := time.Since(start).Milliseconds()
 	if err != nil {
 		return ev, httpreplay.Result{}, fmt.Errorf("http 复现: 重发失败: %w", err)

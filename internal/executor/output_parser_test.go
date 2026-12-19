@@ -16,9 +16,15 @@ import (
 
 const outputJSON = `{"status":"completed","summary":"登录成功并建立了会话","observations":[{"category":"access","statement":"admin/password 可登录"}]}`
 
-// 终稿里取得到输出 JSON 就算验收通过：裸 JSON、json 围栏、说明文字前后夹着 JSON 都认——
+// 验收用的引擎：配方形状只有内置的 steps（验收与配方形状无关的部分用它）。
+func stepsEngine() *Engine {
+	return NewEngine(EngineConfig{Logger: zerolog.Nop()})
+}
+
+// 终稿里取得到输出 JSON，这一关就算过：裸 JSON、json 围栏、说明文字前后夹着 JSON 都认——
 // 模型在 JSON 外写的说明不是不合格。取不到带 status 的 JSON（纯散文、别的 JSON）才不通过。
-func TestOutputCheck(t *testing.T) {
+func TestFinalAnswerCheck_OutputJSON(t *testing.T) {
+	e := stepsEngine()
 	for name, answer := range map[string]string{
 		"裸 JSON":      outputJSON,
 		"json 围栏":     "```json\n" + outputJSON + "\n```",
@@ -26,7 +32,7 @@ func TestOutputCheck(t *testing.T) {
 		"说明 + 裸 JSON": "执行完毕，结果如下：\n" + outputJSON + "\n以上。",
 		"字符串里有裸反斜杠":   "```json\n" + strings.Replace(outputJSON, "登录成功并建立了会话", "读了 C:\\www\\config", 1) + "\n```",
 	} {
-		assert.NoError(t, outputCheck(answer), name)
+		assert.NoError(t, e.finalAnswerCheck(answer), name)
 	}
 	for name, answer := range map[string]string{
 		"纯散文":      "验证完成，四个路径都是 404。",
@@ -35,7 +41,7 @@ func TestOutputCheck(t *testing.T) {
 		"缺 status": `{"summary":"没有状态","observations":[]}`,
 		"围栏外才有括号":  "输出形如 {\"a\":1} 的对象。",
 	} {
-		assert.Error(t, outputCheck(answer), name)
+		assert.Error(t, e.finalAnswerCheck(answer), name)
 	}
 }
 
@@ -95,7 +101,7 @@ func finalAnswerConfig(provider llm.Provider) *runtime.ReActConfig {
 		SystemPrompt:       "章程与契约",
 		LLMProvider:        provider,
 		MaxIterations:      5,
-		OutputCheck:        outputCheck,
+		OutputCheck:        stepsEngine().finalAnswerCheck,
 		OutputFormatPrompt: "你刚才完成了动作的执行，现在需要按输出契约输出终稿。",
 		OutputFormatSchema: "契约",
 	}
