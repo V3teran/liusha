@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.22.1](https://github.com/V3teran/liusha/compare/v0.22.0...v0.22.1) (2026-12-19)
+
+
+### 新功能
+
+* **exploration:** 更正过时的事实，记下经验的采用，规划者看着预算收口 ([d6b22b0](https://github.com/V3teran/liusha/commit/d6b22b017f896aba23774a1d7249aedb34c4792c))
+
+
+### 问题修复
+
+* **exploration:** 机器跑不了的复现配方当场退回重写，不再事后被判死 ([93e6433](https://github.com/V3teran/liusha/commit/93e64333fe9f53a5321dbc28f153a19594d37d13))
+* **llm:** 结论前引用了响应原文时，判定与观察不再被白白重写 ([ac7fb75](https://github.com/V3teran/liusha/commit/ac7fb75b938da544ded4ecad229ce067d54f8deb))
+* **ui:** 模型池移除成员后顺位自动补位，不再留下空的顺位 ([0bc1fce](https://github.com/V3teran/liusha/commit/0bc1fce995195689b29a8e2a453ba38750612749))
+
 ## [0.22.0](https://github.com/V3teran/liusha/compare/v0.21.1...v0.22.0) (2026-12-15)
 
 这一版重做了「一个部署怎么用模型、怎么干活、怎么扩容」：每个角色一张模型池，沙盒成池，runner 与 api 可以起多份。另有操作审计补齐、界面第二轮整理，并修掉一处会把已存密钥发往别处的隐患。
