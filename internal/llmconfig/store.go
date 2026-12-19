@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -164,29 +165,22 @@ func (s *Store) ListPoolMembers(ctx context.Context) ([]PoolMember, error) {
 }
 
 // SetPool 用一个角色的完整成员表替换它的池：删旧插新在同一个事务里，要么整份生效要么都不改。
-// 空成员表即清空该角色的池（运行期落缺省池）。顺位与重复成员的校验在这里做（HTTP 写入与
-// 脚本调用同一口径）：顺位须 ≥ 1，同一角色里一个 provider 只能出现一次。
+// 空成员表即清空该角色的池（运行期落缺省池）。成员表的校验在这里做（HTTP 写入与脚本调用同一
+// 口径），见 validatePoolMembers。
 func (s *Store) SetPool(ctx context.Context, role string, members []PoolMemberParams) ([]PoolMember, error) {
 	if !fwllm.CallRole(role).Valid() {
 		return nil, invalidf("非法角色 %q（应为 %s 或 default）", role, roleNames())
 	}
-	seen := make(map[string]bool, len(members))
-	for _, m := range members {
-		if m.Tier < 1 {
-			return nil, invalidf("provider %q 的顺位必须从 1 开始", m.ProviderCode)
-		}
-		if seen[m.ProviderCode] {
-			return nil, invalidf("provider %q 在同一个池里出现了两次", m.ProviderCode)
-		}
-		seen[m.ProviderCode] = true
+	if err := validatePoolMembers(members); err != nil {
+		return nil, err
 	}
 	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "DELETE FROM llm_pool_member WHERE role=$1", role); err != nil {
 			return err
 		}
 		for _, m := range members {
-			if _, err := tx.Exec(ctx,
-				"INSERT INTO llm_pool_member (role, provider_code, tier) VALUES ($1,$2,$3)",
+			if _, err := tx.Exec(
+				ctx, "INSERT INTO llm_pool_member (role, provider_code, tier) VALUES ($1,$2,$3)",
 				role, m.ProviderCode, m.Tier); err != nil {
 				return err
 			}
@@ -196,6 +190,29 @@ func (s *Store) SetPool(ctx context.Context, role string, members []PoolMemberPa
 		return nil, fmt.Errorf("set pool %q: %w", role, err)
 	}
 	return s.poolMembers(ctx, role)
+}
+
+// validatePoolMembers 核对一份成员表能不能成为一个角色的池：同一角色里一个 provider 只出现一次；
+// 顺位从 1 起连续。顺位是完整的次序——取模型只看谁顺位小，中间的空档没有含义，却会在池页面上
+// 多出一个配不了的「顺位」：移走一名成员后，后面的要往前补上再交上来。
+func validatePoolMembers(members []PoolMemberParams) error {
+	seen := make(map[string]bool, len(members))
+	tiers := make([]int, 0, len(members))
+	for _, m := range members {
+		if seen[m.ProviderCode] {
+			return invalidf("provider %q 在同一个池里出现了两次", m.ProviderCode)
+		}
+		seen[m.ProviderCode] = true
+		tiers = append(tiers, m.Tier)
+	}
+	slices.Sort(tiers)
+	tiers = slices.Compact(tiers)
+	for i, tier := range tiers {
+		if tier != i+1 {
+			return invalidf("顺位须从 1 起连续，得到 %v", tiers)
+		}
+	}
+	return nil
 }
 
 // ClearPool 清空一个角色的池（此后该角色落缺省池），返回被清掉的成员。幂等：池本来为空也成功，

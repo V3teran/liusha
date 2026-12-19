@@ -4,6 +4,7 @@ import { errorText } from '@/api/client'
 import type { ProviderConfig, ModelPool, PoolMemberConfig } from '@/api/types'
 import { ROLE_DEFAULT } from '@/api/types'
 import { useProviders, usePools, useSavePool } from './useModelQueries'
+import { addPoolMember, groupByTier, movePoolMember, removePoolMember, sendPoolMemberToBack } from './poolOrder'
 import { Select } from '@/components/ui/Select'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
@@ -13,7 +14,9 @@ import { LoadingState } from '@/components/ui/LoadingState'
 // 额度窗口里）；「忙」不算不可用，忙就排队。
 //
 // 一次整份替换一个角色的池（PUT /models/pools/:role）：顺位表达的是一份完整次序，逐行增删会
-// 让「谁在前」在两次写之间出现空洞。乐观更新在 useModelQueries 的 mutation 层。
+// 让「谁在前」在两次写之间出现空洞。池里的每个操作（移除、提前一档、推后一档、放到最后一档、
+// 加成员）都在 poolOrder 里按顺位分组算出整份新成员表：顺位从 1 起连续，移走一名成员后后面的
+// 往前补上，不留空档。乐观更新在 useModelQueries 的 mutation 层。
 //
 // 缺省池那一行是「角色没配自己的池时用它」——只配它一份，所有角色都能用。
 
@@ -126,38 +129,19 @@ function PoolRow({
   const members = pool?.members ?? []
   const byCode = useMemo(() => new Map(providers.map((p) => [p.code, p])), [providers])
 
-  // 顺位分组：groups[i] 是顺位 i+1 的成员。
-  const groups = useMemo(() => {
-    const max = members.reduce((n, m) => Math.max(n, m.tier), 0)
-    const out: PoolMemberConfig[][] = Array.from({ length: max }, () => [])
-    for (const m of members) out[m.tier - 1]?.push(m)
-    return out
-  }, [members])
+  // 顺位分组：groups[i] 是顺位 i+1 的成员；从 1 起连续，没有空的顺位。
+  const groups = useMemo(() => groupByTier(members), [members])
 
   const commit = (next: PoolMemberConfig[]) => onSave(next)
-
-  const removeMember = (code: string) => commit(members.filter((m) => m.provider_code !== code))
+  // 每个操作都从当前成员表算出整份新表再提交。
+  const edit = (apply: (current: PoolMemberConfig[], code: string) => PoolMemberConfig[]) => (code: string) =>
+    commit(apply(members, code))
+  const removeMember = edit(removePoolMember)
+  const moveUp = edit((current, code) => movePoolMember(current, code, -1))
+  const moveDown = edit((current, code) => movePoolMember(current, code, 1))
+  const sendToBack = edit(sendPoolMemberToBack)
   const addMember = (code: string) => {
-    if (!code || members.some((m) => m.provider_code === code)) return
-    // 新成员落在最后一位顺位：加进来先是备份，往上挪由人决定。
-    const tier = groups.length + 1
-    commit([...members, { provider_code: code, tier }])
-  }
-  const moveUp = (code: string) => {
-    const m = members.find((x) => x.provider_code === code)
-    if (!m || m.tier <= 1) return
-    // 与上一顺位的整组互换顺位（同组内换次序没有意义：同一顺位是并行的）。
-    commit(members.map((x) => (x.tier === m.tier - 1 ? { ...x, tier: m.tier } : x)))
-  }
-  const moveDown = (code: string) => {
-    const m = members.find((x) => x.provider_code === code)
-    if (!m || m.tier >= groups.length) return
-    commit(members.map((x) => (x.tier === m.tier + 1 ? { ...x, tier: m.tier } : x)))
-  }
-  const newTier = (code: string) => {
-    const m = members.find((x) => x.provider_code === code)
-    if (!m) return
-    commit([...members.filter((x) => x.provider_code !== code), { provider_code: code, tier: groups.length + 1 }])
+    if (code) commit(addPoolMember(members, code))
   }
 
   const available = providers.filter((p) => !members.some((m) => m.provider_code === p.code))
@@ -193,7 +177,7 @@ function PoolRow({
                     onRemove={() => removeMember(m.provider_code)}
                     onMoveUp={i > 0 ? () => moveUp(m.provider_code) : undefined}
                     onMoveDown={i < groups.length - 1 ? () => moveDown(m.provider_code) : undefined}
-                    onSendToBack={i < groups.length - 1 ? () => newTier(m.provider_code) : undefined}
+                    onSendToBack={i < groups.length - 1 ? () => sendToBack(m.provider_code) : undefined}
                   />
                 )
               })}
@@ -230,7 +214,7 @@ function PoolRow({
 }
 
 // 成员胶囊：名称 + 状态告警 + 四个动作（提前一档 / 放到最后 / 推后一档 / 移除）。
-// 上移就是把这一组与上一组互换顺位——顺位是组，不是单个成员的名次。
+// 提前、推后都是这一组与相邻的一组互换顺位——顺位是组，不是单个成员的名次。
 const CHIP_ACTION =
   'flex h-5 w-5 items-center justify-center rounded text-text-tertiary transition-colors hover:bg-surface-2 hover:text-text'
 

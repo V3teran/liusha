@@ -433,7 +433,7 @@ type poolMemberBody struct {
 
 // savePoolHandler 处理 PUT /models/pools/:role：一个角色的池整份原子替换——顺位是同一角色内的
 // 次序，逐行增删会让「谁在前」在两次写之间出现空洞，整份替换没有这个问题。
-// 角色不在词表内 → 400；provider 不存在 → 409（外键）。
+// 角色不在词表内、成员重复、顺位不是从 1 起连续 → 400；provider 不存在 → 409（外键）。
 func savePoolHandler(api ModelAPI, aud OpAudit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		role := c.Param("role")
