@@ -80,6 +80,9 @@ func (s *Store) nodeToGraphNode(node Node) *core.GraphNode {
 	if node.LeadClosed != nil {
 		graphNode.Metadata[metaLeadClosed] = typedToMetadata(node.LeadClosed)
 	}
+	if node.FactCorrected != nil {
+		graphNode.Metadata[metaFactCorrected] = typedToMetadata(node.FactCorrected)
+	}
 	if node.DirectionClosed != nil {
 		graphNode.Metadata[metaDirectionClosed] = typedToMetadata(node.DirectionClosed)
 	}

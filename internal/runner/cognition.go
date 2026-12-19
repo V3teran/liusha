@@ -154,6 +154,8 @@ func (h *Handler) runCognition(
 			ToolOutputWindowBytes:  rt.ToolOutputWindowBytes,
 		},
 		RunActivity: h.Heartbeats,
+		// 规划者在动作上写下用到了哪条知识：记进知识库，动作了结后落定这条知识被采用得做没做成
+		RecordAdoption: adoptionRecorder(h.Corpus),
 
 		Conversations:  h.Conversations,
 		EventPublisher: h.EventPublisher,
@@ -242,6 +244,14 @@ func graphReader(g *explorationgraph.Store) tools.GraphReader {
 		return nil
 	}
 	return g
+}
+
+// adoptionRecorder 把「动作用到了哪条知识」接到知识库；没有装配知识库时为 nil（规划者就不记）。
+func adoptionRecorder(kb *corpus.Service) func(ctx context.Context, taskID, actionID, entryCode string) error {
+	if kb == nil {
+		return nil
+	}
+	return kb.Adopt
 }
 
 // corpusScope 是任务检索知识库的可见范围：任务场景的知识与通用知识；无场景的任务只见通用知识。

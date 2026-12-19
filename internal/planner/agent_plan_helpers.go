@@ -28,6 +28,7 @@ func (a *Agent) generateNewActions(ctx context.Context) (PlanOutcome, error) {
 	outcome, err := a.planner.Plan(ctx, a.graph, a.taskID, PlanRequest{
 		FunctionTools: a.functionTools,
 		Objections:    a.reviews.objections(),
+		ActionBudget:  a.actionBudget,
 	})
 	if err != nil {
 		return PlanOutcome{}, fmt.Errorf("plan: %w", err)

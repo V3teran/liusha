@@ -33,6 +33,12 @@ func verification(s explorationgraph.VerificationStatus) *explorationgraph.Verif
 	return &s
 }
 
+// factNode 造一条事实观察：没有验证状态，带类别与陈述。
+func factNode(category explorationgraph.ObservationCategory, statement string) explorationgraph.Node {
+	content, _ := json.Marshal(map[string]string{"category": string(category), "statement": statement})
+	return explorationgraph.Node{TaskID: revisionTask, Kind: core.KindObservation, Content: content, SourceType: explorationgraph.SourceExecutor}
+}
+
 // 已证伪的假设无论因何出圈（评估者证伪、机器护栏、验证重试耗尽）都进规划视野，并带上原因：
 // 规划器据原因决定换配方还是放弃。没被检验就出圈的进「无定论」，不混进证伪。待验证与已坐实的
 // 假设不在其列。
@@ -130,7 +136,7 @@ func TestGatherContext_FactsGroupedByCategory(t *testing.T) {
 
 	planCtx, err := (&Engine{}).gatherContext(context.Background(), store, revisionTask)
 	require.NoError(t, err)
-	section := buildFactsSection(planCtx.Facts)
+	section := buildFactsSection(planCtx)
 
 	order := []string{"存在 /admin 页面", "目标为 nginx 1.18", "登录接口 /login 用表单认证", "搜索参数原样回显", "执行总结：完成"}
 	last := -1
@@ -184,7 +190,7 @@ func TestGatherContext_Leads(t *testing.T) {
 	// 线索仍是事实，四条都进 Facts（线索是事实的一个侧面，不替代事实基底）
 	statements := map[string]bool{}
 	for _, f := range planCtx.Facts {
-		statements[f.Statement] = true
+		statements[f.Statement()] = true
 	}
 	for _, want := range []string{"管理入口未鉴权可达", "参数回显了输入", "旧版本提示", "目标为 nginx"} {
 		assert.True(t, statements[want], "事实 %q 应仍在 Facts 里", want)

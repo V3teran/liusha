@@ -186,14 +186,21 @@ func (r *Replayer) injectSessionContext(ctx context.Context, recipe json.RawMess
 		if headers == nil {
 			headers = map[string]string{}
 		}
+		// 配方显式带的凭证优先：按小写比（extra 的键已是小写，配方里的键大小写由模型定——库里 229 条
+		// http 配方里带会话头的 89 条都写作 Cookie）。此前按原样查，配方写作 Cookie 时查不到，池里的
+		// 会话被另加成一个只差大小写的键，发请求时统一转小写、谁生效看 map 的遍历顺序：配方指定
+		// 的身份可能被池里的身份顶掉（如以低权限身份验证的越权主张，换成了管理员会话重放）。
+		present := make(map[string]bool, len(headers))
+		for k := range headers {
+			present[strings.ToLower(k)] = true
+		}
 		changed := false
 		for k, v := range extra {
-			lk := strings.ToLower(k)
-			if _, exists := headers[lk]; exists {
-				continue // 配方显式带的凭证优先
+			if present[k] {
+				continue
 			}
 			// 无 Cookie 头且凭据是 Cookie 型整段时直接放 Cookie 键
-			headers[lk] = v
+			headers[k] = v
 			changed = true
 		}
 		if !changed {
@@ -259,7 +266,9 @@ type replayEvidence struct {
 	RespHeaders     map[string]string `json:"response_headers"`
 	RespBodyLen     int               `json:"response_body_len"`
 	RespBodySnip    string            `json:"response_body_snippet"`
-	AssertPassed    bool              `json:"assert_passed"`
+	AssertPassed    bool              `json:"assert_passed"`  // 全部谓词通过
+	AssertHit       int               `json:"assert_hit"`     // 通过的谓词条数
+	AssertTotal     int               `json:"assert_total"`   // 谓词总条数
 	AssertReasons   []string          `json:"assert_reasons"` // 每条谓词的判定（通过/失败原因）
 	// SessionRefresh 记录认证弹跳触发的池凭据替换重试（首轮无弹跳则为空）。
 	SessionRefresh []sessionRefreshAttempt `json:"session_refresh,omitempty"`
@@ -474,8 +483,9 @@ func replaceSessionHeaders(recipe json.RawMessage, headers map[string]string, ho
 // 守卫动因：配方是执行时刻的冻结快照，内嵌的会话材料（PHPSESSID 等）在
 // 验证时刻可能已被服务端轮换失效——「配方显式头优先」的补缺策略会让过期
 // 凭据赢过池内新鲜会话，重放弹回登录页、真实主张被误证伪。首轮证据若呈
-// 认证弹跳形态，依次用池内身份替换会话头重放；任一轮断言通过即以该轮
-// 证据返回，全部尝试记入证据链（评估者可分辨环境失效与主张不成立）。
+// 认证弹跳形态，依次用池内身份替换会话头重放；任一轮断言全部通过即以该轮
+// 证据返回，都不全过则交出命中最多的那一轮（并列时换过会话的优先），全部尝试记入
+// 证据链（评估者可分辨环境失效与主张不成立）。
 func (r *Replayer) replayEnvelope(ctx context.Context, env repro.Envelope) (evaluator.Result, error) {
 	if len(env.Recipe) == 0 {
 		return evaluator.Result{}, invalidRecipe("recipe 为空（需 {\"request\": {...}, \"baseline\": {...}?}）")
@@ -504,6 +514,11 @@ func (r *Replayer) replayEnvelope(ctx context.Context, env repro.Envelope) (eval
 
 	// 会话新鲜度守卫：断言失败 + 认证弹跳 → 池凭据替换重试。
 	if !ev.AssertPassed && authBounced(lastRes) {
+		// 没有一轮全过时交出命中最多的那一轮，并列时换过会话的优先，每一轮都记进证据链。首轮是弹回的
+		// 登录页，断言自然一条都不命中；换上新会话后命中了一部分的，护栏与评估者要看的是这一轮
+		// ——总交首轮，等于让登录页替后面的轮次说话，真实主张照旧被按「证据没拿到」证伪。
+		best, bestIsFirst := ev, true
+		var attempts []sessionRefreshAttempt
 		for _, cand := range r.sessionRefreshCandidates(ctx) {
 			refreshedRaw := replaceSessionHeaders(env.Recipe, cand.headers, r.host)
 			var refreshedCore struct {
@@ -519,17 +534,21 @@ func (r *Replayer) replayEnvelope(ctx context.Context, env repro.Envelope) (eval
 			})
 			if err2 != nil {
 				attempt.Note = err2.Error()
-				ev.SessionRefresh = append(ev.SessionRefresh, attempt)
+				attempts = append(attempts, attempt)
 				continue
 			}
-			attempt.StatusCode = ev2.StatusCode
-			attempt.AssertPassed = ev2.AssertPassed
-			ev.SessionRefresh = append(ev.SessionRefresh, attempt)
+			attempt.StatusCode, attempt.AssertPassed = ev2.StatusCode, ev2.AssertPassed
+			attempts = append(attempts, attempt)
 			if ev2.AssertPassed {
-				ev2.SessionRefresh = ev.SessionRefresh
+				ev2.SessionRefresh = attempts
 				return marshalEvidence(ev2, ev2.DurationMs)
 			}
+			if ev2.AssertHit > best.AssertHit || (bestIsFirst && ev2.AssertHit == best.AssertHit) {
+				best, bestIsFirst = ev2, false
+			}
 		}
+		best.SessionRefresh = attempts
+		return marshalEvidence(best, best.DurationMs)
 	}
 
 	return marshalEvidence(ev, ev.DurationMs)
@@ -605,7 +624,7 @@ func (r *Replayer) replayOnce(ctx context.Context, recipe ReplayRecipe) (replayE
 
 	// assert 命中明细：executor 声明预期的核验（参考信息——机器不产出坐实结论，
 	// 语义判定权在 LLM 评估者；断言全命中也仅说明"声称的特征出现了"）。
-	assertPassed, assertReasons := recipe.Assert.eval(res, dur)
+	verdict := recipe.Assert.eval(res, dur)
 	ev = replayEvidence{
 		Method:        res.Method,
 		URL:           res.URL,
@@ -615,8 +634,10 @@ func (r *Replayer) replayOnce(ctx context.Context, recipe ReplayRecipe) (replayE
 		RespHeaders:   res.ResponseHeaders,
 		RespBodyLen:   len(res.ResponseBody),
 		RespBodySnip:  snippet(res.ResponseBody, evidenceBodySnip),
-		AssertPassed:  assertPassed,
-		AssertReasons: assertReasons,
+		AssertPassed:  verdict.Passed,
+		AssertHit:     verdict.Hit,
+		AssertTotal:   verdict.Total,
+		AssertReasons: verdict.Reasons,
 	}
 	if baseline != nil {
 		ev.BaselineStatus = baseline.StatusCode
@@ -627,80 +648,90 @@ func (r *Replayer) replayOnce(ctx context.Context, recipe ReplayRecipe) (replayE
 	return ev, res, nil
 }
 
-// eval 按断言逐条判定重发结果；全部通过才坐实。返回每条谓词的判定明细供证据链。
-func (a Assertion) eval(res httpreplay.Result, durationMs int64) (bool, []string) {
-	var reasons []string
-	passed := true
+// assertVerdict 是断言对一次响应的逐条判定。Passed 说明配方声称的特征是否全部出现；命中几条
+// 供复现门区分「一条都没命中」与「命中了一部分」——后者交给评估者判断命中的是不是主张成立的
+// 证据，机器不下结论。
+type assertVerdict struct {
+	Passed  bool     // 全部谓词通过
+	Hit     int      // 通过的谓词条数
+	Total   int      // 谓词总条数（至少一条：空断言在重放之前就被拒）
+	Reasons []string // 每条谓词的判定（通过 / 失败原因），给人与评估者看
+}
+
+// eval 按断言逐条判定重发结果：全部通过才成立，每条谓词的判定明细进证据链。
+func (a Assertion) eval(res httpreplay.Result, durationMs int64) assertVerdict {
+	v := assertVerdict{}
+	hit := func(format string, args ...any) {
+		v.Hit++
+		v.Total++
+		v.Reasons = append(v.Reasons, fmt.Sprintf(format, args...))
+	}
+	miss := func(format string, args ...any) {
+		v.Total++
+		v.Reasons = append(v.Reasons, fmt.Sprintf(format, args...))
+	}
 
 	if a.StatusCode != nil {
 		if res.StatusCode == *a.StatusCode {
-			reasons = append(reasons, fmt.Sprintf("status_code=%d ✓", res.StatusCode))
+			hit("status_code=%d ✓", res.StatusCode)
 		} else {
-			passed = false
-			reasons = append(reasons, fmt.Sprintf("status_code=%d，期望 %d ✗", res.StatusCode, *a.StatusCode))
+			miss("status_code=%d，期望 %d ✗", res.StatusCode, *a.StatusCode)
 		}
 	}
 
 	body := string(res.ResponseBody)
 	for _, want := range a.BodyContains {
 		if strings.Contains(body, want) {
-			reasons = append(reasons, fmt.Sprintf("body 含 %q ✓", want))
+			hit("body 含 %q ✓", want)
 		} else {
-			passed = false
-			reasons = append(reasons, fmt.Sprintf("body 缺 %q ✗", want))
+			miss("body 缺 %q ✗", want)
 		}
 	}
 	for _, absent := range a.BodyNotContains {
 		if res.Truncated && !strings.Contains(body, absent) {
 			// 只读到开头的一段：没读到的部分可能就有，「不含」无从确认。
-			passed = false
-			reasons = append(reasons, fmt.Sprintf("body 无 %q 无从确认：响应体超过上限被截断 ✗", absent))
+			miss("body 无 %q 无从确认：响应体超过上限被截断 ✗", absent)
 			continue
 		}
 		if strings.Contains(body, absent) {
-			passed = false
-			reasons = append(reasons, fmt.Sprintf("body 不应含 %q 却含 ✗", absent))
+			miss("body 不应含 %q 却含 ✗", absent)
 		} else {
-			reasons = append(reasons, fmt.Sprintf("body 无 %q ✓", absent))
+			hit("body 无 %q ✓", absent)
 		}
 	}
 	for k, want := range a.HeaderContains {
 		got, present := res.ResponseHeaders[strings.ToLower(k)]
 		switch {
 		case !present:
-			passed = false
-			reasons = append(reasons, fmt.Sprintf("header[%s] 不存在 ✗", k))
+			miss("header[%s] 不存在 ✗", k)
 		case strings.Contains(got, want):
-			reasons = append(reasons, fmt.Sprintf("header[%s] 含 %q ✓", k, want))
+			hit("header[%s] 含 %q ✓", k, want)
 		default:
-			passed = false
-			reasons = append(reasons, fmt.Sprintf("header[%s]=%q 缺 %q ✗", k, got, want))
+			miss("header[%s]=%q 缺 %q ✗", k, got, want)
 		}
 	}
 	for k, absent := range a.HeaderNotContains {
 		got, present := res.ResponseHeaders[strings.ToLower(k)]
 		switch {
 		case !present:
-			reasons = append(reasons, fmt.Sprintf("header[%s] 不存在 ✓", k))
+			hit("header[%s] 不存在 ✓", k)
 		case absent == "":
-			passed = false
-			reasons = append(reasons, fmt.Sprintf("header[%s]=%q 应不存在却存在 ✗", k, got))
+			miss("header[%s]=%q 应不存在却存在 ✗", k, got)
 		case strings.Contains(got, absent):
-			passed = false
-			reasons = append(reasons, fmt.Sprintf("header[%s]=%q 不应含 %q 却含 ✗", k, got, absent))
+			miss("header[%s]=%q 不应含 %q 却含 ✗", k, got, absent)
 		default:
-			reasons = append(reasons, fmt.Sprintf("header[%s] 无 %q ✓", k, absent))
+			hit("header[%s] 无 %q ✓", k, absent)
 		}
 	}
 	if a.MinDurationMs != nil {
 		if int(durationMs) >= *a.MinDurationMs {
-			reasons = append(reasons, fmt.Sprintf("耗时 %dms ≥ %dms ✓（时间盲证据）", durationMs, *a.MinDurationMs))
+			hit("耗时 %dms ≥ %dms ✓（时间盲证据）", durationMs, *a.MinDurationMs)
 		} else {
-			passed = false
-			reasons = append(reasons, fmt.Sprintf("耗时 %dms < %dms ✗（未触发延迟）", durationMs, *a.MinDurationMs))
+			miss("耗时 %dms < %dms ✗（未触发延迟）", durationMs, *a.MinDurationMs)
 		}
 	}
-	return passed, reasons
+	v.Passed = v.Hit == v.Total
+	return v
 }
 
 func snippet(b []byte, n int) string {

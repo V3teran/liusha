@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -45,6 +46,7 @@ var (
 // Entry 是一条知识。
 type Entry struct {
 	ID       string
+	Seq      int64 // 永久编号的数字部分（见 Code）
 	Title    string
 	Content  string
 	Scenario *string // 所属场景标识；nil = 通用
@@ -54,13 +56,69 @@ type Entry struct {
 	Indexed bool
 	// Confirmations 是印证过它的任务数。
 	Confirmations int
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// Adoptions 是采用回执的计数（只数已了结的：做成 / 没做成；还没了结的不计）。
+	Adoptions AdoptionStats
+	CreatedAt time.Time
+	UpdatedAt time.Time
 
 	// vectorModel 是算出它向量的模型（空 = 没有向量）。不同模型的向量不在一个空间里，
 	// 只有当前向量模型算的才算建好了索引。
 	vectorModel string
 }
+
+// Code 是条目的永久编号（K<seq>）：建立时分配、不复用，与审批规则的 H、通用约束的 C 同一做法。
+// 检索结果按它引用，规划者在动作上写下用到了哪几条知识。
+func (e Entry) Code() string { return "K" + strconv.FormatInt(e.Seq, 10) }
+
+// ParseCode 解析知识的永久编号（不分大小写、忽略首尾空白），返回它的数字部分。
+func ParseCode(code string) (int64, error) {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if !strings.HasPrefix(code, "K") {
+		return 0, fmt.Errorf("%w：不是知识的编号（K…）", ErrInvalid)
+	}
+	n, err := strconv.ParseInt(code[1:], 10, 64)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("%w：不是知识的编号（K…）", ErrInvalid)
+	}
+	return n, nil
+}
+
+// AdoptionStats 是一条知识被采用的次数，按结局分。
+type AdoptionStats struct {
+	Succeeded int // 做成：照它做的动作做完且有产出
+	Failed    int // 没做成：照它做的动作失败、被否决，或做完却没有任何产出
+}
+
+// AdoptionOutcome 是一次采用的结局：照着这条知识做的动作后来做没做成。
+type AdoptionOutcome string
+
+const (
+	// AdoptionUnresolved 是没有可判的结局：动作还在途或被交回重做（任务还在进行，以后会落定），
+	// 或者这条知识根本没被检验——动作被人否决、被收回后没再排上。两种情形由 TaskStatus 与
+	// ActionStatus 分辨，不另设结局：结局只有做成与没做成两种是对知识的检验。
+	AdoptionUnresolved AdoptionOutcome = "unresolved"
+	AdoptionSucceeded  AdoptionOutcome = "succeeded"
+	AdoptionFailed     AdoptionOutcome = "failed"
+)
+
+// Adoption 是一次采用：哪个任务的哪个动作用到了哪条知识，结局如何。
+type Adoption struct {
+	EntryID      string
+	EntrySeq     int64  // 知识的永久编号的数字部分
+	EntryTitle   string // 知识的标题
+	TaskID       string
+	TaskGoal     string
+	TaskStatus   string // 任务的状态（active / completed / aborted）；任务已删除时为空
+	ActionID     string
+	ActionStatus string // 动作的状态（open / running / completed / failed / rejected …）；动作已删除时为空
+	Instruction  string // 采用它的动作的指令
+	Outcome      AdoptionOutcome
+	AdoptedAt    time.Time
+	SettledAt    *time.Time // 结局落定的时刻；还没了结的为 nil
+}
+
+// EntryCode 是被采用的那条知识的永久编号（K…）。
+func (a Adoption) EntryCode() string { return Entry{Seq: a.EntrySeq}.Code() }
 
 // Text 是条目参与向量化与重排的文本：标题 + 正文（与词元生成列 corpus_terms(title || ' ' || content) 同一范围）。
 func (e Entry) Text() string { return Text(e.Title, e.Content) }

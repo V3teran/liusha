@@ -35,6 +35,14 @@ export interface DirectionClosure {
   objection?: string
 }
 
+/** 事实观察被规划层更正时记下的批注：旧陈述不再成立，取而代之的是更正者（更晚的事实观察或已坐实的结果） */
+export interface FactCorrection {
+  /** 更正者的节点编号（本图内的事实观察或结果） */
+  by_observation: string
+  reason: string
+  at: string
+}
+
 export interface GraphNode {
   id: string
   task_id: string
@@ -47,10 +55,15 @@ export interface GraphNode {
   verification_status?: VerificationStatus
   /** 事实观察专属：线索（假设、动作、目标、结果没有）。线索成为结构化字段之前落图的没有三样（都是空串） */
   lead?: LeadSpec
-  /** 线索被规划层关闭时记下的类别与理由；没有 = 开着，或由跟进的结局推导关闭 */
-  lead_closed?: LeadClosure
+  /**
+   * 线索此刻的关闭（后端推导，与规划者看到的同一份）：规划层的关闭决定、跟进动作的结局（有结论、
+   * 干涸、被否决）、依据的事实被更正，先到的为准。没有 = 线索开着
+   */
+  lead_closure?: LeadClosure
   /** 方向（派生目标）专属：规划层关闭它时记下的类别与理由；没有 = 开着 */
   direction_closed?: DirectionClosure
+  /** 事实观察专属：规划层更正它时记下的更正者与理由；没有 = 仍作依据。被更正的事实不再当真，它上面的线索随之关闭 */
+  fact_corrected?: FactCorrection
   /** action 专属：复杂度 */
   complexity?: string
   /** 主张的优先级（假设与结果）：渗透测试里即严重度。动作与目标没有 */

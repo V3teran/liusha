@@ -4,6 +4,10 @@
 // corpus_search 同一检索）、录入、Markdown 导入、修改与删除。每条知识归属一个场景或通用；
 // 改了标题或正文的条目成为人工内容，此后任务收尾整合只能印证、不再改写它。
 //
+// 采用回执：规划者给动作标了「做法出自哪条知识」（编号 K…），记在这条知识名下；动作了结后落定
+// 做成 / 没做成。详情里列出每一次采用（哪个任务、哪个动作、结局），列表可按没做成的次数排序——
+// 被采用却总做不成的那几条，是要人看一眼的。
+//
 // 操作审计：录入、修改、删除与导入成功后各落一条（Deps.OpAudit）。修改记各字段写入前后的值，
 // 录入与删除记这条知识的身份（标题、正文的预览、归属与来源），导入记条数与文件名；什么都没写
 // 进去的（修改没改动、导入全是重复）不落。
@@ -34,6 +38,7 @@ type CorpusAPI interface {
 	List(ctx context.Context, q corpus.ListQuery) (corpus.Page, error)
 	Facets(ctx context.Context, q corpus.ListQuery) (corpus.Facets, error)
 	Get(ctx context.Context, id string) (corpus.Entry, []corpus.Confirmation, error)
+	Adoptions(ctx context.Context, entryID string) ([]corpus.Adoption, error)
 	Create(ctx context.Context, d corpus.Draft) (corpus.Entry, error)
 	Update(ctx context.Context, id string, p corpus.Patch) (corpus.Entry, error)
 	Delete(ctx context.Context, id string) (corpus.Entry, error)
@@ -109,20 +114,24 @@ func corpusScenarioJSON(code *string, names map[string]string) any {
 
 func corpusEntryJSON(e corpus.Entry, names map[string]string) gin.H {
 	return gin.H{
-		"id": e.ID, "title": e.Title, "content": e.Content,
+		"id": e.ID, "code": e.Code(), "title": e.Title, "content": e.Content,
 		"scenario": corpusScenarioJSON(e.Scenario, names),
 		"source":   e.Source, "indexed": e.Indexed, "confirmations": e.Confirmations,
+		"adoptions":  gin.H{"succeeded": e.Adoptions.Succeeded, "failed": e.Adoptions.Failed},
 		"created_at": e.CreatedAt.Format(time.RFC3339), "updated_at": e.UpdatedAt.Format(time.RFC3339),
 	}
 }
 
-// corpusListQuery 解析列表与分面共用的筛选参数：search、scenario（标识）、general（只看通用）、source。
+// corpusListQuery 解析列表与分面共用的筛选参数：search、scenario（标识）、general（只看通用）、
+// source；排序 sort 只对列表有意义（分面不排序，带上也不读）：updated（最近更新在前）或 failed
+// （被采用而没做成的次数多的在前）。
 func corpusListQuery(c *gin.Context) (corpus.ListQuery, bool) {
 	q := corpus.ListQuery{
 		Search:   strings.TrimSpace(c.Query("search")),
 		Scenario: strings.TrimSpace(c.Query("scenario")),
 		General:  c.Query("general") == "true",
 		Source:   c.Query("source"),
+		Sort:     strings.TrimSpace(c.Query("sort")),
 	}
 	if err := q.Validate(); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -131,7 +140,8 @@ func corpusListQuery(c *gin.Context) (corpus.ListQuery, bool) {
 	return q, true
 }
 
-// list 处理 GET /corpus?search=&scenario=&general=&source=&page=&size= → {items, total}（按更新时间倒序）。
+// list 处理 GET /corpus?search=&scenario=&general=&source=&sort=&page=&size= → {items, total}（缺省按
+// 更新时间倒序；sort=failed 按被采用而没做成的次数倒序，同数按更新时间）。
 func (h corpusHandlers) list(c *gin.Context) {
 	q, ok := corpusListQuery(c)
 	if !ok {
@@ -232,7 +242,34 @@ func (h corpusHandlers) get(c *gin.Context) {
 	for _, cf := range confirmations {
 		cs = append(cs, gin.H{"task_id": cf.TaskID, "task_goal": cf.TaskGoal, "confirmed_at": cf.ConfirmedAt.Format(time.RFC3339)})
 	}
-	c.JSON(http.StatusOK, gin.H{"entry": corpusEntryJSON(e, names), "confirmations": cs})
+	adoptions, err := h.kb.Adoptions(ctx, e.ID)
+	if err != nil {
+		respondErr(c, http.StatusInternalServerError, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"entry": corpusEntryJSON(e, names), "confirmations": cs, "adoptions": corpusAdoptionsJSON(adoptions)})
+}
+
+// corpusAdoptionsJSON 写出一条知识的采用记录。结局 outcome 取 succeeded（照它做的动作有产出）/
+// failed（付出过代价：动作失败或做完没有产出）/ unresolved（没有可判的结局）。unresolved 的两种
+// 情形由 task_status 与 action_status 分辨：任务还在进行、动作未了的是「未了结」，以后会落定；
+// 动作已了结或任务已结束的是「没检验」（被人否决、被收回后没再排上）。
+func corpusAdoptionsJSON(adoptions []corpus.Adoption) []gin.H {
+	out := make([]gin.H, 0, len(adoptions))
+	for _, a := range adoptions {
+		row := gin.H{
+			"task_id": a.TaskID, "task_goal": a.TaskGoal, "task_status": a.TaskStatus,
+			"action_id": a.ActionID, "action_status": a.ActionStatus, "instruction": a.Instruction,
+			"outcome": a.Outcome, "adopted_at": a.AdoptedAt.Format(time.RFC3339),
+		}
+		if a.SettledAt != nil {
+			row["settled_at"] = a.SettledAt.Format(time.RFC3339)
+		} else {
+			row["settled_at"] = nil
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 // scenarioRef 校验提交的场景：nil 或空串 = 通用；否则必须是现存场景，不存在写 400 并返回 ok=false。

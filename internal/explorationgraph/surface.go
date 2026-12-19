@@ -20,6 +20,7 @@ type Surface struct {
 	Leads        int // 线索总数（只增不减：规划期间出现新线索时据此拦住过早停探）
 	Refuted      int // 已证伪的假设
 	Inconclusive int // 没被检验就出圈的假设
+	Corrected    int // 被更正的事实：更正批注落图时图面对规划者而言就变了，结论缓存据此失效
 }
 
 // ── 三个命名判断：「图变了没有」的共用口径 ───────────────────────────────────
@@ -42,10 +43,10 @@ func (s Surface) HasNewWork(before Surface) bool {
 	return s.Actions != before.Actions || s.Leads != before.Leads
 }
 
-// HasNewEvidence 报告图上是否有规划者未见过的新依据：新坐实的结果或新立的方向，
-// 收尾时据此判断「是否还有新发现让收尾理由不再成立」。
+// HasNewEvidence 报告图上是否有规划者未见过的新依据：新坐实的结果、新立的方向或新落的更正
+// 批注，收尾时据此判断「是否还有新发现让收尾理由不再成立」。
 func (s Surface) HasNewEvidence(before Surface) bool {
-	return s.Results != before.Results || s.Objectives != before.Objectives
+	return s.Results != before.Results || s.Objectives != before.Objectives || s.Corrected != before.Corrected
 }
 
 // Surface 读取任务图面。目标版本取自 basis 而不是另读一次：调用方据 basis 得出的结论
@@ -76,6 +77,9 @@ func (s *Store) Surface(ctx context.Context, taskID string, basis GoalBasis) (Su
 			}
 			if n.HasVerificationStatus(VerificationInconclusive) {
 				v.Inconclusive++
+			}
+			if n.IsCorrected() {
+				v.Corrected++
 			}
 		case n.Kind == core.KindObjective:
 			v.Objectives++

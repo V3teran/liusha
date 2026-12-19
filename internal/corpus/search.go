@@ -150,8 +150,8 @@ func collectHits(rows pgx.Rows) ([]Hit, error) {
 	for rows.Next() {
 		var h Hit
 		e := &h.Entry
-		if err := rows.Scan(&e.ID, &e.Title, &e.Content, &e.Scenario, &e.Source, &e.vectorModel,
-			&e.Confirmations, &e.CreatedAt, &e.UpdatedAt, &h.Score); err != nil {
+		if err := rows.Scan(&e.ID, &e.Seq, &e.Title, &e.Content, &e.Scenario, &e.Source, &e.vectorModel,
+			&e.Confirmations, &e.Adoptions.Succeeded, &e.Adoptions.Failed, &e.CreatedAt, &e.UpdatedAt, &h.Score); err != nil {
 			return nil, fmt.Errorf("读取召回结果: %w", err)
 		}
 		out = append(out, h)

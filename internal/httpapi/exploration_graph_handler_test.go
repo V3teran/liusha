@@ -36,8 +36,13 @@ type fakeExplorationGraph struct {
 	verifications []explorationgraph.Verification
 	approvals     map[string]approval.Request
 	settlement    explorationgraph.Settlement
+	leads         []explorationgraph.Lead
 	gotTask       string
 	gotLimit      int
+}
+
+func (m *fakeExplorationGraph) Leads(context.Context, string) ([]explorationgraph.Lead, error) {
+	return m.leads, nil
 }
 
 func (m *fakeExplorationGraph) ListNodesByTask(_ context.Context, taskID string, _ string) ([]explorationgraph.Node, error) {
@@ -100,6 +105,41 @@ func TestGetTaskGraph(t *testing.T) {
 	}
 	if graph.gotTask != graphTaskID {
 		t.Errorf("应按任务取图，得 %q", graph.gotTask)
+	}
+}
+
+// 已关闭的线索带上推导出的关闭（规划层的决定、跟进结局、事实更正，与规划者看到的同一份）；
+// 开着的线索与非线索节点不带。
+func TestGetTaskGraph_LeadClosure(t *testing.T) {
+	graph := &fakeExplorationGraph{
+		nodes: []explorationgraph.Node{{ID: "lead-dry", Kind: core.KindObservation}, {ID: "lead-open", Kind: core.KindObservation},
+			{ID: "a1", Kind: core.KindAction}},
+		leads: []explorationgraph.Lead{
+			{Node: explorationgraph.Node{ID: "lead-dry"}, Closure: &explorationgraph.LeadClosure{Kind: explorationgraph.ClosurePremiseRefuted, Reason: "依据的事实已被更正：入口已关闭"}},
+			{Node: explorationgraph.Node{ID: "lead-open"}},
+		},
+	}
+	w := getAuthed(t, newGraphServer(graph), "/api/tasks/"+graphTaskID+"/exploration/graph")
+	if w.Code != http.StatusOK {
+		t.Fatalf("状态码 %d：%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Nodes []map[string]json.RawMessage `json:"nodes"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, n := range resp.Nodes {
+		var id string
+		_ = json.Unmarshal(n["id"], &id)
+		got[id] = string(n["lead_closure"])
+	}
+	if want := `{"kind":"premise_refuted","reason":"依据的事实已被更正：入口已关闭"}`; got["lead-dry"] != want {
+		t.Errorf("已关闭的线索应带推导出的关闭，得 %s", got["lead-dry"])
+	}
+	if got["lead-open"] != "" || got["a1"] != "" {
+		t.Errorf("开着的线索与非线索节点不带 lead_closure，得 %q / %q", got["lead-open"], got["a1"])
 	}
 }
 

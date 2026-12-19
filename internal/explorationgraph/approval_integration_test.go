@@ -327,7 +327,10 @@ func TestApprovalPostgres(t *testing.T) {
 				VerificationStatus: &pending, Content: []byte(`{"category":"hypothesis","statement":"` + statement + `","repro":{}}`),
 				CreatedAt: time.Now()})
 			require.NoError(t, err)
-			req, err := store.SuspendVerification(ctx, taskID, nodeID, draft(`{"claim":"`+nodeID+`"}`, json.RawMessage(`{"v":1}`)))
+			ok, err := store.ClaimHypothesis(ctx, taskID, nodeID, "run-1")
+			require.NoError(t, err)
+			require.True(t, ok)
+			req, err := store.SuspendVerification(ctx, taskID, nodeID, "run-1", draft(`{"claim":"`+nodeID+`"}`, json.RawMessage(`{"v":1}`)))
 			require.NoError(t, err)
 			return req
 		}
@@ -372,7 +375,7 @@ func TestApprovalPostgres(t *testing.T) {
 		assert.Nil(t, res, "驳回后假设已落定，不再续跑")
 	})
 
-	t.Run("验证被拦下：只能从待验证转入；还没开始的验证不带断点", func(t *testing.T) {
+	t.Run("验证被拦下：只能由认领它的 run 从验证中转入；还没开始的验证不带断点", func(t *testing.T) {
 		const claimID = "6c2f6a9e-2222-4222-8222-000000000008"
 		pending := VerificationPending
 		_, err := store.CreateNode(ctx, Node{ID: claimID, TaskID: taskID, Kind: core.KindObservation, SourceType: SourceExecutor,
@@ -380,7 +383,15 @@ func TestApprovalPostgres(t *testing.T) {
 			CreatedAt: time.Now()})
 		require.NoError(t, err)
 
-		req, err := store.SuspendVerification(ctx, taskID, claimID, draft(`{}`, nil))
+		// 还在待验证的不属于任何一轮：挂不起。认领之后只由认领它的 run 挂起
+		_, err = store.SuspendVerification(ctx, taskID, claimID, "run-1", draft(`{}`, nil))
+		assert.ErrorIs(t, err, ErrHypothesisSettled, "还没被认领的假设不能挂起")
+		ok, err := store.ClaimHypothesis(ctx, taskID, claimID, "run-1")
+		require.NoError(t, err)
+		require.True(t, ok)
+		_, err = store.SuspendVerification(ctx, taskID, claimID, "run-2", draft(`{}`, nil))
+		assert.ErrorIs(t, err, ErrHypothesisSettled, "别的 run 认领的：挂不起")
+		req, err := store.SuspendVerification(ctx, taskID, claimID, "run-1", draft(`{}`, nil))
 		require.NoError(t, err)
 		n, err := store.GetNode(ctx, claimID)
 		require.NoError(t, err)
@@ -390,8 +401,8 @@ func TestApprovalPostgres(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, approval.RequestedByEvaluator, got.RequestedBy)
 
-		_, err = store.SuspendVerification(ctx, taskID, claimID, draft(`{}`, nil))
-		assert.ErrorIs(t, err, ErrHypothesisSettled, "已不在待验证的假设不能再挂起")
+		_, err = store.SuspendVerification(ctx, taskID, claimID, "run-1", draft(`{}`, nil))
+		assert.ErrorIs(t, err, ErrHypothesisSettled, "已挂起的假设不能再挂起")
 
 		_, err = decide(req.ID, approval.Decision{Approve: true, By: "user:admin"})
 		require.NoError(t, err)

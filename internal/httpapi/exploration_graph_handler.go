@@ -26,6 +26,8 @@ type ExplorationGraphAPI interface {
 	NodeApprovals(ctx context.Context, taskID string) (map[string]approval.Request, error)
 	// Settlement 结算任务：各类事项的结局与还没交代的事（见 explorationgraph.Settlement）。
 	Settlement(ctx context.Context, taskID string) (explorationgraph.Settlement, error)
+	// Leads 读任务里的全部线索与各自由图推导出的处境（见 explorationgraph.Store.Leads）。
+	Leads(ctx context.Context, taskID string) ([]explorationgraph.Lead, error)
 }
 
 // TaskReader 读任务行（*task.Store 满足）。任务名下资源的接口据此区分「任务不存在」（404）
@@ -38,10 +40,16 @@ type TaskReader interface {
 // 并在结果节点带主张类别时附上词表展示名（词表唯一出处在 finding，前端不另存映射）；
 // 有过审批的节点带上它最近一次的审批（节点上只记着审批 ID，等不等批准之外的事——人决定
 // 过没有、决定是什么——在审批表里）。
+//
+// 已关闭的线索带上它此刻的关闭（LeadClosure）：与规划者看到的是同一份推导——规划层的关闭决定、
+// 跟进动作的结局（有结论、干涸、被否决）、依据的事实被更正，先到的为准。节点自身的 lead_closed
+// 只是其中规划层写下的那一种，由跟进结局与事实更正推导出的关闭不落在节点上；页面按 LeadClosure
+// 显示，不自己再推一遍。
 type GraphNodeResponse struct {
 	explorationgraph.Node
-	ClassName string            `json:"class_name,omitempty"`
-	Approval  *approval.Request `json:"approval,omitempty"`
+	ClassName   string                        `json:"class_name,omitempty"`
+	Approval    *approval.Request             `json:"approval,omitempty"`
+	LeadClosure *explorationgraph.LeadClosure `json:"lead_closure,omitempty"`
 }
 
 // GraphResponse 是完整探索图响应。
@@ -106,9 +114,20 @@ func getTaskGraphHandler(tasks TaskReader, graph ExplorationGraphAPI) gin.Handle
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
+		leads, err := graph.Leads(ctx, taskID)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		closures := make(map[string]*explorationgraph.LeadClosure, len(leads))
+		for _, l := range leads {
+			if l.Closed() {
+				closures[l.ID] = l.Closure
+			}
+		}
 		outNodes := make([]GraphNodeResponse, len(nodes))
 		for i, n := range nodes {
-			out := GraphNodeResponse{Node: n, ClassName: nodeClassName(n)}
+			out := GraphNodeResponse{Node: n, ClassName: nodeClassName(n), LeadClosure: closures[n.ID]}
 			if a, ok := approvals[n.ID]; ok {
 				out.Approval = &a
 			}

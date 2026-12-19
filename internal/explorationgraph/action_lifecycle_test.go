@@ -175,3 +175,36 @@ func TestReclaimRunningActions_ScopedToTask(t *testing.T) {
 	assert.Equal(t, StateRunning, *other.State, "别的任务的在途动作不受影响")
 	assert.Equal(t, core.KindAction, other.Kind)
 }
+
+// 交还验证中假设时不看认领者：被硬杀的 run 留下的假设（verify_claimed_by 属于旧 run）
+// 也必须被新 run 交还，否则这些假设永远停在验证中。
+func TestReleaseVerifyingHypotheses_IgnoresClaimedBy(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+
+	// 两条假设分属两个 run
+	for _, tc := range []struct{ id, run string }{{"h1", "run-old"}, {"h2", "run-new"}} {
+		pending := VerificationPending
+		_, err := store.CreateNode(ctx, Node{
+			ID: tc.id, TaskID: "t1", Kind: core.KindObservation, SourceType: SourceExecutor,
+			VerificationStatus: &pending,
+			Content:            []byte(`{"category":"hypothesis","statement":"s"}`),
+		})
+		require.NoError(t, err)
+		ok, err := store.ClaimHypothesis(ctx, "t1", tc.id, tc.run)
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+
+	// 新 run 调用交还——不带 run ID，全部交还
+	released, err := store.ReleaseVerifyingHypotheses(ctx, "t1")
+	require.NoError(t, err)
+	assert.Equal(t, 2, released, "两条假设无论认领者是谁都应交还")
+
+	for _, id := range []string{"h1", "h2"} {
+		n, err := store.GetNode(ctx, id)
+		require.NoError(t, err)
+		assert.True(t, n.HasVerificationStatus(VerificationPending), "%s 应回到待验证", id)
+		assert.Empty(t, n.VerifyClaimedBy, "%s 认领者应清空", id)
+	}
+}

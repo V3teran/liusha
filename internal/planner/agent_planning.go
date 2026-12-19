@@ -28,6 +28,7 @@ func (a *Agent) forcePlanActions(ctx context.Context, reasons []string) error {
 		// 理由进规划提示，模型据此修订策略
 		outcome, err := a.planner.Plan(ctx, a.graph, a.taskID, PlanRequest{
 			FunctionTools: a.functionTools, ReplanReasons: reasons, Objections: a.reviews.objections(),
+			ActionBudget: a.actionBudget,
 		})
 		if err != nil {
 			return fmt.Errorf("forced plan: %w", err)
@@ -184,6 +185,7 @@ func (a *Agent) wrapUp(ctx context.Context, basis explorationgraph.GoalBasis, vi
 		WrapUpNote:       note,  // 与收尾同一事务记在根目标上
 		SurfaceAt:        &view, // 图面前提由数据库在同一事务里核对
 		ClosedDirections: outcome.ClosedDirections, ClosedLeads: outcome.ClosedLeads,
+		Corrections: outcome.Corrections, // 收尾时认定的事实更正同样落图：账上的依据要是对的
 	})
 	a.logRejected(report)
 	if err != nil {
@@ -199,6 +201,7 @@ func (a *Agent) wrapUp(ctx context.Context, basis explorationgraph.GoalBasis, vi
 	a.reviews.settle(report)
 	a.logger.Info().Str("trigger", trigger).Strs("withdrawn", report.WithdrawnActions).
 		Strs("leads_closed", report.ClosedLeads).Strs("directions_closed", report.ClosedDirections).
+		Strs("facts_corrected", report.CorrectedFacts).
 		Msg("规划者收尾：线索与方向已逐条关闭，未做完的规划动作已收回")
 	a.conclusion = &conclusion{stop: true, view: view}
 	// 收尾说明落在根目标上，落库即递增根目标版本：那是本方写入，不是外部改写。
@@ -251,9 +254,9 @@ func (a *Agent) unseenProgress(ctx context.Context, view explorationgraph.Surfac
 const wrapUpReason = "规划者已收尾，收回未做完的规划动作"
 
 // applyPlan 把规划结论以 basis 为前置原子落图，返回图面是否因此有了变化——立了方向、新增了
-// 动作、安排了线索的跟进，或关闭了线索与方向。什么都没有落，与「没有提案」是同一局面，由
-// 调用方走无动作处理。重复的提案在规划时已经剔除（见 Engine.admitActions）。目标在规划期间
-// 被改写时返回 ErrGoalChanged，什么都不落。
+// 动作、安排了线索的跟进、关闭了线索与方向，或更正了事实。什么都没有落，与「没有提案」是
+// 同一局面，由调用方走无动作处理。重复的提案在规划时已经剔除（见 Engine.admitActions）。目标在
+// 规划期间被改写时返回 ErrGoalChanged，什么都不落。
 //
 // 规划者在这里关闭了被复核方异议过的条目，就是对异议的回应：先交复核方再看一次（不挡落图），
 // 结论随关闭落图；被推进的条目，结论撤掉（见 reviewClosings）。
@@ -263,7 +266,7 @@ func (a *Agent) applyPlan(ctx context.Context, basis explorationgraph.GoalBasis,
 	}
 	rev := explorationgraph.PlanRevision{
 		Basis: basis, AddedObjectives: outcome.AddedObjectives, ClosedDirections: outcome.ClosedDirections,
-		AddedActions: outcome.Actions, ClosedLeads: outcome.ClosedLeads,
+		AddedActions: outcome.Actions, ClosedLeads: outcome.ClosedLeads, Corrections: outcome.Corrections,
 	}
 	if rev.IsEmpty() {
 		return false, nil
@@ -274,6 +277,7 @@ func (a *Agent) applyPlan(ctx context.Context, basis explorationgraph.GoalBasis,
 		return false, fmt.Errorf("写入规划修订: %w", err)
 	}
 	a.reviews.settle(report)
+	a.recordAdoptions(ctx, report.AddedActions, outcome.Adoptions)
 	if len(report.AddedActions)+len(report.AddedObjectives) > 0 {
 		a.wrapUpNote = ""
 	}
@@ -295,8 +299,31 @@ func (a *Agent) applyPlan(ctx context.Context, basis explorationgraph.GoalBasis,
 	if len(report.ClosedLeads) > 0 {
 		a.logger.Info().Strs("lead_ids", report.ClosedLeads).Msg("线索已关闭")
 	}
+	if len(report.CorrectedFacts) > 0 {
+		a.logger.Info().Strs("fact_ids", report.CorrectedFacts).Msg("事实已更正，其上的线索随之关闭")
+	}
 	return len(report.AddedObjectives) > 0 || len(report.ClosedDirections) > 0 ||
-		len(report.AddedActions) > 0 || len(report.ClosedLeads) > 0, nil
+		len(report.AddedActions) > 0 || len(report.ClosedLeads) > 0 || len(report.CorrectedFacts) > 0, nil
+}
+
+// recordAdoptions 记下落图的动作用到了哪些知识（见 RecordAdoption）：没落图的动作（被当作重复
+// 拦下的）不记。记不上只记日志。
+func (a *Agent) recordAdoptions(ctx context.Context, landed []string, adoptions []Adoption) {
+	if a.recordAdoption == nil || len(adoptions) == 0 {
+		return
+	}
+	onGraph := make(map[string]bool, len(landed))
+	for _, id := range landed {
+		onGraph[id] = true
+	}
+	for _, ad := range adoptions {
+		if !onGraph[ad.ActionID] {
+			continue
+		}
+		if err := a.recordAdoption(ctx, a.taskID, ad.ActionID, ad.EntryCode); err != nil {
+			a.logger.Warn().Err(err).Str("action_id", ad.ActionID).Str("entry", ad.EntryCode).Msg("采用回执没有记上")
+		}
+	}
 }
 
 // logRejected 记下修订剔除的无效引用。

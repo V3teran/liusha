@@ -84,13 +84,18 @@ func TestRecordVerifyFailure_InvalidRecipeFailsFast(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			memGraph := explorationgraph.NewMemoryStore()
-			a := NewAgent(AgentConfig{TaskID: "t1", EventBus: bus.New(context.Background()), Graph: memGraph, Logger: zerolog.Nop()})
+			a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t1", EventBus: bus.New(context.Background()), Graph: memGraph, Logger: zerolog.Nop()})
 			pending := explorationgraph.VerificationPending
 			if _, err := memGraph.CreateNode(context.Background(), explorationgraph.Node{
 				ID: "obs-f", TaskID: "t1", Kind: core.KindObservation,
 				Content: json.RawMessage(`{"statement":"S"}`), VerificationStatus: &pending,
 			}); err != nil {
 				t.Fatalf("建观察失败: %v", err)
+			}
+			// 失败次数记在认领它的 run 名下：生产路径里假设总是先被认领（pending→verifying）再验证
+			ok, err := memGraph.ClaimHypothesis(context.Background(), "t1", "obs-f", "run-1")
+			if err != nil || !ok {
+				t.Fatalf("认领假设失败: ok=%v err=%v", ok, err)
 			}
 			a.recordVerifyFailure(context.Background(), "obs-f", Claim{TaskID: "t1", NodeID: "obs-f"}, tc.cause)
 			node, err := memGraph.GetNode(context.Background(), "obs-f")
@@ -112,7 +117,7 @@ func TestRecordVerifyFailure_InvalidRecipeFailsFast(t *testing.T) {
 func TestPollAndVerify_CorruptHypothesisRefutedNotStuck(t *testing.T) {
 	memGraph := explorationgraph.NewMemoryStore()
 	gate := gateWith(&fakeGraphStore{}, fakeReplayer{}, &fakeClaimSink{}).WithJudge(stubJudge{verdict: VerdictConfirmed})
-	a := NewAgent(AgentConfig{TaskID: "t-corrupt", Gate: gate, EventBus: bus.New(context.Background()), Graph: memGraph, Logger: zerolog.Nop()})
+	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t-corrupt", Gate: gate, EventBus: bus.New(context.Background()), Graph: memGraph, Logger: zerolog.Nop()})
 	pending := explorationgraph.VerificationPending
 	if _, err := memGraph.CreateNode(context.Background(), explorationgraph.Node{
 		ID: "obs-norepro", TaskID: "t-corrupt", Kind: core.KindObservation,
@@ -142,7 +147,7 @@ func TestPollAndVerify_OnlyPicksPending(t *testing.T) {
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
 	b := bus.New(context.Background())
 	memGraph := explorationgraph.NewMemoryStore()
-	a := NewAgent(AgentConfig{TaskID: "t-boundary", Gate: promoter, EventBus: b, Graph: memGraph, Logger: zerolog.Nop()})
+	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t-boundary", Gate: promoter, EventBus: b, Graph: memGraph, Logger: zerolog.Nop()})
 
 	buildObs := func(id, statement string, status *explorationgraph.VerificationStatus) explorationgraph.Node {
 		return explorationgraph.Node{
@@ -216,7 +221,7 @@ func TestClaimFromHypothesisKeepsReproKind(t *testing.T) {
 func TestPollAndVerify_SkipsInFlightBeforeParsing(t *testing.T) {
 	var logs bytes.Buffer
 	memGraph := explorationgraph.NewMemoryStore()
-	a := NewAgent(AgentConfig{TaskID: "t-inflight", EventBus: bus.New(context.Background()), Graph: memGraph, Logger: zerolog.New(&logs)})
+	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t-inflight", EventBus: bus.New(context.Background()), Graph: memGraph, Logger: zerolog.New(&logs)})
 
 	c := explorationgraph.VerificationPending
 	if _, err := memGraph.CreateNode(context.Background(), explorationgraph.Node{
@@ -226,7 +231,7 @@ func TestPollAndVerify_SkipsInFlightBeforeParsing(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("建观察失败: %v", err)
 	}
-	if !a.tryAcquire(context.Background(), "obs-inflight") {
+	if !a.hold("obs-inflight") {
 		t.Fatal("预置在途锁失败")
 	}
 

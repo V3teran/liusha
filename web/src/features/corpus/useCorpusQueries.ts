@@ -28,12 +28,14 @@ export const corpusKeys = {
   search: (query: string, scenario: string) => [...CORPUS_KEY, 'search', query, scenario] as const,
 }
 
-// 筛选写在 URL：search / scenario / general / source / page / size（打开的条目是 ?selected=）。
+// 筛选写在 URL：search / scenario / general / source / sort / page / size（打开的条目是 ?selected=）。
+// 排序只在不为缺省（最近更新）时写入。
 const FIELDS = {
   search: 'search',
   scenario: 'scenario',
   general: 'general',
   source: 'source',
+  sort: 'sort',
 } as const
 
 export interface CorpusUrlState {
@@ -55,6 +57,7 @@ export function useCorpusFilters(): CorpusUrlState {
     scenario: general ? '' : raw.scenario,
     general,
     source: raw.source,
+    sort: raw.sort === 'failed' ? 'failed' : 'updated',
   }
   const setFilters = (next: CorpusFilters, opts?: HistoryOptions) =>
     setRaw(
@@ -63,6 +66,7 @@ export function useCorpusFilters(): CorpusUrlState {
         scenario: next.general ? '' : next.scenario,
         general: next.general ? 'true' : '',
         source: next.source,
+        sort: next.sort === 'failed' ? 'failed' : '',
       },
       opts,
     )
@@ -78,8 +82,10 @@ export function useCorpusList(f: CorpusFilters, page: number, size: number) {
 }
 
 export function useCorpusFacets(f: CorpusFilters) {
+  // 分面只按筛选统计，与排序无关：键与请求都不带排序，换排序不重取分面
+  const key = { ...f, sort: 'updated' as const }
   return useQuery({
-    queryKey: corpusKeys.facets(f),
+    queryKey: corpusKeys.facets(key),
     queryFn: () => getCorpusFacets(f),
     placeholderData: keepPreviousData,
   })

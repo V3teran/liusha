@@ -72,7 +72,7 @@ func (Kind) EvidenceContract() string {
 	return `- **kind = "http"**：复现通道原样重发配方里的请求，返回：
   - ` + "`status_code`" + ` / ` + "`duration_ms`" + ` / ` + "`response_headers`" + ` / ` + "`response_body_len`" + ` / ` + "`response_body_snippet`" + `：验证请求的响应（正文截断）
   - ` + "`has_baseline`" + ` 为真时还有 ` + "`baseline_status_code`" + ` / ` + "`baseline_duration_ms`" + ` / ` + "`baseline_body_len`" + `：对照请求的响应
-  - ` + "`assert_passed`" + ` / ` + "`assert_reasons`" + `：配方断言的逐条机器判定——只是参考，不是结论
+  - ` + "`assert_passed`" + ` / ` + "`assert_hit`" + ` / ` + "`assert_total`" + ` / ` + "`assert_reasons`" + `：配方断言的机器判定——是否全部通过、命中几条 / 共几条、逐条理由。只是参考，不是结论；断言一条都没命中的主张不到你这里（复现门按证据没拿到直接证伪），到你这里的至少命中了一条，命中的算不算主张成立的证据由你判断
   - ` + "`session_refresh`" + `：会话失效时换用已录入身份重试的记录，用来区分「环境会话失效」与「主张不成立」
   - 指纹 ` + "`target`" + ` 写验证请求的「方法 + 不带查询串的 URL」（如 ` + "`GET http://host.local/items`" + `）`
 }

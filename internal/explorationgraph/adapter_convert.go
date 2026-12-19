@@ -68,6 +68,7 @@ func (s *Store) graphNodeToNode(graphNode *core.GraphNode) *Node {
 	// 线索与其关闭批注（仅事实观察）：存的是对象，经 JSON 往返还原成类型
 	node.Lead = typedFromMetadata[LeadSpec](graphNode.Metadata[metaLead])
 	node.LeadClosed = typedFromMetadata[LeadClosure](graphNode.Metadata[metaLeadClosed])
+	node.FactCorrected = typedFromMetadata[FactCorrection](graphNode.Metadata[metaFactCorrected])
 	node.DirectionClosed = typedFromMetadata[DirectionClosure](graphNode.Metadata[metaDirectionClosed])
 
 	// 收尾说明（仅根目标）

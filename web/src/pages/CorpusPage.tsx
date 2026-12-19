@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import * as Tabs from '@radix-ui/react-tabs'
 import { FileUp, Plus, X } from 'lucide-react'
-import type { CorpusEntry, CorpusFacets, CorpusFilters, CorpusScenarioRef } from '@/api/corpus'
+import type { CorpusEntry, CorpusFacets, CorpusFilters, CorpusScenarioRef, CorpusSort } from '@/api/corpus'
 import { DataTable } from '@/components/DataTable'
 import { FilterBar } from '@/components/FilterBar'
 import { PageHeader } from '@/components/PageHeader'
@@ -19,7 +19,7 @@ import { useCorpusFacets, useCorpusFilters, useCorpusList, useCorpusStatus } fro
 import { useScenarioOptions } from '@/features/scenarios/useScenarioQueries'
 import { useSearchDraft } from '@/hooks/useDebouncedSearch'
 import { useSelectedParam } from '@/hooks/useSelectedParam'
-import { CORPUS_SOURCE_OPTIONS, corpusScopeLabel } from '@/features/corpus/corpus'
+import { CORPUS_SORT_OPTIONS, CORPUS_SOURCE_OPTIONS, corpusScopeLabel } from '@/features/corpus/corpus'
 import { ModeChip } from '@/features/corpus/ModeChip'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { errorText } from '@/api/client'
@@ -184,6 +184,19 @@ export function CorpusPage() {
                 <option key={o.value} value={o.value}>
                   {o.label}
                   {facetCount(facets, (f) => f.sources.find((s) => s.source === o.value)?.count)}
+                </option>
+              ))}
+            </Select>
+
+            <Select
+              value={filters.sort}
+              onChange={(e) => setFilters({ ...filters, sort: e.target.value as CorpusSort })}
+              className="w-32"
+              aria-label="排序"
+            >
+              {CORPUS_SORT_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
                 </option>
               ))}
             </Select>

@@ -109,6 +109,10 @@ type Deps struct {
 	// nil = 不登记）。模型调用由调用方在调用链上自行登记。
 	RunActivity RunActivity
 
+	// RecordAdoption 记下新排的动作用到了哪条知识（由调用方接到知识库；nil = 不记）：规划者在
+	// 动作上写下做法出自哪条知识，动作了结后知识库据此落定这条知识被采用得做没做成。
+	RecordAdoption func(ctx context.Context, taskID, actionID, entryCode string) error
+
 	// ContextRatios 是各角色的上下文历史预算占比（DB compaction 组在任务开始时
 	// 的快照，装配层现读传入；预算 = 比例 × 本角色路由 provider 的 context_window，
 	// 0 值由压缩器回退内置兜底）。
@@ -185,13 +189,14 @@ func (d *Deps) run(ctx context.Context, taskID, conversationID string) (Ruling, 
 		d.Logger.Info().Int("count", reclaimed).Msg("已交还上一 run 留下的在途动作")
 	}
 
-	// 同理交还上一 run 认领（pending→verifying）但未落定的假设：守夜者把它们
-	// 算作在途，不会重投正在验证的假设；新 run 的评估者会重新抢占。
-	releasedHyps, err := d.Graph.ReleaseVerifyingHypotheses(ctx, taskID, d.AgentRunID)
+	// 同理交还任务里的验证中假设（上一 run 认领 pending→verifying 后没落定的）：交还不看认领者
+	// ——本 run 此刻独占任务，被硬杀的 run 留下的验证中假设不会再有人交还。守夜者把它们
+	// 算作在途，不会重投正在验证的假设；新 run 的评估者重新抢占。
+	releasedHyps, err := d.Graph.ReleaseVerifyingHypotheses(ctx, taskID)
 	if err != nil {
-		d.Logger.Warn().Err(err).Msg("交还上一 run 的验证中假设失败，不阻断新 run")
+		d.Logger.Warn().Err(err).Msg("交还验证中假设失败，不阻断新 run")
 	} else if releasedHyps > 0 {
-		d.Logger.Info().Int("count", releasedHyps).Msg("已交还上一 run 留下的验证中假设")
+		d.Logger.Info().Int("count", releasedHyps).Msg("已交还任务里的验证中假设")
 	}
 
 	stack, err := d.assembleStack(ctx, taskID, conversationID)
@@ -398,17 +403,18 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 	// 先建，复核经 monitorReviewer 在监察者建好之后接上。
 	review := &monitorReviewer{}
 	plannerAgent := planner.NewAgent(planner.AgentConfig{
-		TaskID:        taskID,
-		AgentRunID:    agentRunID,
-		Graph:         d.Graph,
-		Planner:       engine,
-		EventBus:      d.EventBus,
-		Logger:        d.Logger.With().Str("component", "planner_agent").Logger(),
-		FunctionTools: cfgs.planner.FunctionTools,
-		ActionBudget:  d.MaxActionsPerTask,
-		OnIdle:        ruler.Idle,
-		Reviewer:      review,
-		Activity:      d.RunActivity,
+		TaskID:         taskID,
+		AgentRunID:     agentRunID,
+		Graph:          d.Graph,
+		Planner:        engine,
+		EventBus:       d.EventBus,
+		Logger:         d.Logger.With().Str("component", "planner_agent").Logger(),
+		FunctionTools:  cfgs.planner.FunctionTools,
+		ActionBudget:   d.MaxActionsPerTask,
+		OnIdle:         ruler.Idle,
+		Reviewer:       review,
+		Activity:       d.RunActivity,
+		RecordAdoption: d.RecordAdoption,
 	})
 
 	// monitor（模型每次评估现取：从监察者的模型池选成员，见 monitor.evaluate）

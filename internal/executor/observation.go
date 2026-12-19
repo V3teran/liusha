@@ -21,6 +21,8 @@ import (
 //     验证状态 pending —— 进复现门验证（复现之前由评估者判定配方守不守约束、要不要人批准）；
 //   - 其余五类事实：写入即终态（可信来自产出它的动作），只带上面三项，
 //     不带任何假设专属字段。模型若给事实误填这些字段，在此一并丢弃。
+//   - premise_overturned 与类别无关：这条观察表明执行时所依据的某个前提已不成立时带上它
+//     （见 Observation.PremiseOverturned）。
 func (e *Engine) createObservationNode(
 	ctx context.Context,
 	taskID string,
@@ -31,6 +33,9 @@ func (e *Engine) createObservationNode(
 		"statement": obs.Statement,
 		"category":  obs.Category,
 		"reasoning": obs.Reasoning,
+	}
+	if premise := strings.TrimSpace(obs.PremiseOverturned); premise != "" {
+		contentMap["premise_overturned"] = premise
 	}
 
 	node := explorationgraph.Node{
@@ -74,7 +79,6 @@ func (e *Engine) createObservationNode(
 		return nil, fmt.Errorf("marshal content: %w", err)
 	}
 	node.Content = content
-
 	// 「动作 → 观察」边与节点原子落库，以动作仍由本 run 持有为前提：落图前的持有核对之后、
 	// 写入之前被收回（否决、收口、被新 run 回收并重新认领）的，旧 run 的观察不得落到图上
 	edge := explorationgraph.Edge{
@@ -133,6 +137,11 @@ type Observation struct {
 
 	// Reasoning：为什么做出这个观察
 	Reasoning string `json:"reasoning"`
+
+	// PremiseOverturned：这条观察表明执行时所依据的哪个前提已不成立（可选，与类别无关）。
+	// 执行者只报告，不裁定——它看不到图上的事实清单，写的是前提的原话或要点；哪条事实因此
+	// 失效由规划者对照图面裁定（见规划者的 corrections）。
+	PremiseOverturned string `json:"premise_overturned,omitempty"`
 
 	// 以下四项是 hypothesis（待验证主张）专属，事实不带（createObservationNode 按类别约束）。
 

@@ -118,6 +118,10 @@ func (l *Lead) vetoed(action Node) {
 //   - rejected（否决）：评判这一步的，线索带着否决理由重新开着，累计 vetoLimit 次关闭；
 //     连线索一起评判的（见 RejectLead）直接关闭；
 //   - aborted（收回）：不含对错判断，什么都不计，线索重新开着。
+//
+// 线索依据的事实被更正（见 FactCorrection）时，线索按「前提已证伪」关闭：它说的是一条以那条
+// 事实为前提的路，前提不成立了这条路就不再待深挖；路真的还通，执行者会在同一个对象上重新报出
+// 线索。更正的批注只记在事实上，线索的关闭由推导得出、不另存。
 func (s *Store) Leads(ctx context.Context, taskID string) ([]Lead, error) {
 	observations, err := s.ListNodesByKind(ctx, taskID, core.KindObservation)
 	if err != nil {
@@ -278,38 +282,61 @@ func deriveLeads(observations, actions []Node, edges []Edge) []Lead {
 			lead.Closure = lead.LeadClosed
 			continue
 		}
-		// 按结局发生的先后结算：存储返回边的顺序不一（Postgres 新的在前），而关闭的原因以
-		// 先到的那次为准。
-		ended := slices.Clone(pursuits[lead.ID])
-		slices.SortStableFunc(ended, func(a, b Node) int { return a.UpdatedAt.Compare(b.UpdatedAt) })
-		for _, action := range ended {
-			if action.State == nil {
-				continue
-			}
-			switch *action.State {
-			case StateOpen, StateRunning, StateAwaitingApproval:
-				lead.InFlight = true
-			case StateCompleted:
-				concluded, progressed := pursuitOutcome(produced[action.ID], obsByID, novel)
-				switch {
-				case concluded:
-					lead.close(ClosureConcluded, "")
-				case progressed:
-					lead.Progressed++
-				default:
-					lead.close(ClosureDry, "")
-				}
-			case StateExhausted:
-				lead.Truncated++
-			case StateFailed:
-				lead.Faults++
-			case StateRejected:
-				lead.vetoed(action)
-			}
-		}
-		lead.TruncationStreak = truncationStreak(pursuits[lead.ID])
+		lead.settle(pursuits[lead.ID], func(actionID string) (bool, bool) {
+			return pursuitOutcome(produced[actionID], obsByID, novel)
+		})
 	}
 	return leads
+}
+
+// settle 结算一条开着的线索：按结局发生的先后过一遍跟进它的动作（pursuits），outcome 判一个做完了
+// 的动作有没有结论、有没有推进。存储返回边的顺序不一（Postgres 新的在前），而关闭的原因以先到的
+// 那次为准。
+//
+// 依据的事实被更正：线索的前提不再成立，按「前提已证伪」关闭。更正记下的时刻与跟进动作的结局一起
+// 比先后——更正之前线索若已有结论，结论照旧；更正之后才了结的跟进不改写它；更正晚于所有已了结的
+// 跟进（或没有跟进）时，在最后关闭。
+func (l *Lead) settle(pursuits []Node, outcome func(actionID string) (concluded, progressed bool)) {
+	ended := slices.Clone(pursuits)
+	slices.SortStableFunc(ended, func(a, b Node) int { return a.UpdatedAt.Compare(b.UpdatedAt) })
+	correction, corrected := l.FactCorrected, false
+	settleCorrection := func() {
+		if correction == nil || corrected {
+			return
+		}
+		corrected = true
+		l.close(ClosurePremiseRefuted, "依据的事实已被更正："+correction.Reason)
+	}
+	for _, action := range ended {
+		if action.State == nil {
+			continue
+		}
+		if correction != nil && correction.At.Before(action.UpdatedAt) {
+			settleCorrection()
+		}
+		switch *action.State {
+		case StateOpen, StateRunning, StateAwaitingApproval:
+			l.InFlight = true
+		case StateCompleted:
+			concluded, progressed := outcome(action.ID)
+			switch {
+			case concluded:
+				l.close(ClosureConcluded, "")
+			case progressed:
+				l.Progressed++
+			default:
+				l.close(ClosureDry, "")
+			}
+		case StateExhausted:
+			l.Truncated++
+		case StateFailed:
+			l.Faults++
+		case StateRejected:
+			l.vetoed(action)
+		}
+	}
+	settleCorrection()
+	l.TruncationStreak = truncationStreak(pursuits)
 }
 
 // pursuitOutcome 判定一次已完成的跟进把线索推到了哪一步：报出了主张即有结论；没有主张

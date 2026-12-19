@@ -328,7 +328,7 @@ func TestBuildPlanningPrompt_StaysWithinBudgetOnAGrownGraph(t *testing.T) {
 		explorationgraph.CategoryEntity: 33, explorationgraph.CategoryNote: 32,
 	} {
 		for i := 0; i < n; i++ {
-			ctx.Facts = append(ctx.Facts, Fact{Category: category, Statement: fmt.Sprintf("%s 事实 %d %s", category, i, repeat(150))})
+			ctx.Facts = append(ctx.Facts, factNode(category, fmt.Sprintf("%s 事实 %d %s", category, i, repeat(150))))
 		}
 	}
 	for i := 0; i < 8; i++ {

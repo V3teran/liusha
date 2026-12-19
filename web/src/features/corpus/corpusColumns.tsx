@@ -6,11 +6,12 @@ import { fullTime, shortDateTime } from '@/lib/format'
 
 // 知识列表与检索结果共用的单元格：同一条目，同一种呈现。
 
-/** 标题与一行正文摘要：不用逐条打开也能浏览。 */
+/** 编号（K…）与标题、一行正文摘要：不用逐条打开也能浏览；编号是智能体引用这条知识用的。 */
 function KnowledgeCell({ entry }: { entry: CorpusEntry }) {
   return (
     <span className="flex min-w-0 flex-col gap-0.5 py-0.5">
-      <span className="truncate text-text" title={entry.title}>
+      <span className="truncate text-text" title={`${entry.code} ${entry.title}`}>
+        <span className="mr-2 text-xs text-text-tertiary">{entry.code}</span>
         {entry.title}
       </span>
       <span className="truncate text-xs text-text-tertiary">{entry.content.replace(/\s+/g, ' ')}</span>
@@ -39,6 +40,21 @@ function ConfirmationsCell({ entry }: { entry: CorpusEntry }) {
   return (
     <span className="block text-xs tabular-nums text-text-secondary">
       {entry.confirmations || '—'}
+    </span>
+  )
+}
+
+/** 采用：做成几次、没做成几次（悬停看口径）；没做成的次数标红，是这条知识要人看一眼的信号。 */
+function AdoptionsCell({ entry }: { entry: CorpusEntry }) {
+  const { succeeded, failed } = entry.adoptions
+  if (succeeded === 0 && failed === 0) return <span className="block text-xs text-text-tertiary">—</span>
+  return (
+    <span
+      className="block truncate text-xs tabular-nums text-text-secondary"
+      title="照这条知识做的动作：做完且有产出算做成，失败或做完没有产出算没做成；被人否决、没排上的不计入"
+    >
+      做成 {succeeded} /{' '}
+      {failed > 0 ? <span className="text-status-error">没做成 {failed}</span> : `没做成 ${failed}`}
     </span>
   )
 }
@@ -79,6 +95,12 @@ export const corpusColumns = [
     meta: { align: 'right' },
     cell: (c) => <ConfirmationsCell entry={c.row.original} />,
   }),
+  entryColumn.display({
+    id: 'adoptions',
+    header: '采用',
+    size: 128,
+    cell: (c) => <AdoptionsCell entry={c.row.original} />,
+  }),
   entryColumn.accessor('updated_at', {
     header: '更新',
     size: 120,
@@ -90,7 +112,7 @@ export const corpusColumns = [
 type Hit = CorpusSearchResult['hits'][number]
 const hitColumn = createColumnHelper<Hit>()
 
-/** 检索结果：得分在前，其余与知识列表一致（不列更新时间：排序依据是得分）。 */
+/** 检索结果：得分在前，其余与知识列表一致（不列更新时间：排序依据是得分）；编号与采用也是智能体在检索结果里看到的。 */
 export const corpusHitColumns = [
   hitColumn.accessor('score', {
     header: '得分',
@@ -124,6 +146,12 @@ export const corpusHitColumns = [
     size: 64,
     meta: { align: 'right' },
     cell: (c) => <ConfirmationsCell entry={c.row.original.entry} />,
+  }),
+  hitColumn.display({
+    id: 'adoptions',
+    header: '采用',
+    size: 128,
+    cell: (c) => <AdoptionsCell entry={c.row.original.entry} />,
   }),
   hitColumn.display(expandColumn),
 ]

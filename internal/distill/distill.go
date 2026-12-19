@@ -49,12 +49,21 @@ type Service struct {
 	graph  GraphReader
 	tasks  TaskReader
 	corpus *corpus.Service
-	logger zerolog.Logger
+	// adoptions 是采用回执的读写（知识库在沉淀这里的窄面）；没有装配知识库时为 nil。
+	adoptions AdoptionLedger
+	logger    zerolog.Logger
 }
 
-// New 构造经验沉淀服务。
+// AdoptionLedger 是经验沉淀要用的采用回执：读出一个任务里哪些动作用到了哪条知识，按动作的
+// 结局落定它们。*corpus.Service 满足。
+type AdoptionLedger interface {
+	AdoptionsOfTask(ctx context.Context, taskID string) ([]corpus.Adoption, error)
+	SettleAdoptions(ctx context.Context, taskID string, outcomes map[string]corpus.AdoptionOutcome) error
+}
+
+// New 构造经验沉淀服务。kb 可为 nil（单测、没有装配知识库的部署）：此时不读不记采用回执。
 func New(router *fwllm.Router, graph GraphReader, tasks TaskReader, kb *corpus.Service, logger zerolog.Logger) *Service {
-	return &Service{
+	s := &Service{
 		router: router,
 		role:   fwllm.RoleDistill,
 		graph:  graph,
@@ -62,6 +71,10 @@ func New(router *fwllm.Router, graph GraphReader, tasks TaskReader, kb *corpus.S
 		corpus: kb,
 		logger: logger.With().Str("component", "distill").Logger(),
 	}
+	if kb != nil {
+		s.adoptions = kb // 不直接把可能为 nil 的指针交给接口：那是一个非空的接口包着空指针
+	}
+	return s
 }
 
 // Outcome 是一次沉淀的结果。

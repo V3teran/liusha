@@ -9,6 +9,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/agentbase"
 	"github.com/V3teran/liusha/internal/constants"
+	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	plannercontract "github.com/V3teran/liusha/internal/planner/contract"
@@ -19,11 +20,12 @@ import (
 // 每一轮，清单里的每一项都要被交代一次——开了的条目每轮都占规划者的注意力，想不再为它
 // 付注意力，只有推进它或关掉它两条路。交代不成立的地方原样列出，就着同一份对话追问一次。
 
-// 短号：规划输入给进行中的方向、待深挖的线索编的短号（D1、L1）。模型按短号引用，不必
-// 照抄 UUID；短号就是它在输入清单里的序号，规划输出按同一份清单解析。
+// 短号：规划输入给进行中的方向、待深挖的线索与列出的事实编的短号（D1、L1、F1）。模型按短号
+// 引用，不必照抄 UUID；短号就是它在输入清单里的序号，规划输出按同一份清单解析。
 const (
 	directionPrefix = "D"
 	leadPrefix      = "L"
+	factPrefix      = "F"
 )
 
 func ordinal(prefix string, index int) string { return fmt.Sprintf("%s%d", prefix, index+1) }
@@ -79,10 +81,10 @@ func admit(seen map[string]bool, text string) (string, bool) {
 //   - 收尾（should_continue=false）：不立方向、不排动作，开轮时的每一条线索与方向都关闭——
 //     收尾不能带着没交代的事落定；
 //   - 继续探索：「已无必要」不成立（它是对整个任务的结论），本轮也不能空转——图上没有别的
-//     角色在推进的工作、本轮又没有任何会改变图面的写入（没排动作、没立方向、没关闭线索或方向）
-//     时，把线索或方向留待只会让同一局面再规划一轮、再留待一轮：要么推进，要么关闭，要么收尾；
-//     连可留待的都没有（也没有等人批准的事）时，「继续」而不排动作就是不经复核的收尾——任务会
-//     就此收敛：要么排动作，要么收尾。
+//     角色在推进的工作、本轮又没有任何会改变图面的写入（没排动作、没立方向、没关闭线索或方向、
+//     没更正事实）时，把线索或方向留待只会让同一局面再规划一轮、再留待一轮：要么推进，要么关闭，
+//     要么收尾；连可留待的都没有（也没有等人批准的事）时，「继续」而不排动作就是不经复核的
+//     收尾——任务会就此收敛：要么排动作，要么收尾。
 func accountRound(taskID string, planCtx *PlanningContext, resp *PlanningResponse) (leadPlan, directionPlan, []planningProblem) {
 	leads := accountLeads(planCtx, resp)
 	directions := accountDirections(taskID, planCtx, resp)
@@ -111,7 +113,7 @@ func accountRound(taskID string, planCtx *PlanningContext, resp *PlanningRespons
 			message: "moot（已无必要）只在收尾时成立：继续探索时按别的类别关闭，或留待"})
 	}
 	noGraphChange := len(resp.Actions) == 0 && len(leads.closings) == 0 &&
-		len(directions.objectives) == 0 && len(directions.closings) == 0
+		len(directions.objectives) == 0 && len(directions.closings) == 0 && planCtx.corrections.empty()
 	if noGraphChange && !planCtx.Stats.Advancing() {
 		switch {
 		case leads.left > 0 || directions.left > 0:
@@ -132,7 +134,7 @@ func accountRound(taskID string, planCtx *PlanningContext, resp *PlanningRespons
 // completeAccounting 就没有成立的交代，接着刚才的对话追问模型一次：它看得到自己上一版的
 // 输出与全部图面，补全的代价只是再生成一次。只追问一次——追问失败、补全后仍不成立，都交还
 // 最后一份能解析的输出与它的问题，由调用方决定这一轮能不能落图（见 Engine.Plan）。本轮被
-// 取消时原样交还错误。
+// 取消时原样交还错误。graph 用来按当前图面核对补全后输出里的事实更正（没有更正时不读图）。
 //
 // 追问补的是同一份结论，算在同一轮里，用的是这一轮剩下的步数（agent.max_iterations 管的是
 // 一轮，不是一次运行）：第一次推理已经把步数用完的，不再追问，按上一版落图。
@@ -140,6 +142,7 @@ func (e *Engine) completeAccounting(
 	ctx context.Context,
 	provider llm.Provider,
 	systemPrompt, taskID string,
+	graph *explorationgraph.Store,
 	first *runtime.ReActResult,
 	response *PlanningResponse,
 	leads leadPlan,
@@ -194,6 +197,7 @@ func (e *Engine) completeAccounting(
 	first.FinalAnswer, first.FinalThinking = next.FinalAnswer, next.FinalThinking
 	planCtx.Duplicates = nil
 	e.admitActions(nudged, planCtx)
+	planCtx.corrections = e.resolveCorrections(ctx, graph, taskID, planCtx, nudged)
 	nextLeads, nextDirections, nextProblems := accountRound(taskID, planCtx, nudged)
 	return nudged, first, nextLeads, nextDirections, nextProblems, nil
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -118,6 +119,28 @@ func TestCollect_ClassifiesTrajectory(t *testing.T) {
 	for _, absent := range []string{"被收回的事", "还没做的事", "待验证"} {
 		assert.NotContains(t, got, absent)
 	}
+}
+
+// 被规划层更正过的事实不再成立：不入材料（既不是走通的路，也不是走错的路），取而代之的那条
+// 照常入。
+func TestCollect_SkipsCorrectedFacts(t *testing.T) {
+	ctx := context.Background()
+	g := explorationgraph.NewMemoryStore()
+	for _, n := range []explorationgraph.Node{
+		{ID: "o-stale", TaskID: "t", Kind: core.KindObservation,
+			Content:       json.RawMessage(`{"category":"access","statement":"旧事实"}`),
+			FactCorrected: &explorationgraph.FactCorrection{ByObservationID: "o-fresh", Reason: "账户已被禁用", At: time.Now()}},
+		{ID: "o-fresh", TaskID: "t", Kind: core.KindObservation, Content: json.RawMessage(`{"category":"access","statement":"新事实"}`)},
+	} {
+		_, err := g.CreateNode(ctx, n)
+		require.NoError(t, err)
+	}
+	s := &Service{graph: g, logger: zerolog.Nop()}
+	ms, err := s.collect(ctx, "t")
+	require.NoError(t, err)
+	got := strings.Join(texts(ms), "\n")
+	assert.Contains(t, got, "确认的事实：新事实")
+	assert.NotContains(t, got, "旧事实")
 }
 
 // 动作没做成是因为人不允许其中的操作：最近一次要先经人批准的调用被人驳回；被人否决的动作同理。

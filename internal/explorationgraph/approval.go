@@ -62,31 +62,31 @@ func (s *Store) SuspendAction(ctx context.Context, taskID, actionID, runID strin
 	return req, nil
 }
 
-// SuspendVerification 把一条验证中的假设挂起等人批准：验证要做的一次调用被拦下，假设转为待批准，
-// 同一事务里建审批（检查点为空表示验证还没开始——复现之前的机器预跑被拦下，批准后从头验证）。
-// 假设已不在验证中（另一轮验证先落定了它）时返回 ErrHypothesisSettled，什么都不写。
-//
-// 节点预期状态为 verifying（评估者抢占后）；为向后兼容测试与旧代码，也接受 pending。
-func (s *Store) SuspendVerification(ctx context.Context, taskID, hypothesisID string, d approval.Draft) (approval.Request, error) {
+// SuspendVerification 把 runID 认领的一条验证中的假设挂起等人批准：验证要做的一次调用被拦下，
+// 假设转为待批准，同一事务里建审批（检查点为空表示验证还没开始——复现之前的机器预跑被拦下，
+// 批准后从头验证）。以「仍验证中、且仍由 runID 认领」为前置，与 SettleHypothesis 同一个原则：
+// 前提不成立（另一轮先落定了它，或它已被交还、由后继 run 重新认领）时返回 ErrHypothesisSettled，
+// 什么都不写。
+func (s *Store) SuspendVerification(ctx context.Context, taskID, hypothesisID, runID string, d approval.Draft) (approval.Request, error) {
 	req := newApprovalRequest(taskID, hypothesisID, approval.RequestedByEvaluator, d)
-	for _, guard := range []VerificationStatus{VerificationVerifying, VerificationPending} {
-		changes := core.GraphChangeSet{Annotations: []core.GraphNodeAnnotation{{
-			TaskID: taskID, NodeID: hypothesisID,
-			Metadata: map[string]interface{}{
-				metaVerification: string(VerificationAwaitingApproval),
-				metaApprovalID:   req.ID,
-			},
-			Guard: map[string]string{metaVerification: string(guard)},
-		}}}
-		err := s.applyWithApproval(ctx, changes, req, d.Rule.ID, d.Checkpoint)
-		if err == nil {
-			return req, nil
+	changes := core.GraphChangeSet{Annotations: []core.GraphNodeAnnotation{{
+		TaskID: taskID, NodeID: hypothesisID,
+		Metadata: map[string]interface{}{
+			metaVerification: string(VerificationAwaitingApproval),
+			metaApprovalID:   req.ID,
+		},
+		Guard: map[string]string{
+			metaVerification:    string(VerificationVerifying),
+			metaVerifyClaimedBy: runID,
+		},
+	}}}
+	if err := s.applyWithApproval(ctx, changes, req, d.Rule.ID, d.Checkpoint); err != nil {
+		if errors.Is(err, core.ErrGraphStateConflict) {
+			return approval.Request{}, fmt.Errorf("%w: %s", ErrHypothesisSettled, hypothesisID)
 		}
-		if !errors.Is(err, core.ErrGraphStateConflict) {
-			return approval.Request{}, err
-		}
+		return approval.Request{}, err
 	}
-	return approval.Request{}, fmt.Errorf("%w: %s", ErrHypothesisSettled, hypothesisID)
+	return req, nil
 }
 
 func newApprovalRequest(taskID, nodeID string, by approval.Requester, d approval.Draft) approval.Request {
@@ -170,7 +170,8 @@ var sqlTakeDecision = `
 		   AND EXISTS (SELECT 1 FROM exploration_node n
 		                WHERE n.id = $2
 		                  AND ((n.kind = 'action' AND n.state = 'running' AND n.metadata->>'claimed_by' = $3)
-		                    OR (n.kind = 'observation' AND n.metadata->>'verification_status' = 'pending')))
+		                    OR (n.kind = 'observation'
+		                        AND n.metadata->>'verification_status' IN ('pending', 'verifying'))))
 		 ORDER BY ap.decided_at DESC
 		 LIMIT 1
 		   FOR UPDATE OF ap

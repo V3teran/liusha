@@ -7,6 +7,7 @@ import { useTaskDetail } from '@/features/tasks/useTaskQueries'
 import {
   applyFocus,
   buildFlowGraph,
+  correctorOf,
   indexVerificationsByNode,
   leadClaims,
   leadStatusOf,
@@ -14,6 +15,7 @@ import {
   sourceHypothesisOf,
   type GraphStats,
 } from '@/features/exploration/layout'
+import { leadMeta } from '@/features/exploration/kindTheme'
 import { GraphCanvas } from '@/features/exploration/GraphCanvas'
 import { Toolbar } from '@/features/exploration/Toolbar'
 import { NodeDetailPanel } from '@/features/exploration/NodeDetailPanel'
@@ -112,10 +114,16 @@ export function ExplorationGraphPage() {
     [graph, selectedNodeId],
   )
   const claims = useMemo(() => (graph ? leadClaims(graph) : null), [graph])
+  // 线索关没关与卡片同一口径（leadMeta）：规划层关闭的、与依据的事实被更正而随之关闭的都算
   const selectedLeadStatus =
-    selectedNode?.lead && claims ? leadStatusOf(!!selectedNode.lead_closed, selectedNode.id, claims) : undefined
+    selectedNode?.lead && claims ? leadStatusOf(leadMeta(selectedNode)?.closed ?? false, selectedNode.id, claims) : undefined
   const selectedSourceHypothesis = useMemo(
     () => (graph && selectedNodeId ? sourceHypothesisOf(graph, selectedNodeId) : undefined),
+    [graph, selectedNodeId],
+  )
+  // 被更正的事实：详情里给出更正它的那条
+  const selectedCorrector = useMemo(
+    () => (graph && selectedNodeId ? correctorOf(graph, selectedNodeId) : undefined),
     [graph, selectedNodeId],
   )
 
@@ -174,6 +182,7 @@ export function ExplorationGraphPage() {
             verification={verificationsByNode.get(selectedNode.id)}
             corroborationCount={corroborationCounts.get(selectedNode.id) ?? 0}
             sourceHypothesis={selectedSourceHypothesis}
+            corrector={selectedCorrector}
             direction={selectedDirection}
             leadStatus={selectedLeadStatus}
             onSelectNode={selectNode}

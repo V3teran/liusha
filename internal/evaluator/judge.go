@@ -514,7 +514,7 @@ func (t *reproReplayTool) Execute(ctx context.Context, _ json.RawMessage) (regis
 		ev = json.RawMessage("{}")
 	}
 	out, _ := json.Marshal(map[string]interface{}{
-		"note":        "assert_passed / assert_reasons 是配方断言的机器判定（参考，非结论）；坐实与否由你判定",
+		"note":        "assert_passed / assert_hit / assert_total / assert_reasons 是配方断言的机器判定（参考，非结论）：是否全部通过、命中几条、逐条理由；命中的算不算主张成立的证据、坐实与否由你判定",
 		"evidence":    ev,
 		"duration_ms": res.DurationMs,
 	})

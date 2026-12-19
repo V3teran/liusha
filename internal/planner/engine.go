@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -25,8 +26,10 @@ import (
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
+	"github.com/V3teran/liusha/internal/graphtools"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
+	"github.com/V3teran/liusha/internal/textx"
 )
 
 // ErrPlanOutputParse 表示规划输出经修复层后仍不可解析。它区别于网络类瞬时
@@ -59,6 +62,10 @@ type Engine struct {
 	// knowledgeQueries 是本次运行发出过的知识库查询（去重，按发出顺序）：每轮规划是一次新的推理，
 	// 看不到前几轮检索过什么，由引擎记下写进状态摘要。Engine 由单个 planner goroutine 串行使用。
 	knowledgeQueries []string
+
+	// searchedKnowledge 是本次运行的知识库检索结果里出现过的知识编号（K…，见 queryRecorder）：动作上
+	// 声明用到的知识只认它们——模型照抄检索结果里的编号才作数，凭记忆写的不算。
+	searchedKnowledge map[string]bool
 
 	// toolWrap 是共享拦截链包装器（conductor 注入 reg.WrapTool；nil=不包装），只包装
 	// 引擎自有的图读工具——它们与 executor 工具同一执行面，遥测/时间线无盲区。
@@ -173,12 +180,12 @@ type InconclusiveHypothesis struct {
 	Detail    string // 人驳回时写的理由；评估环节没跑通的为空
 }
 
-// Fact 是已确认的世界状态断言（事实观察）：会话已建立、某机制由什么控制、
-// 资源是否存在——规划的基底，直接消费、无需验证。Category 是它的类别，
-// 规划时按类别分组呈现。
-type Fact struct {
-	Category  explorationgraph.ObservationCategory
+// CorrectedFact 是一条已被更正的事实：旧陈述不再成立，By 是更正它的事实或结果的陈述，Reason
+// 是更正的理由。规划者据此不再依据旧陈述——取而代之的那条仍在「已确认的事实」里。
+type CorrectedFact struct {
 	Statement string
+	By        string
+	Reason    string
 }
 
 // OpenLead 是一条待深挖的线索，连同它由图上推导出的处境：执行者已探通、尚未推进到结论，
@@ -233,12 +240,18 @@ type PlanningContext struct {
 	OpenLeads              []OpenLead // 待深挖的线索，创建序；第 i 个的短号是 L{i+1}
 	// lateLeads 是规划开始之后才补进 OpenLeads 的线索（见 refreshRound）：模型这一轮的输入里没有
 	// 它们，交代不要求它们——没提到就是留待下一轮。
-	lateLeads        map[string]bool
-	ClosedLeads      []ClosedLead // 已关闭的线索（带原因）
-	Facts            []Fact       // 已确认的世界状态（规划基底，直接消费）
-	ReplanReasons    []string     // 强制重规划的理由（常规规划为空）
-	KnowledgeQueries []string     // 本次运行已发出的知识库查询
-	Now              time.Time    // 读取图面的时刻（线索与方向挂了多久从它算）；零值取当前时间
+	lateLeads   map[string]bool
+	ClosedLeads []ClosedLead // 已关闭的线索（带原因）
+	// Facts 是摘要里逐条列出的已确认事实（规划基底，直接消费）：按陈述去重、对象清单类合计
+	// 只留最新的若干条之后的那一些，按类别分组、组内近者在前；第 i 个的短号是 F{i+1}，更正
+	// 事实时按短号引用（见 indexFacts）。已被更正的不在其中（见 CorrectedFacts）。
+	Facts       []explorationgraph.Node
+	FactsFolded int // 因对象清单类的名额折叠、没有逐条列出的事实条数
+	// CorrectedFacts 是已被更正的事实（带着更正者与理由），创建序：旧陈述不再是规划的基底。
+	CorrectedFacts   []CorrectedFact
+	ReplanReasons    []string  // 强制重规划的理由（常规规划为空）
+	KnowledgeQueries []string  // 本次运行已发出的知识库查询
+	Now              time.Time // 读取图面的时刻（线索与方向挂了多久从它算）；零值取当前时间
 
 	// Objections 是复核方仍不同意关闭的线索与方向：标在条目的处境里，每轮都看得见，直到规划者
 	// 推进它或关闭它（见 closing_review.go）。
@@ -248,10 +261,18 @@ type PlanningContext struct {
 	// 等待（见 accountRound）。
 	Stats explorationgraph.TaskStats
 
+	// ActionBudget 是任务的动作预算（0 = 不限）：摘要的统计与进展评估里写出已用与上限
+	// （已用的口径同 actionBudgetReached，是 Stats.ExecutedActions）。
+	ActionBudget int
+
 	// Instructions 是图上既有动作的指令（已中止的除外：它们没做完，按当前目标重提是正当的）；
 	// Duplicates 是本轮与它们字面相同、因而不落图的提案指令（见 Engine.admitActions）。
 	Instructions map[string]bool
 	Duplicates   []string
+
+	// corrections 是本轮输出里成立的事实更正（见 resolveCorrections）：它将关闭的线索不必再交代。
+	// 每一份输出（追问之后的也一样）重新解析。
+	corrections factCorrections
 
 	// claiming 是认领了线索的动作（pursues 边），owner 是动作所属的目标（根目标或方向）——
 	// 深挖与铺开各用了多少动作、在办的动作分属几条路线，都由图上的边推导。
@@ -268,6 +289,7 @@ type ActionProposal struct {
 	TriggeredBy []string `json:"triggered_by"` // 滋生本动作的 Result ID（发现→动作因果溯源；可选，仅在真实成立时声明）
 	Pursues     []string `json:"pursues"`      // 本动作跟进的线索编号（L…）；不跟进线索就不填
 	Direction   string   `json:"direction"`    // 本动作所属的方向编号（D…，进行中的或本次新提出的）；直接为任务目标排出的不填
+	Knowledge   []string `json:"knowledge"`    // 这个做法出自哪几条知识（本次运行 corpus_search 结果里的编号 K…）；没用到就不填
 }
 
 // LeadDecisionProposal LLM 对一条待深挖线索本轮的处置（没被本轮动作认领的那些）。
@@ -294,6 +316,15 @@ type DirectionDecisionProposal struct {
 	Results  []string `json:"results"`  // close reached：支撑它的已坐实结果
 }
 
+// FactCorrectionProposal 是 LLM 对一条事实的更正：Fact 指的事实不再成立，By 是表明这一点的
+// 更晚的事实或已坐实的结果，Reason 是理由。事实的旧值不删不改，落图是一次批注（见
+// explorationgraph.FactCorrection）；依据它开着的线索随之关闭。
+type FactCorrectionProposal struct {
+	Fact   string `json:"fact"`   // 被更正的事实：事实清单里的短号（F…）或节点编号
+	By     string `json:"by"`     // 更正者：事实短号（F…），或已坐实结果的节点编号
+	Reason string `json:"reason"` // 更正的理由
+}
+
 // PlanningResponse LLM 响应
 type PlanningResponse struct {
 	ShouldContinue   bool                        `json:"should_continue"`    // 继续探索；false 是收尾
@@ -302,6 +333,7 @@ type PlanningResponse struct {
 	Actions          []ActionProposal            `json:"actions"`            // 新提议的 Action；认领线索的经 pursues 说明
 	Leads            []LeadDecisionProposal      `json:"leads"`              // 其余待深挖线索本轮的处置（close / leave）
 	Directions       []DirectionDecisionProposal `json:"directions"`         // 其余进行中的方向本轮的处置（close / leave）
+	Corrections      []FactCorrectionProposal    `json:"corrections"`        // 更正的事实（没有就不填）
 	SingleLineReason string                      `json:"single_line_reason"` // 在办与新排的动作都在同一条路线上时：为什么不留另一条路
 }
 
@@ -316,21 +348,33 @@ type PlanOutcome struct {
 	// AddedObjectives 是新立的方向，ClosedDirections 是规划层关闭的方向。
 	AddedObjectives  []explorationgraph.ObjectiveDraft
 	ClosedDirections []explorationgraph.DirectionClosing
-	// Actions 是新提议的动作，带着各自认领的线索与所属的方向；ClosedLeads 是规划层关闭的线索。
+	// Actions 是新提议的动作，带着各自认领的线索与所属的方向；ClosedLeads 是规划层关闭的线索；
+	// Corrections 是成立的事实更正（引用已解析到图上，收尾时一样落图）。
 	Actions     []explorationgraph.ActionDraft
 	ClosedLeads []explorationgraph.LeadClosing
+	Corrections []explorationgraph.FactCorrectionDraft
+	// Adoptions 是新排的动作对知识的采用（做法出自哪几条知识，只认本次运行检索到的编号）。
+	Adoptions []Adoption
 	// SingleLine 为真表示本轮在办与新排的动作都在同一条路线上；SingleLineReason 是规划者
 	// 给的说明（追问之后仍没有时为空）。
 	SingleLine       bool
 	SingleLineReason string
 }
 
+// Adoption 是一个动作对一条知识的采用：这个动作的做法出自它。规划者在提案上声明、引擎按本次
+// 运行检索到的编号核对，动作落图后由装配处注入的记录器记进知识库（见 AgentConfig.RecordAdoption）。
+type Adoption struct {
+	ActionID  string // 动作节点的编号
+	EntryCode string // 知识的永久编号（K…）
+}
+
 // planTools 按 function_tools 白名单列出本次规划要注册的工具。共享拦截链只包装
 // 引擎自有的图读工具：额外工具由装配层包装后注入，再包一层会让每次调用在审计链
-// 里落两条记录、在时间线上推两次。
-func (e *Engine) planTools(graph *explorationgraph.Store, functionTools []string) []registry.Tool {
+// 里落两条记录、在时间线上推两次。知识库检索例外地再套一层 queryRecorder：它不在
+// 拦截链上（只看查询与结果、原样转交），为的是记下本次运行检索到过哪些知识。
+func (e *Engine) planTools(graph *explorationgraph.Store, functionTools []string, actionBudget int) []registry.Tool {
 	var out []registry.Tool
-	for _, tool := range []registry.Tool{NewGraphReadTool(graph), NewProgressEvaluateTool(graph)} {
+	for _, tool := range []registry.Tool{graphtools.NewGraphReadTool(graph), NewProgressEvaluateTool(graph, actionBudget)} {
 		if !allowlist.Allows(functionTools, tool.Name()) {
 			continue
 		}
@@ -344,7 +388,7 @@ func (e *Engine) planTools(graph *explorationgraph.Store, functionTools []string
 			continue
 		}
 		if tool.Name() == knowledgeSearchTool {
-			tool = &queryRecorder{Tool: tool, record: e.recordKnowledgeQuery}
+			tool = &queryRecorder{Tool: tool, record: e.recordKnowledgeQuery, saw: e.recordSearchedKnowledge}
 		}
 		out = append(out, tool)
 	}
@@ -354,6 +398,9 @@ func (e *Engine) planTools(graph *explorationgraph.Store, functionTools []string
 // knowledgeSearchTool 是知识库检索工具的名字（tools 包的 corpus_search）。
 const knowledgeSearchTool = "corpus_search"
 
+// knowledgeRef 是模型写下的知识编号的规范写法（K 加数字）。
+var knowledgeRef = regexp.MustCompile(`^K[1-9][0-9]*$`)
+
 func (e *Engine) recordKnowledgeQuery(q string) {
 	q = strings.TrimSpace(q)
 	if q == "" || slices.Contains(e.knowledgeQueries, q) {
@@ -362,10 +409,11 @@ func (e *Engine) recordKnowledgeQuery(q string) {
 	e.knowledgeQueries = append(e.knowledgeQueries, q)
 }
 
-// queryRecorder 在执行检索前记下查询文本，执行本身原样转交。
+// queryRecorder 在执行检索前记下查询文本、执行后记下结果里出现过的知识编号，执行本身原样转交。
 type queryRecorder struct {
 	registry.Tool
 	record func(query string)
+	saw    func(output string)
 }
 
 func (r *queryRecorder) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
@@ -375,7 +423,54 @@ func (r *queryRecorder) Execute(ctx context.Context, args json.RawMessage) (regi
 	if json.Unmarshal(args, &a) == nil {
 		r.record(a.Query)
 	}
-	return r.Tool.Execute(ctx, args)
+	out, err := r.Tool.Execute(ctx, args)
+	r.saw(out.Output)
+	return out, err
+}
+
+// knowledgeCode 是检索结果里知识编号的写法（每条结果的标题行：`## [K12] 标题`）。
+var knowledgeCode = regexp.MustCompile(`\[K([1-9][0-9]*)\]`)
+
+// recordSearchedKnowledge 从检索结果里记下出现过的知识编号。
+func (e *Engine) recordSearchedKnowledge(output string) {
+	for _, m := range knowledgeCode.FindAllStringSubmatch(output, -1) {
+		if e.searchedKnowledge == nil {
+			e.searchedKnowledge = make(map[string]bool)
+		}
+		e.searchedKnowledge["K"+m[1]] = true
+	}
+}
+
+// adoptionsOf 解析提案上声明的知识：编号写成规范的 K…，且只认本次运行检索结果里出现过的——与
+// 落图的动作一一对应（提案与草稿同序）。对不上的记日志后丢弃：采用回执是尽力而为的记录，
+// 不影响动作，也不为此追问。
+func (e *Engine) adoptionsOf(proposals []ActionProposal, drafts []explorationgraph.ActionDraft) []Adoption {
+	var out []Adoption
+	seen := make(map[[2]string]bool)
+	for i, draft := range drafts {
+		if i >= len(proposals) {
+			break
+		}
+		actionID := draft.Node.ID
+		for _, ref := range proposals[i].Knowledge {
+			code := strings.ToUpper(strings.TrimSpace(ref))
+			if !knowledgeRef.MatchString(code) {
+				e.logger.Warn().Str("ref", ref).Msg("动作声明的知识不是知识的编号（K…），不记采用")
+				continue
+			}
+			if !e.searchedKnowledge[code] {
+				e.logger.Warn().Str("ref", code).Msg("动作声明的知识不在本次运行的检索结果里，不记采用")
+				continue
+			}
+			key := [2]string{actionID, code}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, Adoption{ActionID: actionID, EntryCode: code})
+		}
+	}
+	return out
 }
 
 // PlanRequest 是一次规划的入参。
@@ -383,6 +478,7 @@ type PlanRequest struct {
 	FunctionTools []string             // function_tools 白名单（nil=拒绝，[]=空集，["*"]=全量）
 	ReplanReasons []string             // 强制重规划的理由（常规规划为空）
 	Objections    map[string]Objection // 复核方仍不同意关闭的线索与方向
+	ActionBudget  int                  // 任务的动作预算（0 = 不限）：交给规划者看得见，快用尽时开始收口
 }
 
 // Plan 基于当前探索图状态生成新的 Action——ReAct 形态：
@@ -402,6 +498,7 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	}
 	planCtx.ReplanReasons = req.ReplanReasons
 	planCtx.Objections = req.Objections
+	planCtx.ActionBudget = req.ActionBudget
 	planCtx.KnowledgeQueries = slices.Clone(e.knowledgeQueries)
 	prompt := e.buildPlanningPrompt(planCtx)
 
@@ -413,14 +510,14 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 
 	// function_tools 白名单过滤（nil=拒绝，[]=空集，["*"]=全量——严格白名单，与 cli_tools 语义一致）
 	react := runtime.NewReActRuntime()
-	for _, tool := range e.planTools(graph, functionTools) {
+	for _, tool := range e.planTools(graph, functionTools, req.ActionBudget) {
 		if err := react.RegisterTool(tool); err != nil {
 			return PlanOutcome{}, fmt.Errorf("注册 %s 失败: %w", tool.Name(), err)
 		}
 	}
 
-	// 图工具经 ctx 取 task_id（类型化 key；工具侧用 taskIDFromContext 读取）
-	ctx = WithTaskID(ctx, taskID)
+	// 图工具经 ctx 取 task_id：与监察者同一个注入点，graph_read 是规划者与监察者共用的那一份
+	ctx = graphtools.WithTaskID(ctx, taskID)
 
 	// 本角色的调优参数（打转检测阈值、连续失败止损、温度）只从底座的表里取。
 	tuning := agentbase.TuningOf(constants.AgentCodePlanner)
@@ -470,16 +567,18 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	if len(added) > 0 {
 		e.logger.Info().Int("count", len(added)).Msg("规划期间出现了新的待深挖线索，留待下一轮交代")
 	}
+	// 事实的更正先于交代核对：依据的事实本轮被更正的线索随更正关闭，不必再交代
+	planCtx.corrections = e.resolveCorrections(ctx, graph, taskID, planCtx, response)
 	leads, directions, problems := accountRound(taskID, planCtx, response)
 	if len(problems) > 0 {
 		var err error
-		response, result, leads, directions, problems, err = e.completeAccounting(ctx, provider, systemPrompt, taskID, result, response, leads, directions, problems, planCtx)
+		response, result, leads, directions, problems, err = e.completeAccounting(ctx, provider, systemPrompt, taskID, graph, result, response, leads, directions, problems, planCtx)
 		if err != nil {
-			e.finishRound(ctx, result, planningNarrative(*response, directions))
+			e.finishRound(ctx, result, planningNarrative(*response, directions, planCtx.corrections))
 			return PlanOutcome{}, err
 		}
 	}
-	e.finishRound(ctx, result, planningNarrative(*response, directions))
+	e.finishRound(ctx, result, planningNarrative(*response, directions, planCtx.corrections))
 	if len(problems) > 0 {
 		// 追问之后仍没交代清楚：图上有别的角色在推进时，成立的部分照常落图，没交代的线索本轮
 		// 留待、方向照常开着——下一轮图面变了再交代；没有时（只能由规划者交代）、或者这是收尾，
@@ -500,15 +599,18 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	if directions.singleLine {
 		e.logger.Info().Str("reason", directions.reason).Msg("本轮在办与新排的动作都在同一条路线上")
 	}
+	adoptions := e.adoptionsOf(response.Actions, drafts)
 	e.logger.Info().Bool("wrap_up", !response.ShouldContinue).Int("action_count", len(drafts)).Int("claims", claims).
 		Int("closings", len(leads.closings)).Int("leads_left", leads.left).
 		Int("new_directions", len(directions.objectives)).Int("directions_closed", len(directions.closings)).
 		Int("directions_left", directions.left).
+		Int("corrections", len(planCtx.corrections.drafts)).Int("adoptions", len(adoptions)).
 		Msg("智能规划完成")
 	return PlanOutcome{
 		WrapUp: !response.ShouldContinue, Reasoning: strings.TrimSpace(response.Reasoning),
 		AddedObjectives: directions.objectives, ClosedDirections: directions.closings,
-		Actions: drafts, ClosedLeads: leads.closings,
+		Actions: drafts, ClosedLeads: leads.closings, Corrections: planCtx.corrections.drafts,
+		Adoptions:  adoptions,
 		SingleLine: directions.singleLine, SingleLineReason: directions.reason,
 	}, nil
 }
@@ -658,6 +760,18 @@ func (planCtx *PlanningContext) gatherEvidence(ctx context.Context, graph *explo
 	if err != nil {
 		return fmt.Errorf("获取 Observation 失败: %w", err)
 	}
+	// 更正者可以是事实观察，也可以是已坐实的结果：按编号记下陈述（它可能比被更正的事实更晚，
+	// 所以先全部记下），已被更正的事实列出时带上它。
+	stated := make(map[string]string, len(observations)+len(results))
+	for _, result := range results {
+		stated[result.ID] = statedOf(result)
+	}
+	for _, obs := range observations {
+		if obs.IsFact() {
+			stated[obs.ID] = obs.Statement()
+		}
+	}
+	var facts []explorationgraph.Node
 	for _, obs := range observations {
 		var c struct {
 			Category  explorationgraph.ObservationCategory `json:"category"`
@@ -667,10 +781,15 @@ func (planCtx *PlanningContext) gatherEvidence(ctx context.Context, graph *explo
 			continue
 		}
 		switch {
+		case obs.IsCorrected():
+			// 被规划层更正的事实：旧陈述不再是规划的基底，带着更正者与理由另列。
+			planCtx.CorrectedFacts = append(planCtx.CorrectedFacts, CorrectedFact{
+				Statement: c.Statement, By: stated[obs.FactCorrected.ByObservationID], Reason: obs.FactCorrected.Reason,
+			})
 		case obs.IsFact():
-			// 已确认的世界状态（写入即终态）——规划的基底：已建立的会话、
+			// 已确认的世界状态（写入即成立）——规划的基底：已建立的会话、
 			// 已探明的机制、已确认的资源，直接拿来用。
-			planCtx.Facts = append(planCtx.Facts, Fact{Category: c.Category, Statement: c.Statement})
+			facts = append(facts, obs)
 		case obs.HasVerificationStatus(explorationgraph.VerificationPending):
 			// 已上报、正在复现门里排队的主张：规划者看不见它们时会排动作重新取得，
 			// 造成重复执行与重复上报。
@@ -697,6 +816,7 @@ func (planCtx *PlanningContext) gatherEvidence(ctx context.Context, graph *explo
 			})
 		}
 	}
+	planCtx.Facts, planCtx.FactsFolded = indexFacts(facts)
 	return nil
 }
 
@@ -852,8 +972,9 @@ func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 		{name: "已关闭的线索", text: buildClosedLeadsSection(ctx.ClosedLeads)},
 		// 8.1 已关闭的方向：带着类别与原因，规划者据此不再重提同一条路线
 		{name: "已关闭的方向", text: buildClosedDirectionsSection(ctx.ClosedDirections)},
-		// 9. 已确认的事实（规划基底；桶内近者在前）
-		{name: "事实", newestFirst: true, text: buildFactsSection(ctx.Facts)},
+		// 9. 已确认的事实（规划基底；桶内近者在前），与已被更正的事实——后者只作记录，不再作依据
+		{name: "事实", newestFirst: true, text: buildFactsSection(ctx)},
+		{name: "已被更正的事实", text: buildCorrectedFactsSection(ctx.CorrectedFacts)},
 		// 10. 待验证与已被证伪的假设
 		{text: buildPendingHypothesesSection(ctx.PendingHypotheses)},
 		{name: "已证伪的假设", text: buildRefutedHypothesesSection(ctx.RefutedHypotheses)},
@@ -1032,11 +1153,12 @@ func (e *Engine) convertProposals(ctx context.Context, graph *explorationgraph.S
 }
 
 // planningNarrative 把规划协议转成时间线人读叙述：结论 + 新立与关闭的方向 + 动作清单 +
-// 线索的处置 + 单线路线的说明 + 理由。新立的方向取交代核对后成立的那几条（被当作重复拦下
-// 的不写）。协议原文随 Round.Raw 折叠可查——叙述只在此处发生一次，前端不做协议解释。
-func planningNarrative(r PlanningResponse, directions directionPlan) string {
+// 线索的处置 + 事实的更正 + 单线路线的说明 + 理由。新立的方向取交代核对后成立的那几条（被当作
+// 重复拦下的不写），更正只写成立的那些（引用不成立的不写）。协议原文随 Round.Raw 折叠可查——
+// 叙述只在此处发生一次，前端不做协议解释。
+func planningNarrative(r PlanningResponse, directions directionPlan, corrections factCorrections) string {
 	var lines []string
-	var closedDirections, closedLeads []string
+	var closedDirections, closedLeads, correctedFacts []string
 	for _, d := range r.Directions {
 		if d.Decision == "close" {
 			closedDirections = append(closedDirections, "关闭的方向（"+directionClosureLabel(explorationgraph.DirectionClosureKind(d.Kind))+"）："+d.Reason)
@@ -1047,6 +1169,11 @@ func planningNarrative(r PlanningResponse, directions directionPlan) string {
 			closedLeads = append(closedLeads, "关闭的线索（"+closureLabel(explorationgraph.LeadClosureKind(d.Kind))+"）："+d.Reason)
 		}
 	}
+	for _, c := range corrections.resolved {
+		correctedFacts = append(correctedFacts, fmt.Sprintf("更正的事实「%s」不再成立（依据：%s）",
+			textx.TruncateRunes(c.Facts[0].Statement(), factClampRunes, "…（截断）"),
+			textx.TruncateRunes(statedOf(c.By), factClampRunes, "…（截断）")))
+	}
 	if !r.ShouldContinue {
 		// 收尾是规划者的提议，不是任务的终态：经监察者复核后落定，在途的动作与待验证的假设
 		// 落定之后任务才收敛（时间线另有「任务完成」）。写成「任务收敛」，等复核与验证的几分钟
@@ -1054,13 +1181,14 @@ func planningNarrative(r PlanningResponse, directions directionPlan) string {
 		lines = append(lines, "提议收尾：不再派发新动作，开着的线索与方向逐条关闭；经复核后落定，在途工作落定后任务收敛。")
 		lines = append(lines, closedDirections...)
 		lines = append(lines, closedLeads...)
+		lines = append(lines, correctedFacts...)
 	} else {
 		var founded []string
 		for _, d := range directions.objectives {
 			founded = append(founded, d.Node.Goal())
 		}
 		// 留待的线索与方向图上没有变化，不写；只留待与没有处置是同一种局面。没有新动作、也没有
-		// 方向与线索的处置，就是等待（等在途的动作、待验证的假设或人的批准）。
+		// 方向与线索的处置和事实的更正，就是等待（等在途的动作、待验证的假设或人的批准）。
 		switch {
 		case len(r.Actions) > 0:
 			line := fmt.Sprintf("继续执行，本轮派发 %d 个动作：", len(r.Actions))
@@ -1071,7 +1199,7 @@ func planningNarrative(r PlanningResponse, directions directionPlan) string {
 				}
 			}
 			lines = append(lines, line)
-		case len(founded) == 0 && len(closedDirections) == 0 && len(closedLeads) == 0:
+		case len(founded) == 0 && len(closedDirections) == 0 && len(closedLeads) == 0 && len(correctedFacts) == 0:
 			lines = append(lines, "等待在途工作落定，本轮不派发新动作。")
 		}
 		if len(founded) > 0 {
@@ -1079,6 +1207,7 @@ func planningNarrative(r PlanningResponse, directions directionPlan) string {
 		}
 		lines = append(lines, closedDirections...)
 		lines = append(lines, closedLeads...)
+		lines = append(lines, correctedFacts...)
 		if directions.singleLine {
 			if reason := strings.TrimSpace(r.SingleLineReason); reason != "" {
 				lines = append(lines, "本轮只有一条路线在走："+reason)

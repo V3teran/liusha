@@ -152,6 +152,16 @@ func (h *Handler) executeTask(
 	doneCtx, doneCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer doneCancel()
 
+	// 采用回执：本轮 run 结束，把本任务里已了结的动作对知识的采用落定结局（任务怎样结束都经过
+	// 这里；还在进行的，在途的动作留给以后的 run）。记不上只告警：回执是尽力而为的记录。
+	if h.Lessons != nil {
+		settleCtx, settleCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := h.Lessons.SettleAdoptions(settleCtx, taskID); err != nil {
+			taskLogger.Warn().Err(err).Msg("采用回执的结局没有落定")
+		}
+		settleCancel()
+	}
+
 	// 被回收：守夜者判本 run 停摆（或任务暂停、终态）时已把 run 行落定，任务归后继 run。
 	// 本 run 只退出——不写 run 行与任务行；沙盒任务资源只在任务没有存活的后继 run 时才释放。
 	// 曾有一轮 run 被判停摆并重投之后继续在进程里跑了四十分钟，与四轮后继 run 同时在同一个

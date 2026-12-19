@@ -144,7 +144,10 @@ func TestDecideApproval_VetoNotAllowedOnHypothesis(t *testing.T) {
 		Content:            []byte(`{"category":"hypothesis","statement":"主张","repro":{}}`), CreatedAt: time.Now(),
 	})
 	require.NoError(t, err)
-	req, err := f.graph.SuspendVerification(ctx, f.taskID, hypothesisID, approval.Draft{
+	ok, err := f.graph.ClaimHypothesis(ctx, f.taskID, hypothesisID, "run-1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	req, err := f.graph.SuspendVerification(ctx, f.taskID, hypothesisID, "run-1", approval.Draft{
 		Suspension: approval.Suspension{
 			Rule:       approval.Rule{Code: "H1", Name: "写操作"},
 			Reason:     "比中 H1「写操作」",

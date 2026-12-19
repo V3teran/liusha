@@ -20,6 +20,17 @@ import (
 	"github.com/V3teran/liusha/internal/registry"
 )
 
+// verifyClaimed 按生产路径的顺序验证一条假设：先由本轮认领（pending→verifying，轮询经
+// ClaimPendingHypotheses 做的那一步），再验证。落定、挂起都以「仍由本轮认领」为前置。
+func verifyClaimed(a *Agent, observationID string, claim Claim) error {
+	if a.graph != nil {
+		if _, err := a.graph.ClaimHypothesis(context.Background(), a.taskID, observationID, a.agentRunID); err != nil {
+			return fmt.Errorf("认领假设 %s: %w", observationID, err)
+		}
+	}
+	return a.verifyObservation(context.Background(), observationID, claim)
+}
+
 // fakeGraphStore 记录 Evaluator 对探索图的写入，供断言"门的副作用"。
 // 写权限不变式：evaluator 只应新建 result 节点；对假设节点仅 metadata 验证标记。
 type fakeGraphStore struct {
@@ -29,6 +40,9 @@ type fakeGraphStore struct {
 	edges         []explorationgraph.Edge
 	metadata      map[string]json.RawMessage // nodeID → 最近一次 metadata 补丁
 	settleErr     error
+	// 交还的记录：releases 是不计失败而交还的假设，countedReleases 是记一次失败而交还的（带着次数）。
+	releases        []string
+	countedReleases []int
 }
 
 // VerificationCount 返回已记录的验证条数（并发安全读）。
@@ -90,13 +104,23 @@ func (f *fakeGraphStore) ClaimHypothesis(_ context.Context, taskID, nodeID, _ st
 	return true, nil
 }
 
-func (f *fakeGraphStore) ReleaseHypothesis(_ context.Context, taskID, nodeID, _ string, _ int) (bool, error) {
+func (f *fakeGraphStore) ReleaseHypothesis(_ context.Context, taskID, nodeID, _ string) (bool, error) {
 	_ = taskID
-	_ = nodeID
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.releases = append(f.releases, nodeID)
 	return true, nil
 }
 
-func (f *fakeGraphStore) ReleaseVerifyingHypotheses(_ context.Context, taskID, _ string) (int, error) {
+func (f *fakeGraphStore) ReleaseHypothesisAfterFailure(_ context.Context, taskID, nodeID, _ string, attempts int) (bool, error) {
+	_ = taskID
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.countedReleases = append(f.countedReleases, attempts)
+	return true, nil
+}
+
+func (f *fakeGraphStore) ReleaseVerifyingHypotheses(_ context.Context, taskID string) (int, error) {
 	_ = taskID
 	return 0, nil
 }
@@ -292,7 +316,8 @@ func TestAgent_AdoptedRefutationCarriesDetail(t *testing.T) {
 		WithJudge(stubJudge{verdict: VerdictRefuted, reasoning: "与对照无差异", refuteReason: RefuteClaimInvalid})
 	graph := explorationgraph.NewMemoryStore()
 	a := NewAgent(AgentConfig{
-		TaskID: "t-adopt", Gate: promoter, EventBus: bus.New(context.Background()), Graph: graph, Logger: zerolog.Nop(),
+		AgentRunID: "run-1",
+		TaskID:     "t-adopt", Gate: promoter, EventBus: bus.New(context.Background()), Graph: graph, Logger: zerolog.Nop(),
 	})
 	for _, id := range []string{"obs-1", "obs-2"} {
 		if _, err := graph.CreateNode(context.Background(), explorationgraph.Node{
@@ -303,7 +328,7 @@ func TestAgent_AdoptedRefutationCarriesDetail(t *testing.T) {
 		}
 	}
 	// 门的标记写进 fakeGraphStore，沿用按 graph 上的验证键查：先把首个判定的标记（含验证键）同步进 graph。
-	if err := a.verifyObservation(context.Background(), "obs-1", baseClaim()); err != nil {
+	if err := verifyClaimed(a, "obs-1", baseClaim()); err != nil {
 		t.Fatalf("首次验证应成功: %v", err)
 	}
 	if raw, ok := w.metadata["node-source"]; ok {
@@ -311,7 +336,7 @@ func TestAgent_AdoptedRefutationCarriesDetail(t *testing.T) {
 			t.Fatalf("同步标记失败: %v", err)
 		}
 	}
-	if err := a.verifyObservation(context.Background(), "obs-2", baseClaim()); err != nil {
+	if err := verifyClaimed(a, "obs-2", baseClaim()); err != nil {
 		t.Fatalf("重复配方应沿用判定: %v", err)
 	}
 	adopted, err := graph.GetNode(context.Background(), "obs-2")
@@ -336,9 +361,9 @@ func (f *flakyReplayer) Replay(context.Context, json.RawMessage) (Result, error)
 	defer f.mu.Unlock()
 	f.calls++
 	if f.calls <= f.failures {
-		return Result{Evidence: json.RawMessage(`{"assert_passed":false,"attack_status_code":503}`)}, nil
+		return Result{Evidence: json.RawMessage(`{"assert_passed":false,"assert_hit":0,"assert_total":1,"attack_status_code":503}`)}, nil
 	}
-	return Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}, nil
+	return Result{Evidence: json.RawMessage(`{"assert_passed":true,"assert_hit":1,"assert_total":1}`)}, nil
 }
 
 // markSyncedGraph 让门的假设标记同时落到评估者读取的图上（审计与结果节点仍写
@@ -368,7 +393,8 @@ func TestAgent_NotReproducibleIsNotAdoptedForSameRecipe(t *testing.T) {
 	gateGraph := markSyncedGraph{fakeGraphStore: &fakeGraphStore{}, marks: graph}
 	promoter := gateWith(gateGraph, replayer, &fakeClaimSink{}).WithJudge(stubJudge{verdict: VerdictConfirmed})
 	a := NewAgent(AgentConfig{
-		TaskID: "t-retry", Gate: promoter, EventBus: bus.New(context.Background()), Graph: graph, Logger: zerolog.Nop(),
+		AgentRunID: "run-1",
+		TaskID:     "t-retry", Gate: promoter, EventBus: bus.New(context.Background()), Graph: graph, Logger: zerolog.Nop(),
 	})
 	for _, id := range []string{"obs-1", "obs-2"} {
 		if _, err := graph.CreateNode(context.Background(), explorationgraph.Node{
@@ -384,7 +410,7 @@ func TestAgent_NotReproducibleIsNotAdoptedForSameRecipe(t *testing.T) {
 		return c
 	}
 
-	if err := a.verifyObservation(context.Background(), "obs-1", claimFor("obs-1")); err != nil {
+	if err := verifyClaimed(a, "obs-1", claimFor("obs-1")); err != nil {
 		t.Fatalf("首次验证应成功: %v", err)
 	}
 	first, err := graph.GetNode(context.Background(), "obs-1")
@@ -395,7 +421,7 @@ func TestAgent_NotReproducibleIsNotAdoptedForSameRecipe(t *testing.T) {
 		t.Fatalf("前置：首次复现未命中应按 not_reproducible 证伪，得 %q", first.RefuteReason())
 	}
 
-	if err := a.verifyObservation(context.Background(), "obs-2", claimFor("obs-2")); err != nil {
+	if err := verifyClaimed(a, "obs-2", claimFor("obs-2")); err != nil {
 		t.Fatalf("重报验证应成功: %v", err)
 	}
 	if replayer.calls != 2 {
@@ -552,9 +578,9 @@ func TestPromote_NoJudgeNoPromotion(t *testing.T) {
 	}
 }
 
-// 机器护栏：executor 断言全部未命中（assert_passed=false）= 无支持坐实的证据，
-// 直接机器证伪——不进 judge（judge 曾在 404+未命中证据下仍 confirmed，e2e 实测）。
-func TestPromote_MachineGuardRefutesWhenAssertFails(t *testing.T) {
+// 机器护栏：executor 断言一条都没命中 = 配方声称的特征没出现、无支持坐实的证据，直接机器
+// 证伪——不进 judge（judge 曾在 404 + 未命中证据下仍 confirmed，e2e 实测）。
+func TestPromote_MachineGuardRefutesWhenNothingHits(t *testing.T) {
 	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 	judgeCalled := false
@@ -562,7 +588,7 @@ func TestPromote_MachineGuardRefutesWhenAssertFails(t *testing.T) {
 		judgeCalled = true
 		return Verdict{Verdict: VerdictConfirmed, Reasoning: "不该被调到"}, nil
 	})
-	failed := Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":false,"assert_reasons":["body 缺 \"<script>\" ✗"],"attack_status_code":404}`)}
+	failed := Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":false,"assert_hit":0,"assert_total":2,"assert_reasons":["status_code=404，期望 200 ✗","body 缺 \"<script>\" ✗"]}`)}
 	v := gateWith(w, fakeReplayer{res: failed}, fw).WithJudge(j)
 
 	node, err := v.Promote(context.Background(), baseClaim())
@@ -570,7 +596,7 @@ func TestPromote_MachineGuardRefutesWhenAssertFails(t *testing.T) {
 		t.Fatalf("机器证伪不应报错: %v", err)
 	}
 	if node != nil || judgeCalled {
-		t.Fatalf("断言未命中应机器证伪且不进 judge: node=%v judgeCalled=%v", node, judgeCalled)
+		t.Fatalf("断言一条都没命中应机器证伪且不进 judge: node=%v judgeCalled=%v", node, judgeCalled)
 	}
 	if len(w.verifications) != 1 || w.verifications[0].Outcome != explorationgraph.VerificationRefuted {
 		t.Fatalf("应留 refuted 审计, got %+v", w.verifications)
@@ -585,22 +611,66 @@ func TestPromote_MachineGuardRefutesWhenAssertFails(t *testing.T) {
 	}
 }
 
-// 机器护栏不误伤：assert_passed=true 的证据照常进 judge；无 assert_passed 字段
-// （无复现通道时的配方回显）不阻断。
+// 机器护栏只在拿得准的时候出手。断言命中了一部分的主张交评估者：命中的算不算主张成立的证据
+// 要对着响应判断——核心证据在、只差一条辅助谓词的真主张，此前被机器按「证据没拿到」一律证伪。
+// 坐实与证伪都由评估者定，证伪的原因也是它给的，不是机器那一种。
+func TestPromote_MachineGuardLeavesPartialHitToJudge(t *testing.T) {
+	partial := Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":false,"assert_hit":2,"assert_total":3,"assert_reasons":["status_code=200 ✓","body 含 \"uid=33(www-data)\" ✓","header[content-type] 缺 \"php\" ✗"]}`)}
+
+	confirmed := &fakeGraphStore{}
+	judgeSaw := ""
+	v := gateWith(confirmed, fakeReplayer{res: partial}, &fakeClaimSink{}).
+		WithJudge(judgeFunc(func(_ context.Context, in JudgeInput) (Verdict, error) {
+			judgeSaw = string(in.Evidence)
+			return Verdict{Verdict: VerdictConfirmed}, nil
+		}))
+	node, err := v.Promote(context.Background(), baseClaim())
+	if err != nil || node == nil {
+		t.Fatalf("部分命中的主张应由评估者判定: node=%v err=%v", node, err)
+	}
+	if !strings.Contains(judgeSaw, "assert_reasons") {
+		t.Fatalf("评估者应看到断言的逐条判定, got %s", judgeSaw)
+	}
+
+	refuted := &fakeGraphStore{}
+	v = gateWith(refuted, fakeReplayer{res: partial}, &fakeClaimSink{}).
+		WithJudge(stubJudge{verdict: VerdictRefuted, refuteReason: RefuteClaimInvalid, reasoning: "文件内容没有出现在响应里，命中的两条在正常响应里也有"})
+	node, err = v.Promote(context.Background(), baseClaim())
+	if err != nil || node != nil {
+		t.Fatalf("评估者证伪: node=%v err=%v", node, err)
+	}
+	var mark map[string]string
+	if raw, ok := refuted.metadata["node-source"]; !ok || json.Unmarshal(raw, &mark) != nil {
+		t.Fatalf("假设节点应有验证标记, got %s", refuted.metadata["node-source"])
+	}
+	if mark["refute_reason"] != RefuteClaimInvalid {
+		t.Fatalf("证伪的原因应是评估者给的，got %v", mark)
+	}
+}
+
+// 机器护栏不误伤：断言全部命中的证据照常进 judge；证据里没有断言判定的（无复现通道时的配方
+// 回显）、只有通过与否而数不清命中几条的，护栏拿不准，也不拦。
 func TestPromote_MachineGuardPassesThrough(t *testing.T) {
 	w := &fakeGraphStore{}
 	fw := &fakeClaimSink{}
 
-	passed := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, fw).
+	passed := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true,"assert_hit":1,"assert_total":1}`)}}, fw).
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
 	if node, err := passed.Promote(context.Background(), baseClaim()); err != nil || node == nil {
 		t.Fatalf("断言命中应正常进 judge 并晋升: node=%v err=%v", node, err)
 	}
 
-	noField := gateWith(&fakeGraphStore{}, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"kind":"steps"}`)}}, fw).
-		WithJudge(stubJudge{verdict: VerdictRefuted})
-	if node, err := noField.Promote(context.Background(), baseClaim()); err != nil || node != nil {
-		t.Fatalf("配方回显不应被护栏拦截: node=%v err=%v", node, err)
+	for name, evidence := range map[string]string{
+		"配方回显":         `{"kind":"steps"}`,
+		"数不清命中几条":      `{"assert_passed":false}`,
+		"自相矛盾：说全过却没命中": `{"assert_passed":true,"assert_hit":0,"assert_total":2}`,
+		"没有谓词":         `{"assert_passed":false,"assert_hit":0,"assert_total":0}`,
+	} {
+		noVerdict := gateWith(&fakeGraphStore{}, fakeReplayer{res: Result{Evidence: json.RawMessage(evidence)}}, fw).
+			WithJudge(stubJudge{verdict: VerdictRefuted})
+		if node, err := noVerdict.Promote(context.Background(), baseClaim()); err != nil || node != nil {
+			t.Fatalf("%s：不应被护栏拦截，应由评估者判定: node=%v err=%v", name, node, err)
+		}
 	}
 }
 
@@ -636,11 +706,12 @@ func TestAgent_VerifyObservationDeduplicatesSameRecipe(t *testing.T) {
 		WithJudge(judge)
 	newAgent := func() *Agent {
 		return NewAgent(AgentConfig{
-			TaskID:   "t-dedup",
-			Gate:     promoter,
-			EventBus: bus.New(context.Background()),
-			Graph:    graph,
-			Logger:   zerolog.Nop(),
+			AgentRunID: "run-1",
+			TaskID:     "t-dedup",
+			Gate:       promoter,
+			EventBus:   bus.New(context.Background()),
+			Graph:      graph,
+			Logger:     zerolog.Nop(),
 		})
 	}
 
@@ -660,14 +731,14 @@ func TestAgent_VerifyObservationDeduplicatesSameRecipe(t *testing.T) {
 	claim := func(id string) Claim { c := baseClaim(); c.TaskID, c.NodeID = "t-dedup", id; return c }
 
 	a := newAgent()
-	if err := a.verifyObservation(context.Background(), "obs-1", claim("obs-1")); err != nil {
+	if err := verifyClaimed(a, "obs-1", claim("obs-1")); err != nil {
 		t.Fatalf("首次验证应成功: %v", err)
 	}
-	if err := a.verifyObservation(context.Background(), "obs-2", claim("obs-2")); err != nil {
+	if err := verifyClaimed(a, "obs-2", claim("obs-2")); err != nil {
 		t.Fatalf("重复配方应沿用判定而非报错: %v", err)
 	}
 	// 换一个评估者（模拟新 run / 进程重启）：进程内什么都没有，照样按图上的验证键沿用
-	if err := newAgent().verifyObservation(context.Background(), "obs-3", claim("obs-3")); err != nil {
+	if err := verifyClaimed(newAgent(), "obs-3", claim("obs-3")); err != nil {
 		t.Fatalf("新评估者应沿用判定而非报错: %v", err)
 	}
 	results, err := graph.ListResults(context.Background(), "t-dedup")
@@ -692,7 +763,7 @@ func TestAgent_VerifyObservationDeduplicatesSameRecipe(t *testing.T) {
 	// 不同配方不受影响
 	other := claim("obs-4")
 	other.Repro = json.RawMessage(`{"kind":"stub","recipe":{"op":"other"},"assert":{"marker":"leaked-secret"}}`)
-	if err := a.verifyObservation(context.Background(), "obs-4", other); err != nil {
+	if err := verifyClaimed(a, "obs-4", other); err != nil {
 		t.Fatalf("新配方应正常验证: %v", err)
 	}
 	if judged != 2 {
@@ -808,6 +879,7 @@ func TestAgent_VerifyConcurrencyDoesNotBlockEventLoop(t *testing.T) {
 		WithJudge(stubJudge{verdict: VerdictRefuted})
 	bus := bus.New(context.Background())
 	a := NewAgent(AgentConfig{
+		AgentRunID:    "run-1",
 		TaskID:        "t-conc",
 		Gate:          promoter,
 		EventBus:      bus,
@@ -817,8 +889,8 @@ func TestAgent_VerifyConcurrencyDoesNotBlockEventLoop(t *testing.T) {
 
 	start := time.Now()
 	// 两个 attempt 背靠背进验证（第二个必须能立即入队而非阻塞发送方）
-	go func() { _ = a.verifyObservation(context.Background(), "act-1", baseClaim()) }()
-	go func() { _ = a.verifyObservation(context.Background(), "act-2", baseClaim()) }()
+	go func() { _ = verifyClaimed(a, "act-1", baseClaim()) }()
+	go func() { _ = verifyClaimed(a, "act-2", baseClaim()) }()
 
 	// 轮询等待两个验证都完成（直接调用 verifyObservation 不经 Run 的信号量，二者并行）
 	deadline := time.Now().Add(3 * time.Second)
@@ -1170,11 +1242,12 @@ func TestAgent_InvalidRecipeAuditSurvivesEmptyRepro(t *testing.T) {
 	// 终局路径整体走通：确定性配方缺陷单次即出圈，节点标记落库（内存图）
 	memGraph := explorationgraph.NewMemoryStore()
 	a2 := NewAgent(AgentConfig{
-		TaskID:   "t-empty",
-		Gate:     promoter,
-		EventBus: bus.New(context.Background()),
-		Graph:    memGraph,
-		Logger:   zerolog.Nop(),
+		AgentRunID: "run-1",
+		TaskID:     "t-empty",
+		Gate:       promoter,
+		EventBus:   bus.New(context.Background()),
+		Graph:      memGraph,
+		Logger:     zerolog.Nop(),
 	})
 	// 生产不变式：被验证的观察节点由 executor 先落图
 	pending := explorationgraph.VerificationPending
@@ -1190,7 +1263,7 @@ func TestAgent_InvalidRecipeAuditSurvivesEmptyRepro(t *testing.T) {
 	empty := baseClaim()
 	empty.NodeID = "obs-empty"
 	empty.Repro = nil
-	if err := a2.verifyObservation(context.Background(), "obs-empty", empty); err == nil {
+	if err := verifyClaimed(a2, "obs-empty", empty); err == nil {
 		t.Fatal("空配方复现应失败")
 	} else {
 		a2.recordVerifyFailure(context.Background(), "obs-empty", empty, err)

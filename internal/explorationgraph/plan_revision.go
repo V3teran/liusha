@@ -23,11 +23,12 @@ import (
 // 修订以 Basis（规划所依据的目标）为前置：规划期间目标被改写，修订整体作废
 // （ErrGoalChanged），不会把按旧目标得出的结论写进新目标的图。
 type PlanRevision struct {
-	Basis            GoalBasis          // 规划所依据的目标（必填，规划开始前读取）
-	AddedObjectives  []ObjectiveDraft   // 新提出的方向
-	ClosedDirections []DirectionClosing // 规划层关闭的方向
-	AddedActions     []ActionDraft      // 新增的动作
-	ClosedLeads      []LeadClosing      // 规划层关闭的线索
+	Basis            GoalBasis             // 规划所依据的目标（必填，规划开始前读取）
+	AddedObjectives  []ObjectiveDraft      // 新提出的方向
+	ClosedDirections []DirectionClosing    // 规划层关闭的方向
+	AddedActions     []ActionDraft         // 新增的动作
+	ClosedLeads      []LeadClosing         // 规划层关闭的线索
+	Corrections      []FactCorrectionDraft // 规划层更正的事实
 
 	// WrapUp 为真表示这次修订是收尾（不再继续探索）：收回规划者排出、还没做完的全部动作（用户指派的
 	// 与经人审过的照常做完，见 Node.WithdrawableByPlanner），WrapUpReason 记在被收回的动作上。
@@ -70,6 +71,15 @@ type ActionDraft struct {
 	TriggeredBy []string // 催生它的 result（落 triggers 边）
 }
 
+// FactCorrectionDraft 是一条待落图的事实更正：FactID 指的那条事实（按它的陈述）不再成立，
+// ByObservationID 是表明这一点的观察或结果，Reason 是理由。更正落到本任务里陈述相同、且比
+// ByObservationID 更早的每一条事实上（见 revisionBuilder.correctFacts）。
+type FactCorrectionDraft struct {
+	FactID          string
+	ByObservationID string
+	Reason          string
+}
+
 // LeadClosing 是规划层关闭一条线索的决定：类别须是规划者可判定的（LeadClosureKind.Declared）。
 type LeadClosing struct {
 	LeadID    string
@@ -89,6 +99,7 @@ const (
 	FieldLeads           RevisionField = "leads"
 	FieldNewDirections   RevisionField = "new_directions"
 	FieldCloseDirections RevisionField = "directions"
+	FieldCorrections     RevisionField = "corrections"
 )
 
 // RejectedReference 是修订中被剔除的无效引用。修订内容来自 LLM 提案：引用
@@ -108,13 +119,14 @@ type RevisionReport struct {
 	AdvancedDirections []string            // 有新动作挂到名下的方向（去重）
 	ClaimedLeads       []string            // 被新动作认领的线索
 	ClosedLeads        []string            // 被规划层关闭的线索
+	CorrectedFacts     []string            // 被规划层更正的事实
 	Rejected           []RejectedReference // 被剔除的无效引用
 }
 
 // IsEmpty 判断修订是否没有任何内容。
 func (r PlanRevision) IsEmpty() bool {
 	return !r.WrapUp && len(r.AddedObjectives) == 0 && len(r.ClosedDirections) == 0 &&
-		len(r.AddedActions) == 0 && len(r.ClosedLeads) == 0
+		len(r.AddedActions) == 0 && len(r.ClosedLeads) == 0 && len(r.Corrections) == 0
 }
 
 // revisionRetryAttempts 是修订撞上并发修订时按新快照重做的次数上限：每次重做都由别的修订
@@ -171,6 +183,10 @@ func (s *Store) revisePlanOnce(ctx context.Context, taskID string, rev PlanRevis
 	if err != nil {
 		return RevisionReport{}, err
 	}
+	facts, err := s.readFactSnapshot(ctx, taskID, rev)
+	if err != nil {
+		return RevisionReport{}, err
+	}
 
 	root, ok := RootObjective(objectives)
 	if !ok || root.ID != rev.Basis.ObjectiveID {
@@ -200,6 +216,7 @@ func (s *Store) revisePlanOnce(ctx context.Context, taskID string, rev PlanRevis
 		return RevisionReport{Rejected: b.report.Rejected}, err
 	}
 	b.closeLeads(rev.ClosedLeads)
+	b.correctFacts(rev.Corrections, facts)
 	if err := b.addActions(rev.AddedActions); err != nil {
 		return RevisionReport{Rejected: b.report.Rejected}, err
 	}
@@ -249,6 +266,29 @@ func claimsLeads(drafts []ActionDraft) bool {
 	return slices.ContainsFunc(drafts, func(d ActionDraft) bool { return len(d.Pursues) > 0 })
 }
 
+// factSnapshot 是修订开始时的事实快照：全部事实观察（按创建先后）。更正按陈述展开到每一条
+// 更早的事实上，所以要读全。
+type factSnapshot []Node
+
+// readFactSnapshot 读取事实快照。本次修订不更正事实时跳过加载——不更正事实的规划不为此多查。
+func (s *Store) readFactSnapshot(ctx context.Context, taskID string, rev PlanRevision) (factSnapshot, error) {
+	if len(rev.Corrections) == 0 {
+		return nil, nil
+	}
+	observations, err := s.ListNodesByKind(ctx, taskID, core.KindObservation)
+	if err != nil {
+		return nil, fmt.Errorf("读取事实快照: %w", err)
+	}
+	facts := make(factSnapshot, 0, len(observations))
+	for _, n := range observations {
+		if n.IsFact() {
+			facts = append(facts, n)
+		}
+	}
+	slices.SortStableFunc(facts, func(a, b Node) int { return compareCreation(&a, &b) })
+	return facts, nil
+}
+
 // revisionBuilder 基于图快照把一次修订翻译为变更集，并记录落图结果与被剔除的引用。
 type revisionBuilder struct {
 	store      *Store
@@ -265,6 +305,7 @@ type revisionBuilder struct {
 	touched         map[string]bool   // 已加了排他前置的线索
 	closedDirection map[string]bool   // 本次关闭的方向
 	closureReason   map[string]string // 本次关闭的方向 → 关闭的理由
+	corrected       map[string]bool   // 本次修订里已被更正的事实（线索的依据被更正后不能再认领它）
 
 	changes core.GraphChangeSet
 	report  RevisionReport
@@ -285,6 +326,7 @@ func newRevisionBuilder(s *Store, taskID string, objectives []Node, results map[
 		touched:         map[string]bool{},
 		closedDirection: map[string]bool{},
 		closureReason:   map[string]string{},
+		corrected:       map[string]bool{},
 	}
 }
 
@@ -448,11 +490,14 @@ func (b *revisionBuilder) owner(directionID, rootID string) string {
 }
 
 // claim 落下动作对一条线索的认领（pursues 边）。引用失效（不是修订开始时待深挖的线索、
-// 同一修订里已被关闭或已有动作认领）即剔除并报告，不拖垮修订。
+// 同一修订里已被关闭或已有动作认领、它依据的事实在同一修订里被更正）即剔除并报告，不拖垮修订。
 func (b *revisionBuilder) claim(actionID, leadID string) {
 	switch {
 	case b.closedLeads[leadID]:
 		b.reject(FieldPursues, leadID, "同一修订已关闭这条线索")
+		return
+	case b.corrected[leadID]:
+		b.reject(FieldPursues, leadID, "同一修订已更正这条线索依据的事实：线索随之关闭，不能再认领")
 		return
 	case b.pursued[leadID]:
 		b.reject(FieldPursues, leadID, "同一修订里已有动作认领这条线索")

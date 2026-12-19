@@ -110,16 +110,28 @@ func TestSuspendVerification_Memory(t *testing.T) {
 	seedNode(t, store, hypothesisNode("h1"))
 	seedNode(t, store, hypothesisNode("h2"))
 
-	req, err := store.SuspendVerification(ctx, revTask, "h1", testDraft(`{"id":1}`, json.RawMessage(`{"v":2}`)))
+	// 挂起以「仍由本轮认领」为前提：还在待验证的不属于任何一轮，由别的 run 认领的也不归本轮——都不写
+	_, err := store.SuspendVerification(ctx, revTask, "h1", "run-1", testDraft(`{"id":1}`, json.RawMessage(`{"v":2}`)))
+	assert.ErrorIs(t, err, ErrHypothesisSettled, "还没被认领的假设不能挂起")
+	ok, err := store.ClaimHypothesis(ctx, revTask, "h1", "run-1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = store.SuspendVerification(ctx, revTask, "h1", "run-2", testDraft(`{"id":1}`, json.RawMessage(`{"v":2}`)))
+	assert.ErrorIs(t, err, ErrHypothesisSettled, "不由本轮认领：挂不起")
+	n, err := store.GetNode(ctx, "h1")
+	require.NoError(t, err)
+	assert.True(t, n.HasVerificationStatus(VerificationVerifying), "别的 run 挂起失败，什么都不写")
+
+	req, err := store.SuspendVerification(ctx, revTask, "h1", "run-1", testDraft(`{"id":1}`, json.RawMessage(`{"v":2}`)))
 	require.NoError(t, err)
 	assert.Equal(t, approval.RequestedByEvaluator, req.RequestedBy)
-	n, err := store.GetNode(ctx, "h1")
+	n, err = store.GetNode(ctx, "h1")
 	require.NoError(t, err)
 	assert.True(t, n.HasVerificationStatus(VerificationAwaitingApproval))
 	assert.Equal(t, req.ID, n.ApprovalID())
 
-	_, err = store.SuspendVerification(ctx, revTask, "h1", testDraft(`{"id":1}`, nil))
-	assert.ErrorIs(t, err, ErrHypothesisSettled, "已不在待验证的假设不能再挂起")
+	_, err = store.SuspendVerification(ctx, revTask, "h1", "run-1", testDraft(`{"id":1}`, nil))
+	assert.ErrorIs(t, err, ErrHypothesisSettled, "已挂起的假设不能再挂起")
 
 	res, err := store.TakeDecision(ctx, revTask, "h1", "")
 	require.NoError(t, err)
@@ -135,7 +147,10 @@ func TestSuspendVerification_Memory(t *testing.T) {
 	assert.Equal(t, approval.StatusApproved, res.Approval.Status)
 	assert.JSONEq(t, `{"v":2}`, string(res.Checkpoint))
 
-	rej, err := store.SuspendVerification(ctx, revTask, "h2", testDraft(`{"id":2}`, nil))
+	ok, err = store.ClaimHypothesis(ctx, revTask, "h2", "run-1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	rej, err := store.SuspendVerification(ctx, revTask, "h2", "run-1", testDraft(`{"id":2}`, nil))
 	require.NoError(t, err)
 	require.NoError(t, store.DecideApprovalInMemory(ctx, rej.ID, approval.Decision{By: "user:admin", Note: "不允许"}))
 	n, err = store.GetNode(ctx, "h2")
@@ -156,6 +171,35 @@ func TestSuspendVerification_Memory(t *testing.T) {
 	assert.Equal(t, approval.StatusRejected, got.Status)
 	_, err = store.Approval(ctx, "nope")
 	assert.ErrorIs(t, err, approval.ErrNotFound)
+}
+
+// 评估者领取后（pending→verifying）才取走人批准的决定：取得到、断点随之交出、至多一次。
+// 生产路径正是这个顺序——批准把假设放回 pending，评估者认领成 verifying 后从断点续跑。
+func TestTakeDecision_AcceptsVerifyingHypothesis(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+	seedNode(t, store, hypothesisNode("h3"))
+
+	ok, err := store.ClaimHypothesis(ctx, revTask, "h3", "run-1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	req, err := store.SuspendVerification(ctx, revTask, "h3", "run-1", testDraft(`{"id":3}`, json.RawMessage(`{"v":3}`)))
+	require.NoError(t, err)
+	require.NoError(t, store.DecideApprovalInMemory(ctx, req.ID, approval.Decision{Approve: true, By: "user:admin"}))
+
+	ok, err = store.ClaimHypothesis(ctx, revTask, "h3", "run-1")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	res, err := store.TakeDecision(ctx, revTask, "h3", "run-1")
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.Equal(t, req.ID, res.Approval.ID)
+	assert.JSONEq(t, `{"v":3}`, string(res.Checkpoint))
+
+	again, err := store.TakeDecision(ctx, revTask, "h3", "run-1")
+	require.NoError(t, err)
+	assert.Nil(t, again, "每个决定至多取走一次")
 }
 
 // 任务的审批按建立的先后：先后不靠时刻——时钟粒度粗的平台上连续建立的两条审批时刻相同，按时刻

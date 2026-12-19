@@ -41,12 +41,14 @@ const mocked = <T,>(fn: T) => fn as unknown as ReturnType<typeof vi.fn>
 function entry(over: Partial<CorpusEntry> = {}): CorpusEntry {
   return {
     id: 'e1',
+    code: 'K7',
     title: '显眼位置的 flag 串先当诱饵再验证',
     content: '带 fake 字样的串多半是诱饵。',
     scenario: { code: 'ctf', name: 'CTF', deleted: false },
     source: 'agent',
     indexed: true,
     confirmations: 2,
+    adoptions: { succeeded: 0, failed: 0 },
     created_at: '2026-11-20T10:00:00Z',
     updated_at: '2026-11-20T11:00:00Z',
     ...over,
@@ -92,6 +94,7 @@ beforeEach(() => {
   mocked(getCorpusEntry).mockResolvedValue({
     entry: entry(),
     confirmations: [{ task_id: 't1', task_goal: '解 CTF 题', confirmed_at: '2026-11-20T11:00:00Z' }],
+    adoptions: [],
   })
   mocked(listScenarios).mockResolvedValue([
     { code: 'ctf', name: 'CTF', description: '', body: '', enabled: true, is_builtin: true, is_default: false, customized: [], shadows_builtin: false },
@@ -112,10 +115,96 @@ describe('CorpusPage', () => {
     await userEvent.selectOptions(screen.getByRole('combobox', { name: '按适用范围筛选' }), '通用（3）')
     await waitFor(() => expect(location).toContain('general=true'))
     expect(mocked(listCorpus)).toHaveBeenLastCalledWith(
-      { search: '', scenario: '', general: true, source: '' },
+      { search: '', scenario: '', general: true, source: '', sort: 'updated' },
       1,
       50,
     )
+  })
+
+  it('每条知识带永久编号与采用统计；按「没做成最多」排序写进 URL', async () => {
+    mocked(listCorpus).mockResolvedValue({
+      items: [entry({ adoptions: { succeeded: 3, failed: 1 } })],
+      total: 1,
+    })
+    renderPage()
+    const row = await screen.findByRole('row', { name: '查看知识：显眼位置的 flag 串先当诱饵再验证' })
+    expect(within(row).getByText('K7')).toBeInTheDocument()
+    expect(within(row).getByText('做成 3 /')).toBeInTheDocument()
+    expect(within(row).getByText('没做成 1')).toHaveClass('text-status-error')
+
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: '排序' }), 'failed')
+    await waitFor(() => expect(location).toContain('sort=failed'))
+    expect(mocked(listCorpus)).toHaveBeenLastCalledWith(
+      { search: '', scenario: '', general: false, source: '', sort: 'failed' },
+      1,
+      50,
+    )
+  })
+
+  it('从未被采用的知识，采用一栏显示「—」', async () => {
+    renderPage()
+    const row = await screen.findByRole('row', { name: '查看知识：显眼位置的 flag 串先当诱饵再验证' })
+    expect(within(row).getByText('—', { selector: 'span.block' })).toBeInTheDocument()
+  })
+
+  it('详情列出每一次采用：做成、未了结、没检验各有文案，可跳到任务', async () => {
+    mocked(getCorpusEntry).mockResolvedValue({
+      entry: entry({ adoptions: { succeeded: 1, failed: 0 } }),
+      confirmations: [],
+      adoptions: [
+        {
+          task_id: 't1',
+          task_goal: '解 CTF 题',
+          task_status: 'completed',
+          action_id: 'a1',
+          action_status: 'completed',
+          instruction: '先验证诱饵再提交',
+          outcome: 'succeeded',
+          adopted_at: '2026-11-20T11:00:00Z',
+          settled_at: '2026-11-20T11:30:00Z',
+        },
+        {
+          task_id: 't2',
+          task_goal: '另一道题',
+          task_status: 'active',
+          action_id: 'a2',
+          action_status: 'running',
+          instruction: '照 K7 的做法走一遍',
+          outcome: 'unresolved',
+          adopted_at: '2026-11-21T11:00:00Z',
+          settled_at: null,
+        },
+        {
+          task_id: 't3',
+          task_goal: '第三道题',
+          task_status: 'completed',
+          action_id: 'a3',
+          action_status: 'rejected',
+          instruction: '被人否决的那一个',
+          outcome: 'unresolved',
+          adopted_at: '2026-11-22T11:00:00Z',
+          settled_at: null,
+        },
+      ],
+    })
+    renderPage('/corpus?selected=e1')
+    const drawer = await screen.findByRole('dialog')
+    expect(await within(drawer).findByRole('heading', { name: '采用 3' })).toBeInTheDocument()
+    const done = within(drawer).getByText('先验证诱饵再提交').closest('li')!
+    expect(within(done).getByText('做成')).toHaveClass('text-status-success')
+    expect(within(done).getByText(/落定于/)).toBeInTheDocument()
+    expect(within(done).getByRole('link', { name: /任务/ })).toHaveAttribute('href', expect.stringContaining('selected=t1'))
+    const running = within(drawer).getByText('照 K7 的做法走一遍').closest('li')!
+    expect(within(running).getByText('未了结')).toBeInTheDocument()
+    expect(within(running).queryByText(/落定于/)).not.toBeInTheDocument()
+    const refused = within(drawer).getByText('被人否决的那一个').closest('li')!
+    expect(within(refused).getByText('没检验')).toBeInTheDocument()
+  })
+
+  it('没有被采用过的知识，详情写明还没有任务照它做过', async () => {
+    renderPage('/corpus?selected=e1')
+    const drawer = await screen.findByRole('dialog')
+    expect(await within(drawer).findByText('还没有任务的动作照着这条知识做过。')).toBeInTheDocument()
   })
 
   it('点行打开详情，展示印证任务', async () => {
