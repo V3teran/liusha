@@ -6,15 +6,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/V3teran/liusha/internal/planner"
+	"github.com/V3teran/liusha/internal/closingreview"
 )
 
-func wrapUpReview() planner.ClosingReview {
-	return planner.ClosingReview{
+func wrapUpReview() closingreview.Review {
+	return closingreview.Review{
 		WrapUp: true,
-		Task:   &planner.ClosingItem{ID: "root", Statement: "识别产品与版本", Reason: "目标已有答案"},
-		Leads:  []planner.ClosingItem{{ID: "lead-a", Statement: "还有一条路", Kind: "moot", Reason: "目标已有答案"}},
-		Directions: []planner.ClosingItem{
+		Task:   &closingreview.Item{ID: "root", Statement: "识别产品与版本", Reason: "目标已有答案"},
+		Leads:  []closingreview.Item{{ID: "lead-a", Statement: "还有一条路", Kind: "moot", Reason: "目标已有答案"}},
+		Directions: []closingreview.Item{
 			{ID: "dir-a", Statement: "查访问控制", Kind: "moot", Reason: "目标已有答案"},
 			{ID: "dir-b", Statement: "查文件上传", Kind: "exhausted", Reason: "名下动作都做完了", Objection: "名下只有一个动作"},
 		},
@@ -32,7 +32,7 @@ func TestReviewObjective_ListsEveryClosing(t *testing.T) {
 
 // 常规规划里只有对异议的回应交审：输入写明这一点，没有收尾理由。
 func TestReviewObjective_ResponsesOutsideWrapUp(t *testing.T) {
-	got := reviewObjective(planner.ClosingReview{Directions: []planner.ClosingItem{{ID: "d", Statement: "查上传", Kind: "abandoned", Reason: "价值不够", Objection: "名下没动作"}}})
+	got := reviewObjective(closingreview.Review{Directions: []closingreview.Item{{ID: "d", Statement: "查上传", Kind: "abandoned", Reason: "价值不够", Objection: "名下没动作"}}})
 	assert.Contains(t, got, "规划者在常规规划里关闭了你有过异议的条目。\n")
 	assert.NotContains(t, got, "收尾的理由")
 }

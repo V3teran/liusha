@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/V3teran/liusha/internal/evaluator"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/textx"
 )
@@ -738,17 +737,17 @@ var factCategoryHeadings = map[explorationgraph.ObservationCategory]string{
 }
 
 // refuteReasonHint 陈述反驳原因的含义：证据没拿到（配方或上下文问题）与证据到了但主张不
-// 成立是两回事，规划者据此决定换配方再试还是放弃方向（处置写在章程里）。原因字面量与
-// evaluator 包的 refute_reason 常量一致（metadata JSON 契约）。
+// 成立是两回事，规划者据此决定换配方再试还是放弃方向（处置写在章程里）。原因字面量取自
+// explorationgraph 的词表（metadata JSON 契约，与评估者判定落的是同一份）。
 func refuteReasonHint(reason string) string {
 	switch reason {
-	case evaluator.RefuteNotReproducible:
+	case explorationgraph.RefuteNotReproducible:
 		return "（not_reproducible：没取得主张成立的证据——复现不出、证据不足或受外部干扰，主张未被否定）"
-	case evaluator.RefuteInvalidRecipe:
+	case explorationgraph.RefuteInvalidRecipe:
 		return "（invalid_recipe：配方损坏——配方形状不对，复现无从进行，主张连同配方没有成立）"
-	case evaluator.RefuteAssertNotDiscriminative:
+	case explorationgraph.RefuteAssertNotDiscriminative:
 		return "（assert_not_discriminative：断言无鉴别力——它在正常情况下也会成立，配方构不成证据）"
-	case evaluator.RefuteClaimInvalid:
+	case explorationgraph.RefuteClaimInvalid:
 		return "（claim_invalid：证据已取得，但不支持主张）"
 	default:
 		return "（经复现门判定不成立）"
@@ -760,7 +759,7 @@ func refuteReasonHint(reason string) string {
 // 的 inconclusive_reason 一致。
 func inconclusiveReasonHint(reason string) string {
 	switch reason {
-	case evaluator.InconclusiveJudgeUnavailable:
+	case explorationgraph.InconclusiveJudgeUnavailable:
 		return "（judge_unavailable：评估环节没跑通）"
 	case explorationgraph.InconclusiveNotApproved:
 		return "（not_approved：人驳回了验证要做的一步）"

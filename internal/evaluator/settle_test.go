@@ -170,7 +170,7 @@ func TestAgent_NotReproducibleIsNotAdopted(t *testing.T) {
 	gate := gateWith(g, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
 		WithJudge(judgeFunc(func(context.Context, JudgeInput) (Verdict, error) {
 			judged++
-			return Verdict{Verdict: VerdictRefuted, RefuteReason: RefuteNotReproducible, Reasoning: "目标限流"}, nil
+			return Verdict{Verdict: VerdictRefuted, RefuteReason: explorationgraph.RefuteNotReproducible, Reasoning: "目标限流"}, nil
 		}))
 	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t-nr", Gate: gate, EventBus: bus.New(context.Background()), Graph: g, Logger: zerolog.New(io.Discard)})
 	for _, id := range []string{"obs-1", "obs-2"} {

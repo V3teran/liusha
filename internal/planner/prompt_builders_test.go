@@ -11,7 +11,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/approval"
-	"github.com/V3teran/liusha/internal/evaluator"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	plannercontract "github.com/V3teran/liusha/internal/planner/contract"
@@ -23,10 +22,10 @@ import (
 func TestRefuteReasonHint_EveryReasonHasExplicitMeaning(t *testing.T) {
 	fallback := refuteReasonHint("__unknown__")
 	for _, reason := range []string{
-		evaluator.RefuteNotReproducible,
-		evaluator.RefuteClaimInvalid,
-		evaluator.RefuteAssertNotDiscriminative,
-		evaluator.RefuteInvalidRecipe,
+		explorationgraph.RefuteNotReproducible,
+		explorationgraph.RefuteClaimInvalid,
+		explorationgraph.RefuteAssertNotDiscriminative,
+		explorationgraph.RefuteInvalidRecipe,
 	} {
 		got := refuteReasonHint(reason)
 		if got == fallback || !strings.Contains(got, reason) {
@@ -34,7 +33,7 @@ func TestRefuteReasonHint_EveryReasonHasExplicitMeaning(t *testing.T) {
 		}
 	}
 	inconclusiveFallback := inconclusiveReasonHint("__unknown__")
-	for _, reason := range []string{evaluator.InconclusiveJudgeUnavailable, explorationgraph.InconclusiveNotApproved} {
+	for _, reason := range []string{explorationgraph.InconclusiveJudgeUnavailable, explorationgraph.InconclusiveNotApproved} {
 		got := inconclusiveReasonHint(reason)
 		if got == inconclusiveFallback || !strings.Contains(got, reason) {
 			t.Errorf("无定论原因 %q 应有带字面量的专属说明，得 %q", reason, got)
@@ -46,7 +45,7 @@ func TestRefuteReasonHint_EveryReasonHasExplicitMeaning(t *testing.T) {
 func TestBuildInconclusiveHypothesesSection(t *testing.T) {
 	section := buildInconclusiveHypothesesSection([]InconclusiveHypothesis{
 		{Statement: "删除接口未鉴权", Reason: explorationgraph.InconclusiveNotApproved, Detail: "不允许复现删除"},
-		{Statement: "登录可绕过", Reason: evaluator.InconclusiveJudgeUnavailable},
+		{Statement: "登录可绕过", Reason: explorationgraph.InconclusiveJudgeUnavailable},
 	})
 	for _, want := range []string{"无定论的假设", "既不是真也不是假", "删除接口未鉴权", "not_approved", "不允许复现删除", "judge_unavailable"} {
 		if !strings.Contains(section, want) {
@@ -226,8 +225,8 @@ func TestPlannerSystemPrompt_AppendScenarioAndConstraints(t *testing.T) {
 // 已证伪假设渲染时带上评估者的理由；没有理由（机器判出）时只有原因说明。
 func TestBuildRefutedHypothesesSection_RendersDetail(t *testing.T) {
 	got := buildRefutedHypothesesSection([]RefutedHypothesis{
-		{Statement: "主张甲", Reason: evaluator.RefuteNotReproducible, Detail: "只读到本人记录"},
-		{Statement: "主张乙", Reason: evaluator.RefuteInvalidRecipe},
+		{Statement: "主张甲", Reason: explorationgraph.RefuteNotReproducible, Detail: "只读到本人记录"},
+		{Statement: "主张乙", Reason: explorationgraph.RefuteInvalidRecipe},
 	})
 	if !strings.Contains(got, "主张甲") || !strings.Contains(got, "评估说明：只读到本人记录") {
 		t.Fatalf("应渲染评估者理由，得:\n%s", got)

@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/V3teran/liusha/internal/builtin"
-	"github.com/V3teran/liusha/internal/evaluator"
 	evaluatorcontract "github.com/V3teran/liusha/internal/evaluator/contract"
 	executorcontract "github.com/V3teran/liusha/internal/executor/contract"
 	"github.com/V3teran/liusha/internal/explorationgraph"
@@ -138,7 +137,7 @@ func TestCoreSourcesAreDomainNeutral(t *testing.T) {
 }
 
 // 规划者对已证伪与无定论假设的处置写在章程里（代码只陈述原因的含义）：每个证伪原因、每个
-// 无定论原因都要有处置，新增原因时章程与 evaluator / explorationgraph 的常量同步。
+// 无定论原因都要有处置，新增原因时章程与 explorationgraph/reasons.go 的词表同步。
 func TestPlannerCharterCoversRefuteReasons(t *testing.T) {
 	var charter string
 	for _, a := range builtin.Agents() {
@@ -147,8 +146,8 @@ func TestPlannerCharterCoversRefuteReasons(t *testing.T) {
 		}
 	}
 	for _, reason := range []string{
-		evaluator.RefuteNotReproducible, evaluator.RefuteInvalidRecipe, evaluator.RefuteAssertNotDiscriminative,
-		evaluator.RefuteClaimInvalid, evaluator.InconclusiveJudgeUnavailable, explorationgraph.InconclusiveNotApproved,
+		explorationgraph.RefuteNotReproducible, explorationgraph.RefuteInvalidRecipe, explorationgraph.RefuteAssertNotDiscriminative,
+		explorationgraph.RefuteClaimInvalid, explorationgraph.InconclusiveJudgeUnavailable, explorationgraph.InconclusiveNotApproved,
 	} {
 		if !strings.Contains(charter, "`"+reason+"`") {
 			t.Errorf("规划者章程缺少原因 %s 的处置", reason)

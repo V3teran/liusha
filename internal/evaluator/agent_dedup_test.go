@@ -105,7 +105,7 @@ func TestRecordVerifyFailure_InvalidRecipeFailsFast(t *testing.T) {
 			if got := node.HasVerificationStatus(explorationgraph.VerificationRefuted); got != tc.wantRefuted {
 				t.Fatalf("一次失败后 refuted=%v，期望 %v（refute_reason=%q）", got, tc.wantRefuted, node.RefuteReason())
 			}
-			if tc.wantRefuted && node.RefuteReason() != RefuteInvalidRecipe {
+			if tc.wantRefuted && node.RefuteReason() != explorationgraph.RefuteInvalidRecipe {
 				t.Fatalf("refute_reason=%q，期望 invalid_recipe", node.RefuteReason())
 			}
 		})
@@ -133,7 +133,7 @@ func TestPollAndVerify_CorruptHypothesisRefutedNotStuck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读回节点失败: %v", err)
 	}
-	if !node.HasVerificationStatus(explorationgraph.VerificationRefuted) || node.RefuteReason() != RefuteInvalidRecipe {
+	if !node.HasVerificationStatus(explorationgraph.VerificationRefuted) || node.RefuteReason() != explorationgraph.RefuteInvalidRecipe {
 		t.Fatalf("status=%v refute_reason=%q，期望 refuted / invalid_recipe", node.VerificationStatus, node.RefuteReason())
 	}
 }

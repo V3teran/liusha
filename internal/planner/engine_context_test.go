@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/V3teran/liusha/internal/evaluator"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 )
@@ -46,8 +45,8 @@ func TestGatherContext_RefutedHypothesesCarryEveryReason(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
 	refuted := verification(explorationgraph.VerificationRefuted)
 	reasons := []string{
-		evaluator.RefuteClaimInvalid, evaluator.RefuteNotReproducible, evaluator.RefuteAssertNotDiscriminative,
-		evaluator.RefuteInvalidRecipe,
+		explorationgraph.RefuteClaimInvalid, explorationgraph.RefuteNotReproducible, explorationgraph.RefuteAssertNotDiscriminative,
+		explorationgraph.RefuteInvalidRecipe,
 	}
 	nodes := []explorationgraph.Node{
 		revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0),
@@ -86,7 +85,7 @@ func TestGatherContext_RefutedHypothesesCarryEveryReason(t *testing.T) {
 func TestGatherContext_RefutedHypothesisCarriesDetail(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
 	h := contextObservation("h", "hypothesis", "接口可读取任意记录", verification(explorationgraph.VerificationRefuted), "", time.Second)
-	h.Metadata, _ = json.Marshal(map[string]string{"refute_reason": evaluator.RefuteNotReproducible, "refute_detail": "只读到本人记录"})
+	h.Metadata, _ = json.Marshal(map[string]string{"refute_reason": explorationgraph.RefuteNotReproducible, "refute_detail": "只读到本人记录"})
 	for _, n := range []explorationgraph.Node{revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0), h} {
 		_, err := store.CreateNode(context.Background(), n)
 		require.NoError(t, err)
@@ -106,7 +105,7 @@ func TestGatherContext_PendingHypothesesVisible(t *testing.T) {
 		revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0),
 		contextObservation("pending", "hypothesis", "接口泄露配置", verification(explorationgraph.VerificationPending), "", time.Second),
 		contextObservation("confirmed", "hypothesis", "已坐实", verification(explorationgraph.VerificationConfirmed), "", 2*time.Second),
-		contextObservation("refuted", "hypothesis", "已证伪", verification(explorationgraph.VerificationRefuted), evaluator.RefuteClaimInvalid, 3*time.Second),
+		contextObservation("refuted", "hypothesis", "已证伪", verification(explorationgraph.VerificationRefuted), explorationgraph.RefuteClaimInvalid, 3*time.Second),
 	}
 	for _, n := range nodes {
 		_, err := store.CreateNode(context.Background(), n)

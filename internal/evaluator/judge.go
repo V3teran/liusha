@@ -22,7 +22,6 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/V3teran/liusha/internal/executor"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
@@ -287,7 +286,7 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 	}
 	if resume != nil {
 		// 从断点继续：人的决定作为被拦下的那次调用的结果交回（目标已在挂起时的对话里）
-		config.Resume = &runtime.Resume{Checkpoint: resume.Checkpoint, Result: executor.DecisionResult(ctx, react, resume.Approval)}
+		config.Resume = &runtime.Resume{Checkpoint: resume.Checkpoint, Result: agentbase.DecisionResult(ctx, react, resume.Approval)}
 	} else {
 		config.Objective = j.buildObjective(in)
 	}

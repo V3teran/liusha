@@ -138,7 +138,7 @@ func TestReplay_GateDecidesOnTheCountsTheChannelWrites(t *testing.T) {
 		WithReplayer(Name, NewReplayer(srv.Client())).
 		WithJudge(judgeFunc(func(context.Context, evaluator.JudgeInput) (evaluator.Verdict, error) {
 			judged++
-			return evaluator.Verdict{Verdict: evaluator.VerdictRefuted, RefuteReason: evaluator.RefuteClaimInvalid, Reasoning: "命中的状态码在正常响应里也有"}, nil
+			return evaluator.Verdict{Verdict: evaluator.VerdictRefuted, RefuteReason: explorationgraph.RefuteClaimInvalid, Reasoning: "命中的状态码在正常响应里也有"}, nil
 		}))
 
 	verify := func(t *testing.T, assert string) explorationgraph.Node {
@@ -170,12 +170,12 @@ func TestReplay_GateDecidesOnTheCountsTheChannelWrites(t *testing.T) {
 	}
 
 	partial := verify(t, `{"status_code":200,"header_contains":{"Content-Type":"php"}}`)
-	if judged != 1 || partial.RefuteReason() != evaluator.RefuteClaimInvalid {
+	if judged != 1 || partial.RefuteReason() != explorationgraph.RefuteClaimInvalid {
 		t.Fatalf("部分命中应交评估者、按它给的原因证伪: judged=%d reason=%q", judged, partial.RefuteReason())
 	}
 
 	nothing := verify(t, `{"status_code":500,"body_contains":["root:x:0:0"]}`)
-	if judged != 1 || nothing.RefuteReason() != evaluator.RefuteNotReproducible {
+	if judged != 1 || nothing.RefuteReason() != explorationgraph.RefuteNotReproducible {
 		t.Fatalf("一条都没命中应由护栏直接证伪、不进评估者: judged=%d reason=%q", judged, nothing.RefuteReason())
 	}
 }

@@ -101,7 +101,7 @@ func reusable(status explorationgraph.VerificationStatus, refuteReason string) b
 		return false
 	}
 	switch refuteReason {
-	case RefuteClaimInvalid, RefuteAssertNotDiscriminative, RefuteInvalidRecipe:
+	case explorationgraph.RefuteClaimInvalid, explorationgraph.RefuteAssertNotDiscriminative, explorationgraph.RefuteInvalidRecipe:
 		return true
 	}
 	return false
@@ -477,12 +477,12 @@ func (a *Agent) exhaustHypothesis(ctx context.Context, observationID string, cla
 	// 主张没有被检验，planner 可原方向重试；混标证伪会把真实主张当成走错的路（实测真漏洞
 	// 因此出圈）。其余是证伪：复现通道认定的配方缺陷 → invalid_recipe（planner 视为换配方
 	// 才有意义的方向）；目标反复不可达、复放反复失败 → not_reproducible（可换配方 / 换时机重试）。
-	mark := hypothesisMark{status: explorationgraph.VerificationRefuted, reason: RefuteNotReproducible}
+	mark := hypothesisMark{status: explorationgraph.VerificationRefuted, reason: explorationgraph.RefuteNotReproducible}
 	switch {
 	case errors.Is(cause, ErrJudgeUnavailable):
-		mark = hypothesisMark{status: explorationgraph.VerificationInconclusive, reason: InconclusiveJudgeUnavailable}
+		mark = hypothesisMark{status: explorationgraph.VerificationInconclusive, reason: explorationgraph.InconclusiveJudgeUnavailable}
 	case errors.Is(cause, ErrInvalidRecipe):
-		mark.reason = RefuteInvalidRecipe
+		mark.reason = explorationgraph.RefuteInvalidRecipe
 	}
 
 	a.logger.Warn().
@@ -503,7 +503,7 @@ func (a *Agent) exhaustHypothesis(ctx context.Context, observationID string, cla
 	} else {
 		audit["refute_reason"] = mark.reason
 	}
-	if mark.reason == RefuteInvalidRecipe {
+	if mark.reason == explorationgraph.RefuteInvalidRecipe {
 		audit["invalid_recipe"] = true
 	}
 	err := a.graph.SettleHypothesis(ctx, explorationgraph.HypothesisSettlement{

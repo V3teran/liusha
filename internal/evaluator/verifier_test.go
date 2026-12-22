@@ -274,13 +274,13 @@ func TestPromote_JudgeRefuteReason(t *testing.T) {
 		given string
 		want  string
 	}{
-		{RefuteNotReproducible, RefuteNotReproducible},
-		{RefuteAssertNotDiscriminative, RefuteAssertNotDiscriminative},
-		{RefuteClaimInvalid, RefuteClaimInvalid},
-		{"", RefuteClaimInvalid},
-		{"unknown_reason", RefuteClaimInvalid},
-		{RefuteInvalidRecipe, RefuteClaimInvalid},
-		{InconclusiveJudgeUnavailable, RefuteClaimInvalid},
+		{explorationgraph.RefuteNotReproducible, explorationgraph.RefuteNotReproducible},
+		{explorationgraph.RefuteAssertNotDiscriminative, explorationgraph.RefuteAssertNotDiscriminative},
+		{explorationgraph.RefuteClaimInvalid, explorationgraph.RefuteClaimInvalid},
+		{"", explorationgraph.RefuteClaimInvalid},
+		{"unknown_reason", explorationgraph.RefuteClaimInvalid},
+		{explorationgraph.RefuteInvalidRecipe, explorationgraph.RefuteClaimInvalid},
+		{explorationgraph.InconclusiveJudgeUnavailable, explorationgraph.RefuteClaimInvalid},
 	}
 	for _, tc := range cases {
 		t.Run("given_"+tc.given, func(t *testing.T) {
@@ -313,7 +313,7 @@ func TestPromote_JudgeRefuteReason(t *testing.T) {
 func TestAgent_AdoptedRefutationCarriesDetail(t *testing.T) {
 	w := &fakeGraphStore{}
 	promoter := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":true}`)}}, &fakeClaimSink{}).
-		WithJudge(stubJudge{verdict: VerdictRefuted, reasoning: "与对照无差异", refuteReason: RefuteClaimInvalid})
+		WithJudge(stubJudge{verdict: VerdictRefuted, reasoning: "与对照无差异", refuteReason: explorationgraph.RefuteClaimInvalid})
 	graph := explorationgraph.NewMemoryStore()
 	a := NewAgent(AgentConfig{
 		AgentRunID: "run-1",
@@ -343,7 +343,7 @@ func TestAgent_AdoptedRefutationCarriesDetail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读回沿用判定的节点失败: %v", err)
 	}
-	if adopted.RefuteReason() != RefuteClaimInvalid || adopted.RefuteDetail() != "与对照无差异" {
+	if adopted.RefuteReason() != explorationgraph.RefuteClaimInvalid || adopted.RefuteDetail() != "与对照无差异" {
 		t.Fatalf("沿用的证伪应带原因与理由，得 reason=%q detail=%q", adopted.RefuteReason(), adopted.RefuteDetail())
 	}
 }
@@ -417,7 +417,7 @@ func TestAgent_NotReproducibleIsNotAdoptedForSameRecipe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读回首个假设失败: %v", err)
 	}
-	if first.RefuteReason() != RefuteNotReproducible {
+	if first.RefuteReason() != explorationgraph.RefuteNotReproducible {
 		t.Fatalf("前置：首次复现未命中应按 not_reproducible 证伪，得 %q", first.RefuteReason())
 	}
 
@@ -606,7 +606,7 @@ func TestPromote_MachineGuardRefutesWhenNothingHits(t *testing.T) {
 		t.Fatalf("假设节点应有验证标记, got %s", w.metadata["node-source"])
 	}
 	delete(mark, "claim_hash") // 验证键另有测试，这里只看结论
-	if want := map[string]string{"verification_status": "refuted", "refute_reason": RefuteNotReproducible}; !maps.Equal(mark, want) {
+	if want := map[string]string{"verification_status": "refuted", "refute_reason": explorationgraph.RefuteNotReproducible}; !maps.Equal(mark, want) {
 		t.Fatalf("假设节点应标记为复放失败证伪, got %v", mark)
 	}
 }
@@ -634,7 +634,7 @@ func TestPromote_MachineGuardLeavesPartialHitToJudge(t *testing.T) {
 
 	refuted := &fakeGraphStore{}
 	v = gateWith(refuted, fakeReplayer{res: partial}, &fakeClaimSink{}).
-		WithJudge(stubJudge{verdict: VerdictRefuted, refuteReason: RefuteClaimInvalid, reasoning: "文件内容没有出现在响应里，命中的两条在正常响应里也有"})
+		WithJudge(stubJudge{verdict: VerdictRefuted, refuteReason: explorationgraph.RefuteClaimInvalid, reasoning: "文件内容没有出现在响应里，命中的两条在正常响应里也有"})
 	node, err = v.Promote(context.Background(), baseClaim())
 	if err != nil || node != nil {
 		t.Fatalf("评估者证伪: node=%v err=%v", node, err)
@@ -643,7 +643,7 @@ func TestPromote_MachineGuardLeavesPartialHitToJudge(t *testing.T) {
 	if raw, ok := refuted.metadata["node-source"]; !ok || json.Unmarshal(raw, &mark) != nil {
 		t.Fatalf("假设节点应有验证标记, got %s", refuted.metadata["node-source"])
 	}
-	if mark["refute_reason"] != RefuteClaimInvalid {
+	if mark["refute_reason"] != explorationgraph.RefuteClaimInvalid {
 		t.Fatalf("证伪的原因应是评估者给的，got %v", mark)
 	}
 }

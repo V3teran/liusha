@@ -9,6 +9,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/approval"
+	"github.com/V3teran/liusha/internal/explorationgraph"
 )
 
 // 场景块拼在评估者系统提示词末尾，约束块与审批规则块依次在后；都没有时不加。
@@ -54,7 +55,7 @@ func TestParseVerdict_RefuteReason(t *testing.T) {
 	if err != nil {
 		t.Fatalf("解析失败: %v", err)
 	}
-	if v.RefuteReason != RefuteNotReproducible {
+	if v.RefuteReason != explorationgraph.RefuteNotReproducible {
 		t.Fatalf("refute_reason 应原样带出，得 %q", v.RefuteReason)
 	}
 }

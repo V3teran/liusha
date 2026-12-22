@@ -233,7 +233,7 @@ func TestAgent_HypothesisStuckVerifyingAfterFailedReleaseIsHealedOnNextPoll(t *t
 	node, err = store.GetNode(ctx, "obs-stuck")
 	require.NoError(t, err)
 	assert.True(t, node.HasVerificationStatus(explorationgraph.VerificationRefuted), "不再卡在验证中")
-	assert.Equal(t, RefuteInvalidRecipe, node.RefuteReason())
+	assert.Equal(t, explorationgraph.RefuteInvalidRecipe, node.RefuteReason())
 }
 
 // 在途的假设不算「没人在验的」：交还的写图还在途时它仍在进程内的在途集合里，自愈不会抢着
