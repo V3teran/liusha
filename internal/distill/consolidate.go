@@ -20,7 +20,7 @@ const consolidateSystemPrompt = `你是知识库整理员。一个任务沉淀�
 - revise：某条已有条目讲的是同一件事，但候选让它更准确或更完整（补充适用条件、纠正错误）；给出改写后的完整标题与正文，保留已有条目里仍然成立的内容；
 - merge：候选与两条及以上已有条目讲的是同一件事（已有条目彼此重复）；把它们合成一条，给出合并后的完整标题与正文，第一条保留，其余并入后删除。
 
-只能改写或合并来源为「任务沉淀」的条目，「人工编写」的条目只能 confirm 或另行 add；合并的条目适用范围必须相同。被多个任务印证过的条目，改写要更谨慎。
+只能改写或合并来源为「任务沉淀」的条目，「人工编写」的条目只能 confirm 或另行 add；合并的条目适用范围必须相同。被多个任务印证过的条目，改写要更谨慎。条目后面写着它被采用过几次、做成与没做成各多少：采用过却没做成过的条目，说明它的做法或适用条件没写准——候选与它讲同一件事时优先 revise 把条件写准，不要只 confirm。
 
 targets 写已有条目的编号：confirm 与 revise 一个，merge 两个及以上，add 为空数组。title 与 content 只在 revise、merge 时填写，标题不超过 40 字、正文不超过 300 字。
 
@@ -134,6 +134,8 @@ func consolidationPrompt(cands []candidate) (string, map[string]corpus.Entry) {
 	return b.String(), refs
 }
 
+// describe 是一条已有条目的来历：谁写的、适用范围、多少任务印证、采用过几次（做成与没做成各
+// 多少）。采用回执是「这条知识照着做到底成不成」的直接证据，决定它是该被印证还是该被改写。
 func describe(e corpus.Entry) string {
 	src := "任务沉淀"
 	if e.Source == corpus.SourceExpert {
@@ -143,7 +145,11 @@ func describe(e corpus.Entry) string {
 	if e.Scenario != nil {
 		scope = "场景 " + *e.Scenario
 	}
-	return fmt.Sprintf("来源：%s，适用范围：%s，%d 个任务印证", src, scope, e.Confirmations)
+	line := fmt.Sprintf("来源：%s，适用范围：%s，%d 个任务印证", src, scope, e.Confirmations)
+	if n := e.Adoptions.Succeeded + e.Adoptions.Failed; n > 0 {
+		line += fmt.Sprintf("；采用 %d 次：做成 %d、没做成 %d", n, e.Adoptions.Succeeded, e.Adoptions.Failed)
+	}
+	return line
 }
 
 // rawDecision 是 LLM 输出的一条整合判定。
