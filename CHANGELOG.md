@@ -3,7 +3,7 @@
 ## [0.23.0](https://github.com/V3teran/liusha/compare/v0.22.0...v0.23.0) (2026-12-22)
 
 
-### ⚠ BREAKING CHANGES
+### ⚠ 破坏性变更
 
 * **conversation:** 配置文件 runner 段新增两个必填键（respond_concurrency、ask_wait_seconds），照 config.yaml 模板补上，不加程序拒绝启动；模型池的角色 chat 改名 assistant，自己调 /models/pools 的按新名字来，旧名字返回 400；步骤见部署说明「从 0.22 升级」
 
