@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, Brain, Info, Megaphone } from 'lucide-react'
 import type { Message } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
@@ -92,7 +92,9 @@ export function TimelineThread({
   onAgentsChange: (names: string[]) => void
 }) {
   const messages = useConversationStore((s) => s.messages)
-  const liveStreams = useConversationStore((s) => s.liveStreams)
+  // 不订阅流式增量（liveStreams）：模型逐令牌推送时每秒上百个增量，整条时间线跟着重渲染一遍的话
+  // 长会话里主线程就被占满了（实测 90 行的时间线每个增量 25 毫秒以上）。正在写的那张卡自己订阅
+  // 自己的那一道（见 LiveLaneCard）；这里只在有道开始或结束时跟着 liveOrder 变。
   const liveOrder = useConversationStore((s) => s.liveOrder)
   const awaitingReply = useConversationStore((s) => s.awaitingReply)
   const conversationId = messages[0]?.conversation_id
@@ -108,8 +110,8 @@ export function TimelineThread({
   const prevLenRef = useRef(0)
   const { copiedKey, copy } = useCopyToClipboard()
 
-  // 派生值 memo 化：本组件订阅 liveStreams，SSE 每帧 delta 都会重渲染——
-  // 全量消息推导（行整理/在途工具/结果配对）不缓存的话每帧 O(N) 重算 + 下游卡片全量重渲染。
+  // 派生值 memo 化：每来一条消息（运行中的任务一步一条）本组件都会重渲染——
+  // 全量消息推导（行整理/在途工具/结果配对）不缓存的话每次 O(N) 重算。
   const rows = useMemo(() => buildThreadRows(messages, ROW_DEPS), [messages])
   const runningTools = useMemo(() => (active ? inFlightToolCalls(messages) : undefined), [active, messages])
   const toolPairs = useMemo(() => pairToolResults(messages), [messages])
@@ -244,9 +246,11 @@ export function TimelineThread({
     }
   }, [activityCount, filterKey, jump, nearBottom, selected.length, stickToBottom])
 
-  useEffect(() => {
-    if (liveOrder.length && nearBottom()) stickToBottom()
-  }, [liveOrder, liveStreams, nearBottom, stickToBottom])
+  // 流式的卡在长的时候，人原本贴着底部就继续贴着；往上翻着看时不跟。由那张卡在正文变化时叫
+  // （它自己知道什么时候长了），这里不必订阅每一个增量。
+  const followLive = useCallback(() => {
+    if (nearBottom()) stickToBottom()
+  }, [nearBottom, stickToBottom])
 
   // 没有终稿的一轮：在途（任务在跑）或没等到结论就结束了（任务已结束）。身份行写明它走到哪了
   const renderRound = (key: string, agent: string, process: Message[]) => (
@@ -465,9 +469,7 @@ export function TimelineThread({
             renderRound(c.key, c.agent, c.process)
           ) : (
             <div key={`live-${c.lane}`} data-live-node>
-              <AgentCard agentName={c.agent}>
-                <LiveLane agentName={c.agent} displayName={names.get(c.agent)} lane={liveStreams[c.lane]} />
-              </AgentCard>
+              <LiveLaneCard lane={c.lane} agentName={c.agent} displayName={names.get(c.agent)} onGrow={followLive} />
             </div>
           ),
         )}
@@ -494,6 +496,24 @@ function LiveThinking({ text }: { text: string }) {
 }
 
 /**
+ * 正在流式写的一张卡：只订阅自己这一道（时间线把道的名字给它，自己从状态仓取这一道的内容）。
+ * 增量到了只重画这张卡。正文每长一次叫一声 onGrow，时间线据此决定要不要继续贴着底部。
+ */
+function LiveLaneCard({ lane, agentName, displayName, onGrow }: {
+  lane: string
+  agentName: string
+  displayName?: string
+  onGrow: () => void
+}) {
+  const stream = useConversationStore((s) => s.liveStreams[lane])
+  return (
+    <AgentCard agentName={agentName}>
+      <LiveLane agentName={agentName} displayName={displayName} lane={stream} onGrow={onGrow} />
+    </AgentCard>
+  )
+}
+
+/**
  * 智能体正在流式输出的这一步：身份行在最前，其后是还在写的内部思考，再是还在写的正文——与落定的
  * 卡同一个骨架、同一套间距，落定时只是换成收起的折叠与定稿的正文。
  */
@@ -501,12 +521,17 @@ function LiveLane({
   agentName,
   displayName,
   lane,
+  onGrow,
 }: {
   agentName: string
   displayName?: string
   lane: { thinking: string; text: string }
+  /** 显示出来的正文变了（打字机每揭示一帧），或思考长了一段 */
+  onGrow: () => void
 }) {
   const typed = useTypewriter(lane.text)
+  // 正文每揭示一帧、思考每长一段都叫一声：两者都会把底下的内容往下推
+  useLayoutEffect(onGrow, [typed, lane.thinking, onGrow])
   return (
     <>
       {agentName === 'assistant' ? (

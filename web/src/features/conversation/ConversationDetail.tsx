@@ -47,7 +47,11 @@ interface ConversationDetailProps {
 //
 // 去处（任务、发现、探索图、模型调用）都在对话列表行的「⋯」菜单里，顶栏不放。
 export function ConversationDetail({ convId, source, onStarted, onRunningChanged, agents, onAgentsChange, leading }: ConversationDetailProps) {
-  const store = useConversationStore()
+  // 仓里的动作是稳定引用，随用随取（store()）；这里不订阅整个仓——不带选择器地订阅，仓里任何变化
+  // （流式回答的每一个增量）都会让整页重渲染，长会话里主线程就是这么被占满的。要用的状态各订阅各的。
+  const store = useConversationStore.getState
+  const messages = useConversationStore((s) => s.messages)
+  const lastSeq = useConversationStore((s) => s.lastSeq)
   const [loading, setLoading] = useState(false)
   // 加载失败分两态：missing = 对话不存在（已删除的旧深链，重试无意义）；failed = 可重试的故障。
   const [loadError, setLoadError] = useState<'missing' | 'failed' | null>(null)
@@ -61,7 +65,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
   const generationRef = useRef(0)
 
   const hasConv = !!convId
-  const conversationStart = store.messages[0]?.created_at ?? ''
+  const conversationStart = messages[0]?.created_at ?? ''
   // 所属任务（普通会话为空；提问转为执行时中途关联上，见下方的事件驱动刷新）
   const convQuery = useConversation(convId ?? '')
   const taskId = convQuery.data?.task_id || ''
@@ -76,7 +80,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
     setLoading(false)
     setLoadError('missing')
   }, [convGone])
-  const { query: workgroup, context } = useWorkgroupQuery(taskId && !convGone ? convId ?? '' : '', store.messages)
+  const { query: workgroup, context } = useWorkgroupQuery(taskId && !convGone ? convId ?? '' : '', messages)
   const [params, setParams] = useSearchParams()
   const panel = params.get('panel')
   const setPanel = (value?: WorkgroupPanel) => setParams((prev) => {
@@ -135,7 +139,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
   const resetToEmpty = useCallback(() => {
     handleRef.current?.close()
     handleRef.current = null
-    store.reset()
+    store().reset()
     setStreamStatus('open')
     setLoading(false)
     setLoadError(null)
@@ -145,7 +149,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
     async (convId: string) => {
       const gen = ++generationRef.current
       handleRef.current?.close()
-      store.reset(convId)
+      store().reset(convId)
       setLoadError(null)
       setLoading(true)
       setStreamStatus('open')
@@ -161,8 +165,8 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
       }
       if (generationRef.current !== gen) return // 期间切了会话或已卸载→丢弃这批历史，不建连接
       setLoading(false)
-      store.ingestHistory(convId, history)
-      handleRef.current = openConversationStream(convId, store, setStreamStatus, history.at(-1)?.seq ?? 0)
+      store().ingestHistory(convId, history)
+      handleRef.current = openConversationStream(convId, store(), setStreamStatus, history.at(-1)?.seq ?? 0)
     },
     [store],
   )
@@ -183,8 +187,8 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
 
   // 每有新消息落定（seq 增长）→防抖刷新。
   useEffect(() => {
-    if (store.lastSeq > 0) scheduleRefresh()
-  }, [store.lastSeq, scheduleRefresh])
+    if (lastSeq > 0) scheduleRefresh()
+  }, [lastSeq, scheduleRefresh])
 
   // 运行态翻转→通知父刷新左列表状态点（无需手动点 ↻）。
   const prevScanningRef = useRef(scanning)
@@ -220,7 +224,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
     try {
       const msgs = await listMessages(convId, afterSeq)
       if (generationRef.current !== gen) return
-      for (const m of msgs) store.ingest(m)
+      for (const m of msgs) store().ingest(m)
     } catch {
       if (generationRef.current === gen) toast.error('消息已发送，补拉记录失败，请刷新查看')
     }
@@ -377,7 +381,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
             </div>
           ))}
         </div>
-      ) : hasConv || store.messages.length > 0 ? (
+      ) : hasConv || messages.length > 0 ? (
         <WorkgroupContext.Provider value={context}>
           <TimelineThread active={scanning} agents={agents} onAgentsChange={onAgentsChange} />
         </WorkgroupContext.Provider>
