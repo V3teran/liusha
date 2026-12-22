@@ -21,7 +21,7 @@ import (
 //     验证状态 pending —— 进复现门验证（复现之前由评估者判定配方守不守约束、要不要人批准）；
 //   - 其余五类事实：写入即终态（可信来自产出它的动作），只带上面三项，
 //     不带任何假设专属字段。模型若给事实误填这些字段，在此一并丢弃。
-//   - premise_overturned 与类别无关：这条观察表明执行时所依据的某个前提已不成立时带上它
+//   - premise_overturned 只属于事实：这条观察表明执行时所依据的某个前提已不成立时带上它
 //     （见 Observation.PremiseOverturned）。
 func (e *Engine) createObservationNode(
 	ctx context.Context,
@@ -33,9 +33,6 @@ func (e *Engine) createObservationNode(
 		"statement": obs.Statement,
 		"category":  obs.Category,
 		"reasoning": obs.Reasoning,
-	}
-	if premise := strings.TrimSpace(obs.PremiseOverturned); premise != "" {
-		contentMap["premise_overturned"] = premise
 	}
 
 	node := explorationgraph.Node{
@@ -63,12 +60,20 @@ func (e *Engine) createObservationNode(
 		node.Priority = explorationgraph.NormalizePriority(obs.Priority)
 		status := explorationgraph.VerificationPending
 		node.VerificationStatus = &status
+		if strings.TrimSpace(obs.PremiseOverturned) != "" {
+			// 前提不成立是眼前的事实（会话失效、入口关闭），写成事实观察才有处可去；假设是待验证的
+			// 主张，不带这个字段——图上读它的只有事实（见 Node.PremiseOverturned）。
+			e.logger.Warn().Msg("假设带了 premise_overturned，已忽略：它只属于事实观察")
+		}
 
 	case explorationgraph.CategoryEntity, explorationgraph.CategoryAccess, explorationgraph.CategoryStructure, explorationgraph.CategoryBehavior, explorationgraph.CategoryNote:
-		// 事实只带 statement/category/reasoning —— 无 repro/impact/suggestion/priority/验证状态。
+		// 事实只带 statement/category/reasoning/premise_overturned —— 无 repro/impact/suggestion/priority/验证状态。
 		// 线索是事实专属的（Node.Lead）：本条观察揭示了一条走得通、尚未推进到结论的路径。
 		// 成不成线索由 leadSpec 把关（三样都写才是）。
 		node.Lead = e.leadSpec(obs)
+		if premise := strings.TrimSpace(obs.PremiseOverturned); premise != "" {
+			contentMap["premise_overturned"] = premise
+		}
 
 	default:
 		return nil, fmt.Errorf("unknown observation category: %s", obs.Category)
@@ -138,7 +143,7 @@ type Observation struct {
 	// Reasoning：为什么做出这个观察
 	Reasoning string `json:"reasoning"`
 
-	// PremiseOverturned：这条观察表明执行时所依据的哪个前提已不成立（可选，与类别无关）。
+	// PremiseOverturned：这条观察表明执行时所依据的哪个前提已不成立（可选，只属于事实观察）。
 	// 执行者只报告，不裁定——它看不到图上的事实清单，写的是前提的原话或要点；哪条事实因此
 	// 失效由规划者对照图面裁定（见规划者的 corrections）。
 	PremiseOverturned string `json:"premise_overturned,omitempty"`
