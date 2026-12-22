@@ -2,19 +2,25 @@
 
 ## [0.23.0](https://github.com/V3teran/liusha/compare/v0.22.0...v0.23.0) (2026-12-22)
 
+这一版把对话升级成工作群：群里有群主、助手与四个工作成员，可以点名请某个成员回应或处理、发群公告；每份会话还能给助手另选模型与思考深度。探索图这边能更正过时的事实、记下经验的采用，规划者看得到动作预算。另有八处修复。
+
 
 ### ⚠ 破坏性变更
 
-* **conversation:** 配置文件 runner 段新增两个必填键（respond_concurrency、ask_wait_seconds），照 config.yaml 模板补上，不加程序拒绝启动；模型池的角色 chat 改名 assistant，自己调 /models/pools 的按新名字来，旧名字返回 400；步骤见部署说明「从 0.22 升级」
+数据库迁移（0298–0306）在启动时自动执行，沙盒镜像不用重建，照着仓库的 `compose.yaml` 部署的 `.env` 不用动；部署方要做的事与新旧对照见[升级文档](https://github.com/V3teran/liusha/blob/v0.23.0/deployments/README.md#从-022-升级)，要点：
+
+* `config.yaml` 的 `runner` 段新增两个必填键：`respond_concurrency`（每个 runner 副本同时跑的回应数）与 `ask_wait_seconds`（执行者在群里求答最多等多久），不加程序拒绝启动
+* 模型池里管对话的角色从 `chat` 改叫 `assistant`，页面上从「对话」改叫「助手」：自己调 `/models/pools` 的按新名字来，旧名字返回 400；已有的成员与调用记录由迁移改写
+* 保存模型池时校验顺位：同一角色里成员重复、顺位不是从 1 起连续，返回 400；存量的空档由迁移合上，先后不变 ([0bc1fce](https://github.com/V3teran/liusha/commit/0bc1fce995195689b29a8e2a453ba38750612749))
+* 「对话」页改叫「工作群」，一个任务一份交流历史。自己调会话接口的，这一版请求、事件与审计里多出的键也写在升级文档里
+* 升级前建立的会话没有记下创建者：迁移把它们归给账号表里唯一的那一行，账号不止一个的留空，页面上显示「群主待确认」 ([95e166c](https://github.com/V3teran/liusha/commit/95e166c9a86c47d7ce55a6dafac4ddf5e8b437ea))
+
 
 ### 新功能
 
-* **conversation:** 对话升级为工作群，支持点名调度与群公告 ([95e166c](https://github.com/V3teran/liusha/commit/95e166c9a86c47d7ce55a6dafac4ddf5e8b437ea))
-* **conversation:** 对话里可以给助手另选模型与思考深度 ([44ae723](https://github.com/V3teran/liusha/commit/44ae723903e6c6ee7bc80bd1ac977149fdd2a16a))
-* **exploration:** 整理知识时看得到每条被采用后做没做成 ([c56fbf7](https://github.com/V3teran/liusha/commit/c56fbf799a2e6a8f6608716f7d6de13de445ea1d))
-* **exploration:** 更正过时的事实，记下经验的采用，规划者看着预算收口 ([d6b22b0](https://github.com/V3teran/liusha/commit/d6b22b017f896aba23774a1d7249aedb34c4792c))
-* **llm:** 调用时可另指定思考深度，也可指定用哪一个模型 ([59b13f8](https://github.com/V3teran/liusha/commit/59b13f8e8be1de1fa72bbe76b617e7a13e479bc3))
-* **ui:** 输入框里可给助手换模型与思考深度，回答上标出模型 ([f650c07](https://github.com/V3teran/liusha/commit/f650c0757734c62556ad7e97e8ddb9688869485a))
+* 对话升级为工作群，支持点名调度与群公告 ([95e166c](https://github.com/V3teran/liusha/commit/95e166c9a86c47d7ce55a6dafac4ddf5e8b437ea))
+* 会话里可以给助手另选模型与思考深度：输入框底部两个下拉，「跟随缺省」写明不另选时是谁来答；点名的模型严格用、不换人，停用或缺密钥后在时间线上明说；每条回答标着是谁答的 ([44ae723](https://github.com/V3teran/liusha/commit/44ae723903e6c6ee7bc80bd1ac977149fdd2a16a)) ([f650c07](https://github.com/V3teran/liusha/commit/f650c0757734c62556ad7e97e8ddb9688869485a)) ([59b13f8](https://github.com/V3teran/liusha/commit/59b13f8e8be1de1fa72bbe76b617e7a13e479bc3))
+* 更正过时的事实，记下经验的采用，规划者看着预算收口 ([d6b22b0](https://github.com/V3teran/liusha/commit/d6b22b017f896aba23774a1d7249aedb34c4792c))；整理知识时看得到每条被采用后做没做成 ([c56fbf7](https://github.com/V3teran/liusha/commit/c56fbf799a2e6a8f6608716f7d6de13de445ea1d))
 
 
 ### 问题修复
@@ -27,6 +33,7 @@
 * **llm:** 结论前引用了响应原文时，判定与观察不再被白白重写 ([ac7fb75](https://github.com/V3teran/liusha/commit/ac7fb75b938da544ded4ecad229ce067d54f8deb))
 * **ui:** 模型池移除成员后顺位自动补位，不再留下空的顺位 ([0bc1fce](https://github.com/V3teran/liusha/commit/0bc1fce995195689b29a8e2a453ba38750612749))
 * **ui:** 长会话里回答流式输出时页面不再卡死 ([a3775ab](https://github.com/V3teran/liusha/commit/a3775ab105848f045ea7e17a7963359069260075))
+
 
 ## [0.22.0](https://github.com/V3teran/liusha/compare/v0.21.1...v0.22.0) (2026-12-15)
 
