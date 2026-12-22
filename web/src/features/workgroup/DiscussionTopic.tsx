@@ -11,8 +11,9 @@ import { WorkItemRefChips } from './WorkItemRefs'
 
 // 消息流已按序号排序，回复只指向更早的消息。只索引序号，不保存第二份可撤回正文。
 // 可以被回复的：人说的话、助手与各智能体的结论、成员在群里的发言与求答、坐实的发现（正式结果也要
-// 能就地讨论）、讨论本身。挂进话题的有：公开讨论的回复、被点名之后工作成员的回应轮、助手在讨论里
-// 的回答、对求答的回复——它们都带 reply_to。
+// 能就地讨论）、讨论本身。挂进话题的是一切带着回复发出的话：公开讨论的回复、被点名之后工作成员的
+// 回应轮、助手的回答、群主在问助手与任务方式下对一条消息的追问与跟进。同一条结果周围说过的话不按
+// 输入框当时选的用途分开算——换了用途就不算它的讨论，群主没法预料。
 export function topicIndex(messages: readonly Message[]) {
   const roots = new Map<number, number>()
   const threads = new Map<number, number[]>()
@@ -21,7 +22,7 @@ export function topicIndex(messages: readonly Message[]) {
     if (m.conversation_id !== id) continue
     const kind = classifyMessage(m)
     if (!['user', 'assistant', 'reasoning', 'discussion', 'speech', 'finding'].includes(kind)) continue
-    const parent = ['discussion', 'assistant', 'reasoning'].includes(kind) ? m.metadata?.reply_to : undefined
+    const parent = ['user', 'discussion', 'assistant', 'reasoning'].includes(kind) ? m.metadata?.reply_to : undefined
     const root = parent && parent < m.seq ? roots.get(parent) : undefined
     roots.set(m.seq, root ?? m.seq)
     if (!root) continue

@@ -13,6 +13,9 @@ const respond = (seq: number, agent: string, replyTo: number, text: string): Mes
   ({ seq, role: 'assistant', kind: 'event', ...base, metadata: { kind: 'reasoning', agent_name: agent, reply_to: replyTo, text } }) as Message
 const assistantReply = (seq: number, replyTo: number, content: string): Message =>
   ({ seq, role: 'assistant', kind: 'message', ...base, content, metadata: { reply_to: replyTo } }) as Message
+// 群主在问助手、任务方式下带着回复发出的话：是正式的消息（kind = message），不是讨论事件
+const userReply = (seq: number, replyTo: number, content: string, mentions?: string[]): Message =>
+  ({ seq, role: 'user', kind: 'message', ...base, content, metadata: mentions ? { reply_to: replyTo, mentions } : { reply_to: replyTo } }) as Message
 
 describe('话题索引', () => {
   it('被点名的那条消息下串起：成员的回应轮、助手的回答、群主的讨论回复', () => {
@@ -37,6 +40,19 @@ describe('话题索引', () => {
     ])
     expect(index.threads.get(1)).toEqual([1, 2, 3, 4])
     expect(index.roots.get(3)).toBe(1)
+  })
+
+  it('群主在问助手、任务方式下对一条结果的追问与跟进也进它的话题，助手的回答跟着进', () => {
+    const index = topicIndex([
+      { seq: 1, role: 'assistant', kind: 'event', ...base, content: '', metadata: { kind: 'finding', agent_name: 'evaluator', summary: '订单导出比页面统计少两条' } } as Message,
+      userReply(2, 1, '这两条差异影响多大？'),
+      assistantReply(3, 2, '只影响对账，不影响发货'),
+      userReply(4, 1, '@执行者 把差异的两单导出来', ['executor']),
+      user(5, '开始下一条'),
+    ])
+    expect(index.threads.get(1)).toEqual([1, 2, 3, 4])
+    expect(index.roots.get(3)).toBe(1)
+    expect(index.threads.has(5)).toBe(false)
   })
 
   it('过程事件与任务状态不进话题；指向后面消息的 reply_to 不算', () => {
