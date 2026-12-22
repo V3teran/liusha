@@ -65,7 +65,7 @@ describe('FindingDrawer', () => {
     expect(jump.compareDocumentPosition(basic) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // 只看这个发现所属的：任务、对话、探索图（发现属于任务，不跳回发现自身）
     expect(screen.getByRole('link', { name: '任务' }).getAttribute('href')).toBe('/tasks?task=t-1&selected=t-1')
-    expect(screen.getByRole('link', { name: '对话' }).getAttribute('href')).toBe('/conversations/direct?conversation=c-1')
+    expect(screen.getByRole('link', { name: '工作群' }).getAttribute('href')).toBe('/conversations/direct?conversation=c-1')
     expect(screen.getByRole('link', { name: '探索图' }).getAttribute('href')).toBe('/exploration-graph?task=t-1')
     expect(screen.queryByRole('link', { name: '发现' })).toBeNull()
   })

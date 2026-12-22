@@ -37,7 +37,7 @@ func (a *Agent) generateNewActions(ctx context.Context) (PlanOutcome, error) {
 	return outcome, nil
 }
 
-// Idle 是规划者「没有新动作可排了」的报告：收敛、停驻还是继续等，由指挥者按图上的态势裁定
+// Idle 是规划者「没有新动作可排了」的报告：收敛、停驻还是继续等，由运行协调器按图上的态势裁定
 // （规划者只说明自己这一侧的事实，不下结局）。
 type Idle struct {
 	// Basis 是「不再排动作」所针对的目标：收敛时任务落 completed 以它为前置，期间目标被改写
@@ -52,12 +52,12 @@ type Idle struct {
 //
 // 规划者这一侧只管两件事：图上还有等它交代的线索或方向（收尾收回的动作在跟进的线索会重新
 // 开着），此前的结论不再成立——清掉它，下一轮立刻重新规划；目标在规划期间被改写，返回
-// ErrGoalChanged 由调用方按新目标重新规划，不能据旧目标报告无事可做。其余情况报告给指挥者
+// ErrGoalChanged 由调用方按新目标重新规划，不能据旧目标报告无事可做。其余情况报告给运行协调器
 // （onIdle），由它裁定：只剩等人批准的事就停驻，还有没落定的工作就继续等，什么都不剩才收敛。
 func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.GoalBasis, trigger string) error {
 	st, err := a.graph.Stats(ctx, a.taskID)
 	if err != nil {
-		// 读不到图面就不报告（宁可多等一轮，不让指挥者据过时的判断裁定）
+		// 读不到图面就不报告（宁可多等一轮，不让运行协调器据过时的判断裁定）
 		logx.WarnUnlessCanceled(a.logger, err).Err(err).Msg("统计任务图失败，本轮不报告")
 		return nil
 	}
@@ -75,7 +75,7 @@ func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.Goal
 	if current != basis {
 		return explorationgraph.ErrGoalChanged
 	}
-	a.logger.Info().Str("trigger", trigger).Bool("wrapped_up", a.wrapUpNote != "").Msg("Planner 不再排动作，报告指挥者裁定")
+	a.logger.Info().Str("trigger", trigger).Bool("wrapped_up", a.wrapUpNote != "").Msg("Planner 不再排动作，报告运行协调器裁定")
 	a.onIdle(Idle{Basis: basis, Note: a.wrapUpNote})
 	return nil
 }

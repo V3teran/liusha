@@ -86,7 +86,7 @@ func TestPlanFailure_TransientAndCanceledFailuresDoNotCount(t *testing.T) {
 	assert.Error(t, a.planFailure(errors.New("图库连接中断"), "定期规划"))
 }
 
-// 事件循环层面：规划一直非瞬时地失败，Run 在冷却走完之后带着原因退出，而不是被守夜者
+// 事件循环层面：规划一直非瞬时地失败，Run 在冷却走完之后带着原因退出，而不是被运行恢复器
 // 当成僵尸收场。
 func TestRun_PersistentHardFailureEndsTheRunWithTheCause(t *testing.T) {
 	planner := &countingPlanner{err: errors.New("图库连接中断")}

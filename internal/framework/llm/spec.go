@@ -140,23 +140,23 @@ func OutputLimitParamOf(protocol string, recorded OutputLimitParam) OutputLimitP
 type CallRole string
 
 const (
-	RolePlanner    CallRole = "planner"    // 规划者
-	RoleExecutor   CallRole = "executor"   // 执行者
-	RoleEvaluator  CallRole = "evaluator"  // 评估者
-	RoleMonitor    CallRole = "monitor"    // 监察者
-	RoleCompaction CallRole = "compaction" // 一步推理内部的上下文压缩（蒸馏纪要）
-	RoleDistill    CallRole = "distill"    // 任务收尾的经验沉淀
-	RoleChat       CallRole = "chat"       // 对话侧的问答、意图分类、会话标题
-	// RoleDefault 是缺省池的键：某个角色没有配自己的池时用它。它不是调用者，不出现在审计里。
-	RoleDefault CallRole = "default"
+	CallPlanner    CallRole = "planner"    // 规划者
+	CallExecutor   CallRole = "executor"   // 执行者
+	CallEvaluator  CallRole = "evaluator"  // 评估者
+	CallMonitor    CallRole = "monitor"    // 监察者
+	CallCompaction CallRole = "compaction" // 一步推理内部的上下文压缩（蒸馏纪要）
+	CallDistill    CallRole = "distill"    // 任务收尾的经验沉淀
+	CallAssistant  CallRole = "assistant"  // 助手的回答；意图分类与会话标题这两个短调用也走它的模型池
+	// CallDefault 是缺省池的键：某个角色没有配自己的池时用它。它不是调用者，不出现在审计里。
+	CallDefault CallRole = "default"
 )
 
 // CallRoles 是全部调用者角色（不含缺省池）。按角色配池的界面与下发前的就绪检查共用这一份。
-var CallRoles = []CallRole{RolePlanner, RoleExecutor, RoleEvaluator, RoleMonitor, RoleCompaction, RoleDistill, RoleChat}
+var CallRoles = []CallRole{CallPlanner, CallExecutor, CallEvaluator, CallMonitor, CallCompaction, CallDistill, CallAssistant}
 
 // Valid 报告角色是否属于词表（含缺省池）。
 func (r CallRole) Valid() bool {
-	return r == RoleDefault || slices.Contains(CallRoles, r)
+	return r == CallDefault || slices.Contains(CallRoles, r)
 }
 
 // PoolMember 是一个角色的模型池里的一名成员：顺位，以及选择它所需的全部事实。
@@ -178,7 +178,7 @@ type PoolMember struct {
 
 // RouterStore 是 Router 依赖的配置查询子集（业务侧适配实现）。
 type RouterStore interface {
-	// Pools 返回全部角色的模型池（角色 → 成员，按顺位升序）。缺省池以 RoleDefault 为键。
+	// Pools 返回全部角色的模型池（角色 → 成员，按顺位升序）。缺省池以 CallDefault 为键。
 	Pools(ctx context.Context) (map[CallRole][]PoolMember, error)
 	// GetProviderSpec 解析一名成员的连接参数（密钥在此解密；框架不见密文与 cipher）。
 	GetProviderSpec(ctx context.Context, code string) (ProviderSpec, error)

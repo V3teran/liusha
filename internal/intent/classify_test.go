@@ -31,10 +31,10 @@ func TestClassify(t *testing.T) {
 		want        Kind
 	}{
 		{"明确 action", "action", Action},
-		{"明确 qa", "qa", QA},
+		{"明确 ask", "ask", Ask},
 		{"带空格大小写", "  ACTION\n", Action},
 		{"带标点与 Markdown", "**`Action`。**", Action},
-		{"带引号", "\"qa\"", QA},
+		{"带引号", "\"ask\"", Ask},
 		{"句子里只出现一个类别", "分类结果：action", Action},
 	}
 	for _, c := range cases {
@@ -80,7 +80,7 @@ func TestClassify_MessageIsDataNotInstruction(t *testing.T) {
 	if strings.Index(body, "已开始扫描") > msgAt {
 		t.Errorf("此前对话应在待分类消息之前")
 	}
-	if tail := body[msgAt:]; !strings.Contains(tail, "action 或 qa") {
+	if tail := body[msgAt:]; !strings.Contains(tail, "action 或 ask") {
 		t.Errorf("输出要求应放在待分类消息之后（模型最后读到的是指令）：\n%s", tail)
 	}
 }
@@ -100,17 +100,17 @@ func TestClassify_RetriesOnceOnUnrecognizedOutput(t *testing.T) {
 	}
 }
 
-// 两次都无法识别：明确报错，不悄悄归为 qa——那会把扫描请求变成聊天回答，任务不启动，
+// 两次都无法识别：明确报错，不悄悄归为 ask——那会把扫描请求变成助手回答，任务不启动，
 // 回答读起来却像已经开始测试。
 func TestClassify_UnrecognizedTwiceIsError(t *testing.T) {
 	cases := []string{
 		"我是助手，不是分类器。",
-		"action 或 qa 都有可能",
+		"action 或 ask 都有可能",
 		"",
 		"This request needs immediate action: I will start probing the target now.",
 		// 否定与并列：只认得出一个类别名不够，输出里不能有别的词
 		"not action",
-		"action/qa",
+		"action/ask",
 		"不是 action",
 	}
 	for _, reply := range cases {
@@ -119,8 +119,8 @@ func TestClassify_UnrecognizedTwiceIsError(t *testing.T) {
 		if !errors.Is(err, ErrUnrecognized) {
 			t.Errorf("reply=%q 应返回 ErrUnrecognized，得 %v", reply, err)
 		}
-		if got != QA {
-			t.Errorf("出错时携带保守缺省 qa，得 %v", got)
+		if got != Ask {
+			t.Errorf("出错时携带保守缺省 ask，得 %v", got)
 		}
 		if len(g.calls) != 2 {
 			t.Errorf("reply=%q 应重问一次后放弃，调用了 %d 次", reply, len(g.calls))
@@ -129,13 +129,13 @@ func TestClassify_UnrecognizedTwiceIsError(t *testing.T) {
 }
 
 func TestClassify_ErrorReturnsError(t *testing.T) {
-	// 生成失败必须显式报错：意图闸失明静默降级 qa 会把扫描请求悄悄变成聊天回答。
+	// 生成失败必须显式报错：意图闸失明静默降级 ask 会把扫描请求悄悄变成助手回答。
 	got, err := Classify(context.Background(), &fakeGen{err: context.DeadlineExceeded}, "x", nil)
 	if err == nil {
 		t.Fatal("调用失败应返回 error，得 nil")
 	}
-	if got != QA {
-		t.Errorf("错误返回时应携带保守缺省 qa，得 %v", got)
+	if got != Ask {
+		t.Errorf("错误返回时应携带保守缺省 ask，得 %v", got)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("error 应保留底层原因，得 %v", err)

@@ -192,7 +192,7 @@ describe('ModelCallDrawer 跳转按钮', () => {
     const detail = makeDetail({ task_id: 't-1', conversation_id: 'c-1', source: 'proxy' })
     renderDrawer(<ModelCallDrawer open detail={detail} loading={false} error="" onRetry={vi.fn()} onOpenChange={vi.fn()} />)
     expect(screen.getByRole('link', { name: '任务' }).getAttribute('href')).toBe('/tasks?task=t-1&selected=t-1')
-    expect(screen.getByRole('link', { name: '对话' }).getAttribute('href')).toBe('/conversations/proxy?conversation=c-1')
+    expect(screen.getByRole('link', { name: '工作群' }).getAttribute('href')).toBe('/conversations/proxy?conversation=c-1')
     expect(screen.getByRole('link', { name: '探索图' }).getAttribute('href')).toBe('/exploration-graph?task=t-1')
     // 发现属于任务而不是某次调用，这里不放
     expect(screen.queryByRole('link', { name: '发现' })).toBeNull()
@@ -201,13 +201,13 @@ describe('ModelCallDrawer 跳转按钮', () => {
   it('source 缺省落 direct tab', () => {
     const detail = makeDetail({ task_id: 't-2', conversation_id: 'c-2' })
     renderDrawer(<ModelCallDrawer open detail={detail} loading={false} error="" onRetry={vi.fn()} onOpenChange={vi.fn()} />)
-    expect(screen.getByRole('link', { name: '对话' }).getAttribute('href')).toBe('/conversations/direct?conversation=c-2')
+    expect(screen.getByRole('link', { name: '工作群' }).getAttribute('href')).toBe('/conversations/direct?conversation=c-2')
   })
 
   it('对话里直接发起的调用（没有任务）：只跳回所在对话', () => {
-    const detail = makeDetail({ task_id: null, conversation_id: 'c-3', role: 'chat' })
+    const detail = makeDetail({ task_id: null, conversation_id: 'c-3', role: 'assistant' })
     renderDrawer(<ModelCallDrawer open detail={detail} loading={false} error="" onRetry={vi.fn()} onOpenChange={vi.fn()} />)
-    expect(screen.getByRole('link', { name: '对话' }).getAttribute('href')).toBe('/conversations/direct?conversation=c-3')
+    expect(screen.getByRole('link', { name: '工作群' }).getAttribute('href')).toBe('/conversations/direct?conversation=c-3')
     expect(screen.queryByRole('link', { name: '任务' })).toBeNull()
     expect(screen.queryByRole('link', { name: '探索图' })).toBeNull()
   })

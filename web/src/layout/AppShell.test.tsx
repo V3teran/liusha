@@ -69,7 +69,7 @@ describe('AppShell', () => {
 
     // 记住原来要去的页面，登录后回到这里
     expect(screen.getByText('LOGIN-PAGE ?next=%2Fconversations%2Fdirect')).toBeTruthy()
-    expect(screen.queryByText('对话')).toBeNull()
+    expect(screen.queryByText('工作群')).toBeNull()
   })
 
   it('登录态探测中（checking）渲染品牌 splash 而非壳体', () => {
@@ -78,7 +78,7 @@ describe('AppShell', () => {
     const { container } = renderShell('/conversations/direct')
 
     expect(container.querySelector('img[alt="liusha"]')).toBeTruthy()
-    expect(screen.queryByText('对话')).toBeNull()
+    expect(screen.queryByText('工作群')).toBeNull()
   })
 
   it('侧栏底部渲染账号头像按钮（中性账号图标，非用户名首字母）', () => {
@@ -101,7 +101,7 @@ describe('AppShell', () => {
     mockedUseTheme.mockReturnValue({ theme: 'dark', toggle: vi.fn() })
     renderShell('/conversations/direct')
 
-    expect(screen.getByText('对话')).toBeTruthy()
+    expect(screen.getByText('工作群')).toBeTruthy()
     expect(screen.getByText('发现')).toBeTruthy()
     expect(screen.getByText('探索图')).toBeTruthy()
     expect(screen.getByText('模型调用')).toBeTruthy()
@@ -132,16 +132,16 @@ describe('AppShell', () => {
     mockedUseTheme.mockReturnValue({ theme: 'dark', toggle: vi.fn() })
     renderShell('/conversations/direct')
 
-    const activeLink = screen.getByText('对话').closest('a')
+    const activeLink = screen.getByText('工作群').closest('a')
     const inactiveLink = screen.getByText('发现').closest('a')
     expect(activeLink).toHaveAttribute('aria-current', 'page')
     expect(inactiveLink).not.toHaveAttribute('aria-current')
   })
 
-  it('对话导航项在 /conversations 任意子路径下都高亮（startsWith 匹配）', () => {
+  it('工作群导航项在 /conversations 任意子路径下都高亮（startsWith 匹配）', () => {
     mockedUseTheme.mockReturnValue({ theme: 'dark', toggle: vi.fn() })
     renderShell('/conversations/direct')
-    const activeLink = screen.getByText('对话').closest('a')
+    const activeLink = screen.getByText('工作群').closest('a')
     expect(activeLink).toHaveAttribute('aria-current', 'page')
   })
 
@@ -150,7 +150,7 @@ describe('AppShell', () => {
     renderShell('/findings')
 
     const findingsLink = screen.getByText('发现').closest('a')
-    const conversationsLink = screen.getByText('对话').closest('a')
+    const conversationsLink = screen.getByText('工作群').closest('a')
     expect(findingsLink).toHaveAttribute('aria-current', 'page')
     expect(conversationsLink).not.toHaveAttribute('aria-current')
   })
@@ -209,7 +209,7 @@ describe('AppShell', () => {
     mockedUseTheme.mockReturnValue({ theme: 'dark', toggle: vi.fn() })
     renderShell('/findings')
     expect(screen.getByText('发现').closest('a')).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByText('对话').closest('a')).not.toHaveAttribute('aria-current')
+    expect(screen.getByText('工作群').closest('a')).not.toHaveAttribute('aria-current')
   })
 })
 

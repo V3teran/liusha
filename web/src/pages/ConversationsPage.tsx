@@ -1,3 +1,5 @@
+import type { WorkgroupPanel } from '@/features/workgroup/useWorkgroup'
+import { workgroupKey } from '@/features/workgroup/useWorkgroupQueries'
 import { PageHeader } from '@/components/PageHeader'
 import { useCallback, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -70,13 +72,15 @@ export function ConversationsPage({ source }: ConversationsPageProps) {
   const showDetail = isWide || narrowDetail
 
   const setCurrentConv = useCallback(
-    (id: string, opts?: HistoryOptions & { composing?: boolean }) => {
+    (id: string, opts?: HistoryOptions & { composing?: boolean; panel?: WorkgroupPanel }) => {
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev)
           if (id) next.set('conversation', id)
           else next.delete('conversation')
-          next.delete('agent')
+          if (!opts?.panel || prev.get('conversation') !== id) next.delete('agent')
+          if (opts?.panel) next.set('panel', opts.panel)
+          else next.delete('panel')
           return next
         },
         { replace: opts?.replace, state: opts?.composing ? { composing: true } : undefined },
@@ -90,6 +94,7 @@ export function ConversationsPage({ source }: ConversationsPageProps) {
       setSearchParams((prev) => {
         const next = new URLSearchParams(prev)
         next.delete('agent')
+        next.delete('panel')
         for (const name of names) next.append('agent', name)
         return next
       }),
@@ -111,20 +116,21 @@ export function ConversationsPage({ source }: ConversationsPageProps) {
   const queryClient = useQueryClient()
   const onConvDeleted = (convId: string) => {
     queryClient.removeQueries({ queryKey: conversationKeys.detail(convId) })
+    queryClient.removeQueries({ queryKey: workgroupKey(convId) })
     if (convId === currentConv) setCurrentConv('', { replace: true })
   }
 
   const emptyState =
     source === 'proxy'
       ? { noun: '代理批次', hint: PROXY_SETUP_HINT }
-      : { noun: '对话', hint: '点击「新对话」，描述目标与测试方向即可发起任务。' }
+      : { noun: '会话', hint: '点击「新建会话」与助手交流，关联任务后成为工作群。' }
 
   // 开关固定在详情这一栏的左上角：列表收起后它随栏的左缘一起移过来，与侧栏的收起开关同一个位置逻辑
   const paneToggle = isWide ? (
     <PaneToggle
       open={!listCollapsed}
       onToggle={toggleList}
-      label={listCollapsed ? '展开对话列表' : '收起对话列表'}
+      label={listCollapsed ? '展开会话列表' : '收起会话列表'}
       controls={listCollapsed ? undefined : 'conversation-list-pane'}
     />
   ) : undefined
@@ -133,7 +139,7 @@ export function ConversationsPage({ source }: ConversationsPageProps) {
     <div className="flex h-full min-h-0 flex-col">
       {/* 统一头部 */}
       <PageHeader
-        title="对话"
+        title="工作群"
       >
         {source === 'proxy' && <ProxyAccess />}
       </PageHeader>
@@ -150,6 +156,7 @@ export function ConversationsPage({ source }: ConversationsPageProps) {
               emptyState={emptyState}
               autoSelect={isWide}
               onSelect={selectConversation}
+              onWorkgroup={(id, panel) => setCurrentConv(id, { panel })}
               onNew={newConversation}
               onDeleted={onConvDeleted}
             />
@@ -165,7 +172,7 @@ export function ConversationsPage({ source }: ConversationsPageProps) {
               <div className="flex-shrink-0 border-b border-border px-2 py-1.5">
                 <Button variant="ghost" size="sm" onClick={backToList}>
                   <ChevronLeft />
-                  返回对话列表
+                  返回会话列表
                 </Button>
               </div>
             )}

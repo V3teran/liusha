@@ -1,18 +1,44 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { ReactElement } from 'react'
 import userEvent from '@testing-library/user-event'
 import { Composer } from './Composer'
-import { followUp, startConversation } from '@/api/conversations'
+import { followUp, postDiscussion, startConversation } from '@/api/conversations'
 import { uploadAttachment } from '@/api/attachments'
 import { useConversationStore } from '@/stores/conversation'
+import { getTaskGraph } from '@/api/explorationgraph'
+import { getTaskDetail } from '@/api/tasks'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { WorkgroupContext } from '@/features/workgroup/useWorkgroup'
+import * as workgroupApi from '@/api/workgroup'
 
 vi.mock('@/api/conversations', () => ({
   followUp: vi.fn(),
+  postDiscussion: vi.fn(),
   startConversation: vi.fn(),
 }))
 
 vi.mock('@/api/attachments', () => ({
   uploadAttachment: vi.fn(),
+}))
+
+vi.mock('@/api/explorationgraph', () => ({
+  getTaskGraph: vi.fn(),
+}))
+
+vi.mock('@/api/tasks', () => ({
+  getTaskDetail: vi.fn(),
+}))
+
+// 场景列表：一个缺省场景加一个可选的，够核对「输入框里的场景是哪一份会话选的」。
+vi.mock('@/features/scenarios/useScenarioQueries', () => ({
+  useScenarioOptions: () => ({
+    isSuccess: true,
+    data: [
+      { code: 'pentest', name: '渗透测试', description: '', body: '', enabled: true, is_builtin: true, is_default: true, customized: [], shadows_builtin: false },
+      { code: 'ctf', name: 'CTF', description: '', body: '', enabled: true, is_builtin: true, is_default: false, customized: [], shadows_builtin: false },
+    ],
+  }),
 }))
 
 describe('Composer', () => {
@@ -27,13 +53,14 @@ describe('Composer', () => {
     const onStarted = vi.fn()
     render(<Composer onStarted={onStarted} onAppended={vi.fn()}  />)
 
-    const textarea = screen.getByPlaceholderText(/输入任务目标/)
+    const textarea = screen.getByLabelText('消息输入')
     await userEvent.type(textarea, '扫一下 example.com')
     const sendBtn = screen.getByRole('button', { name: '发送' })
     await userEvent.click(sendBtn)
+    fireEvent.click(screen.getByText('立即发送'))
 
     await waitFor(() => {
-      expect(startConversation).toHaveBeenCalledWith('扫一下 example.com', [], undefined)
+      expect(startConversation).toHaveBeenCalledWith('扫一下 example.com', [], undefined, true)
       expect(onStarted).toHaveBeenCalledWith('new-conv')
     })
   })
@@ -41,13 +68,14 @@ describe('Composer', () => {
   it('输入法组字中的 Enter 是选词，不发送', async () => {
     vi.mocked(startConversation).mockResolvedValue({ conversation_id: 'new-conv', task_id: 't-new' })
     render(<Composer onStarted={vi.fn()} onAppended={vi.fn()} />)
-    const textarea = screen.getByPlaceholderText(/输入任务目标/)
+    const textarea = screen.getByLabelText('消息输入')
     fireEvent.change(textarea, { target: { value: 'sao' } })
     fireEvent.keyDown(textarea, { key: 'Enter', isComposing: true })
     fireEvent.keyDown(textarea, { key: 'Enter', keyCode: 229 })
     expect(startConversation).not.toHaveBeenCalled()
     fireEvent.keyDown(textarea, { key: 'Enter' })
-    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('sao', [], undefined))
+    fireEvent.click(screen.getByText('立即发送'))
+    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('sao', [], undefined, true))
   })
 
   it('有 convId 发送时调用 followUp 并触发 onAppended（携带发送前的 seq 快照）', async () => {
@@ -64,13 +92,14 @@ describe('Composer', () => {
     const onAppended = vi.fn()
     render(<Composer convId="c1" onStarted={vi.fn()} onAppended={onAppended}  />)
 
-    const textarea = screen.getByPlaceholderText(/继续提问/)
+    const textarea = screen.getByLabelText('消息输入')
     await userEvent.type(textarea, '继续扫')
     const sendBtn = screen.getByRole('button', { name: '发送' })
     await userEvent.click(sendBtn)
+    fireEvent.click(screen.getByText('立即发送'))
 
     await waitFor(() => {
-      expect(followUp).toHaveBeenCalledWith('c1', '继续扫', [])
+      expect(followUp).toHaveBeenCalledWith('c1', '继续扫', [], undefined, true, [], [])
       expect(onAppended).toHaveBeenCalledWith(7)
     })
   })
@@ -95,9 +124,10 @@ describe('Composer', () => {
     const onAppended = vi.fn()
     render(<Composer convId="c1" onStarted={vi.fn()} onAppended={onAppended}  />)
 
-    const textarea = screen.getByPlaceholderText(/继续提问/)
+    const textarea = screen.getByLabelText('消息输入')
     await userEvent.type(textarea, '继续扫')
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
+    fireEvent.click(screen.getByText('立即发送'))
 
     // 发送过程中，SSE 把 lastSeq 推高（模拟并发到达的新事件）。
     useConversationStore.getState().ingest({
@@ -120,9 +150,10 @@ describe('Composer', () => {
     vi.mocked(followUp).mockRejectedValue(new Error('network'))
     render(<Composer convId="c1" onStarted={vi.fn()} onAppended={vi.fn()}  />)
 
-    const textarea = screen.getByPlaceholderText(/继续提问/)
+    const textarea = screen.getByLabelText('消息输入')
     await userEvent.type(textarea, '继续扫')
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
+    fireEvent.click(screen.getByText('立即发送'))
 
     await waitFor(() => {
       expect(screen.getByText('发送失败')).toBeTruthy()
@@ -132,19 +163,20 @@ describe('Composer', () => {
   it('附件上传中按 Enter 不发送（与发送按钮同一闸门），上传完成后才可发送', async () => {
     let finish!: (v: { name: string; size: number; path: string }) => void
     vi.mocked(uploadAttachment).mockReturnValue(new Promise((r) => (finish = r)))
-    vi.mocked(followUp).mockResolvedValue({ intent: 'qa' })
+    vi.mocked(followUp).mockResolvedValue({ intent: 'ask' })
     render(<Composer convId="c1" onStarted={vi.fn()} onAppended={vi.fn()} />)
 
     fireEvent.change(screen.getByLabelText('选择附件文件'), { target: { files: [new File(['x'], 'a.txt')] } })
-    const textarea = screen.getByPlaceholderText(/继续提问/)
+    const textarea = screen.getByLabelText('消息输入')
     await userEvent.type(textarea, '看看这个{Enter}')
     expect(followUp).not.toHaveBeenCalled()
 
     finish({ name: 'a.txt', size: 1, path: '.staging/c/a.txt' })
     await waitFor(() => expect(screen.getByText('a.txt')).toBeTruthy())
     await userEvent.type(textarea, '{Enter}')
+    fireEvent.click(screen.getByText('立即发送'))
     await waitFor(() =>
-      expect(followUp).toHaveBeenCalledWith('c1', '看看这个', [{ name: 'a.txt', size: 1, path: '.staging/c/a.txt' }]),
+      expect(followUp).toHaveBeenCalledWith('c1', '看看这个', [{ name: 'a.txt', size: 1, path: '.staging/c/a.txt' }], undefined, true, [], []),
     )
   })
 
@@ -153,9 +185,10 @@ describe('Composer', () => {
     const onStarted = vi.fn()
     render(<Composer onStarted={onStarted} onAppended={vi.fn()}  />)
 
-    const textarea = screen.getByPlaceholderText(/输入任务目标/)
+    const textarea = screen.getByLabelText('消息输入')
     await userEvent.type(textarea, '扫一下 example.com')
     await userEvent.keyboard('{Enter}')
+    fireEvent.click(screen.getByText('立即发送'))
 
     await waitFor(() => {
       expect(startConversation).toHaveBeenCalled()
@@ -167,7 +200,7 @@ describe('Composer', () => {
     const onStarted = vi.fn()
     render(<Composer onStarted={onStarted} onAppended={vi.fn()}  />)
 
-    const textarea = screen.getByPlaceholderText(/输入任务目标/) as HTMLTextAreaElement
+    const textarea = screen.getByLabelText('消息输入') as HTMLTextAreaElement
     await userEvent.type(textarea, '第一行')
     await userEvent.keyboard('{Shift>}{Enter}{/Shift}')
     await userEvent.type(textarea, '第二行')
@@ -181,6 +214,7 @@ describe('Composer', () => {
     const sendBtn = screen.getByRole('button', { name: '发送' })
     expect(sendBtn).toBeDisabled()
     await userEvent.click(sendBtn)
+    expect(screen.queryByText('立即发送')).toBeNull()
     expect(startConversation).not.toHaveBeenCalled()
   })
 })
@@ -214,11 +248,12 @@ describe('Composer 附件流', () => {
     const sendBtn = screen.getByRole('button', { name: '发送' })
     expect(sendBtn).not.toBeDisabled()
     await userEvent.click(sendBtn)
+    fireEvent.click(screen.getByText('立即发送'))
     await waitFor(() => {
       expect(startConversation).toHaveBeenCalledWith(
         '',
         [{ name: 'targets.txt', size: 12, path: '.staging/pending/u1/targets.txt' }],
-        undefined,
+        undefined, true,
       )
       expect(onStarted).toHaveBeenCalledWith('new-conv')
     })
@@ -274,19 +309,20 @@ describe('Composer 跨会话', () => {
     expect(screen.queryByText('a.txt')).toBeNull()
   })
 
-  // 发送在途时切到别的对话：回执属于发出它的那个对话。曾在回执到达后按旧对话补拉、写进
-  // 正在看的新对话的时间线，还把新对话标成「正在思考」、清掉在新对话里刚输入的内容。
-  it('发送在途时切了对话：不补拉、不置思考、不清新输入', async () => {
+  // 发送在途时切到别的会话：回执属于发出它的那个对话。曾在回执到达后按旧对话补拉、写进
+  // 正在看的新建会话的时间线，还把新建会话标成「正在思考」、清掉在新建会话里刚输入的内容。
+  it('发送在途时切了会话：不补拉、不置思考、不清新输入', async () => {
     let resolve!: (v: { intent: 'action' }) => void
     vi.mocked(followUp).mockImplementation(() => new Promise((r) => (resolve = r)))
     useConversationStore.setState({ awaitingReply: false }) // reset() 刻意保留思考态，前面的用例会留下它
     const onAppended = vi.fn()
     const { rerender } = render(<Composer convId="a" onStarted={vi.fn()} onAppended={onAppended} />)
-    await userEvent.type(screen.getByPlaceholderText(/继续提问/), '在 A 里问')
+    await userEvent.type(screen.getByLabelText('消息输入'), '在 A 里问')
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
+    fireEvent.click(screen.getByText('立即发送'))
 
     rerender(<Composer convId="b" onStarted={vi.fn()} onAppended={onAppended} />)
-    const box = screen.getByPlaceholderText(/继续提问/)
+    const box = screen.getByLabelText('消息输入')
     fireEvent.change(box, { target: { value: '在 B 里问' } })
     resolve({ intent: 'action' })
 
@@ -297,3 +333,435 @@ describe('Composer 跨会话', () => {
   })
 })
 
+
+
+describe('公开讨论与发送窗口', () => {
+  beforeEach(() => { vi.clearAllMocks(); useConversationStore.getState().reset() })
+
+  it('撤销不发布，切换会话也不会把草稿发给别的会话', () => {
+    vi.useFakeTimers()
+    try {
+      const props = { onStarted: vi.fn(), onAppended: vi.fn() }
+      const { rerender } = render(<Composer convId="one" {...props} />)
+      fireEvent.change(screen.getByLabelText('消息输入'), {target:{value:'旧消息'}})
+      fireEvent.click(screen.getByText('发送'))
+      fireEvent.click(screen.getByText('撤销发送'))
+      vi.advanceTimersByTime(6000)
+      expect(followUp).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('消息输入')).toHaveValue('旧消息')
+      fireEvent.click(screen.getByText('发送'))
+      rerender(<Composer convId="two" {...props} />)
+      vi.advanceTimersByTime(6000)
+      expect(followUp).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('消息输入')).toHaveValue('')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('公开讨论只发到讨论接口，不触发意图判断', async () => {
+    vi.mocked(postDiscussion).mockResolvedValue({seq:3,role:'user',kind:'event',content:'讨论',metadata:null,conversation_id:'one',created_at:''})
+    render(<Composer convId="one" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('消息用途'), {target:{value:'discussion'}})
+    fireEvent.change(screen.getByLabelText('消息输入'), {target:{value:'@'}})
+    fireEvent.click(screen.getByText('@助手'))
+    fireEvent.change(screen.getByLabelText('消息输入'), {target:{value:'讨论'}})
+    fireEvent.click(screen.getByText('发送'))
+    fireEvent.click(screen.getByText('立即发送'))
+    await waitFor(() => expect(postDiscussion).toHaveBeenCalledWith('one','讨论',['assistant'],undefined,[]))
+    expect(await screen.findByText('讨论已发布')).toBeTruthy()
+    expect(followUp).not.toHaveBeenCalled()
+  })
+})
+
+
+it('离开后重新进入原会话，迟到的发布回执不清除新草稿', async () => {
+  let resolve!: (v: { intent: string }) => void
+  vi.mocked(followUp).mockImplementationOnce(() => new Promise(done => { resolve = done }))
+  const props = { onStarted: vi.fn(), onAppended: vi.fn() }
+  const { rerender } = render(<Composer convId="a" {...props} />)
+  fireEvent.change(screen.getByLabelText('消息输入'), { target: { value: '第一份' } })
+  fireEvent.click(screen.getByText('发送'))
+  fireEvent.click(screen.getByText('立即发送'))
+  rerender(<Composer convId="b" {...props} />)
+  rerender(<Composer convId="a" {...props} />)
+  fireEvent.change(screen.getByLabelText('消息输入'), { target: { value: '新草稿' } })
+  resolve({ intent: 'accepted' })
+  await waitFor(() => expect(screen.getByLabelText('消息输入')).toHaveValue('新草稿'))
+  expect(props.onAppended).not.toHaveBeenCalled()
+  expect(screen.queryByText('消息已保存')).toBeNull()
+})
+
+// 工作项都在任务的探索图上：绑定了任务的会话才有「引用工作项」，选中的编号随消息发出（标题由服务端取定）。
+describe('引用工作项', () => {
+  const action = '11111111-1111-4111-8111-111111111111'
+  const result = '22222222-2222-4222-8222-222222222222'
+  const node = (id: string, kind: string, content: Record<string, string>, created_at: string) => ({
+    id, task_id: 't1', kind, content, source_type: 'planner', created_at, updated_at: created_at,
+  }) as never
+  function renderInClient(ui: ReactElement) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
+  }
+  function graphOf(...nodes: ReturnType<typeof node>[]) {
+    vi.mocked(getTaskGraph).mockResolvedValue({ nodes, edges: [] } as never)
+    vi.mocked(getTaskDetail).mockResolvedValue({ id: 't1', status: 'completed' } as never)
+  }
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useConversationStore.getState().reset()
+  })
+
+  it('普通会话没有可引用的工作项，不出现引用按钮', () => {
+    render(<Composer convId="one" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: '引用工作项' })).toBeNull()
+  })
+
+  it('选中探索图上的节点后随消息发出，发完清空；列表最新的在前', async () => {
+    graphOf(node(action, 'action', { instruction: '导出订单' }, '2026-12-20T01:00:00Z'), node(result, 'result', { statement: '导出接口未校验权限' }, '2026-12-20T02:00:00Z'))
+    vi.mocked(followUp).mockResolvedValue({ intent: 'accepted' })
+    renderInClient(<Composer convId="one" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+
+    await userEvent.type(screen.getByLabelText('消息输入'), '这一步的结论是怎么得到的')
+    expect(screen.queryByRole('group', { name: '选择引用的工作项' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '引用工作项' }))
+    const picker = within(await screen.findByRole('group', { name: '选择引用的工作项' }))
+    const rows = await picker.findAllByRole('listitem')
+    expect(rows.map((row) => row.textContent)).toEqual([
+      '导出接口未校验权限结果',
+      '导出订单动作',
+    ])
+
+    await userEvent.click(picker.getByRole('button', { name: /导出订单/ }))
+    expect(picker.getByText('已选 1/10')).toBeTruthy()
+    await userEvent.click(picker.getByRole('button', { name: '完成' }))
+    expect(screen.queryByRole('group', { name: '选择引用的工作项' })).toBeNull()
+    expect(screen.getByRole('button', { name: '移除引用 导出订单' })).toBeTruthy()
+
+    await userEvent.click(screen.getByRole('button', { name: '发送' }))
+    fireEvent.click(screen.getByText('立即发送'))
+    await waitFor(() => expect(followUp).toHaveBeenCalledWith('one', '这一步的结论是怎么得到的', [], undefined, true, [action], []))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '移除引用 导出订单' })).toBeNull())
+  })
+
+  it('摘除芯片不再引用；公开讨论同样带着引用发出', async () => {
+    graphOf(node(action, 'action', { instruction: '导出订单' }, '2026-12-20T01:00:00Z'), node(result, 'result', { statement: '导出接口未校验权限' }, '2026-12-20T02:00:00Z'))
+    vi.mocked(postDiscussion).mockResolvedValue({ seq: 3, role: 'user', kind: 'event', content: '讨论', metadata: null, conversation_id: 'one', created_at: '' })
+    renderInClient(<Composer convId="one" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+
+    await userEvent.click(screen.getByRole('button', { name: '引用工作项' }))
+    const picker = within(await screen.findByRole('group', { name: '选择引用的工作项' }))
+    await userEvent.click(await picker.findByRole('button', { name: /导出订单/ }))
+    await userEvent.click(picker.getByRole('button', { name: /导出接口未校验权限/ }))
+    await userEvent.click(picker.getByRole('button', { name: '完成' }))
+    await userEvent.click(screen.getByRole('button', { name: '移除引用 导出接口未校验权限' }))
+
+    fireEvent.change(screen.getByLabelText('消息用途'), { target: { value: 'discussion' } })
+    fireEvent.change(screen.getByLabelText('消息输入'), { target: { value: '讨论' } })
+    fireEvent.click(screen.getByText('发送'))
+    fireEvent.click(screen.getByText('立即发送'))
+    await waitFor(() => expect(postDiscussion).toHaveBeenCalledWith('one', '讨论', [], undefined, [action]))
+  })
+
+  it('一条消息至多引用 10 个工作项：选满之后其余的置灰', async () => {
+    graphOf(...Array.from({ length: 11 }, (_, i) => node(`00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, 'action', { instruction: `动作 ${i}` }, '2026-12-20T01:00:00Z')))
+    renderInClient(<Composer convId="one" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: '引用工作项' }))
+    const picker = within(await screen.findByRole('group', { name: '选择引用的工作项' }))
+    const list = within(await picker.findByRole('list'))
+    for (const row of await list.findAllByRole('button')) await userEvent.click(row)
+    expect(picker.getByText('已选 10/10')).toBeTruthy()
+    expect(list.getAllByRole('button', { name: /动作/ }).filter((b) => (b as HTMLButtonElement).disabled)).toHaveLength(1)
+  })
+})
+
+describe('点名是投递地址', () => {
+  const group = {
+    version: 0, owner: 'alice', owner_duty: '发起工作、参与交流、管理群公告、作出正式决定', can_manage: true, announcement: null,
+    members: [
+      { code: 'planner', name: '规划者', description: '' },
+      { code: 'executor', name: '执行者', description: '' },
+      { code: 'monitor', name: '监察者', description: '' },
+    ],
+  } as workgroupApi.Workgroup
+  function renderInGroup(ui: ReactElement) {
+    return render(<WorkgroupContext.Provider value={{ id: 'c1', group }}>{ui}</WorkgroupContext.Provider>)
+  }
+  const pick = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+    await user.click(screen.getByRole('button', { name: '提及成员' }))
+    await user.click(within(await screen.findByRole('listbox', { name: '选择提及成员' })).getByRole('option', { name: `@${name}` }))
+  }
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useConversationStore.getState().reset()
+  })
+
+  it('问助手时点到工作成员：不改用途，点名随消息发出，提示它会公开回应', async () => {
+    vi.mocked(followUp).mockResolvedValue({ intent: 'accepted' })
+    const user = userEvent.setup()
+    renderInGroup(<Composer convId="c1" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    await pick(user, '规划者')
+    expect(screen.getByLabelText('消息用途')).toHaveValue('assistant')
+    expect(screen.getByText('向规划者提问，它会公开回应；只看图面与记录，不执行操作。')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('消息输入'), { target: { value: '为什么先测登录页' } })
+    fireEvent.click(screen.getByText('发送'))
+    fireEvent.click(screen.getByText('立即发送'))
+    await waitFor(() => expect(followUp).toHaveBeenCalledWith('c1', '为什么先测登录页', [], undefined, true, [], ['planner']))
+  })
+
+  it('任务 / 自动识别下点到执行者：提示会直接指派给它', async () => {
+    vi.mocked(followUp).mockResolvedValue({ intent: 'accepted' })
+    const user = userEvent.setup()
+    renderInGroup(<Composer convId="c1" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('消息用途'), { target: { value: 'auto' } })
+    await pick(user, '执行者')
+    expect(screen.getByLabelText('消息用途')).toHaveValue('auto')
+    expect(screen.getByText('点到执行者：要执行的消息作为指令直接指派给它，提问的由它回应。')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('消息输入'), { target: { value: '去看一下登录页' } })
+    fireEvent.click(screen.getByText('发送'))
+    fireEvent.click(screen.getByText('立即发送'))
+    await waitFor(() => expect(followUp).toHaveBeenCalledWith('c1', '去看一下登录页', [], undefined, false, [], ['executor']))
+  })
+
+  it('只点到监察者、再点到规划者：各说清会走到哪', async () => {
+    const user = userEvent.setup()
+    renderInGroup(<Composer convId="c1" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('消息用途'), { target: { value: 'auto' } })
+    await pick(user, '监察者')
+    expect(screen.getByText('只点到监察者：要执行的消息是请它复核当前的工作，提问的由它回应。')).toBeTruthy()
+    await pick(user, '规划者')
+    expect(screen.getByText('系统识别意图：要执行的按点名进入正式入口（监察者、规划者），提问的由被点到的成员回应。')).toBeTruthy()
+  })
+
+  it('@所有人替换之前点到的成员；没有点名时回到原来的提示', async () => {
+    const user = userEvent.setup()
+    renderInGroup(<Composer convId="c1" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    expect(screen.queryByText(/向助手提问，不会改变任务/)).toBeNull()
+    await pick(user, '规划者')
+    await pick(user, '所有人')
+    expect(screen.queryByText('@规划者')).toBeNull()
+    expect(screen.getByText('向全体提问：由助手汇总回答，不逐个打扰工作成员。')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '@所有人' }))
+    expect(screen.queryByText(/向全体提问/)).toBeNull()
+  })
+
+  it('问助手与自动识别下点助手就是问助手：不挂芯片；公开讨论里要挂', async () => {
+    const user = userEvent.setup()
+    renderInGroup(<Composer convId="c1" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('消息用途'), { target: { value: 'auto' } })
+    await pick(user, '助手')
+    expect(screen.getByLabelText('消息用途')).toHaveValue('assistant')
+    expect(screen.queryByRole('button', { name: '@助手' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('消息用途'), { target: { value: 'discussion' } })
+    await pick(user, '助手')
+    expect(screen.getByRole('button', { name: '@助手' })).toBeTruthy()
+    expect(screen.getByText('公开记录，不改变任务。@ 到的成员会公开回应。')).toBeTruthy()
+  })
+
+  it('公开讨论里点到工作成员：芯片随讨论发出', async () => {
+    vi.mocked(postDiscussion).mockResolvedValue({ seq: 3, role: 'user', kind: 'event', content: '讨论', metadata: null, conversation_id: 'c1', created_at: '' })
+    const user = userEvent.setup()
+    renderInGroup(<Composer convId="c1" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('消息用途'), { target: { value: 'discussion' } })
+    await pick(user, '执行者')
+    expect(screen.getByText('公开记录，不改变任务。@ 到的成员会公开回应。')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('消息输入'), { target: { value: '那条假设验到哪了' } })
+    fireEvent.click(screen.getByText('发送'))
+    fireEvent.click(screen.getByText('立即发送'))
+    await waitFor(() => expect(postDiscussion).toHaveBeenCalledWith('c1', '那条假设验到哪了', ['executor'], undefined, []))
+  })
+
+  // 提示要与实际的处理一致：公开讨论里没人被点到时是助手回答，不是「只是发言」。
+  it('公开讨论里不点名：提示写明由助手回答', () => {
+    renderInGroup(<Composer convId="c1" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('消息用途'), { target: { value: 'discussion' } })
+    expect(screen.getByText('公开记录，不改变任务。@ 成员即请它回应；不 @ 就由助手回答。')).toBeTruthy()
+  })
+
+  it('回复一条还在等回应的求答：写明是在作答', () => {
+    useConversationStore.getState().ingest({
+      seq: 5, conversation_id: 'c1', role: 'assistant', kind: 'event', content: '换不换入口？', created_at: '',
+      metadata: { kind: 'discussion', agent_name: 'executor', ask: { state: 'waiting' } },
+    } as never)
+    renderInGroup(<Composer convId="c1" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    fireEvent(window, new CustomEvent('workgroup:reply', { detail: { conversationId: 'c1', seq: 5 } }))
+    expect(screen.getByLabelText('消息用途')).toHaveValue('discussion')
+    expect(screen.getByText('回答求答：换不换入口？')).toBeTruthy()
+    expect(screen.getByText('发出去，等回应的成员就会读到')).toBeTruthy()
+  })
+})
+
+// 输入 @ 出现成员选择器：「@」之后打的字是筛选，选中后「@」和已输入的字不留在正文里。什么算点名与
+// 服务端识别手敲点名的是同一条规则，所以手敲得出的点名，输入的时候就有选择器。
+describe('输入 @ 带出成员选择器', () => {
+  const group = {
+    version: 0, owner: 'alice', owner_duty: '发起工作、参与交流、管理群公告、作出正式决定', can_manage: true, announcement: null,
+    members: [
+      { code: 'planner', name: '规划者', description: '' },
+      { code: 'executor', name: '执行者', description: '' },
+      { code: 'monitor', name: '监察者', description: '' },
+    ],
+  } as workgroupApi.Workgroup
+  const input = () => screen.getByLabelText('消息输入') as HTMLTextAreaElement
+  const listbox = () => screen.findByRole('listbox', { name: '选择提及成员' })
+  const listed = async () => within(await listbox()).getAllByRole('option').map((option) => option.getAttribute('aria-label'))
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useConversationStore.getState().reset()
+  })
+  function renderInGroup() {
+    return render(<WorkgroupContext.Provider value={{ id: 'c1', group }}><Composer convId="c1" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} /></WorkgroupContext.Provider>)
+  }
+
+  it('汉字后面打的「@」也带出选择器，边打边筛，选中后正文里不留「@」和已输入的字', async () => {
+    const user = userEvent.setup()
+    renderInGroup()
+    await user.type(input(), '请@')
+    expect(await listed()).toEqual(['@所有人', '@助手', '@规划者', '@执行者', '@监察者'])
+    await user.type(input(), '执')
+    expect(await listed()).toEqual(['@执行者'])
+    await user.click(within(await listbox()).getByRole('option', { name: '@执行者' }))
+    expect(input()).toHaveValue('请')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(screen.getByRole('button', { name: '@执行者' })).toBeTruthy()
+  })
+
+  it('点名后面的正文照旧，光标回到「@」原来在的地方', async () => {
+    const user = userEvent.setup()
+    renderInGroup()
+    await user.type(input(), '看一下')
+    input().setSelectionRange(0, 0)
+    await user.keyboard('@规')
+    expect(input()).toHaveValue('@规看一下')
+    await user.click(within(await listbox()).getByRole('option', { name: '@规划者' }))
+    expect(input()).toHaveValue('看一下')
+    expect([input().selectionStart, input().selectionEnd]).toEqual([0, 0])
+    await user.keyboard('请')
+    expect(input()).toHaveValue('请看一下')
+  })
+
+  it('对不上任何成员时收起，删回去又出来；邮箱里的「@」不算点名', async () => {
+    const user = userEvent.setup()
+    renderInGroup()
+    await user.type(input(), 'a@b.com')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await user.clear(input())
+    await user.type(input(), '请@zz')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await user.keyboard('{Backspace}{Backspace}')
+    expect(await listed()).toEqual(['@所有人', '@助手', '@规划者', '@执行者', '@监察者'])
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(input()).toHaveValue('请@')
+  })
+
+  // 点名选到一半按 Enter，多半是想选中那个人，不是把消息发出去。
+  it('上下键换人、Enter 选中高亮的那个，不发送', async () => {
+    const user = userEvent.setup()
+    renderInGroup()
+    await user.type(input(), '请@')
+    const picker = await listbox()
+    expect(input()).toHaveAttribute('aria-activedescendant', within(picker).getByRole('option', { name: '@所有人' }).id)
+    await user.keyboard('{ArrowDown}{ArrowDown}')
+    expect(input()).toHaveAttribute('aria-activedescendant', within(picker).getByRole('option', { name: '@规划者' }).id)
+    await user.keyboard('{ArrowUp}')
+    expect(input()).toHaveAttribute('aria-activedescendant', within(picker).getByRole('option', { name: '@助手' }).id)
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(input()).toHaveValue('请')
+    expect(screen.getByRole('button', { name: '@规划者' })).toBeTruthy()
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(followUp).not.toHaveBeenCalled()
+  })
+
+  it('底部的「@」按钮在光标处插入「@」并带出选择器，之后的筛选、选中与手敲一样', async () => {
+    const user = userEvent.setup()
+    renderInGroup()
+    await user.type(input(), '请 看一下')
+    input().setSelectionRange(2, 2)
+    await user.click(screen.getByRole('button', { name: '提及成员' }))
+    expect(input()).toHaveValue('请 @看一下')
+    // 焦点交回输入框，光标在插入的「@」后面：接着打字就是筛选
+    expect(document.activeElement).toBe(input())
+    await user.keyboard('监')
+    expect(await listed()).toEqual(['@监察者'])
+    await user.keyboard('{Enter}')
+    expect(input()).toHaveValue('请 看一下')
+    expect([input().selectionStart, input().selectionEnd]).toEqual([2, 2])
+    expect(screen.getByRole('button', { name: '@监察者' })).toBeTruthy()
+  })
+
+  it('选择器开着时再点「@」按钮只是收起，正文不动', async () => {
+    const user = userEvent.setup()
+    renderInGroup()
+    await user.type(input(), '请@')
+    await listbox()
+    await user.click(screen.getByRole('button', { name: '提及成员' }))
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(input()).toHaveValue('请@')
+    // 光标前已经在一处点名上：再点开对着它，不再插一个「@」
+    await user.click(screen.getByRole('button', { name: '提及成员' }))
+    expect(input()).toHaveValue('请@')
+    await user.click(within(await listbox()).getByRole('option', { name: '@执行者' }))
+    expect(input()).toHaveValue('请')
+  })
+
+  it('从成员抽屉直接提及：选择器没开，替换的是光标前正在输入的点名；没有就不动正文', async () => {
+    const user = userEvent.setup()
+    renderInGroup()
+    await user.type(input(), '请@规')
+    await user.keyboard('{Escape}')
+    fireEvent(window, new CustomEvent('workgroup:mention', { detail: { code: 'executor', conversationId: 'c1' } }))
+    expect(input()).toHaveValue('请')
+    expect(screen.getByRole('button', { name: '@执行者' })).toBeTruthy()
+    await user.type(input(), '为什么')
+    fireEvent(window, new CustomEvent('workgroup:mention', { detail: { code: 'planner', conversationId: 'c1' } }))
+    expect(input()).toHaveValue('请为什么')
+    expect(screen.getByRole('button', { name: '@规划者' })).toBeTruthy()
+  })
+})
+
+describe('场景跟着会话走', () => {
+  const select = () => screen.getByLabelText('任务场景') as HTMLSelectElement
+  // 发送之后直接等断言：中间多一次 await，回执的更新就落在 act 之外
+  const send = (text: string) => {
+    fireEvent.change(screen.getByLabelText('消息输入'), { target: { value: text } })
+    fireEvent.click(screen.getByText('发送'))
+    fireEvent.click(screen.getByText('立即发送'))
+  }
+
+  // 场景是这份会话的事，不是某一次请求的事：会话上一次选的场景就是输入框里的值，助手按它带着场景背景。
+  it('会话上一次选的场景就是输入框里的值，随消息发出的也是它', async () => {
+    vi.mocked(followUp).mockResolvedValue({ intent: 'ask' })
+    const props = { scenarioControl: { mode: 'pick' as const }, onStarted: vi.fn(), onAppended: vi.fn() }
+    const { rerender } = render(<Composer convId="c1" scenarioChoice="ctf" {...props} />)
+    expect(select().value).toBe('ctf')
+    send('这里怎么拿旗')
+    await waitFor(() => expect(followUp).toHaveBeenCalledWith('c1', '这里怎么拿旗', [], 'ctf', true, [], []))
+
+    // 切到别的会话：换成那一份会话上一次选的；明确选了无场景显示的就是无场景
+    rerender(<Composer convId="c2" scenarioChoice="" {...props} />)
+    expect(select().value).toBe('')
+    rerender(<Composer convId="c3" scenarioChoice={null} {...props} />)
+    expect(select().value).toBe('pentest')
+  })
+
+  it('没选过的会话显示缺省场景，发出的不带场景', async () => {
+    vi.mocked(followUp).mockResolvedValue({ intent: 'ask' })
+    render(<Composer convId="c1" scenarioControl={{ mode: 'pick' }} scenarioChoice={null} onStarted={vi.fn()} onAppended={vi.fn()} />)
+    expect(select().value).toBe('pentest')
+    send('先聊聊')
+    await waitFor(() => expect(followUp).toHaveBeenCalledWith('c1', '先聊聊', [], undefined, true, [], []))
+  })
+
+  it('本输入框刚发起的对话沿用用户刚选的场景：会话详情晚一步到达也不改它', async () => {
+    vi.mocked(startConversation).mockResolvedValue({ conversation_id: 'new-conv', task_id: '' })
+    const props = { scenarioControl: { mode: 'pick' as const }, onStarted: vi.fn(), onAppended: vi.fn() }
+    const { rerender } = render(<Composer {...props} />)
+    fireEvent.change(select(), { target: { value: 'ctf' } })
+    send('这里怎么拿旗')
+    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('这里怎么拿旗', [], 'ctf', true))
+
+    rerender(<Composer convId="new-conv" {...props} />)
+    expect(select().value).toBe('ctf')
+    rerender(<Composer convId="new-conv" scenarioChoice="ctf" {...props} />)
+    expect(select().value).toBe('ctf')
+  })
+})

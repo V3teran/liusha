@@ -67,11 +67,11 @@ func TestContractsAreDomainNeutral(t *testing.T) {
 	}
 }
 
-// coreSources 是核心层里会产出 LLM 可见文本的源码（相对 internal/）。产品表层（闲聊、问答、
+// coreSources 是核心层里会产出 LLM 可见文本的源码（相对 internal/）。产品表层（会话问答、
 // 意图分类、标题生成、漏洞台账）与领域扩展（httprepro、http_request、browser_drive、凭证、
 // 流量）保持渗透测试定位，不在此列。
 var coreSources = []string{
-	"planner", "executor", "evaluator", "monitor", "conductor", "agentbase", "framework",
+	"planner", "executor", "evaluator", "monitor", "coordinator", "agentbase", "framework",
 	"explorationgraph", "reasoning", "repro", "distill", "skill",
 	"search", "webfetch", "tools/websearch.go", "tools/codesearch.go", "tools/webfetch.go", "tools/invocation_read.go",
 	"tools/corpus.go", "tools/skill.go", "tools/command.go", "scenario", "constraint", "approval",
@@ -161,7 +161,7 @@ func TestPlannerCharterCoversRefuteReasons(t *testing.T) {
 func TestCorePackagesDoNotImportDomainPackages(t *testing.T) {
 	const modulePrefix = "github.com/V3teran/liusha/internal/"
 	corePackages := []string{
-		"planner", "executor", "evaluator", "monitor", "conductor", "agentbase",
+		"planner", "executor", "evaluator", "monitor", "coordinator", "agentbase",
 		"explorationgraph", "framework", "repro", "distill", "scenario", "search", "webfetch",
 		"constraint", "approval", "closingreview", "graphtools",
 	}

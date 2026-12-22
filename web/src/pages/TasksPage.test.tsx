@@ -185,7 +185,7 @@ describe('TasksPage（任务模块）', () => {
     expect(await screen.findByLabelText('关闭详情')).toBeTruthy()
     expect(screen.queryByText('BAC 越权检测')).toBeNull()
 
-    await user.click(await screen.findByRole('button', { name: /^清除范围（对话：登录页越权排查）/ }))
+    await user.click(await screen.findByRole('button', { name: /^清除范围（会话：登录页越权排查）/ }))
     expect(await screen.findByText('BAC 越权检测')).toBeTruthy()
   })
 

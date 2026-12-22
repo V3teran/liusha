@@ -47,6 +47,20 @@ func TestJudgeSystemPrompt_AppendsScenarioConstraintsAndRules(t *testing.T) {
 	if !errors.Is(err, ErrContextUnavailable) {
 		t.Fatalf("读不到约束应返回 ErrContextUnavailable，得 %v", err)
 	}
+
+	// 群公告拼在约束块之后、审批规则之前；读不到时同样不开始判定。
+	notice := "<announcement>\n只坐实能复现的结论。\n</announcement>"
+	withNotice := prompt(NewRouterJudge(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block).
+		WithConstraints(func(context.Context) (string, error) { return constraints, nil }).
+		WithAnnouncement(func(context.Context) (string, error) { return "只坐实能复现的结论。", nil }))
+	if want := withScenario + "\n\n" + constraints + "\n\n" + notice; withNotice != want {
+		t.Fatalf("群公告应拼在约束块之后:\n%s", withNotice)
+	}
+	_, err = NewRouterJudge(nil, zerolog.Nop()).WithCharter("章程").
+		WithAnnouncement(func(context.Context) (string, error) { return "", errors.New("库不可用") }).systemPrompt(ctx)
+	if !errors.Is(err, ErrContextUnavailable) {
+		t.Fatalf("读不到群公告应返回 ErrContextUnavailable，得 %v", err)
+	}
 }
 
 // 判定 JSON 的 refute_reason 原样带出，取值的合法性由落标处统一判定。

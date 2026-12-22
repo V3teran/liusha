@@ -152,7 +152,7 @@ func (r *Router) members(ctx context.Context, role CallRole) ([]PoolMember, erro
 	if m := pools[role]; len(m) > 0 {
 		return m, nil
 	}
-	if m := pools[RoleDefault]; len(m) > 0 {
+	if m := pools[CallDefault]; len(m) > 0 {
 		return m, nil
 	}
 	return nil, fmt.Errorf(

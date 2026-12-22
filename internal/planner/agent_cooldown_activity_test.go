@@ -49,7 +49,7 @@ func (r *recordingActivity) deadline() time.Time {
 	return r.until
 }
 
-// 规划失败后的冷却是有期限的等待，登记为所属 run 的在途操作：守夜者只认存活心跳，冷却期里
+// 规划失败后的冷却是有期限的等待，登记为所属 run 的在途操作：运行恢复器只认存活心跳，冷却期里
 // 既没有新的模型调用也没有在途的工具调用，不登记就与停摆无从区分——冷却封顶两分钟，与回收
 // 阈值（缺省 120 秒）相当，一次限流后的退避就足以让活着的 run 被判停摆、白白重投。
 func TestPlanFailure_CooldownIsRegisteredAsBoundedWait(t *testing.T) {

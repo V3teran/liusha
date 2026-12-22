@@ -127,6 +127,40 @@ func TestStore_ListActionStates(t *testing.T) {
 	}, states)
 }
 
+// 在途动作只有待执行与执行中两种：监察者评估与群主请它复核选路，按的是同一个判定。
+func TestActionsInFlight(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+
+	for _, n := range []Node{
+		mkActionNode("a-open", "task-open", StateOpen),
+		mkActionNode("a-running", "task-running", StateRunning),
+		mkActionNode("a-done", "task-done", StateCompleted),
+		mkActionNode("a-failed", "task-failed", StateFailed),
+		mkObservation("obs-fact", "task-done", nil),
+	} {
+		_, err := store.CreateNode(ctx, n)
+		require.NoError(t, err)
+	}
+
+	for _, tc := range []struct {
+		task string
+		want bool
+	}{
+		{"task-none", false}, // 没有动作
+		{"task-open", true},  // 待执行
+		{"task-running", true},
+		{"task-done", false}, // 都已落定；观察不是动作
+		{"task-failed", false},
+	} {
+		got, err := store.ActionsInFlight(ctx, tc.task)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got, tc.task)
+	}
+	assert.True(t, HasInFlightActions(map[string]State{"a": StateRunning, "b": StateFailed}), "有一个在途即在途")
+	assert.False(t, HasInFlightActions(nil))
+}
+
 // TestStore_CreateNodeWithEdges 验证复合写：节点与溯源边一并落地；
 // 边引用不存在的节点时整体失败。
 func TestStore_CreateNodeWithEdges(t *testing.T) {

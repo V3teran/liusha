@@ -11,8 +11,33 @@ import (
 	"strings"
 
 	"github.com/V3teran/liusha/internal/builtin"
+	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/override"
 )
+
+// TeamCodes 是四个工作成员的代码，按名册的固定次序：规划者、执行者、评估者、监察者。
+func TeamCodes() []string {
+	return []string{constants.AgentCodePlanner, constants.AgentCodeExecutor, constants.AgentCodeEvaluator, constants.AgentCodeMonitor}
+}
+
+// Team 按名册的固定次序给出四个工作成员的生效配置。configured 里缺的成员（读不到那一份自定义）沿用
+// 出厂的：工作群的成员详情、@ 选择器与助手的成员名册都从这里取，不因为读不到某一份而少一个人。
+func Team(configured []Agent) []Agent {
+	byCode := make(map[string]Agent, len(configured))
+	for _, a := range configured {
+		byCode[a.Code] = a
+	}
+	team := make([]Agent, 0, 4)
+	for _, code := range TeamCodes() {
+		if a, ok := byCode[code]; ok {
+			team = append(team, a)
+			continue
+		}
+		b, _ := builtin.AgentByCode(code)
+		team = append(team, Agent{Code: b.Code, Name: b.Name, Config: Defaults(b)})
+	}
+	return team
+}
 
 // Config 是 agent 可自定义的字段。json 名即自定义层与接口中的字段名。
 type Config struct {

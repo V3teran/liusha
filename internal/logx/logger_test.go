@@ -161,7 +161,7 @@ func TestE2E_ProcessAggregation(t *testing.T) {
 	// 模拟 runner 进程：入口 logger + 6 个包级 logger，包级 logger 先于 SetProcess 构造
 	services := []string{
 		"runner",
-		"traffic", "finding", "conductor",
+		"traffic", "finding", "coordinator",
 		"llm.instrument", "llminvocation.store", "tools.command_run",
 	}
 	loggers := make([]zerolog.Logger, len(services))

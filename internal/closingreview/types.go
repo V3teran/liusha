@@ -10,7 +10,7 @@ import (
 )
 
 // Reviewer 审看规划者的收尾与关闭，返回它不同意的那些（节点 ID → 异议文本；为空即都通过）。
-// 接口在本包定义；监察者实现它，装配层（conductor）把它注入规划者。
+// 接口在本包定义；监察者实现它，装配层（coordinator）把它注入规划者。
 type Reviewer interface {
 	ReviewClosings(ctx context.Context, review Review) (map[string]string, error)
 }

@@ -19,16 +19,16 @@ import (
 type fakePub struct {
 	mu     sync.Mutex
 	deltas []struct {
-		agent, channel, text string
+		agent, round, channel, text string
 	}
 	msgs     []any
 	payloads [][]byte
 }
 
-func (f *fakePub) PublishDelta(_ context.Context, _, agent, channel, text string) error {
+func (f *fakePub) PublishDelta(_ context.Context, _, agent, round, channel, text string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.deltas = append(f.deltas, struct{ agent, channel, text string }{agent, channel, text})
+	f.deltas = append(f.deltas, struct{ agent, round, channel, text string }{agent, round, channel, text})
 	return nil
 }
 
@@ -73,9 +73,9 @@ func TestStream_FlushCoalescesPerAgent(t *testing.T) {
 	exec := s.TapFor("executor")
 	planner := s.TapFor("planner")
 
-	exec.TextDelta("探")
-	exec.TextDelta("测目标")
-	planner.TextDelta("规划中")
+	exec.TextDelta(t.Context(), "探")
+	exec.TextDelta(t.Context(), "测目标")
+	planner.TextDelta(t.Context(), "规划中")
 
 	s.flush()
 
@@ -97,7 +97,7 @@ func TestStream_DoneFlushesAndPersists(t *testing.T) {
 	s, pub, w := newTestStream("c1")
 	tap := s.TapFor("executor")
 
-	tap.TextDelta("思考片段")
+	tap.TextDelta(t.Context(), "思考片段")
 	tap.Done(context.Background(), Round{Summary: "本轮结论", Thinking: "思考终稿", InTokens: 120, OutTokens: 80, LatencyMs: 2500})
 
 	if len(pub.deltas) != 1 || pub.deltas[0].text != "思考片段" {
@@ -137,7 +137,7 @@ func TestStream_DoneFlushesAndPersists(t *testing.T) {
 func TestStream_DisabledWhenNoConversation(t *testing.T) {
 	s, pub, w := newTestStream("")
 	tap := s.TapFor("executor")
-	tap.TextDelta("x")
+	tap.TextDelta(t.Context(), "x")
 	tap.Done(context.Background(), Round{Summary: "y"})
 	s.flush()
 	s.Close()
@@ -150,7 +150,7 @@ func TestStream_DisabledWhenNoConversation(t *testing.T) {
 // Close：冲刷残留增量后停止。
 func TestStream_CloseFlushesPending(t *testing.T) {
 	s, pub, _ := newTestStream("c1")
-	s.TapFor("monitor").TextDelta("巡查")
+	s.TapFor("monitor").TextDelta(t.Context(), "巡查")
 	s.Close()
 	if len(pub.deltas) != 1 || pub.deltas[0].text != "巡查" {
 		t.Fatalf("Close 应冲刷残留增量, got %+v", pub.deltas)
@@ -173,27 +173,25 @@ func TestStream_SummaryTruncated(t *testing.T) {
 }
 
 // 回归：flush 清空 pending 后，同 agent 下一窗口的增量只允许发布一帧。
-// order 是首现序登记表，首现判定不得查 pending（flush 后恒为空，会让
-// order 每周期重复追加同名道 → flush 按 order 逐项发布时同一帧放大 N 倍）。
 func TestStream_FlushDoesNotAmplifyAcrossCycles(t *testing.T) {
 	s, pub, _ := newTestStream("c1")
 	tap := s.TapFor("monitor")
 
-	tap.TextDelta("第1周期")
+	tap.TextDelta(t.Context(), "第1周期")
 	s.flush()
-	tap.TextDelta("第2周期")
+	tap.TextDelta(t.Context(), "第2周期")
 	s.flush()
-	tap.TextDelta("第3周期")
+	tap.TextDelta(t.Context(), "第3周期")
 	s.flush()
 
 	if len(pub.deltas) != 3 {
 		t.Fatalf("3 个周期应只发布 3 帧, got %d: %+v", len(pub.deltas), pub.deltas)
 	}
 	s.mu.Lock()
-	order := append([]string(nil), s.order...)
+	order := slices.Clone(s.order)
 	s.mu.Unlock()
-	if len(order) != 1 {
-		t.Fatalf("order 应只登记一次首现序, got %v", order)
+	if len(order) != 0 {
+		t.Fatalf("冲刷后不应保留已发布的轮次, got %v", order)
 	}
 	s.Close()
 }
@@ -204,9 +202,9 @@ func TestStream_DualChannelThinkingAndText(t *testing.T) {
 	s, pub, w := newTestStream("c1")
 	tap := s.TapFor("executor")
 
-	tap.ThinkingDelta("先想")
-	tap.ThinkingDelta("一步")
-	tap.TextDelta("后说")
+	tap.ThinkingDelta(t.Context(), "先想")
+	tap.ThinkingDelta(t.Context(), "一步")
+	tap.TextDelta(t.Context(), "后说")
 	s.flush()
 
 	if len(pub.deltas) != 2 {
@@ -274,6 +272,31 @@ func TestStream_DoneCarriesRoundID(t *testing.T) {
 	s.Close()
 }
 
+// 终稿带着这一轮结论归属的工作项（执行者的动作、评估者验证的假设）：时间线上读到结论就知道
+// 它说的是哪一件事，点一下到图上的那个节点。结论对着整张图的轮（规划、巡查）没有归属，不写这个键。
+func TestStream_DoneCarriesSubject(t *testing.T) {
+	s, _, w := newTestStream("c1")
+	s.TapFor("executor").Done(context.Background(), Round{Summary: "结论",
+		Subject: &Subject{Kind: "action", ID: "a1", Title: "核对订单导出与页面统计是否一致"}})
+	s.TapFor("planner").Done(context.Background(), Round{Summary: "规划"})
+
+	var first, second map[string]any
+	if err := json.Unmarshal(w.metas[0], &first); err != nil {
+		t.Fatalf("metadata 解析: %v", err)
+	}
+	if err := json.Unmarshal(w.metas[1], &second); err != nil {
+		t.Fatalf("metadata 解析: %v", err)
+	}
+	subject, _ := first["subject"].(map[string]any)
+	if subject["id"] != "a1" || subject["kind"] != "action" || subject["title"] != "核对订单导出与页面统计是否一致" {
+		t.Fatalf("终稿应带归属的工作项, metadata = %v", first)
+	}
+	if _, ok := second["subject"]; ok {
+		t.Fatalf("没有归属的轮不应写这个键, metadata = %v", second)
+	}
+	s.Close()
+}
+
 // ctxWriter 记录终态落库时拿到的 ctx 状态。
 type ctxWriter struct {
 	fakeWriter
@@ -316,13 +339,13 @@ type gatedPub struct {
 	seq     []string
 }
 
-func (p *gatedPub) PublishDelta(ctx context.Context, id, agent, channel, text string) error {
+func (p *gatedPub) PublishDelta(ctx context.Context, id, agent, round, channel, text string) error {
 	p.entered <- struct{}{}
 	<-p.gate
 	p.seqMu.Lock()
 	p.seq = append(p.seq, "delta")
 	p.seqMu.Unlock()
-	return p.fakePub.PublishDelta(ctx, id, agent, channel, text)
+	return p.fakePub.PublishDelta(ctx, id, agent, round, channel, text)
 }
 
 func (p *gatedPub) PublishMessage(ctx context.Context, id string, msg any) error {
@@ -344,10 +367,10 @@ func TestStream_FinalNeverOvertakesInFlightDeltas(t *testing.T) {
 	pub := &gatedPub{entered: make(chan struct{}), gate: make(chan struct{})}
 	s := &Stream{
 		pub: pub, writer: &fakeWriter{}, conversationID: "c1", logger: zerolog.Nop(),
-		pending: map[string]*laneBuffer{}, ctx: context.Background(),
+		pending: map[laneID]*laneBuffer{}, ctx: context.Background(),
 	}
 	tap := s.TapFor("executor")
-	tap.TextDelta("半句")
+	tap.TextDelta(t.Context(), "半句")
 
 	flushed := make(chan struct{})
 	go func() { s.flush(); close(flushed) }()
@@ -380,7 +403,7 @@ func TestStream_StepPersistsBeforeItsTools(t *testing.T) {
 	s, pub, w := newTestStream("c1")
 	ctx := BeginRound(context.Background())
 	tap := s.TapFor("executor")
-	tap.TextDelta("先看两处")
+	tap.TextDelta(ctx, "先看两处")
 	tap.Step(ctx, runtime.Step{ID: "step-1", Text: "先看两处", Thinking: "要确认入口"})
 	tap.Step(ctx, runtime.Step{ID: "step-2"})
 
@@ -403,4 +426,22 @@ func TestStream_StepPersistsBeforeItsTools(t *testing.T) {
 		t.Fatalf("落 step 之前应先冲刷这个 agent 的增量, got %v", pub.deltas)
 	}
 	s.Close()
+}
+
+func TestConcurrentRoundsAreSeparate(t *testing.T) {
+	s, pub, _ := newTestStream("c")
+	tap := s.TapFor("member")
+	a, b := BeginRound(t.Context()), BeginRound(t.Context())
+	tap.TextDelta(a, "A")
+	tap.TextDelta(b, "B")
+	tap.Done(b, Round{Summary: "B"})
+	s.flush()
+	s.Close()
+	got := map[string]string{}
+	for _, frame := range pub.deltas {
+		got[frame.round] += frame.text
+	}
+	if len(got) != 2 || got[RoundID(a)] != "A" || got[RoundID(b)] != "B" {
+		t.Fatalf("不同轮次的输出混合：%v", got)
+	}
 }

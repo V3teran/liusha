@@ -67,7 +67,7 @@ func BuildTools(deps Deps, names []string) []registry.Tool {
 
 	// skill（读取技能文档，快速且安全）——Reader 是按 agent.skills 声明建的
 	// 白名单视图（DB 事实源 + 多级缓存后端）；nil（未装配）不注册。
-	// 声明为空的 agent 由装配层（conductor）直接不传 Reader，不会走到这里。
+	// 声明为空的 agent 由装配层（coordinator）直接不传 Reader，不会走到这里。
 	if deps.Skills != nil {
 		add(newSkillReadTool(deps.Skills, constants.ToolTimeoutQuick))
 	}

@@ -1,7 +1,7 @@
 // Package bus 提供统一的事件总线实现。
 //
 // 语义：Task 级事件按**广播**分发——同一 task 的每个订阅者（planner/executor/
-// evaluator/monitor/指挥者）各自持有独立 channel，收到全部事件拷贝；
+// evaluator/monitor/运行协调器）各自持有独立 channel，收到全部事件拷贝；
 // 任一订阅者的消费速度不影响其他订阅者（通道满即丢弃，背压不级联）。
 package bus
 

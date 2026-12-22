@@ -20,8 +20,8 @@ import (
 )
 
 // SystemPrompt 是一个智能体系统提示词的各个组成部分。Build 按固定顺序组装：章程 → 输出契约 →
-// 场景 → 约束 → 审批规则 → 被驳回的操作 → 角色自有的资源目录。前面是稳定的（章程与契约每次
-// 一样），越往后越随任务与运行变化；资源目录排在最后，是超出预算时唯一可以让的部分。
+// 场景 → 约束 → 群公告 → 审批规则 → 被驳回的操作 → 角色自有的资源目录。前面是稳定的（章程与契约
+// 每次一样），越往后越随任务与运行变化；资源目录排在最后，是超出预算时唯一可以让的部分。
 type SystemPrompt struct {
 	// Charter 是角色章程（可自定义）。空 = 没有可用的章程，Build 返回空串，由运行时报错。
 	Charter string
@@ -32,12 +32,29 @@ type SystemPrompt struct {
 	// Constraints 是约束块的来源，每次组装现取（nil = 无约束）。读失败时 Build 带着错误返回，
 	// 不在不知道约束的情况下开始。
 	Constraints constraint.Source
+	// Announcement 是群公告块的来源（RenderAnnouncement 的结果；nil = 这个任务没有工作群）。
+	// 公告是群主定下的协作约定，任务运行中随时可改，所以与约束一样每次组装现取；读失败同样带着错误返回。
+	Announcement AnnouncementSource
 	// Rules 是适用于本任务的审批规则（只给会作用到外部的角色；空 = 不拼）。
 	Rules []approval.Rule
 	// Rejected 是仍然作数的驳回（approval.RejectedInForce 的结果；空 = 不拼）。
 	Rejected []approval.Request
 	// Resources 是角色自有的资源目录：可用工具、命令行工具目录、技能索引（空 = 没有）。
 	Resources string
+}
+
+// AnnouncementSource 是群公告块的来源：每次组装系统提示词时现取，空串 = 当前没有公告。
+type AnnouncementSource func(ctx context.Context) (string, error)
+
+// RenderAnnouncement 把工作群当前的公告渲染成拼在各智能体系统提示词里的块：边界标签包住正文，
+// 不附任何指导语——公告是群主写给全体成员的协作约定，它说了什么由群主负责，这里只陈述数据。
+// 公告不能覆盖系统约束，也不能代替授权：它排在约束之后、审批规则之前，各是各的块。
+func RenderAnnouncement(content string) string {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return ""
+	}
+	return "<announcement>\n" + content + "\n</announcement>"
 }
 
 // MaxSystemPromptBytes 是系统提示词的总字节预算：系统提示词作为一条消息，同样受单条消息的硬上限
@@ -67,6 +84,15 @@ func (p SystemPrompt) Build(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if p.Announcement != nil {
+		announcement, err := p.Announcement(ctx)
+		if err != nil {
+			return "", fmt.Errorf("读群公告: %w", err)
+		}
+		if block := RenderAnnouncement(announcement); block != "" {
+			prompt += "\n\n" + block
+		}
+	}
 	if rules := approval.RenderRules(p.Rules); rules != "" {
 		prompt += "\n\n" + rules
 	}
@@ -80,7 +106,7 @@ func (p SystemPrompt) Build(ctx context.Context) (string, error) {
 // 余下多少字节没列出（目录只是索引，工具与技能本身照常可用）；连目录之外的部分都装不下时报错。
 func fitResources(prompt, resources string) (string, error) {
 	if len(prompt) > MaxSystemPromptBytes {
-		return "", fmt.Errorf("%w：不含资源目录已有 %d 字节，预算 %d 字节（章程、场景、约束、审批规则与驳回清单合计）",
+		return "", fmt.Errorf("%w：不含资源目录已有 %d 字节，预算 %d 字节（章程、场景、约束、群公告、审批规则与驳回清单合计）",
 			ErrSystemPromptTooLong, len(prompt), MaxSystemPromptBytes)
 	}
 	if resources == "" {

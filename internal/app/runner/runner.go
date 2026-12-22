@@ -1,10 +1,10 @@
 // Package runner 是 runner 组件：消费任务队列跑四 agent 认知循环（工具在任务所属的那台沙盒
-// 里执行，见 config 的 sandboxes）、摄入代理流量、接收沙盒浏览器回灌的流量，并运行守夜者与
+// 里执行，见 config 的 sandboxes）、摄入代理流量、接收沙盒浏览器回灌的流量，并运行运行恢复器与
 // 各类清扫器。
 //
 // 可以起多份：任务按 asynq 队列分给各份，一个任务的每一轮 run 只在一个进程里执行（agent_run
 // 的部分唯一索引兜底）。认知循环的进程内状态（事件总线、浏览器会话）只在本进程内成立，因此
-// 任务入队时已设 asynq.MaxRetry(0)，崩溃后不重投到别的进程，由守夜者续跑；守夜者这类单实例
+// 任务入队时已设 asynq.MaxRetry(0)，崩溃后不重投到别的进程，由运行恢复器续跑；运行恢复器这类单实例
 // 的活由 leader 选出一个副本跑。
 package runner
 
@@ -51,6 +51,7 @@ import (
 	"github.com/V3teran/liusha/internal/settingstore"
 	"github.com/V3teran/liusha/internal/skill"
 	"github.com/V3teran/liusha/internal/task"
+	"github.com/V3teran/liusha/internal/taskwake"
 	"github.com/V3teran/liusha/internal/toolinvocation"
 	"github.com/V3teran/liusha/internal/tools/manifest"
 	"github.com/V3teran/liusha/internal/traffic"
@@ -160,6 +161,7 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		Int("runner.action_parallelism", runnerCfg.ActionParallelism).
 		Int("runner.verification_parallelism", runnerCfg.VerificationParallelism).
 		Int("runner.monitor_interval_seconds", runnerCfg.MonitorIntervalSeconds).
+		Int("runner.respond_concurrency", runnerCfg.RespondConcurrency).
 		Msg("并发配置")
 	// LLM 调用装配：单步看门狗（挂死的调用会阻塞 agent 事件循环）+ llm_invocation 审计（含失败）。
 	// 看门狗每次调用现读热配置 runtime.step_llm_timeout_seconds，读失败回落部署值。
@@ -213,11 +215,15 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 		Lessons:        distill.New(router, st.graph, st.tasks, kb, logger),
 		DistillQueue:   wc,
 		RunQueue:       wc,
+		// 工作群：成员的回应排进队列由本进程消费；接口层改了任务，在跑的这一轮经 Redis 上的唤醒频道立刻知道
+		RespondQueue: wc,
+		Wakes:        taskwake.NewSource(rdb),
 	}
 
 	mux := worker.NewMux()
 	mux.Register(worker.RoleAgent, h.Handle)
 	mux.HandleDistill(h.HandleDistill)
+	mux.HandleRespond(h.HandleRespond)
 
 	// 后台循环共用一个 ctx：停机第一步取消它，停止接收新流量与各类巡检。
 	bgCtx, stopBackground := context.WithCancel(ctx)
@@ -254,6 +260,13 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 	if err := ts.Start(mux.AsynqMux()); err != nil {
 		return fmt.Errorf("启动任务消费者: %w", err)
 	}
+	// 回应有自己的消费者：只从回应队列取任务、有自己的并发——任务运行动辄几十分钟，占满 concurrency
+	// 的处理位之后，群主点名触发的回应会一直排不上。
+	rs := newRespondServer(redisOpt, runnerCfg, logger)
+	if err := rs.Start(mux.AsynqMux()); err != nil {
+		ts.Shutdown()
+		return fmt.Errorf("启动回应消费者: %w", err)
+	}
 
 	hs := newHealthGateway(cfg, trafficIngestor, logger)
 	gatewayErr := make(chan error, 1)
@@ -269,14 +282,14 @@ func Run(ctx context.Context, cfg config.AppConfig) error {
 	case <-ctx.Done():
 	case runErr = <-gatewayErr:
 	}
-	shutdown(logger, runnerCfg, ts, hs, stopBackground)
+	shutdown(logger, runnerCfg, ts, rs, hs, stopBackground)
 	return runErr
 }
 
 // startBackgroundLoops 启动各类后台循环（随 ctx 取消退出）。
 //
 // 分两类：
-//   - 守夜者与各类清扫器是**单实例**的活（留存批删、知识库向量补齐、会话身份清扫、补交付、
+//   - 运行恢复器与各类清扫器是**单实例**的活（留存批删、知识库向量补齐、会话身份清扫、补交付、
 //     僵尸 run 回收）：多副本各跑一份只会重复删同一批行、重复向量化同一批条目、两个判定方
 //     互相抢着处置同一个任务。它们由 leader 选出一个进程来跑（PG 会话锁，连接断了自动让位）。
 //   - 流量摄入是每个副本都要跑的（Redis Stream 的消费组本来就是多消费者语义）。
@@ -294,7 +307,7 @@ func singletonLoops(ctx context.Context, cfg config.AppConfig, pool *pgxpool.Poo
 ) {
 	runnerCfg := cfg.Runner
 	// 僵尸 run 回收与搁浅任务重投。
-	runner.StartWarden(ctx, pool, wc, st.agentRuns, st.tasks, st.graph, st.conversations, convstream.NewPublisher(rdb), logger,
+	runner.StartRunRecovery(ctx, pool, wc, st.agentRuns, st.tasks, st.graph, st.conversations, convstream.NewPublisher(rdb), logger,
 		time.Duration(runnerCfg.RunRecoveryIntervalSeconds)*time.Second,
 		time.Duration(runnerCfg.RunRecoveryTimeoutSeconds)*time.Second,
 		runnerCfg.RunRecoveryMaxAttempts)
@@ -360,6 +373,22 @@ func newHealthGateway(cfg config.AppConfig, trafficIngestor *ingestor.Traffic, l
 	}
 }
 
+// newRespondServer 构造只消费回应队列的消费者（同一个 taskServer 类型：停机时同样中断在途回应）。
+// 回应是只读的短任务，被中断后留在队列里重试即可，没有需要收尾的状态。
+func newRespondServer(redisOpt asynq.RedisConnOpt, runnerCfg config.RunnerConfig, logger zerolog.Logger) *taskServer {
+	runs, interrupt := context.WithCancel(context.Background())
+	return &taskServer{
+		srv: asynq.NewServer(redisOpt, asynq.Config{
+			Concurrency:     runnerCfg.RespondConcurrency,
+			Queues:          map[string]int{worker.QueueRespond: 1},
+			ShutdownTimeout: time.Duration(runnerCfg.ShutdownTimeoutSeconds) * time.Second,
+			Logger:          asynqLogAdapter{logger},
+		}),
+		runs:      runs,
+		interrupt: interrupt,
+	}
+}
+
 // taskServer 是任务消费者：asynq.Server 加上停机时中断在途 run 的能力。
 //
 // asynq 停机不通知在途 handler：它等宽限期耗尽，再把消息推回队列、取消 handler ctx 并立即
@@ -367,7 +396,7 @@ func newHealthGateway(cfg config.AppConfig, trafficIngestor *ingestor.Traffic, l
 // 若改为取消 asynq 交给 handler 的 ctx，asynq 同样立即放弃 handler、不等它返回。
 //
 // 一次 run 动辄几十分钟，等它自然结束没有意义；停机中断的语义是「run 落 aborted、任务保持
-// 进行中、由守夜者以新 run 续跑」。所以中断信号走 asynq 之外的 ctx：handler 看到取消、按
+// 进行中、由运行恢复器以新 run 续跑」。所以中断信号走 asynq 之外的 ctx：handler 看到取消、按
 // 中断收尾（终态回写、释放沙盒）后返回，asynq 的 Shutdown 等到它返回为止，至多宽限期。
 type taskServer struct {
 	srv       *asynq.Server
@@ -408,14 +437,16 @@ func (s *taskServer) Shutdown() {
 	s.srv.Shutdown()
 }
 
-// shutdown 优雅关停：停止流量入口与后台循环 → 中断在途 run 并等其收尾 → HTTP 服务。
+// shutdown 优雅关停：停止流量入口与后台循环 → 中断在途回应（留在队列里，下次启动接着回应）→
+// 中断在途 run 并等其收尾 → HTTP 服务。
 //
 // 沙盒是独立组件，不随 runner 停止；同进程运行（serve）时由编排保证沙盒在 runner 之后才停，
 // 收尾中的释放请求仍能送达。
-func shutdown(logger zerolog.Logger, runnerCfg config.RunnerConfig, ts *taskServer, hs *http.Server, stopBackground context.CancelFunc) {
+func shutdown(logger zerolog.Logger, runnerCfg config.RunnerConfig, ts, rs *taskServer, hs *http.Server, stopBackground context.CancelFunc) {
 	stopBackground()
+	rs.Shutdown()
 	ts.Shutdown()
-	logger.Info().Msg("在途 run 已按停机中断收尾，任务由守夜者续跑；中断的经验沉淀留在队列里重试")
+	logger.Info().Msg("在途 run 已按停机中断收尾，任务由运行恢复器续跑；中断的经验沉淀留在队列里重试")
 
 	hsCtx, hsCancel := context.WithTimeout(context.Background(), time.Duration(runnerCfg.ShutdownTimeoutSeconds)*time.Second)
 	defer hsCancel()

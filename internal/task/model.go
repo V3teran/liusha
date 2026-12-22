@@ -25,8 +25,8 @@ import (
 type Status string
 
 // Task 状态机：active（进行中）→ completed（planner run 自然跑完）
-// 或 aborted（用户停止 / run 超时 / 执行出错 / 守夜者重投达上限 / 代理任务无流量可领）。
-// runner 停机中断不是终态：任务保持 active，由守夜者以新 run 续跑。暂停是 active 的
+// 或 aborted（用户停止 / run 超时 / 执行出错 / 运行恢复器重投达上限 / 代理任务无流量可领）。
+// runner 停机中断不是终态：任务保持 active，由运行恢复器以新 run 续跑。暂停是 active 的
 // 子状态（paused 标记），不改 status。
 const (
 	StatusActive    Status = "active"

@@ -89,4 +89,12 @@ describe('TaskStatusCard', () => {
     render(<TaskStatusCard md={md({ status: 'aborted', ending: 'something_new' })} />)
     expect(screen.getByText(/something_new/)).toBeTruthy()
   })
+
+  // 下发与开始是两件事：时间线上各有各的节点，开始由 runner 在首轮真正执行时落下
+  it('started 与 dispatched 各是各的节点', () => {
+    const { container } = render(<TaskStatusCard md={md({ status: 'started' })} />)
+    expect(screen.getByText('任务已开始')).toBeTruthy()
+    expect(container.querySelector('[data-card="task-status"]')).toBeTruthy()
+    expect(screen.queryByText('任务已下发')).toBeNull()
+  })
 })

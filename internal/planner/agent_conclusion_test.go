@@ -65,8 +65,8 @@ func conclusionAgent(store *explorationgraph.Store, p GraphPlanner, converged *i
 		onIdle: convergesWith(store, converged)}
 }
 
-// convergesWith 按指挥者对「没有新动作可排」的裁定计数收敛：图上什么都不剩才算（还有没落定的
-// 工作就继续等，见 conductor 的 ruleIdle）。规划者只报告，这里把报告与裁定合起来验。
+// convergesWith 按运行协调器对「没有新动作可排」的裁定计数收敛：图上什么都不剩才算（还有没落定的
+// 工作就继续等，见 coordinator 的 ruleIdle）。规划者只报告，这里把报告与裁定合起来验。
 func convergesWith(store *explorationgraph.Store, converged *int) func(Idle) {
 	return func(Idle) {
 		if st, err := store.Stats(context.Background(), revisionTask); err == nil && st.Outstanding() == "" {

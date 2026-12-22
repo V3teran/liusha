@@ -167,7 +167,7 @@ describe('AuditPage', () => {
     ['task.action_reject', '否决动作'],
     ['schedule.set', '保存定时模板'],
     ['schedule.delete', '删除定时模板'],
-    ['conversation.delete', '删除对话'],
+    ['conversation.delete', '删除会话'],
     ['provider.set', '保存对话模型'],
     ['provider.delete', '删除对话模型'],
     ['model_pool.set', '保存模型池'],
@@ -206,7 +206,7 @@ describe('AuditPage', () => {
 
   it('定时模板、对话、模型与密钥、出厂内容、发现、知识库、工作空间这几类目标显示中文名', () => {
     expect(targetLabel('schedule')).toBe('定时模板')
-    expect(targetLabel('conversation')).toBe('对话')
+    expect(targetLabel('conversation')).toBe('会话')
     expect(targetLabel('provider')).toBe('对话模型')
     expect(targetLabel('model_pool')).toBe('模型池')
     expect(targetLabel('retrieval_model')).toBe('检索模型')

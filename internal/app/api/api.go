@@ -54,6 +54,7 @@ import (
 	"github.com/V3teran/liusha/internal/settingstore"
 	"github.com/V3teran/liusha/internal/task"
 	"github.com/V3teran/liusha/internal/taskfiles"
+	"github.com/V3teran/liusha/internal/taskwake"
 	"github.com/V3teran/liusha/internal/toolinvocation"
 	actingtools "github.com/V3teran/liusha/internal/tools"
 	"github.com/V3teran/liusha/internal/tools/manifest"
@@ -192,6 +193,10 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 		Sandboxes:     sandboxPool.Names(),
 		Scenarios:     cfgStore,
 		Approvals:     explorationGraphStore,
+		Graph:         explorationGraphStore,
+		ActionStates:  explorationGraphStore,
+		AgentNames:    cfgStore,
+		Wakes:         taskwake.NewPublisher(rdb),
 	}
 
 	// 定时调度器：轮询到点模板 → 克隆 assignment → 展开 task。随 ctx 取消立即退出，无在途状态要收尾。
@@ -231,8 +236,9 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			Findings:            findStore,
 			ModelCalls:          invocationStore,
 			AuditReader:         auditStore,
-			Chat:                dispatchService,
+			ConversationStarter: dispatchService,
 			FollowUp:            dispatchService,
+			WorkItems:           explorationGraphStore,
 			Deleter:             dispatchService,
 			Attachments:         attachmentStore,
 			AttachmentContext:   attachmentContext{conversationStore, taskStore},
@@ -264,6 +270,7 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			Runners:             enq,
 			DataStores:          db.DataStores{Pool: pool, Redis: rdb},
 			Conversations:       conversationStore,
+			Workgroups:          conversationStore,
 			EventStream:         dispatch.EventStreamAdapter{Rdb: rdb},
 			UsageLLM:            invocationStore,
 			UsageTools:          toolStore,
@@ -278,6 +285,8 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 			Logs:                logx.NewReader(cfg.LogDir()),
 			Proxy:               proxystatus.New(rdb),
 			WebUI:               web.Assets(),
+
+			ConversationPublisher: publisher,
 		}),
 		ReadTimeout:       time.Duration(cfg.API.ReadTimeoutSeconds) * time.Second,
 		WriteTimeout:      time.Duration(cfg.API.WriteTimeoutSeconds) * time.Second,

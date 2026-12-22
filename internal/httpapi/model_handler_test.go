@@ -394,7 +394,7 @@ func TestListPools_ReturnsEveryRole(t *testing.T) {
 		poolMembers: []llmconfig.PoolMember{
 			{Role: "planner", ProviderCode: "deepseek", Tier: 1},
 			{Role: "planner", ProviderCode: "glm", Tier: 2},
-			{Role: "chat", ProviderCode: "cheap", Tier: 1},
+			{Role: "assistant", ProviderCode: "cheap", Tier: 1},
 		},
 	}
 	srv := newTestServer(t, Deps{Models: fm})

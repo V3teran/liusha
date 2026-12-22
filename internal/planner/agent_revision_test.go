@@ -288,7 +288,7 @@ func TestApplyOutcome_ProgressUnseenByThePlannerHoldsConvergence(t *testing.T) {
 	assert.Equal(t, 1, converged, "按新图面再判一次，什么都不剩即收敛")
 }
 
-// 动作预算已用尽时，规划者跳过新一轮规划，等在途工作落定后由指挥者收尾。
+// 动作预算已用尽时，规划者跳过新一轮规划，等在途工作落定后由运行协调器收尾。
 func TestPlanRound_SkipsWhenActionBudgetReached(t *testing.T) {
 	a, store := revisionAgent(t)
 	ctx := context.Background()

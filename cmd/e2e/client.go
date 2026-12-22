@@ -96,7 +96,7 @@ func (a taskAPI) GraphStats(ctx context.Context, taskID string) (GraphStats, err
 // liveRun 是任务当前存活的一轮 run。
 type liveRun struct {
 	Status      string    `json:"status"`
-	HeartbeatAt time.Time `json:"heartbeat_at"` // 存活心跳：runner 守夜者判定它是否还在被推进的依据
+	HeartbeatAt time.Time `json:"heartbeat_at"` // 存活心跳：runner 运行恢复器判定它是否还在被推进的依据
 }
 
 // LiveRun 返回任务当前存活的一轮 run；没有存活的 run（已结束、暂停、两次重投之间）时 ok 为 false。

@@ -125,7 +125,7 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
       toast.success(
         resp.scheduled
           ? `已创建定时模板，首次触发：${resp.next_run_at ? fullTime(resp.next_run_at) : '—'}`
-          : `已创建批次，${resp.task_count} 个任务各自绑定独立对话`,
+          : `已创建批次，${resp.task_count} 个任务各自绑定独立的工作群`,
       )
     },
     onError: (e: Error) => setError(errorText(e, '创建失败')),

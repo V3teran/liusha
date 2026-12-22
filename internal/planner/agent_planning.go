@@ -56,7 +56,7 @@ func (a *Agent) untilGoalStable(ctx context.Context, phase string, round func(co
 
 // planRound 是一轮常规规划：立方向、排动作、交代线索与方向（或者收尾），一次修订落图。
 func (a *Agent) planRound(ctx context.Context) error {
-	// 0. 动作预算已用尽时不再规划新动作：执行者已停止认领，等在途动作与待验证假设落定后由指挥者收尾
+	// 0. 动作预算已用尽时不再规划新动作：执行者已停止认领，等在途动作与待验证假设落定后由运行协调器收尾
 	if a.actionBudgetReached(ctx) {
 		return nil
 	}

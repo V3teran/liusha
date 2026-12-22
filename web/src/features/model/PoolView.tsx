@@ -27,12 +27,12 @@ const ROLE_LABEL: Record<string, string> = {
   monitor: '监察者',
   compaction: '上下文压缩',
   distill: '经验沉淀',
-  chat: '对话',
+  assistant: '助手',
   [ROLE_DEFAULT]: '缺省（未单独配置的角色用它）',
 }
 
 // 池的顺序：七个角色在前，缺省池最后（它是兜底，不是第八个角色）。
-const ROLE_ORDER = ['planner', 'executor', 'evaluator', 'monitor', 'compaction', 'distill', 'chat', ROLE_DEFAULT]
+const ROLE_ORDER = ['planner', 'executor', 'evaluator', 'monitor', 'compaction', 'distill', 'assistant', ROLE_DEFAULT]
 
 export function PoolView() {
   const providersQuery = useProviders()

@@ -1,6 +1,6 @@
 import { createRef } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { ConversationList, type ConversationListHandle } from './ConversationList'
@@ -9,6 +9,7 @@ import { ApiError } from '@/api/client'
 import type { Conversation } from '@/api/types'
 import { ConfirmHost } from '@/components/ui/confirm'
 import { Toaster } from '@/components/ui/toast'
+import { SEARCH_DEBOUNCE_MS } from '@/hooks/useDebouncedSearch'
 import { DEFAULT_PAGE_SIZE } from '@/lib/pageSize'
 
 vi.mock('@/api/conversations', () => ({
@@ -37,7 +38,7 @@ function mockPage(conversations: Conversation[], hasMore = false) {
   vi.mocked(listConversations).mockResolvedValue({ conversations, hasMore, total: conversations.length })
 }
 
-const EMPTY = { noun: '对话', hint: '点击「新对话」发起。' }
+const EMPTY = { noun: '会话', hint: '点击「新建会话」发起。' }
 
 function renderList(props: Partial<React.ComponentProps<typeof ConversationList>> = {}) {
   const onSelect = vi.fn()
@@ -89,7 +90,7 @@ describe('ConversationList', () => {
     renderList({ source: 'direct' })
     await screen.findByText('第 1–1 条 · 共 120 条')
 
-    await userEvent.type(screen.getByLabelText('搜索对话'), 'shop')
+    await userEvent.type(screen.getByLabelText('搜索会话'), 'shop')
 
     await waitFor(() =>
       expect(listConversations).toHaveBeenLastCalledWith({ limit: DEFAULT_PAGE_SIZE, offset: 0, source: 'direct', search: 'shop' }),
@@ -113,7 +114,7 @@ describe('ConversationList', () => {
     )
     renderList()
     await screen.findByText('第 1–1 条 · 共 120 条')
-    await userEvent.type(screen.getByLabelText('搜索对话'), 'shop')
+    await userEvent.type(screen.getByLabelText('搜索会话'), 'shop')
     await waitFor(() => expect(listConversations).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'shop' })))
     expect(screen.queryByText(/匹配 120 条/)).toBeNull()
     expect(screen.getByText('第 1–1 条 · 共 120 条')).toBeTruthy()
@@ -121,14 +122,35 @@ describe('ConversationList', () => {
     expect(await screen.findByText('第 1–1 条 · 匹配 1 条')).toBeTruthy()
   })
 
-  it('没有匹配时提示「没有匹配的对话」', async () => {
+  it('没有匹配时提示「没有匹配的会话」', async () => {
     vi.mocked(listConversations).mockImplementation(async ({ search } = {}) =>
       search ? { conversations: [], hasMore: false, total: 0 } : { conversations: [mkConv({ id: 'c-1' })], hasMore: false, total: 1 },
     )
     renderList()
     await screen.findByText(/example\.com/)
-    await userEvent.type(screen.getByLabelText('搜索对话'), 'zzz')
-    expect(await screen.findByText('没有匹配的对话')).toBeTruthy()
+    vi.useFakeTimers()
+    try {
+      fireEvent.change(screen.getByLabelText('搜索会话'), { target: { value: 'zzz' } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS) })
+      expect(listConversations).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'zzz' }))
+      expect(screen.getByText('没有匹配的会话')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('更多菜单从选中行进入群公告，普通会话不显示该项', async () => {
+    const onWorkgroup = vi.fn()
+    mockPage([mkConv({ id: 'c1', task_id: 't1' }), mkConv({ id: 'c2' })])
+    const { onSelect } = renderList({ onWorkgroup })
+    const buttons = await screen.findAllByLabelText('更多')
+    await userEvent.click(buttons[0])
+    await userEvent.click(await screen.findByText('群公告'))
+    expect(onWorkgroup).toHaveBeenCalledWith('c1', 'announcement')
+    expect(onSelect).not.toHaveBeenCalled()
+    await userEvent.click(buttons[1])
+    expect(await screen.findByText('会话成员')).toBeTruthy()
+    expect(screen.queryByText('群公告')).toBeNull()
   })
 
   it('点击会话行调用 onSelect', async () => {
@@ -153,7 +175,7 @@ describe('ConversationList', () => {
   it('allowNew=true 时显示新会话按钮，点击调用 onNew', async () => {
     mockPage([])
     const { onNew } = renderList({ allowNew: true })
-    const btn = await screen.findByRole('button', { name: '新对话' })
+    const btn = await screen.findByRole('button', { name: '新建会话' })
     await userEvent.click(btn)
     expect(onNew).toHaveBeenCalled()
   })
@@ -162,7 +184,7 @@ describe('ConversationList', () => {
     mockPage([])
     renderList({ allowNew: false })
     expect(await screen.findByRole('button', { name: '刷新列表' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '新对话' })).toBeFalsy()
+    expect(screen.queryByRole('button', { name: '新建会话' })).toBeFalsy()
   })
 
   it('空列表按名词渲染「暂无X」空态与说明', async () => {
@@ -182,7 +204,7 @@ describe('ConversationList', () => {
 
     // 打开 ⋯ 菜单
     await userEvent.click(screen.getByTitle('更多'))
-    const delBtn = await screen.findByText('删除对话')
+    const delBtn = await screen.findByText('删除会话')
     await userEvent.click(delBtn)
     expect(deleteConversation).not.toHaveBeenCalled()
     await userEvent.click(await screen.findByRole('button', { name: '确认删除' }))
@@ -199,7 +221,7 @@ describe('ConversationList', () => {
     await waitFor(() => expect(screen.getByText(/keep\.com/)).toBeTruthy())
 
     await userEvent.click(screen.getByTitle('更多'))
-    const delBtn = await screen.findByText('删除对话')
+    const delBtn = await screen.findByText('删除会话')
     await userEvent.click(delBtn)
     await userEvent.click(await screen.findByRole('button', { name: '取消' }))
 
@@ -213,7 +235,7 @@ describe('ConversationList', () => {
 
     await userEvent.click(screen.getByTitle('更多'))
     expect(await screen.findByText('任务进行中 · 先停止再删')).toBeTruthy()
-    expect(screen.queryByText('删除对话')).toBeFalsy()
+    expect(screen.queryByText('删除会话')).toBeFalsy()
   })
 
   it('删除接口回 409（任务在列表刷新之后才开跑）时提示先停后删', async () => {
@@ -223,11 +245,11 @@ describe('ConversationList', () => {
     await waitFor(() => expect(screen.getByText(/race\.com/)).toBeTruthy())
 
     await userEvent.click(screen.getByTitle('更多'))
-    const delBtn = await screen.findByText('删除对话')
+    const delBtn = await screen.findByText('删除会话')
     await userEvent.click(delBtn)
     await userEvent.click(await screen.findByRole('button', { name: '确认删除' }))
 
-    expect(await screen.findByText(/任务进行中，不能删除对话/)).toBeTruthy()
+    expect(await screen.findByText(/任务进行中，不能删除工作群/)).toBeTruthy()
   })
 
   it('删除失败的其余原因照服务端给的原文显示，不换成通用提示', async () => {
@@ -237,7 +259,7 @@ describe('ConversationList', () => {
     await waitFor(() => expect(screen.getByText(/gone\.com/)).toBeTruthy())
 
     await userEvent.click(screen.getByTitle('更多'))
-    await userEvent.click(await screen.findByText('删除对话'))
+    await userEvent.click(await screen.findByText('删除会话'))
     await userEvent.click(await screen.findByRole('button', { name: '确认删除' }))
 
     expect(await screen.findByText('对话不存在')).toBeTruthy()

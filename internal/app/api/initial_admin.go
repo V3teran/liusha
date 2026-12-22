@@ -28,9 +28,9 @@ func ensureInitialAdmin(ctx context.Context, accounts *auth.Store, pw string, lo
 	if err != nil {
 		return fmt.Errorf("初始密码哈希: %w", err)
 	}
-	if _, err := accounts.CreateAccountIfAbsent(ctx, "admin", hash); err != nil {
+	if _, err := accounts.CreateAccountIfAbsent(ctx, auth.InitialUsername, hash); err != nil {
 		return fmt.Errorf("建立初始管理员: %w", err)
 	}
-	logger.Info().Msg("初始管理员已建立（admin），建议登录后立即修改密码")
+	logger.Info().Str("username", auth.InitialUsername).Msg("初始管理员已建立，建议登录后立即修改密码")
 	return nil
 }

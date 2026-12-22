@@ -13,8 +13,8 @@ import (
 // 每一步的思考解释了它为什么调这些工具；只交出终稿时，工具调用读起来像没有来由，留下的思考又
 // 只是最后一步的。最后一步不经 Step 交出：它是终稿，随 ReActResult 交给调用方。
 type Narrator interface {
-	TextDelta(chunk string)
-	ThinkingDelta(chunk string)
+	TextDelta(ctx context.Context, chunk string)
+	ThinkingDelta(ctx context.Context, chunk string)
 	Step(ctx context.Context, step Step)
 }
 

@@ -9,7 +9,7 @@ import { RevealToggle } from '@/components/ui/RevealToggle'
 import { cn } from '@/lib/utils'
 import {
   baseUrlError,
-  chatRequestUrl,
+  chatEndpointUrl,
   DEFAULT_CONTEXT_WINDOW,
   defaultAuthScheme,
   DEFAULT_CONCURRENCY,
@@ -123,7 +123,7 @@ function BaseUrlField({
   const protocol = draft.type as ProviderType
   const error = baseUrlError(draft.base_url)
   const preview =
-    draft.base_url.trim() && !error ? chatRequestUrl(protocol, normalizeBaseUrl(protocol, draft.base_url)) : ''
+    draft.base_url.trim() && !error ? chatEndpointUrl(protocol, normalizeBaseUrl(protocol, draft.base_url)) : ''
   return (
     <Field label="Base URL">
       <input

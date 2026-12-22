@@ -23,7 +23,7 @@ export async function getConversation(convId: string): Promise<Conversation> {
 export interface ConversationQuery {
   limit?: number // 每页条数（后端默认 30）
   offset?: number // 跳过条数（默认 0 = 首页）
-  source?: string // 下发来源（direct 人工下发 / proxy 代理捕获；纯聊天归 direct）
+  source?: string // 下发来源（direct 人工下发 / proxy 代理捕获；普通会话归 direct）
   search?: string // 关键词：会话标题、所属任务的目标或会话 ID 前缀
 }
 
@@ -68,33 +68,46 @@ export async function listMessages(convId: string, afterSeq = 0): Promise<Messag
  * 从会话发起任务
  * @param brief 任务目标描述
  * @param scenario 消息被判为要执行时所建任务的场景 code（空串 = 无场景；不传 = 后端缺省渗透测试）
- * @returns conversation_id 和 task_id（闲聊/qa 意图不下发 task 时 task_id 为空）
+ * @returns conversation_id 和 task_id（意图是提问、不下发 task 时 task_id 为空）
  */
 export async function startConversation(
   brief: string,
   attachments: AttachmentRef[] = [],
-  scenario?: string
+  scenario?: string,
+  askOnly?: boolean,
 ): Promise<{ conversation_id: string; task_id: string }> {
-  return post('/conversations', { brief, attachments: attachments.length > 0 ? attachments : undefined, scenario })
+  return post('/conversations', { brief, attachments: attachments.length > 0 ? attachments : undefined, scenario, ask_only: askOnly })
 }
 
 /**
  * 多轮：往已有会话追加动作消息。落库即 200，意图分类与分流在服务端异步完成——
  * 扫描进行中/暂停中收到 action 指令的反馈由时间线提示消息给出（无同步 busy 判定）。
+ * 点名是投递地址（任何用途下都可以带）：被点到的工作成员由服务层按消息的用途分派——要执行的
+ * 走正式入口（点到执行者是指派、只点到监察者是复核、其余是补充要求），提问的由被点到的成员公开
+ * 回应；助手只在自己被点到、或没有点到工作成员时回答。正文里手敲的「@显示名」服务端也认。
  * @param convId 会话 ID
  * @param content 消息内容
+ * @param refs 引用的工作项（探索图节点编号）：只有绑定了任务的会话有可引用的东西，服务端按任务
+ *   核对归属并取定标题；编号不存在或不属于这个任务是 400
+ * @param mentions 输入框的提及芯片（成员代码；all = 所有人）
  * @returns intent
  */
 export async function followUp(
   convId: string,
   content: string,
   attachments: AttachmentRef[] = [],
-  scenario?: string // 会话尚未绑定任务时，消息被判为要执行所建任务的场景（语义同 startConversation）
+  scenario?: string, // 会话尚未绑定任务时，消息被判为要执行所建任务的场景（语义同 startConversation）
+  askOnly?: boolean,
+  refs: string[] = [],
+  mentions: string[] = [],
 ): Promise<{ intent: string }> {
   return post(`/conversations/${convId}/messages`, {
     content,
     attachments: attachments.length > 0 ? attachments : undefined,
     scenario,
+    ask_only: askOnly,
+    refs: refs.length > 0 ? refs : undefined,
+    mentions: mentions.length > 0 ? mentions : undefined,
   })
 }
 
@@ -107,4 +120,17 @@ export async function deleteConversation(convId: string): Promise<void> {
 // 重命名会话标题（PATCH /conversations/:id）：标题不能为空白（后端回 400）；改过名的对话不再被自动生成的标题覆盖。
 export async function renameConversation(convId: string, title: string): Promise<void> {
   await patch(`/conversations/${convId}`, { title })
+}
+
+// 公开讨论不走意图判定，也不经过任务操作入口：被点到的工作成员公开回应（只读的一轮，结论就是
+// 它的回应），被点到的助手回答；回复一条还在等回应的求答是在作答。refs 是引用的工作项（探索图
+// 节点编号），语义同 followUp。
+export function postDiscussion(convId: string, content: string, mentions: string[], replyTo?: number, refs: string[] = []) {
+  return post<Message>(`/conversations/${encodeURIComponent(convId)}/discussions`, {
+    content, mentions, reply_to: replyTo, refs: refs.length > 0 ? refs : undefined,
+  })
+}
+
+export function withdrawDiscussion(convId: string, seq: number) {
+  return del<Message>(`/conversations/${encodeURIComponent(convId)}/discussions/${seq}`)
 }

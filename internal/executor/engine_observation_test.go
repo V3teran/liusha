@@ -513,6 +513,18 @@ func TestBuildSystemPrompt_AppendsScenario(t *testing.T) {
 	if strings.Contains(plain, "<scenario") {
 		t.Fatalf("无场景时不加场景块:\n%s", plain)
 	}
+
+	// 群公告与场景各成一块，排在场景之后、资源目录之前。
+	notice := "<announcement>\n所有报告使用中文。\n</announcement>"
+	got, err = NewEngine(EngineConfig{Charter: "你是执行者。", Scenario: block, Logger: zerolog.Nop(),
+		Announcement: func(context.Context) (string, error) { return "所有报告使用中文。", nil }}).buildSystemPrompt(ctx, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scen, at, tools := strings.Index(got, block), strings.Index(got, notice), strings.Index(got, "**可用工具**")
+	if scen < 0 || at < scen || (tools >= 0 && at > tools) {
+		t.Fatalf("群公告应在场景块之后、资源目录之前:\n%s", got)
+	}
 }
 
 // 线索只属于事实观察，且三样（下一步、要弄清的结论、推进价值）齐备才成线索：缺任何一样的

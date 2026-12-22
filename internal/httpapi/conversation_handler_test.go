@@ -11,20 +11,22 @@ import (
 
 	"github.com/V3teran/liusha/internal/attachment"
 	"github.com/V3teran/liusha/internal/conversation"
+	"github.com/V3teran/liusha/internal/explorationgraph"
+	"github.com/V3teran/liusha/internal/framework/workgroup"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 )
 
-type fakeChat struct{}
+type fakeStarter struct{}
 
-func (fakeChat) StartChatTask(_ context.Context, _ string, _ []attachment.Ref, _ *string) (string, string, error) {
+func (fakeStarter) StartConversation(_ context.Context, _ string, _ []attachment.Ref, _ *string, _ bool, _ []string) (string, string, error) {
 	return "conv-abc", "scan-xyz", nil
 }
 
-func TestChatHandler(t *testing.T) {
+func TestStartConversationHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.POST("/conversations", startConversationHandler(fakeChat{}))
+	r.POST("/conversations", startConversationHandler(fakeStarter{}))
 
 	req := httptest.NewRequest("POST", "/conversations", strings.NewReader(`{"brief":"扫这个"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -34,7 +36,7 @@ func TestChatHandler(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("want 200, got %d (%s)", w.Code, w.Body.String())
 	}
-	var resp ChatResponse
+	var resp StartResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -47,25 +49,42 @@ type fakeFollowUp struct {
 	conversationID string
 	calledBrief    string
 	handleIntent   string
+	refs           []string
+	mentions       []string
 }
 
-func (f *fakeFollowUp) HandleMessage(_ context.Context, conversationID, content string, _ []attachment.Ref, _ *string) (string, error) {
-	f.conversationID = conversationID
-	f.calledBrief = content
+func (f *fakeFollowUp) HandleMessage(_ context.Context, conversationID, content string, _ []attachment.Ref, _ *string, _ bool, refs, mentions []string) (string, error) {
+	f.conversationID, f.calledBrief, f.refs, f.mentions = conversationID, content, refs, mentions
 	return f.handleIntent, nil
 }
 
-func TestFollowUpHandler_QA(t *testing.T) {
+// 任何用途下消息都可以带点名：点名是投递地址，被点到的工作成员由服务层分派。
+func TestFollowUpHandler_Mentions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	fu := &fakeFollowUp{conversationID: "c1", handleIntent: "qa"}
+	fu := &fakeFollowUp{handleIntent: "accepted"}
+	r := gin.New()
+	r.POST("/conversations/:id/messages", followUpHandler(fu))
+	req := httptest.NewRequest("POST", "/conversations/c1/messages",
+		strings.NewReader(`{"content":"@执行者 帮我查一下导出接口","mentions":["executor"],"ask_only":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 200 || !strings.EqualFold(strings.Join(fu.mentions, ","), "executor") {
+		t.Errorf("点名应随消息交到服务层，得 code=%d mentions=%v", w.Code, fu.mentions)
+	}
+}
+
+func TestFollowUpHandler_Ask(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fu := &fakeFollowUp{conversationID: "c1", handleIntent: "ask"}
 	r := gin.New()
 	r.POST("/conversations/:id/messages", followUpHandler(fu))
 	req := httptest.NewRequest("POST", "/conversations/c1/messages", strings.NewReader(`{"content":"解释下那个洞"}`))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "qa") {
-		t.Errorf("qa 应 200 且含 intent qa，得 code=%d body=%s", w.Code, w.Body.String())
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "ask") {
+		t.Errorf("提问应 200 且含 intent ask，得 code=%d body=%s", w.Code, w.Body.String())
 	}
 }
 
@@ -230,12 +249,12 @@ func TestListConversationsHandler_SearchPassedToListAndCount(t *testing.T) {
 		t.Errorf("列表与计数应收到同一筛选，得 list=%+v count=%+v", fc.gotList, fc.gotCount)
 	}
 }
-func TestChatHandler_TooManyAttachments(t *testing.T) {
+func TestStartConversationHandler_TooManyAttachments(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.POST("/conversations", startConversationHandler(fakeChat{}))
+	r.POST("/conversations", startConversationHandler(fakeStarter{}))
 	refs := make([]attachment.Ref, 11)
-	body, _ := json.Marshal(ChatRequest{Brief: "x", Attachments: refs})
+	body, _ := json.Marshal(StartRequest{Brief: "x", Attachments: refs})
 	req := httptest.NewRequest("POST", "/conversations", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -251,7 +270,7 @@ func TestMessageHandlers_BlankTextRejected(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	fu := &fakeFollowUp{handleIntent: "accepted"}
 	r := gin.New()
-	r.POST("/conversations", startConversationHandler(fakeChat{}))
+	r.POST("/conversations", startConversationHandler(fakeStarter{}))
 	r.POST("/conversations/:id/messages", followUpHandler(fu))
 	cases := []struct{ path, body string }{
 		{"/conversations", `{"brief":"   "}`},
@@ -272,12 +291,92 @@ func TestMessageHandlers_BlankTextRejected(t *testing.T) {
 	}
 }
 
+// 消息引用的工作项：请求只交编号，接口层整理后原样交给业务层去核对归属；编号格式不对、引用得
+// 太多在边界拦下。新会话还没有任务，发起时不接受引用。
+func TestMessageHandlers_Refs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fu := &fakeFollowUp{handleIntent: "accepted"}
+	r := gin.New()
+	r.POST("/conversations", startConversationHandler(fakeStarter{}))
+	r.POST("/conversations/:id/messages", followUpHandler(fu))
+	a, b := "0f3a41b6-3a3b-4a9f-9a51-6a7f1c0d2e11", "0f3a41b6-3a3b-4a9f-9a51-6a7f1c0d2e12"
+	post := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	w := post("/conversations", `{"brief":"开始","refs":["`+a+`"]}`)
+	if w.Code != 400 {
+		t.Errorf("发起会话带引用应 400，得 %d (%s)", w.Code, w.Body.String())
+	}
+
+	many := make([]string, workgroup.MaxRefs+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("0f3a41b6-3a3b-4a9f-9a51-%012d", i)
+	}
+	raw, _ := json.Marshal(FollowUpRequest{Content: "这一步为什么失败", Refs: many})
+	fu.refs = nil
+	w = post("/conversations/c1/messages", string(raw))
+	if w.Code != 400 {
+		t.Errorf("引用超过上限应 400，得 %d (%s)", w.Code, w.Body.String())
+	}
+	if fu.refs != nil {
+		t.Errorf("被拒的引用不应进入业务层，得 %v", fu.refs)
+	}
+
+	for name, body := range map[string]string{
+		"编号格式不对":    `{"content":"这一步为什么失败","refs":["not-a-node"]}`,
+		"不接受客户端给标题": `{"content":"这一步为什么失败","refs":[{"node_id":"` + a + `","kind":"action","title":"随它写"}]}`,
+	} {
+		if w := post("/conversations/c1/messages", body); w.Code != 400 {
+			t.Errorf("%s应 400，得 %d (%s)", name, w.Code, w.Body.String())
+		}
+	}
+
+	w = post("/conversations/c1/messages", `{"content":"这一步为什么失败","refs":[" `+a+` ","","`+a+`","`+b+`"]}`)
+	if w.Code != 200 {
+		t.Fatalf("合法引用应 200，得 %d (%s)", w.Code, w.Body.String())
+	}
+	if strings.Join(fu.refs, ",") != a+","+b {
+		t.Errorf("业务层应收到去空白、去重后的编号，得 %v", fu.refs)
+	}
+
+	fu.refs = []string{"残留"}
+	w = post("/conversations/c1/messages", `{"content":"不带引用"}`)
+	if w.Code != 200 || len(fu.refs) != 0 {
+		t.Errorf("不带引用的消息应交空清单，得 code=%d refs=%v", w.Code, fu.refs)
+	}
+}
+
+// 业务层核对出引用不存在、或不属于这个任务：是请求的问题，回 400 而不是 500。
+func TestFollowUpHandler_UnresolvedRefsAre400(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/conversations/:id/messages", followUpHandler(rejectingFollowUp{err: explorationgraph.ErrNotWorkItem}))
+	req := httptest.NewRequest("POST", "/conversations/c1/messages", strings.NewReader(`{"content":"这一步为什么失败","refs":["11111111-1111-4111-8111-111111111111"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "引用的工作项不存在") {
+		t.Errorf("应 400 并带上原因，得 %d (%s)", w.Code, w.Body.String())
+	}
+}
+
+type rejectingFollowUp struct{ err error }
+
+func (r rejectingFollowUp) HandleMessage(context.Context, string, string, []attachment.Ref, *string, bool, []string, []string) (string, error) {
+	return "", r.err
+}
+
 // TestMessageHandlers_BlankTextWithAttachmentAccepted：纯附件消息（文本空白）仍合法。
 func TestMessageHandlers_BlankTextWithAttachmentAccepted(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.POST("/conversations", startConversationHandler(fakeChat{}))
-	body, _ := json.Marshal(ChatRequest{Brief: "  ", Attachments: []attachment.Ref{{Name: "a.txt"}}})
+	r.POST("/conversations", startConversationHandler(fakeStarter{}))
+	body, _ := json.Marshal(StartRequest{Brief: "  ", Attachments: []attachment.Ref{{Name: "a.txt"}}})
 	req := httptest.NewRequest("POST", "/conversations", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()

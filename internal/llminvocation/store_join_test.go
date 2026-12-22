@@ -100,14 +100,14 @@ func TestConversationScopedInvocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pureChat, err := conversation.NewStore(pool).CreateConversation(ctx, "闲聊", "")
+	plain, err := conversation.NewStore(pool).CreateConversation(ctx, "普通会话", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, inv := range []Invocation{
-		{ConversationID: &conv.ID, Role: "chat", Provider: "p", Model: "m"},
+		{ConversationID: &conv.ID, Role: "assistant", Provider: "p", Model: "m"},
 		{TaskID: &tk.ID, Role: "planner", Provider: "p", Model: "m"},
-		{ConversationID: &pureChat.ID, Role: "chat", Provider: "p", Model: "m"},
+		{ConversationID: &plain.ID, Role: "assistant", Provider: "p", Model: "m"},
 	} {
 		invStore.Append(inv)
 	}
@@ -133,7 +133,7 @@ func TestConversationScopedInvocation(t *testing.T) {
 
 	var chatID int64
 	for _, v := range byConv {
-		if v.Role == "chat" {
+		if v.Role == "assistant" {
 			chatID = v.ID
 		}
 	}
@@ -148,12 +148,12 @@ func TestConversationScopedInvocation(t *testing.T) {
 		t.Errorf("详情应带出所在对话与对话所属批次的来源，得 conversation=%v source=%q", detail.ConversationID, detail.Source)
 	}
 
-	all, err := invStore.ListAll(ctx, ListFilter{Search: pureChat.ID})
+	all, err := invStore.ListAll(ctx, ListFilter{Search: plain.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 1 || all[0].ConversationID == nil || *all[0].ConversationID != pureChat.ID {
-		t.Errorf("纯聊天对话的调用应带出该对话，得 %+v", all)
+	if len(all) != 1 || all[0].ConversationID == nil || *all[0].ConversationID != plain.ID {
+		t.Errorf("普通会话的调用应带出该对话，得 %+v", all)
 	}
 }
 
@@ -183,16 +183,16 @@ func TestListAll_ScopeFilters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pureChat, err := conversations.CreateConversation(ctx, "闲聊", "")
+	plain, err := conversations.CreateConversation(ctx, "普通会话", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, inv := range []Invocation{
-		{ConversationID: &conv.ID, Role: "chat", Provider: "p", Model: "m"}, // 对话里直接发起
-		{TaskID: &tk.ID, Role: "planner", Provider: "p", Model: "m"},        // 任务的智能体运行
+		{ConversationID: &conv.ID, Role: "assistant", Provider: "p", Model: "m"}, // 对话里直接发起
+		{TaskID: &tk.ID, Role: "planner", Provider: "p", Model: "m"},             // 任务的智能体运行
 		{TaskID: &tk.ID, Role: "executor", Provider: "p", Model: "m"},
 		{TaskID: &other.ID, Role: "planner", Provider: "p", Model: "m"}, // 别的任务
-		{ConversationID: &pureChat.ID, Role: "chat", Provider: "p", Model: "m"},
+		{ConversationID: &plain.ID, Role: "assistant", Provider: "p", Model: "m"},
 	} {
 		invStore.Append(inv)
 	}
@@ -214,7 +214,7 @@ func TestListAll_ScopeFilters(t *testing.T) {
 	}
 
 	// 按字典序（roleOf 与分面都排过序）：chat 在 executor 之前
-	all := []string{"chat", "executor", "planner"}
+	all := []string{"assistant", "executor", "planner"}
 	cases := []struct {
 		name string
 		f    ListFilter
@@ -224,7 +224,7 @@ func TestListAll_ScopeFilters(t *testing.T) {
 	}{
 		{"任务：只有它的智能体运行，不含同一对话里直接发起的调用", ListFilter{TaskID: tk.ID}, []string{"executor", "planner"}, []string{"executor", "planner"}},
 		{"对话：直接发起的 + 它的任务的智能体运行", ListFilter{ConversationID: conv.ID}, all, all},
-		{"纯聊天对话：只有直接发起的", ListFilter{ConversationID: pureChat.ID}, []string{"chat"}, []string{"chat"}},
+		{"普通会话：只有直接发起的", ListFilter{ConversationID: plain.ID}, []string{"assistant"}, []string{"assistant"}},
 		{"范围与其余筛选叠加", ListFilter{ConversationID: conv.ID, Role: "planner"}, []string{"planner"}, all},
 		{"任务与对话同时给出：取交集", ListFilter{TaskID: tk.ID, ConversationID: conv.ID}, []string{"executor", "planner"}, []string{"executor", "planner"}},
 	}

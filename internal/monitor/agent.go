@@ -42,7 +42,9 @@ type Agent struct {
 	charter     string            // 角色章程（生效值；空=ReAct.Run 报错）
 	scenario    string            // 任务场景块（scenario.Render；空 = 无场景）
 	constraints constraint.Source // 约束块（每次评估现取）
-	maxIt       int               // ReAct 迭代上限（0=不设限）
+	// announcement 是群公告的来源（每次评估现取；nil = 没有工作群）：拼在约束块之后。
+	announcement agentbase.AnnouncementSource
+	maxIt        int // ReAct 迭代上限（0=不设限）
 	// contextRatio 是上下文历史预算占 provider.context_window 的比例（0=压缩器内置兜底）。
 	contextRatio          float64
 	distiller             runtime.Distiller          // 上下文压缩纪要蒸馏器（nil=压缩降级纯截断）
@@ -56,19 +58,36 @@ type Agent struct {
 	// 常规监察与收尾复核共用，复核另起的运行时只注册它们——复核不发监察决策。不在白名单里的不在。
 	readers []registry.Tool
 
-	// 复核请求（经 RequestReview 发出）：reviewCh 容量 1，未消费前的多次请求合并为一次，
-	// 理由逐条保留（去重）。
-	reviewCh      chan struct{}
-	reviewMu      sync.Mutex
-	reviewReasons []string
+	// 复核请求（经 RequestReview / RequestReviewOr 发出）：reviewCh 容量 1，未消费前的多次请求合并
+	// 为一次，理由逐条保留（去重），每个请求自带的退路按先后排着。
+	reviewCh        chan struct{}
+	reviewMu        sync.Mutex
+	reviewReasons   []string
+	reviewOtherwise []func()
+	reviewStopped   bool // Run 已退出：之后的请求不再排队，直接走退路
 }
 
 // RequestReview 请求一次提前评估（如任务目标被调整：在途动作要按新目标复核）。不等定时
 // 周期；图上没有在途动作时不评估。未消费前的多次请求合并为一次，理由逐条保留。
-func (a *Agent) RequestReview(reason string) {
+func (a *Agent) RequestReview(reason string) { a.requestReview(reason, nil) }
+
+// RequestReviewOr 同 RequestReview，另给出这次请求没能复核时的退路：轮到它时图上没有在途动作，或
+// 这一轮运行在它之前就结束了，就调用 otherwise。群主在群里请它复核时要有交代——落了回执就不能
+// 没有下文，退路是改以回应轮答复那条消息（见 coordinator/wakes.go）。
+func (a *Agent) RequestReviewOr(reason string, otherwise func()) { a.requestReview(reason, otherwise) }
+
+func (a *Agent) requestReview(reason string, otherwise func()) {
 	a.reviewMu.Lock()
+	if a.reviewStopped {
+		a.reviewMu.Unlock()
+		callOtherwise(otherwise)
+		return
+	}
 	if !slices.Contains(a.reviewReasons, reason) {
 		a.reviewReasons = append(a.reviewReasons, reason)
+	}
+	if otherwise != nil {
+		a.reviewOtherwise = append(a.reviewOtherwise, otherwise)
 	}
 	a.reviewMu.Unlock()
 	select {
@@ -77,13 +96,43 @@ func (a *Agent) RequestReview(reason string) {
 	}
 }
 
-// takeReviewReasons 取走待处理复核请求的全部理由。
-func (a *Agent) takeReviewReasons() []string {
+// reviewRequests 是取走的待处理复核请求：理由与各请求的退路。
+type reviewRequests struct {
+	reasons   []string
+	otherwise []func()
+}
+
+// takeReviewRequests 取走全部待处理的复核请求。
+func (a *Agent) takeReviewRequests() reviewRequests {
 	a.reviewMu.Lock()
 	defer a.reviewMu.Unlock()
-	reasons := a.reviewReasons
-	a.reviewReasons = nil
-	return reasons
+	pending := reviewRequests{reasons: a.reviewReasons, otherwise: a.reviewOtherwise}
+	a.reviewReasons, a.reviewOtherwise = nil, nil
+	return pending
+}
+
+// handOff 交还没能复核的请求：逐个走它们的退路。
+func (a *Agent) handOff(pending reviewRequests) {
+	for _, otherwise := range pending.otherwise {
+		otherwise()
+	}
+}
+
+func callOtherwise(otherwise func()) {
+	if otherwise != nil {
+		otherwise()
+	}
+}
+
+// flushReviews 在 Run 退出时交还没轮到的复核请求，并让之后再来的请求直接走退路：这个实例属于
+// 已经结束的一轮运行，不会再评估。
+func (a *Agent) flushReviews() {
+	a.reviewMu.Lock()
+	a.reviewStopped = true
+	pending := reviewRequests{reasons: a.reviewReasons, otherwise: a.reviewOtherwise}
+	a.reviewReasons, a.reviewOtherwise = nil, nil
+	a.reviewMu.Unlock()
+	a.handOff(pending)
 }
 
 // Config 是 Monitor Agent 的配置。
@@ -115,11 +164,16 @@ type Config struct {
 	// nil=不包装（独立部署/测试）。
 	WrapTool func(registry.Tool) registry.Tool
 
-	Charter       string            // 角色章程（出厂值叠加用户自定义后的生效值）
-	Scenario      string            // 任务场景块（scenario.Render；空 = 无场景），拼在系统提示词末尾
-	Constraints   constraint.Source // 约束块（每次评估现取，拼在场景块之后；否决违反约束的动作时据此核对引用）
-	MaxIterations int               // ReAct 迭代上限（agent.max_iterations；0=不设限）
-	Narrator      reasoning.Tap     // 讲述者（认知循环注入；nil = 不讲述）
+	// GroupTools 是监察者的群内工具（在工作群里公开发言），认知循环按它的工具名单装配；监
+	// 察者只读图面、不处置任务的执行，里面没有求答。
+	GroupTools []registry.Tool
+
+	Charter       string                       // 角色章程（出厂值叠加用户自定义后的生效值）
+	Scenario      string                       // 任务场景块（scenario.Render；空 = 无场景），拼在系统提示词末尾
+	Constraints   constraint.Source            // 约束块（每次评估现取，拼在场景块之后；否决违反约束的动作时据此核对引用）
+	Announcement  agentbase.AnnouncementSource // 群公告（每次评估现取，拼在约束块之后；nil = 没有工作群）
+	MaxIterations int                          // ReAct 迭代上限（agent.max_iterations；0=不设限）
+	Narrator      reasoning.Tap                // 讲述者（认知循环注入；nil = 不讲述）
 }
 
 // New 创建 Monitor Agent 实例。
@@ -151,6 +205,9 @@ func New(cfg Config) *Agent {
 	if allowlist.Allows(cfg.FunctionTools, "decision_publish") {
 		registryTools = append(registryTools, wrap(NewDecisionPublishTool(cfg.Graph, cfg.Replanner, cfg.TaskID, cfg.Constraints)))
 	}
+	for _, tool := range cfg.GroupTools {
+		registryTools = append(registryTools, wrap(tool))
+	}
 	for _, tool := range registryTools {
 		if err := reactRuntime.RegisterTool(tool); err != nil {
 			cfg.Logger.Warn().Err(err).Str("tool", tool.Name()).Msg("注册工具失败")
@@ -162,13 +219,14 @@ func New(cfg Config) *Agent {
 		agentRunID:            cfg.AgentRunID,
 		graph:                 cfg.Graph,
 		router:                cfg.Router,
-		role:                  llm.RoleMonitor,
+		role:                  llm.CallMonitor,
 		reactRuntime:          reactRuntime,
 		interval:              interval,
 		logger:                cfg.Logger,
 		charter:               cfg.Charter,
 		scenario:              cfg.Scenario,
 		constraints:           cfg.Constraints,
+		announcement:          cfg.Announcement,
 		maxIt:                 cfg.MaxIterations,
 		contextRatio:          cfg.ContextRatio,
 		distiller:             cfg.Distiller,
@@ -181,26 +239,24 @@ func New(cfg Config) *Agent {
 	}
 }
 
-// hasSupervisableWork 判断图上是否有可监察对象（open/running 动作）。
+// hasSupervisableWork 判断图上是否有可监察对象（在途动作，见 explorationgraph.ActionsInFlight）。
 // 判定失败保守返回 true（宁可空评一次，不可漏评真实在途）。
 func (a *Agent) hasSupervisableWork(ctx context.Context) bool {
-	states, err := a.graph.ListActionStates(ctx, a.taskID)
+	inFlight, err := a.graph.ActionsInFlight(ctx, a.taskID)
 	if err != nil {
 		a.logger.Warn().Err(err).Msg("读取动作状态失败，保守视为有在途工作")
 		return true
 	}
-	for _, st := range states {
-		if st == explorationgraph.StateOpen || st == explorationgraph.StateRunning {
-			return true
-		}
-	}
-	return false
+	return inFlight
 }
 
 // Run 周期评估主循环（ctx 取消即停止）。
 func (a *Agent) Run(ctx context.Context) error {
 	// 模型调用维度：监察调用归 task/本轮 run、角色 monitor。
 	ctx = llm.WithCallMeta(ctx, llm.CallMeta{TaskID: a.taskID, AgentRunID: a.agentRunID, Role: constants.AgentCodeMonitor})
+	a.reviewMu.Lock()
+	a.reviewStopped = false // 同一个实例再跑一轮时，复核请求重新排队
+	a.reviewMu.Unlock()
 
 	a.logger.Info().Dur("interval", a.interval).Msg("monitor agent starting")
 
@@ -212,6 +268,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	// 图上无 open/running 动作时跳过首评，等定时器（届时若任务真实必有在途）。
 	if a.hasSupervisableWork(ctx) {
 		if err := a.evaluationFailure(a.evaluate(ctx, nil), "首次评估"); err != nil {
+			a.flushReviews()
 			return err
 		}
 	} else {
@@ -221,6 +278,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			a.flushReviews()
 			a.logger.Info().Msg("monitor agent stopped")
 			return ctx.Err()
 
@@ -232,18 +290,31 @@ func (a *Agent) Run(ctx context.Context) error {
 				continue
 			}
 			if err := a.evaluationFailure(a.evaluate(ctx, nil), "周期评估"); err != nil {
+				a.flushReviews()
 				return err
 			}
 
 		case <-a.reviewCh:
-			reasons := a.takeReviewReasons()
-			if !a.hasSupervisableWork(ctx) {
-				a.logger.Info().Strs("reasons", reasons).Msg("复核跳过：图上无在途动作")
+			pending := a.takeReviewRequests()
+			switch {
+			case ctx.Err() != nil:
+				// 与结束信号同时就绪时选到了这一支：运行已经在收尾，复核做不了
+				a.handOff(pending)
+				continue
+			case !a.hasSupervisableWork(ctx):
+				// 请求到的时候有在途动作、轮到它时已经落定：静止的图上没有可监察的对象
+				a.logger.Info().Strs("reasons", pending.reasons).Msg("复核跳过：图上无在途动作")
+				a.handOff(pending)
 				continue
 			}
-			a.logger.Info().Strs("reasons", reasons).Msg("收到复核请求，提前评估")
-			if err := a.evaluationFailure(a.evaluate(ctx, reasons), "复核"); err != nil {
-				return err
+			a.logger.Info().Strs("reasons", pending.reasons).Msg("收到复核请求，提前评估")
+			if err := a.evaluate(ctx, pending.reasons); err != nil {
+				if fatal := a.evaluationFailure(err, "复核"); fatal != nil {
+					a.flushReviews()
+					return fatal
+				}
+				// 这一轮复核没有出结论（瞬时故障，或运行在收尾时取消了它）：请求方要有交代
+				a.handOff(pending)
 			}
 		}
 	}
@@ -349,10 +420,11 @@ func (a *Agent) buildEvaluationObjective(reviewReasons []string) string {
 // 返回空串让 ReAct.Run 报错（自定义层在写入时已拒绝空章程，此处只是兜底）。
 func (a *Agent) buildSystemPrompt(ctx context.Context, contract string) (string, error) {
 	return agentbase.SystemPrompt{
-		Charter:     a.charter,
-		Contract:    contract,
-		Scenario:    a.scenario,
-		Constraints: a.constraints,
+		Charter:      a.charter,
+		Contract:     contract,
+		Scenario:     a.scenario,
+		Constraints:  a.constraints,
+		Announcement: a.announcement,
 	}.Build(ctx)
 }
 

@@ -65,7 +65,7 @@ function jump(target: JumpTarget, to: string): Jump {
 }
 
 /**
- * 从一个对话出发的跳转：落点按这个对话限定（对话页顶栏、调用详情都用它）。纯聊天对话没有任务，
+ * 从一个对话出发的跳转：落点按这个对话限定（对话页顶栏、调用详情都用它）。普通会话没有任务，
  * 只对对话本身成立的目标才可用。
  */
 export function conversationJumps(source: string, conversationId: string, targets: readonly JumpTarget[]): Jump[] {
@@ -77,7 +77,7 @@ export function conversationJumps(source: string, conversationId: string, target
  * 对话的内容。
  *
  * 不做通向空页面的按钮——一个去处成立的前提在这里判定，调用方不必自己挡：
- *   - 没有任务（纯聊天对话）：任务、发现、探索图都没有；对话与模型调用照有（问答的调用记在对话名下）
+ *   - 没有任务（普通会话）：任务、发现、探索图都没有；对话与模型调用照有（问答的调用记在对话名下）
  *   - 没有对话不放「对话」；没有发现不放「发现」
  */
 export function taskJumps(ctx: TaskJumpContext, targets: readonly JumpTarget[]): Jump[] {

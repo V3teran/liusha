@@ -41,6 +41,35 @@ func TestResolve_WildcardMinusOne(t *testing.T) {
 	}
 }
 
+// 名册固定四个人、固定次序：给进来的生效配置是什么次序不影响名册，缺的成员沿用出厂的——名册不因为
+// 读不到某一份自定义而少一个人；读得到的那一份（改过的显示名与职责）照它显示。
+func TestTeam(t *testing.T) {
+	monitor, _ := builtin.AgentByCode("monitor")
+	team := Team([]Agent{
+		{Code: "evaluator", Name: "自定义评估者", Config: Config{Description: "自定义职责"}},
+		{Code: monitor.Code, Name: monitor.Name, Config: Defaults(monitor)},
+	})
+	codes := TeamCodes()
+	if len(team) != len(codes) {
+		t.Fatalf("名册有 %d 个成员，期望 %d 个", len(team), len(codes))
+	}
+	for i, code := range codes {
+		if team[i].Code != code {
+			t.Errorf("名册第 %d 位是 %s，期望 %s", i+1, team[i].Code, code)
+		}
+	}
+	if team[2].Name != "自定义评估者" || team[2].Description != "自定义职责" {
+		t.Errorf("读得到的生效配置照它显示: %+v", team[2])
+	}
+	executor, _ := builtin.AgentByCode("executor")
+	if team[1].Name != executor.Name || team[1].Description != executor.Description || team[1].Charter != executor.Charter {
+		t.Errorf("缺的成员应沿用出厂配置: %+v", team[1])
+	}
+	if got := Team(nil); len(got) != len(codes) {
+		t.Errorf("没有生效配置时名册仍有四个人，得 %d 个", len(got))
+	}
+}
+
 func TestValidate(t *testing.T) {
 	ok := Config{Charter: "c", Description: "d", MaxIterations: 10}
 	if err := Validate(ok); err != nil {

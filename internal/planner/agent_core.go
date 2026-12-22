@@ -30,8 +30,8 @@ type Agent struct {
 	functionTools []string      // function_tools 白名单
 	pollInterval  time.Duration // 轮询间隔（作为兜底）
 
-	// onIdle 向指挥者报告「没有新动作可排了」（控制信号，不走可丢的事件总线）：收敛、停驻还是
-	// 继续等，由指挥者按图上的态势裁定，规划者不下结论。
+	// onIdle 向运行协调器报告「没有新动作可排了」（控制信号，不走可丢的事件总线）：收敛、停驻还是
+	// 继续等，由运行协调器按图上的态势裁定，规划者不下结论。
 	onIdle func(Idle)
 
 	// reviewer 复核收尾与关闭（见 closing_review.go）；nil = 不复核，直接落定。reviews 记着复核方
@@ -74,7 +74,7 @@ type Agent struct {
 	planRetryAt      time.Time
 
 	// actionBudget 是动作预算（0 = 不限）：已执行动作达上限后不再启动新一轮规划，等在途动作与
-	// 待验证假设落定，由指挥者按预算收尾——避免预算已满还白烧规划调用。
+	// 待验证假设落定，由运行协调器按预算收尾——避免预算已满还白烧规划调用。
 	actionBudget int
 
 	// planBackoffBase 是冷却时长的起点（缺省 5 秒，见 planBackoff）；测试把它调小。

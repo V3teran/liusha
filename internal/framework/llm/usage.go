@@ -30,7 +30,7 @@ type UsageRecord struct {
 	// 名额节流会被判成「其它错误」。成功调用两者皆为空。
 	Err            string
 	ErrClass       ErrorClass
-	Role           string // 调用者角色（planner/executor/monitor/chat 等），空 = 未分类
+	Role           string // 调用者角色（planner/executor/evaluator/monitor/compaction/distill/assistant 等），空 = 未分类
 	TaskID         string // 归属任务，空 = 任务外调用
 	AgentRunID     string // 归属认知轮次的 agent_run.id，空 = 未接通（历史行恒空）
 	ConversationID string // 对话内直接发起的调用所在的对话，空 = 智能体运行的调用或无对话

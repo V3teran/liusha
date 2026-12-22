@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentActivity, buildThreadRows, filterByAgent, groupSteps, inFlightToolCalls, placeRounds, roundKey } from './threadRows'
+import { agentActivity, authorOf, buildThreadRows, filterByAgent, groupSteps, inFlightToolCalls, isSkeleton, placeRounds, roundKey, type ThreadView } from './threadRows'
 import type { Message } from '@/api/types'
 
 const base = { conversation_id: 'c', created_at: '', content: '' }
@@ -183,7 +183,7 @@ describe('按智能体筛选', () => {
   const assistantMsg = (seq: number): Message =>
     ({ ...base, seq, role: 'assistant', kind: 'message', content: '回答', metadata: null }) as Message
 
-  // 三天：第一天有人的指令、两个智能体各一轮与任务状态；第二天只有聊天回答；第三天只有人的指令
+  // 三天：第一天有人的指令、两个智能体各一轮与任务状态；第二天只有助手的回答；第三天只有人的指令
   function sample(): ThreadRowLike[] {
     return buildThreadRows(
       [
@@ -247,6 +247,25 @@ describe('按智能体筛选', () => {
       deps,
     ) as ThreadRowLike[]
     expect(outline(filterByAgent(rows, ['planner']))).toEqual(['divider:d1', 'msg:reasoning', 'msg:approval'])
+  })
+
+  // 系统的提示是程序的交代（回答没能生成、要求没能写进任务、成员没能回应）：不属于任何成员，按成员筛选时
+  // 留着；切到哪个视图也留着——它说的正是那件事没办成。
+  it('系统的提示是骨架：按成员筛选时留着，哪个视图里都留着', () => {
+    const rows = buildThreadRows(
+      [
+        { ...base, seq: 1, role: 'assistant', kind: 'event', content: '规划', metadata: { kind: 'reasoning', agent_name: 'planner' }, created_at: 'd1' } as Message,
+        { ...base, seq: 2, role: 'assistant', kind: 'event', content: '（回答生成失败，请重试）', metadata: { kind: 'notice' }, created_at: 'd1' } as Message,
+      ],
+      deps,
+    ) as ThreadRowLike[]
+    expect(outline(filterByAgent(rows, ['planner']))).toEqual(['divider:d1', 'msg:reasoning', 'msg:notice'])
+    // 讨论视图里没有工作记录，只有这条提示；工作与结论视图里规划那一轮照常在，提示也留着
+    expect(outline(filterByAgent(rows, [], 'discussion'))).toEqual(['divider:d1', 'msg:notice'])
+    const views: ThreadView[] = ['work', 'conclusions']
+    for (const view of views) {
+      expect(outline(filterByAgent(rows, [], view))).toEqual(['divider:d1', 'msg:reasoning', 'msg:notice'])
+    }
   })
 
   it('智能体清单：登记过的身份在前，其余按首现；条目数一轮算一条，工具调用数是它各轮的和', () => {
@@ -361,5 +380,106 @@ describe('placeRounds', () => {
     })
     expect(rows.map((r) => r.kind)).toEqual(['msg', 'msg', 'round'])
     expect(placeRounds(rows).map((r) => (r.kind === 'msg' ? r.msg.seq : r.kind))).toEqual([1, 'round', 5])
+  })
+})
+
+
+it('只读问答不重置工作记录的轮号，新的正式指令才重置', () => {
+  const report = (seq: number) => ({ ...base, seq, role: 'assistant', kind: 'event',
+    metadata: { kind: 'reasoning', agent_name: 'member' } } as Message)
+  const question = { ...userMsgLike(2, '解释一下'), metadata: { mentions: ['assistant'] } } as Message
+  const rows = buildThreadRows([report(1), question, report(3), userMsgLike(4, '下一项'), report(5)], {
+    dayKey: () => '', dayLabel: () => '',
+  })
+  expect(rows.flatMap((row) => row.kind === 'msg' && row.round ? [row.round] : [])).toEqual([1, 2, 1])
+})
+
+describe('工作群里的点名、回应与发言', () => {
+  const user = (seq: number, content: string, mentions?: string[]): Message =>
+    ({ seq, role: 'user', kind: 'message', ...base, content, metadata: mentions ? { mentions } : null }) as Message
+  const speech = (seq: number, agent: string, content: string, extra: Record<string, unknown> = {}): Message =>
+    ({ seq, role: 'assistant', kind: 'event', ...base, content, metadata: { kind: 'discussion', agent_name: agent, ...extra } }) as Message
+  const reasoning = (seq: number, agent: string, extra: Record<string, unknown> = {}): Message =>
+    ({ seq, role: 'assistant', kind: 'event', ...base, metadata: { kind: 'reasoning', agent_name: agent, ...extra } }) as Message
+
+  it('成员的发言归发言的成员，不是骨架；人的讨论仍是骨架', () => {
+    const rows = buildThreadRows([user(1, '开始', []), speech(2, 'executor', '登录页有验证码'), user(3, '看到了')],
+      { dayKey: () => '', dayLabel: () => '' })
+    expect(rows.map((r) => r.kind === 'msg' ? r.msg.seq : r.key)).toEqual([1, 2, 3])
+    expect(authorOf((rows[1] as { msg: Message }).msg)).toBe('executor')
+    expect(isSkeleton(rows[1])).toBe(false)
+    expect(isSkeleton(rows[2])).toBe(true)
+    expect(agentActivity(rows).map((a) => [a.name, a.count])).toEqual([['executor', 1]])
+  })
+
+  it('回应轮不占轮号：轮号数的是任务自指令以来的工作，回应是群里的答问', () => {
+    const rows = buildThreadRows([
+      user(1, '@规划者 为什么先测登录页', ['planner']),
+      reasoning(2, 'planner', { reply_to: 1, text: '按目标，登录页是第一项' }),
+      reasoning(3, 'executor', { text: '已认领动作' }),
+      user(4, '@执行者 那条请求为什么重放', ['executor']),
+      reasoning(5, 'executor', { reply_to: 4, text: '重放了两次' }),
+    ], { dayKey: () => '', dayLabel: () => '' })
+    const rounds = rows.filter((r) => r.kind === 'msg').map((r) => (r as { round?: number }).round)
+    expect(rounds).toEqual([undefined, undefined, 1, undefined, undefined])
+  })
+
+  it('讨论视图有公开讨论、成员发言、回应轮与助手的回答；工作与结论视图里没有回应轮', () => {
+    const assistantReply = { seq: 9, role: 'assistant', kind: 'message', ...base, content: '还没有', metadata: { reply_to: 1 } } as Message
+    const rows = buildThreadRows([
+      user(1, '那个动作开始了吗'),
+      speech(2, 'executor', '已认领'),
+      reasoning(3, 'planner', { reply_to: 1, text: '还没开始' }),
+      reasoning(4, 'executor', { text: '做完了' }),
+      assistantReply,
+    ], { dayKey: () => '', dayLabel: () => '' })
+    const seqs = (view: ThreadView) => filterByAgent(rows, [], view).filter((r) => r.kind === 'msg').map((r) => (r as { msg: Message }).msg.seq)
+    expect(seqs('discussion')).toEqual([1, 2, 3, 9])
+    expect(seqs('work')).toEqual([4])
+    expect(seqs('conclusions')).toEqual([4])
+    expect(seqs('all')).toEqual([1, 2, 3, 4, 9])
+  })
+
+  it('问助手的消息不打断轮次，点到工作成员的也一样；自动识别下的指令打断', () => {
+    const roundsOf = (msgs: Message[]) => buildThreadRows(msgs, { dayKey: () => '', dayLabel: () => '' })
+      .filter((r) => r.kind === 'msg').map((r) => (r as { round?: number }).round)
+    expect(roundsOf([
+      user(1, '开始测', []),
+      reasoning(2, 'planner', { text: '规划好了' }),
+      { seq: 3, role: 'user', kind: 'message', ...base, content: '@规划者 为什么', metadata: { ask_only: true, mentions: ['planner'] } } as Message,
+      reasoning(4, 'planner', { text: '第二份工作' }),
+    ])).toEqual([undefined, 1, undefined, 2])
+    expect(roundsOf([
+      user(1, '开始测', []),
+      reasoning(2, 'planner', { text: '规划好了' }),
+      user(3, '@规划者 再看一下找回密码页', ['planner']),
+      reasoning(4, 'planner', { text: '重新规划' }),
+    ])).toEqual([undefined, 1, undefined, 1])
+  })
+
+  it('自动识别的消息照判出来的结论算：提问与没判出来的都不打断轮次，指令才打断', () => {
+    const roundsOf = (msgs: Message[]) => buildThreadRows(msgs, { dayKey: () => '', dayLabel: () => '' })
+      .filter((r) => r.kind === 'msg').map((r) => (r as { round?: number }).round)
+    const auto = (seq: number, content: string, intent: 'ask' | 'action' | 'undetermined'): Message =>
+      ({ seq, role: 'user', kind: 'message', ...base, content, metadata: { mentions: ['planner'], intent } } as Message)
+    expect(roundsOf([
+      user(1, '开始测', []),
+      reasoning(2, 'planner', { text: '规划好了' }),
+      auto(3, '为什么先测首页', 'ask'),
+      auto(4, '那个弄一下', 'undetermined'),
+      reasoning(5, 'planner', { text: '第二份工作' }),
+      auto(6, '再看一下找回密码页', 'action'),
+      reasoning(7, 'planner', { text: '重新规划' }),
+    ])).toEqual([undefined, 1, undefined, undefined, 2, undefined, 1])
+  })
+
+  it('按智能体筛选：成员的发言与它的回应归它，人的消息留作骨架', () => {
+    const rows = buildThreadRows([
+      user(1, '@规划者 为什么先测登录页', ['planner']),
+      speech(2, 'executor', '登录页有验证码'),
+      reasoning(3, 'planner', { reply_to: 1, text: '按目标' }),
+    ], { dayKey: () => '', dayLabel: () => '' })
+    const seqs = filterByAgent(rows, ['planner']).filter((r) => r.kind === 'msg').map((r) => (r as { msg: Message }).msg.seq)
+    expect(seqs).toEqual([1, 3])
   })
 })

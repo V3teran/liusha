@@ -4,12 +4,12 @@
 //	POST  /tasks/:id/actions                        {instruction}          指派动作，返回 {id}
 //	POST  /tasks/:id/actions/:action_id/reject      {reason}               否决动作
 //
-// 引导只作用于进行中（含暂停中）的任务：已结束的任务 409（在对话里续接）。
+// 引导只作用于进行中（含暂停中）的任务：已结束的任务 409（在工作群里续接）。
 //
 // 引导与暂停 / 继续 / 停止一样是人对运行中任务的人工干预：成功即落操作审计（谁在什么时候对哪个任务
 // 把目标改成了什么、指派了什么、否决了哪个动作及理由），与任务控制、审批决定同一口径；没有发生的不落
 // （请求不合法 400、任务已结束 409、动作不存在 404，目标与原来一样的调整也什么都不做）。aud 为 nil
-// （单测装配）时跳过。对话里追加要求的审计不在这里：那条路径的唯一入口在分发服务（dispatch.appendRequirement）。
+// （单测装配）时跳过。工作群里追加要求的审计不在这里：那条路径的唯一入口在分发服务（dispatch.appendRequirement）。
 
 package httpapi
 
@@ -62,7 +62,7 @@ func boundedText(raw *string, what string, limit int) (string, string) {
 func respondSteeringErr(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, task.ErrNotActive):
-		c.JSON(http.StatusConflict, gin.H{"error": "任务已结束，可在对话中续接"})
+		c.JSON(http.StatusConflict, gin.H{"error": "任务已结束，可在工作群里续接"})
 	case errors.Is(err, explorationgraph.ErrActionSettled):
 		c.JSON(http.StatusConflict, gin.H{"error": "动作已结束，无需否决"})
 	case errors.Is(err, explorationgraph.ErrActionNotFound):

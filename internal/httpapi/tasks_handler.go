@@ -44,7 +44,7 @@ type Batch struct {
 	Title       string   // 批次名称（定时下发时即模板名）
 	Description string   // 定时模板的描述（立即下发不收）
 	Briefs      []string // 每个元素一个任务目标（已规整）
-	Scenario    *string  // 任务场景（语义同 ChatRequest.Scenario）
+	Scenario    *string  // 这一批任务的场景：nil = 缺省场景，空串 = 无场景，其余为场景 code
 	Constraints string   // 批次约束：这一批任务的范围与注意点（空 = 只遵守通用约束）
 }
 
@@ -169,7 +169,7 @@ type taskCreateRequest struct {
 	Description string   `json:"description"` // 定时模板的描述（可空；只随 cron 提交）
 	Briefs      []string `json:"briefs"`      // 每行一个任务目标（已分行）
 	Cron        string   `json:"cron"`        // 可空 = 立即下发；非空 = 定时模板（5 段 cron）
-	Scenario    *string  `json:"scenario"`    // 任务场景（语义同 ChatRequest.Scenario）
+	Scenario    *string  `json:"scenario"`    // 这一批任务的场景：不带 = 缺省场景，空串 = 无场景，其余为场景 code
 	Constraints string   `json:"constraints"` // 批次约束（可空）
 }
 

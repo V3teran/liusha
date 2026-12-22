@@ -21,13 +21,13 @@ type recordingNarrator struct {
 	steps    []Step
 }
 
-func (n *recordingNarrator) TextDelta(chunk string) {
+func (n *recordingNarrator) TextDelta(_ context.Context, chunk string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.text = append(n.text, chunk)
 }
 
-func (n *recordingNarrator) ThinkingDelta(chunk string) {
+func (n *recordingNarrator) ThinkingDelta(_ context.Context, chunk string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.thinking = append(n.thinking, chunk)

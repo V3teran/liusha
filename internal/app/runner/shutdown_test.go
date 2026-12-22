@@ -50,8 +50,14 @@ func TestShutdown_InterruptsInFlightRunsAndWaitsForTheirWrapUp(t *testing.T) {
 		t.Fatal("任务未被消费")
 	}
 
+	// 回应消费者与任务消费者同一个类型、同一个停机路径：停机先停它（在途回应留在队列里重试）。
+	rs := newRespondServer(opt, cfg, zerolog.Nop())
+	if err := rs.Start(mux); err != nil {
+		t.Fatal(err)
+	}
+
 	begin := time.Now()
-	shutdown(zerolog.Nop(), cfg, ts, &http.Server{}, func() {})
+	shutdown(zerolog.Nop(), cfg, ts, rs, &http.Server{}, func() {})
 
 	if err, _ := observed.Load().(error); !errors.Is(err, context.Canceled) {
 		t.Fatalf("在途 run 看到的 ctx 错误 = %v，期望 context.Canceled（停机中断）", err)

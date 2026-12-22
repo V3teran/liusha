@@ -16,21 +16,24 @@ import (
 	"github.com/V3teran/liusha/internal/registry"
 )
 
-// 系统提示词按固定顺序组装：章程 → 契约 → 场景 → 约束 → 审批规则 → 被驳回的操作 → 资源目录。
+// 系统提示词按固定顺序组装：章程 → 契约 → 场景 → 约束 → 群公告 → 审批规则 → 被驳回的操作 → 资源目录。
 func TestBuild_FixedOrder(t *testing.T) {
 	sp := SystemPrompt{
 		Charter:     "章程",
 		Contract:    "契约",
 		Scenario:    "<scenario name=\"s\">\n场景\n</scenario>",
 		Constraints: func(context.Context) (string, error) { return "<constraints>\n约束\n</constraints>", nil },
-		Rules:       []approval.Rule{{Code: "H1", Name: "规则", Description: "说明"}},
+		Announcement: func(context.Context) (string, error) {
+			return "所有报告使用中文。", nil
+		},
+		Rules: []approval.Rule{{Code: "H1", Name: "规则", Description: "说明"}},
 		Rejected: []approval.Request{{Status: approval.StatusRejected, RuleCode: "H1", RuleName: "规则", Note: "不要",
 			Operations: []registry.Operation{{Tool: "command_run", Fields: map[string]string{"command": "x"}}}}},
 		Resources: "资源目录",
 	}
 	got, err := sp.Build(context.Background())
 	require.NoError(t, err)
-	order := []string{"章程", "契约", "<scenario", "<constraints>", "<approval_rules>", "<rejected_operations>", "资源目录"}
+	order := []string{"章程", "契约", "<scenario", "<constraints>", "<announcement>", "<approval_rules>", "<rejected_operations>", "资源目录"}
 	last := -1
 	for _, part := range order {
 		i := strings.Index(got, part)
@@ -50,6 +53,32 @@ func TestBuild_EmptyCharterAndMissingParts(t *testing.T) {
 	got, err = SystemPrompt{Charter: "章程"}.Build(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, "章程", got)
+}
+
+// 群公告每次组装时现取（任务运行中随时可改），只陈述数据：边界标签包住正文，不附指导语；
+// 没有公告（来源为空或给出空串）时不留空段。
+func TestBuild_Announcement(t *testing.T) {
+	calls := 0
+	source := AnnouncementSource(func(context.Context) (string, error) {
+		calls++
+		return "  所有报告使用中文。\n先说结论。  ", nil
+	})
+	for i := 0; i < 2; i++ {
+		got, err := SystemPrompt{Charter: "章程", Announcement: source}.Build(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, "章程\n\n<announcement>\n所有报告使用中文。\n先说结论。\n</announcement>", got)
+	}
+	assert.Equal(t, 2, calls, "每次组装都现取")
+
+	empty := AnnouncementSource(func(context.Context) (string, error) { return "", nil })
+	got, err := SystemPrompt{Charter: "章程", Announcement: empty}.Build(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "章程", got)
+	assert.Empty(t, RenderAnnouncement("  \n"))
+
+	cause := errors.New("库读失败")
+	_, err = SystemPrompt{Charter: "章程", Announcement: func(context.Context) (string, error) { return "", cause }}.Build(context.Background())
+	require.ErrorIs(t, err, cause)
 }
 
 // 读不到约束时带着错误返回，不在不知道约束的情况下开始。

@@ -46,6 +46,18 @@ type Tool interface {
 	Timeout() time.Duration
 }
 
+// Quiet 是时间线上不另记过程事件的工具：它的效果本身就是一条时间线消息（成员在群里的发言与
+// 求答），再记一对调用与结果事件只是重复。实现者返回 true。调用记录照常落审计。
+type Quiet interface {
+	Quiet() bool
+}
+
+// IsQuiet 报告工具在时间线上是否只以它自己的效果出现。
+func IsQuiet(t Tool) bool {
+	q, ok := t.(Quiet)
+	return ok && q.Quiet()
+}
+
 // ─────────────────────────────────────────────
 //  BaseTool（提供默认实现）
 // ─────────────────────────────────────────────

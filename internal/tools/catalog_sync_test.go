@@ -113,6 +113,8 @@ func TestFunctionToolCatalogSync(t *testing.T) {
 	registered["progress_evaluate"] = true
 	registered["task_survey"] = true
 	registered["decision_publish"] = true
+	registered["group_say"] = true // coordinator 为工作群装配（internal/discussion）
+	registered["group_ask"] = true
 
 	inCatalog := make(map[string]bool)
 	for _, meta := range registry.FunctionToolCatalog {

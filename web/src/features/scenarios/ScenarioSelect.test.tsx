@@ -43,7 +43,8 @@ describe('ScenarioSelect', () => {
     await waitFor(() => expect(screen.getByRole('option', { name: 'CTF' })).toBeTruthy())
     await userEvent.type(screen.getByRole('textbox', { name: '消息输入' }), '扫一下')
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
-    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('扫一下', [], undefined))
+    await userEvent.click(screen.getByRole('button', { name: '立即发送' }))
+    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('扫一下', [], undefined, true))
   })
 
   it('选中的场景已不可用时如实标注，不换成别的场景', async () => {
@@ -74,10 +75,11 @@ describe('ScenarioSelect', () => {
     expect((screen.getByRole('combobox', { name: '任务场景' }) as HTMLSelectElement).value).toBe('pentest')
     await userEvent.type(screen.getByRole('textbox', { name: '消息输入' }), '看看')
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
-    await waitFor(() => expect(followUp).toHaveBeenCalledWith('b', '看看', [], undefined))
+    await userEvent.click(screen.getByRole('button', { name: '立即发送' }))
+    await waitFor(() => expect(followUp).toHaveBeenCalledWith('b', '看看', [], undefined, true, [], []))
   })
 
-  it('新对话发起后保留选择一次；之后来回切换对话都回到未选（新 → A → B → A）', async () => {
+  it('新建会话发起后保留选择一次；之后来回切换对话都回到未选（新 → A → B → A）', async () => {
     vi.mocked(startConversation).mockResolvedValue({ conversation_id: 'A', task_id: '' })
     vi.mocked(listScenarios).mockResolvedValue(SCENARIOS)
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -92,9 +94,10 @@ describe('ScenarioSelect', () => {
     await userEvent.selectOptions(pick(), 'ctf')
     await userEvent.type(screen.getByRole('textbox', { name: '消息输入' }), '聊聊')
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
-    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('聊聊', [], 'ctf'))
+    await userEvent.click(screen.getByRole('button', { name: '立即发送' }))
+    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('聊聊', [], 'ctf', true))
     rerender(ui('A'))
-    expect(pick().value).toBe('ctf') // 刚发起的对话：同一份草稿的延续
+    expect(pick().value).toBe('ctf') // 刚发起的会话：同一份草稿的延续
     rerender(ui('B'))
     expect(pick().value).toBe('pentest')
     await userEvent.selectOptions(pick(), '')
@@ -115,7 +118,8 @@ describe('ScenarioSelect', () => {
     await userEvent.selectOptions(select, 'ctf')
     await userEvent.type(screen.getByRole('textbox', { name: '消息输入' }), '解题')
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
-    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('解题', [], 'ctf'))
+    await userEvent.click(screen.getByRole('button', { name: '立即发送' }))
+    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('解题', [], 'ctf', true))
   })
 
   it('尚未绑定任务的会话追加消息时带上场景；选「无场景」提交空串', async () => {
@@ -125,7 +129,8 @@ describe('ScenarioSelect', () => {
     await userEvent.selectOptions(screen.getByRole('combobox', { name: '任务场景' }), '')
     await userEvent.type(screen.getByRole('textbox', { name: '消息输入' }), '看看')
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
-    await waitFor(() => expect(followUp).toHaveBeenCalledWith('c1', '看看', [], ''))
+    await userEvent.click(screen.getByRole('button', { name: '立即发送' }))
+    await waitFor(() => expect(followUp).toHaveBeenCalledWith('c1', '看看', [], '', true, [], []))
   })
 
   it('未要求场景控件时不显示', () => {

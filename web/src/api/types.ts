@@ -1,22 +1,17 @@
-/**
- * 后端镜像类型
- *
- * Go 后端 Message 和 TimelineEventMeta 结构体无 json tag，
- * 序列化为大写首字母键。
- */
-
 import type { Source } from '@/lib/source'
 
 export type MessageKind = 'message' | 'event'
 export type MessageRole = 'user' | 'assistant'
+// 自动识别的结论（后端 intent.Kind 镜像）：判不出来时是 undetermined——这条消息既没有执行也没有回答
+export type MessageIntent = 'action' | 'ask' | 'undetermined'
 
 /**
  * SSE 事件的元数据（agent 过程事件）
  * 小写 snake_case 键（后端手工 map 序列化，JSON 惯例）
  */
 // TimelineEventMeta 是会话时间线事件消息（kind=event）的 metadata 载荷：
-// 按 kind 分族消费（reasoning/step/tool_call/tool_result/task_status/finding/steering），
-// 各卡片只读自己族的字段。
+// 按 kind 分族消费（reasoning/step/tool_call/tool_result/task_status/finding/steering/announcement/notice/
+// discussion），各卡片只读自己族的字段。
 export interface TimelineEventMeta {
   kind: 'reasoning' | 'step' | 'tool_call' | 'tool_result' | 'task_status' | 'finding' | 'steering' | string
   status: string // task_status：任务生命周期状态（dispatched/completed/aborted/failed/paused/resumed）
@@ -38,18 +33,52 @@ export interface TimelineEventMeta {
   target: string // finding：目标定位（URL/路径等）
   text: string // reasoning 的推理文字（已知协议在后端解析边界转人读叙述；原文在 模型调用页按调用可查）
   thinking: string // reasoning/step：这一轮最后一步 / 这一步的模型扩展思考（折叠区展示）
-  agent_name: string // 产出该事件的 agent 名（planner/executor/evaluator/monitor；聊天助手为 assistant）
+  agent_name: string // 产出该事件的 agent 名（planner/executor/evaluator/monitor；助手为 assistant）
   round_id?: string // reasoning/step/tool_call/tool_result：所属的轮（一次 agent 运行）的标识，同一轮的终稿、步与工具事件相同；标识上线之前的事件没有
   step_id?: string // step/tool_call/tool_result：所属的一步（模型想一步、为此调工具）的标识，一步的思考与它调起的工具相同；循环之外执行的调用与标识上线之前的事件没有
   in_tokens: number // reasoning：本轮 LLM 输入 token 累计
   out_tokens: number // reasoning：本轮 LLM 输出 token 累计
   latency_ms: number // reasoning：本轮墙钟耗时(ms)
-  op: string // steering：引导操作（goal_adjusted/goal_appended/action_assigned/action_rejected/approval_approved/approval_rejected/constraints_updated），正文是实际写入的内容
-  withdrawn: number // steering/goal_*：撤回的未开始规划动作数
+  op: string // steering：引导操作（goal_adjusted/goal_appended/action_assigned/action_rejected/review_requested/approval_approved/approval_rejected/constraints_updated），正文是实际写入的内容
+  refs?: WorkItemRef[] // user 消息 / discussion：引用的工作项（探索图节点与引用那一刻的标题），点开到图上的那个节点
+  subject?: RoundSubject // reasoning：这一轮结论归属的工作项（执行者的动作、评估者验证的假设）；对着整张图的轮（规划、巡查）没有
+  withdrawn?: number | boolean // steering 为撤回动作数，discussion 为撤回状态
+  actor?: string
+  mentions?: string[] // user 消息：点名（成员代码，all = 所有人）；问助手且没点名的只有 assistant；discussion / speech：点名；reasoning：回应里点到的
+  ask_only?: boolean // user 消息：这条的用途是问助手——不是指令，即使点到了工作成员
+  intent?: MessageIntent // user 消息：自动识别的结论（判出来之前消息已经在时间线上，结论到了更新同一条消息）
+  reply_to?: number // discussion / assistant / reasoning：回应的那条消息的序号（公开讨论的回复、被点名之后工作成员的回应轮、助手在讨论里的回答）
+  target_seq?: number
+  version?: number
+  ask?: AskState // discussion 且 role=assistant：工作成员的一条求答，正等着群里的回应；状态会更新同一条消息
+  message_seq?: number // steering/goal_appended、action_assigned、review_requested：这几步来自群里的哪条消息（时间线上回到它的入口）
   action_id: string // steering/action_*：被指派或否决的动作
   approval_id: string // approval：审批 ID（状态按它现取）；steering/approval_*：被决定的审批
   rule_code: string // approval / steering/approval_*：引用的审批规则编号
   veto_action?: boolean // steering/approval_rejected：人驳回时连动作一起否决了
+}
+
+// 一条求答的处境（后端 conversation.Speech 镜像）：waiting 还在等回应；closed 已结束，怎么结束的写在 outcome
+// （answered 有人回应 / unanswered 等到时限没人回应 / abandoned 求答的一方没等到就中断了）。
+export interface AskState {
+  state: 'waiting' | 'closed'
+  outcome?: 'answered' | 'unanswered' | 'abandoned'
+  closed_at?: string
+}
+
+// 消息引用的工作项（后端 framework/workgroup.Ref 镜像）：探索图上的一个节点与引用那一刻的主文本。
+// 正文仍然自包含，引用是为了追溯与阅读。
+export interface WorkItemRef {
+  node_id: string
+  kind: string // objective / action / observation / result
+  title: string
+}
+
+// 一轮结论归属的工作项：执行者的一轮属于它在做的动作，评估者的一轮属于它在验证的假设。
+export interface RoundSubject {
+  kind: string // action / hypothesis
+  id: string
+  title?: string
 }
 
 /**
@@ -83,12 +112,13 @@ export interface Message {
 export interface Conversation {
   id: string
   title: string
-  task_id: string // 关联 task.id（纯聊天为空）——会话菜单据此跳转任务详情
-  run_status?: string // 派生的真实运行态（active/completed/aborted；纯聊天无此键）——列表显示用此
+  task_id: string // 关联 task.id（普通会话为空）——会话菜单据此跳转任务详情
+  run_status?: string // 派生的真实运行态（active/completed/aborted；普通会话无此键）——列表显示用此
   run_paused?: boolean // active 的暂停子态——侧栏呼吸点据此停闪（暂停不在烧 token）
   finding_count?: number // 本会话关联 task 已挖到的发现数——会话列表行尾的发现数徽标
   pending_approvals?: number // 关联任务等人处理的审批数——会话列表行的「待批准 N」
-  source?: string // 派生的下发来源（direct 人工下发 / proxy 代理捕获；纯聊天归 direct）——双 tab 分流
+  source?: string // 派生的下发来源（direct 人工下发 / proxy 代理捕获；普通会话归 direct）——双 tab 分流
+  scenario?: string | null // 这份会话选定的场景 code（'' = 明确选了无场景）：助手按它带着场景背景，从这里建的任务也用它；null / 缺 = 从没选过，跟随缺省场景。绑定任务后以任务建时的快照为准，不再变。只有会话详情带
   created_at: string
   updated_at: string
 }
@@ -354,7 +384,7 @@ export const CALL_ROLES = [
   'monitor',
   'compaction',
   'distill',
-  'chat',
+  'assistant',
 ] as const
 
 export const ROLE_DEFAULT = 'default'
@@ -584,7 +614,7 @@ export interface ModelCallSummary {
   finish_reason: string
   error_message: string
   error_kind: string
-  role: string // 调用者角色：planner / executor / evaluator / monitor，以及不在认知循环里的 chat / compaction / distill
+  role: string // 调用者角色：planner / executor / evaluator / monitor / assistant（助手的回答、意图分类与会话标题），以及不在认知循环里的 compaction / distill
   created_at: string
 }
 // ModelCallDetail 是点击钻取的完整行（messages/result 为后端 inline jsonb，结构不定 → unknown）。

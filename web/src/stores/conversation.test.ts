@@ -94,7 +94,7 @@ describe('conversation store', () => {
     expect(useConversationStore.getState().liveStreams).toEqual({})
   })
 
-  it('assistant 完整消息清聊天道', () => {
+  it('assistant 完整消息清助手的那一道', () => {
     const s = useConversationStore.getState()
     s.appendLiveDelta('回答', undefined)
     s.appendLiveDelta('思考', 'planner')
@@ -190,5 +190,140 @@ describe('conversation store', () => {
       metadata: { kind: 'task_status', status: 'dispatched' } as TimelineEventMeta,
     })
     expect(useConversationStore.getState().liveStreams).toEqual({ planner: { thinking: '', text: '规划中' } })
+  })
+})
+
+
+it('撤回通知与讨论原文乱序，回放也不能恢复已撤回的正文', () => {
+  const store = useConversationStore.getState()
+  const original = { seq:1,role:'user',kind:'event',conversation_id:'c',content:'讨论原文',created_at:'',metadata:{kind:'discussion'} } as import('@/api/types').Message
+  const notice = { ...original, seq:2, content:'', metadata:{kind:'withdrawal',target_seq:1} } as import('@/api/types').Message
+  for (const batch of [[notice,original], [original,notice]]) {
+    store.reset()
+    for (const m of [...batch,original]) store.ingest(m)
+    const { messages, lastSeq } = useConversationStore.getState()
+    expect(messages).toHaveLength(1)
+    expect(messages[0].content).toBe('')
+    expect(messages[0].metadata?.withdrawn).toBe(true)
+    expect(lastSeq).toBe(2)
+  }
+})
+
+
+it('同一成员不同轮次的流式正文独立，终稿只清掉自己的气泡', () => {
+  const store = useConversationStore.getState()
+  store.reset()
+  store.appendLiveDelta('第一份', 'member', 'text', 'one')
+  store.appendLiveDelta('第二份', 'member', 'text', 'two')
+  const final = reasoningFinal(1, 'member')
+  final.metadata!.round_id = 'two'
+  store.ingest(final)
+  expect(useConversationStore.getState().liveStreams).toEqual({ 'member:one': { thinking: '', text: '第一份' } })
+})
+
+
+it('先收到撤回回执再收到撤回通知，序号推进，嵌套回复保留关联但不保留提及', () => {
+  const store = useConversationStore.getState()
+  store.reset()
+  const meta = { kind: 'discussion', actor: 'reader', reply_to: 1, mentions: ['assistant'] } as TimelineEventMeta
+  const m: Message = { ...msg(2), role: 'user', content: '原文', metadata: meta }
+  store.ingest(m)
+  store.ingest({ ...m, content: '', metadata: { ...meta, withdrawn: true } })
+  store.ingest({ ...msg(4), metadata: { kind: 'withdrawal', target_seq: 2 } as TimelineEventMeta })
+  store.ingest(m)
+  const state = useConversationStore.getState()
+  expect(state.lastSeq).toBe(4)
+  expect(state.seqSet.has(4)).toBe(true)
+  expect(state.messages).toHaveLength(1)
+  expect(state.messages[0]).toMatchObject({ content: '', metadata: { withdrawn: true, mentions: [], reply_to: 1 } })
+})
+
+
+it('长历史按会话一次加载并去重，撤回正文在首次渲染前即清除', () => {
+  const store = useConversationStore.getState()
+  store.reset()
+  const batch = Array.from({ length: 5000 }, (_, i) => msg(i + 1))
+  batch[0] = { ...msg(1), role: 'user', content: '不可回显', metadata: { kind: 'discussion' } as TimelineEventMeta }
+  const updates: number[] = []
+  const stop = useConversationStore.subscribe(state => updates.push(state.messages.length))
+  try {
+    store.ingestHistory('c1', [
+      ...batch.reverse(), msg(33), { ...msg(6000), conversation_id: 'c2' },
+      { ...msg(5001), metadata: { kind: 'withdrawal', target_seq: 1 } as TimelineEventMeta },
+    ])
+  } finally { stop() }
+  const state = useConversationStore.getState()
+  expect(updates).toEqual([5000])
+  expect(state.messages[0]).toMatchObject({ seq: 1, content: '', metadata: { withdrawn: true } })
+  expect(state.lastSeq).toBe(5001)
+  expect(state.seqSet.size).toBe(5001)
+})
+
+it('公告不会冒充助手的回答', () => {
+  const store = useConversationStore.getState()
+  store.reset()
+  store.beginAwaitingReply()
+  store.ingest({ ...msg(1), metadata: { kind: 'announcement' } as TimelineEventMeta })
+  expect(useConversationStore.getState().awaitingReply).toBe(true)
+  store.disconnect()
+})
+
+// 系统的提示是对这条消息的交代（没能回答、没能写入）：它到了，「正在思考」的占位就该退场——不会有回答来了。
+// 它不是任何成员的发言，谁的流式气泡都不清。
+it('系统的提示到了，等待回应的占位退场', () => {
+  const store = useConversationStore.getState()
+  store.reset()
+  store.beginAwaitingReply()
+  store.appendLiveDelta('规划', 'planner', 'text', 'r1')
+  store.ingest({ ...msg(1), metadata: { kind: 'notice' } as TimelineEventMeta })
+  expect(useConversationStore.getState().awaitingReply).toBe(false)
+  expect(useConversationStore.getState().liveOrder).toEqual(['planner:r1'])
+})
+
+
+it('新建会话时等待提示只跟随原会话，切到空白会话也不会串群', () => {
+  const store = useConversationStore.getState()
+  store.beginAwaitingReply('first')
+  store.reset('first')
+  expect(useConversationStore.getState().awaitingReply).toBe(true)
+  store.reset('second')
+  expect(useConversationStore.getState().awaitingReply).toBe(false)
+})
+
+describe('求答的处境更新同一条消息', () => {
+  beforeEach(() => useConversationStore.getState().reset())
+
+  const ask = (state: string, outcome?: string): Message => ({
+    ...msg(7),
+    content: '换不换入口？',
+    metadata: { kind: 'discussion', agent_name: 'executor', ask: outcome ? { state, outcome } : { state } } as TimelineEventMeta,
+  })
+
+  it('等待回应 → 已回应：后到的版本替换原消息，不多出一条', () => {
+    const s = useConversationStore.getState()
+    s.ingest(ask('waiting'))
+    s.ingest(ask('closed', 'answered'))
+    const state = useConversationStore.getState()
+    expect(state.messages).toHaveLength(1)
+    expect(state.messages[0].metadata?.ask).toEqual({ state: 'closed', outcome: 'answered' })
+    expect(state.lastSeq).toBe(7)
+  })
+
+  it('不是求答的消息重复到达照旧忽略', () => {
+    const s = useConversationStore.getState()
+    s.ingest(msg(1))
+    s.ingest({ ...msg(1), content: '改过的正文' })
+    expect(useConversationStore.getState().messages[0].content).toBe('')
+  })
+
+  it('自动识别的结论到了：同一条消息换成带结论的版本，不多出一条', () => {
+    const s = useConversationStore.getState()
+    const user = (intent?: 'ask'): Message =>
+      ({ ...msg(3), role: 'user', content: '现在进度如何', metadata: intent ? { actor: 'admin', intent } : { actor: 'admin' } } as unknown as Message)
+    s.ingest(user())
+    s.ingest(user('ask'))
+    const state = useConversationStore.getState()
+    expect(state.messages).toHaveLength(1)
+    expect(state.messages[0].metadata?.intent).toBe('ask')
   })
 })

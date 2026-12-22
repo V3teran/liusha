@@ -220,6 +220,21 @@ func TestPlannerSystemPrompt_AppendScenarioAndConstraints(t *testing.T) {
 	if _, err := failing.buildPlannerSystemPrompt(ctx, nil); err == nil {
 		t.Errorf("读不到约束时不应组装出系统提示（宁可这一轮不规划）")
 	}
+
+	// 群公告拼在约束块之后，与场景、约束各成一块；没有公告时不加。
+	withNotice := NewEngine(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block).
+		WithConstraints(func(context.Context) (string, error) { return constraints, nil }).
+		WithAnnouncement(func(context.Context) (string, error) { return "所有报告使用中文。", nil })
+	notice := "<announcement>\n所有报告使用中文。\n</announcement>"
+	if got := prompt(withNotice); got != prompt(withBoth)+"\n\n"+notice {
+		t.Errorf("群公告应拼在约束块之后:\n%s", got)
+	}
+	without := NewEngine(nil, zerolog.Nop()).WithCharter("章程").WithScenario(block).
+		WithConstraints(func(context.Context) (string, error) { return constraints, nil }).
+		WithAnnouncement(func(context.Context) (string, error) { return "", nil })
+	if got := prompt(without); got != prompt(withBoth) {
+		t.Errorf("没有公告时不应留下空段:\n%s", got)
+	}
 }
 
 // 已证伪假设渲染时带上评估者的理由；没有理由（机器判出）时只有原因说明。

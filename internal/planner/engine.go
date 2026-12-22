@@ -44,9 +44,11 @@ type Engine struct {
 	charter     string            // 角色章程（生效值：出厂叠加用户自定义）
 	scenario    string            // 任务场景块（scenario.Render；空 = 无场景）
 	constraints constraint.Source // 约束块（每轮现取；nil = 无约束）
-	role        llm.CallRole      // 本角色的模型池键（固定为 planner）
-	narrator    reasoning.Tap     // 讲述者（认知循环注入；nil = 不讲述）
-	maxIt       int               // ReAct 迭代上限（agent.max_iterations；0=不设限）
+	// announcement 是群公告的来源（每轮现取；nil = 没有工作群）：拼在约束块之后。
+	announcement agentbase.AnnouncementSource
+	role         llm.CallRole  // 本角色的模型池键（固定为 planner）
+	narrator     reasoning.Tap // 讲述者（认知循环注入；nil = 不讲述）
+	maxIt        int           // ReAct 迭代上限（agent.max_iterations；0=不设限）
 	// contextRatio 是上下文历史预算占 provider.context_window 的比例（系统配置
 	// compaction 组，任务开始时快照；0=压缩器内置兜底预算）。
 	contextRatio          float64
@@ -67,7 +69,7 @@ type Engine struct {
 	// 声明用到的知识只认它们——模型照抄检索结果里的编号才作数，凭记忆写的不算。
 	searchedKnowledge map[string]bool
 
-	// toolWrap 是共享拦截链包装器（conductor 注入 reg.WrapTool；nil=不包装），只包装
+	// toolWrap 是共享拦截链包装器（coordinator 注入 reg.WrapTool；nil=不包装），只包装
 	// 引擎自有的图读工具——它们与 executor 工具同一执行面，遥测/时间线无盲区。
 	toolWrap func(registry.Tool) registry.Tool
 }
@@ -81,7 +83,7 @@ type AgentBrief struct {
 	Description string
 }
 
-// WithAgentRoster 注入四 Agent 名册（conductor 装配时从 DB 配置取；空=不渲染该节）。
+// WithAgentRoster 注入四 Agent 名册（coordinator 装配时从 DB 配置取；空=不渲染该节）。
 func (e *Engine) WithAgentRoster(roster []AgentBrief) *Engine {
 	e.roster = roster
 	return e
@@ -91,7 +93,7 @@ func (e *Engine) WithAgentRoster(roster []AgentBrief) *Engine {
 func NewEngine(router *llm.Router, logger zerolog.Logger) *Engine {
 	return &Engine{
 		router: router,
-		role:   llm.RolePlanner,
+		role:   llm.CallPlanner,
 		logger: logger.With().Str("component", "planner_engine").Logger(),
 	}
 }
@@ -111,6 +113,12 @@ func (e *Engine) WithScenario(block string) *Engine {
 // WithConstraints 注入约束块的来源：每轮规划开始时现取，拼在系统提示词末尾（场景块之后）。
 func (e *Engine) WithConstraints(src constraint.Source) *Engine {
 	e.constraints = src
+	return e
+}
+
+// WithAnnouncement 注入群公告的来源：每轮规划开始时现取，拼在系统提示词的约束块之后。
+func (e *Engine) WithAnnouncement(src agentbase.AnnouncementSource) *Engine {
+	e.announcement = src
 	return e
 }
 
@@ -157,7 +165,7 @@ func (e *Engine) WithNarrator(tap reasoning.Tap) *Engine {
 	return e
 }
 
-// WithToolWrapper 注入共享拦截链包装器（conductor 传 reg.WrapTool；nil=不包装）。
+// WithToolWrapper 注入共享拦截链包装器（coordinator 传 reg.WrapTool；nil=不包装）。
 func (e *Engine) WithToolWrapper(fn func(registry.Tool) registry.Tool) *Engine {
 	e.toolWrap = fn
 	return e
@@ -1003,11 +1011,12 @@ func (e *Engine) buildPlanningPrompt(ctx *PlanningContext) string {
 // 工具定义交给模型，不另列目录。
 func (e *Engine) buildPlannerSystemPrompt(ctx context.Context, rejected []approval.Request) (string, error) {
 	return agentbase.SystemPrompt{
-		Charter:     e.charter,
-		Contract:    plannercontract.Text,
-		Scenario:    e.scenario,
-		Constraints: e.constraints,
-		Rejected:    rejected,
+		Charter:      e.charter,
+		Contract:     plannercontract.Text,
+		Scenario:     e.scenario,
+		Constraints:  e.constraints,
+		Announcement: e.announcement,
+		Rejected:     rejected,
 	}.Build(ctx)
 }
 

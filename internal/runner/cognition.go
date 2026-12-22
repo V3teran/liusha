@@ -6,10 +6,11 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/V3teran/liusha/internal/agentbase"
 	"github.com/V3teran/liusha/internal/approval"
-	"github.com/V3teran/liusha/internal/conductor"
 	"github.com/V3teran/liusha/internal/config"
 	"github.com/V3teran/liusha/internal/constraint"
+	"github.com/V3teran/liusha/internal/coordinator"
 	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/evaluator"
 	"github.com/V3teran/liusha/internal/explorationgraph"
@@ -27,13 +28,13 @@ import (
 )
 
 // runCognition 装配本次部署的领域扩展（工具集、http 复现通道、漏洞台账交付管道）并驱动领域中立
-// 的认知循环。核心循环（internal/conductor）不依赖任何渗透测试/Web 领域包，扩展统一在此注入。
+// 的认知循环。核心循环（internal/coordinator）不依赖任何渗透测试/Web 领域包，扩展统一在此注入。
 func (h *Handler) runCognition(
 	ctx context.Context,
 	taskLogger zerolog.Logger,
 	tk task.Task, agentRunID string, runSeq int64, host, conversationID string,
 	sb sandbox.Client, installed sandbox.Inventory,
-) (conductor.Ruling, error) {
+) (coordinator.Ruling, error) {
 	limits := h.runLimits(ctx, taskLogger)
 	comp, rt := limits.Compaction, limits.Runtime
 	webSearch := h.searcher(ctx, taskLogger, search.TargetWeb)
@@ -58,34 +59,16 @@ func (h *Handler) runCognition(
 		portStart, portCount = 0, 0
 	}
 
+	// 工具装配的依赖分两层：与沙盒无关的（知识库、公开检索、调用记录、流量记录）在 baseToolDeps，
+	// 回应轮（只读、不开沙盒）也用得着；执行面的（凭证、命令、浏览器、发请求）随这一轮的沙盒与出口而来。
+	base := h.baseToolDeps(ctx, taskLogger, tk, rt)
+	base.AgentRunID, base.Host, base.Creds, base.RunSeq = agentRunID, host, h.Creds, runSeq
+	base.ProxyStore, base.AgentStore = h.ProxyStore, h.AgentStore
+	base.Sandbox, base.Egress = sb, egress
+	base.ListenerPortStart, base.ListenerPortCount, base.CallbackHost = portStart, portCount, installed.Listener.CallbackHost
 	buildTools := func(skillsView skill.Reader, names []string) []registry.Tool {
-		return tools.BuildTools(tools.Deps{
-			TaskID:                 tk.ID,
-			AssignmentID:           tk.AssignmentID,
-			AgentRunID:             agentRunID,
-			Host:                   host,
-			Logger:                 taskLogger,
-			Tasks:                  h.Tasks,
-			Corpus:                 h.Corpus,
-			CorpusScope:            corpusScope(tk),
-			WebSearch:              webSearch,
-			CodeSearch:             codeSearch,
-			WebFetch:               h.WebFetch,
-			Invocations:            invocationReader(h.ToolCalls),
-			Graph:                  graphReader(h.Graph),
-			ProxyStore:             h.ProxyStore,
-			AgentStore:             h.AgentStore,
-			Creds:                  h.Creds,
-			Sandbox:                sb,
-			Egress:                 egress,
-			Skills:                 skillsView,
-			RunSeq:                 runSeq,
-			StepToolTimeoutSeconds: rt.StepToolTimeoutSeconds,
-			OutputWindowBytes:      rt.ToolOutputWindowBytes,
-			ListenerPortStart:      portStart,
-			ListenerPortCount:      portCount,
-			CallbackHost:           installed.Listener.CallbackHost,
-		}, names)
+		base.Skills = skillsView
+		return tools.BuildTools(base, names)
 	}
 
 	claimSink := finding.NewClaimSink(h.Findings, agentRunID).
@@ -98,7 +81,7 @@ func (h *Handler) runCognition(
 		})
 	if conversationID != "" {
 		claimSink = claimSink.WithObserver(func(octx context.Context, f finding.Finding) {
-			conductor.EmitTimelineEvent(octx, h.Conversations, h.EventPublisher, taskLogger, conversationID, map[string]any{
+			coordinator.EmitTimelineEvent(octx, h.Conversations, h.EventPublisher, taskLogger, conversationID, map[string]any{
 				"kind":       "finding",
 				"agent_name": "evaluator",
 				"summary":    f.Summary,
@@ -109,10 +92,11 @@ func (h *Handler) runCognition(
 		})
 	}
 
-	return conductor.Run(ctx, &conductor.Deps{
+	return coordinator.Run(ctx, &coordinator.Deps{
 		AgentRunID:    agentRunID,
 		Scenario:      scenarioBlock(tk),
 		Constraints:   h.constraintSource(tk),
+		Announcement:  h.announcementSource(conversationID),
 		ApprovalRules: h.approvalRuleSource(tk),
 		Graph:         h.Graph,
 		EventBus:      h.EventBus,
@@ -127,7 +111,8 @@ func (h *Handler) runCognition(
 			return tools.FunctionAvailability(installed, searchConnected, name) == tools.Available
 		},
 		CLIAvailable: func(name string) bool { return tools.CLIAvailability(installed, name) == tools.Available },
-		Repro:        repro.NewRegistry(httprepro.Kind{}),
+
+		Repro: repro.NewRegistry(httprepro.Kind{}),
 		Replayers: map[string]evaluator.Replayer{
 			httprepro.Name: httprepro.NewReplayer(egress).WithCredentials(h.Creds, host),
 		},
@@ -143,13 +128,13 @@ func (h *Handler) runCognition(
 		MonitorInterval:         time.Duration(h.RunnerCfg.MonitorIntervalSeconds) * time.Second,
 		StepLLMTimeout:          time.Duration(rt.StepLLMTimeoutSeconds) * time.Second,
 
-		ContextRatios: conductor.ContextRatios{
+		ContextRatios: coordinator.ContextRatios{
 			Planner:   comp.PlannerContextRatio,
 			Executor:  comp.ExecutorContextRatio,
 			Evaluator: comp.EvaluatorContextRatio,
 			Monitor:   comp.MonitorContextRatio,
 		},
-		ToolLimits: conductor.ToolLimits{
+		ToolLimits: coordinator.ToolLimits{
 			StepToolTimeoutSeconds: rt.StepToolTimeoutSeconds,
 			ToolOutputWindowBytes:  rt.ToolOutputWindowBytes,
 		},
@@ -159,7 +144,33 @@ func (h *Handler) runCognition(
 
 		Conversations:  h.Conversations,
 		EventPublisher: h.EventPublisher,
+
+		// 工作群：成员在群里求答时把回应排进队列、最多等多久；接口层改了任务这一轮立刻知道
+		Respond: h.RespondQueue,
+		AskWait: time.Duration(h.RunnerCfg.AskWaitSeconds) * time.Second,
+		Wakes:   h.Wakes,
 	}, tk.ID, conversationID)
+}
+
+// baseToolDeps 是与沙盒无关的那部分工具装配依赖：任务、知识库、公开检索与网页取回、调用记录、
+// 流量记录。命令、浏览器、发请求、读写凭证这些依赖沙盒与出口的工具，由调用方按自己那一轮的沙盒
+// 补上（runCognition）；回应轮不开沙盒，只用这一部分里只读的那几个工具。
+func (h *Handler) baseToolDeps(ctx context.Context, logger zerolog.Logger, tk task.Task, rt config.RuntimeConfig) tools.Deps {
+	return tools.Deps{
+		TaskID:                 tk.ID,
+		AssignmentID:           tk.AssignmentID,
+		Logger:                 logger,
+		Tasks:                  h.Tasks,
+		Corpus:                 h.Corpus,
+		CorpusScope:            corpusScope(tk),
+		WebSearch:              h.searcher(ctx, logger, search.TargetWeb),
+		CodeSearch:             h.searcher(ctx, logger, search.TargetCode),
+		WebFetch:               h.WebFetch,
+		Invocations:            invocationReader(h.ToolCalls),
+		Graph:                  graphReader(h.Graph),
+		StepToolTimeoutSeconds: rt.StepToolTimeoutSeconds,
+		OutputWindowBytes:      rt.ToolOutputWindowBytes,
+	}
 }
 
 // searcher 按「工具」页当下的接入配置装配本轮检索 t 的检索链。没有启用的服务（或读配置失败）时
@@ -196,6 +207,18 @@ func (h *Handler) constraintSource(tk task.Task) constraint.Source {
 	}
 }
 
+// announcementSource 是任务所在工作群的公告来源，每次组装系统提示词时现取——群主在任务运行中
+// 改了公告，从下一次推理起生效。任务没有工作群（纯后台扫描、会话已删除）时没有公告。
+func (h *Handler) announcementSource(conversationID string) agentbase.AnnouncementSource {
+	if conversationID == "" {
+		return nil
+	}
+	return func(ctx context.Context) (string, error) {
+		content, _, err := h.Conversations.CurrentAnnouncement(ctx, conversationID)
+		return content, err
+	}
+}
+
 // approvalRuleSource 是适用于任务的审批规则来源：按任务的场景快照挑出适用的规则（三级缓存，
 // 每次执行开始时现取）。
 func (h *Handler) approvalRuleSource(tk task.Task) approval.RuleSource {
@@ -225,7 +248,7 @@ func scenarioBlock(tk task.Task) string {
 // 下面三个把可能缺位的存储交给接口字段：缺位时交出 nil 接口。nil 指针装进接口并不是 nil，下游
 // 「没装配就不用」的判断会失效，到调用时才崩。
 
-func toolCallLog(s *toolinvocation.Store) conductor.ToolCallLog {
+func toolCallLog(s *toolinvocation.Store) coordinator.ToolCallLog {
 	if s == nil {
 		return nil
 	}

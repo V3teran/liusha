@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/V3teran/liusha/internal/agentrun"
-	"github.com/V3teran/liusha/internal/conductor"
+	"github.com/V3teran/liusha/internal/coordinator"
 	"github.com/V3teran/liusha/internal/dbtest"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/sandbox"
@@ -40,7 +40,7 @@ func (q *recordingQueue) enqueued() []string {
 }
 
 // 收敛之后依据作废（目标被改写、又有了待执行动作）：任务保持进行中，收尾当场交接下一轮，
-// 不等守夜者巡检；暂停中的任务不交接，等用户继续。
+// 不等运行恢复器巡检；暂停中的任务不交接，等用户继续。
 func TestStaleConvergence_HandsOverNextRun(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.NewPgPool(t)
@@ -50,13 +50,13 @@ func TestStaleConvergence_HandsOverNextRun(t *testing.T) {
 	h := &Handler{AgentRuns: runs, Tasks: tasks, Sandboxes: fixedSandbox(&recordingSandbox{}), Creds: &reclaimRecorder{}, RunQueue: queue, Logger: zerolog.Nop()}
 	// 收敛依据的是改写之前的目标版本：落 completed 时依据作废
 	graph := explorationgraph.NewStore(pool)
-	h.runLoop = func(ctx context.Context, _ zerolog.Logger, tk task.Task, _ string, _ int64, _, _ string, _ sandbox.Client, _ sandbox.Inventory) (conductor.Ruling, error) {
+	h.runLoop = func(ctx context.Context, _ zerolog.Logger, tk task.Task, _ string, _ int64, _, _ string, _ sandbox.Client, _ sandbox.Inventory) (coordinator.Ruling, error) {
 		basis, err := graph.GoalBasis(ctx, tk.ID)
 		if err != nil {
-			return conductor.Ruling{}, err
+			return coordinator.Ruling{}, err
 		}
 		basis.Version++
-		return conductor.Ruling{RulingKind: conductor.RulingConverged, GoalBasis: basis}, nil
+		return coordinator.Ruling{RulingKind: coordinator.RulingConverged, GoalBasis: basis}, nil
 	}
 	startedRun := func(t *testing.T) (task.Task, string) {
 		t.Helper()

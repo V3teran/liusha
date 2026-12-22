@@ -7,7 +7,7 @@ import { useScopeLabel } from './useScopeLabel'
  * 可一键清除回到全部。与筛选控件同高、同一圆角描边，作为筛选栏的一员而不是另起一行。
  */
 export function ScopeChip({ scope, onClear }: { scope: Scope; onClear: () => void }) {
-  const label = useScopeLabel(scope) ?? (scope.kind === 'task' ? '任务：…' : '对话：…')
+  const label = useScopeLabel(scope) ?? (scope.kind === 'task' ? '任务：…' : '会话：…')
   return (
     <span className="inline-flex h-9 max-w-full items-center gap-1.5 rounded-lg border border-border-strong bg-surface-2 pl-3 pr-1 text-sm text-text">
       <span className="min-w-0 truncate" title={label}>

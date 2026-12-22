@@ -171,7 +171,7 @@ func (discardLogger) Error(_ ...interface{}) {}
 func (discardLogger) Fatal(_ ...interface{}) {}
 
 // 每个 run 入队都不重试、且没有 30 分钟的任务时限：asynq 未设时限时缺省 30 分钟就取消
-// 处理函数，曾让守夜者重投的 run、代理捕获的任务跑满 30 分钟即被终止（只有首次下发
+// 处理函数，曾让运行恢复器重投的 run、代理捕获的任务跑满 30 分钟即被终止（只有首次下发
 // 设了时限）。run 的墙钟上限只由处理函数按 runner.agent_run_timeout_seconds 执行。
 func TestClient_Enqueue_RunHasNoRetryAndNoQueueDeadline(t *testing.T) {
 	c, mr := newTestClient(t)
@@ -193,7 +193,7 @@ func TestClient_Enqueue_RunHasNoRetryAndNoQueueDeadline(t *testing.T) {
 	}
 }
 
-// RunQueued 区分「队列层还会执行」与「再也不会被执行」：守夜者据此回收孤儿 pending run——
+// RunQueued 区分「队列层还会执行」与「再也不会被执行」：运行恢复器据此回收孤儿 pending run——
 // 入队后 Redis 数据丢失、或处理中进程被硬杀后任务被归档（不重试），run 行会永远停在 pending。
 func TestClient_RunQueued(t *testing.T) {
 	c, mr := newTestClient(t)
@@ -222,6 +222,6 @@ func TestClient_RunQueued(t *testing.T) {
 
 	mr.Close()
 	if _, err := c.RunQueued("run-q"); err == nil {
-		t.Error("Redis 不可达时应返回错误，不得当作「不在队列」——否则守夜者会误收正常排队的 run")
+		t.Error("Redis 不可达时应返回错误，不得当作「不在队列」——否则运行恢复器会误收正常排队的 run")
 	}
 }

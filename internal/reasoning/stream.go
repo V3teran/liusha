@@ -1,23 +1,24 @@
 // Package reasoning 聚合 agent 输出的流式增量并接入会话时间线：
 //
-//   - 增量按 agent × 通道双桶合批（150ms 窗口）经 convstream 实时广播——不持久化，
+//   - 增量按 agent × 轮次 × 通道双桶合批（150ms 窗口）经 convstream 实时广播——不持久化，
 //     丢帧无害。通道分 two lanes：thinking（模型内部 CoT，先流）与 text
 //     （ReAct thought 正文，后流），前端分两个展示区（思考折叠区 + 正文打字机）；
 //   - Step 一步推理落定（模型写完这一步、执行它调起的工具之前）落 conversation message
 //     （kind=event + metadata{kind:step, agent_name, round_id, step_id, thinking}，正文为消息内容）
-//     并广播：这一步的工具过程事件（见 conductor/timeline.go）带同一个 step_id，时间线据它把
+//     并广播：这一步的工具过程事件（见 coordinator/timeline.go）带同一个 step_id，时间线据它把
 //     「想了什么 → 为此调了哪些工具」排在一起；
 //   - Done 终稿落 conversation message（kind=event + metadata{kind:reasoning,
 //     agent_name, round_id, thinking}）并广播——PG 是断线重连的真相源，前端收到终态即清空
 //     该 agent 的活动气泡。round_id 把终稿与本轮的步、工具过程事件归到一轮。
 //
-// 认知循环四个 agent 并发思考，Stream 按 agent 分桶合批、保序广播；
+// 认知循环四个 agent 并发思考，Stream 按 agent 和轮次分桶合批、保序广播；
 // conversationID 为空（纯后台扫描）时整体 no-op。
 package reasoning
 
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sync"
 	"time"
 
@@ -49,6 +50,23 @@ type Round struct {
 	InTokens  int
 	OutTokens int
 	LatencyMs int64
+	// Subject 是这一轮的结论所归属的那件工作（执行者的一个动作、评估者验证的一条假设）；
+	// 一轮结论对着整张图时没有（规划、巡查）。时间线据它把结论卡连到图上的节点。
+	Subject *Subject
+	// ReplyTo 是这一轮回应的那条消息的序号：被群里点名之后的回应轮才有（见 internal/discussion）。
+	// 时间线据它把回应挂进那条消息的话题，卡上给出回到原消息的入口。
+	ReplyTo int64
+	// Mentions 是回应的结论里点到的成员（成员代码或 all）：回应里写的「@某成员」只标注写给谁看，
+	// 不触发谁去处理。
+	Mentions []string
+}
+
+// Subject 是一轮结论归属的工作项：Kind 与 ID 是探索图上的词汇与节点编号，Title 是节点当时的主文本
+// （时间线上直接可读，不必先点进图里）。
+type Subject struct {
+	Kind  string `json:"kind"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
 }
 
 // Tap 是单个 agent 的输出流出口：它就是那个 agent 每次运行的讲述者（runtime.Narrator：正文与
@@ -93,7 +111,7 @@ func RoundOf(res *runtime.ReActResult) Round {
 
 // Publisher 是增量与终态的实时广播通道（*convstream.Publisher 满足）。
 type Publisher interface {
-	PublishDelta(ctx context.Context, conversationID, agentName, channel, text string) error
+	PublishDelta(ctx context.Context, conversationID, agentName, roundID, channel, text string) error
 	Publish(ctx context.Context, conversationID string, payload []byte) error
 	PublishMessage(ctx context.Context, conversationID string, msg any) error
 }
@@ -107,12 +125,14 @@ type Writer interface {
 const finalWriteTimeout = 5 * time.Second
 
 // laneBuffer 是单个 agent 的待发增量双通道桶。
+type laneID struct{ agent, round string }
+
 type laneBuffer struct {
 	text     string
 	thinking string
 }
 
-// Stream 是会话级的输出流聚合器：按 agent 分桶（桶内双通道），一个后台
+// Stream 是会话级的输出流聚合器：按 agent 和轮次分桶（桶内双通道），一个后台
 // flusher 统一发布。
 type Stream struct {
 	pub            Publisher
@@ -121,8 +141,8 @@ type Stream struct {
 	logger         zerolog.Logger
 
 	mu      sync.Mutex
-	pending map[string]*laneBuffer // agent → 待发增量
-	order   []string               // agent 首次出现序（发布与前端渲染保序）
+	pending map[laneID]*laneBuffer // agent → 待发增量
+	order   []laneID               // agent 首次出现序（发布与前端渲染保序）
 
 	// publishMu 把「取走待发增量 → 发出」作为一个整体排队：合批冲刷与一轮的终态共用这一条
 	// 发布序列。只锁 mu 时，冲刷取走增量、锁外发送的空当里终态可以先发出——前端清掉活动气泡
@@ -139,7 +159,7 @@ func NewStream(pub Publisher, writer Writer, conversationID string, logger zerol
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Stream{
 		pub: pub, writer: writer, conversationID: conversationID, logger: logger,
-		pending: map[string]*laneBuffer{},
+		pending: map[laneID]*laneBuffer{},
 		ctx:     ctx, cancel: cancel, done: make(chan struct{}),
 	}
 	if conversationID == "" {
@@ -174,30 +194,15 @@ func (s *Stream) flushLoop() {
 	}
 }
 
-// lane 返回（必要时创建）agent 的增量桶；首现序登记查 order 本身——
-// flush 清空 pending 不清 order，若查 pending 会让每个合批周期重复追加
-// 同名道，发布时同一帧被放大 N 倍（历史 bug，回归测试锁死）。
-// 调用方持有 s.mu。
-func (s *Stream) lane(agent string) *laneBuffer {
-	buf, ok := s.pending[agent]
-	if !ok {
-		buf = &laneBuffer{}
-		s.pending[agent] = buf
-		if !s.registered(agent) {
-			s.order = append(s.order, agent)
-		}
+// 每个发布窗口只登记一次；窗口关闭时连同顺序一起移走，不积累历史轮次。
+func (s *Stream) lane(id laneID) *laneBuffer {
+	if buf := s.pending[id]; buf != nil {
+		return buf
 	}
+	buf := &laneBuffer{}
+	s.pending[id] = buf
+	s.order = append(s.order, id)
 	return buf
-}
-
-// registered 报告 agent 是否已登记过首现序（调用方持有 s.mu）。
-func (s *Stream) registered(agent string) bool {
-	for _, a := range s.order {
-		if a == agent {
-			return true
-		}
-	}
-	return false
 }
 
 // flush 把当前待发增量按 agent 快照后发布（锁内快照、锁外网络调用）。
@@ -211,7 +216,8 @@ func (s *Stream) flush() {
 		return
 	}
 	snapshot, order := s.pending, s.order
-	s.pending = map[string]*laneBuffer{}
+	s.order = nil
+	s.pending = map[laneID]*laneBuffer{}
 	s.mu.Unlock()
 
 	for _, agent := range order {
@@ -225,14 +231,15 @@ func (s *Stream) flush() {
 
 // publishLane 发布一个 agent 桶的双通道增量（thinking 先、text 后）。
 // 本轮运行收尾时 ctx 已取消，最后一帧发不出去是正常的，不告警。
-func (s *Stream) publishLane(agent string, buf *laneBuffer) {
+func (s *Stream) publishLane(id laneID, buf *laneBuffer) {
+	agent := id.agent
 	if buf.thinking != "" {
-		if err := s.pub.PublishDelta(s.ctx, s.conversationID, agent, convstream.ChannelThinking, buf.thinking); err != nil {
+		if err := s.pub.PublishDelta(s.ctx, s.conversationID, agent, id.round, convstream.ChannelThinking, buf.thinking); err != nil {
 			logx.WarnUnlessCanceled(s.logger, err).Err(err).Str("agent", agent).Msg("思考增量广播失败（丢帧无害）")
 		}
 	}
 	if buf.text != "" {
-		if err := s.pub.PublishDelta(s.ctx, s.conversationID, agent, convstream.ChannelText, buf.text); err != nil {
+		if err := s.pub.PublishDelta(s.ctx, s.conversationID, agent, id.round, convstream.ChannelText, buf.text); err != nil {
 			logx.WarnUnlessCanceled(s.logger, err).Err(err).Str("agent", agent).Msg("正文增量广播失败（丢帧无害）")
 		}
 	}
@@ -245,22 +252,22 @@ type agentTap struct {
 }
 
 // TextDelta 记一段正文增量，等待合批窗口发布。
-func (t agentTap) TextDelta(chunk string) {
+func (t agentTap) TextDelta(ctx context.Context, chunk string) {
 	if chunk == "" || t.s.conversationID == "" {
 		return
 	}
 	t.s.mu.Lock()
-	t.s.lane(t.agent).text += chunk
+	t.s.lane(laneID{t.agent, RoundID(ctx)}).text += chunk
 	t.s.mu.Unlock()
 }
 
 // ThinkingDelta 记一段扩展思考增量，等待合批窗口发布。
-func (t agentTap) ThinkingDelta(chunk string) {
+func (t agentTap) ThinkingDelta(ctx context.Context, chunk string) {
 	if chunk == "" || t.s.conversationID == "" {
 		return
 	}
 	t.s.mu.Lock()
-	t.s.lane(t.agent).thinking += chunk
+	t.s.lane(laneID{t.agent, RoundID(ctx)}).thinking += chunk
 	t.s.mu.Unlock()
 }
 
@@ -293,6 +300,15 @@ func (t agentTap) Done(ctx context.Context, round Round) {
 		"out_tokens": round.OutTokens,
 		"latency_ms": round.LatencyMs,
 	}
+	if round.Subject != nil {
+		fields["subject"] = round.Subject
+	}
+	if round.ReplyTo > 0 {
+		fields["reply_to"] = round.ReplyTo
+	}
+	if len(round.Mentions) > 0 {
+		fields["mentions"] = round.Mentions
+	}
 	t.publishSettled(ctx, "reasoning", round.Summary, fields)
 }
 
@@ -314,11 +330,15 @@ func (t agentTap) publishSettled(ctx context.Context, what, content string, fiel
 	t.s.publishMu.Lock()
 	defer t.s.publishMu.Unlock()
 	t.s.mu.Lock()
-	buf := t.s.pending[t.agent]
-	delete(t.s.pending, t.agent)
+	id := laneID{t.agent, RoundID(ctx)}
+	buf := t.s.pending[id]
+	if buf != nil {
+		delete(t.s.pending, id)
+		t.s.order = slices.DeleteFunc(t.s.order, func(k laneID) bool { return k == id })
+	}
 	t.s.mu.Unlock()
 	if buf != nil {
-		t.s.publishLane(t.agent, buf)
+		t.s.publishLane(id, buf)
 	}
 
 	writeCtx, cancel := context.WithTimeout(context.Background(), finalWriteTimeout)

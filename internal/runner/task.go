@@ -11,8 +11,8 @@ import (
 
 	"github.com/V3teran/liusha/internal/agentrun"
 	"github.com/V3teran/liusha/internal/audit"
-	"github.com/V3teran/liusha/internal/conductor"
 	"github.com/V3teran/liusha/internal/conversation"
+	"github.com/V3teran/liusha/internal/coordinator"
 	"github.com/V3teran/liusha/internal/credential"
 	"github.com/V3teran/liusha/internal/task"
 
@@ -26,9 +26,9 @@ import (
 
 // openSandbox 打开这一轮 run 要用的沙盒：取任务钉的那一台、等它可达、核对协议版本。返回的 sb 为
 // nil 表示本轮不必再往下跑（已经按各自的结局收尾：run 落 error 或 aborted、任务保持进行中，
-// 待守夜者续跑），调用方直接返回 err（通常为 nil）。
+// 待运行恢复器续跑），调用方直接返回 err（通常为 nil）。
 //
-// 每一步的收尾各不相同，理由见各分支：沙盒不可达会自愈（run 落 error、任务保持进行中，守夜者按
+// 每一步的收尾各不相同，理由见各分支：沙盒不可达会自愈（run 落 error、任务保持进行中，运行恢复器按
 // 重投上限重试），配置错误不会自愈（任务以错误结束并说明原因），协议错位必须重建镜像（同样以错误
 // 结束）。
 func (h *Handler) openSandbox(ctx context.Context, taskLogger zerolog.Logger, p worker.Payload, tk task.Task) (sandbox.Client, sandbox.Inventory, error) {
@@ -50,7 +50,7 @@ func (h *Handler) openSandbox(ctx context.Context, taskLogger zerolog.Logger, p 
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		// 等沙盒期间 run 自身到期：与 run 超时同样收尾（run 与任务都落 aborted），不当成停机
-		// 留给守夜者续跑——到期的 run 续跑多少次都会在同一处到期。
+		// 留给运行恢复器续跑——到期的 run 续跑多少次都会在同一处到期。
 		if runErr := h.AgentRuns.SetAborted(writeCtx, runID); runErr != nil {
 			if errors.Is(runErr, agentrun.ErrNotLive) {
 				taskLogger.Info().Msg("本 run 已被回收：超时不写任务行")
@@ -65,15 +65,15 @@ func (h *Handler) openSandbox(ctx context.Context, taskLogger zerolog.Logger, p 
 		if runErr := h.AgentRuns.SetAborted(writeCtx, runID); runErr != nil {
 			taskLogger.Warn().Err(runErr).Msg("中断 run 终态回写失败（由僵尸 run 回收兜底）")
 		}
-		taskLogger.Info().Msg("等待沙盒期间停机：任务保持进行中，由守夜者续跑")
+		taskLogger.Info().Msg("等待沙盒期间停机：任务保持进行中，由运行恢复器续跑")
 		return nil, sandbox.Inventory{}, nil
 	case sandbox.Unavailable(err):
-		// 等满上限仍不可达：run 落 error、任务保持 active。守夜者按出错续跑并计入重投
+		// 等满上限仍不可达：run 落 error、任务保持 active。运行恢复器按出错续跑并计入重投
 		// 上限——沙盒恢复则续跑，持续不可用则任务在上限后落 aborted，不会无限重投。
 		if runErr := h.AgentRuns.SetError(writeCtx, runID); runErr != nil {
 			taskLogger.Warn().Err(runErr).Msg("run 出错终态回写失败（由僵尸 run 回收兜底）")
 		}
-		taskLogger.Warn().Err(err).Dur("waited", sandboxWait).Msg("沙盒不可达：本次 run 出错，任务保持进行中，由守夜者重试")
+		taskLogger.Warn().Err(err).Dur("waited", sandboxWait).Msg("沙盒不可达：本次 run 出错，任务保持进行中，由运行恢复器重试")
 		return nil, sandbox.Inventory{}, nil
 	default:
 		// 沙盒拒绝请求（令牌错误等）：配置问题不会自愈，任务以错误结束并说明原因。
@@ -107,7 +107,7 @@ func (h *Handler) checkProtocol(ctx context.Context, taskLogger zerolog.Logger, 
 // 已被后继 run 接手的旧 run。
 // 所有任务都走同一条链；taskLogger 是 Handle() 在任务作用域派生的 logger
 // （task_id/assignment_id/conv 自动附加），本函数与下游（runCognition →
-// conductor.Deps）全部经它出日志。
+// coordinator.Deps）全部经它出日志。
 func (h *Handler) executeTask(
 	ctx context.Context,
 	p worker.Payload,
@@ -162,21 +162,21 @@ func (h *Handler) executeTask(
 		settleCancel()
 	}
 
-	// 被回收：守夜者判本 run 停摆（或任务暂停、终态）时已把 run 行落定，任务归后继 run。
+	// 被回收：运行恢复器判本 run 停摆（或任务暂停、终态）时已把 run 行落定，任务归后继 run。
 	// 本 run 只退出——不写 run 行与任务行；沙盒任务资源只在任务没有存活的后继 run 时才释放。
 	// 曾有一轮 run 被判停摆并重投之后继续在进程里跑了四十分钟，与四轮后继 run 同时在同一个
 	// 任务上规划。
 	if exit == runExitReclaimed {
 		taskLogger.Info().Bool("sandbox_handed_over", handedOver).
 			Msg("本 run 已被回收：任务由后继 run 接手，收尾不写 run 行与任务行")
-		// 任务已被守夜者终止时（中断达上限），会话身份照常回收；任务还在进行就不动。
+		// 任务已被运行恢复器终止时（中断达上限），会话身份照常回收；任务还在进行就不动。
 		h.reclaimIfEnded(taskLogger, taskID, virtualHost)
 		return nil
 	}
 
 	// 中断（进程停机 / asynq 租约丢失）：任务没有结束，只是本进程不再跑它。run 落
-	// aborted（不计入守夜者的中断上限——那只数 error run），task 保持 active、
-	// 探索图目标保持 open、会话身份不回收；守夜者的「搁浅任务」规则发现活跃任务
+	// aborted（不计入运行恢复器的中断上限——那只数 error run），task 保持 active、
+	// 探索图目标保持 open、会话身份不回收；运行恢复器的「搁浅任务」规则发现活跃任务
 	// 无存活 run 即以新 run 续跑。返回 nil：消息就此了结，不由 asynq 重投。
 	if exit == runExitInterrupted {
 		writeCtx, cancel := terminalCtx(ctx)
@@ -184,11 +184,11 @@ func (h *Handler) executeTask(
 		if runErr := h.AgentRuns.SetAborted(writeCtx, p.AgentRunID); runErr != nil {
 			taskLogger.Warn().Err(runErr).Str("agent_run_id", p.AgentRunID).Msg("中断 run 终态回写失败（由僵尸 run 回收兜底）")
 		}
-		taskLogger.Info().Str("agent_run_id", p.AgentRunID).Msg("runner 停机中断：任务保持进行中，由守夜者续跑")
+		taskLogger.Info().Str("agent_run_id", p.AgentRunID).Msg("runner 停机中断：任务保持进行中，由运行恢复器续跑")
 		return nil
 	}
 
-	// 停驻：图上只剩等人批准的事，本轮运行结束，任务保持进行中（不暂停）。守夜者按同一判定
+	// 停驻：图上只剩等人批准的事，本轮运行结束，任务保持进行中（不暂停）。运行恢复器按同一判定
 	// 不重投（见 recoverStranded），人的决定（批准、驳回、调整目标……）再投递新 run 唤醒它。
 	// 会话身份不回收：续跑的 run 复用同一登录态。
 	if exit == runExitParked {
@@ -228,7 +228,7 @@ func (h *Handler) executeTask(
 		runErr = h.AgentRuns.SetCompleted(doneCtx, p.AgentRunID)
 	}
 	if errors.Is(runErr, agentrun.ErrNotLive) {
-		// 与回收赛跑输了：守夜者在任务行监视察觉之前已落定 run 行、任务归后继 run。
+		// 与回收赛跑输了：运行恢复器在任务状态监视器察觉之前已落定 run 行、任务归后继 run。
 		// 迟到的结论不写任务行（收敛会把后继正在推进的任务落成完成，超时会终止它）。
 		taskLogger.Info().Bool("sandbox_handed_over", handedOver).
 			Msg("本 run 已被回收：迟到的结论不写任务行")
@@ -252,7 +252,7 @@ func (h *Handler) executeTask(
 }
 
 // finishConvergedTask 处理自然收敛（或动作预算用尽）的任务终态、时间线与经验沉淀的投递。
-func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string, report conductor.Ruling) {
+func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string, report coordinator.Ruling) {
 	ending, err := h.completeTask(doneCtx, taskID, report)
 	switch {
 	case errors.Is(err, task.ErrStaleConvergence):
@@ -276,16 +276,16 @@ func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolo
 	}
 }
 
-// handOver 在收敛作废之后当场起下一轮 run，不等守夜者的巡检（至多晚一个巡检周期，还要绕一圈
+// handOver 在收敛作废之后当场起下一轮 run，不等运行恢复器的巡检（至多晚一个巡检周期，还要绕一圈
 // 「搁浅任务」的判定）。暂停中的任务不起，等用户继续。交接是加速，不是唯一出路：读不到任务、
-// 投递失败、进程在这之前退出，守夜者的搁浅任务规则照样会重投，所以失败只记日志。
+// 投递失败、进程在这之前退出，运行恢复器的搁浅任务规则照样会重投，所以失败只记日志。
 func (h *Handler) handOver(ctx context.Context, taskLogger zerolog.Logger, taskID, conversationID string) {
 	if h.RunQueue == nil {
 		return
 	}
 	tk, err := h.Tasks.GetByID(ctx, taskID)
 	if err != nil {
-		taskLogger.Warn().Err(err).Msg("读取任务失败，下一轮交给守夜者重投")
+		taskLogger.Warn().Err(err).Msg("读取任务失败，下一轮交给运行恢复器重投")
 		return
 	}
 	if tk.Paused || tk.Status != task.StatusActive {
@@ -296,7 +296,7 @@ func (h *Handler) handOver(ctx context.Context, taskLogger zerolog.Logger, taskI
 	case errors.Is(err, agentrun.ErrLiveRunExists):
 		taskLogger.Info().Msg("任务已有存活 run（继续或续接先起了），不再交接")
 	case err != nil:
-		taskLogger.Warn().Err(err).Msg("交接下一轮失败，交给守夜者重投")
+		taskLogger.Warn().Err(err).Msg("交接下一轮失败，交给运行恢复器重投")
 	default:
 		taskLogger.Info().Str("new_agent_run_id", newID).Msg("收敛作废，已交接下一轮")
 	}
@@ -306,15 +306,15 @@ func (h *Handler) handOver(ctx context.Context, taskLogger zerolog.Logger, taskI
 // 返回记下的结束原因：规划收敛以收敛依据为前置（依据失效返回 task.ErrStaleConvergence），规划者的
 // 说明记为结束说明；动作预算用尽则无条件完成——预算是硬上限，结束原因记为 budget，账上剩下的
 // 如实留在结算里。
-func (h *Handler) completeTask(ctx context.Context, taskID string, report conductor.Ruling) (task.Ending, error) {
-	if report.RulingKind == conductor.RulingConverged {
+func (h *Handler) completeTask(ctx context.Context, taskID string, report coordinator.Ruling) (task.Ending, error) {
+	if report.RulingKind == coordinator.RulingConverged {
 		return task.EndingConverged, h.Tasks.CompleteConverged(ctx, taskID, report.GoalBasis, report.Note)
 	}
 	return task.EndingBudget, h.Tasks.CompleteOnBudget(ctx, taskID)
 }
 
 // sandboxHandedOver 报告 run 退出时，任务在沙盒里的进程与浏览器会话是否已归后继 run：任务
-// 另有存活的 run（本 run 已被回收、守夜者重投了新的）就是。本 run 仍持有任务，或被回收却
+// 另有存活的 run（本 run 已被回收、运行恢复器重投了新的）就是。本 run 仍持有任务，或被回收却
 // 没有后继（任务已暂停或被终止，只回收了 run 行）时由本 run 释放。读不到时按已移交处理：两种
 // 错的代价不对称——多留的进程下次释放同一任务时一并清理，错释放会打断后继 run 正在跑的工具、
 // 在探索图上留下假失败。查询与释放之间后继 run 才建出并开始执行命令的窗口这里看不到，由沙盒
@@ -352,7 +352,7 @@ func (h *Handler) reclaimIfEnded(taskLogger zerolog.Logger, taskID, host string)
 // distillTimeout 是单次经验沉淀的时限：提炼与整合两次 LLM 调用，加上检索近似条目与写入。
 const distillTimeout = 5 * time.Minute
 
-// finishTimedOutTask 处理 run 超时的任务终态与时间线：task 落 aborted。停止方或守夜者可能
+// finishTimedOutTask 处理 run 超时的任务终态与时间线：task 落 aborted。停止方或运行恢复器可能
 // 已先行写了终态（CAS 先到者赢），Abort 随之幂等或被拒，此时不重复落节点。结束说明是给人看的：
 // 写明到了哪个上限、改哪个配置，不写认知循环内部的停止原因（超时时它只看到 ctx 被取消）。
 func (h *Handler) finishTimedOutTask(ctx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string) {
@@ -363,7 +363,7 @@ func (h *Handler) finishTimedOutTask(ctx context.Context, taskLogger zerolog.Log
 		return
 	}
 	if !applied {
-		return // 停止方或守夜者已先行写了终态及其时间线节点
+		return // 停止方或运行恢复器已先行写了终态及其时间线节点
 	}
 	h.appendTaskStatus(ctx, taskLogger, p.ConversationID,
 		conversation.TaskStatusAborted, "任务已中止",
@@ -401,10 +401,39 @@ func (h *Handler) completionFields(ctx context.Context, taskLogger zerolog.Logge
 // appendTaskStatus 落任务生命周期节点并广播 SSE（会话任务专用；无会话纯后台
 // 扫描跳过）。best-effort——失败仅告警，不影响状态迁移本体。
 func (h *Handler) appendTaskStatus(ctx context.Context, taskLogger zerolog.Logger, conversationID, status, summary string, fields map[string]any) {
-	appendTaskStatus(ctx, h.Conversations, h.EventPublisher, taskLogger, conversationID, status, summary, fields)
+	appendTaskStatus(ctx, h.Conversations, h.eventPublisher(), taskLogger, conversationID, status, summary, fields)
 }
 
-// appendTaskStatus 是 runner 内落任务状态节点的唯一实现（run 收尾与守夜者共用）。
+// appendTaskStarted 落「任务已开始」节点并广播。时间线上已经有它的不再落（见 conversation.Store.AppendTaskStarted）。
+func (h *Handler) appendTaskStarted(ctx context.Context, taskLogger zerolog.Logger, conversationID string) {
+	if conversationID == "" || h.Conversations == nil {
+		return
+	}
+	msg, appended, err := h.Conversations.AppendTaskStarted(ctx, conversationID)
+	if err != nil {
+		taskLogger.Warn().Err(err).Str("conv", conversationID).Msg("「任务已开始」节点落库失败")
+		return
+	}
+	if !appended {
+		return
+	}
+	if pub := h.eventPublisher(); pub != nil {
+		if err := pub.PublishMessage(ctx, conversationID, msg); err != nil {
+			taskLogger.Warn().Err(err).Str("conv", conversationID).Msg("「任务已开始」节点广播失败（已落库，重连补历史可见）")
+		}
+	}
+}
+
+// eventPublisher 把可能缺位的发布器交给接口参数：nil 指针装进接口并不是 nil，下游「没装配就不
+// 发」的判断会失效（装配齐全的部署里它总在，测试与缺位装配靠这一层）。
+func (h *Handler) eventPublisher() messagePublisher {
+	if h.EventPublisher == nil {
+		return nil
+	}
+	return h.EventPublisher
+}
+
+// appendTaskStatus 是 runner 内落任务状态节点的唯一实现（run 收尾与运行恢复器共用）。
 func appendTaskStatus(ctx context.Context, convs *conversation.Store, pub messagePublisher, logger zerolog.Logger,
 	conversationID, status, summary string, fields map[string]any) {
 	if conversationID == "" || convs == nil {
@@ -470,9 +499,9 @@ const (
 	runExitCompleted   runExit = iota // 自然收敛：run completed，task completed
 	runExitTerminated                 // 任务行已被停止方写成终态（用户停止 / 判死）：run aborted，任务行不动
 	runExitTimedOut                   // run 超时：run aborted，task 由 runner 终止
-	runExitReclaimed                  // 被回收：run 行已被守夜者落定、后继 run 接手——run 行与任务行都不写
+	runExitReclaimed                  // 被回收：run 行已被运行恢复器落定、后继 run 接手——run 行与任务行都不写
 	runExitPaused                     // 用户暂停：run aborted，task 保持 active+paused
-	runExitInterrupted                // 进程停机 / 租约丢失：run aborted，task 保持 active，由守夜者续跑
+	runExitInterrupted                // 进程停机 / 租约丢失：run aborted，task 保持 active，由运行恢复器续跑
 	runExitParked                     // 只剩等人批准的事：run aborted，task 保持 active，人的决定再唤醒
 	runExitFailed                     // 执行出错：failTask（run error，task aborted）
 )
@@ -483,24 +512,24 @@ const (
 // 丢失——两者都是「本进程不再跑它」，不是任务结束。run 超时是 DeadlineExceeded，由 runner 终止
 // 任务。用户停止时任务行早已是终态（停止方写入，循环据此退出），收尾不再碰任务行：停止后
 // 紧接着续接会重开任务，旧 run 迟到的收尾若再写任务行，会把刚续接的任务又终止一次。
-// 被回收优先于一切：run 行已由守夜者落定，再写只会被拒；恰逢停机也一样，没有可写的。
+// 被回收优先于一切：run 行已由运行恢复器落定，再写只会被拒；恰逢停机也一样，没有可写的。
 // 暂停优先于中断：两者都不动任务，暂停还要保留 paused 标记交给继续操作。
 // 落 completed 的停止原因逐个列出（收敛、动作预算用尽），没列到的按出错收尾：新增停止原因
 // 而忘了在这里给出去向时，任务不会被悄悄当成「预算用尽」完成。
-func classifyRunExit(ctxErr, err error, stopReason conductor.RulingKind) runExit {
-	if err == nil && stopReason == conductor.RulingReclaimed {
+func classifyRunExit(ctxErr, err error, stopReason coordinator.RulingKind) runExit {
+	if err == nil && stopReason == coordinator.RulingReclaimed {
 		return runExitReclaimed
 	}
-	if err == nil && stopReason == conductor.RulingPaused {
+	if err == nil && stopReason == coordinator.RulingPaused {
 		return runExitPaused
 	}
-	if err == nil && stopReason == conductor.RulingAwaitingApproval && ctxErr == nil {
+	if err == nil && stopReason == coordinator.RulingAwaitingApproval && ctxErr == nil {
 		return runExitParked
 	}
 	if errors.Is(ctxErr, context.Canceled) {
 		return runExitInterrupted
 	}
-	if err == nil && stopReason == conductor.RulingTerminated {
+	if err == nil && stopReason == coordinator.RulingTerminated {
 		return runExitTerminated
 	}
 	// run 自身到期先于执行出错判定：截止时间到了，循环带着截止错误返回（初始化期间到期）
@@ -512,9 +541,9 @@ func classifyRunExit(ctxErr, err error, stopReason conductor.RulingKind) runExit
 		return runExitFailed
 	}
 	switch stopReason {
-	case conductor.RulingCancelled:
+	case coordinator.RulingCancelled:
 		return runExitTimedOut
-	case conductor.RulingConverged, conductor.RulingActionBudget:
+	case coordinator.RulingConverged, coordinator.RulingActionBudget:
 		return runExitCompleted
 	default:
 		return runExitFailed

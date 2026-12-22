@@ -20,7 +20,7 @@ import (
 	"github.com/V3teran/liusha/internal/workspace"
 )
 
-// fakeAttachmentContext 是 会话→任务→批次 解析链的测试替身：会话 convC1 关联 taskID（可空 = 纯聊天），
+// fakeAttachmentContext 是 会话→任务→批次 解析链的测试替身：会话 convC1 关联 taskID（可空 = 普通会话），
 // 其它会话不存在。
 type fakeAttachmentContext struct {
 	taskID       string
@@ -115,12 +115,12 @@ func TestUploadAttachment_UnknownConversation(t *testing.T) {
 	}
 }
 
-// TestUploadAttachment_PureChatToStaging：纯聊天会话（没有任务）暂存，等随消息下发时落位。
-func TestUploadAttachment_PureChatToStaging(t *testing.T) {
+// TestUploadAttachment_PlainConversationToStaging：普通会话（没有任务）暂存，等随消息下发时落位。
+func TestUploadAttachment_PlainConversationToStaging(t *testing.T) {
 	r, _ := newAttachmentTestServer(t, 1<<20, &fakeAttachmentContext{})
 	w := postAttachment(r, multipartBody("dict.txt", "password", map[string]string{"conversation_id": convC1}))
 	if w.Code != http.StatusCreated || strings.Contains(w.Body.String(), "/inbox/") {
-		t.Fatalf("纯聊天会话应 201 且不落 inbox，得 %d: %s", w.Code, w.Body.String())
+		t.Fatalf("普通会话应 201 且不落 inbox，得 %d: %s", w.Code, w.Body.String())
 	}
 }
 

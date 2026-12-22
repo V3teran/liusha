@@ -63,7 +63,7 @@ func TestHistory_CutsAtCurrentMessageSeq(t *testing.T) {
 }
 
 // 失败提示用自己的时限落库：异步分支耗尽了预算才失败（分类或回答超时），提示若沿用那个已经
-// 到期的 ctx 就写不进去——用户只看到自己发出的消息，不知道该重试。
+// 到期的 ctx 就写不进去——用户只看到自己发出的消息，不知道该重试。它是系统的事件，不是助手的回答。
 func TestPublishNotice_SurvivesExpiredContext(t *testing.T) {
 	r, _ := newTestScheduler(t)
 	s := r.Dispatcher
@@ -81,5 +81,8 @@ func TestPublishNotice_SurvivesExpiredContext(t *testing.T) {
 	}
 	if len(msgs) != 1 || msgs[0].Content != "（回答生成失败，请重试）" {
 		t.Fatalf("失败提示应已落库，得 %+v", msgs)
+	}
+	if msgs[0].Kind != conversation.KindEvent || metaOf(t, msgs[0])["kind"] != conversation.KindNotice {
+		t.Fatalf("提示应是系统的事件，不挂在助手名下: %+v", msgs[0])
 	}
 }

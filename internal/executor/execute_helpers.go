@@ -240,18 +240,29 @@ func (e *Engine) registerReActTools(
 	return nil
 }
 
+// roundSubject 是执行者一轮结论归属的动作：节点编号与指令——时间线上读到结论时就知道它说的是
+// 哪一件事，点一下到图上的那个节点。
+func roundSubject(action explorationgraph.Node, content *ActionContent) *reasoning.Subject {
+	subject := &reasoning.Subject{Kind: action.WorkItemKind(), ID: action.ID}
+	if content != nil {
+		subject.Title = content.Instruction
+	}
+	return subject
+}
+
 // executeReActRuntime 执行 ReAct runtime。失败即如实返回错误，动作按失败结束：没有
 // 工具结果就没有可报告的观察，不凭任务目标推测假设充数。vetoed 为真是人连动作一起否决之后的
-// 收尾一轮：终稿的叙述写明动作被人否决，而不是「执行完成」。
+// 收尾一轮：终稿的叙述写明动作被人否决，而不是「执行完成」。subject 是这一轮归属的动作：
+// 时间线上结论卡据它连到图上的节点。
 func (e *Engine) executeReActRuntime(
 	ctx context.Context,
 	reactRuntime runtime.ReActRuntime,
 	config *runtime.ReActConfig,
-	actionID string,
+	subject *reasoning.Subject,
 	vetoed bool,
 ) (*runtime.ReActResult, error) {
 	e.logger.Info().
-		Str("action_id", actionID).
+		Str("action_id", subject.ID).
 		Msg("开始执行 ReAct")
 
 	result, err := reactRuntime.Run(ctx, config)
@@ -261,6 +272,7 @@ func (e *Engine) executeReActRuntime(
 	if e.narrator != nil && result.Status == runtime.ReActStatusSuspended {
 		round := reasoning.RoundOf(result)
 		round.Summary = "这次调用须人批准，运行停在这里等人决定"
+		round.Subject = subject
 		e.narrator.Done(ctx, round)
 	} else if e.narrator != nil {
 		// 终态叙述在解析边界完成：执行协议转人读摘要（谁解析谁叙述，原文由
@@ -270,11 +282,12 @@ func (e *Engine) executeReActRuntime(
 		if output, err := outputInText(result.FinalAnswer); err == nil {
 			round.Summary = outputNarrative(output, vetoed)
 		}
+		round.Subject = subject
 		e.narrator.Done(ctx, round)
 	}
 
 	e.logger.Info().
-		Str("action_id", actionID).
+		Str("action_id", subject.ID).
 		Int("iterations", result.Iterations).
 		Str("status", string(result.Status)).
 		Msg("ReAct 执行完成")

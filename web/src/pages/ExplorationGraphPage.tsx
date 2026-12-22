@@ -102,7 +102,7 @@ export function ExplorationGraphPage() {
   const loading = (scope?.kind === 'conversation' && conversationQuery.isPending) || (taskId !== '' && graphQuery.isPending)
   const failed = conversationQuery.isError ? conversationQuery.error : taskId !== '' && graphQuery.isError ? graphQuery.error : null
   const error = failed ? (errorText(failed, '加载失败')) : ''
-  // 从纯聊天对话进来：没有任务，也就没有探索图
+  // 从普通会话进来：没有任务，也就没有探索图
   const chatOnly = scope?.kind === 'conversation' && conversationQuery.isSuccess && !taskId
   const hasGraph = (graph?.nodes.length ?? 0) > 0
   // 进页定位最新任务却一个任务都没有：是「暂无任务」，不是「未选择」
@@ -156,11 +156,11 @@ export function ExplorationGraphPage() {
         ) : error ? (
           <ErrorState
             title={error}
-            message={`${scope?.kind === 'conversation' ? '对话' : '任务'}不存在或已删除，请重新选择任务。`}
+            message={`${scope?.kind === 'conversation' ? '会话' : '任务'}不存在或已删除，请重新选择任务。`}
             className="h-full"
           />
         ) : chatOnly ? (
-          <EmptyState kind="empty" noun="探索图" hint="这个对话是纯聊天，没有任务。" className="h-full" />
+          <EmptyState kind="empty" noun="探索图" hint="这个会话没有关联任务，没有探索图。" className="h-full" />
         ) : taskId && !hasGraph ? (
           <EmptyState kind="empty" noun="探索图" hint="任务开始规划后，探索图会出现在这里。" className="h-full" />
         ) : noTasks ? (

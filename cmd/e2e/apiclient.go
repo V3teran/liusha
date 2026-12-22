@@ -35,7 +35,7 @@ func bootstrapSession(base string) (*http.Cookie, error) {
 const sessionCookieName = "liusha_session"
 
 // authClient 供登录/建号引导用：设超时防 api 不可达时无限挂起
-// （DefaultClient 无超时；createChatTask 的长超时客户端不适用于这类轻请求）。
+// （DefaultClient 无超时；startConversation 的长超时客户端不适用于这类轻请求）。
 var authClient = &http.Client{Timeout: 30 * time.Second}
 
 // tryLogin POST /api/auth/login，返回（会话 Cookie, 状态码, 错误）。
@@ -79,19 +79,19 @@ func controlTask(base string, session *http.Cookie, taskID, action string) error
 	return nil
 }
 
-// createChatTask 调 POST /chat 发起【会话式】扫描，返回 (conversationID, taskID)。
-// /chat 建 conversation + 发 SSE 过程事件，前端能实时看到会话——e2e 走此入口使扫描
+// startConversation 调 POST /conversations 发起【会话式】扫描，返回 (conversationID, taskID)。
+// /conversations 建 conversation + 发 SSE 过程事件，前端能实时看到会话——e2e 走此入口使扫描
 // 在前端可观察（区别于纯后台无会话的 POST /scan）。taskID 即响应的 task_id，
 // brief 是用户自然语言任务简报，后端通过 intent 自动分类决定是否创建任务。scenario 为 nil 时
 // 取缺省场景（与前端不选场景同一路径），非空时任务在该场景下发。
-func createChatTask(base string, session *http.Cookie, brief string, scenario *string) (conversationID, taskID string, err error) {
+func startConversation(base string, session *http.Cookie, brief string, scenario *string) (conversationID, taskID string, err error) {
 	payload := map[string]any{"brief": brief}
 	if scenario != nil {
 		payload["scenario"] = *scenario
 	}
 	body, _ := json.Marshal(payload)
 
-	// 带重试的专用客户端：/chat 是同步端点（内部跑 intent 分类 LLM 调用），
+	// 带重试的专用客户端：/conversations 是同步端点（内部跑 intent 分类 LLM 调用），
 	// 上游 429（资源包限额）时服务端需等外部分类完成，裸 DefaultClient 无超时
 	// 且 TCP 一旦被中间层掐断就报 EOF——错误不可读、也不重试。此处：总超时
 	// 3min + 对 429/5xx/EOF 指数退避重试 3 次。
@@ -126,27 +126,27 @@ func createChatTask(base string, session *http.Cookie, brief string, scenario *s
 		break
 	}
 	if resp == nil {
-		return "", "", fmt.Errorf("post chat（重试 3 次后仍失败）: %w", lastErr)
+		return "", "", fmt.Errorf("发起会话（重试 3 次后仍失败）: %w", lastErr)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(resp.Body)
-		return "", "", fmt.Errorf("chat %d: %s", resp.StatusCode, string(raw))
+		return "", "", fmt.Errorf("发起会话 %d: %s", resp.StatusCode, string(raw))
 	}
 	var out struct {
 		ConversationID string `json:"conversation_id"`
 		TaskID         string `json:"task_id"` // = task_id
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", "", fmt.Errorf("decode chat: %w", err)
+		return "", "", fmt.Errorf("解析发起会话的响应: %w", err)
 	}
 	if out.ConversationID == "" {
-		return "", "", fmt.Errorf("chat returned empty conversation_id")
+		return "", "", fmt.Errorf("发起会话没有返回 conversation_id")
 	}
-	// e2e 要求必须创建任务。如果 taskID 为空，说明 brief 被 intent 识别为纯聊天，
+	// e2e 要求必须创建任务。如果 taskID 为空，说明 brief 被 intent 识别为普通会话，
 	// 需要修改 brief 使其包含明确的扫描意图（如：测试、扫描、挖掘漏洞等关键词）。
 	if out.TaskID == "" {
-		return "", "", fmt.Errorf("chat returned empty task_id (brief 被识别为聊天而非扫描，需要包含扫描关键词)")
+		return "", "", fmt.Errorf("发起会话没有返回 task_id（消息被判为提问而不是扫描，需要包含扫描关键词）")
 	}
 	return out.ConversationID, out.TaskID, nil
 }
