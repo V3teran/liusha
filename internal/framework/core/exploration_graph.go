@@ -78,12 +78,13 @@ const (
 // 这里只有「假设」与「事实」，业务语义由任务的场景与交付管道
 // 承载，不进图本体。
 //
-// 只有假设（category=hypothesis）有验证状态：pending → confirmed / refuted / inconclusive，
-// 流转由 evaluator 的复现门独占（人驳回复现配方也落 inconclusive）；confirmed 的唯一产物是
+// 只有假设（category=hypothesis）有验证状态：pending → verifying → confirmed / refuted /
+// inconclusive（复现要先经人批准的，中途停在 awaiting_approval），流转由 evaluator 的复现门
+// 独占（人驳回复现也落 inconclusive）；confirmed 的唯一产物是
 // result 节点。refuted 与 inconclusive 都是出圈，区别在主张有没有被检验：refuted 是检验过、
 // 没有成立，inconclusive 是没检验（人不允许复现、评估环节没跑通），既不是真也不是假。事实没有
 // 验证状态（写入即终态，可信来自产出它的动作而非复现）；result 也没有（它就是坐实本身）。
-// 审计链（exploration_verification）的每条记录也以它记结论，取 confirmed / refuted / inconclusive。
+// 审计链（exploration_verification）的每条记录以它记命题的结论（confirmed / refuted / inconclusive）。
 type VerificationStatus string
 
 const (
@@ -103,6 +104,18 @@ const (
 	// VerificationInconclusive 无定论：主张没有被检验（原因见节点的 inconclusive_reason）。
 	VerificationInconclusive VerificationStatus = "inconclusive"
 )
+
+// Settled 说明验证是否已落定：坐实、证伪、无定论是终态，待验证、验证中、待批准都还在复现门里，
+// 是没做完的工作。判断「还剩哪些假设」一律按它，不在各处枚举状态——枚举漏掉新增的状态时，
+// 正在验证的假设会被当成已有结论。
+func (s VerificationStatus) Settled() bool {
+	switch s {
+	case VerificationConfirmed, VerificationRefuted, VerificationInconclusive:
+		return true
+	default:
+		return false
+	}
+}
 
 // Priority 是节点的优先级
 type Priority string

@@ -61,6 +61,11 @@ func TestLoad_Template(t *testing.T) {
 		t.Fatalf("任务宽度与监察间隔的出厂值不符: action=%d verification=%d monitor=%ds",
 			r.ActionParallelism, r.VerificationParallelism, r.MonitorIntervalSeconds)
 	}
+	// 工作群的回应：处理位与任务运行分开，缺省两个够几个任务同时被点名；求答等三分钟够一轮回应，
+	// 也够群主看到消息后回一句。
+	if r := cfg.Runner; r.RespondConcurrency != 2 || r.AskWaitSeconds != 180 {
+		t.Fatalf("回应并发与求答等待的出厂值不符: respond=%d ask_wait=%ds", r.RespondConcurrency, r.AskWaitSeconds)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
@@ -156,6 +161,8 @@ func TestLoad_InvalidValueFails(t *testing.T) {
 		{"  action_parallelism: 4", "  action_parallelism: 0", "runner.action_parallelism"},
 		{"  verification_parallelism: 4", "  verification_parallelism: 0", "runner.verification_parallelism"},
 		{"  monitor_interval_seconds: 360", "  monitor_interval_seconds: 0", "runner.monitor_interval_seconds"},
+		{"  respond_concurrency: 2", "  respond_concurrency: 0", "runner.respond_concurrency"},
+		{"  ask_wait_seconds: 180", "  ask_wait_seconds: 0", "runner.ask_wait_seconds"},
 		{"  min_conns: 2", "  min_conns: 50", "postgres.min_conns"},
 		{"  run_recovery_timeout_seconds: 120", "  run_recovery_timeout_seconds: 60", "runner.run_recovery_timeout_seconds"},
 		{"  step_tool_timeout_seconds: 1800", "  step_tool_timeout_seconds: 0", "runtime.step_tool_timeout_seconds"},

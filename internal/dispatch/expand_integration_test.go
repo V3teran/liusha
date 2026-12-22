@@ -37,9 +37,9 @@ func (a *stubAttachments) Manifest(context.Context, attachment.Dest, []attachmen
 }
 
 // 下发失败不留下会自行开跑的任务：附件落位失败、或拼上附件清单的目标超出长度契约时，
-// 请求报错，库里也不能有一个进行中的任务——否则守夜者把它当成搁浅任务重投，用户以为
+// 请求报错，库里也不能有一个进行中的任务——否则运行恢复器把它当成搁浅任务重投，用户以为
 // 下发失败，任务却带着缺了附件的目标跑起来了。成功时任务一建出来目标就是完整的
-// （brief + 附件清单），没有「只有 brief」的中间态让守夜者抢跑。
+// （brief + 附件清单），没有「只有 brief」的中间态让运行恢复器抢跑。
 func TestExpandItem_GoalIsCompleteFromCreation(t *testing.T) {
 	r, pool := newTestScheduler(t)
 	s := r.Dispatcher

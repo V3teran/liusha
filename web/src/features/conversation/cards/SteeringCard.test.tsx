@@ -39,6 +39,12 @@ describe('SteeringCard', () => {
     expect(screen.getByText('理由：不允许改生产数据')).toBeTruthy()
   })
 
+  it('请监察者复核：正文是群主的消息', () => {
+    render(<SteeringCard msg={msg('现在的动作还合目标吗', { op: 'review_requested', message_seq: 4 })} />)
+    expect(screen.getByText('已请监察者复核')).toBeTruthy()
+    expect(screen.getByText('现在的动作还合目标吗')).toBeTruthy()
+  })
+
   it('连动作一起否决：标题写明驳回了审批并否决了动作', () => {
     render(<SteeringCard msg={msg('这个动作不要做', { op: 'approval_rejected', veto_action: true })} />)
     expect(screen.getByText('已驳回审批并否决动作')).toBeTruthy()

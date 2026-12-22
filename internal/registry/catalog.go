@@ -14,6 +14,7 @@ const (
 	CatSkill       FunctionToolCategory = "skill"
 	CatExplore     FunctionToolCategory = "explore"
 	CatControl     FunctionToolCategory = "control"
+	CatWorkgroup   FunctionToolCategory = "workgroup"
 )
 
 // Name 返回分类的中文显示名（工具目录同步入库，工具页 / 智能体页据此展示）。
@@ -37,6 +38,8 @@ func (c FunctionToolCategory) Name() string {
 		return "探索图"
 	case CatControl:
 		return "流程控制"
+	case CatWorkgroup:
+		return "工作群"
 	}
 	return string(c)
 }
@@ -50,7 +53,8 @@ type FunctionToolMeta struct {
 
 // FunctionToolCatalog 是全部内置函数工具的声明式清单（供工具目录入库同步）。
 // 名字集合须与 tools.BuildTools 实际注册集严格双向一致（catalog_test 防漂移）；
-// evaluator 包内注册的 repro_replay 也在册（judge 装配用）。
+// evaluator 包内注册的 repro_replay、各角色包内自建的图工具与 coordinator 装配的工作群工具
+// （group_say / group_ask）也在册。
 var FunctionToolCatalog = []FunctionToolMeta{
 	{"credential_read", CatCredentials, "读取本 host 预录入的真实身份（cookie/token/body 字段），可直接拼请求做重放/越权测试。"},
 	{"credential_write", CatCredentials, "把刚拿到的活凭证录入本 host 凭证池，供同 task 下其他执行者共享复用。"},
@@ -70,4 +74,6 @@ var FunctionToolCatalog = []FunctionToolMeta{
 	{"progress_evaluate", CatExplore, "汇总任务进展：动作按状态计数、完成率与已坐实的结果数（planner 规划用）。"},
 	{"task_survey", CatExplore, "获取任务全局状态快照（monitor 监察用）。"},
 	{"decision_publish", CatExplore, "发布监察决策：否决动作 reject_action（带 action_id；用户指派的动作不可否决）或请求重规划 request_replan（monitor 专用）。"},
+	{"group_say", CatWorkgroup, "在工作群里公开发言：说明一件群主或别的成员现在就该知道的事、提出不同意见、提醒需要人留意的情况。四个工作智能体都能用；点到的成员会看到，不触发他们行动。"},
+	{"group_ask", CatWorkgroup, "在群里求答并等待回应：点到的成员会各自回应，群主也可以直接回复，回应交回后接着做（执行者专用）。"},
 }

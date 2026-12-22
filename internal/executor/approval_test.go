@@ -37,7 +37,7 @@ func (t *echoTool) Execute(_ context.Context, args json.RawMessage) (registry.To
 	return registry.ToolResult{Output: "执行了 " + string(args)}, nil
 }
 
-// gatedEcho 在执行之前过审批的门，口径同工具链上的拦截（conductor 的 approval_gate）：比中规则、
+// gatedEcho 在执行之前过审批的门，口径同工具链上的拦截（coordinator 的 approval_gate）：比中规则、
 // 人没决定过就挂起（内容是 approval.Suspension），人批准过就执行，驳回过就不执行、交还人的理由。
 // 人的决定取本任务在图上的审批。
 type gatedEcho struct {

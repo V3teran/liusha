@@ -55,14 +55,19 @@ type Deps struct {
 	// 由 api 组件注入 *llminvocation.Store（自动满足 ModelCallsAPI 窄接口）。
 	ModelCalls ModelCallsAPI
 	// 会话式平台（任一为 nil 时对应路由不注册）：
-	//   Chat          POST /conversations 发起会话（api 组件注入 *dispatch.Service）
-	//   Conversations GET /conversations[/:id/messages]（*conversation.Store 满足）
-	//   EventStream   GET /conversations/:id/stream SSE（api 组件注入 redis 适配器）
-	Chat          ChatAPI
-	Conversations ConversationsAPI
-	EventStream   EventStream
+	//   ConversationStarter POST /conversations 发起会话（api 组件注入 *dispatch.Service）
+	//   Conversations       GET /conversations[/:id/messages]（*conversation.Store 满足）
+	//   EventStream         GET /conversations/:id/stream SSE（api 组件注入 redis 适配器）
+	ConversationStarter   ConversationStarter
+	Conversations         ConversationsAPI
+	Workgroups            WorkgroupAPI
+	ConversationPublisher ConversationPublisher
+	EventStream           EventStream
 	// FollowUp 为 nil 时 POST /conversations/:id/messages 不注册（多轮动作续接）。
 	FollowUp FollowUpAPI
+	// WorkItems 给消息引用工作项（探索图节点）：按编号取一个任务里的工作项。为 nil 时带引用的
+	// 消息与讨论一律被拒——引用不经核对不落库。api 组件注入 *explorationgraph.Store。
+	WorkItems WorkItemResolver
 	// TaskControl 为 nil 时 POST /tasks/:id/control 不注册（任务行「暂停/继续/停止」）。
 	// api 组件注入 dispatch 侧适配器：三个操作都只写任务行，运行中的循环按行观察。
 	TaskControl TaskControlAPI
@@ -282,7 +287,7 @@ func registerRouteGroups(r gin.IRouter, d Deps) {
 	registerSearchServiceRoutes(r, d)
 	registerModelsRoutes(r, d)
 	registerSettingsRoutes(r, d)
-	registerChatRoutes(r, d)
+	registerConversationStartRoutes(r, d)
 	registerConversationRoutes(r, d)
 	registerUsageRoutes(r, d)
 }

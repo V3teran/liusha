@@ -14,6 +14,7 @@ import (
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/task"
+	"github.com/V3teran/liusha/internal/taskwake"
 )
 
 // 人工审批与批次约束的修改都是人对进行中任务的引导，与调整目标、指派、否决同一写法：锁住任务
@@ -68,6 +69,8 @@ func (s *Service) DecideApproval(ctx context.Context, taskID, approvalID string,
 	if err != nil {
 		return approval.Request{}, err
 	}
+	// 被拦下的动作或假设回到了待处理：在跑的那一轮现在就认领，不等下一个轮询周期
+	s.notify(ctx, taskID, taskwake.Event{Kind: taskwake.KindApprovalDecided})
 	s.wake(ctx, taskID)
 	return decided, nil
 }
@@ -159,8 +162,8 @@ func (s *Service) UpdateBatchConstraints(ctx context.Context, assignmentID, text
 }
 
 // wake 在人的引导之后唤醒没有在跑的任务：任务进行中、没有暂停、没有存活的 run 时投递新 run。
-// 停驻的任务（只剩等人批准的事）只由人的操作唤醒——守夜者不重投它们；其余没有 run 的任务
-// 守夜者本来也会重投，这里只是让引导即刻生效。失败只记日志：引导本身已经落定。
+// 停驻的任务（只剩等人批准的事）只由人的操作唤醒——运行恢复器不重投它们；其余没有 run 的任务
+// 运行恢复器本来也会重投，这里只是让引导即刻生效。失败只记日志：引导本身已经落定。
 func (s *Service) wake(ctx context.Context, taskID string) {
 	tk, err := s.Tasks.GetByID(ctx, taskID)
 	if err != nil || tk.Status != task.StatusActive || tk.Paused {
@@ -171,11 +174,11 @@ func (s *Service) wake(ctx context.Context, taskID string) {
 			return
 		}
 	} else if !errors.Is(err, agentrun.ErrNoRun) {
-		dispatchLog.Warn().Err(err).Str("task", taskID).Msg("读取任务的运行失败，不唤醒（由守夜者兜底）")
+		dispatchLog.Warn().Err(err).Str("task", taskID).Msg("读取任务的运行失败，不唤醒（由运行恢复器兜底）")
 		return
 	}
 	convID, _ := s.Conversations.ResolveConversationByTask(ctx, taskID)
 	if _, err := s.enqueuePlannerRun(ctx, taskID, convID); err != nil && !errors.Is(err, agentrun.ErrLiveRunExists) {
-		dispatchLog.Warn().Err(err).Str("task", taskID).Msg("唤醒任务失败（由守夜者兜底）")
+		dispatchLog.Warn().Err(err).Str("task", taskID).Msg("唤醒任务失败（由运行恢复器兜底）")
 	}
 }

@@ -175,6 +175,8 @@ func invalidValues(c AppConfig) []violation {
 	positive("runner.action_parallelism", int64(c.Runner.ActionParallelism))
 	positive("runner.verification_parallelism", int64(c.Runner.VerificationParallelism))
 	positive("runner.monitor_interval_seconds", int64(c.Runner.MonitorIntervalSeconds))
+	positive("runner.respond_concurrency", int64(c.Runner.RespondConcurrency))
+	positive("runner.ask_wait_seconds", int64(c.Runner.AskWaitSeconds))
 	positive("runner.drain_timeout_seconds", int64(c.Runner.DrainTimeoutSeconds))
 	nonNegative("runner.agent_run_timeout_seconds", int64(c.Runner.AgentRunTimeoutSeconds))
 	nonNegative("runner.max_actions_per_task", int64(c.Runner.MaxActionsPerTask))

@@ -18,10 +18,6 @@ import (
 // metaApprovalID 是动作或假设上最近一次审批的 ID：挂起时写入，之后作为历史保留。
 const metaApprovalID = "approval_id"
 
-// InconclusiveNotApproved 是假设无定论的一种原因：验证要做的一步被人驳回——主张没有被检验，
-// 不是被证伪。规划者不得原方向重提。另一种原因见 evaluator（评估环节没跑通）。
-const InconclusiveNotApproved = "not_approved"
-
 // ApprovalID 返回动作或假设最近一次审批的 ID（没有为空）。
 func (n *Node) ApprovalID() string { return metadataString(n.Metadata, metaApprovalID) }
 

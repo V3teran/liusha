@@ -32,6 +32,10 @@ var (
 	ErrCredentialsChanged = errors.New("auth: 凭据已变更")
 )
 
+// InitialUsername 是首启建立的管理员账号名。控制面是单管理员的：账号表只在这个名字下有一行，
+// 没有操作者的系统路径（定时下发、代理捕获）建会话时，群主就归它（见 conversation.creatorUsername）。
+const InitialUsername = "admin"
+
 // Account 是控制面登录账号。
 type Account struct {
 	ID           int64

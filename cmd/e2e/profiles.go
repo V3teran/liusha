@@ -14,7 +14,7 @@ import (
 
 // profile 描述一个 e2e 验收剧本：自然语言任务简报 + 验收门槛。
 //
-// brief 按运行者给出的靶机地址生成自然语言简报（含目标 URL/凭据/测试方向），整段 POST /chat
+// brief 按运行者给出的靶机地址生成自然语言简报（含目标 URL/凭据/测试方向），整段 POST /conversations
 // 喂给 agent LLM，由 LLM 自行识别 + 自主扫描；验收以探索图为断言（objective → action → result）。
 type profile struct {
 	name  string

@@ -81,8 +81,8 @@ export function ModelCallFilterBar({ filters, roles, models, search, onSearchCha
         onChange={query.setDraft}
         onSubmit={query.submit}
         onRefresh={onRefresh}
-        placeholder="搜索任务、对话或批次 ID…"
-        ariaLabel="按任务、对话或批次 ID 搜索"
+        placeholder="搜索任务、会话或批次 ID…"
+        ariaLabel="按任务、会话或批次 ID 搜索"
       />
 
       <DateTimeRange

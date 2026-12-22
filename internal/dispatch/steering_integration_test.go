@@ -384,7 +384,7 @@ func TestAppendRequirement_Audited(t *testing.T) {
 	assert.Len(t, f.taskAudits(t), 4)
 }
 
-// 重复停止（连点、或与守夜者判死竞争）幂等，时间线只落一个「已停止」节点。
+// 重复停止（连点、或与运行恢复器判死竞争）幂等，时间线只落一个「已停止」节点。
 func TestStopTask_RecordsStopOnce(t *testing.T) {
 	f := newSteeringFixture(t)
 	ctx := context.Background()

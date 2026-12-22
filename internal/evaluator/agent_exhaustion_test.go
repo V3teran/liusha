@@ -90,12 +90,12 @@ func TestRecordVerifyFailure_SplitsJudgeFromRecipe(t *testing.T) {
 			name:       "评估者不可用 → 无定论 judge_unavailable",
 			cause:      fmt.Errorf("%w: verifier: LLM 判定失败: judge: 解析判定失败: unexpected end of JSON input", ErrJudgeUnavailable),
 			wantStatus: explorationgraph.VerificationInconclusive,
-			wantReason: InconclusiveJudgeUnavailable,
+			wantReason: explorationgraph.InconclusiveJudgeUnavailable,
 		},
 		{
 			name:       "配方确定性缺陷 → invalid_recipe",
 			cause:      fmt.Errorf("verifier: 复现执行失败: %w: 解析配方信封失败: json: cannot unmarshal array", ErrInvalidRecipe),
-			wantReason: RefuteInvalidRecipe,
+			wantReason: explorationgraph.RefuteInvalidRecipe,
 		},
 		{
 			// 目标不可达（重放没拿到响应）：计入上限、耗尽按复放失败出圈。曾被当作 LLM
@@ -103,20 +103,20 @@ func TestRecordVerifyFailure_SplitsJudgeFromRecipe(t *testing.T) {
 			name: "重放未到达目标（EOF） → not_reproducible",
 			cause: fmt.Errorf("promote: verifier: 复现执行失败: http 复现: 基线重放失败: %w",
 				fmt.Errorf("%w: %w", ErrTargetUnreachable, io.EOF)),
-			wantReason: RefuteNotReproducible,
+			wantReason: explorationgraph.RefuteNotReproducible,
 		},
 		{
 			name: "重放超时（目标挂起） → not_reproducible",
 			cause: fmt.Errorf("http 复现: 重发失败: %w",
 				fmt.Errorf("%w: Get \"http://t/\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)", ErrTargetUnreachable)),
-			wantReason: RefuteNotReproducible,
+			wantReason: explorationgraph.RefuteNotReproducible,
 		},
 		{
 			// 未被认定为配方缺陷的复放失败（如提取器未命中）不是 invalid_recipe：配方本身
 			// 可执行，只是这几次没复现出来。
 			name:       "普通复放失败（非配方非判定） → not_reproducible",
 			cause:      errors.New("promote: 复现执行失败: extractor \"token\": 正则无捕获组命中"),
-			wantReason: RefuteNotReproducible,
+			wantReason: explorationgraph.RefuteNotReproducible,
 		},
 	}
 

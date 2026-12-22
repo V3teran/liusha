@@ -64,6 +64,9 @@ type Agent struct {
 	inFlight sync.WaitGroup
 	// fatal 承接异步判定中的致命错误（模型配置错误），由 Run 返回终结任务（容量 1：只需首个）。
 	fatal chan error
+	// wakeCh 是「现在就认领一次」的请求（容量 1，未消费前的多次请求合并）：接口层落定了审批，
+	// 被拦下的假设回到待验证，不等下一个轮询周期。
+	wakeCh chan struct{}
 
 	// verifying 是进程内在途假设集合（排队等并发名额与正在验证的），防轮询重复派发同一假设。
 	// 持久占用以 ClaimHypothesis（pending→verifying）为准，进程重启后轮询查图确定剩余工作。
@@ -101,7 +104,7 @@ func reusable(status explorationgraph.VerificationStatus, refuteReason string) b
 		return false
 	}
 	switch refuteReason {
-	case RefuteClaimInvalid, RefuteAssertNotDiscriminative, RefuteInvalidRecipe:
+	case explorationgraph.RefuteClaimInvalid, explorationgraph.RefuteAssertNotDiscriminative, explorationgraph.RefuteInvalidRecipe:
 		return true
 	}
 	return false
@@ -150,6 +153,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	}
 	return &Agent{
 		fatal:         make(chan error, 1),
+		wakeCh:        make(chan struct{}, 1),
 		taskID:        cfg.TaskID,
 		agentRunID:    cfg.AgentRunID,
 		gate:          cfg.Gate,
@@ -215,7 +219,22 @@ func (a *Agent) Run(ctx context.Context) error {
 			if err := a.pollAndVerify(ctx, sem); err != nil {
 				logx.ErrorUnlessCanceled(a.logger, err).Err(err).Msg("轮询验证失败")
 			}
+
+		case <-a.wakeCh:
+			// 人落定了审批：被拦下的假设回到了待验证，现在就认领
+			if err := a.pollAndVerify(ctx, sem); err != nil {
+				logx.ErrorUnlessCanceled(a.logger, err).Err(err).Msg("唤醒后认领验证失败（下个轮询周期重试）")
+			}
 		}
+	}
+}
+
+// Wake 请求现在就认领一次待验证的假设：接口层落定了审批之后调用，不等下一个轮询周期。未消费前的
+// 多次请求合并为一次。
+func (a *Agent) Wake() {
+	select {
+	case a.wakeCh <- struct{}{}:
+	default:
 	}
 }
 
@@ -477,12 +496,12 @@ func (a *Agent) exhaustHypothesis(ctx context.Context, observationID string, cla
 	// 主张没有被检验，planner 可原方向重试；混标证伪会把真实主张当成走错的路（实测真漏洞
 	// 因此出圈）。其余是证伪：复现通道认定的配方缺陷 → invalid_recipe（planner 视为换配方
 	// 才有意义的方向）；目标反复不可达、复放反复失败 → not_reproducible（可换配方 / 换时机重试）。
-	mark := hypothesisMark{status: explorationgraph.VerificationRefuted, reason: RefuteNotReproducible}
+	mark := hypothesisMark{status: explorationgraph.VerificationRefuted, reason: explorationgraph.RefuteNotReproducible}
 	switch {
 	case errors.Is(cause, ErrJudgeUnavailable):
-		mark = hypothesisMark{status: explorationgraph.VerificationInconclusive, reason: InconclusiveJudgeUnavailable}
+		mark = hypothesisMark{status: explorationgraph.VerificationInconclusive, reason: explorationgraph.InconclusiveJudgeUnavailable}
 	case errors.Is(cause, ErrInvalidRecipe):
-		mark.reason = RefuteInvalidRecipe
+		mark.reason = explorationgraph.RefuteInvalidRecipe
 	}
 
 	a.logger.Warn().
@@ -503,7 +522,7 @@ func (a *Agent) exhaustHypothesis(ctx context.Context, observationID string, cla
 	} else {
 		audit["refute_reason"] = mark.reason
 	}
-	if mark.reason == RefuteInvalidRecipe {
+	if mark.reason == explorationgraph.RefuteInvalidRecipe {
 		audit["invalid_recipe"] = true
 	}
 	err := a.graph.SettleHypothesis(ctx, explorationgraph.HypothesisSettlement{
@@ -731,16 +750,17 @@ func (a *Agent) settleNotApproved(ctx context.Context, observationID string, cla
 	}
 	a.logger.Info().Str("observation_id", observationID).Msg("验证要做的一步人驳回过，没有复现，假设落为无定论")
 	a.eventBus.PublishVerificationInconclusive(a.taskID, observationID)
-	a.closeRound(ctx, "没有复现，假设落为无定论：验证要做的一步人驳回过。")
+	a.closeRound(ctx, observationID, "没有复现，假设落为无定论：验证要做的一步人驳回过。")
 	return nil
 }
 
 // closeRound 给没有复现就落定的那一轮写终稿：时间线上评估者这一轮做了什么、结论是什么。
-func (a *Agent) closeRound(ctx context.Context, summary string) {
+// 这一轮没有读假设的正文，归属只记节点编号（结论卡据它连到图上）。
+func (a *Agent) closeRound(ctx context.Context, observationID, summary string) {
 	if a.narrator == nil {
 		return
 	}
-	a.narrator.Done(ctx, reasoning.Round{Summary: summary})
+	a.narrator.Done(ctx, reasoning.Round{Summary: summary, Subject: &reasoning.Subject{Kind: explorationgraph.KindHypothesis, ID: observationID}})
 }
 
 // suspend 把验证要做的一步被拦下的假设转给人：假设转为待批准、建审批（申请方记为评估者，带着被
@@ -758,7 +778,7 @@ func (a *Agent) suspend(ctx context.Context, observationID string, draft approva
 	a.logger.Info().Str("observation_id", observationID).Str("approval_id", req.ID).Str("rule", req.RuleCode).
 		Str("tool", req.Call.Tool).Msg("验证要做的一步要先经人批准：转给人决定")
 	if len(draft.Checkpoint) == 0 {
-		a.closeRound(ctx, "机器预跑要发的请求要先经人批准，验证还没开始，转给人决定。")
+		a.closeRound(ctx, observationID, "机器预跑要发的请求要先经人批准，验证还没开始，转给人决定。")
 	}
 	if a.onApproval != nil {
 		a.onApproval(context.WithoutCancel(ctx), req)

@@ -47,6 +47,7 @@ type Engine struct {
 	activity              *ActivityTracker                        // 动作进展记录（每完成一步推理记一次，供看门狗判停摆）
 	repro                 *repro.Registry                         // 复现配方形状（配方落图时按形状归一化）
 	constraints           constraint.Source                       // 约束块（每次执行开始时现取；nil = 无约束）
+	announcement          agentbase.AnnouncementSource            // 群公告（每次执行开始时现取；nil = 没有工作群）
 	approvalRules         approval.RuleSource                     // 适用于本任务的审批规则（每次执行开始时现取；nil = 没有）
 	onApproval            func(context.Context, approval.Request) // 审批落图后的通知（时间线；nil = 不通知）
 	priorCalls            PriorCallCounter                        // 动作名下已记的工具调用（nil = 不查）
@@ -82,6 +83,8 @@ type EngineConfig struct {
 	Repro *repro.Registry
 	// Constraints 是约束块的来源：每次执行开始时现取，拼在系统提示词末尾（nil = 无约束）。
 	Constraints constraint.Source
+	// Announcement 是群公告的来源：每次执行开始时现取，拼在约束块之后（nil = 没有工作群）。
+	Announcement agentbase.AnnouncementSource
 	// ApprovalRules 是适用于本任务的审批规则的来源（nil = 没有审批规则，也就没有审批）。
 	ApprovalRules approval.RuleSource
 	// OnApproval 在须人批准的调用挂起了运行、审批落图之后调用（认知循环据此在时间线上放审批卡片）。
@@ -109,7 +112,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		skills:                cfg.Skills,
 		charter:               cfg.Charter,
 		scenario:              cfg.Scenario,
-		role:                  llm.RoleExecutor,
+		role:                  llm.CallExecutor,
 		maxIt:                 cfg.MaxIterations,
 		contextRatio:          cfg.ContextRatio,
 		distiller:             cfg.Distiller,
@@ -119,6 +122,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		activity:              cfg.Activity,
 		repro:                 reproOrSteps(cfg.Repro),
 		constraints:           cfg.Constraints,
+		announcement:          cfg.Announcement,
 		approvalRules:         cfg.ApprovalRules,
 		onApproval:            cfg.OnApproval,
 		priorCalls:            cfg.PriorCalls,
@@ -203,7 +207,7 @@ func (e *Engine) Execute(ctx context.Context, action explorationgraph.Node) (Out
 	}
 
 	// 8. 执行 ReAct 循环（被收回导致的退出如实报告为收回，不报成执行错误）
-	result, err := e.executeReActRuntime(ctx, reactRuntime, reactConfig, action.ID, vetoed != nil)
+	result, err := e.executeReActRuntime(ctx, reactRuntime, reactConfig, roundSubject(action, actionContent), vetoed != nil)
 	if own.Lost() {
 		return OutcomeDone, e.confirmHeld(context.WithoutCancel(ctx), action.ID)
 	}
@@ -257,11 +261,12 @@ func outcomeOf(result *runtime.ReActResult, output *Output) Outcome {
 // 目标）在 objective 里（actionObjective）。
 func (e *Engine) buildSystemPrompt(ctx context.Context, registered []registry.Tool, ac *approvalContext) (string, error) {
 	sp := agentbase.SystemPrompt{
-		Charter:     e.charter,
-		Contract:    executorcontract.Render(e.repro),
-		Scenario:    e.scenario,
-		Constraints: e.constraints,
-		Resources:   e.resources(registered),
+		Charter:      e.charter,
+		Contract:     executorcontract.Render(e.repro),
+		Scenario:     e.scenario,
+		Constraints:  e.constraints,
+		Announcement: e.announcement,
+		Resources:    e.resources(registered),
 	}
 	if ac != nil && len(registered) > 0 {
 		sp.Rules, sp.Rejected = ac.rules, ac.rejected

@@ -118,7 +118,10 @@ func (r *reactRuntime) callLLMStreaming(
 		}
 		return llm.Response{}, err
 	}
-	resp, err := llm.CollectStream(ctx, ch, config.Narrator.TextDelta, config.Narrator.ThinkingDelta)
+	resp, err := llm.CollectStream(ctx, ch,
+		func(text string) { config.Narrator.TextDelta(ctx, text) },
+		func(text string) { config.Narrator.ThinkingDelta(ctx, text) },
+	)
 	if err != nil && llm.IsTransient(err) {
 		// 流已建立、消费途中遇可重试的瞬时故障（限流 / 过载 / 网络抖动）：已产出的
 		// 增量无法从通道回收，但本轮权威消息历史在成功前尚未写入，整体改走非流式

@@ -30,7 +30,7 @@ export function normalizeBaseUrl(protocol: ProviderType | '', raw: string): stri
 }
 
 /** 协议对话操作的实际请求地址（与 SDK 拼接规则一致）。 */
-export function chatRequestUrl(protocol: ProviderType, baseUrl: string): string {
+export function chatEndpointUrl(protocol: ProviderType, baseUrl: string): string {
   const base = baseUrl.replace(/\/+$/, '')
   if (protocol === 'anthropic_messages') return `${base}/v1/messages`
   if (protocol === 'openai_responses') return `${base}/responses`

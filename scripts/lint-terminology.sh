@@ -349,6 +349,24 @@ FORBIDDEN=(
   'web_read'
   'webread'
   'WebReader'
+  # 运行管理组件改名：装配一轮、裁定结局的叫运行协调器（coordinator / RunCoordinator），看任务行的叫
+  #   任务状态监视器（TaskStateWatcher），回收与重投的叫运行恢复器（RunRecovery）——它们是程序机制，
+  #   不是智能体，也不是工作群的成员，旧称不再使用。
+  'conductor'
+  'warden'
+  '指挥者'
+  '守夜者'
+  '任务监视'
+  # 会话里回答问题的成员统一叫助手：模型池的角色与调用记录的调用方标签都是 assistant（迁移 0303）；
+  #   不经意图分类直接交给助手的消息是 ask_only，意图类别是 action / ask；没有任务的会话叫普通会话。
+  'RoleChat'
+  'StartChatTask'
+  'ChatRequest'
+  'ChatResponse'
+  'registerChatRoutes'
+  'intent\.QA'
+  '纯聊天'
+  'chatroom'
 )
 
 # 术语豁免：某条术语在含「豁免串」的行里不算残留。写法是「术语||豁免串」——分隔符用两个竖线，

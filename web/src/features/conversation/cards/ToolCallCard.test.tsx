@@ -89,4 +89,18 @@ describe('ToolCallCard', () => {
     expect(container.querySelector('[data-card="tool-call"]')?.getAttribute('data-error')).toBe('true')
     expect(screen.getByText('错误')).toBeTruthy()
   })
+
+  // 时间线上存的是预览：被截过的（服务端在省略处留下记号）在标题上写明，与完整记录分得清；没截过的不写。
+  it('参数与输出被截过时标题写明「已截断预览」，没截过的不写', () => {
+    const mark = '…（中间省略 1234 字）…'
+    const { rerender } = render(
+      <ToolCallCard tool="x" args={`{"cmd":"${mark}"}`} open onToggle={() => {}} result={{ text: `head${mark}tail`, durationMs: 1, err: '' }} />,
+    )
+    expect(screen.getByText('参数 · 已截断预览')).toBeTruthy()
+    expect(screen.getByText('输出 · 已截断预览')).toBeTruthy()
+    rerender(<ToolCallCard tool="x" args='{"cmd":"ls"}' open onToggle={() => {}} result={{ text: 'ok', durationMs: 1, err: '' }} />)
+    expect(screen.getByText('参数')).toBeTruthy()
+    expect(screen.getByText('输出')).toBeTruthy()
+    expect(screen.queryByText(/已截断预览/)).toBeNull()
+  })
 })

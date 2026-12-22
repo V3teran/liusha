@@ -27,8 +27,8 @@ import (
 	"github.com/V3teran/liusha/internal/workspace"
 )
 
-// MaxInlineBytes 是单附件可内联进对话 prompt 的内容上限（qa/纯聊天回答里
-// 直接引用小文本）。qa/chat 对整条用户消息另有 32000 rune 的上下文钳制：
+// MaxInlineBytes 是单附件可内联进对话 prompt 的内容上限（助手回答里
+// 直接引用小文本）。助手回答对整条用户消息另有 32000 rune 的上下文钳制：
 // 24 KiB 留出 brief、清单框架与多字节膨胀的余量，满载内联不再顶掉尾部。
 // 超限或二进制只给占位说明，下发扫描后 agent 从工作区读。
 const MaxInlineBytes = 24 << 10 // 24 KiB
@@ -327,8 +327,8 @@ func (s *Store) SweepStalePending(maxAge time.Duration) {
 	}
 }
 
-// InlineTexts 渲染附件进对话 prompt 的形态（qa/纯聊天回答用，对话侧无沙盒工具、读文件只有内联
-// 这一条通道）。引用与 Materialize 走同一份来源校验——qa 路径不落位不等于免检，工作区任意文件不得
+// InlineTexts 渲染附件进对话 prompt 的形态（助手回答用，对话侧无沙盒工具、读文件只有内联
+// 这一条通道）。引用与 Materialize 走同一份来源校验——助手回答不落位不等于免检，工作区任意文件不得
 // 经伪造引用流进 prompt。≤MaxInlineBytes 且为纯文本（无二进制标记、无控制字符——NUL 字节串是合法
 // UTF-8，utf8 判定放行，必须显式排除）的直接内联原文；其余按失效/过大分别给占位说明。refs 为空时
 // 返回空串（调用方不拼接）。

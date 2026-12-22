@@ -143,9 +143,9 @@ describe('models API 客户端', () => {
 
   it('clearPool 打 DELETE /models/pools/:role', async () => {
     const fn = mockFetch(200, {})
-    await clearPool('chat')
+    await clearPool('assistant')
     const [url, init] = fn.mock.calls[0]
-    expect(url).toBe('/api/models/pools/chat')
+    expect(url).toBe('/api/models/pools/assistant')
     expect(init.method).toBe('DELETE')
   })
 

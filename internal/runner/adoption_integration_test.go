@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/V3teran/liusha/internal/agentrun"
-	"github.com/V3teran/liusha/internal/conductor"
+	"github.com/V3teran/liusha/internal/coordinator"
 	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/dbtest"
 	"github.com/V3teran/liusha/internal/distill"
@@ -36,8 +36,8 @@ func TestRunEnd_SettlesAdoptionReceipts(t *testing.T) {
 		AgentRuns: runs, Tasks: tasks, Sandboxes: fixedSandbox(&recordingSandbox{}), Creds: &reclaimRecorder{}, Logger: zerolog.Nop(),
 		Lessons: distill.New(nil, graph, nil, kb, zerolog.Nop()),
 	}
-	h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Client, sandbox.Inventory) (conductor.Ruling, error) {
-		return conductor.Ruling{RulingKind: conductor.RulingAwaitingApproval}, nil
+	h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Client, sandbox.Inventory) (coordinator.Ruling, error) {
+		return coordinator.Ruling{RulingKind: coordinator.RulingAwaitingApproval}, nil
 	}
 
 	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "找出登录入口"})

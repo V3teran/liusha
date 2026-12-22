@@ -232,15 +232,20 @@ type RunnerConfig struct {
 	VerificationParallelism int `mapstructure:"verification_parallelism"`
 	// MonitorIntervalSeconds 是监察者两次全局评估之间的间隔。
 	MonitorIntervalSeconds int `mapstructure:"monitor_interval_seconds"`
+	// RespondConcurrency 是每个 runner 副本同时跑的回应数（工作成员被群里点名之后的公开回应）。
+	// 回应有自己的队列与处理位，不占任务运行的 concurrency。
+	RespondConcurrency int `mapstructure:"respond_concurrency"`
+	// AskWaitSeconds 是群内求答最多等多久：执行者在动作里卡住、在群里求答，等到回应或超时后接着做。
+	AskWaitSeconds int `mapstructure:"ask_wait_seconds"`
 	// DrainTimeoutSeconds 是停机时等在途 run 中断收尾（终态回写、释放沙盒）的上限。
 	DrainTimeoutSeconds int `mapstructure:"drain_timeout_seconds"`
 
-	// AgentRunTimeoutSeconds 是单次 run 的墙钟上限；0 = 不限（结局交给指挥者裁定）。
+	// AgentRunTimeoutSeconds 是单次 run 的墙钟上限；0 = 不限（结局交给运行协调器裁定）。
 	AgentRunTimeoutSeconds int `mapstructure:"agent_run_timeout_seconds"`
 	// MaxActionsPerTask 是动作预算：一个任务最多执行多少个动作（被认领执行过即算）；0 = 不限。
 	MaxActionsPerTask int `mapstructure:"max_actions_per_task"`
 
-	// 僵尸 run 回收（详见 internal/runner/warden.go 与 heartbeat.go）：巡检周期；一轮 run 的
+	// 僵尸 run 回收（详见 internal/runner/run_recovery.go 与 heartbeat.go）：巡检周期；一轮 run 的
 	// 存活心跳多久没有续约判为僵尸；单任务自动重投上限（按出错的 run 计数，超限任务终止，防
 	// 崩溃循环烧 LLM 额度）。
 	RunRecoveryIntervalSeconds int `mapstructure:"run_recovery_interval_seconds"`

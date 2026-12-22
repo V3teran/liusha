@@ -26,6 +26,9 @@ vi.mock('@/features/conversation/ConversationList', () => ({
         >
           auto-select
         </button>
+        <button type="button" onClick={() => (props.onWorkgroup as (id: string, panel: string) => void)('conv-selected', 'members')}>
+          members
+        </button>
         <button type="button" onClick={() => (props.onNew as () => void)()}>
           new
         </button>
@@ -157,7 +160,7 @@ describe('ConversationsPage', () => {
     renderPage('direct')
     const lastListCall = listProps.mock.calls[listProps.mock.calls.length - 1][0]
     expect(lastListCall.allowNew).toBe(true)
-    expect(lastListCall.emptyState.noun).toBe('对话')
+    expect(lastListCall.emptyState.noun).toBe('会话')
   })
 
   it('代理捕获(proxy)：allowNew=false，空态引导挂代理', () => {
@@ -218,8 +221,8 @@ describe('ConversationsPage URL 状态', () => {
     expect(screen.getByTestId('location').textContent).toBe('?conversation=conv-a')
   })
 
-  // 进页自动打开最新对话不进历史：后退直接离开对话页，而不是停在「没有选中」
-  it('自动打开最新对话改写当前历史', async () => {
+  // 进页自动打开最新建会话不进历史：后退直接离开对话页，而不是停在「没有选中」
+  it('自动打开最新建会话改写当前历史', async () => {
     const user = userEvent.setup()
     renderPage('direct')
     await user.click(screen.getByText('auto-select'))
@@ -261,20 +264,20 @@ describe('ConversationsPage 窄屏（< 768）主从单栏', () => {
     expect(listProps.mock.calls.at(-1)?.[0].autoSelect).toBe(false)
   })
 
-  it('点选会话进入详情，「返回对话列表」回到列表，地址栏随之清除对话', async () => {
+  it('点选会话进入详情，「返回会话列表」回到列表，地址栏随之清除对话', async () => {
     stubViewport(390)
     const user = userEvent.setup()
     renderPage('direct')
     await user.click(screen.getByText('select'))
     expect(screen.getByTestId('conv-detail')).toBeInTheDocument()
     expect(screen.queryByTestId('conv-list')).toBeNull()
-    await user.click(screen.getByRole('button', { name: '返回对话列表' }))
+    await user.click(screen.getByRole('button', { name: '返回会话列表' }))
     expect(screen.getByTestId('conv-list')).toBeInTheDocument()
     expect(screen.queryByTestId('conv-detail')).toBeNull()
     expect(screen.getByTestId('location').textContent).toBe('')
   })
 
-  // 窄屏的「详情 / 列表」由 URL 决定：浏览器后退与「返回对话列表」结果一致
+  // 窄屏的「详情 / 列表」由 URL 决定：浏览器后退与「返回会话列表」结果一致
   it('点选会话进入详情，浏览器后退回到列表（而不是离开页面）', async () => {
     stubViewport(390)
     const user = userEvent.setup()
@@ -285,7 +288,7 @@ describe('ConversationsPage 窄屏（< 768）主从单栏', () => {
     expect(screen.queryByTestId('conv-detail')).toBeNull()
   })
 
-  it('新对话（还没有对话 ID）进入输入框，浏览器后退回到列表', async () => {
+  it('新建会话（还没有对话 ID）进入输入框，浏览器后退回到列表', async () => {
     stubViewport(390)
     const user = userEvent.setup()
     renderPage('direct')
@@ -302,7 +305,7 @@ describe('ConversationsPage 窄屏（< 768）主从单栏', () => {
     expect(screen.queryByTestId('conv-list')).toBeNull()
   })
 
-  it('新对话进入详情（新建态）', async () => {
+  it('新建会话进入详情（新建态）', async () => {
     stubViewport(390)
     const user = userEvent.setup()
     renderPage('direct')
@@ -317,7 +320,7 @@ describe('ConversationsPage 窄屏（< 768）主从单栏', () => {
     expect(screen.getByTestId('conv-list')).toBeInTheDocument()
     expect(screen.getByTestId('conv-detail')).toBeInTheDocument()
     expect(listProps.mock.calls.at(-1)?.[0].autoSelect).toBe(true)
-    expect(screen.queryByRole('button', { name: '返回对话列表' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '返回会话列表' })).toBeNull()
   })
 })
 
@@ -331,14 +334,14 @@ describe('ConversationsPage 宽屏：列表的收起与展开', () => {
   it('顶栏最前面的开关把列表向左收起，再点展开；偏好记在本地', async () => {
     const user = userEvent.setup()
     renderPage('direct', '/conversations/direct?conversation=c-1')
-    const toggle = screen.getByRole('button', { name: '收起对话列表' })
+    const toggle = screen.getByRole('button', { name: '收起会话列表' })
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
     expect(toggle.getAttribute('aria-controls')).toBe('conversation-list-pane')
     expect(document.getElementById('conversation-list-pane')).toBeTruthy()
 
     await user.click(toggle)
     expect(screen.queryByTestId('conv-list')).toBeNull()
-    const reopen = screen.getByRole('button', { name: '展开对话列表' })
+    const reopen = screen.getByRole('button', { name: '展开会话列表' })
     expect(reopen.getAttribute('aria-expanded')).toBe('false')
     expect(localStorage.getItem(COLLAPSED_KEY)).toBe('1')
     // 收起不改变打开的对话
@@ -353,12 +356,12 @@ describe('ConversationsPage 宽屏：列表的收起与展开', () => {
     localStorage.setItem(COLLAPSED_KEY, '1')
     renderPage('direct', '/conversations/direct?conversation=c-1')
     expect(screen.queryByTestId('conv-list')).toBeNull()
-    expect(screen.getByRole('button', { name: '展开对话列表' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '展开会话列表' })).toBeTruthy()
   })
 
   it('没有打开的对话（没有顶栏）时开关照样在', () => {
     renderPage('direct', '/conversations/direct')
-    expect(screen.getByRole('button', { name: '收起对话列表' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '收起会话列表' })).toBeTruthy()
   })
 })
 
@@ -386,4 +389,17 @@ describe('ConversationsPage 多选筛选与地址栏', () => {
     await user.click(screen.getByRole('button', { name: 'select' }))
     expect(screen.getByTestId('location').textContent).not.toContain('agent=')
   })
+})
+
+
+it('列表菜单切换工作群后打开成员，选择发言筛选时关闭抽屉', async () => {
+  renderPage('direct', '/conversations/direct?conversation=c1&agent=monitor')
+  await userEvent.click(screen.getByText('members'))
+  const params = () => new URLSearchParams(screen.getByTestId('location').textContent ?? '')
+  expect(params().get('conversation')).toBe('conv-selected')
+  expect(params().get('panel')).toBe('members')
+  expect(params().getAll('agent')).toEqual([])
+  await userEvent.click(screen.getByText('filter-two'))
+  expect(params().has('panel')).toBe(false)
+  expect(params().getAll('agent')).toEqual(['executor', 'planner'])
 })

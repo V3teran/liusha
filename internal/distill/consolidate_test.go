@@ -14,10 +14,12 @@ func entry(id, title, source string, confirmations int) corpus.Entry {
 	return corpus.Entry{ID: id, Title: title, Content: title + "正文", Source: source, Confirmations: confirmations}
 }
 
-// 同一已有条目被多个候选引用时共用一个编号；条目注明来源、适用范围与印证数，供判定时掂量。
+// 同一已有条目被多个候选引用时共用一个编号；条目注明来源、适用范围、印证数与采用回执（做成与
+// 没做成各多少），供判定时掂量——照着做过却没做成过的条目该被改写，不是再印证一次。
 func TestConsolidationPrompt_SharesRefsAndDescribesEntries(t *testing.T) {
 	shared := entry("id-1", "甲", corpus.SourceExpert, 0)
 	scoped := entry("id-2", "乙", corpus.SourceAgent, 3)
+	scoped.Adoptions = corpus.AdoptionStats{Succeeded: 2, Failed: 1}
 	code := "ctf"
 	scoped.Scenario = &code
 	cands := []candidate{
@@ -32,8 +34,8 @@ func TestConsolidationPrompt_SharesRefsAndDescribesEntries(t *testing.T) {
 	assert.Equal(t, "id-1", refs["E1"].ID)
 	assert.Equal(t, "id-2", refs["E2"].ID)
 	assert.Equal(t, 2, strings.Count(prompt, "- E1（"), "共用编号在两个候选下各列一次")
-	assert.Contains(t, prompt, "来源：人工编写，适用范围：通用，0 个任务印证")
-	assert.Contains(t, prompt, "来源：任务沉淀，适用范围：场景 ctf，3 个任务印证")
+	assert.Contains(t, prompt, "来源：人工编写，适用范围：通用，0 个任务印证）")
+	assert.Contains(t, prompt, "来源：任务沉淀，适用范围：场景 ctf，3 个任务印证；采用 3 次：做成 2、没做成 1）")
 	assert.Contains(t, prompt, "### C3\n标题：候选三\n正文：三\n最接近的已有条目：无")
 }
 

@@ -130,7 +130,7 @@ describe('ModelCallsPage', () => {
     renderPage()
     await screen.findAllByText('gpt-5')
 
-    const box = screen.getByRole('textbox', { name: '按任务、对话或批次 ID 搜索' })
+    const box = screen.getByRole('textbox', { name: '按任务、会话或批次 ID 搜索' })
     await userEvent.type(box, 'conv-1')
     await waitFor(() => expect(mockedSearch).toHaveBeenCalledWith('conv-1', 1, 50, expect.anything()))
   })

@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/V3teran/liusha/internal/builtin"
-	"github.com/V3teran/liusha/internal/evaluator"
 	evaluatorcontract "github.com/V3teran/liusha/internal/evaluator/contract"
 	executorcontract "github.com/V3teran/liusha/internal/executor/contract"
 	"github.com/V3teran/liusha/internal/explorationgraph"
@@ -68,11 +67,11 @@ func TestContractsAreDomainNeutral(t *testing.T) {
 	}
 }
 
-// coreSources 是核心层里会产出 LLM 可见文本的源码（相对 internal/）。产品表层（闲聊、问答、
+// coreSources 是核心层里会产出 LLM 可见文本的源码（相对 internal/）。产品表层（会话问答、
 // 意图分类、标题生成、漏洞台账）与领域扩展（httprepro、http_request、browser_drive、凭证、
 // 流量）保持渗透测试定位，不在此列。
 var coreSources = []string{
-	"planner", "executor", "evaluator", "monitor", "conductor", "agentbase", "framework",
+	"planner", "executor", "evaluator", "monitor", "coordinator", "agentbase", "framework",
 	"explorationgraph", "reasoning", "repro", "distill", "skill",
 	"search", "webfetch", "tools/websearch.go", "tools/codesearch.go", "tools/webfetch.go", "tools/invocation_read.go",
 	"tools/corpus.go", "tools/skill.go", "tools/command.go", "scenario", "constraint", "approval",
@@ -138,7 +137,7 @@ func TestCoreSourcesAreDomainNeutral(t *testing.T) {
 }
 
 // 规划者对已证伪与无定论假设的处置写在章程里（代码只陈述原因的含义）：每个证伪原因、每个
-// 无定论原因都要有处置，新增原因时章程与 evaluator / explorationgraph 的常量同步。
+// 无定论原因都要有处置，新增原因时章程与 explorationgraph/reasons.go 的词表同步。
 func TestPlannerCharterCoversRefuteReasons(t *testing.T) {
 	var charter string
 	for _, a := range builtin.Agents() {
@@ -147,8 +146,8 @@ func TestPlannerCharterCoversRefuteReasons(t *testing.T) {
 		}
 	}
 	for _, reason := range []string{
-		evaluator.RefuteNotReproducible, evaluator.RefuteInvalidRecipe, evaluator.RefuteAssertNotDiscriminative,
-		evaluator.RefuteClaimInvalid, evaluator.InconclusiveJudgeUnavailable, explorationgraph.InconclusiveNotApproved,
+		explorationgraph.RefuteNotReproducible, explorationgraph.RefuteInvalidRecipe, explorationgraph.RefuteAssertNotDiscriminative,
+		explorationgraph.RefuteClaimInvalid, explorationgraph.InconclusiveJudgeUnavailable, explorationgraph.InconclusiveNotApproved,
 	} {
 		if !strings.Contains(charter, "`"+reason+"`") {
 			t.Errorf("规划者章程缺少原因 %s 的处置", reason)
@@ -162,7 +161,7 @@ func TestPlannerCharterCoversRefuteReasons(t *testing.T) {
 func TestCorePackagesDoNotImportDomainPackages(t *testing.T) {
 	const modulePrefix = "github.com/V3teran/liusha/internal/"
 	corePackages := []string{
-		"planner", "executor", "evaluator", "monitor", "conductor", "agentbase",
+		"planner", "executor", "evaluator", "monitor", "coordinator", "agentbase",
 		"explorationgraph", "framework", "repro", "distill", "scenario", "search", "webfetch",
 		"constraint", "approval", "closingreview", "graphtools",
 	}

@@ -8,7 +8,7 @@ import { ProviderFormBody } from './providerForm'
 import {
   baseUrlError,
   blankProvider,
-  chatRequestUrl,
+  chatEndpointUrl,
   normalizeBaseUrl,
   providerInvalid,
   REASONING_EFFORT_OPTIONS,
@@ -161,8 +161,8 @@ describe('协议与 Base URL（只认协议规则，不认具体服务）', () =
   })
 
   it('实际请求地址与 SDK 拼接规则一致', () => {
-    expect(chatRequestUrl('openai_chat_completions', 'https://api.example.com/v1')).toBe('https://api.example.com/v1/chat/completions')
-    expect(chatRequestUrl('anthropic_messages', 'https://api.example.com/anthropic')).toBe('https://api.example.com/anthropic/v1/messages')
+    expect(chatEndpointUrl('openai_chat_completions', 'https://api.example.com/v1')).toBe('https://api.example.com/v1/chat/completions')
+    expect(chatEndpointUrl('anthropic_messages', 'https://api.example.com/anthropic')).toBe('https://api.example.com/anthropic/v1/messages')
   })
 
   it('未选协议时表单无效', () => {
@@ -209,7 +209,7 @@ describe('OpenAI Responses 协议（前端）', () => {
 
   it('地址归一去掉误粘的 /responses，请求地址预览落在 /responses', () => {
     expect(normalizeBaseUrl('openai_responses', 'https://api.example.com/v1/responses')).toBe('https://api.example.com/v1')
-    expect(chatRequestUrl('openai_responses', 'https://api.example.com/v1/')).toBe('https://api.example.com/v1/responses')
+    expect(chatEndpointUrl('openai_responses', 'https://api.example.com/v1/')).toBe('https://api.example.com/v1/responses')
   })
 
   it('输出上限字段随协议落定，Chat Completions 由实测决定', () => {

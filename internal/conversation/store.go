@@ -27,17 +27,18 @@ const (
 	maxListLimit     = 500 // 防跑飞护栏；httpapi 层按同一上限钳（对内契约见 clampLimit）
 )
 
-// 可空 uuid/text 列读用 COALESCE 把 NULL 折成空串（Conversation 字段是 string 不接 NULL）。
+// 可空 uuid/text 列读用 COALESCE 把 NULL 折成空串（Conversation 字段是 string 不接 NULL）；scenario 例外，
+// 它的 NULL 有含义（从没选过），读成 nil 指针。
 // 会话没有状态列：任务的状态、暂停、用量都按任务取（列表投影见 ListConversations）。
 const conversationCols = "id, COALESCE(title,''), COALESCE(task_id::text,''), " +
-	"created_at, updated_at"
+	"created_at, updated_at, scenario"
 
 // CreateConversation 建一个会话。title/taskID 为空时存 NULL。
 func (s *Store) CreateConversation(ctx context.Context, title, taskID string) (Conversation, error) {
 	row := s.pool.QueryRow(ctx, `
-		INSERT INTO conversation (title, task_id)
-		VALUES (NULLIF($1,''), NULLIF($2,'')::uuid)
-		RETURNING `+conversationCols, title, taskID)
+		INSERT INTO conversation (title, task_id, owner_account_id)
+		VALUES (NULLIF($1,''), NULLIF($2,'')::uuid, (SELECT id FROM account WHERE username=NULLIF($3,'')))
+		RETURNING `+conversationCols, title, taskID, creatorUsername(ctx))
 	var c Conversation
 	if err := scanConversation(row, &c); err != nil {
 		return Conversation{}, fmt.Errorf("create conversation: %w", err)
@@ -55,14 +56,14 @@ func (s *Store) GetConversation(ctx context.Context, id string) (Conversation, e
 	return c, nil
 }
 
-// ErrTaskActive 表示对话关联的任务仍在进行，拒绝删除对话（先停后删）。
-var ErrTaskActive = errors.New("对话关联的任务仍在进行")
+// ErrTaskActive 表示会话关联的任务仍在进行，拒绝删除会话（先停后删）。
+var ErrTaskActive = errors.New("会话关联的任务仍在进行")
 
-// DeleteConversation 删除对话及其消息，返回被删的对话（行已经不在了，操作审计靠它说清删的是
+// DeleteConversation 删除会话及其消息，返回被删的会话（行已经不在了，操作审计靠它说清删的是
 // 哪一个）；不存在返回包装的 pgx.ErrNoRows。前提是它关联的任务不在进行中（没有任务的照常删）。
-// 判定与删除在同一事务里、并以共享锁读任务行：对话里追加要求重开任务时先锁任务行，两者
-// 串行——不会在判定之后、删除之前被续接，留下一个正在跑、对话却没了的任务；续接若排在
-// 删除之后，它写不进已删的对话，整笔回滚。
+// 判定与删除在同一事务里、并以共享锁读任务行：会话里追加要求重开任务时先锁任务行，两者
+// 串行——不会在判定之后、删除之前被续接，留下一个正在跑、会话却没了的任务；续接若排在
+// 删除之后，它写不进已删的会话，整笔回滚。
 func (s *Store) DeleteConversation(ctx context.Context, id string) (Conversation, error) {
 	var deleted Conversation
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -71,7 +72,7 @@ func (s *Store) DeleteConversation(ctx context.Context, id string) (Conversation
 			SELECT COALESCE((SELECT t.status = 'active' FROM task t WHERE t.id = c.task_id FOR SHARE OF t), false),
 				`+conversationCols+`
 			FROM conversation c WHERE c.id = $1 FOR UPDATE OF c`, id).
-			Scan(&active, &deleted.ID, &deleted.Title, &deleted.TaskID, &deleted.CreatedAt, &deleted.UpdatedAt)
+			Scan(&active, &deleted.ID, &deleted.Title, &deleted.TaskID, &deleted.CreatedAt, &deleted.UpdatedAt, &deleted.Scenario)
 		if err != nil {
 			return fmt.Errorf("delete conversation %s: %w", id, err)
 		}
@@ -96,12 +97,12 @@ func (s *Store) DeleteConversation(ctx context.Context, id string) (Conversation
 func (s *Store) ExclusiveDispatch(ctx context.Context, id string, fn func(ctx context.Context) error) error {
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
-		return fmt.Errorf("获取对话 %s 的分流锁: %w", id, err)
+		return fmt.Errorf("获取会话 %s 的分流锁: %w", id, err)
 	}
 	defer conn.Release()
 	key := "conversation-dispatch/" + id
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended($1, 0))`, key); err != nil {
-		return fmt.Errorf("获取对话 %s 的分流锁: %w", id, err)
+		return fmt.Errorf("获取会话 %s 的分流锁: %w", id, err)
 	}
 	defer func() {
 		// 用独立上下文释放：fn 超时或被取消时仍要放锁（连接回池前必须解锁）。
@@ -184,7 +185,7 @@ func listArgs(f ListFilter) []any {
 // 再过滤，其它页的会话搜不到，页码与条数也对不上）。
 //
 // source 非空时按下发来源过滤（前端「人工下发 / 代理捕获」双 tab）：
-//   - 'direct'：assignment.source='direct' 的会话 + 纯聊天会话（无 task → 无 source，归人工下发侧）；
+//   - 'direct'：assignment.source='direct' 的会话 + 普通会话（无 task → 无 source，归人工下发侧）；
 //   - 'proxy'：assignment.source='proxy' 的会话（代理捕获攒批的流量分析）。
 //
 // source 经 conversation.task_id → task.assignment_id → assignment.source 两跳 JOIN 解析。
@@ -198,10 +199,10 @@ func (s *Store) ListConversations(ctx context.Context, f ListFilter) ([]Conversa
 	limit := clampLimit(f.Limit)
 	offset := max(f.Offset, 0)
 	// run_status：派生「真实运行态」——取关联 task.status（active/completed/aborted）。
-	// 无关联 task（纯聊天）→ 空串。前端列表据此显示准确状态。
+	// 无关联 task（普通会话）→ 空串。前端列表据此显示准确状态。
 	// run_paused：active 的暂停子态——侧栏呼吸点是「正在烧 token」的活性信号，
 	// 暂停中的会话显示静态点。
-	// source：两跳 JOIN 到 assignment.source；无 task 的纯聊天为空串，视图上归人工下发（direct）侧。
+	// source：两跳 JOIN 到 assignment.source；无任务的普通会话为空串，视图上归人工下发（direct）侧。
 	rows, err := s.pool.Query(ctx, `
 		SELECT c.id, COALESCE(c.title,''), COALESCE(c.task_id::text,''),
 			c.created_at, c.updated_at,
@@ -238,7 +239,7 @@ func (s *Store) ListConversations(ctx context.Context, f ListFilter) ([]Conversa
 	return out, hasMore, nil
 }
 
-// CountConversations 与 ListConversations 同口径计数（同来源与关键词筛选，纯聊天归 direct），
+// CountConversations 与 ListConversations 同口径计数（同来源与关键词筛选，普通会话归 direct），
 // 供前端「第 X / Y 页」总页数。
 func (s *Store) CountConversations(ctx context.Context, f ListFilter) (int, error) {
 	var n int
@@ -265,6 +266,18 @@ func (s *Store) SetTitle(ctx context.Context, id, title string) error {
 		return fmt.Errorf("set conversation %s title: %w", id, pgx.ErrNoRows)
 	}
 	return nil
+}
+
+// SetScenario 记下普通会话选定的场景，返回是否真的改了（与已存的相同不算）。空串是明确选了无场景，
+// 存空串而不是 NULL——NULL 留给从没选过。只对没有任务的会话生效：绑定了任务，场景以任务建时的快照
+// 为准。不动 updated_at：换场景不是新消息，不该把会话顶到列表最前。
+func (s *Store) SetScenario(ctx context.Context, id, scenario string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE conversation SET scenario=$2 WHERE id=$1 AND task_id IS NULL AND scenario IS DISTINCT FROM $2`, id, scenario)
+	if err != nil {
+		return false, fmt.Errorf("set conversation %s scenario: %w", id, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // SetGeneratedTitle 回填自动生成的标题，只在标题不是人改的时写入，返回是否写入。人改标题
@@ -310,6 +323,16 @@ func (s *Store) AppendMessage(ctx context.Context, conversationID string, role R
 	return m, nil
 }
 
+// AppendNotice 落一条系统提示并返回它：程序对群里某件事的交代（回答没能生成、要求没能写进任务、
+// 成员没能回应……）。它是事件而不是助手的消息：系统的话不冒充成员的回复，也不进助手的对话上文。
+func (s *Store) AppendNotice(ctx context.Context, conversationID, text string) (Message, error) {
+	m, err := s.AppendMessage(ctx, conversationID, RoleAssistant, KindEvent, text, json.RawMessage(`{"kind":"`+KindNotice+`"}`))
+	if err != nil {
+		return Message{}, fmt.Errorf("落系统提示: %w", err)
+	}
+	return m, nil
+}
+
 // AppendMessageTx 在调用方事务内追加一条消息：记录要与它记载的变更同时成立（如运行中
 // 引导的回执——目标被覆盖改写后，时间线是变更唯一的历史）。消息在事务提交后才可见，
 // 推送给前端须在提交之后。
@@ -344,9 +367,12 @@ type rowQuerier interface {
 }
 
 func insertMessage(ctx context.Context, q rowQuerier, conversationID string, role Role, kind Kind, content string, metadata json.RawMessage) (Message, error) {
+	// 在分配全局 seq 之前按会话排队，否则后写的消息先提交，补历史游标会跳过前一条。
+	// 同会话的讨论写入也先持有这把行锁，不同会话互不阻塞。
 	row := q.QueryRow(ctx, `
+        WITH locked AS MATERIALIZED (SELECT id FROM conversation WHERE id=$1 FOR NO KEY UPDATE)
 		INSERT INTO message (conversation_id, role, kind, content, metadata)
-		VALUES ($1, $2, $3, $4, $5)
+		SELECT id,$2,$3,$4,$5 FROM locked
 		RETURNING `+msgCols, conversationID, role, kind, content, metadata)
 	var m Message
 	if err := scanMessage(row, &m); err != nil {
@@ -355,12 +381,12 @@ func insertMessage(ctx context.Context, q rowQuerier, conversationID string, rol
 	return m, nil
 }
 
-// SetMessageMetadata 覆写指定消息的 metadata（会话+seq 双重定位，防止并发消息
+// SetMessageMetadata 合并指定消息的 metadata，保留作者与提及（会话+seq 双重定位，防止并发消息
 // 串位）。下发收口点用：附件引用随落位从暂存路径改写为 inbox 路径——时间线
 // 芯片的下载通道必须指向文件现在的家，引用落库那一刻的位置只是中转态。
 func (s *Store) SetMessageMetadata(ctx context.Context, conversationID string, seq int64, metadata json.RawMessage) error {
 	tag, err := s.pool.Exec(ctx,
-		"UPDATE message SET metadata=$3 WHERE conversation_id=$1 AND seq=$2",
+		"UPDATE message SET metadata=COALESCE(metadata, '{}'::jsonb) || $3::jsonb WHERE conversation_id=$1 AND seq=$2",
 		conversationID, seq, metadata)
 	if err != nil {
 		return fmt.Errorf("set message metadata %s#%d: %w", conversationID, seq, err)
@@ -411,7 +437,7 @@ func (s *Store) ListMessages(ctx context.Context, conversationID string, afterSe
 // LatestMessages 取会话里序号小于 beforeSeq 的最近 n 条「真实对话消息」：kind=message 且
 // role ∈ user/assistant——agent 过程事件（tool/思考/任务状态）与提示节点一律排除，返回按
 // 时间正序。beforeSeq 是当前这条消息的序号：上文截在它之前，当前消息与之后到达的消息都不
-// 进上文（按正文排除做不到——交给回答的文本可能拼接过附件，同一对话也可能有同文消息）。这是 chat / qa / 意图分类的会话记忆入口：多轮对话的上下文
+// 进上文（按正文排除做不到——交给回答的文本可能拼接过附件，同一对话也可能有同文消息）。这是 助手回答 / 意图分类的会话记忆入口：多轮对话的上下文
 // 拼装、指代消解都从本方法取料，与时间线回放（ListMessages，含事件）分工明确。
 func (s *Store) LatestMessages(ctx context.Context, conversationID string, beforeSeq int64, n int) ([]Message, error) {
 	if n <= 0 {
@@ -448,7 +474,7 @@ func (s *Store) LatestMessages(ctx context.Context, conversationID string, befor
 }
 
 func scanConversation(r db.RowScanner, c *Conversation) error {
-	return r.Scan(&c.ID, &c.Title, &c.TaskID, &c.CreatedAt, &c.UpdatedAt)
+	return r.Scan(&c.ID, &c.Title, &c.TaskID, &c.CreatedAt, &c.UpdatedAt, &c.Scenario)
 }
 
 // scanConversationWithRun 多扫 run_status + run_paused + finding_count + source + pending_approvals

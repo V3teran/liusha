@@ -4,7 +4,7 @@
 // 走 llmstore（落 DB + redis 广播失效），各进程的 llm.Router 下一次 For(role) 即读到最新成员表，
 // 绝不直穿底层 store。
 //
-// 路由模型：调用者角色（planner / executor / evaluator / monitor / compaction / distill / chat）
+// 路由模型：调用者角色（planner / executor / evaluator / monitor / compaction / distill / assistant）
 // 经自己那份模型池取 provider；每个成员带一个顺位，小的先用，同一顺位并行分担负载，下一顺位
 // 只在前一顺位整体不可用时启用。没配自己那份池的角色落在 default 池上。
 //
@@ -400,7 +400,7 @@ func keyLast4(plaintext string) string {
 // ── 模型池（角色 → 有序成员）──────────────────────────────────────────
 
 // listPoolsHandler 处理 GET /models/pools：返回全部角色的模型池（含空池，界面据此渲染整张表）。
-// role 的次序是词表次序（planner…chat 在前、default 在后），成员按顺位。
+// role 的次序是词表次序（planner…assistant 在前、default 在后），成员按顺位。
 func listPoolsHandler(api ModelAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		members, err := api.ListPoolMembers(c.Request.Context())
@@ -413,7 +413,7 @@ func listPoolsHandler(api ModelAPI) gin.HandlerFunc {
 			byRole[m.Role] = append(byRole[m.Role], m)
 		}
 		out := make([]gin.H, 0, len(fwllm.CallRoles)+1)
-		for _, role := range append(append([]fwllm.CallRole{}, fwllm.CallRoles...), fwllm.RoleDefault) {
+		for _, role := range append(append([]fwllm.CallRole{}, fwllm.CallRoles...), fwllm.CallDefault) {
 			out = append(out, poolJSON(string(role), byRole[string(role)]))
 		}
 		c.JSON(http.StatusOK, gin.H{"pools": out})

@@ -78,12 +78,12 @@ func (s *Store) Settlement(ctx context.Context, taskID string) (Settlement, erro
 			if !n.IsHypothesis() {
 				continue
 			}
-			switch status := *n.VerificationStatus; status {
-			case VerificationPending, VerificationAwaitingApproval:
+			status := *n.VerificationStatus
+			if !status.Settled() {
 				st.Outstanding.Hypotheses = append(st.Outstanding.Hypotheses, SettlementItem{ID: n.ID, Statement: statementOf(n)})
-			default:
-				st.SettledHypotheses[string(status)]++
+				continue
 			}
+			st.SettledHypotheses[string(status)]++
 		case n.IsResult():
 			st.Results++
 		case n.Kind == core.KindObjective:

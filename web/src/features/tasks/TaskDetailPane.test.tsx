@@ -132,7 +132,7 @@ describe('TaskDetailPane', () => {
     const jump = screen.getByRole('heading', { name: '跳转' })
     const info = screen.getByRole('heading', { name: '任务信息' })
     expect(jump.compareDocumentPosition(info) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    for (const name of ['对话', '探索图', '发现']) {
+    for (const name of ['工作群', '探索图', '发现']) {
       expect(screen.getByRole('link', { name: new RegExp(name) })).toBeTruthy()
     }
     // 发现、探索图都属于任务：按任务 ID 跳，不经对话
@@ -184,7 +184,7 @@ describe('TaskDetailPane', () => {
   it('对话已删除的任务仍可看探索图，只是没有对话入口', () => {
     renderPane(makeTask({ conversation_id: '', finding_count: 0 }))
     expect(screen.getByRole('link', { name: /探索图/ }).getAttribute('href')).toBe('/exploration-graph?task=t-1')
-    expect(screen.queryByRole('link', { name: /对话/ })).toBeNull()
+    expect(screen.queryByRole('link', { name: /工作群/ })).toBeNull()
     expect(screen.queryByRole('link', { name: /发现/ })).toBeNull()
   })
 })
@@ -220,7 +220,7 @@ describe('TaskDetailPane 运行中引导', () => {
     renderPane(makeTask({ status: 'completed', ended_at: '2026-01-01T01:00:00Z' }))
     expect((screen.getByRole('button', { name: '调整目标' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '指派动作' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.getByText('任务已结束，可在对话中续接')).toBeTruthy()
+    expect(screen.getByText('任务已结束，可在工作群中续接')).toBeTruthy()
   })
 
   it('结束的任务显示结束原因与说明，进行中的不显示', () => {

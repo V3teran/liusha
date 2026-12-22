@@ -37,6 +37,11 @@ function resultPreview(r: ToolResultInfo): string {
   return s.length > 120 ? s.slice(0, 120) + '…' : s
 }
 
+// 时间线事件里的参数与输出超过 4000 字时，开头与结尾各留一段、中间写明省了多少（服务端写下的记号）。
+// 这里展示的是预览；完整的一份在工具调用记录里。带记号的就是被截过的，标题上写明。
+const TRUNCATED = /…（中间省略 \d+ 字）…/
+const previewNote = (text: string) => (TRUNCATED.test(text) ? ' · 已截断预览' : '')
+
 /**
  * 一次工具调用：调用与它的结果同一张卡，收起时一行（状态、工具名、耗时、结果预览），展开看参数与
  * 输出。配不上调用的结果（调用事件没落库）也用这张卡，只是没有参数。
@@ -143,7 +148,7 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
           {hasArgs && (
             <div className="overflow-hidden rounded-lg border border-border bg-surface-2">
               <div className="border-b border-border px-3 py-1.5">
-                <span className="text-xs font-medium text-text-secondary">参数</span>
+                <span className="text-xs font-medium text-text-secondary">参数{previewNote(prettyArgs)}</span>
               </div>
               <pre tabIndex={0} className="max-h-[320px] overflow-auto p-3 text-xs leading-relaxed">
                 {prettyArgs}
@@ -172,6 +177,7 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
                   )}
                 >
                   {failed ? '错误' : '输出'}
+                  {previewNote(result.err || result.text)}
                 </span>
               </div>
               <pre tabIndex={0}

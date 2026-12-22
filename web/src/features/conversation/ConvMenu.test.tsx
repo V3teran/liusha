@@ -32,10 +32,10 @@ describe('ConvMenu', () => {
     expect(screen.getByRole('menuitem', { name: '模型调用' }).getAttribute('href')).toBe('/model-calls?conversation=c-1')
   })
 
-  // 纯聊天没有任务：任务相关的去处没有；模型调用照有（问答的调用记在它名下）
-  it('纯聊天对话（没有任务）：去处只有模型调用', async () => {
+  // 普通会话没有任务：任务相关的去处没有；模型调用照有（问答的调用记在它名下）
+  it('普通会话（没有任务）：去处只有模型调用', async () => {
     await openMenu(conv({ task_id: '' }))
-    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['模型调用', '重命名', '删除对话'])
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['模型调用', '重命名', '删除会话'])
   })
 
   it('没有发现的对话没有发现入口（无洞不跳）', async () => {

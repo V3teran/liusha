@@ -137,7 +137,7 @@ type routerStore struct{ spec llm.ProviderSpec }
 func (s routerStore) Pools(context.Context) (map[llm.CallRole][]llm.PoolMember, error) {
 	member := llm.PoolMember{Code: s.spec.Code, Tier: 1, Enabled: true, HasKey: true, ContextWindow: s.spec.ContextWindow}
 	out := make(map[llm.CallRole][]llm.PoolMember, len(llm.CallRoles)+1)
-	for _, role := range append(append([]llm.CallRole{}, llm.CallRoles...), llm.RoleDefault) {
+	for _, role := range append(append([]llm.CallRole{}, llm.CallRoles...), llm.CallDefault) {
 		out[role] = []llm.PoolMember{member}
 	}
 	return out, nil

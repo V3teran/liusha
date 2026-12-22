@@ -121,18 +121,21 @@ func TestSettlement_CountsOutcomesAndListsOutstanding(t *testing.T) {
 	store := wrapUpFixture(t)
 	seedNode(t, store, closedDirection("d-done", DirectionClosure{Kind: DirectionExhausted, Reason: "走到头"}))
 	seedNode(t, store, closedDirection("d-moot", DirectionClosure{Kind: DirectionMoot, Reason: "目标已有答案", Objection: "目标要查全"}))
-	confirmed := VerificationConfirmed
+	confirmed, verifying := VerificationConfirmed, VerificationVerifying
 	seedNode(t, store, Node{ID: "h1", Kind: core.KindObservation, SourceType: SourceExecutor, VerificationStatus: &confirmed,
 		Content: []byte(`{"statement":"成立","category":"hypothesis"}`)})
+	seedNode(t, store, Node{ID: "h2", Kind: core.KindObservation, SourceType: SourceExecutor, VerificationStatus: &verifying,
+		Content: []byte(`{"statement":"判定中","category":"hypothesis"}`)})
 
 	st, err := store.Settlement(context.Background(), revTask)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int{"exhausted": 1, "moot": 1}, st.ClosedDirections)
 	assert.Equal(t, []SettlementItem{{ID: "d-moot", Statement: "派生", Kind: "moot", Reason: "目标已有答案", Objection: "目标要查全"}}, st.Disputed,
 		"坚持关闭的条目带着异议单列")
-	assert.Equal(t, map[string]int{"confirmed": 1}, st.SettledHypotheses)
+	assert.Equal(t, map[string]int{"confirmed": 1}, st.SettledHypotheses, "验证中的不算已落定")
+	assert.Equal(t, []SettlementItem{{ID: "h2", Statement: "判定中"}}, st.Outstanding.Hypotheses, "评估者正在判定的假设是没做完的事")
 	assert.Equal(t, []SettlementItem{{ID: "d1", Statement: "派生"}}, st.Outstanding.Directions)
 	assert.Equal(t, []SettlementItem{{ID: "lead", Statement: "还有一条路"}}, st.Outstanding.Leads)
 	assert.Len(t, st.Outstanding.Actions, 4, "待执行、执行中与经人审过、用户指派的执行中动作")
-	assert.Equal(t, 6, st.Outstanding.Count())
+	assert.Equal(t, 7, st.Outstanding.Count())
 }

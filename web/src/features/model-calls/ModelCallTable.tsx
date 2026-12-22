@@ -22,7 +22,7 @@ export function ModelCallTable({ rows, loading, hasFilter, showProvider, meta, o
       loading={loading}
       hasFilter={hasFilter}
       emptyNoun="模型调用记录"
-      emptyHint="任务运行和对话中的每次模型调用都会记录在这里。"
+      emptyHint="任务运行和会话中的每次模型调用都会记录在这里。"
       meta={meta as never}
       getRowId={(row) => String(row.id)}
       onRowClick={onRowClick}

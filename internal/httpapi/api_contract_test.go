@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/V3teran/liusha/internal/configstore"
+	"github.com/V3teran/liusha/internal/explorationgraph"
+	"github.com/V3teran/liusha/internal/framework/workgroup"
 	"github.com/V3teran/liusha/internal/override"
 	"github.com/V3teran/liusha/internal/scenariostore"
 	"github.com/V3teran/liusha/internal/skillstore"
@@ -164,7 +166,8 @@ func TestCreateSkill_DuplicateCodeIs409(t *testing.T) {
 	}
 }
 
-// 配置类客户端错误收敛：提交不合法 → 400；对象类型不适用的操作 → 409。
+// 配置类与消息引用的客户端错误收敛：提交不合法（含消息引用的工作项写得不对、不存在或不属于
+// 这个任务）→ 400；对象类型不适用的操作 → 409。
 func TestRespondErr_ConfigClientErrors(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cases := []struct {
@@ -176,6 +179,8 @@ func TestRespondErr_ConfigClientErrors(t *testing.T) {
 		{fmt.Errorf("%w：定时模板「每日」在使用它", scenariostore.ErrInUse), http.StatusConflict},
 		{scenariostore.NotFound("nope"), http.StatusBadRequest},
 		{fmt.Errorf("agent %q %w", "x", configstore.ErrNotFound), http.StatusNotFound},
+		{workgroup.ErrNoWorkItems, http.StatusBadRequest},
+		{fmt.Errorf("%w：%s", explorationgraph.ErrNotWorkItem, "11111111-1111-4111-8111-111111111111"), http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		r := gin.New()

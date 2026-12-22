@@ -48,15 +48,17 @@ const (
 	ActionTaskCreate = "task.create"
 	// 对任务方向的引导写成「对象_动词」，与 auth.password_change、内置工具名同一语序：动词在前的
 	// 写法是已删除的那套控制事件留下的旧名（术语门禁拦着），reject_action 则是监察者决策的现用名。
-	ActionTaskGoalChange     = "task.goal_change"    // 调整进行中任务的目标
-	ActionTaskGoalAppend     = "task.goal_append"    // 对话里要执行的消息追加到任务目标；任务已结束则随之重开
-	ActionTaskAssignAction   = "task.action_assign"  // 给进行中的任务指派一个动作
-	ActionTaskRejectAction   = "task.action_reject"  // 否决规划者排出的一个动作
-	ActionScheduleSet        = "schedule.set"        // 新建定时模板，或启用 / 停用它
-	ActionScheduleDelete     = "schedule.delete"     // 删除定时模板（已触发的任务保留）
-	ActionConversationDelete = "conversation.delete" // 删除对话及其消息
-	ActionCredentialSet      = "credential.set"      // #nosec G101 // 枚举字面量，非凭证
-	ActionCredentialDelete   = "credential.delete"   // #nosec G101 // 枚举字面量，非凭证
+	ActionTaskGoalChange     = "task.goal_change"                 // 调整进行中任务的目标
+	ActionTaskGoalAppend     = "task.goal_append"                 // 对话里要执行的消息追加到任务目标；任务已结束则随之重开
+	ActionTaskAssignAction   = "task.action_assign"               // 给进行中的任务指派一个动作
+	ActionTaskRejectAction   = "task.action_reject"               // 否决规划者排出的一个动作
+	ActionScheduleSet        = "schedule.set"                     // 新建定时模板，或启用 / 停用它
+	ActionScheduleDelete     = "schedule.delete"                  // 删除定时模板（已触发的任务保留）
+	ActionConversationDelete = "conversation.delete"              // 删除对话及其消息
+	ActionAnnouncementSet    = "conversation.announcement_set"    // 发布或修改群公告
+	ActionAnnouncementDelete = "conversation.announcement_delete" // 删除群公告
+	ActionCredentialSet      = "credential.set"                   // #nosec G101 // 枚举字面量，非凭证
+	ActionCredentialDelete   = "credential.delete"                // #nosec G101 // 枚举字面量，非凭证
 	ActionAuthLogin          = "auth.login"
 	ActionAuthLoginFailed    = "auth.login_failed"
 	ActionAuthLogout         = "auth.logout"
@@ -119,6 +121,7 @@ var FacetActions = []string{
 	ActionTaskCreate, ActionTaskPause, ActionTaskResume, ActionTaskStop,
 	ActionTaskGoalChange, ActionTaskGoalAppend, ActionTaskAssignAction, ActionTaskRejectAction,
 	ActionScheduleSet, ActionScheduleDelete, ActionConversationDelete,
+	ActionAnnouncementSet, ActionAnnouncementDelete,
 	ActionCredentialSet, ActionCredentialDelete,
 	ActionApprovalApprove, ActionApprovalReject, ActionApprovalRuleSet, ActionApprovalRuleDelete, ActionApprovalRuleRestore,
 	ActionConstraintSet, ActionConstraintDelete, ActionBatchConstraintSet,

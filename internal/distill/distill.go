@@ -65,7 +65,7 @@ type AdoptionLedger interface {
 func New(router *fwllm.Router, graph GraphReader, tasks TaskReader, kb *corpus.Service, logger zerolog.Logger) *Service {
 	s := &Service{
 		router: router,
-		role:   fwllm.RoleDistill,
+		role:   fwllm.CallDistill,
 		graph:  graph,
 		tasks:  tasks,
 		corpus: kb,

@@ -432,7 +432,7 @@ describe('FindingsPage 任务筛选', () => {
   it('从对话跳来按对话限定，范围显示对话标题；改选任务即换成按任务限定', async () => {
     const user = userEvent.setup()
     renderPage('/findings?conversation=c-7')
-    expect(await screen.findByRole('button', { name: '范围：对话：登录页越权排查' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: '范围：会话：登录页越权排查' })).toBeTruthy()
     await waitFor(() => expect(mockedListFindings).toHaveBeenCalledWith(expect.objectContaining({ conversation: 'c-7' })))
     expect(mockedGetFindingStat).toHaveBeenCalledWith(expect.objectContaining({ conversation: 'c-7' }))
 

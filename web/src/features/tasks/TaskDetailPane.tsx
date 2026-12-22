@@ -352,7 +352,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                 </Button>
               </div>
               {task.status !== 'active' && (
-                <p className="mt-1.5 text-2xs text-text-tertiary">任务已结束，可在对话中续接</p>
+                <p className="mt-1.5 text-2xs text-text-tertiary">任务已结束，可在工作群中续接</p>
               )}
             </section>
 

@@ -56,11 +56,12 @@ func TestDirections_SituationIsDerivedFromTheGraph(t *testing.T) {
 	seedWithEdges(t, store, endedAction("a2", StateRunning, settled), generates("d1", "a2"))
 	seedWithEdges(t, store, endedAction("a3", StateOpen, settled), generates("root", "a3"))
 	seedWithEdges(t, store, endedAction("a4", StateAborted, settled), generates("d2", "a4"))
-	pending, confirmed := VerificationPending, VerificationConfirmed
+	pending, verifying, confirmed := VerificationPending, VerificationVerifying, VerificationConfirmed
 	seedWithEdges(t, store, Node{ID: "f1", Kind: core.KindObservation, SourceType: SourceExecutor,
 		Content: []byte(`{"statement":"后台还有 8 个模块没看","category":"access"}`),
 		Lead:    &LeadSpec{Next: "逐个模块走一遍", Question: "是否同样可利用", Potential: "每多一个模块多一条主张"}}, generates("a1", "f1"))
 	seedWithEdges(t, store, Node{ID: "h1", Kind: core.KindObservation, SourceType: SourceExecutor, VerificationStatus: &pending}, generates("a2", "h1"))
+	seedWithEdges(t, store, Node{ID: "h3", Kind: core.KindObservation, SourceType: SourceExecutor, VerificationStatus: &verifying}, generates("a1", "h3"))
 	seedWithEdges(t, store, Node{ID: "h2", Kind: core.KindObservation, SourceType: SourceExecutor, VerificationStatus: &confirmed}, generates("a1", "h2"))
 
 	all, err := store.Directions(ctx, revTask)
@@ -76,7 +77,7 @@ func TestDirections_SituationIsDerivedFromTheGraph(t *testing.T) {
 	assert.Equal(t, 2, d1.Actions)
 	assert.Equal(t, 1, d1.InFlight)
 	assert.Equal(t, 1, d1.OpenLeads, "线索归产出它的动作所属的方向")
-	assert.Equal(t, 1, d1.PendingHypotheses)
+	assert.Equal(t, 2, d1.PendingHypotheses, "待验证与验证中都还在复现门里")
 	assert.Equal(t, 1, d1.Results)
 	require.NotNil(t, d1.LastProgress)
 	assert.WithinDuration(t, settled, *d1.LastProgress, time.Second)

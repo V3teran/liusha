@@ -56,7 +56,7 @@ type AgentConfig struct {
 	Logger      zerolog.Logger
 	MaxParallel int // 并发执行 action 上限（0/1=串行）
 	// ActionBudget 是动作预算：一个任务最多执行多少个动作（被认领过即算，跨 run 按图计数）；
-	// 0 = 不限。认领据它封顶——指挥者的轮询只负责收尾，拦不住并发认领。
+	// 0 = 不限。认领据它封顶——运行协调器的轮询只负责收尾，拦不住并发认领。
 	ActionBudget int
 
 	// Activity 是动作进展记录（工具拦截器与执行引擎写入，看门狗读取）；nil 时自建。
@@ -102,7 +102,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 // Run 启动执行循环（ctx 取消即停止）：有空位就按派发先后认领下一个 open 动作执行。
 // 空位释放、规划者提出新动作、定时兜底三种时机都会补位；没有整批屏障——一个慢动作
 // 不会挡住后面的动作。返回前等在途执行收尾（交还或结束落图）。何时结束整个 run 由
-// 指挥者裁定，不在本层。
+// 运行协调器裁定，不在本层。
 func (a *Agent) Run(ctx context.Context) error {
 	a.logger.Info().Msg("Agent 启动")
 
@@ -161,7 +161,7 @@ func (a *Agent) dispatch(ctx context.Context) error {
 			return err
 		}
 		if action == nil {
-			return nil // 没有可认领的（宽度已满、预算已用尽、没有待执行的），收尾交给指挥者
+			return nil // 没有可认领的（宽度已满、预算已用尽、没有待执行的），收尾交给运行协调器
 		}
 		a.workers.Add(1)
 		go func(act explorationgraph.Node) {

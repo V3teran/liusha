@@ -152,7 +152,7 @@ func TestScheduleDelete_Audited(t *testing.T) {
 }
 
 // 删除对话落操作审计：标题认得出删的是哪一个，关联了任务的再带上任务编号（任务本身保留）；
-// 纯聊天没有任务，详情里就没有这一项。
+// 普通会话没有任务，详情里就没有这一项。
 func TestDeleteConversation_Audited(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -165,7 +165,7 @@ func TestDeleteConversation_Audited(t *testing.T) {
 			wantMeta: map[string]any{"title": "夜间复扫的对话", "task_id": auditTaskID},
 		},
 		{
-			name:     "纯聊天",
+			name:     "普通会话",
 			deleted:  conversation.Conversation{ID: auditConvID, Title: "问一个问题"},
 			wantMeta: map[string]any{"title": "问一个问题"},
 		},

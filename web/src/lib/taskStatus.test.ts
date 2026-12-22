@@ -20,9 +20,9 @@ describe('taskStatusMeta', () => {
     expect(m.key).toBe('aborted')
   })
 
-  it('undefined/空/未知 → 会话（idle）', () => {
-    expect(taskStatusMeta(undefined).key).toBe('chat')
-    expect(taskStatusMeta('').key).toBe('chat')
-    expect(taskStatusMeta('weird').key).toBe('chat')
+  it('undefined/空/未知 → 普通会话', () => {
+    expect(taskStatusMeta(undefined).key).toBe('plain')
+    expect(taskStatusMeta('').key).toBe('plain')
+    expect(taskStatusMeta('weird').key).toBe('plain')
   })
 })

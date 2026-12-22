@@ -43,11 +43,11 @@ describe('agentLabel', () => {
   // 每一个都要在这里登记过中文名。登记的名字与后端差一个字母，页面上就会显示英文原样——
   // 「压缩」曾因为登记成 compactor、后端写的是 compaction 而显示成英文。
   it('后端会写出的每个角色名都有中文标签', () => {
-    for (const role of ['planner', 'executor', 'evaluator', 'monitor', 'assistant', 'chat', 'compaction', 'distill']) {
+    for (const role of ['planner', 'executor', 'evaluator', 'monitor', 'assistant', 'compaction', 'distill']) {
       expect(agentLabel(role), role).not.toBe(role)
     }
     expect(agentLabel('compaction')).toBe('压缩')
-    expect(agentLabel('chat')).toBe('对话')
+    expect(agentLabel('assistant')).toBe('助手')
     expect(agentLabel('distill')).toBe('提炼')
   })
 

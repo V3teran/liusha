@@ -15,6 +15,7 @@ import (
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/task"
+	"github.com/V3teran/liusha/internal/taskwake"
 )
 
 // 运行中引导：人在任务运行中修正方向，不停任务。它与生命周期控制（暂停 / 继续 / 停止，
@@ -22,8 +23,8 @@ import (
 //
 // 每个操作一个事务：锁住任务行、要求任务进行中（暂停中也可以，且保持暂停），写任务行
 // 与探索图，连同时间线回执一起提交；提交后才推送回执。智能体只靠读图感知变化（图与
-// 任务行是唯一事实源）；运行中的循环另由任务行监视在进程内通知规划者与监察者，让变化
-// 更快生效（见 conductor 的 taskWatcher）。没有在跑的任务（停驻在等人批准、或刚结束一轮）
+// 任务行是唯一事实源）；运行中的循环另由任务状态监视器在进程内通知规划者与监察者，让变化
+// 更快生效（见 coordinator 的 TaskStateWatcher）。没有在跑的任务（停驻在等人批准、或刚结束一轮）
 // 由 wake 投递新 run——停驻的任务只由人的操作唤醒。
 
 // withdrawReason 是目标调整时撤回未开始的规划动作所记的原因。
@@ -35,6 +36,7 @@ const withdrawReason = "目标已调整，撤回未执行的规划"
 // 返回 false——没有发生的调整不落操作审计。任务已结束返回 task.ErrNotActive。
 func (s *Service) AdjustGoal(ctx context.Context, taskID, goal string) (adjusted bool, err error) {
 	defer s.wake(ctx, taskID)
+	defer s.notify(ctx, taskID, taskwake.Event{Kind: taskwake.KindGoalChanged})
 	err = s.steer(ctx, taskID, func(tx pgx.Tx, convID string) (*conversation.Message, error) {
 		changed, err := task.SetGoalTx(ctx, tx, taskID, goal)
 		if err != nil || !changed {
@@ -59,6 +61,7 @@ func (s *Service) AdjustGoal(ctx context.Context, taskID, goal string) (adjusted
 func (s *Service) AssignAction(ctx context.Context, taskID, instruction string) (string, error) {
 	defer s.wake(ctx, taskID)
 	var actionID string
+	defer func() { s.notify(ctx, taskID, taskwake.Event{Kind: taskwake.KindActionAssigned, ActionID: actionID}) }()
 	err := s.steer(ctx, taskID, func(tx pgx.Tx, convID string) (*conversation.Message, error) {
 		if _, err := task.LockActive(ctx, tx, taskID); err != nil {
 			return nil, err
@@ -117,7 +120,7 @@ func stoppedAfter(tk task.Task, sentAt time.Time) bool {
 
 // appendRequirement 把对话里要执行的消息（连同附件清单）以「补充要求：…」追加到任务目标
 // 末尾——与调整目标同一语义（撤回尚未开始的规划动作、回执与变更同事务）：
-//   - 任务进行中（含暂停中）：原地追加，暂停保持；运行中的循环由任务行监视感知目标变化；
+//   - 任务进行中（含暂停中）：原地追加，暂停保持；运行中的循环由任务状态监视器感知目标变化；
 //   - 任务已结束：同一事务里重开任务并追加，提交后起新一轮 run 从探索图续跑；
 //   - 任务是被人在这条消息之后停止的：什么都不写，返回 errStoppedAfterMessage。消息的意图
 //     判定是异步的（见 dispatchFollowUp），人发出消息、几秒内又点了停止时，追加落在停止
@@ -126,7 +129,8 @@ func stoppedAfter(tk task.Task, sentAt time.Time) bool {
 // sentAt 是这条消息落库的时刻。判定做两次：搬附件之前先按不锁行的读判一次（注定不追加的
 // 消息不为它搬附件），锁住任务行之后终判。
 // 追加生效后落操作审计（task.goal_append）：对话是这条路径的唯一入口，审计就写在这里，
-// 与建任务的审计同一层；操作者由 dispatchFollowUp 从请求上下文带进来。
+// 与建任务的审计同一层；操作者由 dispatchFollowUp 从请求上下文带进来。运行中的循环经唤醒事件
+// 立刻知道目标变了，不等任务状态监视器的下一个周期。
 func (s *Service) appendRequirement(ctx context.Context, taskID, content string, attachments []attachment.Ref, userMsgSeq int64, sentAt time.Time) error {
 	tk, err := s.Tasks.GetByID(ctx, taskID)
 	if err != nil {
@@ -181,7 +185,9 @@ func (s *Service) appendRequirement(ctx context.Context, taskID, content string,
 		if err != nil {
 			return nil, err
 		}
-		return s.receipt(ctx, tx, convID, addition, conversation.SteeringGoalAppended, map[string]any{"withdrawn": withdrawn})
+		// 回执记下它来自群里的哪条消息（message_seq）：时间线上从回执回到那句话
+		return s.receipt(ctx, tx, convID, addition, conversation.SteeringGoalAppended,
+			map[string]any{"withdrawn": withdrawn, "message_seq": userMsgSeq})
 	})
 	if err != nil {
 		return err
@@ -192,6 +198,7 @@ func (s *Service) appendRequirement(ctx context.Context, taskID, content string,
 		audit.RequirementPreviewKey: audit.Preview(strings.TrimPrefix(addition, requirementPrefix)),
 		"reopened":                  reopened,
 	})
+	s.notify(ctx, taskID, taskwake.Event{Kind: taskwake.KindGoalChanged})
 	if !reopened {
 		return nil
 	}
@@ -199,11 +206,11 @@ func (s *Service) appendRequirement(ctx context.Context, taskID, content string,
 		if !errors.Is(err, agentrun.ErrLiveRunExists) {
 			return err
 		}
-		// 与守夜者的同 tick 重投竞争（毫秒级窗口）：任务已被拉起，新 run 照样读到追加后的目标。
-		chatLog.Info().Str("task", taskID).Msg("续接与并发重投竞争，复用已存活 run")
+		// 与运行恢复器的同 tick 重投竞争（毫秒级窗口）：任务已被拉起，新 run 照样读到追加后的目标。
+		conversationLog.Info().Str("task", taskID).Msg("续接与并发重投竞争，复用已存活 run")
 	}
 	if convID != "" {
-		s.appendTaskStatus(ctx, convID, conversation.TaskStatusDispatched, "任务已续接，智能体启动中…", nil)
+		s.appendTaskStatus(ctx, convID, conversation.TaskStatusDispatched, "任务已续接", nil)
 	}
 	return nil
 }

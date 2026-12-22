@@ -15,7 +15,7 @@ import (
 	"github.com/V3teran/liusha/internal/task"
 )
 
-// 同一对话的「为对话建任务」互斥：纯聊天对话里接连发两条要执行的消息，两次分流都读到
+// 同一对话的「为对话建任务」互斥：普通会话里接连发两条要执行的消息，两次分流都读到
 // 对话还没有任务，各建一个——对话只连得上后建的那个，先建的任务在后台跑着、对话里却
 // 停不掉。锁跨进程（api 多副本），不同对话互不阻塞。
 func TestExclusiveDispatch_SerializesPerConversation(t *testing.T) {
@@ -109,17 +109,17 @@ func TestDeleteConversation(t *testing.T) {
 		t.Fatal("对话应已删除")
 	}
 
-	// 纯聊天对话（无任务）照常删，返回的那一份没有关联任务
-	chat, err := store.CreateConversation(ctx, "chat", "")
+	// 普通会话（无任务）照常删，返回的那一份没有关联任务
+	conv, err := store.CreateConversation(ctx, "assistant", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deleted, err := store.DeleteConversation(ctx, chat.ID); err != nil || deleted.TaskID != "" {
+	if deleted, err := store.DeleteConversation(ctx, conv.ID); err != nil || deleted.TaskID != "" {
 		t.Fatalf("无任务的对话应可删且返回的那一份没有任务，得 %+v %v", deleted, err)
 	}
 }
 
-// 自动生成的标题不覆盖人改的标题：纯聊天对话先被改过名、之后在对话里升级成任务，生成开始时
+// 自动生成的标题不覆盖人改的标题：普通会话先被改过名、之后在对话里升级成任务，生成开始时
 // 读到的已经是手工标题，按「标题仍是生成开始时那一版」判定拦不住它（曾经如此）；生成期间改名
 // 同理。没被人改过的照常回填；把标题清空即撤销人工标记。
 func TestSetGeneratedTitle_NeverOverwritesManualTitle(t *testing.T) {

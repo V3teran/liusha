@@ -211,7 +211,7 @@ func TestListConversations_Search(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CreateConversation(ctx, "闲聊", ""); err != nil {
+	if _, err := store.CreateConversation(ctx, "普通会话", ""); err != nil {
 		t.Fatal(err)
 	}
 

@@ -29,7 +29,7 @@ const APPROVAL_RULES_KEY = ['approval-rules'] as const
 export const APPROVALS_KEY = ['approvals'] as const
 
 /** 待批准数的轮询间隔：导航角标与桌面通知据此更新（没有全局推送）。 */
-const PENDING_POLL_MS = 15_000
+export const PENDING_POLL_MS = 15_000
 
 export function useConstraints() {
   return useQuery({ queryKey: CONSTRAINTS_KEY, queryFn: listConstraints })

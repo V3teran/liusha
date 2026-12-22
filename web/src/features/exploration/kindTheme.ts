@@ -87,6 +87,7 @@ export function stateOptions(byState: Record<string, number>, current: string): 
 /** 假设观察的验证状态（事实观察与结果没有验证状态） */
 export const VERIFICATION_META: Record<VerificationStatus, string> = {
   pending: '待验证',
+  verifying: '验证中',
   awaiting_approval: '待批准',
   confirmed: '已坐实',
   refuted: '已证伪',

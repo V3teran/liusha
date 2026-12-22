@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/V3teran/liusha/internal/evaluator"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 )
@@ -46,8 +45,8 @@ func TestGatherContext_RefutedHypothesesCarryEveryReason(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
 	refuted := verification(explorationgraph.VerificationRefuted)
 	reasons := []string{
-		evaluator.RefuteClaimInvalid, evaluator.RefuteNotReproducible, evaluator.RefuteAssertNotDiscriminative,
-		evaluator.RefuteInvalidRecipe,
+		explorationgraph.RefuteClaimInvalid, explorationgraph.RefuteNotReproducible, explorationgraph.RefuteAssertNotDiscriminative,
+		explorationgraph.RefuteInvalidRecipe,
 	}
 	nodes := []explorationgraph.Node{
 		revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0),
@@ -86,7 +85,7 @@ func TestGatherContext_RefutedHypothesesCarryEveryReason(t *testing.T) {
 func TestGatherContext_RefutedHypothesisCarriesDetail(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
 	h := contextObservation("h", "hypothesis", "接口可读取任意记录", verification(explorationgraph.VerificationRefuted), "", time.Second)
-	h.Metadata, _ = json.Marshal(map[string]string{"refute_reason": evaluator.RefuteNotReproducible, "refute_detail": "只读到本人记录"})
+	h.Metadata, _ = json.Marshal(map[string]string{"refute_reason": explorationgraph.RefuteNotReproducible, "refute_detail": "只读到本人记录"})
 	for _, n := range []explorationgraph.Node{revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0), h} {
 		_, err := store.CreateNode(context.Background(), n)
 		require.NoError(t, err)
@@ -98,15 +97,18 @@ func TestGatherContext_RefutedHypothesisCarriesDetail(t *testing.T) {
 	assert.Equal(t, "只读到本人记录", planCtx.RefutedHypotheses[0].Detail)
 }
 
-// 待验证的假设进规划视野：规划者看不见它们时，会为已上报、正在复现门里排队的主张再排动作
-// 重新取得（实测：flag 待验证期间被重复取得、重复上报，多出整批动作）。
+// 还在复现门里的假设（待验证、验证中、等人批准）都进规划视野：规划者看不见它们时，会为已上报的
+// 主张再排动作重新取得（实测：flag 待验证期间被重复取得、重复上报，多出整批动作）。评估者正在
+// 判定的那一条同样已上报——漏掉验证中的，规划者在它判定期间又会去重取。
 func TestGatherContext_PendingHypothesesVisible(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
 	nodes := []explorationgraph.Node{
 		revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0),
 		contextObservation("pending", "hypothesis", "接口泄露配置", verification(explorationgraph.VerificationPending), "", time.Second),
-		contextObservation("confirmed", "hypothesis", "已坐实", verification(explorationgraph.VerificationConfirmed), "", 2*time.Second),
-		contextObservation("refuted", "hypothesis", "已证伪", verification(explorationgraph.VerificationRefuted), evaluator.RefuteClaimInvalid, 3*time.Second),
+		contextObservation("verifying", "hypothesis", "接口回显输入", verification(explorationgraph.VerificationVerifying), "", 2*time.Second),
+		contextObservation("awaiting", "hypothesis", "接口可删数据", verification(explorationgraph.VerificationAwaitingApproval), "", 3*time.Second),
+		contextObservation("confirmed", "hypothesis", "已坐实", verification(explorationgraph.VerificationConfirmed), "", 4*time.Second),
+		contextObservation("refuted", "hypothesis", "已证伪", verification(explorationgraph.VerificationRefuted), explorationgraph.RefuteClaimInvalid, 5*time.Second),
 	}
 	for _, n := range nodes {
 		_, err := store.CreateNode(context.Background(), n)
@@ -115,7 +117,7 @@ func TestGatherContext_PendingHypothesesVisible(t *testing.T) {
 
 	planCtx, err := (&Engine{}).gatherContext(context.Background(), store, revisionTask)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"接口泄露配置"}, planCtx.PendingHypotheses)
+	assert.ElementsMatch(t, []string{"接口泄露配置", "（验证中）接口回显输入", "（等人批准后验证）接口可删数据"}, planCtx.PendingHypotheses)
 }
 
 // 事实按类别分组呈现给规划器（有什么 / 怎么进入 / 怎么连接 / 怎么反应 / 其他），同类别内

@@ -7,8 +7,8 @@ import type { ApprovalRecord } from './governance'
 
 export type NodeKind = 'objective' | 'action' | 'observation' | 'result'
 
-/** 假设观察的验证状态：待验证 → 已坐实（晋升结果）/ 已证伪（检验过、没成立）/ 无定论（没被检验：人驳回了验证要做的一步、评估环节没跑通；原因在 metadata 的 inconclusive_reason） */
-export type VerificationStatus = 'pending' | 'awaiting_approval' | 'confirmed' | 'refuted' | 'inconclusive'
+/** 假设观察的验证状态：待验证 → 验证中（评估者已领走）→ 已坐实（晋升结果）/ 已证伪（检验过、没成立）/ 无定论（没被检验：人驳回了验证要做的一步、评估环节没跑通；原因在 metadata 的 inconclusive_reason）；复现要先经人批准的另停在待批准 */
+export type VerificationStatus = 'pending' | 'verifying' | 'awaiting_approval' | 'confirmed' | 'refuted' | 'inconclusive'
 
 /** 事实观察带的线索：这条路走得通、还没走到结论。三样缺一不成线索（写入时把关） */
 export interface LeadSpec {

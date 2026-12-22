@@ -147,43 +147,23 @@ const (
 	TierJudgeOnly = "judge_only" // 无机器复现通道，评估者自主取证自主终判（如 steps）
 )
 
-// 反驳原因（refute_reason）：区分"证据没拿到"与"拿到了证据但主张不成立"——
-// planner 据此决定是换配方重试还是方向作废，两者处置不同。
-//
-// 前三种既可由机器（护栏、质量门）判出，也可由评估者在判定里给出；最后一种只属于复现通道，
-// 评估者不能给出。
-const (
-	RefuteNotReproducible         = "not_reproducible"          // 证据没拿到：断言一条都没命中、复放失败或评估者取证不足——主张未被否定，可换配方重试
-	RefuteClaimInvalid            = "claim_invalid"             // 主张不成立：证据到手但不支持主张——方向作废
-	RefuteAssertNotDiscriminative = "assert_not_discriminative" // 断言无鉴别力：命中的特征在正常情况下也出现，配方构不成证据——须换断言重提
-	RefuteInvalidRecipe           = "invalid_recipe"            // 确定性配方缺陷：重放必然同样失败，快速终局出圈
-)
-
-// 无定论的原因（inconclusive_reason）：主张没有被检验，既不是真也不是假。
-const (
-	// InconclusiveJudgeUnavailable：评估者不可用耗尽（LLM 调用 / 输出解析反复失败）——判定这一环
-	// 没跑通，方向可重试。另一种无定论原因：验证要做的一步被人驳回
-	// （explorationgraph.InconclusiveNotApproved）。
-	InconclusiveJudgeUnavailable = "judge_unavailable"
-)
-
 // judgeRefuteReason 把评估者给出的反驳原因归一为落标值：只接受判定层面的三种原因；缺失或
 // 越权时按 claim_invalid 落标并记日志（判定契约要求必填，缺失属于输出不合规）。
 func (g *PromotionGate) judgeRefuteReason(nodeID, given string) string {
 	switch given {
-	case RefuteNotReproducible, RefuteAssertNotDiscriminative, RefuteClaimInvalid:
+	case explorationgraph.RefuteNotReproducible, explorationgraph.RefuteAssertNotDiscriminative, explorationgraph.RefuteClaimInvalid:
 		return given
 	}
 	if g.logger != nil {
 		g.logger.Warn().Str("node_id", nodeID).Str("refute_reason", given).
 			Msg("评估者未给出合法的反驳原因，按 claim_invalid 落标")
 	}
-	return RefuteClaimInvalid
+	return explorationgraph.RefuteClaimInvalid
 }
 
 // ErrJudgeUnavailable 标记评估者侧的基础设施失败（LLM 调用失败/终稿
 // 解析失败）——与配方损坏性质不同：机器重放可能全部通过、主张真实成立，
-// 只是判定这一环没跑通。耗尽重试后以无定论（InconclusiveJudgeUnavailable）出圈，
+// 只是判定这一环没跑通。耗尽重试后以无定论（explorationgraph.InconclusiveJudgeUnavailable）出圈，
 // 不按证伪处理：planner 据此把方向视为可重试，经验沉淀也不把它当作走错的弯路
 // （实测：断言全过 + 判定散文写明 confirmed 0.99 的真实主张被误标
 // invalid_recipe/refuted 出圈）。
@@ -656,14 +636,14 @@ func assertVerdictIn(evidence json.RawMessage) assertVerdict {
 func (g *PromotionGate) refuteByQualityGate(ctx context.Context, a Claim, cause error) (*explorationgraph.Node, error) {
 	evaluation, _ := json.Marshal(map[string]interface{}{
 		"quality_gate":      true,
-		"refute_reason":     RefuteAssertNotDiscriminative,
+		"refute_reason":     explorationgraph.RefuteAssertNotDiscriminative,
 		"verification_tier": g.verificationTier(a.Repro),
 		"reason":            cause.Error(),
 		"phase":             "prerun",
 	})
 	if _, err := g.settle(ctx, a, hypothesisMark{
 		status: explorationgraph.VerificationRefuted,
-		reason: RefuteAssertNotDiscriminative,
+		reason: explorationgraph.RefuteAssertNotDiscriminative,
 	}, evaluation, 0, nil, ""); err != nil {
 		return nil, err
 	}
@@ -683,7 +663,7 @@ func (g *PromotionGate) refuteEarly(ctx context.Context, a Claim, res Result, re
 	evaluation := withReplayLog(res.Evidence, g.verificationTier(a.Repro), VerdictRefuted, reasoning, replays)
 	_, err := g.settle(ctx, a, hypothesisMark{
 		status: explorationgraph.VerificationRefuted,
-		reason: RefuteNotReproducible,
+		reason: explorationgraph.RefuteNotReproducible,
 	}, evaluation, res.DurationMs, nil, "")
 	return nil, err
 }

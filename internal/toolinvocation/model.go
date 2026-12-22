@@ -5,7 +5,7 @@
 // llm_invocation.result jsonb 里分离独立成表，让"sqlmap 跑了几次 / 平均耗时 / 成功率"这类
 // 聚合查询直接 SQL 可达，不必扫 jsonb。
 //
-// 写路径：认知循环的工具调用拦截器（conductor/telemetry.go 的 toolRecordInterceptor）在每次工具调用后 Append。
+// 写路径：认知循环的工具调用拦截器（coordinator/telemetry.go 的 toolRecordInterceptor）在每次工具调用后 Append。
 // 读路径：智能体列出、按编号读某一次调用的完整输出（invocation_read 工具；能读到的限于读的一方
 // 自己也能用的工具的调用，见 Scope）；api 按任务合计用量。
 package toolinvocation
@@ -78,7 +78,7 @@ func brief(s string) string {
 // 看到的那一片。OutputSize 是它的字节数。
 type Invocation struct {
 	ID           int64
-	AgentRunID   string          // FK→agent_run.id（本轮认知循环的 run 行）
+	AgentRunID   string          // FK→agent_run.id（本轮认知循环的 run 行）；空 = 不属于任何一轮运行（群里被点名后的回应轮）
 	TaskID       string          // 所属 task.id
 	Role         string          // 调用方 agent（planner/executor/evaluator/monitor）——跨 agent 行为审计
 	ActionID     string          // 做这次调用的动作（执行者执行动作时）；其余角色的调用为空

@@ -14,6 +14,7 @@ import (
 	"github.com/V3teran/liusha/internal/attachment"
 	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/conversation"
+	"github.com/V3teran/liusha/internal/framework/workgroup"
 	"github.com/V3teran/liusha/internal/logx"
 )
 
@@ -36,9 +37,15 @@ var sseLog = logx.New("httpapi.sse")
 // 认证统一走 RequireAuth 的 liusha_session 会话 Cookie：SSE 的 EventSource 同源
 // 自动带 Cookie，与普通端点同一路径，无特例。
 
-// ChatAPI 是发起会话扫描的窄接口（api 组件注入 *dispatch.Service：建 conversation + task + 入队带 conversationID）。
-type ChatAPI interface {
-	StartChatTask(ctx context.Context, brief string, attachments []attachment.Ref, scenario *string) (conversationID, taskID string, err error)
+// ConversationStarter 是发起会话扫描的窄接口（api 组件注入 *dispatch.Service：建 conversation + task + 入队带 conversationID）。
+// refs 是这条消息引用的工作项（探索图节点编号）：新会话还没有任务，发起时不接受引用。
+type ConversationStarter interface {
+	StartConversation(ctx context.Context, brief string, attachments []attachment.Ref, scenario *string, askOnly bool, refs []string) (conversationID, taskID string, err error)
+}
+
+// WorkItemResolver 按编号取一个任务里的工作项，给消息引用（api 组件注入探索图存储）。
+type WorkItemResolver interface {
+	WorkItems(ctx context.Context, taskID string, ids []string) ([]workgroup.Ref, error)
 }
 
 // ConversationsAPI 是会话/消息读取窄接口（*conversation.Store 自动满足）。
@@ -60,14 +67,19 @@ type EventStream interface {
 	Subscribe(ctx context.Context, conversationID string) EventSubscription
 }
 
-// ChatRequest 是 POST /conversations 请求体。Attachments 是随首条消息提交的附件引用
+// StartRequest 是 POST /conversations 请求体。Attachments 是随首条消息提交的附件引用
 // （上传端点已落位，服务端按会话合法根逐条校验后随任务落 inbox）。
-type ChatRequest struct {
+type StartRequest struct {
 	Brief       string           `json:"brief"`
 	Attachments []attachment.Ref `json:"attachments"`
-	// Scenario 是消息被判为要执行时所建任务的场景：不带 → 缺省场景（缺省场景被停用、删除时为无场景），
-	// 空串 → 无场景，其余为场景 code（不可用 → 400）。用指针区分「不带」与「显式选无场景」。
+	// Scenario 是这条会话选定的场景，助手按它带着场景背景，消息若被判为要执行，所建的任务也用它：
+	// 不带 → 沿用会话上一次选的，从没选过是缺省场景（缺省场景被停用、删除时为无场景）；空串 → 无场景；
+	// 其余为场景 code（不可用 → 400）。带了选择就记在会话上，刷新、隔天再来仍是它。
+	// 用指针区分「不带」与「显式选无场景」。
 	Scenario *string `json:"scenario"`
+	AskOnly  bool    `json:"ask_only"`
+	// Refs 是引用的工作项（探索图节点编号）。引用是为了阅读与追溯，不代替正文；标题由服务端取定。
+	Refs []string `json:"refs"`
 }
 
 // maxAttachmentsPerMessage 是单条消息携带的附件数上界。扫描链路的 payload
@@ -81,17 +93,17 @@ func isEmptyMessage(text string, refs []attachment.Ref) bool {
 	return strings.TrimSpace(text) == "" && len(refs) == 0
 }
 
-// ChatResponse 是 POST /conversations 响应：前端用 conversation_id 订阅 SSE。
-type ChatResponse struct {
+// StartResponse 是 POST /conversations 响应：前端用 conversation_id 订阅 SSE。
+type StartResponse struct {
 	ConversationID string `json:"conversation_id"`
 	TaskID         string `json:"task_id"`
 }
 
-// startConversationHandler 处理 POST /conversations：校验首条消息非空，发起会话（建对话、按需建任务并下发）。
-// 对话的其它操作（消息、重命名、删除、事件流）都在 /conversations/:id 下，发起也挂在同一个资源上。
-func startConversationHandler(api ChatAPI) gin.HandlerFunc {
+// startConversationHandler 处理 POST /conversations：校验首条消息非空，发起会话（建会话、按需建任务并下发）。
+// 会话的其它操作（消息、重命名、删除、事件流）都在 /conversations/:id 下，发起也挂在同一个资源上。
+func startConversationHandler(api ConversationStarter) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var req ChatRequest
+		var req StartRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不是合法的 JSON"})
 			return
@@ -104,12 +116,16 @@ func startConversationHandler(api ChatAPI) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "单条消息最多携带 10 个附件"})
 			return
 		}
-		conversationID, taskID, err := api.StartChatTask(c.Request.Context(), req.Brief, req.Attachments, req.Scenario)
+		if len(req.Refs) > 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "新会话还没有任务，没有可引用的工作项"})
+			return
+		}
+		conversationID, taskID, err := api.StartConversation(c.Request.Context(), req.Brief, req.Attachments, req.Scenario, req.AskOnly, nil)
 		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		c.JSON(http.StatusOK, ChatResponse{ConversationID: conversationID, TaskID: taskID})
+		c.JSON(http.StatusOK, StartResponse{ConversationID: conversationID, TaskID: taskID})
 	}
 }
 
@@ -117,15 +133,26 @@ func startConversationHandler(api ChatAPI) gin.HandlerFunc {
 // intent 固定返回 "accepted"。扫描进行中/暂停中收到 action 指令的反馈由服务端异步
 // 落时间线提示（意图闸内判），不经同步响应——请求路径零 LLM 调用、零状态判定。
 type FollowUpAPI interface {
-	HandleMessage(ctx context.Context, conversationID, content string, attachments []attachment.Ref, scenario *string) (intent string, err error)
+	HandleMessage(ctx context.Context, conversationID, content string, attachments []attachment.Ref, scenario *string, askOnly bool, refs, mentions []string) (intent string, err error)
 }
 
-// FollowUpRequest 是 POST /conversations/:id/messages 请求体（Attachments 语义同 ChatRequest）。
+// DiscussionPoster 是讨论发布之后的处理：被点到的工作成员公开回应，被点到的助手回答（*dispatch.Service
+// 满足）。与 FollowUpAPI 分开声明：讨论入口的测试替身不必实现回应的分派。
+type DiscussionPoster interface {
+	DiscussionPosted(ctx context.Context, conversationID string, msg conversation.Message)
+}
+
+// FollowUpRequest 是 POST /conversations/:id/messages 请求体（Attachments 语义同 StartRequest）。
 type FollowUpRequest struct {
 	Content     string           `json:"content"`
 	Attachments []attachment.Ref `json:"attachments"`
-	// Scenario 只在会话尚未绑定任务、这条消息被判为要执行时生效（语义同 ChatRequest.Scenario）。
-	Scenario *string `json:"scenario"`
+	// Scenario 只在会话尚未绑定任务时生效（语义同 StartRequest.Scenario）；已绑定任务的会话沿用任务自己的场景。
+	Scenario *string  `json:"scenario"`
+	AskOnly  bool     `json:"ask_only"`
+	Refs     []string `json:"refs"`
+	// Mentions 是这条消息点到的成员（成员代码）。点名是投递地址：被点到的工作成员按消息的用途回应
+	// 或处理，所以任何用途下都可以带。
+	Mentions []string `json:"mentions"`
 }
 
 func followUpHandler(api FollowUpAPI) gin.HandlerFunc {
@@ -140,7 +167,12 @@ func followUpHandler(api FollowUpAPI) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "单条消息最多携带 10 个附件"})
 			return
 		}
-		intent, err := api.HandleMessage(c.Request.Context(), conversationID, req.Content, req.Attachments, req.Scenario)
+		refs, err := workgroup.NormalizeRefIDs(req.Refs)
+		if err != nil {
+			respondErr(c, http.StatusBadRequest, err)
+			return
+		}
+		intent, err := api.HandleMessage(c.Request.Context(), conversationID, req.Content, req.Attachments, req.Scenario, req.AskOnly, refs, req.Mentions)
 		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
@@ -229,7 +261,7 @@ func renameConversationHandler(api ConversationRenamer) gin.HandlerFunc {
 // listConversationsHandler 处理 GET /conversations?limit=&offset=&source=&search=：分页会话列表（UI 侧栏翻页）。
 // source / search 可选，空则不过滤——过滤下沉到 SQL，保证分页边界与「当前过滤下的
 // 总条数」一致（若由前端在已分页的单页结果上再过滤，其它页搜不到，页码和条数也对不上）。
-// source ∈ {direct,proxy}：前端「人工下发 / 代理捕获」双 tab（纯聊天归 direct 侧，见 store）。
+// source ∈ {direct,proxy}：前端「人工下发 / 代理捕获」双 tab（普通会话归 direct 侧，见 store）。
 // has_more：本页拉满 limit+1 条时才可能有下一页（store 已裁剪到 limit，见 ListConversations）。
 // maxConversationListLimit 与 conversation.Store maxListLimit 一致（两层钳制数值契约）。
 const maxConversationListLimit = 500
@@ -283,7 +315,7 @@ func messagesHandler(api ConversationsAPI) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		// nil 切片序列化为 null——零消息会话（种子/纯聊天）会让前端分页器在 null 上炸掉、
+		// nil 切片序列化为 null——零消息会话（种子/普通会话）会让前端分页器在 null 上炸掉、
 		// 整个会话打不开。归一为空数组（对齐 content-types/traffic 的口径）。
 		if msgs == nil {
 			msgs = []conversation.Message{}
@@ -322,6 +354,10 @@ func streamHandler(convs ConversationsAPI, stream EventStream) gin.HandlerFunc {
 		if err != nil {
 			return
 		}
+
+		// 只确认完整历史区间，而不是任意到达的一条实时消息。
+		writeSSEEvent(c.Writer, "checkpoint", []byte(strconv.FormatInt(lastSeq, 10)))
+		flusher.Flush()
 
 		// 5. 实时转发事件流
 		forwardRealtimeEvents(ctx, c, sub, conversationID, lastSeq, flusher)

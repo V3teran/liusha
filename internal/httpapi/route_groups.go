@@ -250,13 +250,13 @@ func registerSettingsRoutes(r gin.IRouter, d Deps) {
 	r.DELETE("/settings/:group/overrides/:field", resetSettingsHandler(d.Settings, d.OpAudit))
 }
 
-// registerChatRoutes 注册聊天路由
-func registerChatRoutes(r gin.IRouter, d Deps) {
-	if d.Chat == nil {
+// registerConversationStartRoutes 注册会话发起路由（首条消息）
+func registerConversationStartRoutes(r gin.IRouter, d Deps) {
+	if d.ConversationStarter == nil {
 		return
 	}
-	// 发起一个对话（首条消息）；之后的消息走 POST /conversations/:id/messages
-	r.POST("/conversations", startConversationHandler(d.Chat))
+	// 发起一个会话（首条消息）；之后的消息走 POST /conversations/:id/messages
+	r.POST("/conversations", startConversationHandler(d.ConversationStarter))
 }
 
 // registerConversationRoutes 注册会话管理路由
@@ -268,6 +268,14 @@ func registerConversationRoutes(r gin.IRouter, d Deps) {
 	r.GET("/conversations", listConversationsHandler(d.Conversations))
 	r.GET("/conversations/:id", uuidID, getConversationHandler(d.Conversations))
 	r.GET("/conversations/:id/messages", uuidID, messagesHandler(d.Conversations))
+	registerDiscussionRoutes(r, d)
+	if d.Workgroups != nil {
+		r.GET("/conversations/:id/workgroup", uuidID, workgroupHandler(d.Workgroups, d.ConfigStore))
+		r.GET("/conversations/:id/announcement/history", uuidID, announcementHistoryHandler(d.Workgroups))
+		change := changeAnnouncementHandler(d.Workgroups, d.ConversationPublisher, d.OpAudit)
+		r.PUT("/conversations/:id/announcement", uuidID, change)
+		r.DELETE("/conversations/:id/announcement", uuidID, change)
+	}
 
 	if d.FollowUp != nil {
 		r.POST("/conversations/:id/messages", uuidID, followUpHandler(d.FollowUp))

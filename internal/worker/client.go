@@ -47,11 +47,11 @@ func (c *Client) Close() error { return errors.Join(c.c.Close(), c.insp.Close())
 // runner.agent_run_timeout_seconds 执行，队列层用远超任何 run 的值，不参与截断。
 const runQueueTimeout = 365 * 24 * time.Hour
 
-// Enqueue 投递一个 run 到 role 对应的队列。所有生产者（首次下发、继续、续接、守夜者重投、
+// Enqueue 投递一个 run 到 role 对应的队列。所有生产者（首次下发、继续、续接、运行恢复器重投、
 // 代理捕获）同一份入队语义，在这里定死，不由调用方各自传：
 //   - 幂等：p.AgentRunID 作为 asynq 的 task ID，重复入队同一 run 返回 asynq.ErrTaskIDConflict。
 //   - 不重试（MaxRetry(0)）：重试接管的新进程没有原进程的认知循环状态，只会产出脏状态；
-//     中断的任务由守夜者按探索图续跑。
+//     中断的任务由运行恢复器按探索图续跑。
 //   - 队列层不设短时限（runQueueTimeout）。
 //
 // 返回 (asynq 分配的 task ID, queue 名, error)。

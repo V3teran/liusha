@@ -189,3 +189,23 @@ describe('openConversationStream', () => {
     vi.useRealTimers()
   })
 })
+
+
+it('断线丢弃临时增量，只从确认的历史端点续读，旧连接迟到帧无效', () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('EventSource', MockES)
+  const store = useConversationStore.getState()
+  store.reset()
+  const handle = openConversationStream('c', store)
+  try {
+    const first = MockES.last
+    first.listeners.checkpoint({ data: '18' })
+    first.onmessage!({ data: JSON.stringify({ conversation_id:'c',seq:22,kind:'message',role:'user' }), lastEventId:'22' })
+    first.listeners.delta({data:JSON.stringify({text:'临时文本'})})
+    first.onerror!()
+    vi.advanceTimersByTime(1000)
+    expect(MockES.last.url).toContain('after_seq=18')
+    first.listeners.delta({data:JSON.stringify({text:'迟到'})})
+    expect(useConversationStore.getState().liveOrder).toEqual([])
+  } finally { handle.close(); vi.useRealTimers(); vi.unstubAllGlobals() }
+})

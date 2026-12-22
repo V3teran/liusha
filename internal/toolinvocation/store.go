@@ -44,9 +44,6 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // 已经结束，拿它写库必然失败——丢掉的偏偏是「这次工具调用为什么失败」。ctx 在这里只
 // 用来传递取值，写入本身另有时间上限。
 func (s *Store) Append(ctx context.Context, v Invocation) (int64, error) {
-	if v.AgentRunID == "" {
-		return 0, fmt.Errorf("tool_invocation: AgentRunID 必填")
-	}
 	if v.TaskID == "" {
 		return 0, fmt.Errorf("tool_invocation: TaskID 必填")
 	}
@@ -69,6 +66,11 @@ func (s *Store) Append(ctx context.Context, v Invocation) (int64, error) {
 	if v.ActionID != "" {
 		actionID = v.ActionID
 	}
+	// 不属于任何一轮运行的调用（群里被点名后的回应轮）没有 run：落 NULL，不编一个。
+	var runID any
+	if v.AgentRunID != "" {
+		runID = v.AgentRunID
+	}
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), insertTimeout)
 	defer cancel()
@@ -86,7 +88,7 @@ func (s *Store) Append(ctx context.Context, v Invocation) (int64, error) {
 			 output_size, output_digest, output_truncated_bytes, duration_ms, error_message, action_id)
 		SELECT $1::uuid, $2::uuid, $3, $4, $5, $6, o.digest, $10, $11, $12, $13::uuid FROM o
 		RETURNING id`,
-		v.AgentRunID, v.TaskID, v.Role, v.ToolName, args, v.OutputSize,
+		runID, v.TaskID, v.Role, v.ToolName, args, v.OutputSize,
 		digest[:], output, utf8.RuneCountInString(output), truncated, v.DurationMs, errMsg, actionID,
 	).Scan(&id)
 	if err != nil {

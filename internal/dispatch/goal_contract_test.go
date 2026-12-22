@@ -2,11 +2,14 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
+	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/httpapi"
+	"github.com/V3teran/liusha/internal/intent"
 	"github.com/V3teran/liusha/internal/task"
 )
 
@@ -23,7 +26,26 @@ func TestDispatchEntriesRejectOverlongGoalBeforeCreatingAnything(t *testing.T) {
 	if _, err := s.CreateSchedule(ctx, httpapi.Batch{Title: "t", Briefs: []string{long}}, "0 3 * * *"); !errors.Is(err, task.ErrGoalTooLong) {
 		t.Errorf("定时模板：应返回 ErrGoalTooLong，得 %v", err)
 	}
-	if _, _, err := s.StartChatTask(ctx, long, nil, nil); !errors.Is(err, task.ErrGoalTooLong) {
+	if _, _, err := s.StartConversation(ctx, long, nil, nil, false, nil); !errors.Is(err, task.ErrGoalTooLong) {
 		t.Errorf("对话发起：应返回 ErrGoalTooLong，得 %v", err)
+	}
+}
+
+// 没有任何分类器和任务依赖，明确问答仍只能是问答。
+func TestExplicitAssistantNeverDispatches(t *testing.T) {
+	ctx := audit.WithActor(context.Background(), "user:reader")
+	kind, err := (&Service{}).messageIntent(ctx, "c", 1, "这是一个讨论示例", true)
+	if err != nil || kind != intent.Ask {
+		t.Fatalf("%s: %v", kind, err)
+	}
+	var meta struct {
+		Actor    string   `json:"actor"`
+		Mentions []string `json:"mentions"`
+	}
+	if err := json.Unmarshal(humanMessageMeta(ctx, nil, nil, true, nil), &meta); err != nil || meta.Actor != "reader" || len(meta.Mentions) != 1 || meta.Mentions[0] != "assistant" {
+		t.Fatalf("%+v: %v", meta, err)
+	}
+	if humanMessageMeta(context.Background(), nil, nil, false, nil) != nil {
+		t.Fatal("无账号不能推断作者")
 	}
 }

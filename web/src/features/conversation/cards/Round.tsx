@@ -20,24 +20,32 @@ const PHASE_LABEL: Record<RoundPhase, string> = { live: '推理中', unconcluded
  */
 export function RoundHeader({
   agentName,
+  displayName,
+  action,
   round,
   inTokens,
   outTokens,
   latencyMs,
   phase = 'concluded',
+  activity,
 }: {
   agentName?: string
+  displayName?: string
+  action?: React.ReactNode
   round?: number
+  /** 这一轮在做什么的说法（缺省按它走到哪了：推理 / 推理中 / 未产出结论）；被点名之后的回应轮写「回应」 */
   inTokens?: number
   outTokens?: number
   latencyMs?: number
   /** 这一轮走到哪了：还在推理（在途或流式）、没等到结论就结束了、已出结论 */
   phase?: RoundPhase
+  activity?: string
 }) {
   return (
     <CardHeader
       agentName={agentName}
-      activity={PHASE_LABEL[phase]}
+      displayName={displayName}
+      activity={activity ?? PHASE_LABEL[phase]}
       extras={
         <>
           {!!round && (
@@ -64,6 +72,7 @@ export function RoundHeader({
               {shortDuration(latencyMs)}
             </span>
           )}
+          {action}
         </>
       }
     />

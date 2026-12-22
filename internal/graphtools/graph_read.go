@@ -527,13 +527,12 @@ func (t *GraphReadTool) readOverview(ctx context.Context, taskID string, in grap
 			corrected++
 		case obs.IsFact():
 			facts = append(facts, obs)
-		case obs.HasVerificationStatus(explorationgraph.VerificationPending),
-			obs.HasVerificationStatus(explorationgraph.VerificationAwaitingApproval):
-			pendingHyps = append(pendingHyps, obs)
 		case obs.HasVerificationStatus(explorationgraph.VerificationRefuted):
 			refutedHyps = append(refutedHyps, obs)
 		case obs.HasVerificationStatus(explorationgraph.VerificationInconclusive):
 			inconclusiveHyps = append(inconclusiveHyps, obs)
+		case obs.IsHypothesis() && !obs.VerificationStatus.Settled():
+			pendingHyps = append(pendingHyps, obs)
 		}
 	}
 	if len(pendingHyps)+len(refutedHyps)+len(inconclusiveHyps) > 0 {

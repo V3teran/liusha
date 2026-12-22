@@ -90,6 +90,36 @@ func TestAppendKeepsFullOutputPostgres(t *testing.T) {
 	}
 }
 
+// 回应轮（工作成员被群里点名之后公开回应）不是一轮运行：调用记录不带运行也照样落库、照样读得到。
+func TestAppendWithoutRunPostgres(t *testing.T) {
+	if testing.Short() {
+		t.Skip("跳过集成测试")
+	}
+	ctx := context.Background()
+	pool := dbtest.NewPgPool(t)
+	defer pool.Close()
+	store := NewStore(pool)
+	taskID := uuid.NewString()
+	dbtest.SeedTask(t, pool, taskID)
+
+	id, err := store.Append(ctx, Invocation{TaskID: taskID, Role: "planner",
+		ToolName: "progress_evaluate", Args: []byte(`{}`), OutputSize: len("已完成 1/5"), Output: "已完成 1/5"})
+	if err != nil {
+		t.Fatalf("不带运行的调用写不进去: %v", err)
+	}
+	var runID *string
+	if err := pool.QueryRow(ctx, "SELECT agent_run_id::text FROM tool_invocation WHERE id=$1", id).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	if runID != nil {
+		t.Fatalf("不带运行的调用不该挂上运行，得 %s", *runID)
+	}
+	got, err := store.Read(ctx, all(taskID), id, 0, 0)
+	if err != nil || got.Text != "已完成 1/5" {
+		t.Fatalf("不带运行的调用同样读得到： %+v %v", got, err)
+	}
+}
+
 // 按编号读一段：offset 与 limit 按字符计；越界、不存在、别的任务的调用都读不到内容。
 func TestReadSlicePostgres(t *testing.T) {
 	if testing.Short() {

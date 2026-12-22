@@ -61,7 +61,7 @@ export function TaskTable({ rows, loading, hasFilter, offset, selectedId, onRowC
         loading={loading}
         hasFilter={hasFilter}
         emptyNoun="任务"
-        emptyHint="点击「新建任务」下发，或在对话中描述目标发起。"
+        emptyHint="点击「新建任务」下发，或在会话中描述目标发起。"
         selectedId={selectedId}
         getRowId={(row) => row.id}
         onRowClick={onRowClick}

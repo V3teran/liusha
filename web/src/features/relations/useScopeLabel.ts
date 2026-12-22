@@ -19,8 +19,8 @@ export function useScopeLabel(scope: Scope | null): string | undefined {
     if (task.isError) return '任务：读取失败'
   }
   if (scope?.kind === 'conversation') {
-    if (conversation.data) return `对话：${oneLine(conversation.data.title) || conversation.data.id}`
-    if (conversation.isError) return '对话：读取失败'
+    if (conversation.data) return `会话：${oneLine(conversation.data.title) || conversation.data.id}`
+    if (conversation.isError) return '会话：读取失败'
   }
   return undefined
 }

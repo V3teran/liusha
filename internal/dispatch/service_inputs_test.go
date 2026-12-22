@@ -19,7 +19,7 @@ import (
 // TestRenderFindingsSummary_SeverityOrderAndCap 问答摘要的 top-k 纪律：
 // 严重度降序（同级保持传入序），截断只丢低危，溢出计数行显式留痕。
 func TestRenderFindingsSummary_SeverityOrderAndCap(t *testing.T) {
-	fs := make([]finding.Finding, 0, qaFindingsTopN+5)
+	fs := make([]finding.Finding, 0, findingsTopN+5)
 	fs = append(fs,
 		finding.Finding{Severity: "low", Summary: "低危"},
 		finding.Finding{Severity: "critical", Summary: "严重"},
@@ -41,7 +41,7 @@ func TestRenderFindingsSummary_SeverityOrderAndCap(t *testing.T) {
 	assert.Contains(t, got, "另有 5 条较低严重度的 finding", "溢出必须计数留痕")
 
 	lines := strings.Split(strings.TrimSpace(got), "\n")
-	require.Equal(t, qaFindingsTopN+1, len(lines), "top-20 + 溢出行")
+	require.Equal(t, findingsTopN+1, len(lines), "top-20 + 溢出行")
 }
 
 // TestRenderFindingsSummary_EmptyAndSmall 无 finding 与少量 finding 不截断。
@@ -115,17 +115,17 @@ func TestBatchTitle(t *testing.T) {
 // 对话内调用的审计归属：入口记下所在对话，生成器只补角色标签，不覆盖已有归属。
 func TestAuditContext_KeepsConversation(t *testing.T) {
 	ctx := withConversation(context.Background(), "c-1")
-	meta := fwllm.CallMetaFromContext(auditContext(ctx, "chat"))
-	if meta.ConversationID != "c-1" || meta.Role != "chat" {
+	meta := fwllm.CallMetaFromContext(auditContext(ctx, "assistant"))
+	if meta.ConversationID != "c-1" || meta.Role != "assistant" {
 		t.Errorf("应保留对话并补上角色，得 %+v", meta)
 	}
-	if got := fwllm.CallMetaFromContext(auditContext(context.Background(), "chat")); got.ConversationID != "" || got.Role != "chat" {
+	if got := fwllm.CallMetaFromContext(auditContext(context.Background(), "assistant")); got.ConversationID != "" || got.Role != "assistant" {
 		t.Errorf("没有对话时只有角色，得 %+v", got)
 	}
 }
 
 // 对话消息的异步分发脱离请求生命周期，但操作者要带进来：分发里建任务、追加要求的审计靠它记下
-// 是谁做的（此前纯聊天对话里升级出来的任务，创建审计记成 system）。没有操作者就不带。
+// 是谁做的（此前普通会话里升级出来的任务，创建审计记成 system）。没有操作者就不带。
 func TestFollowUpContext_CarriesActor(t *testing.T) {
 	ctx, cancel := followUpContext("c-1", "user:admin")
 	defer cancel()

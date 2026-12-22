@@ -133,7 +133,7 @@ func (s *Store) ClaimHypothesis(ctx context.Context, taskID, nodeID, runID strin
 // ReleaseVerifyingHypotheses 把本任务中全部 verifying 假设交还 pending。新 run 开始时调用
 // （同动作的 ReclaimRunningActions）：本 run 此刻独占任务，任何 verifying 都是之前的 run 留下的
 // ——崩溃或被硬杀的 run 不会再交还，交还因此不看认领者，否则这些假设永远停在验证中、无人再领
-// （认领只取 pending），任务卡到守夜者重投上限。仍活着的旧 run 迟到的落定不破坏交还：结论照常
+// （认领只取 pending），任务卡到运行恢复器重投上限。仍活着的旧 run 迟到的落定不破坏交还：结论照常
 // 记账，新 run 的再次验证按已落定作废（ErrHypothesisSettled）。
 func (s *Store) ReleaseVerifyingHypotheses(ctx context.Context, taskID string) (int, error) {
 	hyps, err := s.ListHypotheses(ctx, taskID, VerificationVerifying, 500)

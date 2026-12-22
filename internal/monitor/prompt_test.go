@@ -29,6 +29,10 @@ func TestBuildSystemPrompt_AppendsScenarioAndConstraints(t *testing.T) {
 	if got := prompt(&Agent{charter: "章程", scenario: block, constraints: src}); got != "章程\n\n"+block+"\n\n"+constraints {
 		t.Fatalf("约束块应拼在场景块之后: %q", got)
 	}
+	if got := prompt(&Agent{charter: "章程", scenario: block, constraints: src,
+		announcement: func(context.Context) (string, error) { return "所有报告使用中文。", nil }}); got != "章程\n\n"+block+"\n\n"+constraints+"\n\n<announcement>\n所有报告使用中文。\n</announcement>" {
+		t.Fatalf("群公告应拼在约束块之后: %q", got)
+	}
 	got, err := (&Agent{charter: "章程", scenario: block}).buildSystemPrompt(ctx, "契约")
 	if err != nil || got != "章程\n\n契约\n\n"+block {
 		t.Fatalf("契约应紧跟章程、排在场景之前: %q %v", got, err)

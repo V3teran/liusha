@@ -1,4 +1,4 @@
-// Package main 是 liusha 端到端验收触发器：以人工下发（POST /chat）跑验收剧本。
+// Package main 是 liusha 端到端验收触发器：以人工下发（POST /conversations）跑验收剧本。
 //
 // CLI 用法：
 //
@@ -8,7 +8,7 @@
 //	go run ./cmd/e2e approval   # 人工审批：拦下 → 停驻 → 决定唤醒 → 续跑收敛（批准、驳回各一遍）
 //
 // 流程（按选中顺序串行跑）：
-//  1. POST /chat body={"brief":"<自然语言任务简报>"} → 拿 (conversation_id, task_id)
+//  1. POST /conversations body={"brief":"<自然语言任务简报>"} → 拿 (conversation_id, task_id)
 //  2. 按 task_id 轮询探索图 → 满足 AcceptanceCriteria（objective/action/result 节点数）为 PASS
 //
 // 运行中要人介入的剧本（如 approval）走自己的流程（profile.play），断言写在流程里。

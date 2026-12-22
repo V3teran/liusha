@@ -95,8 +95,8 @@ func (p *scriptedProvider) ProviderID() string { return "test" }
 // roundTap 记下结束那一轮时的终态帧。
 type roundTap struct{ rounds []reasoning.Round }
 
-func (t *roundTap) TextDelta(string)                          {}
-func (t *roundTap) ThinkingDelta(string)                      {}
+func (t *roundTap) TextDelta(context.Context, string)         {}
+func (t *roundTap) ThinkingDelta(context.Context, string)     {}
 func (t *roundTap) Step(context.Context, runtime.Step)        {}
 func (t *roundTap) Done(_ context.Context, r reasoning.Round) { t.rounds = append(t.rounds, r) }
 
@@ -119,7 +119,7 @@ func TestExecute_SummaryBeforeJSONIsAcceptedInOneCall(t *testing.T) {
 	tap := &roundTap{}
 	e := &Engine{narrator: tap, logger: zerolog.Nop()}
 
-	_, err := e.executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), "a1", false)
+	_, err := e.executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), &reasoning.Subject{Kind: "action", ID: "a1"}, false)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 1, "说明文字 + JSON 的终稿不该被重述")
 	require.Len(t, tap.rounds, 1)
@@ -136,7 +136,7 @@ func TestExecute_ProseFinalIsRestatedOnce(t *testing.T) {
 	tap := &roundTap{}
 	e := &Engine{narrator: tap, logger: zerolog.Nop()}
 
-	result, err := e.executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), "a1", false)
+	result, err := e.executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), &reasoning.Subject{Kind: "action", ID: "a1"}, false)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2)
 	assert.Contains(t, provider.requests[1].Messages[len(provider.requests[1].Messages)-1].Content, "上一版终稿没通过验收（输出里没有 JSON 对象）")
@@ -145,7 +145,7 @@ func TestExecute_ProseFinalIsRestatedOnce(t *testing.T) {
 
 	provider = &scriptedProvider{responses: []llm.Response{{Content: "都做完了，没有发现。"}, {Content: "还是没有 JSON。"}}}
 	tap = &roundTap{}
-	result, err = (&Engine{narrator: tap, logger: zerolog.Nop()}).executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), "a1", false)
+	result, err = (&Engine{narrator: tap, logger: zerolog.Nop()}).executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), &reasoning.Subject{Kind: "action", ID: "a1"}, false)
 	require.NoError(t, err)
 	assert.Equal(t, "还是没有 JSON。", result.FinalAnswer)
 	assert.Equal(t, "还是没有 JSON。", tap.rounds[0].Summary, "散文终稿原样留着")

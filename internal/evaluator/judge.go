@@ -22,7 +22,6 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/V3teran/liusha/internal/executor"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
@@ -77,12 +76,13 @@ type RouterJudge struct {
 	logger             zerolog.Logger
 	narrator           reasoning.Tap                     // 讲述者（认知循环注入；nil = 不讲述）
 	functionTools      []string                          // function_tools 白名单（nil=拒绝；[]=空集；["*"]=全量；[...]=白名单）
-	extraTools         []registry.Tool                   // 装配层注入的额外工具（command_run 等白名单工具——跨包工具由 conductor 构造）
+	extraTools         []registry.Tool                   // 装配层注入的额外工具（command_run 等白名单工具——跨包工具由 coordinator 构造）
 	cliManifest        *manifest.ToolManifest            // CLI 工具目录（cli_tools 过滤后；渲染进 SystemPrompt 供 command_run 调用）
 	skills             []*skill.Card                     // Tier 1 skill 索引（agent.skills 声明；与 executor 同口径渲染）
 	charter            string                            // 角色章程（生效值：出厂叠加用户自定义）
 	scenario           string                            // 任务场景块（scenario.Render；空 = 无场景）
 	constraints        constraint.Source                 // 约束块（每次判定现取；nil = 无约束）
+	announcement       agentbase.AnnouncementSource      // 群公告（每次判定现取；nil = 没有工作群）
 	approvalRules      approval.RuleSource               // 适用于本任务的审批规则（拼进系统提示词；配方之外的取证不越过它们）
 	approvals          approval.HistorySource            // 本任务的审批（每次判定现取；人驳回的操作拼进系统提示词）
 	role               llm.CallRole                      // 本角色的模型池键（固定为 evaluator）
@@ -99,7 +99,7 @@ type RouterJudge struct {
 func NewRouterJudge(router *llm.Router, logger zerolog.Logger) *RouterJudge {
 	return &RouterJudge{
 		router: router,
-		role:   llm.RoleEvaluator,
+		role:   llm.CallEvaluator,
 		logger: logger.With().Str("component", "evaluator_judge").Logger(),
 	}
 }
@@ -145,6 +145,12 @@ func (j *RouterJudge) WithScenario(block string) *RouterJudge {
 // WithConstraints 注入约束块的来源：每次判定开始时现取，拼在场景块之后。
 func (j *RouterJudge) WithConstraints(src constraint.Source) *RouterJudge {
 	j.constraints = src
+	return j
+}
+
+// WithAnnouncement 注入群公告的来源：每次判定开始时现取，拼在约束块之后。
+func (j *RouterJudge) WithAnnouncement(src agentbase.AnnouncementSource) *RouterJudge {
+	j.announcement = src
 	return j
 }
 
@@ -287,7 +293,7 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 	}
 	if resume != nil {
 		// 从断点继续：人的决定作为被拦下的那次调用的结果交回（目标已在挂起时的对话里）
-		config.Resume = &runtime.Resume{Checkpoint: resume.Checkpoint, Result: executor.DecisionResult(ctx, react, resume.Approval)}
+		config.Resume = &runtime.Resume{Checkpoint: resume.Checkpoint, Result: agentbase.DecisionResult(ctx, react, resume.Approval)}
 	} else {
 		config.Objective = j.buildObjective(in)
 	}
@@ -303,6 +309,7 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 		if j.narrator != nil {
 			round := reasoning.RoundOf(result)
 			round.Summary = "验证要做的一步要先经人批准，停在这里等人决定"
+			round.Subject = &reasoning.Subject{Kind: explorationgraph.KindHypothesis, ID: in.NodeID, Title: in.Hypothesis}
 			j.narrator.Done(ctx, round)
 		}
 		return Verdict{}, &SuspendedError{Suspension: s, Checkpoint: result.Suspension.Checkpoint}
@@ -311,6 +318,7 @@ func (j *RouterJudge) Judge(ctx context.Context, in JudgeInput) (Verdict, error)
 	// 前端不解释协议；协议原文由审计面保存）；解析失败时正文回退原文，终态帧照落。
 	v, verr := parseVerdict(result.FinalAnswer)
 	round := reasoning.RoundOf(result)
+	round.Subject = &reasoning.Subject{Kind: explorationgraph.KindHypothesis, ID: in.NodeID, Title: in.Hypothesis}
 	if verr == nil {
 		v = settleDuplicate(v, in.Confirmed, j.logger)
 		round.Summary = verdictNarrative(v)
@@ -376,11 +384,12 @@ func (j *RouterJudge) buildObjective(in JudgeInput) string {
 // 约束、规则或人的决定返回 ErrContextUnavailable：不在不知道约束的情况下取证，这次验证不计入失败。
 func (j *RouterJudge) systemPrompt(ctx context.Context) (string, error) {
 	sp := agentbase.SystemPrompt{
-		Charter:     j.charter,
-		Contract:    evaluatorcontract.Render(j.repro),
-		Scenario:    j.scenario,
-		Constraints: j.constraints,
-		Resources:   j.resources(),
+		Charter:      j.charter,
+		Contract:     evaluatorcontract.Render(j.repro),
+		Scenario:     j.scenario,
+		Constraints:  j.constraints,
+		Announcement: j.announcement,
+		Resources:    j.resources(),
 	}
 	if j.approvalRules != nil {
 		rules, err := j.approvalRules(ctx)

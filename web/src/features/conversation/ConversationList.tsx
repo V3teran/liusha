@@ -1,3 +1,4 @@
+import type { WorkgroupPanel } from '@/features/workgroup/useWorkgroup'
 import { SearchInput } from '@/components/SearchInput'
 import { useDebouncedSearch } from '@/hooks/useDebouncedSearch'
 import type { HistoryOptions } from '@/hooks/useSelectedParam'
@@ -34,6 +35,7 @@ interface ConversationListProps {
   autoSelect?: boolean
   /** 打开对话：用户点选新增一条历史；进页自动打开最新对话传 replace */
   onSelect: (convId: string, opts?: HistoryOptions) => void
+  onWorkgroup?: (id: string, panel: WorkgroupPanel) => void
   onNew: () => void
   onDeleted: (convId: string) => void
 }
@@ -56,7 +58,7 @@ function fullTitle(c: Conversation): string {
 // （删除/重命名），当前选中高亮。source 过滤（direct/proxy）下沉到服务端——分页边界建立在已过滤集合上。
 export const ConversationList = forwardRef<ConversationListHandle, ConversationListProps>(
   function ConversationList(
-    { activeId, source, allowNew = true, emptyState, autoSelect, onSelect, onNew, onDeleted },
+    { activeId, source, allowNew = true, emptyState, autoSelect, onSelect, onWorkgroup, onNew, onDeleted },
     ref,
   ) {
     const [searchParams, setSearchParams] = useSearchParams()
@@ -180,8 +182,10 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
         return
       }
       const ok = await confirmAction({
-        title: '删除对话',
-        message: `删除对话「${displayTitle(c)}」？对话和消息会删除，扫描成果（发现、探索图）保留。`,
+        title: c.task_id ? '删除工作群' : '删除会话',
+        message: c.task_id
+          ? `删除工作群「${displayTitle(c)}」？群和消息会删除，任务本身与扫描成果（发现、探索图）保留。`
+          : `删除会话「${displayTitle(c)}」？会话和消息会删除。`,
         confirmLabel: '确认删除',
         danger: true,
       })
@@ -193,7 +197,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
         onDeleted(c.id)
       } catch (e) {
         // 任务在列表刷新之后才开跑时，服务端回 409：与上面同一句提示；其余失败照服务端给的原因说
-        toast.error(e instanceof ApiError && e.status === 409 ? TASK_ACTIVE_HINT : errorText(e, '删除对话失败'))
+        toast.error(e instanceof ApiError && e.status === 409 ? TASK_ACTIVE_HINT : errorText(e, '删除失败'))
       } finally {
         setDeleting('')
       }
@@ -227,7 +231,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
     }
 
     return (
-      <aside aria-label="对话列表" className="flex h-full min-h-0 flex-col gap-2">
+      <aside aria-label="会话列表" className="flex h-full min-h-0 flex-col gap-2">
         {/* 人工下发/代理捕获 tab：按来源（source=direct/proxy）切换，两个 tab 是同一视图组件的两条路由。 */}
         <div className="flex flex-shrink-0 gap-1 rounded-lg bg-surface-2 p-0.5">
           <NavLink
@@ -239,7 +243,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
               )
             }
           >
-            人工下发
+            主动发起
           </NavLink>
           <NavLink
             to="/conversations/proxy"
@@ -257,7 +261,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
         {allowNew && (
           <Button className="w-full flex-shrink-0" onClick={onNew}>
             <Plus />
-            新对话
+            新建会话
           </Button>
         )}
         <div className="flex flex-shrink-0 items-center gap-1.5 border-b border-border pb-2">
@@ -266,7 +270,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
             value={query}
             onChange={setQuery}
             placeholder="搜索标题、目标、ID…"
-            ariaLabel="搜索对话"
+            ariaLabel="搜索会话"
           />
           <Button variant="secondary" className="w-9 flex-shrink-0 px-0" title="刷新列表" aria-label="刷新列表" onClick={() => void load(offset)}>
             <RefreshCw />
@@ -347,7 +351,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
                     </div>
                   )}
                   <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                    <span style={{ color: meta.color }}>{meta.label}</span>
+                    <span style={{ color: meta.color }}>{c.task_id ? `工作群 · ${meta.label}` : '普通会话'}</span>
                     {!!c.finding_count && (
                       <span
                         className="inline-flex items-center gap-1 text-text-secondary"
@@ -368,6 +372,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
                   conv={c}
                   deleting={deleting}
                   onOpenChange={(open) => setMenuOpen(open ? c.id : '')}
+                  onWorkgroup={onWorkgroup && ((panel) => onWorkgroup(c.id, panel))}
                   onRename={startRename}
                   onDelete={onDelete}
                 />
@@ -379,7 +384,7 @@ export const ConversationList = forwardRef<ConversationListHandle, ConversationL
         {/* 加载失败只提示一处：已有的列表保留（刷新失败不清空屏幕），提示与重试排在它下面 */}
         {loadError && (
           <ErrorState
-            title="对话列表加载失败"
+            title="会话列表加载失败"
             message={loadError}
             onRetry={() => void load(offsetRef.current)}
             className={items.length > 0 ? 'py-6' : 'min-h-0 flex-1'}

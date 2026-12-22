@@ -10,7 +10,9 @@ import (
 	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/configstore"
 	"github.com/V3teran/liusha/internal/constraint"
+	"github.com/V3teran/liusha/internal/explorationgraph"
 	fwllm "github.com/V3teran/liusha/internal/framework/llm"
+	"github.com/V3teran/liusha/internal/framework/workgroup"
 	"github.com/V3teran/liusha/internal/llmconfig"
 	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/override"
@@ -59,7 +61,7 @@ func respondErr(c *gin.Context, status int, err error) {
 //   - 「资源不存在」（store 以 %w 包装 pgx.ErrNoRows）→ 404：客户端据此区分「对象已删除 / 不存在」
 //     与「服务出错可重试」；
 //   - LLM 未配置（错误文本已带配置指引）→ 400：客户端可修复的配置问题，按 4xx 提示而非重试；
-//   - 提交不合法 → 400；标识冲突、操作不适用于该类对象（恢复自建的出厂内容、删除或停用被定时
+//   - 提交不合法（含消息引用的工作项写得不对、不存在或不属于这个任务）→ 400；标识冲突、操作不适用于该类对象（恢复自建的出厂内容、删除或停用被定时
 //     模板引用的场景、删除被审批规则点名的场景）→ 409。
 func clientStatus(status int, err error) (int, string) {
 	if status < http.StatusInternalServerError {
@@ -72,7 +74,9 @@ func clientStatus(status int, err error) (int, string) {
 		return http.StatusBadRequest, ""
 	case errors.Is(err, override.ErrInvalid), errors.Is(err, llmconfig.ErrInvalid),
 		errors.Is(err, scenariostore.ErrUnavailable), errors.Is(err, task.ErrGoalTooLong),
-		errors.Is(err, constraint.ErrInvalid), errors.Is(err, approval.ErrInvalid):
+		errors.Is(err, constraint.ErrInvalid), errors.Is(err, approval.ErrInvalid),
+		errors.Is(err, workgroup.ErrInvalid), errors.Is(err, workgroup.ErrRefInvalid),
+		errors.Is(err, explorationgraph.ErrNotWorkItem):
 		return http.StatusBadRequest, ""
 	case errors.Is(err, skillstore.ErrConflict), errors.Is(err, llmconfig.ErrConflict),
 		errors.Is(err, configstore.ErrCustomSkill), scenariostore.IsConflict(err):

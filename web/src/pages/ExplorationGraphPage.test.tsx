@@ -14,7 +14,7 @@ vi.mock('@/api/tasks', () => ({
 
 vi.mock('@/api/conversations', () => ({
   getConversation: vi.fn(async (id: string) =>
-    id === 'c-chat' ? { id, title: '闲聊', task_id: '' } : { id, title: '登录页越权排查', task_id: TASK_ID },
+    id === 'c-plain' ? { id, title: '普通会话', task_id: '' } : { id, title: '登录页越权排查', task_id: TASK_ID },
   ),
 }))
 
@@ -122,7 +122,7 @@ describe('ExplorationGraphPage（探索图）', () => {
     renderPage('/exploration-graph?conversation=c-7')
 
     await waitFor(() => expect(mGraph).toHaveBeenCalledWith(TASK_ID))
-    expect(await screen.findByRole('button', { name: '选择任务：对话：登录页越权排查' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: '选择任务：会话：登录页越权排查' })).toBeTruthy()
     expect(mListTasks).not.toHaveBeenCalled()
   })
 
@@ -182,9 +182,9 @@ describe('ExplorationGraphPage（探索图）', () => {
     expect(screen.getByTestId('location').textContent).toBe('?task=t-other')
   })
 
-  it('纯聊天对话没有任务，提示没有探索图', async () => {
-    renderPage('/exploration-graph?conversation=c-chat')
-    expect(await screen.findByText('这个对话是纯聊天，没有任务。')).toBeTruthy()
+  it('普通会话没有任务，提示没有探索图', async () => {
+    renderPage('/exploration-graph?conversation=c-plain')
+    expect(await screen.findByText('这个会话没有关联任务，没有探索图。')).toBeTruthy()
     expect(mGraph).not.toHaveBeenCalled()
   })
 
@@ -204,7 +204,7 @@ describe('ExplorationGraphPage（探索图）', () => {
 
     const toolbar = await screen.findByRole('search', { name: '探索图筛选' })
     expect((await within(toolbar).findByRole('link', { name: '任务' })).getAttribute('href')).toBe(`/tasks?task=${TASK_ID}&selected=${TASK_ID}`)
-    expect(screen.getByRole('link', { name: '对话' }).getAttribute('href')).toBe('/conversations/direct?conversation=c-7')
+    expect(screen.getByRole('link', { name: '工作群' }).getAttribute('href')).toBe('/conversations/direct?conversation=c-7')
     expect(screen.getByRole('link', { name: '发现' }).getAttribute('href')).toBe(`/findings?task=${TASK_ID}`)
   })
 

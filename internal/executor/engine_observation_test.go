@@ -203,8 +203,8 @@ func TestHarvestObservation_FactWithoutReproIsNotNormalized(t *testing.T) {
 	}
 }
 
-// 执行者报告「与前提不符」的事实：前提的文字随观察落进内容（与类别无关），规划者据它更正图上的
-// 旧事实；没有报告的不带这个字段。
+// 执行者报告「与前提不符」的事实：前提的文字随观察落进内容，规划者据它更正图上的旧事实；
+// 没有报告的不带这个字段。假设上误带的丢弃——前提不成立是眼前的事实，图上读这个字段的只有事实。
 func TestHarvestObservation_CarriesTheOverturnedPremise(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
 	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop()})
@@ -237,6 +237,16 @@ func TestHarvestObservation_CarriesTheOverturnedPremise(t *testing.T) {
 	})
 	if plain == nil || plain.PremiseOverturned() != "" {
 		t.Fatalf("没有报告前提的事实不带这个字段: %+v", plain)
+	}
+
+	hyp := harvested(e, context.Background(), action, Observation{
+		Category:          explorationgraph.CategoryHypothesis,
+		Statement:         "管理接口未鉴权",
+		Repro:             json.RawMessage(`{"kind":"steps","recipe":{"steps":"1. 访问"},"assert":{"description":"返回管理数据"}}`),
+		PremiseOverturned: "管理员会话可以一直用",
+	})
+	if hyp == nil || bytes.Contains(hyp.Content, []byte("premise_overturned")) {
+		t.Fatalf("假设不带这个字段: %s", hyp.Content)
 	}
 }
 
@@ -502,6 +512,18 @@ func TestBuildSystemPrompt_AppendsScenario(t *testing.T) {
 	}
 	if strings.Contains(plain, "<scenario") {
 		t.Fatalf("无场景时不加场景块:\n%s", plain)
+	}
+
+	// 群公告与场景各成一块，排在场景之后、资源目录之前。
+	notice := "<announcement>\n所有报告使用中文。\n</announcement>"
+	got, err = NewEngine(EngineConfig{Charter: "你是执行者。", Scenario: block, Logger: zerolog.Nop(),
+		Announcement: func(context.Context) (string, error) { return "所有报告使用中文。", nil }}).buildSystemPrompt(ctx, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scen, at, tools := strings.Index(got, block), strings.Index(got, notice), strings.Index(got, "**可用工具**")
+	if scen < 0 || at < scen || (tools >= 0 && at > tools) {
+		t.Fatalf("群公告应在场景块之后、资源目录之前:\n%s", got)
 	}
 }
 

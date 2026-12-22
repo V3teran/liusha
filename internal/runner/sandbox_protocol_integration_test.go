@@ -13,7 +13,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/agentrun"
-	"github.com/V3teran/liusha/internal/conductor"
+	"github.com/V3teran/liusha/internal/coordinator"
 	"github.com/V3teran/liusha/internal/dbtest"
 	"github.com/V3teran/liusha/internal/sandbox"
 	"github.com/V3teran/liusha/internal/task"
@@ -63,9 +63,9 @@ func TestHandle_SandboxProtocolMismatchFailsTask(t *testing.T) {
 		sb := &staleSandbox{version: version}
 		h := &Handler{AgentRuns: runs, Tasks: tasks, Heartbeats: NewHeartbeats(), Sandboxes: fixedSandbox(sb), Logger: zerolog.Nop()}
 		looped := false
-		h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Client, sandbox.Inventory) (conductor.Ruling, error) {
+		h.runLoop = func(context.Context, zerolog.Logger, task.Task, string, int64, string, string, sandbox.Client, sandbox.Inventory) (coordinator.Ruling, error) {
 			looped = true
-			return conductor.Ruling{}, nil
+			return coordinator.Ruling{}, nil
 		}
 
 		err = h.Handle(ctx, worker.Payload{AgentRunID: runID, TaskID: tk.ID, TaskRole: worker.RoleAgent})

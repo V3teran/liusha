@@ -203,10 +203,10 @@ func (d *Direction) situate(position int, actions, observations []Node, leads []
 			continue
 		}
 		switch {
-		case o.HasVerificationStatus(VerificationPending):
-			d.PendingHypotheses++
 		case o.HasVerificationStatus(VerificationConfirmed):
 			d.Results++
+		case o.IsHypothesis() && !o.VerificationStatus.Settled():
+			d.PendingHypotheses++
 		}
 	}
 	for _, lead := range leads {

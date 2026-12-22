@@ -6,15 +6,15 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/V3teran/liusha/internal/agentbase"
 	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/explorationgraph"
-	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	"github.com/V3teran/liusha/internal/logx"
 )
 
 // 人工审批在执行者这一侧只有一处：执行之前。执行者要执行的工具调用比中审批规则、人还没对这个
-// 操作决定过时，工具链上的审批门（approval.Gate，装配见 conductor 的 approval_gate）在调用执行
+// 操作决定过时，工具链上的审批门（approval.Gate，装配见 coordinator 的 approval_gate）在调用执行
 // 之前把它拦下、挂起本次运行（runtime 的挂起与检查点）。执行者把挂起的内容落成审批、动作转入
 // 待批准；人决定后动作回到待执行，重新认领时取走决定，这次运行从检查点接着跑：
 //
@@ -78,7 +78,7 @@ func (e *Engine) resume(ctx context.Context, rt runtime.ReActRuntime, action exp
 	if cont == nil {
 		return fmt.Errorf("动作 %s 的审批 %s 已不待续跑，这次执行无法从断点继续", action.ID, action.ApprovalID())
 	}
-	config.Resume = &runtime.Resume{Checkpoint: cont.Checkpoint, Result: DecisionResult(ctx, rt, cont.Approval)}
+	config.Resume = &runtime.Resume{Checkpoint: cont.Checkpoint, Result: agentbase.DecisionResult(ctx, rt, cont.Approval)}
 	return nil
 }
 
@@ -160,20 +160,6 @@ func (e *Engine) suspend(ctx context.Context, action explorationgraph.Node, resu
 		e.onApproval(context.WithoutCancel(ctx), req)
 	}
 	return nil
-}
-
-// DecisionResult 是人的决定作为被拦下的那次调用的结果：批准则经运行时原样执行被批准的调用（口径与
-// 循环内相同；它照样过审批的门，人批准过这个操作，门放行），交还它的输出；驳回则不执行、交还人的
-// 理由（连动作一起否决的再写明动作的余下部分不再做）。执行者与评估者从断点继续时都用它。
-func DecisionResult(ctx context.Context, rt runtime.ReActRuntime, a approval.Request) string {
-	if a.Status == approval.StatusRejected {
-		return approval.DecisionResult(a, "")
-	}
-	output, err := rt.ExecuteTool(ctx, llm.ToolCall{Name: a.Call.Tool, Arguments: a.Call.Arguments})
-	if err != nil {
-		output = fmt.Sprintf("被批准的调用没有执行：%v。", err)
-	}
-	return approval.DecisionResult(a, output)
 }
 
 // interruptedApprovalNote 是动作重新执行时的说明：上一次经人批准的决定已经续跑过，但那次执行被

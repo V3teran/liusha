@@ -206,7 +206,7 @@ func TestRun_RefillsSlotsWithoutWaitingForSlowAction(t *testing.T) {
 	assert.Equal(t, explorationgraph.StateRunning, *n.State, "慢动作仍在执行，新动作已被认领")
 }
 
-// 动作预算是认领的硬上限：指挥者只是事后轮询，并发认领会在它察觉之前超出预算
+// 动作预算是认领的硬上限：运行协调器只是事后轮询，并发认领会在它察觉之前超出预算
 // （预算 2、并发 3、图上 4 个待执行动作：曾经 3 个一起开跑）。已执行过的（跨 run 的图上计数）
 // 算进预算，判定与认领在同一事务里。
 func TestRun_ActionBudgetCapsDispatch(t *testing.T) {

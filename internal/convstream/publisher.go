@@ -54,8 +54,9 @@ func (p *Publisher) Publish(ctx context.Context, conversationID string, payload 
 //
 // channel 由 PublishDelta 填写（入参为空按 "text"）。
 type DeltaFrame struct {
+	RoundID   string `json:"round_id,omitempty"`
 	Delta     bool   `json:"delta"`
-	AgentName string `json:"agent_name,omitempty"` // 产生增量的 agent（chat 助手为 assistant）
+	AgentName string `json:"agent_name,omitempty"` // 产生增量的成员（助手为 assistant）
 	Channel   string `json:"channel,omitempty"`    // "thinking" | "text"（缺省 text）
 	Text      string `json:"text"`
 }
@@ -68,7 +69,7 @@ const (
 
 // PublishDelta 广播一帧增量（AgentName 为空按 assistant 归档；channel 见
 // DeltaFrame.Channel，空按 text）。与 Publish 同样 best-effort：丢帧无害，终态消息兜底。
-func (p *Publisher) PublishDelta(ctx context.Context, conversationID, agentName, channel, text string) error {
+func (p *Publisher) PublishDelta(ctx context.Context, conversationID, agentName, roundID, channel, text string) error {
 	if conversationID == "" || text == "" {
 		return nil
 	}
@@ -78,7 +79,7 @@ func (p *Publisher) PublishDelta(ctx context.Context, conversationID, agentName,
 	if channel == "" {
 		channel = ChannelText
 	}
-	payload, err := json.Marshal(DeltaFrame{Delta: true, AgentName: agentName, Channel: channel, Text: text})
+	payload, err := json.Marshal(DeltaFrame{Delta: true, RoundID: roundID, AgentName: agentName, Channel: channel, Text: text})
 	if err != nil {
 		return fmt.Errorf("convstream marshal delta: %w", err)
 	}

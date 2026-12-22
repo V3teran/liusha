@@ -17,6 +17,9 @@ function statusShape(md: TimelineEventMeta): StatusShape {
   switch (md.status) {
     case 'dispatched':
       return { icon: Rocket, label: '任务已下发', color: 'var(--color-accent)' }
+    // 下发与开始是两件事：中间隔着排队，真正开始执行时才落下这一个
+    case 'started':
+      return { icon: PlayCircle, label: '任务已开始', color: 'var(--color-success)' }
     case 'completed':
       return { icon: CheckCircle2, label: '任务完成', color: 'var(--status-info)' }
     case 'aborted':
@@ -51,7 +54,7 @@ function reportFields(md: TimelineEventMeta): string[] {
   return parts
 }
 
-// TaskStatusCard 是任务生命周期节点（kind=task_status）：下发/完成/停止/失败的时间线边界。
+// TaskStatusCard 是任务生命周期节点（kind=task_status）：下发/开始/完成/停止/失败的时间线边界。
 // 系统事件居中窄条呈现，与智能体卡（左侧带头像）、人的指令（右侧）形态区分——一眼分辨「谁在说话」
 // 与「系统判定」。与运行中引导的回执同一种窄条（圆角、底色、边框一样）：失败原因可能折成几行，
 // 胶囊形折行后两端会鼓成半圆。

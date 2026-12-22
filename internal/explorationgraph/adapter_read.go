@@ -112,12 +112,8 @@ func (s *Store) FindSettledByClaimHash(ctx context.Context, taskID, hash string)
 		return nil, nil
 	}
 	n := s.graphNodeToNode(nodes[0])
-	// 只返回已落定的（非 pending/verifying）：在途的不能沿用
-	if n.VerificationStatus == nil {
-		return nil, nil
-	}
-	switch *n.VerificationStatus {
-	case VerificationPending, VerificationVerifying, VerificationAwaitingApproval:
+	// 只返回已落定的：还在复现门里的不能沿用
+	if n.VerificationStatus == nil || !n.VerificationStatus.Settled() {
 		return nil, nil
 	}
 	return n, nil
@@ -164,6 +160,26 @@ func (s *Store) ListActionStates(ctx context.Context, taskID string) (map[string
 		}
 	}
 	return states, nil
+}
+
+// ActionsInFlight 报告任务里有没有在途动作（待执行或执行中）。监察者的评估以它为前提：静止的图上没有
+// 可监察的对象；群主请监察者复核时也按它决定走哪条路（在运行里复核，还是读图给意见）。
+func (s *Store) ActionsInFlight(ctx context.Context, taskID string) (bool, error) {
+	states, err := s.ListActionStates(ctx, taskID)
+	if err != nil {
+		return false, err
+	}
+	return HasInFlightActions(states), nil
+}
+
+// HasInFlightActions 是一批动作状态里有没有在途的（待执行或执行中）。
+func HasInFlightActions(states map[string]State) bool {
+	for _, st := range states {
+		if st == StateOpen || st == StateRunning {
+			return true
+		}
+	}
+	return false
 }
 
 // ListResults 列出所有 result 节点

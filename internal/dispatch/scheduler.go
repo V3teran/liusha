@@ -32,7 +32,7 @@ type Scheduler struct {
 	Tasks         *task.Store
 	AgentRuns     *agentrun.Store
 	Enq           *worker.Client
-	Dispatcher    *Service            // 复用 expandItem（与单发/StartChatTask 同展开逻辑）
+	Dispatcher    *Service            // 复用 expandItem（与单发/StartConversation 同展开逻辑）
 	Conversations *conversation.Store // 代理捕获会话流（nil 时 cron 展开 task 不绑会话）
 	Logger        zerolog.Logger
 }

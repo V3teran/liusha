@@ -284,7 +284,7 @@ runner 加一条 `LIUSHA_SANDBOXES_<名字大写下划线>=http://<服务名>:85
 
 runner 与 api 都可以起多份，任务与请求按需摊到各份上。跑多份时要知道的几件事：
 
-- **单实例的活只跑一份**：守夜者（僵尸 run 回收、搁浅任务重投）、留存清扫、知识库向量补齐、
+- **单实例的活只跑一份**：运行恢复器（僵尸 run 回收、搁浅任务重投）、留存清扫、知识库向量补齐、
   会话身份清扫、补交付，以及 api 的定时下发调度器。多份同时跑会重复删同一批行、重复向量化
   同一批条目、两个判定方互相抢着处置同一个任务。这些由 PostgreSQL 的会话级咨询锁选出一个
   进程来跑（`internal/leader`）：连接断了锁自动释放，在任的进程退出或断网时，剩下的副本
@@ -327,6 +327,48 @@ make dev-down             # 收工（-v 清数据）
 
 宿主上的组件由 `scripts/dev/env.sh` 按 `.env` 拼出连接串，经宿主端口访问容器；runner 经
 `127.0.0.1:58591` 调用容器里的沙盒，沙盒的浏览器流量回灌到 `host.docker.internal:8590`。
+
+## 从 0.22 升级
+
+`config.yaml` 的 `runner` 段要加两个键（不加程序拒绝启动），数据库迁移在启动时自动执行；沙盒镜像不用重建，
+照着仓库的 `compose.yaml` 部署的 `.env` 不用动。
+
+- **`runner` 段新增两个键。** 照 `internal/config/config.yaml` 补上：
+
+  ```yaml
+  runner:
+    respond_concurrency: 2   # 每个 runner 副本同时跑的回应数
+    ask_wait_seconds: 180    # 执行者在群里求答最多等多久
+  ```
+
+  两样都是工作群里的新事：群主在群里点名一个工作成员，它公开回应的那一轮叫回应，跑在自己的队列与处理位上，
+  不占 `concurrency` 的任务处理位；执行者拿不准的事可以在群里求答，等到回应就提前继续，等满由这个键定。
+- **对话改叫会话，绑定了任务的会话是工作群。** 「对话」页改叫「工作群」：一个任务一份交流历史，群里有群主、
+  助手与四个工作成员，输入框可以选「问助手」「公开讨论」「任务 / 自动识别」，`@` 某个成员是请它回应或处理（输入
+  `@` 会带出成员选择器，接着打字就是筛选，上下键换人、Enter 选中）；普通会话里选的场景记在这份会话上，之后的消息
+  都按它来；
+  群公告固定在消息区上方，点开分条编辑，进群的新成员一眼看得到。模型池里管对话的角色从 `chat` 改叫 `assistant`
+  （页面上从「对话」改叫「助手」），迁移 0303 改写已有的成员与调用记录；自己调 `/models/pools` 的按新名字来，
+  旧名字返回 400。
+- **升级前建立的会话没有记下创建者。** 控制面是单管理员的：迁移 0301 把这些会话的群主归给账号表里唯一的
+  那一行；账号不止一个的留空，页面上显示「群主待确认」。
+- **保存模型池时校验顺位。** 同一角色里成员重复、顺位不是从 1 起连续，返回 400（迁移 0300 已把存量的空档
+  合上，先后不变）。
+- **自己调会话接口的注意这几处。**
+  - `POST /conversations` 与 `POST /conversations/:id/messages` 的请求多了 `ask_only`（只问助手：不判意图、
+    不改任务）、`refs`（引用的探索图节点，至多 10 个；普通会话没有可引用的东西），后一个还多了 `mentions`
+    （点到的成员代码）。
+  - 新增 `GET /conversations/:id/workgroup`（名册、群主与公告；群主带着职责 `owner_duty`），`PUT` / `DELETE`
+    `/conversations/:id/announcement`（发布、更新、删除群公告，带版本号，别人改过就返回 409 而不是覆盖），
+    `GET /conversations/:id/announcement/history`，`POST /conversations/:id/discussions`（公开发言）与
+    `DELETE /conversations/:id/discussions/:seq`（撤回自己那条）。
+  - 普通会话选的场景记在会话上（迁移 0305 加的列）：`POST /conversations` 与 `POST /conversations/:id/messages`
+    带 `scenario` 就记下，之后不带 `scenario` 的消息沿用它，助手也按它带着场景背景；`GET /conversations/:id`
+    多了 `scenario`（没选过时没有这个字段，跟随缺省场景；空串是选了「无场景」）。绑定了任务的会话不接受改场景。
+  - 消息与事件流里多了几类事件：`discussion`（人的公开讨论；带 `agent_name` 的是工作成员在群里的发言与求答）、
+    `withdrawal`（撤回通知）、`announcement`（公告有了变动）、`notice`（系统的提示：回答没能生成、要求没能写进
+    任务、成员没能回应——它是程序在交代，不是助手的回答）。认不出的类别按未知事件显示，不挂到任何成员名下。
+  - 操作审计多了 `conversation.announcement_set` 与 `conversation.announcement_delete`。
 
 ## 从 0.21 升级
 
@@ -600,7 +642,7 @@ runner 与沙盒之间的协议变了：命令与释放都带上 run 的序号�
 
 - 删除的键（写了会因不认识而拒绝启动）：`llm.account_concurrency`。账号并发上限移到了每个
   provider 行的 `concurrency` 列（「模型」页编辑，缺省 4），旧配置文件里的 `llm.account_concurrency`
-  一行必须删掉。如需调整上限，在「模型」页该 provider 行改写��可。
+  一行必须删掉。如需调整上限，在「模型」页该 provider 行改写即可。
 
 - 改名的键（写在 `config.yaml` 里或用 `LIUSHA_<键>` 覆盖的都要改）：
 

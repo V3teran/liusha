@@ -34,7 +34,7 @@ export function ActiveTasks({
       }
     >
       {tasks.length === 0 ? (
-        <PanelEmpty>暂无进行中的任务，可在「任务」或「对话」里下发。</PanelEmpty>
+        <PanelEmpty>暂无进行中的任务，可在「任务」或「工作群」里下发。</PanelEmpty>
       ) : (
         <ul className="-my-1 flex flex-col divide-y divide-border-subtle">
           {tasks.map((t) => {

@@ -16,7 +16,7 @@ describe('taskJumps', () => {
     const jumps = taskJumps(ctx(), ALL)
     expect(jumps.map((j) => [j.label, j.to])).toEqual([
       ['任务', '/tasks?task=t-1&selected=t-1'],
-      ['对话', '/conversations/direct?conversation=c-1'],
+      ['工作群', '/conversations/direct?conversation=c-1'],
       ['发现', '/findings?task=t-1'],
       ['探索图', '/exploration-graph?task=t-1'],
       ['模型调用', '/model-calls?task=t-1'],
@@ -33,7 +33,7 @@ describe('taskJumps', () => {
     ])
   })
 
-  // 纯聊天对话没有任务：依赖任务的去处都不成立（不做通向空页面的按钮），判定在规则里、调用方不必自己挡
+  // 普通会话没有任务：依赖任务的去处都不成立（不做通向空页面的按钮），判定在规则里、调用方不必自己挡
   it('没有任务：任务、发现、探索图都没有，对话与模型调用照有', () => {
     const none = taskJumps(ctx({ taskId: '', findingCount: 2, from: 'conversation' }), ALL)
     expect(none.map((j) => j.to)).toEqual([
