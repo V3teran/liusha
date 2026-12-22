@@ -5,8 +5,8 @@ import (
 	"fmt"
 )
 
-// memberProvider 是 For 交给调用方的那一份：它记着自己是哪个角色的哪名成员，并在成员报「配置
-// 错误」时把它熔断、把错误改写成可以通过换成员解决的形状。
+// memberProvider 是 For 与 ForMember 交给调用方的那一份：它记着自己是哪个角色的哪名成员，并在
+// 成员报「配置错误」时把它熔断、把错误改写成可以通过换成员解决的形状。
 //
 // 为什么必须在这一层：For 返回之后 Router 就不在调用链上了，调用方手里只有一个 Provider、
 // 没有别的成员可换。熔断只能在这里做，换成员只能发生在下一次选择。
@@ -20,6 +20,8 @@ type memberProvider struct {
 	router        *Router
 	outputLimit   int
 	contextWindow int
+	// pinned：这名成员是会话点名要的，不是从池里选的——没有「下一轮换人」一说。
+	pinned bool
 }
 
 func (p *memberProvider) OutputLimit() int   { return p.outputLimit }
@@ -62,9 +64,9 @@ func (p *memberProvider) screen(ctx context.Context, err error) error {
 		return err
 	}
 	p.router.breakMember(p.code)
-	if !p.router.hasUsableOther(ctx, p.role, p.code) {
-		// 池里只剩它：原样交出——那确实是这个部署配置错了，调用方该按配置错误终结，
-		// 单 provider 的部署因此与没有模型池时完全一致。
+	if p.pinned || !p.router.hasUsableOther(ctx, p.role, p.code) {
+		// 点名要的就是它，或者池里只剩它：原样交出——调用方该按配置错误处置（选它的人要看到
+		// 这个模型用不了），单 provider 的部署因此与没有模型池时完全一致。
 		return err
 	}
 	return &memberBrokenError{member: p.code, role: p.role, cause: err}

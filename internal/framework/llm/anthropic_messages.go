@@ -78,13 +78,13 @@ func (g *anthropicMessagesGen) Generate(ctx context.Context, msgs []Message, too
 	return g.GenerateWithOptions(ctx, msgs, tools, GenerateOptions{})
 }
 
-// GenerateWithOptions 实现 OptionsGenerator：按调用透传采样温度等可选参数。
+// GenerateWithOptions 实现 OptionsGenerator：按调用透传采样温度、输出预算与思考深度。
 //
 // 非流式接口也走流式再聚合：协议的非流式请求在服务端以 10 分钟为上限，输出上限一大（SDK 按
 // 「1 小时 × 上限 ÷ 128000」估算超过 10 分钟）就不再接受非流式调用。适配器只保留流式这一条
 // 链路——聚合出的结果与非流式同构，也免得两条链路各自出偏差。
 func (g *anthropicMessagesGen) GenerateWithOptions(ctx context.Context, msgs []Message, tools []ToolSchema, opts GenerateOptions) (Result, error) {
-	ch, err := g.stream(ctx, msgs, tools, opts.MaxTokens, opts.Temperature)
+	ch, err := g.stream(ctx, msgs, tools, opts)
 	if err != nil {
 		return Result{}, err
 	}
@@ -278,8 +278,8 @@ func toAnthropicTools(tools []ToolSchema) ([]anthropic.ToolUnionParam, error) {
 // ─── StreamChat（Provider 桥接用可选能力） ──────────────────────────────────────
 
 // StreamChat 流式生成：thinking/text 增量 + 聚合 tool_call + done（带 SDK Accumulate 的 usage）。
-func (g *anthropicMessagesGen) StreamChat(ctx context.Context, msgs []Message, tools []ToolSchema, maxTokens int) (<-chan StreamEvent, error) {
-	return g.stream(ctx, msgs, tools, maxTokens, nil)
+func (g *anthropicMessagesGen) StreamChat(ctx context.Context, msgs []Message, tools []ToolSchema, opts GenerateOptions) (<-chan StreamEvent, error) {
+	return g.stream(ctx, msgs, tools, opts)
 }
 
 // stream 建一条事件流。建流在返回之前完成：建流的失败（限流、鉴权被拒、上限过大……）随返回值
@@ -287,7 +287,11 @@ func (g *anthropicMessagesGen) StreamChat(ctx context.Context, msgs []Message, t
 // 建流成功。上游嫌输出上限过大时降一半重建（还没有发出任何事件，消费方看不到）。temperature
 // 只在没设置思考深度时下发：开着思考的请求带上非默认温度，最新的模型会直接拒绝（400），不设
 // 即协议默认。
-func (g *anthropicMessagesGen) stream(ctx context.Context, msgs []Message, tools []ToolSchema, maxTokens int, temperature *float64) (<-chan StreamEvent, error) {
+func (g *anthropicMessagesGen) stream(ctx context.Context, msgs []Message, tools []ToolSchema, opts GenerateOptions) (<-chan StreamEvent, error) {
+	effort, err := g.reasoningEffort.forCall(opts.ReasoningEffort, "anthropic messages")
+	if err != nil {
+		return nil, err
+	}
 	systemBlocks, anthropicMsgs, err := toAnthropicMessages(msgs)
 	if err != nil {
 		return nil, fmt.Errorf("convert messages: %w", err)
@@ -297,11 +301,11 @@ func (g *anthropicMessagesGen) stream(ctx context.Context, msgs []Message, tools
 		return nil, fmt.Errorf("convert tools: %w", err)
 	}
 
-	limit := g.limit.forCall(maxTokens)
+	limit := g.limit.forCall(opts.MaxTokens)
 	for {
-		params := anthropicRequest(systemBlocks, anthropicMsgs, anthropicTools, g.model, int64(limit), g.reasoningEffort)
-		if g.reasoningEffort == "" && temperature != nil {
-			params.Temperature = anthropic.Float(*temperature)
+		params := anthropicRequest(systemBlocks, anthropicMsgs, anthropicTools, g.model, int64(limit), effort)
+		if effort == "" && opts.Temperature != nil {
+			params.Temperature = anthropic.Float(*opts.Temperature)
 		}
 		s := g.client.Messages.NewStreaming(ctx, params)
 		if err := s.Err(); err != nil {

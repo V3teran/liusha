@@ -19,7 +19,7 @@ import (
 
 type fakeStarter struct{}
 
-func (fakeStarter) StartConversation(_ context.Context, _ string, _ []attachment.Ref, _ *string, _ bool, _ []string) (string, string, error) {
+func (fakeStarter) StartConversation(_ context.Context, _ string, _ []attachment.Ref, _ *string, _ bool, _ []string, _ conversation.AssistantChoice) (string, string, error) {
 	return "conv-abc", "scan-xyz", nil
 }
 

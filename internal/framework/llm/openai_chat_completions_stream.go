@@ -8,16 +8,20 @@ import (
 
 // ─── StreamChat（Provider 桥接用可选能力） ─────────────────────────────────────
 
-func (g *chatCompletionsGen) StreamChat(ctx context.Context, msgs []Message, tools []ToolSchema, maxTokens int) (<-chan StreamEvent, error) {
+func (g *chatCompletionsGen) StreamChat(ctx context.Context, msgs []Message, tools []ToolSchema, opts GenerateOptions) (<-chan StreamEvent, error) {
+	effort, err := g.reasoningEffort.forCall(opts.ReasoningEffort, "OpenAI Chat Completions")
+	if err != nil {
+		return nil, err
+	}
 	// 1. 准备请求参数
 	creq, err := prepareChatCompletionsRequest(msgs, tools, g.model, g.supportsVision)
 	if err != nil {
 		return nil, err
 	}
-	if g.reasoningEffort != "" {
-		creq.ReasoningEffort = string(g.reasoningEffort)
+	if effort != "" {
+		creq.ReasoningEffort = string(effort)
 	}
-	limit := g.limit.forCall(maxTokens)
+	limit := g.limit.forCall(opts.MaxTokens)
 
 	// 2. 创建流式请求（字段被拒在建流时即以 4xx 返回：按新结论改写后重建；输出上限过大则减半）
 	setupCtx, capture := withResponseCapture(ctx)

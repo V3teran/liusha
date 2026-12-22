@@ -114,12 +114,22 @@ func nullableText(s string) any {
 
 // DeleteProvider 按 code 删 provider，返回被删的那一行——行已经不在了，操作审计靠它说清删的是
 // 哪一个（接口层只取名称、地址这类非密钥字段）。被模型池 FK 引用（ON DELETE RESTRICT）时撞约束，
-// 错误透传。
+// 错误透传。给助手选了这一行的会话回到跟随缺省：模型那一列由外键置空，另选的思考深度一并清掉
+// （选择是冲着这个模型做的），两步在同一事务里——删不成时会话上的选择原样留着。
 func (s *Store) DeleteProvider(ctx context.Context, code string) (Provider, error) {
-	row := s.pool.QueryRow(ctx, "DELETE FROM llm_provider WHERE code=$1 RETURNING "+provColsSelect, code)
 	var pr Provider
-	if err := scanProvider(row, &pr); err != nil {
-		return Provider{}, fmt.Errorf("delete provider %q: %w", code, err)
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE conversation SET assistant_reasoning_effort=NULL WHERE assistant_model=$1`, code); err != nil {
+			return fmt.Errorf("clear assistant model choice: %w", err)
+		}
+		row := tx.QueryRow(ctx, "DELETE FROM llm_provider WHERE code=$1 RETURNING "+provColsSelect, code)
+		if err := scanProvider(row, &pr); err != nil {
+			return fmt.Errorf("delete provider %q: %w", code, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Provider{}, err
 	}
 	return pr, nil
 }

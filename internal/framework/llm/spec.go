@@ -82,6 +82,18 @@ func ReasoningEffortNames() []string {
 	return names
 }
 
+// forCall 是这次调用下发的思考深度：调用方另选了就用它，否则是成员的缺省。另选的取值在这里校验——
+// 它来自人的选择，不经模型配置保存时的那道校验；非法就报错，不悄悄退回缺省。
+func (e ReasoningEffort) forCall(chosen ReasoningEffort, adapter string) (ReasoningEffort, error) {
+	if chosen == "" {
+		return e, nil
+	}
+	if !chosen.Valid() {
+		return "", chosen.invalidErr(adapter)
+	}
+	return chosen, nil
+}
+
 // invalidErr 是取值不在档位表里时的报错（调用方冠以适配器名）。
 func (e ReasoningEffort) invalidErr(adapter string) error {
 	return fmt.Errorf("%s: 非法思考深度 %q（应为 %s 之一或不设置）", adapter, e, strings.Join(ReasoningEffortNames(), " / "))

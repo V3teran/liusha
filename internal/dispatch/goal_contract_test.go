@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/V3teran/liusha/internal/audit"
+	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/httpapi"
 	"github.com/V3teran/liusha/internal/intent"
 	"github.com/V3teran/liusha/internal/task"
@@ -26,7 +27,7 @@ func TestDispatchEntriesRejectOverlongGoalBeforeCreatingAnything(t *testing.T) {
 	if _, err := s.CreateSchedule(ctx, httpapi.Batch{Title: "t", Briefs: []string{long}}, "0 3 * * *"); !errors.Is(err, task.ErrGoalTooLong) {
 		t.Errorf("定时模板：应返回 ErrGoalTooLong，得 %v", err)
 	}
-	if _, _, err := s.StartConversation(ctx, long, nil, nil, false, nil); !errors.Is(err, task.ErrGoalTooLong) {
+	if _, _, err := s.StartConversation(ctx, long, nil, nil, false, nil, conversation.AssistantChoice{}); !errors.Is(err, task.ErrGoalTooLong) {
 		t.Errorf("对话发起：应返回 ErrGoalTooLong，得 %v", err)
 	}
 }

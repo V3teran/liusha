@@ -82,8 +82,12 @@ func (g *chatCompletionsGen) Generate(ctx context.Context, msgs []Message, tools
 	return g.GenerateWithOptions(ctx, msgs, tools, GenerateOptions{})
 }
 
-// GenerateWithOptions 实现 OptionsGenerator：按调用透传采样温度等可选参数。
+// GenerateWithOptions 实现 OptionsGenerator：按调用透传采样温度、思考深度等可选参数。
 func (g *chatCompletionsGen) GenerateWithOptions(ctx context.Context, msgs []Message, tools []ToolSchema, opts GenerateOptions) (Result, error) {
+	effort, err := g.reasoningEffort.forCall(opts.ReasoningEffort, "OpenAI Chat Completions")
+	if err != nil {
+		return Result{}, err
+	}
 	// 前置校验 messages 格式，防止 API 400 错误
 	if err := validateMessagesForAPI(msgs); err != nil {
 		// 尝试降级修复
@@ -110,8 +114,8 @@ func (g *chatCompletionsGen) GenerateWithOptions(ctx context.Context, msgs []Mes
 	if len(openaiTools) > 0 {
 		req.Tools = openaiTools
 	}
-	if g.reasoningEffort != "" {
-		req.ReasoningEffort = string(g.reasoningEffort)
+	if effort != "" {
+		req.ReasoningEffort = string(effort)
 	}
 
 	ctx, capture := withResponseCapture(ctx)

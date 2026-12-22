@@ -10,9 +10,10 @@ import (
 	"fmt"
 )
 
-// StreamChatGenerator 是 Generator 的流式可选能力（协议适配器实现）。
+// StreamChatGenerator 是 Generator 的流式可选能力（协议适配器实现）。opts 取输出上限与思考深度
+// （与单次生成同口径）。
 type StreamChatGenerator interface {
-	StreamChat(ctx context.Context, messages []Message, tools []ToolSchema, maxTokens int) (<-chan StreamEvent, error)
+	StreamChat(ctx context.Context, messages []Message, tools []ToolSchema, opts GenerateOptions) (<-chan StreamEvent, error)
 }
 
 // NewProvider 把 Generator 适配成 Provider。
@@ -28,7 +29,9 @@ func (p *generatorProvider) Complete(ctx context.Context, req Request) (Response
 	var res Result
 	var err error
 	if og, ok := p.g.(OptionsGenerator); ok {
-		res, err = og.GenerateWithOptions(ctx, req.Messages, req.Tools, GenerateOptions{Temperature: req.Temperature, MaxTokens: req.MaxTokens})
+		res, err = og.GenerateWithOptions(ctx, req.Messages, req.Tools, GenerateOptions{
+			Temperature: req.Temperature, MaxTokens: req.MaxTokens, ReasoningEffort: req.ReasoningEffort,
+		})
 	} else {
 		res, err = p.g.Generate(ctx, req.Messages, req.Tools)
 	}
@@ -49,7 +52,7 @@ func (p *generatorProvider) Stream(ctx context.Context, req Request) (<-chan Str
 	if !ok {
 		return nil, fmt.Errorf("%s/%s: %w", p.g.Provider(), p.g.Model(), ErrStreamingUnsupported)
 	}
-	return sg.StreamChat(ctx, req.Messages, req.Tools, req.MaxTokens)
+	return sg.StreamChat(ctx, req.Messages, req.Tools, GenerateOptions{MaxTokens: req.MaxTokens, ReasoningEffort: req.ReasoningEffort})
 }
 
 // resultOf 把聚合好的 Response 折回 Generator 的 Result（流式链路实现非流式接口时用）。

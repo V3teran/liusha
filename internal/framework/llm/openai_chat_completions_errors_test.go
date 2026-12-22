@@ -42,7 +42,7 @@ func TestChatCompletions_RateLimitCarriesRetryAfterHeader(t *testing.T) {
 	}
 	_, err := gen.Generate(context.Background(), userMessage(), nil)
 	check("非流式", err)
-	_, err = gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, 0)
+	_, err = gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
 	check("流式", err)
 }
 

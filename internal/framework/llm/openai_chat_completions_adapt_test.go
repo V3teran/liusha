@@ -121,7 +121,7 @@ func TestRequestCompat_OmitsRejectedStreamOptions(t *testing.T) {
 	}}
 	gen := compatGen(t, g, OutputLimitMaxTokens).(*chatCompletionsGen)
 	for range 2 {
-		ch, err := gen.StreamChat(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil, 0)
+		ch, err := gen.StreamChat(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil, GenerateOptions{})
 		if err != nil {
 			t.Fatalf("应省略流式用量后成功: %v", err)
 		}

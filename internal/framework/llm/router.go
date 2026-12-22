@@ -112,6 +112,42 @@ func (r *Router) For(ctx context.Context, role CallRole) (Provider, error) {
 	}, nil
 }
 
+// ForMember 交出点名要的那名成员给这个角色用：不看模型池、不比顺位——会话给助手另选了模型时
+// 走这里。它得用得了（存在、启用、有密钥），否则报错：选它的人要看到「这个模型现在用不了」，
+// 而不是悄悄换成池里的别人。
+func (r *Router) ForMember(ctx context.Context, role CallRole, code string) (Provider, error) {
+	cp, err := r.cachedOrBuild(ctx, code)
+	if err != nil {
+		return nil, fmt.Errorf("provider/router: 指定给角色 %q 的成员不可用: %w", role, err)
+	}
+	return &memberProvider{
+		Provider:      cp.p,
+		code:          code,
+		role:          role,
+		router:        r,
+		outputLimit:   cp.outputLimit,
+		contextWindow: cp.contextWindow,
+		pinned:        true,
+	}, nil
+}
+
+// LeadTier 是这个角色没人另选时接活的那一档成员：顺位最小的、有人用得了的那一档，整档交出——
+// 同档之间按负载分担，谁接这一次每次可能不同。只给人看「缺省是谁」，不是一次选择：选人仍走 For。
+// 一档都没有（角色没配、或都停用缺密钥）时交回空。
+func (r *Router) LeadTier(ctx context.Context, role CallRole) ([]PoolMember, error) {
+	members, err := r.members(ctx, role)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	for _, tier := range tiers(members) {
+		if ready, _ := r.triage(tier, now); len(ready) > 0 {
+			return ready, nil
+		}
+	}
+	return nil, nil
+}
+
 // Ready 报告每个角色当前都能选到成员（下发边界的前置检查）。只解析、不调用：停用与缺密钥
 // 在这里就判得出来，构造与解密一个都不做。
 func (r *Router) Ready(ctx context.Context) error {
@@ -170,22 +206,11 @@ func (r *Router) pick(members []PoolMember) (PoolMember, error) {
 	now := time.Now()
 	var waiting []PoolMember
 	for _, tier := range tiers(members) {
-		ready := make([]PoolMember, 0, len(tier))
-		for _, m := range tier {
-			switch {
-			case !m.Enabled || !m.HasKey:
-				// 停用与缺密钥是配置问题：这一名用不了，与负载无关。
-			case r.brokenUntil(m.Code, now):
-				waiting = append(waiting, m)
-			case r.inQuotaWindow(m.Code, now):
-				waiting = append(waiting, m)
-			default:
-				ready = append(ready, m)
-			}
-		}
+		ready, tierWaiting := r.triage(tier, now)
 		if len(ready) > 0 {
 			return r.leastLoaded(ready), nil
 		}
+		waiting = append(waiting, tierWaiting...)
 	}
 	if len(waiting) > 0 {
 		return r.soonest(waiting, now), nil
@@ -193,6 +218,25 @@ func (r *Router) pick(members []PoolMember) (PoolMember, error) {
 	return PoolMember{}, fmt.Errorf(
 		"provider/router: 模型池里没有可用的成员（成员都已停用或缺密钥）——请在「模型」页检查: %w",
 		ErrNotConfigured)
+}
+
+// triage 把一档成员分成现在就能接活的与要等的。「不可用」是配置或账号状态，不是负载：停用与
+// 缺密钥直接出局；已熔断、账号处于额度窗口里的留作后备——全都不可用时仍交一名给调用层的
+// 等待与探测。
+func (r *Router) triage(tier []PoolMember, now time.Time) (ready, waiting []PoolMember) {
+	ready = make([]PoolMember, 0, len(tier))
+	for _, m := range tier {
+		switch {
+		case !m.Enabled || !m.HasKey:
+		case r.brokenUntil(m.Code, now):
+			waiting = append(waiting, m)
+		case r.inQuotaWindow(m.Code, now):
+			waiting = append(waiting, m)
+		default:
+			ready = append(ready, m)
+		}
+	}
+	return ready, waiting
 }
 
 // tiers 把成员按顺位分组，顺位小的在前；组内保持传入次序。

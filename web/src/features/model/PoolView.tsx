@@ -159,6 +159,12 @@ function PoolRow({
         )}
       </div>
 
+      {role === 'assistant' && (
+        <p className="text-2xs text-text-tertiary">
+          助手回答对话里的提问用的池。某一份会话可以在它的输入框里另选模型与思考深度；这里是没有另选的会话用的
+        </p>
+      )}
+
       {groups.length > 0 && (
         <div className="flex flex-col gap-2">
           {groups.map((group, i) => (

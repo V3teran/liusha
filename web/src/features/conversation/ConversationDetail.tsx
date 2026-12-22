@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { WorkgroupContext, type WorkgroupPanel } from '@/features/workgroup/useWorkgroup'
@@ -18,6 +18,7 @@ import { TokenPair } from '@/components/TokenPair'
 import { cn } from '@/lib/utils'
 import { Composer } from './Composer'
 import { TimelineThread } from './TimelineThread'
+import { assistantChoiceOf } from './useAssistantModels'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { EmptyState } from '@/components/ui/EmptyState'
@@ -90,6 +91,9 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
     return next
   })
   const task = useTaskDetail(taskId || null).data
+  // 给助手选的模型跟着会话走。只在会话详情变了的时候重算：这个组件每秒都在重渲染（顶栏的耗时），每次都
+  // 给输入框一个新的对象的话，输入框就跟着每秒重算一遍
+  const assistantChoice = useMemo(() => (convQuery.data ? assistantChoiceOf(convQuery.data) : undefined), [convQuery.data])
   // 场景控件：新对话、或已加载且尚未绑定任务的对话由用户选；绑定了任务则只读展示
   // 任务建时快照的场景（进行中与已完成的任务都不能改场景，但控件不消失）。
   const scenarioControl = !convId || (!!convQuery.data && !taskId)
@@ -420,6 +424,7 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
           }
           scenarioControl={scenarioControl}
           scenarioChoice={convQuery.data ? convQuery.data.scenario ?? null : undefined}
+          assistantChoice={assistantChoice}
           taskId={taskId || undefined}
           onStarted={handleStarted}
           onAppended={handleAppended}

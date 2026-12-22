@@ -333,6 +333,6 @@ func (s *Service) addressDiscussion(ctx context.Context, cancel context.CancelFu
 	}
 	if err := s.answer(ctx, conversationID, fetched.TaskID, sc, reply); err != nil {
 		conversationLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("助手回答失败")
-		s.publishNotice(ctx, conversationID, "（回答生成失败，请重试）")
+		s.publishNotice(ctx, conversationID, answerFailureNotice(err))
 	}
 }

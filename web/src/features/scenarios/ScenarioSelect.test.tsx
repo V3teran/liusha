@@ -8,7 +8,13 @@ import { listScenarios } from '@/api/config'
 import type { ScenarioListItem } from '@/api/types'
 import { ScenarioSelect, selectableScenarios } from './ScenarioSelect'
 
-vi.mock('@/api/conversations', () => ({ followUp: vi.fn(), startConversation: vi.fn() }))
+vi.mock('@/api/conversations', () => ({
+  followUp: vi.fn(),
+  startConversation: vi.fn(),
+  // 这些用例不关心给助手选模型：按「一个能用的都没有」回，输入框底部就不出现那两个下拉
+  listAssistantModels: vi.fn(async () => ({ models: [], defaults: [] })),
+  setAssistantModel: vi.fn(),
+}))
 vi.mock('@/api/config', () => ({ listScenarios: vi.fn() }))
 
 const sc = (o: Partial<ScenarioListItem>): ScenarioListItem => ({
@@ -44,7 +50,7 @@ describe('ScenarioSelect', () => {
     await userEvent.type(screen.getByRole('textbox', { name: '消息输入' }), '扫一下')
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
     await userEvent.click(screen.getByRole('button', { name: '立即发送' }))
-    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('扫一下', [], undefined, true))
+    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('扫一下', [], undefined, true, undefined))
   })
 
   it('选中的场景已不可用时如实标注，不换成别的场景', async () => {
@@ -95,7 +101,7 @@ describe('ScenarioSelect', () => {
     await userEvent.type(screen.getByRole('textbox', { name: '消息输入' }), '聊聊')
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
     await userEvent.click(screen.getByRole('button', { name: '立即发送' }))
-    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('聊聊', [], 'ctf', true))
+    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('聊聊', [], 'ctf', true, undefined))
     rerender(ui('A'))
     expect(pick().value).toBe('ctf') // 刚发起的会话：同一份草稿的延续
     rerender(ui('B'))
@@ -119,7 +125,7 @@ describe('ScenarioSelect', () => {
     await userEvent.type(screen.getByRole('textbox', { name: '消息输入' }), '解题')
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
     await userEvent.click(screen.getByRole('button', { name: '立即发送' }))
-    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('解题', [], 'ctf', true))
+    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('解题', [], 'ctf', true, undefined))
   })
 
   it('尚未绑定任务的会话追加消息时带上场景；选「无场景」提交空串', async () => {

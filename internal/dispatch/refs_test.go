@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/workgroup"
 )
@@ -72,7 +73,7 @@ func TestResolveRefs(t *testing.T) {
 	if len(graph.ids) != 2 {
 		t.Errorf("编号原样交给探索图，得 %v", graph.ids)
 	}
-	if _, _, err := s.StartConversation(ctx, "开始", nil, nil, false, []string{a}); !errors.Is(err, workgroup.ErrNoWorkItems) {
+	if _, _, err := s.StartConversation(ctx, "开始", nil, nil, false, []string{a}, conversation.AssistantChoice{}); !errors.Is(err, workgroup.ErrNoWorkItems) {
 		t.Errorf("新会话没有任务，带引用的发起应在建任何东西之前被拒，得 %v", err)
 	}
 }

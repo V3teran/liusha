@@ -85,6 +85,9 @@ type Deps struct {
 	AttachmentMaxBytes int64
 	// Renamer 为 nil 时 PATCH /conversations/:id 不注册（重命名会话标题）。
 	Renamer ConversationRenamer
+	// AssistantModels 为 nil 时给助手选模型的两条路由不注册（列可选的模型、记下这份会话的选择）。
+	// api 组件注入 *dispatch.Service。
+	AssistantModels AssistantModelAPI
 	// ConfigStore 为 nil 时 agent 配置读取/编辑路由不注册。
 	// 由 api 组件注入 *configstore.Store（自动满足 ConfigAPI 窄接口）。
 	// 写路径经其失效广播，保证 runner 进程 L1 被动失效。

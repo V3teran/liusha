@@ -266,6 +266,10 @@ func registerConversationRoutes(r gin.IRouter, d Deps) {
 	}
 
 	r.GET("/conversations", listConversationsHandler(d.Conversations))
+	if d.AssistantModels != nil {
+		// 可选的模型不属于某一份会话，挂在集合这一级。静态段先于 :id 族注册，避免 gin 路由树冲突。
+		r.GET("/conversations/assistant-models", assistantModelOptionsHandler(d.AssistantModels))
+	}
 	r.GET("/conversations/:id", uuidID, getConversationHandler(d.Conversations))
 	r.GET("/conversations/:id/messages", uuidID, messagesHandler(d.Conversations))
 	registerDiscussionRoutes(r, d)
@@ -296,6 +300,10 @@ func registerConversationRoutes(r gin.IRouter, d Deps) {
 
 	if d.Renamer != nil {
 		r.PATCH("/conversations/:id", uuidID, renameConversationHandler(d.Renamer))
+	}
+
+	if d.AssistantModels != nil {
+		r.PUT("/conversations/:id/assistant-model", uuidID, setAssistantModelHandler(d.AssistantModels, d.OpAudit))
 	}
 
 	if d.EventStream != nil {

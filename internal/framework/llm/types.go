@@ -133,10 +133,13 @@ type GenerateOptions struct {
 	// 不设：单次输出上限是模型配置里的事实，调用点设得更低
 	// 会让推理模型的思考吃满上限、正文为空。只有收尾重试这类按需放大预算的机制才设。
 	MaxTokens int
+	// ReasoningEffort 是这次调用的思考深度；空 = 这名成员在模型配置里设的缺省。调用方替人
+	// 另选了深度时才带（会话给助手选的），其余调用留空。
+	ReasoningEffort ReasoningEffort
 }
 
 // OptionsGenerator 是按调用传可选参数的能力接口。
-// 适配器实现它后，Provider 桥接层会把 Request.Temperature 透传到协议请求。
+// 适配器实现它后，Provider 桥接层会把 Request 里的可选参数透传到协议请求。
 type OptionsGenerator interface {
 	GenerateWithOptions(ctx context.Context, messages []Message, tools []ToolSchema, opts GenerateOptions) (Result, error)
 }

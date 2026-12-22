@@ -48,6 +48,7 @@ export interface TimelineEventMeta {
   ask_only?: boolean // user 消息：这条的用途是问助手——不是指令，即使点到了工作成员
   intent?: MessageIntent // user 消息：自动识别的结论（判出来之前消息已经在时间线上，结论到了更新同一条消息）
   reply_to?: number // discussion / assistant / reasoning：回应的那条消息的序号（公开讨论的回复、被点名之后工作成员的回应轮、助手在讨论里的回答）
+  model?: AnswerModel // assistant 消息：这次回答用的模型（模型配置里的哪一行与模型名）——同一个会话里换过模型时，看得出哪条回答是谁答的；只有会话详情带
   target_seq?: number
   version?: number
   ask?: AskState // discussion 且 role=assistant：工作成员的一条求答，正等着群里的回应；状态会更新同一条消息
@@ -119,8 +120,39 @@ export interface Conversation {
   pending_approvals?: number // 关联任务等人处理的审批数——会话列表行的「待批准 N」
   source?: string // 派生的下发来源（direct 人工下发 / proxy 代理捕获；普通会话归 direct）——双 tab 分流
   scenario?: string | null // 这份会话选定的场景 code（'' = 明确选了无场景）：助手按它带着场景背景，从这里建的任务也用它；null / 缺 = 从没选过，跟随缺省场景。绑定任务后以任务建时的快照为准，不再变。只有会话详情带
+  // 给助手另选的模型与思考深度（见 AssistantChoice；缺或空 = 跟随缺省）。只管助手的回答；模型页的模型池是
+  // 所有会话的缺省，这里是这一份会话的事。只有会话详情带
+  assistant_model?: string // 模型配置里的一行（provider code）
+  assistant_reasoning_effort?: ReasoningEffort | ''
   created_at: string
   updated_at: string
+}
+
+// 给助手做的一个选择：与 PUT /conversations/:id/assistant-model 的请求体、发起会话时随首条消息带的字段同名。
+export interface AssistantChoice {
+  assistant_model: string // '' = 跟随助手的模型池
+  assistant_reasoning_effort: ReasoningEffort | '' // '' = 用那一行自己设的缺省深度
+}
+
+// 会话里可以给助手选的一个模型：模型配置里的一行。
+export interface AssistantModel {
+  code: string
+  name: string // 显示名（模型页上那一行的名字）
+  model: string // 模型名
+  reasoning_effort: ReasoningEffort | '' // 那一行自己设的缺省思考深度；'' = 按模型默认
+}
+
+// 对话输入框里「助手的模型」那个选择器的事实（GET /conversations/assistant-models）。
+export interface AssistantModelOptions {
+  models: AssistantModel[] // 能选的：启用的、有密钥的行
+  defaults: AssistantModel[] // 没人另选时接活的成员：助手模型池里顺位最小的那一档（同档之间按负载分担，可能是几个）
+}
+
+// 助手一条回答用的模型，落回答的那一刻取定。
+export interface AnswerModel {
+  code: string // 模型配置里的哪一行
+  id: string // 模型名
+  name?: string // 那一行当时的显示名；取不到时界面显示模型名
 }
 
 /**

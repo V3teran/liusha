@@ -28,6 +28,7 @@ const ACTION_LABEL: Record<string, string> = {
   'schedule.delete': '删除定时模板',
   'conversation.announcement_set': '发布或修改群公告',
   'conversation.announcement_delete': '删除群公告',
+  'conversation.assistant_model_set': '给助手选模型',
   'conversation.delete': '删除会话',
   'credential.set': '写入凭证',
   'credential.delete': '删除凭证',

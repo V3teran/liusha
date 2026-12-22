@@ -5,8 +5,8 @@
  * 特例语义（cookie、消息发送的 409）在各自函数上就地注明。
  */
 
-import { del, get, patch, post } from './client'
-import type { AttachmentRef, Conversation, Message } from './types'
+import { del, get, patch, post, put } from './client'
+import type { AssistantChoice, AssistantModelOptions, AttachmentRef, Conversation, Message } from './types'
 
 /** 单个会话（标题、关联任务等）；不存在时抛 404。 */
 export async function getConversation(convId: string): Promise<Conversation> {
@@ -68,6 +68,7 @@ export async function listMessages(convId: string, afterSeq = 0): Promise<Messag
  * 从会话发起任务
  * @param brief 任务目标描述
  * @param scenario 消息被判为要执行时所建任务的场景 code（空串 = 无场景；不传 = 后端缺省渗透测试）
+ * @param assistant 发出首条消息时给助手选的模型与思考深度：新会话随首条消息建立，这个选择只能跟着它来
  * @returns conversation_id 和 task_id（意图是提问、不下发 task 时 task_id 为空）
  */
 export async function startConversation(
@@ -75,8 +76,28 @@ export async function startConversation(
   attachments: AttachmentRef[] = [],
   scenario?: string,
   askOnly?: boolean,
+  assistant?: AssistantChoice,
 ): Promise<{ conversation_id: string; task_id: string }> {
-  return post('/conversations', { brief, attachments: attachments.length > 0 ? attachments : undefined, scenario, ask_only: askOnly })
+  return post('/conversations', {
+    brief,
+    attachments: attachments.length > 0 ? attachments : undefined,
+    scenario,
+    ask_only: askOnly,
+    ...(assistant ?? {}),
+  })
+}
+
+/**
+ * 记下这份会话给助手选的模型与思考深度（PUT /conversations/:id/assistant-model），返回记下的选择。
+ * 落库即生效、不随某条消息走。选不了（模型不存在、已停用、没有密钥，或思考深度不在档位里）是 400。
+ */
+export function setAssistantModel(convId: string, choice: AssistantChoice): Promise<AssistantChoice> {
+  return put<AssistantChoice>(`/conversations/${encodeURIComponent(convId)}/assistant-model`, choice)
+}
+
+/** 会话里可以给助手选的模型，与没人另选时谁来答。 */
+export function listAssistantModels(): Promise<AssistantModelOptions> {
+  return get<AssistantModelOptions>('/conversations/assistant-models')
 }
 
 /**

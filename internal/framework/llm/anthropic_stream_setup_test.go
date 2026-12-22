@@ -34,7 +34,7 @@ func TestAnthropicStreamSetupErrorReturnedSynchronously(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, 0)
+	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
 	var he *HTTPError
 	if !errors.As(err, &he) || he.Code != http.StatusTooManyRequests {
 		t.Fatalf("建流的 429 应在 StreamChat 返回时以 HTTPError 交还，得 ch=%v err=%v", ch != nil, err)

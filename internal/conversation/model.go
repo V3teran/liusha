@@ -11,6 +11,7 @@ package conversation
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -66,6 +67,53 @@ type Conversation struct {
 	// 背景，从这里建的任务也用它。nil 是从没选过，跟随当前的缺省场景。绑定任务之后场景以任务建时的
 	// 快照为准，这里不再变。仅 GetConversation / CreateConversation 填充。
 	Scenario *string `json:"scenario,omitempty"`
+	// AssistantChoice 是这份会话给助手另选的模型与思考深度（都没选 = 跟随助手的模型池与那一行自己
+	// 的缺省）。只管助手的回答：判断消息是指令还是提问、起标题、四个工作成员都不受它影响。仅
+	// GetConversation / CreateConversation 填充。
+	AssistantChoice
+}
+
+// AssistantChoice 是一份会话给助手做的选择：Model 是模型配置里的一行（llm_provider.code），空 =
+// 跟随助手的模型池；ReasoningEffort 是另选的思考深度（low / medium / high / max），空 = 用那一行
+// 自己设的缺省。模型页的模型池是所有会话的缺省，这里是某一份会话的事——与「缺省场景在设置里、
+// 会话里选的场景跟着会话走」同一个分层。json tag 既是会话上的两个键，也是改选择那个接口的请求体。
+type AssistantChoice struct {
+	Model           string `json:"assistant_model,omitempty"`
+	ReasoningEffort string `json:"assistant_reasoning_effort,omitempty"`
+}
+
+// ErrInvalidChoice 标记给助手选的模型不合法（模型不存在、已停用、没有密钥，或思考深度不在档位里）：
+// 接口层收敛为 400。判定在分发服务（它看得到模型配置），这里只放哨兵——接口层的错误映射不依赖分发。
+var ErrInvalidChoice = errors.New("给助手选的模型不合法")
+
+// AssistantChoiceView 是一份选择在操作审计里的写法：模型写模型配置里那一行的显示名（编号在审计行里
+// 认不出是谁），空 = 跟随缺省；思考深度空 = 用那一行的缺省。两个键都在，比得出「改回缺省」。
+type AssistantChoiceView struct {
+	Model           string `json:"assistant_model"`
+	ReasoningEffort string `json:"assistant_reasoning_effort"`
+}
+
+// AssistantChoiceChange 是一次改选择的前后：写入前后会话上的选择，给人看的写法。两者相同即内容没变。
+type AssistantChoiceChange struct {
+	Before AssistantChoiceView `json:"before"`
+	After  AssistantChoiceView `json:"after"`
+}
+
+// AssistantModel 是会话里可以给助手选的一个模型：模型配置里的一行。
+type AssistantModel struct {
+	Code            string `json:"code"`
+	Name            string `json:"name"`             // 显示名（模型页上那一行的名字）
+	Model           string `json:"model"`            // 模型名
+	ReasoningEffort string `json:"reasoning_effort"` // 那一行自己设的缺省思考深度；空 = 按模型默认
+}
+
+// AssistantModelOptions 是对话输入框里「助手的模型」那个选择器的全部事实（也是列表接口的响应）。
+type AssistantModelOptions struct {
+	// Models 是能选的：启用的、有密钥的行。停用或缺密钥的行选了也用不了，不列。
+	Models []AssistantModel `json:"models"`
+	// Defaults 是没人另选时接活的成员：助手的模型池里顺位最小的、有人用得了的那一档。同档之间
+	// 按负载分担，所以可能是几个；助手没配时为空。
+	Defaults []AssistantModel `json:"defaults"`
 }
 
 // Message 是 message 表行的 Go 表示。json tag 是 API 契约：messages 端点、SSE 补历史

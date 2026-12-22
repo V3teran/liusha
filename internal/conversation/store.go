@@ -28,10 +28,10 @@ const (
 )
 
 // 可空 uuid/text 列读用 COALESCE 把 NULL 折成空串（Conversation 字段是 string 不接 NULL）；scenario 例外，
-// 它的 NULL 有含义（从没选过），读成 nil 指针。
+// 它的 NULL 有含义（从没选过），读成 nil 指针。给助手选的模型与思考深度同前：空串是「没另选」。
 // 会话没有状态列：任务的状态、暂停、用量都按任务取（列表投影见 ListConversations）。
 const conversationCols = "id, COALESCE(title,''), COALESCE(task_id::text,''), " +
-	"created_at, updated_at, scenario"
+	"created_at, updated_at, scenario, COALESCE(assistant_model,''), COALESCE(assistant_reasoning_effort,'')"
 
 // CreateConversation 建一个会话。title/taskID 为空时存 NULL。
 func (s *Store) CreateConversation(ctx context.Context, title, taskID string) (Conversation, error) {
@@ -72,7 +72,8 @@ func (s *Store) DeleteConversation(ctx context.Context, id string) (Conversation
 			SELECT COALESCE((SELECT t.status = 'active' FROM task t WHERE t.id = c.task_id FOR SHARE OF t), false),
 				`+conversationCols+`
 			FROM conversation c WHERE c.id = $1 FOR UPDATE OF c`, id).
-			Scan(&active, &deleted.ID, &deleted.Title, &deleted.TaskID, &deleted.CreatedAt, &deleted.UpdatedAt, &deleted.Scenario)
+			Scan(&active, &deleted.ID, &deleted.Title, &deleted.TaskID, &deleted.CreatedAt, &deleted.UpdatedAt, &deleted.Scenario,
+				&deleted.Model, &deleted.ReasoningEffort)
 		if err != nil {
 			return fmt.Errorf("delete conversation %s: %w", id, err)
 		}
@@ -280,6 +281,20 @@ func (s *Store) SetScenario(ctx context.Context, id, scenario string) (bool, err
 	return tag.RowsAffected() > 0, nil
 }
 
+// SetAssistantModel 记下这份会话给助手选的模型与思考深度（空 = 没另选，跟随助手的模型池与那一行
+// 自己的缺省），返回会话在不在。选得合不合法由调用方先核（模型存不存在、用不用得了），这里只管
+// 落库。不动 updated_at：换模型不是新消息，不该把会话顶到列表最前。
+func (s *Store) SetAssistantModel(ctx context.Context, id string, choice AssistantChoice) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE conversation
+		SET assistant_model=NULLIF($2,''), assistant_reasoning_effort=NULLIF($3,'')
+		WHERE id=$1`, id, choice.Model, choice.ReasoningEffort)
+	if err != nil {
+		return false, fmt.Errorf("set conversation %s assistant model: %w", id, err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // SetGeneratedTitle 回填自动生成的标题，只在标题不是人改的时写入，返回是否写入。人改标题
 // 无论发生在生成开始之前还是生成期间，都由同一个条件拦下。
 func (s *Store) SetGeneratedTitle(ctx context.Context, id, title string) (bool, error) {
@@ -474,7 +489,8 @@ func (s *Store) LatestMessages(ctx context.Context, conversationID string, befor
 }
 
 func scanConversation(r db.RowScanner, c *Conversation) error {
-	return r.Scan(&c.ID, &c.Title, &c.TaskID, &c.CreatedAt, &c.UpdatedAt, &c.Scenario)
+	return r.Scan(&c.ID, &c.Title, &c.TaskID, &c.CreatedAt, &c.UpdatedAt, &c.Scenario,
+		&c.Model, &c.ReasoningEffort)
 }
 
 // scanConversationWithRun 多扫 run_status + run_paused + finding_count + source + pending_approvals

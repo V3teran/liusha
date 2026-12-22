@@ -1,21 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import userEvent from '@testing-library/user-event'
 import { Composer } from './Composer'
-import { followUp, postDiscussion, startConversation } from '@/api/conversations'
+import { followUp, listAssistantModels, postDiscussion, setAssistantModel, startConversation } from '@/api/conversations'
 import { uploadAttachment } from '@/api/attachments'
 import { useConversationStore } from '@/stores/conversation'
 import { getTaskGraph } from '@/api/explorationgraph'
 import { getTaskDetail } from '@/api/tasks'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { WorkgroupContext } from '@/features/workgroup/useWorkgroup'
 import * as workgroupApi from '@/api/workgroup'
+import { conversationKeys } from './useConversationQueries'
+import { assistantChoiceOf } from './useAssistantModels'
+import { ApiError } from '@/api/client'
+import { toast } from '@/components/ui/toast'
+import type { AssistantChoice, AssistantModelOptions, Conversation } from '@/api/types'
 
 vi.mock('@/api/conversations', () => ({
   followUp: vi.fn(),
   postDiscussion: vi.fn(),
   startConversation: vi.fn(),
+  listAssistantModels: vi.fn(),
+  setAssistantModel: vi.fn(),
 }))
 
 vi.mock('@/api/attachments', () => ({
@@ -41,6 +48,29 @@ vi.mock('@/features/scenarios/useScenarioQueries', () => ({
   }),
 }))
 
+// 输入框底部的模型选择器与「给助手换模型」走 react-query：每次渲染给一份自己的缓存（用例之间不串），
+// 重新渲染沿用同一个。
+function render(ui: ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  const wrap = (el: ReactElement) => <QueryClientProvider client={client}>{el}</QueryClientProvider>
+  const rendered = rtlRender(wrap(ui))
+  return { ...rendered, client, rerender: (el: ReactElement) => rendered.rerender(wrap(el)) }
+}
+
+// 能给助手选的模型：两个用得了的行；缺省时由顺位最小的那一档来答（这里是一个）。
+const MODELS: AssistantModelOptions = {
+  models: [
+    { code: 'glm', name: 'GLM 5.3 Flash', model: 'glm-5.3-flash', reasoning_effort: 'low' },
+    { code: 'ds', name: 'DeepSeek V4', model: 'deepseek-v4', reasoning_effort: '' },
+  ],
+  defaults: [{ code: 'glm', name: 'GLM 5.3 Flash', model: 'glm-5.3-flash', reasoning_effort: 'low' }],
+}
+const NO_MODELS: AssistantModelOptions = { models: [], defaults: [] }
+
+beforeEach(() => {
+  vi.mocked(listAssistantModels).mockResolvedValue(NO_MODELS)
+})
+
 describe('Composer', () => {
   beforeEach(() => {
     useConversationStore.getState().reset()
@@ -60,7 +90,7 @@ describe('Composer', () => {
     fireEvent.click(screen.getByText('立即发送'))
 
     await waitFor(() => {
-      expect(startConversation).toHaveBeenCalledWith('扫一下 example.com', [], undefined, true)
+      expect(startConversation).toHaveBeenCalledWith('扫一下 example.com', [], undefined, true, undefined)
       expect(onStarted).toHaveBeenCalledWith('new-conv')
     })
   })
@@ -75,7 +105,7 @@ describe('Composer', () => {
     expect(startConversation).not.toHaveBeenCalled()
     fireEvent.keyDown(textarea, { key: 'Enter' })
     fireEvent.click(screen.getByText('立即发送'))
-    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('sao', [], undefined, true))
+    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('sao', [], undefined, true, undefined))
   })
 
   it('有 convId 发送时调用 followUp 并触发 onAppended（携带发送前的 seq 快照）', async () => {
@@ -253,7 +283,7 @@ describe('Composer 附件流', () => {
       expect(startConversation).toHaveBeenCalledWith(
         '',
         [{ name: 'targets.txt', size: 12, path: '.staging/pending/u1/targets.txt' }],
-        undefined, true,
+        undefined, true, undefined,
       )
       expect(onStarted).toHaveBeenCalledWith('new-conv')
     })
@@ -757,11 +787,149 @@ describe('场景跟着会话走', () => {
     const { rerender } = render(<Composer {...props} />)
     fireEvent.change(select(), { target: { value: 'ctf' } })
     send('这里怎么拿旗')
-    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('这里怎么拿旗', [], 'ctf', true))
+    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('这里怎么拿旗', [], 'ctf', true, undefined))
 
     rerender(<Composer convId="new-conv" {...props} />)
     expect(select().value).toBe('ctf')
     rerender(<Composer convId="new-conv" scenarioChoice="ctf" {...props} />)
     expect(select().value).toBe('ctf')
+  })
+})
+
+// 给助手选的模型与思考深度是这份会话的事（模型页的模型池是所有会话的缺省）：会话上存的就是输入框里的值，
+// 已有会话里改了当场记到会话上，新会话的选择随首条消息发出。
+describe('给助手选模型跟着会话走', () => {
+  const model = () => screen.getByLabelText('助手的模型') as HTMLSelectElement
+  const effort = () => screen.getByLabelText('助手的思考深度') as HTMLSelectElement
+  const send = (text: string) => {
+    fireEvent.change(screen.getByLabelText('消息输入'), { target: { value: text } })
+    fireEvent.click(screen.getByText('发送'))
+    fireEvent.click(screen.getByText('立即发送'))
+  }
+  const detail = (id: string, over: Partial<Conversation> = {}): Conversation =>
+    ({ id, title: '对话', task_id: '', created_at: '', updated_at: '', ...over }) as Conversation
+  // 与详情页同一个接法：输入框读到的选择取自会话详情的缓存（这里只读缓存、不发请求），改了就写回它
+  function ComposerIn({ convId }: { convId: string }) {
+    const conversation = useQuery({ queryKey: conversationKeys.detail(convId), queryFn: () => Promise.resolve(detail(convId)), enabled: false })
+    return (
+      <Composer convId={convId} assistantChoice={conversation.data ? assistantChoiceOf(conversation.data) : undefined}
+        onStarted={vi.fn()} onAppended={vi.fn()} />
+    )
+  }
+  beforeEach(() => {
+    useConversationStore.getState().reset()
+    vi.mocked(setAssistantModel).mockReset()
+    vi.mocked(listAssistantModels).mockResolvedValue(MODELS)
+  })
+
+  it('「跟随缺省」写明不另选时是谁来答；助手没配模型、也没有另选时两个下拉不出现', async () => {
+    const first = render(<Composer convId="c1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    await screen.findByLabelText('助手的模型')
+    within(model()).getByRole('option', { name: '跟随缺省（GLM 5.3 Flash）' })
+    within(model()).getByRole('option', { name: 'DeepSeek V4' })
+    expect(within(effort()).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      '思考深度 · 默认', '思考 · 低', '思考 · 中', '思考 · 高', '思考 · 最高',
+    ])
+    first.unmount()
+
+    vi.mocked(listAssistantModels).mockResolvedValue({ models: [], defaults: [] })
+    const bare = render(<Composer convId="c1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    await waitFor(() => expect(bare.client.getQueryState(['conversations', 'assistant-models'])?.status).toBe('success'))
+    expect(screen.queryByLabelText('助手的模型')).toBeNull()
+    expect(screen.queryByLabelText('助手的思考深度')).toBeNull()
+  })
+
+  it('会话上存的选择就是输入框里的值，换了会话就是那一份的', async () => {
+    const props = { onStarted: vi.fn(), onAppended: vi.fn() }
+    const { rerender } = render(
+      <Composer convId="c1" assistantChoice={{ assistant_model: 'ds', assistant_reasoning_effort: 'high' }} {...props} />,
+    )
+    await screen.findByLabelText('助手的模型')
+    expect(model()).toHaveValue('ds')
+    expect(effort()).toHaveValue('high')
+    expect(setAssistantModel).not.toHaveBeenCalled() // 只是把会话上的选择显示出来，不算改
+
+    rerender(<Composer convId="c2" assistantChoice={{ assistant_model: '', assistant_reasoning_effort: '' }} {...props} />)
+    expect(model()).toHaveValue('')
+    expect(effort()).toHaveValue('')
+  })
+
+  it('已有会话里改了：输入框与会话缓存当场换成新的并记到会话上，记的期间不能再改', async () => {
+    let resolve!: (choice: AssistantChoice) => void
+    vi.mocked(setAssistantModel).mockImplementation(() => new Promise((r) => { resolve = r }))
+    const { client } = render(<ComposerIn convId="c1" />)
+    client.setQueryData(conversationKeys.detail('c1'), detail('c1'))
+    await screen.findByLabelText('助手的模型')
+
+    fireEvent.change(model(), { target: { value: 'ds' } })
+    await waitFor(() => expect(setAssistantModel).toHaveBeenCalledWith('c1', { assistant_model: 'ds', assistant_reasoning_effort: '' }))
+    expect(model()).toHaveValue('ds')
+    expect(client.getQueryData<Conversation>(conversationKeys.detail('c1'))).toMatchObject({ assistant_model: 'ds' })
+    expect(model()).toBeDisabled()
+    expect(effort()).toBeDisabled()
+
+    resolve({ assistant_model: 'ds', assistant_reasoning_effort: '' })
+    await waitFor(() => expect(model()).toBeEnabled())
+    expect(model()).toHaveValue('ds')
+    fireEvent.change(effort(), { target: { value: 'max' } })
+    await waitFor(() => expect(setAssistantModel).toHaveBeenLastCalledWith('c1', { assistant_model: 'ds', assistant_reasoning_effort: 'max' }))
+    resolve({ assistant_model: 'ds', assistant_reasoning_effort: 'max' })
+    await waitFor(() => expect(model()).toBeEnabled())
+    expect(client.getQueryData<Conversation>(conversationKeys.detail('c1'))).toMatchObject({
+      assistant_model: 'ds', assistant_reasoning_effort: 'max',
+    })
+  })
+
+  it('记不上：退回原来的，原因照服务端说的提示', async () => {
+    const notify = vi.spyOn(toast, 'error').mockImplementation(() => {})
+    vi.mocked(setAssistantModel).mockRejectedValue(new ApiError('PUT', 400, '给助手选的模型已停用或没有密钥'))
+    const { client } = render(<ComposerIn convId="c1" />)
+    client.setQueryData(conversationKeys.detail('c1'), detail('c1', { assistant_model: 'glm', assistant_reasoning_effort: 'low' }))
+    await screen.findByLabelText('助手的模型')
+    expect(model()).toHaveValue('glm')
+
+    fireEvent.change(model(), { target: { value: 'ds' } })
+    await waitFor(() => expect(model()).toBeEnabled())
+    expect(model()).toHaveValue('glm')
+    expect(effort()).toHaveValue('low')
+    expect(client.getQueryData<Conversation>(conversationKeys.detail('c1'))).toMatchObject({ assistant_model: 'glm', assistant_reasoning_effort: 'low' })
+    expect(notify).toHaveBeenCalledWith('给助手选的模型已停用或没有密钥')
+  })
+
+  it('所选的模型已经用不了：照它列出并写明，看得到要换', async () => {
+    render(<Composer convId="c1" assistantChoice={{ assistant_model: 'gone', assistant_reasoning_effort: '' }} onStarted={vi.fn()} onAppended={vi.fn()} />)
+    await screen.findByLabelText('助手的模型')
+    expect(model()).toHaveValue('gone')
+    within(model()).getByRole('option', { name: '所选的模型（已不可用）' })
+  })
+
+  it('新会话里选的随首条消息发出；对话建出来之后输入框里还是刚选的', async () => {
+    vi.mocked(startConversation).mockResolvedValue({ conversation_id: 'new-conv', task_id: '' })
+    const onStarted = vi.fn()
+    const props = { onStarted, onAppended: vi.fn() }
+    const { rerender } = render(<Composer {...props} />)
+    await screen.findByLabelText('助手的模型')
+    fireEvent.change(model(), { target: { value: 'ds' } })
+    fireEvent.change(effort(), { target: { value: 'high' } })
+    expect(setAssistantModel).not.toHaveBeenCalled() // 会话还没建立，没什么可记的
+
+    send('你好')
+    await waitFor(() =>
+      expect(startConversation).toHaveBeenCalledWith('你好', [], undefined, true, { assistant_model: 'ds', assistant_reasoning_effort: 'high' }),
+    )
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith('new-conv'))
+    rerender(<Composer convId="new-conv" {...props} />)
+    expect(model()).toHaveValue('ds')
+    rerender(<Composer convId="new-conv" assistantChoice={{ assistant_model: 'ds', assistant_reasoning_effort: 'high' }} {...props} />)
+    expect(model()).toHaveValue('ds')
+    expect(effort()).toHaveValue('high')
+  })
+
+  it('没另选的新会话：首条消息不带选择', async () => {
+    vi.mocked(startConversation).mockResolvedValue({ conversation_id: 'new-conv', task_id: '' })
+    render(<Composer onStarted={vi.fn()} onAppended={vi.fn()} />)
+    await screen.findByLabelText('助手的模型')
+    send('你好')
+    await waitFor(() => expect(startConversation).toHaveBeenCalledWith('你好', [], undefined, true, undefined))
   })
 })

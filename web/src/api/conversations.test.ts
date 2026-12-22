@@ -6,6 +6,8 @@ import {
   followUp,
   deleteConversation,
   renameConversation,
+  listAssistantModels,
+  setAssistantModel,
 } from './conversations'
 import { ApiError } from './client'
 
@@ -100,6 +102,32 @@ describe('会话域 API', () => {
       })
     })
 
+    it('startConversation 带上给助手选的模型与思考深度（没另选就不带这两个键）', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: vi.fn().mockResolvedValue({ conversation_id: 'conv-123', task_id: '' }),
+      })
+      ;(globalThis as any).fetch = mockFetch
+
+      await startConversation('你好', [], 'ctf', true, { assistant_model: 'ds', assistant_reasoning_effort: 'high' })
+
+      expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({
+        brief: '你好', scenario: 'ctf', ask_only: true, assistant_model: 'ds', assistant_reasoning_effort: 'high',
+      })
+    })
+
+    it('选不了时抛出服务端给的原因（400）', async () => {
+      ;(globalThis as any).fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        json: () => Promise.resolve({ error: '给助手选的模型不合法: 模型不存在或已停用' }),
+      })
+
+      const err = await startConversation('你好', [], undefined, true, { assistant_model: 'gone', assistant_reasoning_effort: '' }).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(ApiError)
+      expect((err as ApiError).detail).toBe('给助手选的模型不合法: 模型不存在或已停用')
+    })
+
     it('请求失败时抛出错误（含后端 error body）', async () => {
       const mockFetch = vi.fn().mockResolvedValue({
         ok: false,
@@ -173,6 +201,30 @@ describe('会话域 API', () => {
         '/api/conversations/c1',
         expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ title: '新标题' }) }),
       )
+    })
+  })
+
+  describe('给助手选模型', () => {
+    it('setAssistantModel PUT 到 /conversations/:id/assistant-model，返回记下的选择', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({ assistant_model: 'ds' }) })
+      ;(globalThis as any).fetch = mockFetch
+
+      const saved = await setAssistantModel('c1', { assistant_model: 'ds', assistant_reasoning_effort: '' })
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/api/conversations/c1/assistant-model',
+        expect.objectContaining({ method: 'PUT', body: JSON.stringify({ assistant_model: 'ds', assistant_reasoning_effort: '' }) }),
+      )
+      expect(saved).toEqual({ assistant_model: 'ds' })
+    })
+
+    it('listAssistantModels GET /conversations/assistant-models', async () => {
+      const options = { models: [{ code: 'ds', name: 'DeepSeek V4', model: 'deepseek-v4', reasoning_effort: '' }], defaults: [] }
+      const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve(options) })
+      ;(globalThis as any).fetch = mockFetch
+
+      expect(await listAssistantModels()).toEqual(options)
+      expect(mockFetch).toHaveBeenCalledWith('/api/conversations/assistant-models')
     })
   })
 })
