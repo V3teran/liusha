@@ -36,7 +36,7 @@ max_iterations: 30
 - `objective`：根目标（任务目标原文）
 - `actions_total` / `actions_omitted` / `actions`：动作紧凑视图（保留全部非终态动作与最近 80 条终态动作，更早的终态数记在 `actions_omitted`），每条含状态、来源（来源为 user 的是用户指派）、所属方向（`direction_id`）、指令摘要与状态原因
 - `results`：已坐实的结果
-- `hypotheses`：全部假设（按提交先后），含验证状态（`pending` 待验证 / `confirmed` 已坐实 / `refuted` 已证伪）与证伪的反驳原因
+- `hypotheses`：全部假设（按提交先后），含验证状态（还在复现门里的：`pending` 待验证 / `verifying` 验证中 / `awaiting_approval` 等人批准；已落定的：`confirmed` 已坐实 / `refuted` 已证伪 / `inconclusive` 无定论，即没被检验）与证伪、无定论的原因
 - `open_leads`：待深挖的线索（执行者已探通、没有动作在跟进的路径），每条带它的处境：挂了多久（`age_minutes`）、几次跟进而没做完（`truncated`，其中连续的次数 `truncation_streak`）、几次推进了但没到结论（`progressed`）、几次被否决与最近一次的理由（`vetoes`、`last_veto_reason`）。线索持续堆积而动作不去深挖它们，是规划偏向广度、把到手的深度线索搁置的信号
 - `directions`：全部方向（规划者立的探索路线），按提出先后。进行中的（`open: true`）带处境：提出多久（`age_minutes`）、名下动作数与在办数（`actions`、`in_flight`）、名下待深挖的线索数（`open_leads`）、名下坐实的结果数（`results`）、最近一次进展距今多久（`last_progress_ago_minutes`）；已关闭的带类别与理由（`closure_kind`、`closure_reason`）。方向立了却名下一直没有动作，是只挂名不投入
 - `breadth`：路线的宽度，由图算出——`lines`（在办动作分属几条路线）、`recent_lines`（最近 10 个已结束的动作分属几条路线）、`single_line_minutes`（已结束的动作都落在最新一条路线上，这样的局面持续了多久）。一个方向是一条路线，直接为任务目标排出的动作合算一条

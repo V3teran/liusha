@@ -100,13 +100,12 @@ func (s *Store) Stats(ctx context.Context, taskID string) (TaskStats, error) {
 		case n.IsObservation():
 			observations = append(observations, *n)
 			switch {
-			case n.HasVerificationStatus(VerificationPending),
-				n.HasVerificationStatus(VerificationVerifying):
-				// verifying 是评估者已领走、正在验证的假设：指挥者等它落定，
-				// 不能在判定进行中按「无在途假设」提前收尾。
-				st.PendingHypotheses++
 			case n.HasVerificationStatus(VerificationAwaitingApproval):
 				st.AwaitingHypotheses++
+			case n.IsHypothesis() && !n.VerificationStatus.Settled():
+				// 待验证与验证中都是没做完的工作：verifying 是评估者已领走、正在判定，
+				// 指挥者等它落定，不能在判定进行中按「无在途假设」提前收尾。
+				st.PendingHypotheses++
 			}
 		case n.IsResult():
 			st.Results++

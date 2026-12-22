@@ -112,12 +112,8 @@ func (s *Store) FindSettledByClaimHash(ctx context.Context, taskID, hash string)
 		return nil, nil
 	}
 	n := s.graphNodeToNode(nodes[0])
-	// 只返回已落定的（非 pending/verifying）：在途的不能沿用
-	if n.VerificationStatus == nil {
-		return nil, nil
-	}
-	switch *n.VerificationStatus {
-	case VerificationPending, VerificationVerifying, VerificationAwaitingApproval:
+	// 只返回已落定的：还在复现门里的不能沿用
+	if n.VerificationStatus == nil || !n.VerificationStatus.Settled() {
 		return nil, nil
 	}
 	return n, nil

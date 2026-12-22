@@ -70,6 +70,29 @@ func TestRenderFindings_ShowsResultStatement(t *testing.T) {
 	}
 }
 
+// 概览里「待验证」的假设数把验证中的也算进去：评估者正在判定的那一条还没结论，漏掉它读者会
+// 以为图上没有在验的主张、转身去重取。
+func TestGraphReadTool_OverviewCountsVerifyingAsPending(t *testing.T) {
+	store := explorationgraph.NewMemoryStore()
+	ctx := WithTaskID(context.Background(), "t-verifying")
+	for id, status := range map[string]explorationgraph.VerificationStatus{
+		"h1": explorationgraph.VerificationPending,
+		"h2": explorationgraph.VerificationVerifying,
+		"h3": explorationgraph.VerificationConfirmed,
+	} {
+		n := explorationgraph.Node{ID: id, TaskID: "t-verifying", Kind: core.KindObservation,
+			SourceType: explorationgraph.SourceExecutor, VerificationStatus: &status,
+			Content: []byte(`{"category":"hypothesis","statement":"主张 ` + id + `"}`)}
+		_, err := store.CreateNode(ctx, n)
+		require.NoError(t, err)
+	}
+
+	res, err := NewGraphReadTool(store).Execute(ctx, json.RawMessage(`{}`))
+	require.NoError(t, err)
+	require.Empty(t, res.Error)
+	assert.Contains(t, res.Output, "### 假设（待验证 2，已证伪 0，无定论 0")
+}
+
 // graph_read 真正兑现摘要折叠时「用 graph_read 深挖」的指引：支持按类分页翻看已完成动作与
 // 较早事实、按方向筛选、查单节点详情与上下游边、查看线索与假设证伪说明。
 func TestGraphReadTool_OnDemandDeepInspection(t *testing.T) {

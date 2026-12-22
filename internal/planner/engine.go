@@ -790,13 +790,6 @@ func (planCtx *PlanningContext) gatherEvidence(ctx context.Context, graph *explo
 			// 已确认的世界状态（写入即成立）——规划的基底：已建立的会话、
 			// 已探明的机制、已确认的资源，直接拿来用。
 			facts = append(facts, obs)
-		case obs.HasVerificationStatus(explorationgraph.VerificationPending):
-			// 已上报、正在复现门里排队的主张：规划者看不见它们时会排动作重新取得，
-			// 造成重复执行与重复上报。
-			planCtx.PendingHypotheses = append(planCtx.PendingHypotheses, c.Statement)
-		case obs.HasVerificationStatus(explorationgraph.VerificationAwaitingApproval):
-			// 复现配方等人批准的主张：同样已上报，不必为它们再安排动作。
-			planCtx.PendingHypotheses = append(planCtx.PendingHypotheses, "（等人批准后验证）"+c.Statement)
 		case obs.HasVerificationStatus(explorationgraph.VerificationRefuted):
 			// 已证伪的假设——规划器对"哪条路已试死"的权威事实源，防同方向反复
 			// 重提（复读机）。原因一并带出：复现失败类可换配方重试，语义证伪类
@@ -814,10 +807,27 @@ func (planCtx *PlanningContext) gatherEvidence(ctx context.Context, graph *explo
 				Reason:    obs.InconclusiveReason(),
 				Detail:    obs.InconclusiveDetail(),
 			})
+		case obs.IsHypothesis() && !obs.VerificationStatus.Settled():
+			// 已上报、正在复现门里的主张（待验证、验证中、等人批准）：规划者看不见它们时会
+			// 排动作重新取得，造成重复执行与重复上报。
+			planCtx.PendingHypotheses = append(planCtx.PendingHypotheses, hypothesisProgressNote(*obs.VerificationStatus)+c.Statement)
 		}
 	}
 	planCtx.Facts, planCtx.FactsFolded = indexFacts(facts)
 	return nil
+}
+
+// hypothesisProgressNote 是还没落定的假设在待验证清单里带的前缀：待验证的不加，
+// 验证中的、等人批准的标明走在哪一步。
+func hypothesisProgressNote(status explorationgraph.VerificationStatus) string {
+	switch status {
+	case explorationgraph.VerificationVerifying:
+		return "（验证中）"
+	case explorationgraph.VerificationAwaitingApproval:
+		return "（等人批准后验证）"
+	default:
+		return ""
+	}
 }
 
 // gatherLeads 读入线索：待深挖的带短号与处境排在事实之前，已关闭的带着原因紧随其后——

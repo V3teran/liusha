@@ -424,7 +424,7 @@ type ObjectiveView struct {
 type HypothesisView struct {
 	ID                 string                              `json:"id"`
 	Statement          string                              `json:"statement"`
-	VerificationStatus explorationgraph.VerificationStatus `json:"verification_status"` // pending / awaiting_approval / confirmed / refuted / inconclusive
+	VerificationStatus explorationgraph.VerificationStatus `json:"verification_status"` // pending / verifying / awaiting_approval / confirmed / refuted / inconclusive
 	RefuteReason       string                              `json:"refute_reason,omitempty"`
 	InconclusiveReason string                              `json:"inconclusive_reason,omitempty"`
 	CreatedAt          time.Time                           `json:"created_at"`
