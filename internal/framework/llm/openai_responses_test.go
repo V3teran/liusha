@@ -324,7 +324,7 @@ func TestResponsesStream_AggregatesLikeComplete(t *testing.T) {
 		`response.completed {"type":"response.completed","sequence_number":9,"response":`+strings.ReplaceAll(responsesOK, "\n", " ")+"}",
 	)
 	gen := responsesGen(t, srv, ReasoningEffortHigh, false)
-	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil, 0)
+	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +365,7 @@ func TestResponsesStream_Terminations(t *testing.T) {
 	}
 	for name, tc := range cases {
 		srv, _ := responsesStreamServer(t, tc.events...)
-		ch, err := responsesGen(t, srv, "", false).(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, 0)
+		ch, err := responsesGen(t, srv, "", false).(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
 		if err != nil {
 			t.Fatalf("%s: 建流: %v", name, err)
 		}
@@ -385,7 +385,7 @@ func TestResponsesStream_Terminations(t *testing.T) {
 	}
 	// 2xx 但不是事件流（网关把错误页包成 200）
 	srv, _ := captureJSON(t, 200, `{"code":500,"msg":"404 NOT_FOUND","success":false}`)
-	ch, err := responsesGen(t, srv, "", false).(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, 0)
+	ch, err := responsesGen(t, srv, "", false).(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +406,7 @@ func TestResponsesStream_AbandonedByCaller(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 	ctx, cancel := context.WithCancel(context.Background())
-	ch, err := responsesGen(t, srv, "", false).(StreamChatGenerator).StreamChat(ctx, userMessage(), nil, 0)
+	ch, err := responsesGen(t, srv, "", false).(StreamChatGenerator).StreamChat(ctx, userMessage(), nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

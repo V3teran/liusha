@@ -11,13 +11,17 @@ import (
 
 // StreamChat 流式生成：正文 / 思考增量 + 聚合完成的工具调用 + done（带用量、结束原因与
 // 待回传的推理项）。建流请求的错误在建流时就返回；输出上限被上游嫌大时降一半重建。
-func (g *openAIResponsesGen) StreamChat(ctx context.Context, msgs []Message, tools []ToolSchema, maxTokens int) (<-chan StreamEvent, error) {
-	req, err := g.request(msgs, tools, nil)
+func (g *openAIResponsesGen) StreamChat(ctx context.Context, msgs []Message, tools []ToolSchema, opts GenerateOptions) (<-chan StreamEvent, error) {
+	effort, err := g.reasoningEffort.forCall(opts.ReasoningEffort, "OpenAI Responses")
+	if err != nil {
+		return nil, err
+	}
+	req, err := g.request(msgs, tools, nil, effort)
 	if err != nil {
 		return nil, fmt.Errorf("OpenAI Responses: 组装请求失败: %w", err)
 	}
 	req.Stream = true
-	resp, err := g.post(ctx, req, maxTokens) //nolint:bodyclose // 响应体交给 pump 协程：读完或 ctx 结束后在那里关闭
+	resp, err := g.post(ctx, req, opts.MaxTokens) //nolint:bodyclose // 响应体交给 pump 协程：读完或 ctx 结束后在那里关闭
 	if err != nil {
 		return nil, err
 	}

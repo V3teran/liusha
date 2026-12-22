@@ -56,7 +56,7 @@ data: {"type":"message_stop"}
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, 0)
+	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ data: [DONE]
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, 0)
+	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestChatCompletionsStreamWithoutFinishIsTruncated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, 0)
+	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ data: [DONE]
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, 0)
+	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

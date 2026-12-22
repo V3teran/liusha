@@ -594,6 +594,90 @@ func TestMemberProvider_SingleMemberKeepsConfigError(t *testing.T) {
 	}
 }
 
+// refusingStore 让点名的成员像真实存储那样报「已停用」「不存在」。
+type refusingStore struct {
+	fakeRouterStore
+	refuse map[string]error
+}
+
+func (f *refusingStore) GetProviderSpec(ctx context.Context, code string) (ProviderSpec, error) {
+	if err, ok := f.refuse[code]; ok {
+		return ProviderSpec{}, err
+	}
+	return f.fakeRouterStore.GetProviderSpec(ctx, code)
+}
+
+// 点名要的成员：不看池、不比顺位，交出的就是它（不在池里的也能点名——池是缺省的排班，不是许可
+// 名单）。它报配置错误时照样熔断，但不改写成「下一轮换人」：点名要的就是它，没有别的成员可换。
+// 它用不了（停用、缺密钥、不存在）时报错，不换成池里的别人。
+func TestRouter_ForMember(t *testing.T) {
+	store := &refusingStore{
+		fakeRouterStore: fakeRouterStore{
+			pools:     map[CallRole][]PoolMember{CallAssistant: {member("pool", 1)}, CallDefault: {member("d", 1)}},
+			providers: map[string]ProviderSpec{"pool": goodSpec("pool"), "d": goodSpec("d"), "pick": goodSpec("pick")},
+		},
+		refuse: map[string]error{
+			"off":  fmt.Errorf("%w: provider %q 已停用", ErrNotConfigured, "off"),
+			"gone": errors.New("provider \"gone\" not found"),
+		},
+	}
+	r := newTestRouter(store)
+	p, err := r.ForMember(context.Background(), CallAssistant, "pick")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp, ok := p.(*memberProvider)
+	if !ok || mp.code != "pick" || p.ModelID() != "m-pick" {
+		t.Fatalf("ForMember 应交出点名的那名成员，实际 %+v", p)
+	}
+	configErr := fmt.Errorf("401 未授权: %w", &HTTPError{Code: 401})
+	if got := mp.screen(context.Background(), configErr); errors.Is(got, ErrMemberBroken) || !IsConfigError(got) {
+		t.Fatalf("点名的成员报配置错误应原样交出（不改写成换成员），实际 %v", got)
+	}
+	if !r.brokenUntil("pick", time.Now()) {
+		t.Fatal("配置错误应熔断点名的成员")
+	}
+
+	if _, err := r.ForMember(context.Background(), CallAssistant, "off"); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("点名的成员已停用应报未配置，实际 %v", err)
+	}
+	if _, err := r.ForMember(context.Background(), CallAssistant, "gone"); err == nil {
+		t.Fatal("点名的成员不存在应报错，不换成池里的别人")
+	}
+	if _, err := r.ForMember(context.Background(), CallAssistant, "pool"); err != nil {
+		t.Fatalf("池里的成员也能点名: %v", err)
+	}
+}
+
+// 缺省时谁来答：顺位最小的、有人用得了的那一档，整档交出（同档之间按负载分担，谁接这一次
+// 每次可能不同）。角色没配自己的池时是缺省池的那一档；一档都没有时交回空。
+func TestRouter_LeadTier(t *testing.T) {
+	disabled := member("off", 1)
+	disabled.Enabled = false
+	r := newTestRouter(&fakeRouterStore{
+		pools: map[CallRole][]PoolMember{
+			CallAssistant: {disabled, member("a", 2), member("b", 2), member("c", 3)},
+			CallDefault:   {member("d", 1)},
+		},
+		providers: map[string]ProviderSpec{"a": goodSpec("a"), "b": goodSpec("b"), "d": goodSpec("d")},
+	})
+	lead, err := r.LeadTier(context.Background(), CallAssistant)
+	if err != nil || len(lead) != 2 || lead[0].Code != "a" || lead[1].Code != "b" {
+		t.Fatalf("助手缺省的第一档应是 a、b（停用的 off 出局），实际 %+v（错误 %v）", lead, err)
+	}
+	if lead, err = r.LeadTier(context.Background(), CallPlanner); err != nil || len(lead) != 1 || lead[0].Code != "d" {
+		t.Fatalf("没配自己池的角色应是缺省池的那一档，实际 %+v（错误 %v）", lead, err)
+	}
+
+	empty := newTestRouter(&fakeRouterStore{
+		pools:     map[CallRole][]PoolMember{CallAssistant: {disabled}},
+		providers: map[string]ProviderSpec{},
+	})
+	if lead, err = empty.LeadTier(context.Background(), CallAssistant); err != nil || len(lead) != 0 {
+		t.Fatalf("一档都没有应交回空，实际 %+v（错误 %v）", lead, err)
+	}
+}
+
 // 非配置错误（限流、网络）不熔断：换成员只是把同一件事换个地方做。
 func TestMemberProvider_DoesNotBreakOnTransientErrors(t *testing.T) {
 	r := newTestRouter(&fakeRouterStore{

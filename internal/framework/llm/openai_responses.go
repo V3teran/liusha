@@ -282,8 +282,8 @@ func (g *openAIResponsesGen) input(msgs []Message) ([]json.RawMessage, error) {
 	return responsesInput(msgs, g.supportsVision)
 }
 
-// request 组装请求体（不含输出上限，由 post 按当次的上限填）。
-func (g *openAIResponsesGen) request(msgs []Message, tools []ToolSchema, temperature *float64) (*responsesRequest, error) {
+// request 组装请求体（不含输出上限，由 post 按当次的上限填）。effort 是这次调用下发的思考深度。
+func (g *openAIResponsesGen) request(msgs []Message, tools []ToolSchema, temperature *float64, effort ReasoningEffort) (*responsesRequest, error) {
 	input, err := g.input(msgs)
 	if err != nil {
 		return nil, err
@@ -300,8 +300,8 @@ func (g *openAIResponsesGen) request(msgs []Message, tools []ToolSchema, tempera
 		Include:     []string{responsesIncludeEncryptedReasoning},
 		Tools:       outTools,
 	}
-	if g.reasoningEffort != "" {
-		req.Reasoning = &responsesReasoning{Effort: g.reasoningEffort}
+	if effort != "" {
+		req.Reasoning = &responsesReasoning{Effort: effort}
 	}
 	return req, nil
 }
@@ -471,9 +471,13 @@ func (g *openAIResponsesGen) Generate(ctx context.Context, msgs []Message, tools
 	return g.GenerateWithOptions(ctx, msgs, tools, GenerateOptions{})
 }
 
-// GenerateWithOptions 实现 OptionsGenerator：按调用透传采样温度与输出预算。
+// GenerateWithOptions 实现 OptionsGenerator：按调用透传采样温度、输出预算与思考深度。
 func (g *openAIResponsesGen) GenerateWithOptions(ctx context.Context, msgs []Message, tools []ToolSchema, opts GenerateOptions) (Result, error) {
-	req, err := g.request(msgs, tools, opts.Temperature)
+	effort, err := g.reasoningEffort.forCall(opts.ReasoningEffort, "OpenAI Responses")
+	if err != nil {
+		return Result{}, err
+	}
+	req, err := g.request(msgs, tools, opts.Temperature, effort)
 	if err != nil {
 		return Result{}, fmt.Errorf("OpenAI Responses: 组装请求失败: %w", err)
 	}
