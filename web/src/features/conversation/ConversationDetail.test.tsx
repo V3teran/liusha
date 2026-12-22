@@ -20,6 +20,8 @@ vi.mock('@/api/conversations', () => ({
   getConversation: vi.fn(),
   startConversation: vi.fn(),
   followUp: vi.fn(),
+  listAssistantModels: vi.fn(),
+  setAssistantModel: vi.fn(),
 }))
 
 vi.mock('@/api/workgroup', () => ({ getWorkgroup: vi.fn() }))
@@ -94,6 +96,8 @@ describe('ConversationDetail', () => {
     vi.mocked(getWorkgroup).mockResolvedValue({ owner: null, owner_duty: '发起工作、参与交流、管理群公告、作出正式决定', can_manage: false, members: [], version: 0, announcement: null })
     vi.mocked(apiClient.listMessages).mockResolvedValue([])
     vi.mocked(apiClient.getConversation).mockResolvedValue(conv())
+    // 这些用例不关心给助手选模型：按「一个能用的都没有」回，输入框底部就不出现那两个下拉
+    vi.mocked(apiClient.listAssistantModels).mockResolvedValue({ models: [], defaults: [] })
     vi.mocked(tasksClient.getTaskRun).mockResolvedValue(null)
     vi.mocked(tasksClient.getTaskDetail).mockResolvedValue(taskOf())
     vi.mocked(tasksClient.getTaskUsage).mockResolvedValue(usageOf())

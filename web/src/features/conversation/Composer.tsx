@@ -3,18 +3,21 @@ import { AtSign, FileText, GitBranch, Loader2, Paperclip, Send, Users, X } from 
 import { ApiError, errorText } from '@/api/client'
 import { followUp, postDiscussion, startConversation } from '@/api/conversations'
 import { uploadAttachment } from '@/api/attachments'
-import type { AttachmentRef } from '@/api/types'
+import type { AssistantChoice, AttachmentRef } from '@/api/types'
 import { useConversationStore } from '@/stores/conversation'
 import { humanBytes } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
+import { toast } from '@/components/ui/toast'
 import { MemberAvatar } from '@/features/workgroup/MemberAvatar'
 import { useMembers } from '@/features/workgroup/useWorkgroup'
 import { WorkItemPicker } from '@/features/workgroup/WorkItemPicker'
 import { MAX_REFS, workItemKindLabel, type PickableNode } from '@/features/workgroup/workItem'
 import { ScenarioSelect } from '@/features/scenarios/ScenarioSelect'
 import { insertMention, matchesQuery, mentionTrigger, type MentionTrigger } from './mentionTrigger'
+import { AssistantModelSelect } from './AssistantModelSelect'
+import { DEFAULT_ASSISTANT_CHOICE, isDefaultChoice, useSetAssistantModel } from './useAssistantModels'
 
 interface ComposerProps {
   convId?: string
@@ -28,6 +31,9 @@ interface ComposerProps {
   /** 这份会话上一次选定的场景（null = 从没选过，跟随缺省场景）。场景跟着会话走：刷新、隔天再来输入框里
    *  显示的仍是它，没带选择的发送也沿用它。会话详情还没到时不传。 */
   scenarioChoice?: string | null
+  /** 这份会话给助手选的模型与思考深度（缺 = 跟随缺省）。选择跟着会话走：已有会话里改了当场记到会话上，
+   *  会话还没建立时由输入框自己留着、随首条消息发出。会话详情还没到时不传。 */
+  assistantChoice?: AssistantChoice
   /** 会话绑定的任务：工作项都在任务的探索图上，有了它才有「引用工作项」。 */
   taskId?: string
   onStarted: (convId: string) => void
@@ -45,7 +51,7 @@ interface ComposerProps {
 const MAX_ATTACHMENTS = 10
 const UNDO_MS = 5000
 type Mode = 'assistant' | 'discussion' | 'auto'
-export function Composer({ convId, disabled = false, placeholder, scenarioControl, scenarioChoice, taskId, onStarted, onAppended }: ComposerProps) {
+export function Composer({ convId, disabled = false, placeholder, scenarioControl, scenarioChoice, assistantChoice, taskId, onStarted, onAppended }: ComposerProps) {
   const team = useMembers(convId)
   const [mode, setMode] = useState<Mode>('assistant')
   const [mentions, setMentions] = useState<string[]>([])
@@ -92,6 +98,9 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
   const [attachments, setAttachments] = useState<AttachmentRef[]>([])
   const [uploadingCount, setUploadingCount] = useState(0)
   const [scenario, setScenario] = useState<string | null>(scenarioChoice ?? null) // null = 未选，服务端落定缺省场景
+  // 给助手选的模型与思考深度。会话还没建立时只是这份草稿的选择，随首条消息发出；已有会话里改了当场记到会话上。
+  const [choice, setChoice] = useState<AssistantChoice>(DEFAULT_ASSISTANT_CHOICE)
+  const saveChoice = useSetAssistantModel()
   // 光标前正在输入的点名（没有就是 null）
   const caretMention = () => (textarea.current ? mentionTrigger(brief, textarea.current.selectionStart ?? brief.length) : null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -126,13 +135,16 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
     setUploadingCount(0)
     setBusyMsg('')
   }, [convId])
-  // 场景跟着会话走：换了会话、或会话上一次选的场景到了，输入框里就是它。唯一的例外是本输入框刚发起的
-  // 对话（新对话 → 它）：那是同一份草稿的延续，沿用用户刚选的场景，只豁免这一次。
+  // 场景与给助手选的模型都跟着会话走：换了会话、或会话上的选择到了（别处改过），输入框里就是它。唯一的例外是
+  // 本输入框刚发起的对话（新对话 → 它）：那是同一份草稿的延续，沿用用户刚选的，只豁免这一次。给助手的选择
+  // 正在保存时输入框里是刚选的，迟到的旧值不盖它；保存结束后（成了或退回）再照会话上的定。
   useEffect(() => {
     const started = convId !== undefined && convId === startedConvRef.current
     startedConvRef.current = null
-    if (!started) setScenario(scenarioChoice ?? null)
-  }, [convId, scenarioChoice])
+    if (started) return
+    setScenario(scenarioChoice ?? null)
+    if (!saveChoice.isPending) setChoice(assistantChoice ?? DEFAULT_ASSISTANT_CHOICE)
+  }, [convId, scenarioChoice, assistantChoice, saveChoice.isPending])
 
   const removeAttachment = (path: string) =>
     setAttachments((prev) => prev.filter((a) => a.path !== path))
@@ -273,7 +285,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
         }
         onAppended(beforeSeq)
       } else {
-        const { conversation_id } = await startConversation(brief, attachments, selected, mode === 'assistant')
+        const { conversation_id } = await startConversation(brief, attachments, selected, mode === 'assistant', isDefaultChoice(choice) ? undefined : choice)
         if (generation.current !== epoch) return
         startedConvRef.current = conversation_id
         beginAwaitingReply(conversation_id)
@@ -290,6 +302,13 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
     } finally {
       if (generation.current === epoch) setSending(false)
     }
+  }
+  // 给助手换模型：输入框当场换成新的，随后记到会话上（不随某条消息走：别的窗口里发来的提问也照它）。
+  // 记不上就退回原来的并说明原因——选不了的原因服务端写得清楚（模型已停用、没有密钥……）。
+  // 会话还没建立时没什么可记的，随首条消息发出。
+  const changeAssistant = (next: AssistantChoice) => {
+    setChoice(next)
+    if (convId) saveChoice.mutate({ convId, choice: next }, { onError: (err) => toast.error(errorText(err, '给助手换模型没成功')) })
   }
   const send = () => {
     if (!canSend || timer.current !== null) return
@@ -570,6 +589,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
                 className="max-w-[9rem] flex-shrink-0"
               />
             ) : null}
+            <AssistantModelSelect value={choice} onChange={changeAssistant} disabled={locked} saving={saveChoice.isPending} />
             <div className="min-w-0 flex-1 truncate text-xs text-text-tertiary">
               {receipt && !brief && !attachments.length && !uploadingCount ? (
                 <span role="status">{receipt}</span>

@@ -2,12 +2,10 @@ import { Brain, Braces, Clock } from 'lucide-react'
 import { agentProfile } from '@/lib/agentColor'
 import { humanTokens, shortDuration, shortTokens } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { CardHeader } from './CardHeader'
+import { CardHeader, chipClass } from './CardHeader'
 import { Markdown } from './Markdown'
 import { Fold } from '../Fold'
 import type { Expansion } from '../useExpansion'
-
-const chipClass = 'rounded-md bg-surface-2 px-1.5 py-0.5 text-xs tabular-nums text-text-secondary'
 
 /** 一轮走到哪了：live 还在推理（在途或流式），unconcluded 没等到结论就结束了，concluded 已出结论。 */
 export type RoundPhase = 'live' | 'unconcluded' | 'concluded'

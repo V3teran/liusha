@@ -35,6 +35,7 @@ import { TaskStatusCard } from './cards/TaskStatusCard'
 import { SteeringCard } from './cards/SteeringCard'
 import { SpeechCard } from './cards/SpeechCard'
 import { ApprovalCard } from './cards/ApprovalCard'
+import { AnswerModelChip } from './AssistantModelSelect'
 
 const ROW_DEPS = { dayKey, dayLabel }
 
@@ -387,7 +388,12 @@ export function TimelineThread({
                     // 助手的回答与一轮同构：身份 → 内部思考（折叠）→ 正文
                     <>
                       <CardHeader agentName={name} displayName={names.get(name)} activity="答复"
-                        extras={<>{r.msg.metadata?.reply_to ? originLink(r.msg.metadata.reply_to) : null}{topicButton(r.msg.seq)}<ReplyButton msg={r.msg} /></>} />
+                        extras={<>
+                          {r.msg.metadata?.model && <AnswerModelChip model={r.msg.metadata.model} />}
+                          {r.msg.metadata?.reply_to ? originLink(r.msg.metadata.reply_to) : null}
+                          {topicButton(r.msg.seq)}
+                          <ReplyButton msg={r.msg} />
+                        </>} />
                       <div className="mt-2 flex flex-col gap-1.5">
                         {typeof r.msg.metadata?.thinking === 'string' && r.msg.metadata.thinking.trim() !== '' && (
                           <Fold

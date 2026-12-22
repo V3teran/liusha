@@ -735,6 +735,27 @@ describe('助手回答的出处', () => {
   })
 })
 
+// 助手每条回答的身份行上写着它用的模型：同一份会话里换过模型时，看得出哪条是谁答的。
+describe('助手回答用的模型', () => {
+  beforeEach(() => useConversationStore.getState().reset())
+
+  it('显示落回答时记下的显示名；没记显示名的用模型名；没记模型的老回答不标', () => {
+    const s = useConversationStore.getState()
+    const answer = (seq: number, content: string, model?: { code: string; id: string; name?: string }) =>
+      ({ ...base, seq, role: 'assistant', kind: 'message', content, metadata: model ? { model } : null }) as Message
+    s.ingest(userMsg(1, '问一句'))
+    s.ingest(answer(2, '第一条回答', { code: 'glm', id: 'glm-5.3-flash', name: 'GLM 5.3 Flash' }))
+    s.ingest(answer(3, '第二条回答', { code: 'ds', id: 'deepseek-v4' }))
+    s.ingest(answer(4, '没记模型的老回答'))
+    render(<TimelineThread {...unfiltered} />)
+
+    expect(screen.getByText('GLM 5.3 Flash')).toBeTruthy()
+    expect(screen.getByText('deepseek-v4')).toBeTruthy()
+    // 只有记了模型的两条有标签
+    expect(screen.getAllByText(/GLM 5.3 Flash|deepseek-v4/)).toHaveLength(2)
+  })
+})
+
 // 消息与工作项的关联：人发的消息可以引用探索图上的节点，一轮结论归属它在做的那件事，坐实的发现
 // 可以就地讨论——都落成「点开到图上的那个节点」的链接与回复。
 describe('消息与工作项的关联', () => {
