@@ -57,12 +57,16 @@ const (
 	ActionConversationDelete = "conversation.delete"              // 删除对话及其消息
 	ActionAnnouncementSet    = "conversation.announcement_set"    // 发布或修改群公告
 	ActionAnnouncementDelete = "conversation.announcement_delete" // 删除群公告
-	ActionCredentialSet      = "credential.set"                   // #nosec G101 // 枚举字面量，非凭证
-	ActionCredentialDelete   = "credential.delete"                // #nosec G101 // 枚举字面量，非凭证
-	ActionAuthLogin          = "auth.login"
-	ActionAuthLoginFailed    = "auth.login_failed"
-	ActionAuthLogout         = "auth.logout"
-	ActionAuthPassword       = "auth.password_change"
+
+	// 给一份会话里的助手另选模型与思考深度（改了什么记在 changes 里；没变不落）
+	ActionConversationAssistantModelSet = "conversation.assistant_model_set"
+
+	ActionCredentialSet    = "credential.set"    // #nosec G101 // 枚举字面量，非凭证
+	ActionCredentialDelete = "credential.delete" // #nosec G101 // 枚举字面量，非凭证
+	ActionAuthLogin        = "auth.login"
+	ActionAuthLoginFailed  = "auth.login_failed"
+	ActionAuthLogout       = "auth.logout"
+	ActionAuthPassword     = "auth.password_change"
 
 	ActionApprovalApprove     = "approval.approve"      // 批准一次审批
 	ActionApprovalReject      = "approval.reject"       // 驳回一次审批
@@ -121,7 +125,7 @@ var FacetActions = []string{
 	ActionTaskCreate, ActionTaskPause, ActionTaskResume, ActionTaskStop,
 	ActionTaskGoalChange, ActionTaskGoalAppend, ActionTaskAssignAction, ActionTaskRejectAction,
 	ActionScheduleSet, ActionScheduleDelete, ActionConversationDelete,
-	ActionAnnouncementSet, ActionAnnouncementDelete,
+	ActionAnnouncementSet, ActionAnnouncementDelete, ActionConversationAssistantModelSet,
 	ActionCredentialSet, ActionCredentialDelete,
 	ActionApprovalApprove, ActionApprovalReject, ActionApprovalRuleSet, ActionApprovalRuleDelete, ActionApprovalRuleRestore,
 	ActionConstraintSet, ActionConstraintDelete, ActionBatchConstraintSet,

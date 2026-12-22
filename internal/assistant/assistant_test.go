@@ -26,6 +26,11 @@ type fakeDeps struct {
 	sawBefore int64         // History 收到的截断序号
 	sawMsgs   []llm.Message // GenerateStream 实际收到的消息序列（拼装断言用）
 
+	provider      string // 这次回答用的模型（模型配置里的哪一行）与模型名，随结果交回
+	model         string
+	sawStreamConv string     // GenerateStream 收到的会话编号
+	answeredBy    AnsweredBy // AppendAssistant 收到的「谁答的」
+
 	record        Record // Record 返回的公开记录
 	recordErr     error  // Record 的失败（nil = 成功）
 	sawRecordAt   int64  // Record 收到的截断序号
@@ -38,13 +43,13 @@ func (f *fakeDeps) Generate(_ context.Context, msgs []llm.Message, _ []llm.ToolS
 			f.sawSystem = true
 		}
 	}
-	return llm.Result{Content: f.genReply}, nil
+	return llm.Result{Content: f.genReply, Provider: f.provider, Model: f.model}, nil
 }
 
-// GenerateStream 模拟流式：记录收到的消息序列，并把整段回复切成三块逐段
+// GenerateStream 模拟流式：记录收到的会话与消息序列，并把整段回复切成三块逐段
 // 回调（覆盖打字机链路）。
-func (f *fakeDeps) GenerateStream(_ context.Context, msgs []llm.Message, _ []llm.ToolSchema, onText, _ func(chunk string)) (llm.Result, error) {
-	f.sawMsgs = msgs
+func (f *fakeDeps) GenerateStream(_ context.Context, conversationID string, msgs []llm.Message, _ []llm.ToolSchema, onText, _ func(chunk string)) (llm.Result, error) {
+	f.sawStreamConv, f.sawMsgs = conversationID, msgs
 	res, err := f.Generate(context.Background(), msgs, nil)
 	if err != nil {
 		return res, err
@@ -71,14 +76,29 @@ func (f *fakeDeps) Record(_ context.Context, conversationID string, beforeSeq in
 
 func (f *fakeDeps) PublishDelta(_ context.Context, _, _, _ string) error { return nil }
 
-func (f *fakeDeps) AppendAssistant(_ context.Context, _, content, _ string, replyTo int64) ([]byte, error) {
-	f.appended, f.repliedTo = content, replyTo
+func (f *fakeDeps) AppendAssistant(_ context.Context, _, content, _ string, replyTo int64, by AnsweredBy) ([]byte, error) {
+	f.appended, f.repliedTo, f.answeredBy = content, replyTo, by
 	return json.Marshal(map[string]string{"content": content})
 }
 
 func (f *fakeDeps) Publish(_ context.Context, _ string, _ []byte) error {
 	f.published = true
 	return nil
+}
+
+// 回答按这份会话给助手选的模型来：会话编号随调用交给分发层（它读会话上的选择）；这次回答用的模型
+// 随消息记下。
+func TestAnswerCarriesConversationAndRecordsModel(t *testing.T) {
+	d := &fakeDeps{genReply: "好。", provider: "row-1", model: "m-1"}
+	if err := New(d, Scene{}).Answer(context.Background(), "conv9", 3, "在吗"); err != nil {
+		t.Fatal(err)
+	}
+	if d.sawStreamConv != "conv9" {
+		t.Errorf("生成回答时应带上会话编号，实际 %q", d.sawStreamConv)
+	}
+	if d.answeredBy != (AnsweredBy{Code: "row-1", ID: "m-1"}) {
+		t.Errorf("落消息时应记下这次回答用的模型，实际 %+v", d.answeredBy)
+	}
 }
 
 func TestAnswer(t *testing.T) {

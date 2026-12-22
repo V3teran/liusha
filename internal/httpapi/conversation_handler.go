@@ -33,14 +33,26 @@ var sseLog = logx.New("httpapi.sse")
 //   - GET  /conversations            列表（UI 侧栏）
 //   - GET  /conversations/:id/messages   回看（afterSeq 增量）
 //   - GET  /conversations/:id/stream     SSE：补历史 + 实时推 agent 过程事件
+//   - GET  /conversations/assistant-models  会话里可以给助手选的模型，与没人另选时谁来答
+//   - PUT  /conversations/:id/assistant-model  这份会话给助手选的模型与思考深度
 //
 // 认证统一走 RequireAuth 的 liusha_session 会话 Cookie：SSE 的 EventSource 同源
 // 自动带 Cookie，与普通端点同一路径，无特例。
 
 // ConversationStarter 是发起会话扫描的窄接口（api 组件注入 *dispatch.Service：建 conversation + task + 入队带 conversationID）。
 // refs 是这条消息引用的工作项（探索图节点编号）：新会话还没有任务，发起时不接受引用。
+// assistant 是首条消息发出时给助手选的模型与思考深度（零值 = 跟随缺省）：新会话随首条消息建立，
+// 这个选择只能跟着它来。
 type ConversationStarter interface {
-	StartConversation(ctx context.Context, brief string, attachments []attachment.Ref, scenario *string, askOnly bool, refs []string) (conversationID, taskID string, err error)
+	StartConversation(ctx context.Context, brief string, attachments []attachment.Ref, scenario *string, askOnly bool, refs []string, assistant conversation.AssistantChoice) (conversationID, taskID string, err error)
+}
+
+// AssistantModelAPI 是会话给助手选模型的窄接口（api 组件注入 *dispatch.Service：它看得到模型配置）。
+type AssistantModelAPI interface {
+	// AssistantModelOptions 列出能选的模型与没人另选时谁来答。
+	AssistantModelOptions(ctx context.Context) (conversation.AssistantModelOptions, error)
+	// SetAssistantModel 核对并记下这份会话的选择：交回记下的选择与写入前后的选择（审计据此比出改了什么）。
+	SetAssistantModel(ctx context.Context, conversationID string, choice conversation.AssistantChoice) (conversation.AssistantChoice, conversation.AssistantChoiceChange, error)
 }
 
 // WorkItemResolver 按编号取一个任务里的工作项，给消息引用（api 组件注入探索图存储）。
@@ -80,6 +92,10 @@ type StartRequest struct {
 	AskOnly  bool    `json:"ask_only"`
 	// Refs 是引用的工作项（探索图节点编号）。引用是为了阅读与追溯，不代替正文；标题由服务端取定。
 	Refs []string `json:"refs"`
+	// AssistantChoice 是首条消息发出时给助手选的模型与思考深度（assistant_model 是模型配置里的一行，
+	// 留空 = 跟随助手的模型池；assistant_reasoning_effort 留空 = 用那一行的缺省）。选不了 → 400。
+	// 记在会话上，之后这份会话里助手的回答都照它。
+	conversation.AssistantChoice
 }
 
 // maxAttachmentsPerMessage 是单条消息携带的附件数上界。扫描链路的 payload
@@ -120,12 +136,49 @@ func startConversationHandler(api ConversationStarter) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "新会话还没有任务，没有可引用的工作项"})
 			return
 		}
-		conversationID, taskID, err := api.StartConversation(c.Request.Context(), req.Brief, req.Attachments, req.Scenario, req.AskOnly, nil)
+		conversationID, taskID, err := api.StartConversation(c.Request.Context(), req.Brief, req.Attachments, req.Scenario, req.AskOnly, nil, req.AssistantChoice)
 		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
 		c.JSON(http.StatusOK, StartResponse{ConversationID: conversationID, TaskID: taskID})
+	}
+}
+
+// assistantModelOptionsHandler 处理 GET /conversations/assistant-models：对话输入框里「助手的模型」
+// 那个选择器的事实——能选哪些，与没人另选时谁来答。
+func assistantModelOptionsHandler(api AssistantModelAPI) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		options, err := api.AssistantModelOptions(c.Request.Context())
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		c.JSON(http.StatusOK, options)
+	}
+}
+
+// setAssistantModelHandler 处理 PUT /conversations/:id/assistant-model：这份会话给助手选的模型与
+// 思考深度。body 的两个键与会话上的一样：{"assistant_model": "模型编号，空 = 跟随缺省",
+// "assistant_reasoning_effort": "low / medium / high / max，空 = 那一行的缺省"}。选不了 → 400。
+// 响应是记下的选择。它落库即生效，不随某条消息走：别的窗口里发来的提问、公开讨论触发的回答都照它。
+// 成功后落操作审计（conversation.assistant_model_set，改了什么记在 changes 里）；内容没变不落。
+func setAssistantModelHandler(api AssistantModelAPI, aud OpAudit) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var choice conversation.AssistantChoice
+		if err := c.ShouldBindJSON(&choice); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不是合法的 JSON"})
+			return
+		}
+		saved, change, err := api.SetAssistantModel(c.Request.Context(), c.Param("id"), choice)
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		if changes := audit.Diff(change.Before, change.After); len(changes) > 0 {
+			appendOpAudit(c, aud, audit.ActionConversationAssistantModelSet, "conversation", c.Param("id"), gin.H{"changes": changes})
+		}
+		c.JSON(http.StatusOK, saved)
 	}
 }
 

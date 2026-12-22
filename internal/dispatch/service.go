@@ -35,6 +35,7 @@ import (
 	"github.com/V3teran/liusha/internal/framework/workgroup"
 	"github.com/V3teran/liusha/internal/httpapi"
 	"github.com/V3teran/liusha/internal/intent"
+	"github.com/V3teran/liusha/internal/llmconfig"
 	"github.com/V3teran/liusha/internal/logx"
 	"github.com/V3teran/liusha/internal/scenariostore"
 	"github.com/V3teran/liusha/internal/task"
@@ -115,6 +116,10 @@ type Service struct {
 	// 兜底：它可解析 ⟺ 任意档位可解析）。
 	LLM LLMReadiness
 
+	// Models 读模型配置（*llmstore.Store 满足；nil = 会话里选不了模型，测试替身用）：会话给助手
+	// 另选模型时，用来列出能选的行、核对这个选择用得了。
+	Models ModelCatalog
+
 	// Approvals 读任务的审批（*explorationgraph.Store 满足；nil = 人的决定只落定那一次审批）：
 	// 人决定一次审批时，本任务里同一个操作的别的申请一并落定，不再问第二遍。
 	Approvals TaskApprovalReader
@@ -162,6 +167,11 @@ type ScenarioResolver interface {
 	UsableScenario(ctx context.Context, code string) (scenariostore.Scenario, error)
 	// DefaultScenario 返回缺省场景；它被停用或删除时为 nil（缺省即无场景）。
 	DefaultScenario(ctx context.Context) (*scenariostore.Scenario, error)
+}
+
+// ModelCatalog 读模型配置里的行（*llmstore.Store 满足）：会话给助手另选模型时，列能选的行、核对选择。
+type ModelCatalog interface {
+	ListProviders(ctx context.Context, onlyEnabled bool) ([]llmconfig.Provider, error)
 }
 
 // resolveScenarioCode 把入口对场景的选择落定为场景 code（空 = 无场景）：choice 为 nil（请求没
@@ -698,7 +708,7 @@ func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attac
 				return a.Answer(ctx, conversationID, userMsgSeq, message)
 			}); err != nil {
 				conversationLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("助手回答失败")
-				s.publishNotice(ctx, conversationID, "（回答生成失败，请重试）")
+				s.publishNotice(ctx, conversationID, answerFailureNotice(err))
 			}
 			return
 		}
@@ -755,7 +765,7 @@ func (s *Service) dispatchFollowUp(conversationID, taskID, content string, attac
 		return a.AnswerTask(ctx, conversationID, taskID, userMsgSeq, question, assistant.AsReply())
 	}); err != nil {
 		conversationLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("助手回答失败")
-		s.publishNotice(ctx, conversationID, "（回答生成失败，请重试）")
+		s.publishNotice(ctx, conversationID, answerFailureNotice(err))
 	}
 }
 
@@ -1094,32 +1104,6 @@ func (g providerGen) resultOf(resp fwllm.Response) fwllm.Result {
 	}
 }
 
-// generateStream 流式生成：正文与扩展思考增量分别回调（可空；provider 不支持
-// 流式时退化为无增量的一次性返回）。返回值与 generate 同构。
-func (r *RoleRouter) generateStream(ctx context.Context, role string, msgs []fwllm.Message, tools []fwllm.ToolSchema, onText, onThinking func(chunk string)) (fwllm.Result, error) {
-	p, err := r.Router.For(ctx, fwllm.CallRole(role))
-	if err != nil {
-		return fwllm.Result{}, err
-	}
-	ctx = auditContext(ctx, role)
-	ch, err := p.Stream(ctx, fwllm.Request{Messages: msgs, Tools: tools})
-	if err != nil {
-		if errors.Is(err, fwllm.ErrStreamingUnsupported) {
-			resp, cerr := p.Complete(ctx, fwllm.Request{Messages: msgs, Tools: tools})
-			if cerr != nil {
-				return fwllm.Result{}, cerr
-			}
-			return providerGen{p: p}.resultOf(resp), nil
-		}
-		return fwllm.Result{}, err
-	}
-	resp, err := fwllm.CollectStream(ctx, ch, onText, onThinking)
-	if err != nil {
-		return fwllm.Result{}, err
-	}
-	return providerGen{p: p}.resultOf(resp), nil
-}
-
 // generator 解析 role 对应的 Generator（Provider 已在 Router 侧包好 retry）。
 func (r *RoleRouter) generator(ctx context.Context, role string) (providerGen, error) {
 	p, err := r.Router.For(ctx, fwllm.CallRole(role))
@@ -1129,29 +1113,34 @@ func (r *RoleRouter) generator(ctx context.Context, role string) (providerGen, e
 	return providerGen{p: p, auditRole: role}, nil
 }
 
-// GenerateStream 满足 assistant.Deps：流式生成（assistant 角色），正文/思考增量分别回调广播。
-func (s *Service) GenerateStream(ctx context.Context, msgs []fwllm.Message, tools []fwllm.ToolSchema, onText, onThinking func(chunk string)) (fwllm.Result, error) {
-	return s.Router.generateStream(ctx, string(fwllm.CallAssistant), msgs, tools, onText, onThinking)
-}
-
 // PublishDelta 满足 assistant.Deps：广播一帧回答增量（agent_name=assistant，
 // channel ∈ {text, thinking}——前端 assistant 道的双通道）。
 func (s *Service) PublishDelta(ctx context.Context, conversationID, channel, text string) error {
 	return s.Publisher.PublishDelta(ctx, conversationID, assistant.MemberCode, "", channel, text)
 }
 
-// AppendAssistant 满足 assistant.Deps：落 assistant 消息（metadata.thinking 携带思考终稿），
-// 返回 SSE payload。
+// AppendAssistant 满足 assistant.Deps：落 assistant 消息（metadata.thinking 携带思考终稿、
+// metadata.model 记下这次是哪个模型答的），返回 SSE payload。
 //
 // metadata 规范化：thinking 为空时不序列化该字段（保持 wire/数据库清洁），
 // 避免前端收到 `{"thinking":""}` 空字符串或 `{"thinking":{}}` 空对象导致渲染异常。
-func (s *Service) AppendAssistant(ctx context.Context, conversationID, content, thinking string, replyTo int64) ([]byte, error) {
+func (s *Service) AppendAssistant(ctx context.Context, conversationID, content, thinking string, replyTo int64, by assistant.AnsweredBy) ([]byte, error) {
 	fields := map[string]any{}
 	if thinking != "" {
 		fields["thinking"] = thinking
 	}
 	if replyTo > 0 {
 		fields["reply_to"] = replyTo
+	}
+	if by.Code != "" || by.ID != "" {
+		// 显示名在这一刻取定：那一行之后被停用、改名或删掉，这条回答上的标签不变。调用方没带、又读不到
+		// 模型配置时留空，界面退回显示模型名。
+		if by.Name == "" {
+			if names, err := s.modelNames(ctx); err == nil {
+				by.Name = names[by.Code]
+			}
+		}
+		fields["model"] = by
 	}
 	var meta json.RawMessage
 	if len(fields) > 0 {
@@ -1194,7 +1183,10 @@ func (s *Service) Publish(ctx context.Context, conversationID string, payload []
 //
 // scenario 是首条消息选定的场景（nil = 缺省，"" = 无场景）：助手按它带着场景背景，消息若被判为要执行，
 // 所建的任务也用它。带了选择就记在会话上，之后这条会话里的消息没再选时沿用它。在建会话之前核对。
-func (s *Service) StartConversation(ctx context.Context, brief string, attachments []attachment.Ref, scenario *string, askOnly bool, refs []string) (string, string, error) {
+//
+// assistant 是首条消息发出时给助手选的模型与思考深度（零值 = 跟随缺省）：新会话随首条消息建立，
+// 选择只能跟着它来，记在会话上。同样在建会话之前核对。
+func (s *Service) StartConversation(ctx context.Context, brief string, attachments []attachment.Ref, scenario *string, askOnly bool, refs []string, assistant conversation.AssistantChoice) (string, string, error) {
 	// 新会话还没有任务，没有可引用的工作项；接口层已经拦下，这里再守一道。
 	if len(refs) > 0 {
 		return "", "", workgroup.ErrNoWorkItems
@@ -1203,6 +1195,10 @@ func (s *Service) StartConversation(ctx context.Context, brief string, attachmen
 	dispatchBrief := effectiveBrief(brief, attachments)
 	// 目标长度在建会话、落消息、意图分类之前核对：超长的消息不该留下空会话、白付一次分类调用
 	if err := task.ValidateGoal(dispatchBrief); err != nil {
+		return "", "", err
+	}
+	assistant, err := s.resolveAssistantChoice(ctx, assistant)
+	if err != nil {
 		return "", "", err
 	}
 	sc, err := s.resolveScenario(ctx, scenario)
@@ -1216,6 +1212,11 @@ func (s *Service) StartConversation(ctx context.Context, brief string, attachmen
 	conversationID := created.ID
 	if scenario != nil {
 		if _, err := s.Conversations.SetScenario(ctx, conversationID, *scenario); err != nil {
+			return "", "", err
+		}
+	}
+	if (assistant != conversation.AssistantChoice{}) {
+		if _, err := s.Conversations.SetAssistantModel(ctx, conversationID, assistant); err != nil {
 			return "", "", err
 		}
 	}
@@ -1417,7 +1418,7 @@ func (s *Service) answerAsync(conversationID string, msgSeq int64, sc *task.Scen
 		return a.Answer(ctx, conversationID, msgSeq, brief)
 	}); err != nil {
 		conversationLog.Warn().Err(err).Str("conversation_id", conversationID).Msg("助手回答失败")
-		s.publishNotice(ctx, conversationID, "（回答生成失败，请重试）")
+		s.publishNotice(ctx, conversationID, answerFailureNotice(err))
 	}
 }
 

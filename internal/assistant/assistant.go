@@ -94,16 +94,28 @@ type Deps interface {
 	// Record 取本会话里序号小于 beforeSeq 的最近公开记录：公开讨论、各智能体一轮的结论、任务状态。
 	// 读取失败返回 error——答不了可以明说，凭不全的记录回答不行。
 	Record(ctx context.Context, conversationID string, beforeSeq int64) (Record, error)
-	// GenerateStream 流式生成：正文与扩展思考增量分别回调（可空）。
-	GenerateStream(ctx context.Context, msgs []llm.Message, tools []llm.ToolSchema, onText, onThinking func(chunk string)) (llm.Result, error)
+	// GenerateStream 流式生成：正文与扩展思考增量分别回调（可空）。按这份会话给助手选的模型来
+	// （conversationID）：没另选就是助手的模型池。
+	GenerateStream(ctx context.Context, conversationID string, msgs []llm.Message, tools []llm.ToolSchema, onText, onThinking func(chunk string)) (llm.Result, error)
 	// PublishDelta 广播一帧增量（channel ∈ {text, thinking}）。
 	PublishDelta(ctx context.Context, conversationID, channel, text string) error
 	// AppendAssistant 落 assistant 消息（KindMessage，metadata.thinking 携带
 	// 思考终稿供前端折叠区回看），返回该消息的 SSE JSON payload。replyTo 大于 0 表示这是对
-	// 公开讨论里那一条消息的回应：随消息记下 reply_to，回答挂在它的话题下。
-	AppendAssistant(ctx context.Context, conversationID, content, thinking string, replyTo int64) ([]byte, error)
+	// 公开讨论里那一条消息的回应：随消息记下 reply_to，回答挂在它的话题下。by 是这次回答
+	// 用的模型，随消息记下（显示名由实现方补上，见 AnsweredBy）：同一个会话里换过模型时，
+	// 看得出哪条回答是谁答的。
+	AppendAssistant(ctx context.Context, conversationID, content, thinking string, replyTo int64, by AnsweredBy) ([]byte, error)
 	// Publish 把消息 payload 推 SSE。
 	Publish(ctx context.Context, conversationID string, payload []byte) error
+}
+
+// AnsweredBy 是这次回答用的模型：模型配置里的哪一行（Code）与模型名（ID）。Name 是那一行的显示名，
+// 由落消息的一方在落的那一刻取定（它看得到模型配置）——行之后被停用、改名或删掉，这条回答上的
+// 标签不变；取不到显示名时界面退回显示模型名。
+type AnsweredBy struct {
+	Code string `json:"code"`
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
 }
 
 type Service struct {
@@ -194,7 +206,7 @@ func (s *Service) answer(ctx context.Context, conversationID string, msgSeq int6
 
 	// 流式生成：思考增量与正文增量分道广播（前端思考折叠区 + 打字机），
 	// 全文以落库的 assistant 消息为准。
-	res, err := s.deps.GenerateStream(ctx, msgs, nil,
+	res, err := s.deps.GenerateStream(ctx, conversationID, msgs, nil,
 		func(chunk string) { _ = s.deps.PublishDelta(ctx, conversationID, "text", chunk) },
 		func(chunk string) { _ = s.deps.PublishDelta(ctx, conversationID, "thinking", chunk) },
 	)
@@ -209,7 +221,7 @@ func (s *Service) answer(ctx context.Context, conversationID string, msgSeq int6
 	if o.reply {
 		replyTo = msgSeq
 	}
-	payload, err := s.deps.AppendAssistant(ctx, conversationID, res.Content, thinking, replyTo)
+	payload, err := s.deps.AppendAssistant(ctx, conversationID, res.Content, thinking, replyTo, AnsweredBy{Code: res.Provider, ID: res.Model})
 	if err != nil {
 		return fmt.Errorf("落 assistant 消息: %w", err)
 	}
