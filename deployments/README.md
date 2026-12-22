@@ -365,10 +365,18 @@ make dev-down             # 收工（-v 清数据）
   - 普通会话选的场景记在会话上（迁移 0305 加的列）：`POST /conversations` 与 `POST /conversations/:id/messages`
     带 `scenario` 就记下，之后不带 `scenario` 的消息沿用它，助手也按它带着场景背景；`GET /conversations/:id`
     多了 `scenario`（没选过时没有这个字段，跟随缺省场景；空串是选了「无场景」）。绑定了任务的会话不接受改场景。
+  - 会话可以给助手另选模型与思考深度（迁移 0306 加的两列）：`GET /conversations/assistant-models` 列出能选的
+    对话模型（启用的、有密钥的行）与没人另选时谁来答；`PUT /conversations/:id/assistant-model` 记下这份会话的
+    选择——`assistant_model` 是对话模型的编号、留空跟随缺省，`assistant_reasoning_effort` 取 `low` / `medium` /
+    `high` / `max`、留空用那一行的缺省，选不了返回 400；`POST /conversations` 也可以带这两个键。
+    `GET /conversations/:id` 多了这两个字段（没另选时没有）。它只管助手的回答：判断消息是指令还是提问、起标题
+    与四个工作成员照旧走各自的模型池；点名的模型停用或缺密钥后，群里落一句提示，不换成模型池里的别人。
+    助手回答的消息 metadata 多了 `model`（`code` 是对话模型的编号、`id` 是模型名、`name` 是当时的显示名）。
   - 消息与事件流里多了几类事件：`discussion`（人的公开讨论；带 `agent_name` 的是工作成员在群里的发言与求答）、
     `withdrawal`（撤回通知）、`announcement`（公告有了变动）、`notice`（系统的提示：回答没能生成、要求没能写进
     任务、成员没能回应——它是程序在交代，不是助手的回答）。认不出的类别按未知事件显示，不挂到任何成员名下。
-  - 操作审计多了 `conversation.announcement_set` 与 `conversation.announcement_delete`。
+  - 操作审计多了 `conversation.announcement_set`、`conversation.announcement_delete` 与
+    `conversation.assistant_model_set`（给会话里的助手另选模型与思考深度）。
 
 ## 从 0.21 升级
 
