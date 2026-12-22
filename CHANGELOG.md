@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.23.0](https://github.com/V3teran/liusha/compare/v0.22.0...v0.23.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **conversation:** 配置文件 runner 段新增两个必填键（respond_concurrency、ask_wait_seconds），照 config.yaml 模板补上，不加程序拒绝启动；模型池的角色 chat 改名 assistant，自己调 /models/pools 的按新名字来，旧名字返回 400；步骤见部署说明「从 0.22 升级」
+
+### 新功能
+
+* **conversation:** 对话升级为工作群，支持点名调度与群公告 ([95e166c](https://github.com/V3teran/liusha/commit/95e166c9a86c47d7ce55a6dafac4ddf5e8b437ea))
+* **conversation:** 对话里可以给助手另选模型与思考深度 ([44ae723](https://github.com/V3teran/liusha/commit/44ae723903e6c6ee7bc80bd1ac977149fdd2a16a))
+* **exploration:** 整理知识时看得到每条被采用后做没做成 ([c56fbf7](https://github.com/V3teran/liusha/commit/c56fbf799a2e6a8f6608716f7d6de13de445ea1d))
+* **exploration:** 更正过时的事实，记下经验的采用，规划者看着预算收口 ([d6b22b0](https://github.com/V3teran/liusha/commit/d6b22b017f896aba23774a1d7249aedb34c4792c))
+* **llm:** 调用时可另指定思考深度，也可指定用哪一个模型 ([59b13f8](https://github.com/V3teran/liusha/commit/59b13f8e8be1de1fa72bbe76b617e7a13e479bc3))
+* **ui:** 输入框里可给助手换模型与思考深度，回答上标出模型 ([f650c07](https://github.com/V3teran/liusha/commit/f650c0757734c62556ad7e97e8ddb9688869485a))
+
+
+### 问题修复
+
+* **conversation:** 出处里的系统记录署名「系统」，不再显示「未知作者」 ([9c943b0](https://github.com/V3teran/liusha/commit/9c943b09aa3f0e989a40ae12cd38b53ae6560efc))
+* **conversation:** 带着回复发出的追问与跟进都进原消息的话题 ([146f2f2](https://github.com/V3teran/liusha/commit/146f2f201bfea72e993a63ab34b30de35dcdedb2))
+* **exploration:** 「与前提不符」只在事实观察里生效 ([d0bf9ce](https://github.com/V3teran/liusha/commit/d0bf9ceb8b215bb4f7e7143c08d397aa4f2d4a0c))
+* **exploration:** 机器跑不了的复现配方当场退回重写，不再事后被判死 ([93e6433](https://github.com/V3teran/liusha/commit/93e64333fe9f53a5321dbc28f153a19594d37d13))
+* **exploration:** 验证中的假设不再被当成已有结论 ([115e118](https://github.com/V3teran/liusha/commit/115e118a7f00378ca578fbcf4e219655e0e860e6))
+* **llm:** 结论前引用了响应原文时，判定与观察不再被白白重写 ([ac7fb75](https://github.com/V3teran/liusha/commit/ac7fb75b938da544ded4ecad229ce067d54f8deb))
+* **ui:** 模型池移除成员后顺位自动补位，不再留下空的顺位 ([0bc1fce](https://github.com/V3teran/liusha/commit/0bc1fce995195689b29a8e2a453ba38750612749))
+* **ui:** 长会话里回答流式输出时页面不再卡死 ([a3775ab](https://github.com/V3teran/liusha/commit/a3775ab105848f045ea7e17a7963359069260075))
+
 ## [0.22.0](https://github.com/V3teran/liusha/compare/v0.21.1...v0.22.0) (2026-12-15)
 
 这一版重做了「一个部署怎么用模型、怎么干活、怎么扩容」：每个角色一张模型池，沙盒成池，runner 与 api 可以起多份。另有操作审计补齐、界面第二轮整理，并修掉一处会把已存密钥发往别处的隐患。
