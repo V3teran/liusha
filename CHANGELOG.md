@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.23.1](https://github.com/V3teran/liusha/compare/v0.23.0...v0.23.1) (2026-12-23)
+
+
+### 问题修复
+
+* **llm:** 去掉发送前的消息预校验与截断，历史原样发 ([4bcb663](https://github.com/V3teran/liusha/commit/4bcb663fd50832b7a58f5104ba0928b296547613))
+* **llm:** 流式调用也带上采样温度，推理模型拒收时省略重发 ([4ea9656](https://github.com/V3teran/liusha/commit/4ea9656bd91d2ca9ace66df0c8a2399ddb74bc80))
+
 ## [0.23.0](https://github.com/V3teran/liusha/compare/v0.22.0...v0.23.0) (2026-12-22)
 
 这一版把对话升级成工作群：群里有群主、助手与四个工作成员，可以点名请某个成员回应或处理、发群公告；每份会话还能给助手另选模型与思考深度。探索图这边能更正过时的事实、记下经验的采用，规划者看得到动作预算。另有八处修复。
