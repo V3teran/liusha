@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -35,6 +36,8 @@ type openAIResponsesGen struct {
 	limit           *OutputLimit
 	reasoningEffort ReasoningEffort
 	supportsVision  bool
+	// omitTemperature 是上游不接受自定义 temperature 的结论（推理模型只接受默认值）：之后省略该字段。
+	omitTemperature atomic.Bool
 }
 
 // NewOpenAIResponses 构造无状态 Generator。client 由调用方从 ClientPool 取（带凭据、共享连接池）。
@@ -269,22 +272,10 @@ func responsesTools(tools []ToolSchema) ([]responsesTool, error) {
 	return out, nil
 }
 
-// input 转换输入：先按各协议共同的不变式校验（首条非 system 是 user、没有连续的 assistant、
-// 工具结果与调用配对），不满足时保留最近若干轮再试——历史压缩把窗口起点对齐到 assistant 时
-// 严格实现会拒绝。
-func (g *openAIResponsesGen) input(msgs []Message) ([]json.RawMessage, error) {
-	if err := validateMessagesForAPI(msgs); err != nil {
-		msgs = truncateMessagesToFit(msgs, 20)
-		if err := validateMessagesForAPI(msgs); err != nil {
-			return nil, fmt.Errorf("OpenAI Responses: messages 校验失败且无法修复: %w", err)
-		}
-	}
-	return responsesInput(msgs, g.supportsVision)
-}
-
-// request 组装请求体（不含输出上限，由 post 按当次的上限填）。effort 是这次调用下发的思考深度。
+// request 组装请求体（不含输出上限，由 post 按当次的上限填）。temperature 与 effort 是这次调用
+// 下发的采样温度与思考深度。
 func (g *openAIResponsesGen) request(msgs []Message, tools []ToolSchema, temperature *float64, effort ReasoningEffort) (*responsesRequest, error) {
-	input, err := g.input(msgs)
+	input, err := responsesInput(msgs, g.supportsVision)
 	if err != nil {
 		return nil, err
 	}
@@ -293,12 +284,14 @@ func (g *openAIResponsesGen) request(msgs []Message, tools []ToolSchema, tempera
 		return nil, err
 	}
 	req := &responsesRequest{
-		Model:       g.model,
-		Input:       input,
-		Temperature: temperature,
-		Store:       false,
-		Include:     []string{responsesIncludeEncryptedReasoning},
-		Tools:       outTools,
+		Model:   g.model,
+		Input:   input,
+		Store:   false,
+		Include: []string{responsesIncludeEncryptedReasoning},
+		Tools:   outTools,
+	}
+	if temperature != nil && !g.omitTemperature.Load() {
+		req.Temperature = temperature
 	}
 	if effort != "" {
 		req.Reasoning = &responsesReasoning{Effort: effort}
@@ -439,7 +432,9 @@ func (g *openAIResponsesGen) send(ctx context.Context, body []byte, stream bool)
 	return nil, he
 }
 
-// post 发出创建请求。输出上限被上游嫌大（400 且点名上限字段）时降一半重发。
+// post 发出创建请求。输出上限被上游嫌大（400 且点名上限字段）时降一半重发；上游不接受自定义
+// 温度（400 且点名 temperature，见 rejectedParam）时去掉温度重发一次，结论留在生成器里——推理
+// 模型只接受默认温度，不记下来每次调用都要先被拒一回。
 func (g *openAIResponsesGen) post(ctx context.Context, req *responsesRequest, requested int) (*http.Response, error) {
 	limit := g.limit.forCall(requested)
 	for {
@@ -454,6 +449,11 @@ func (g *openAIResponsesGen) post(ctx context.Context, req *responsesRequest, re
 		}
 		if next, ok := g.limit.rejected(err, limit); ok {
 			limit = next
+			continue
+		}
+		if req.Temperature != nil && rejectedParam(err) == "temperature" {
+			g.omitTemperature.Store(true)
+			req.Temperature = nil
 			continue
 		}
 		return nil, err

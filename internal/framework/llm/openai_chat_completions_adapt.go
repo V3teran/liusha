@@ -87,7 +87,8 @@ func (c *requestCompat) adapt(err error, sent *openai.ChatCompletionRequest) boo
 	return false
 }
 
-// rejectedParam 识别上游拒绝的请求字段名；不是参数级拒绝时返回空串。
+// rejectedParam 识别上游拒绝的请求字段名；不是参数级拒绝时返回空串。OpenAI 的两个协议适配器
+// 共用：Chat Completions 据此改写被拒的字段（requestCompat.adapt），Responses 据此省略被拒的温度。
 func rejectedParam(err error) string {
 	if err == nil {
 		return ""
