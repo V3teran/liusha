@@ -9,6 +9,22 @@ import (
 	openai "github.com/sashabaranov/go-openai"
 )
 
+// toChatCompletionsMessages 把内部 Message 转成 sashabaranov ChatCompletionMessage。
+//
+// Role 直接映射（system/user/assistant/tool）；assistant 的 tool_calls 与
+// tool 的 tool_call_id 都按 OpenAI 协议保留。
+//
+// supportsVision 控制 ContentParts 的处理：
+//   - true（gpt-4o / qwen3-vl 等真支持 vision 的 OpenAI 协议族）：走 MultiContent 数组路径，
+//     image_url part 用 base64 data URI 内联，LLM 真正激活 vision encoder。
+//   - false（deepseek-chat / qwen2.5 等纯文本 provider）：合并 text part、丢弃 image_url，
+//     合并所有 text part、把 image_url 换成占位文本，LLM 知道这里曾截过图但当前看不到。
+//
+// DeepSeek 兼容性：assistant + tool_calls 但 content 空时，DeepSeek 严格校验
+// 会报 "missing field content" 400。OpenAI 的 ChatCompletionMessage.Content 是
+// `omitempty`，空 string 会被序列化器省略 → 这里在该场景下塞一个空格保留字段。
+// MultiContent 路径下 SDK 强制 Content/MultiContent 互斥（ErrContentFieldsMisused），
+// 因此走 MultiContent 时 Content 必须空——vision provider 不撞 DeepSeek 兼容场景。
 func toChatCompletionsMessages(in []Message, supportsVision bool) ([]openai.ChatCompletionMessage, error) {
 	// 前置验证：防止非法 messages 导致 API 400 错误
 	if len(in) == 0 {

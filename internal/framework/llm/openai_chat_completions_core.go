@@ -88,15 +88,6 @@ func (g *chatCompletionsGen) GenerateWithOptions(ctx context.Context, msgs []Mes
 	if err != nil {
 		return Result{}, err
 	}
-	// 前置校验 messages 格式，防止 API 400 错误
-	if err := validateMessagesForAPI(msgs); err != nil {
-		// 尝试降级修复
-		msgs = truncateMessagesToFit(msgs, 20) // 保留最近 20 轮对话
-		if err := validateMessagesForAPI(msgs); err != nil {
-			return Result{}, fmt.Errorf("messages 校验失败且无法修复: %w", err)
-		}
-	}
-
 	openaiMsgs, err := toChatCompletionsMessages(msgs, g.supportsVision)
 	if err != nil {
 		return Result{}, fmt.Errorf("convert messages: %w", err)

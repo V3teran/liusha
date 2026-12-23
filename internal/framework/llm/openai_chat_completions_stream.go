@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"fmt"
 
 	openai "github.com/sashabaranov/go-openai"
 )
@@ -42,7 +43,9 @@ func (g *chatCompletionsGen) StreamChat(ctx context.Context, msgs []Message, too
 		break
 	}
 	if err != nil {
-		return nil, wrapChatCompletionsErr(err, capture.Header())
+		// 与非流式同一份上下文：上游因请求形状拒绝时，排障不用回放就看得出序列长什么样。
+		return nil, fmt.Errorf("openai chat completions stream (provider=%s, model=%s, msg_count=%d, tool_count=%d, shape=%s): %w",
+			g.provider, g.model, len(creq.Messages), len(creq.Tools), messageShape(creq.Messages), wrapChatCompletionsErr(err, capture.Header()))
 	}
 
 	// 3. 启动异步处理

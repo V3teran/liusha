@@ -272,23 +272,10 @@ func responsesTools(tools []ToolSchema) ([]responsesTool, error) {
 	return out, nil
 }
 
-// input 转换输入：先按各协议共同的不变式校验（首条非 system 是 user、没有连续的 assistant、
-// 工具结果与调用配对），不满足时保留最近若干轮再试——历史压缩把窗口起点对齐到 assistant 时
-// 严格实现会拒绝。
-func (g *openAIResponsesGen) input(msgs []Message) ([]json.RawMessage, error) {
-	if err := validateMessagesForAPI(msgs); err != nil {
-		msgs = truncateMessagesToFit(msgs, 20)
-		if err := validateMessagesForAPI(msgs); err != nil {
-			return nil, fmt.Errorf("OpenAI Responses: messages 校验失败且无法修复: %w", err)
-		}
-	}
-	return responsesInput(msgs, g.supportsVision)
-}
-
 // request 组装请求体（不含输出上限，由 post 按当次的上限填）。temperature 与 effort 是这次调用
 // 下发的采样温度与思考深度。
 func (g *openAIResponsesGen) request(msgs []Message, tools []ToolSchema, temperature *float64, effort ReasoningEffort) (*responsesRequest, error) {
-	input, err := g.input(msgs)
+	input, err := responsesInput(msgs, g.supportsVision)
 	if err != nil {
 		return nil, err
 	}
