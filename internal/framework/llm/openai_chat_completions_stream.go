@@ -27,7 +27,7 @@ func (g *chatCompletionsGen) StreamChat(ctx context.Context, msgs []Message, too
 	setupCtx, capture := withResponseCapture(ctx)
 	var stream *openai.ChatCompletionStream
 	for compatTries := 0; ; {
-		g.compat.apply(&creq, limit, nil)
+		g.compat.apply(&creq, limit, opts.Temperature)
 		stream, err = g.client.CreateChatCompletionStream(setupCtx, creq)
 		if err != nil {
 			if next, ok := g.limit.rejected(wrapChatCompletionsErr(err, nil), limit); ok {

@@ -16,7 +16,7 @@ func (g *openAIResponsesGen) StreamChat(ctx context.Context, msgs []Message, too
 	if err != nil {
 		return nil, err
 	}
-	req, err := g.request(msgs, tools, nil, effort)
+	req, err := g.request(msgs, tools, opts.Temperature, effort)
 	if err != nil {
 		return nil, fmt.Errorf("OpenAI Responses: 组装请求失败: %w", err)
 	}
