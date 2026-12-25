@@ -157,6 +157,32 @@ describe('ExplorationGraphPage（探索图）', () => {
     expect(await screen.findByRole('region', { name: '节点详情' })).toBeTruthy()
   })
 
+  it('从依据只反查直接引用它的事实，能往返原文和依据', async () => {
+    const fact = (id: string, statement: string, by: string) => node({
+      id, kind: 'observation', content: { statement },
+      fact_corrected: { by_observation: by, reason: '记录已更新', at: '2026-06-11T00:00:00Z' },
+    })
+    mGraph.mockResolvedValue({
+      nodes: [
+        node({ id: 'basis', kind: 'result', content: { statement: '现行版本' } }),
+        fact('one', '原记录一', 'basis'), fact('two', '原记录二', 'basis'), fact('older', '更早的记录', 'one'),
+        node({ id: 'unrelated', kind: 'observation', content: { statement: '旁注', premise_overturned: '现行版本' } }),
+      ],
+      edges: [{ src_id: 'basis', dst_id: 'unrelated', rel: 'triggers', created_at: '2026-06-11T00:00:00Z' }],
+    })
+    const user = userEvent.setup()
+    renderPage(`/exploration-graph?task=${TASK_ID}&selected=basis`)
+    const references = within(await screen.findByRole('region', { name: '被更正的事实' }))
+    expect(references.getAllByRole('button').map((button) => button.textContent)).toEqual(['原文：原记录一', '原文：原记录二'])
+    await user.click(references.getByRole('button', { name: '原文：原记录一' }))
+    expect(screen.getByTestId('location')).toHaveTextContent(`?task=${TASK_ID}&selected=one`)
+    const detail = within(screen.getByRole('region', { name: '节点详情' }))
+    expect(detail.getByText('原文：原记录一')).toBeTruthy()
+    expect(detail.getByRole('button', { name: '原文：更早的记录' })).toBeTruthy()
+    await user.click(detail.getByRole('button', { name: '更正依据：现行版本' }))
+    expect(screen.getByTestId('location')).toHaveTextContent(`?task=${TASK_ID}&selected=basis`)
+  })
+
   // 挂在方向下的动作：打开它的详情时写明所属的方向（图上它挂在那个派生目标下）。
   it('挂在方向下的动作，详情里写明它所属的方向', async () => {
     mGraph.mockResolvedValue({
