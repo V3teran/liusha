@@ -77,7 +77,11 @@ func TestNewRedis_Ping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	t.Cleanup(func() {
+		if err := r.Close(); err != nil {
+			t.Errorf("关闭 Redis 连接: %v", err)
+		}
+	})
 	if err := r.Ping(ctx).Err(); err != nil {
 		t.Fatalf("ping: %v", err)
 	}
