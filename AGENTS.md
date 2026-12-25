@@ -95,6 +95,7 @@ cd web && pnpm test src/features/<领域>                                # 单�
 go build ./... && go vet ./... && go vet -tags=integration ./...
 gofmt -l $(find . -name '*.go' -not -path './vendor/*')    # 输出必须为空
 golangci-lint run ./...                                     # v2 配置，CI 钉 v2.15.0
+golangci-lint run --build-tags=integration ./...            # 集成测试文件只在带标签时参与检查
 scripts/lint-terminology.sh                                 # 术语门禁
 go test -race -short ./...
 go test -race -tags=integration ./...                       # 需 Docker：testcontainers 拉起真实 pg

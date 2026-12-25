@@ -47,6 +47,12 @@ jobs:
           GOOS: windows
         with:
           version: v2.15.0
+      - name: golangci-lint (integration)
+        # 集成测试文件带 integration 构建标签，上面两步不编译它们，问题会悄悄积累。
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.15.0
+          args: --build-tags=integration
       - name: terminology gate
         run: scripts/lint-terminology.sh
       - name: unit tests
