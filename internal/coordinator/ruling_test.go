@@ -178,13 +178,15 @@ func TestRunCoordinator_IdleOnEmptyGraphConvergesImmediately(t *testing.T) {
 		go func() { done <- d.Start(context.Background()) }()
 
 		basis := explorationgraph.GoalBasis{ObjectiveID: "root", Version: 3}
-		d.Idle(planner.Idle{Basis: basis, Note: tc.note})
+		objection := "未核对"
+		d.Idle(planner.Idle{Basis: basis, Note: tc.note, WrapUpObjection: &objection})
 
 		select {
 		case r := <-done:
 			assert.Equal(t, RulingConverged, r.RulingKind)
 			assert.Equal(t, basis, r.GoalBasis, "收敛带出它所依据的目标，任务落 completed 时以它为前置")
 			assert.Equal(t, tc.want, r.Note, "收尾说明成为任务的结束说明")
+			assert.Equal(t, &objection, r.WrapUpObjection)
 		case <-time.After(2 * time.Second):
 			t.Fatal("报告后运行协调器未裁定")
 		}

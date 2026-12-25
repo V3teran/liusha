@@ -1,4 +1,5 @@
 import { Brain, Braces, Clock } from 'lucide-react'
+import type { TimelineEventMeta } from '@/api/types'
 import { agentProfile } from '@/lib/agentColor'
 import { humanTokens, shortDuration, shortTokens } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -10,7 +11,7 @@ import type { Expansion } from '../useExpansion'
 /** 一轮走到哪了：live 还在推理（在途或流式），unconcluded 没等到结论就结束了，concluded 已出结论。 */
 export type RoundPhase = 'live' | 'unconcluded' | 'concluded'
 
-const PHASE_LABEL: Record<RoundPhase, string> = { live: '推理中', unconcluded: '未产出结论', concluded: '推理' }
+const PHASE_LABEL: Record<RoundPhase, string> = { live: '推理中', unconcluded: '未见终稿', concluded: '推理' }
 
 /**
  * 一轮的身份行：谁、第几轮、这一轮用了多少。它是卡的骨架里最先读到的部分——先知道这是谁的卡，
@@ -26,12 +27,15 @@ export function RoundHeader({
   latencyMs,
   phase = 'concluded',
   activity,
+  outputCheck,
+  suspended,
 }: {
   agentName?: string
   displayName?: string
   action?: React.ReactNode
   round?: number
-  /** 这一轮在做什么的说法（缺省按它走到哪了：推理 / 推理中 / 未产出结论）；被点名之后的回应轮写「回应」 */
+  outputCheck?: TimelineEventMeta['output_check']
+  suspended?: boolean
   inTokens?: number
   outTokens?: number
   latencyMs?: number
@@ -43,9 +47,15 @@ export function RoundHeader({
     <CardHeader
       agentName={agentName}
       displayName={displayName}
-      activity={activity ?? PHASE_LABEL[phase]}
+      activity={suspended === true ? '已挂起' : activity ?? PHASE_LABEL[phase]}
       extras={
         <>
+          {suspended !== true && (outputCheck === 'passed' || outputCheck === 'failed') && (
+            <span className={cn(chipClass, outputCheck === 'failed' && 'text-status-warning')}
+              title="只检查本轮输出是否符合约定，不代表产出了正式结果">
+              {outputCheck === 'passed' ? '输出检查通过' : '输出检查未通过'}
+            </span>
+          )}
           {!!round && (
             <span
               className={`${chipClass} font-semibold`}
@@ -122,10 +132,12 @@ export function StepThought({
 export function RoundConclusion({
   text,
   thinking,
+  suspended,
   foldKey,
   expansion,
 }: {
   text: string
+  suspended?: boolean
   /** 后端给的类型可能不对（空对象之类），只认非空字符串 */
   thinking?: unknown
   /** 这条结论在时间线里的标识（它的折叠按它记展开状态） */
@@ -140,7 +152,7 @@ export function RoundConclusion({
       {looksLikeJson(text) ? (
         <Fold icon={Braces} label="结构化输出" text={prettyJson(text)} foldKey={`${foldKey}:output`} expansion={expansion} />
       ) : text.trim() === '' ? (
-        <div className="text-sm text-text-tertiary">（本轮未产出正文，仅有内部思考）</div>
+        suspended !== true && <div className="text-sm text-text-tertiary">{hasText(thinking) ? '（本轮未产出正文，仅有内部思考）' : '（本轮未产出正文）'}</div>
       ) : (
         <Markdown content={text} className="text-text" />
       )}

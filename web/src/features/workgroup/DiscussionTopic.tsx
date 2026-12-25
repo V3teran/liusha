@@ -6,7 +6,7 @@ import { DialogClose } from '@/components/ui/DialogClose'
 import { useReturnFocus } from '@/hooks/useReturnFocus'
 import { fullTime } from '@/lib/format'
 import { authorLabel } from '../conversation/citations'
-import { classifyMessage } from '../conversation/messageKind'
+import { classifyMessage, messageCategory, messagePreview } from '../conversation/messageKind'
 import { WorkItemRefChips } from './WorkItemRefs'
 
 // 消息流已按序号排序，回复只指向更早的消息。只索引序号，不保存第二份可撤回正文。
@@ -41,14 +41,6 @@ export function TopicButton({ count, onOpen }: { count: number; onOpen: () => vo
   )
 }
 
-/** 话题里一条消息的正文：一轮的结论取协议叙述，坐实的发现取它的标题。 */
-function topicBody(msg: Message): string {
-  const kind = classifyMessage(msg)
-  if (kind === 'reasoning') return msg.metadata?.text || msg.content
-  if (kind === 'finding') return msg.metadata?.summary || ''
-  return msg.content
-}
-
 interface Props {
   seqs: number[]
   messages: ReadonlyMap<number, Message>
@@ -81,15 +73,17 @@ export function DiscussionTopic({ seqs, messages, names, username, onClose, onJu
           </header>
           <ol aria-label="话题消息" className="min-h-0 divide-y divide-border overflow-y-auto px-5 text-sm">
             {seqs.map((seq, index) => {
-              const msg = messages.get(seq)!
+              const msg = messages.get(seq)
+              if (!msg) return <li key={seq} className="py-4 text-text-secondary">原消息不可用</li>
               const author = authorLabel(msg, names, username)
               const withdrawn = msg.metadata?.withdrawn === true
               const parent = msg.metadata?.reply_to
-              const body = topicBody(msg)
+              const body = messagePreview(msg)
               return (
                 <li key={seq} id={`topic-${seq}`} className="space-y-2 py-4 [overflow-wrap:anywhere]">
                   <div className="flex flex-wrap items-baseline gap-2">
                     <strong>{author}</strong>
+                    <span className="text-xs text-text-secondary">{messageCategory(msg)}</span>
                     {index === 0 && <span className="text-xs text-accent">原消息</span>}
                     {msg.created_at && <time className="text-xs text-text-tertiary" dateTime={msg.created_at}>{fullTime(msg.created_at)}</time>}
                   </div>
@@ -97,7 +91,7 @@ export function DiscussionTopic({ seqs, messages, names, username, onClose, onJu
                     <button type="button" className="text-xs text-text-secondary hover:text-accent"
                       onClick={() => document.getElementById(`topic-${parent}`)?.scrollIntoView({ block: 'center' })}>查看上级回复</button>
                   )}
-                  <p className="whitespace-pre-wrap">{withdrawn ? '消息已撤回' : body || msg.metadata?.attachments?.[0]?.name || '工作记录'}</p>
+                  <p className="whitespace-pre-wrap">{body || '无正文'}</p>
                   {!withdrawn && <WorkItemRefChips refs={msg.metadata?.refs} conversationId={msg.conversation_id} />}
                   <div className="flex gap-4 text-xs text-accent">
                     <button type="button" onClick={() => leave(() => onJump(seq))}>在消息流中定位</button>

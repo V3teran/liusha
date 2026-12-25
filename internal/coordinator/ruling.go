@@ -51,8 +51,9 @@ type Result struct {
 	Duration   time.Duration
 	Err        error // 致命失败（RulingAgentFailed）的原因；其余停止为 nil
 	// GoalBasis 是收敛所依据的目标，Note 是这次收敛的说明（都只在 RulingConverged 时有值）。
-	GoalBasis explorationgraph.GoalBasis
-	Note      string
+	GoalBasis       explorationgraph.GoalBasis
+	Note            string
+	WrapUpObjection *string
 }
 
 // rulingConfig 配置运行协调器的裁定。
@@ -202,6 +203,7 @@ func (d *RunCoordinator) ruleIdle(idle *planner.Idle) (Result, bool) {
 	d.logger.Info().Str("note", note).Msg("没有新动作且图上什么都不剩，任务收敛")
 	res := d.makeResult(RulingConverged)
 	res.GoalBasis, res.Note = idle.Basis, note
+	res.WrapUpObjection = idle.WrapUpObjection
 	return res, true
 }
 

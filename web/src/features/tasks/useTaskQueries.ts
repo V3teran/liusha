@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { getTaskDetail, getTaskRun, getTaskUsage, listTasks } from '@/api/tasks'
+import { getTaskDetail, getTaskEndings, getTaskRun, getTaskUsage, listTasks } from '@/api/tasks'
 import type { TaskFilters } from '@/api/types'
 import { getTaskSettlement } from '@/api/explorationgraph'
 
@@ -12,7 +12,8 @@ export const taskKeys = {
   detail: (id: string | null) => ['tasks', 'detail', id] as const,
   usage: (id: string | null) => ['tasks', 'usage', id] as const,
   run: (id: string | null) => ['tasks', 'run', id] as const,
-  settlement: (id: string) => ['tasks', 'settlement', id] as const,
+  settlement: (id: string, live: boolean) => ['tasks', 'settlement', id, live] as const,
+  endings: (id: string) => ['tasks', 'endings', id] as const,
 }
 
 /** 任务列表。列表里有 active 任务时 15s 轮询（进度/状态自动前进），否则静态。 */
@@ -66,9 +67,18 @@ export function useTaskRun(id: string | null, live: boolean) {
 /** 任务的结算：任务进行中 10s 刷新一次（此刻的账），结束后静态。 */
 export function useTaskSettlement(id: string, live: boolean) {
   return useQuery({
-    queryKey: taskKeys.settlement(id),
+    queryKey: taskKeys.settlement(id, live),
+    staleTime: 0,
     queryFn: () => getTaskSettlement(id),
     refetchInterval: live ? 10_000 : false,
+  })
+}
+
+export function useTaskEndings(id: string) {
+  return useQuery({
+    queryKey: taskKeys.endings(id),
+    queryFn: () => getTaskEndings(id),
+    staleTime: 0,
   })
 }
 

@@ -221,14 +221,43 @@ func TestClosingReview_WrapUpItselfCanBeObjected(t *testing.T) {
 func TestClosingReview_ConvergenceNoteCarriesTheReasoning(t *testing.T) {
 	a, store := revisionAgent(t)
 	a.reviewer = &scriptedReviewer{verdicts: []map[string]string{{"root": "还有路"}, {"root": "回应没回答"}}}
-	var notes []string
-	a.onIdle = func(r Idle) { notes = append(notes, r.Note) }
+	var notes, objections []string
+	a.onIdle = func(r Idle) {
+		notes = append(notes, r.Note)
+		require.NotNil(t, r.WrapUpObjection)
+		objections = append(objections, *r.WrapUpObjection)
+	}
 	ctx := context.Background()
 
 	outcome := wrapUpOutcome()
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), outcome, "planning"))
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), outcome, "planning"))
-	assert.Equal(t, []string{"目标已有答案（监察者不同意收尾：回应没回答）"}, notes)
+	assert.Equal(t, []string{"目标已有答案"}, notes)
+	assert.Equal(t, []string{"回应没回答"}, objections)
+	root, ok, err := store.RootObjectiveOf(ctx, revisionTask)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, "目标已有答案（监察者不同意收尾：回应没回答）", root.WrapUpNote)
+
+	// 目标改写后直接报告无事可做，不得沿用前一版目标的复核结论。
+	require.NoError(t, (&goalShiftingPlanner{store: store}).shiftGoal(ctx, revisionTask))
+	var current Idle
+	a.onIdle = func(r Idle) { current = r }
+	basis := basisOf(t, store)
+	require.NoError(t, a.handleNoActions(ctx, basis, "planning"))
+	assert.Equal(t, Idle{Basis: basis}, current)
+}
+
+func TestReviewLedger_WrapUpObjection(t *testing.T) {
+	var ledger reviewLedger
+	ledger.observe(explorationgraph.GoalBasis{ObjectiveID: "root", Version: 1})
+	assert.Nil(t, ledger.wrapUpObjection())
+	ledger.record("root", verdict{objection: "等回应"})
+	assert.Nil(t, ledger.wrapUpObjection())
+	ledger.record("root", verdict{final: true})
+	got := ledger.wrapUpObjection()
+	require.NotNil(t, got)
+	assert.Empty(t, *got)
 }
 
 // 目标被改写：结论针对的是旧目标下的关闭，清空。

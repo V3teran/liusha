@@ -52,6 +52,7 @@ func TestRun_AcceptedFinalAnswerIsNotRestated(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 1, "验收通过就不该重述")
 	assert.Equal(t, final, result.FinalAnswer)
+	assert.Equal(t, OutputPassed, result.OutputCheck)
 	assert.Nil(t, result.InternalError)
 }
 
@@ -74,6 +75,7 @@ func TestRun_RejectedFinalAnswerIsRestatedWithReason(t *testing.T) {
 	messages := provider.requests[1].Messages
 	assert.Equal(t, `{"reasoning":"还没想好"}`, messages[len(messages)-2].Content, "模型看得到自己没通过验收的那一版")
 	assert.Equal(t, planJSON, result.FinalAnswer)
+	assert.Empty(t, result.OutputCheck, "重述稿未单独检查，不能带上上一稿的失败")
 	assert.Nil(t, result.InternalError)
 }
 

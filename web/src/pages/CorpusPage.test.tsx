@@ -121,7 +121,7 @@ describe('CorpusPage', () => {
     )
   })
 
-  it('每条知识带永久编号与采用统计；按「没做成最多」排序写进 URL', async () => {
+  it('每条知识带永久编号与采用统计；按「失败或无产出的动作最多」排序写进 URL', async () => {
     mocked(listCorpus).mockResolvedValue({
       items: [entry({ adoptions: { succeeded: 3, failed: 1 } })],
       total: 1,
@@ -129,8 +129,8 @@ describe('CorpusPage', () => {
     renderPage()
     const row = await screen.findByRole('row', { name: '查看知识：显眼位置的 flag 串先当诱饵再验证' })
     expect(within(row).getByText('K7')).toBeInTheDocument()
-    expect(within(row).getByText('做成 3 /')).toBeInTheDocument()
-    expect(within(row).getByText('没做成 1')).toHaveClass('text-status-error')
+    expect(within(row).getByText('有产出 3')).toBeInTheDocument()
+    expect(within(row).getByText('失败或无产出 1')).toHaveClass('text-status-error')
 
     await userEvent.selectOptions(screen.getByRole('combobox', { name: '排序' }), 'failed')
     await waitFor(() => expect(location).toContain('sort=failed'))
@@ -147,7 +147,7 @@ describe('CorpusPage', () => {
     expect(within(row).getByText('—', { selector: 'span.block' })).toBeInTheDocument()
   })
 
-  it('详情列出每一次采用：做成、未了结、没检验各有文案，可跳到任务', async () => {
+  it('详情列出每一次采用：有产出、尚未结算、未检验各有文案，可跳到任务', async () => {
     mocked(getCorpusEntry).mockResolvedValue({
       entry: entry({ adoptions: { succeeded: 1, failed: 0 } }),
       confirmations: [],
@@ -157,6 +157,10 @@ describe('CorpusPage', () => {
           task_goal: '解 CTF 题',
           task_status: 'completed',
           action_id: 'a1',
+          citations: [
+            { code: 'K2', adopted_at: '2026-11-20T11:00:00Z', snapshot: { title: '早期版本', content: '按自然年度统计。', source: 'expert', updated_at: '2026-10-15T10:00:01Z' } },
+            { code: 'K5', adopted_at: '2026-11-20T11:01:00Z', snapshot: { title: '另一个来源', content: '日期以当地为准。', source: 'agent', updated_at: '2026-10-16T10:00:01Z' } },
+          ],
           action_status: 'completed',
           instruction: '先验证诱饵再提交',
           outcome: 'succeeded',
@@ -168,6 +172,7 @@ describe('CorpusPage', () => {
           task_goal: '另一道题',
           task_status: 'active',
           action_id: 'a2',
+          citations: [{ code: 'K9', adopted_at: '2026-11-21T11:00:00Z', snapshot: null }],
           action_status: 'running',
           instruction: '照 K7 的做法走一遍',
           outcome: 'unresolved',
@@ -179,6 +184,7 @@ describe('CorpusPage', () => {
           task_goal: '第三道题',
           task_status: 'completed',
           action_id: 'a3',
+          citations: [{ code: null, adopted_at: '2026-11-22T11:00:00Z', snapshot: null }],
           action_status: 'rejected',
           instruction: '被人否决的那一个',
           outcome: 'unresolved',
@@ -189,22 +195,29 @@ describe('CorpusPage', () => {
     })
     renderPage('/corpus?selected=e1')
     const drawer = await screen.findByRole('dialog')
-    expect(await within(drawer).findByRole('heading', { name: '采用 3' })).toBeInTheDocument()
+    expect(await within(drawer).findByRole('heading', { name: '引用动作 3' })).toBeInTheDocument()
     const done = within(drawer).getByText('先验证诱饵再提交').closest('li')!
-    expect(within(done).getByText('做成')).toHaveClass('text-status-success')
+    await userEvent.click(within(done).getByText('查看原始引用（2）'))
+    expect(within(done).getByText('K2 · 早期版本')).toBeVisible()
+    expect(within(done).getByText('按自然年度统计。')).toBeVisible()
+    expect(within(done).getByText('K5 · 另一个来源')).toBeVisible()
+    expect(within(done).getByText('日期以当地为准。')).toBeVisible()
+    expect(within(done).getByText('有产出')).toHaveClass('text-status-success')
     expect(within(done).getByText(/落定于/)).toBeInTheDocument()
     expect(within(done).getByRole('link', { name: /任务/ })).toHaveAttribute('href', expect.stringContaining('selected=t1'))
     const running = within(drawer).getByText('照 K7 的做法走一遍').closest('li')!
-    expect(within(running).getByText('未了结')).toBeInTheDocument()
+    expect(within(running).getByText('K9 · 引用版本不明')).toBeVisible()
+    expect(within(running).getByText('尚未结算')).toBeInTheDocument()
     expect(within(running).queryByText(/落定于/)).not.toBeInTheDocument()
     const refused = within(drawer).getByText('被人否决的那一个').closest('li')!
-    expect(within(refused).getByText('没检验')).toBeInTheDocument()
+    expect(within(refused).getByText('原编号与引用版本不明')).toBeVisible()
+    expect(within(refused).getByText('未检验')).toBeInTheDocument()
   })
 
   it('没有被采用过的知识，详情写明还没有任务照它做过', async () => {
     renderPage('/corpus?selected=e1')
     const drawer = await screen.findByRole('dialog')
-    expect(await within(drawer).findByText('还没有任务的动作照着这条知识做过。')).toBeInTheDocument()
+    expect(await within(drawer).findByText('暂无引用动作。')).toBeInTheDocument()
   })
 
   it('点行打开详情，展示印证任务', async () => {

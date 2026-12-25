@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { TokenPair } from '@/components/TokenPair'
 import { Clock, ListPlus, Pause, PencilLine, Play, Square, X } from 'lucide-react'
@@ -25,6 +25,9 @@ import { ErrorState } from '@/components/ui/ErrorState'
 import { toast } from '@/components/ui/toast'
 import { errorText } from '@/api/client'
 import { cn } from '@/lib/utils'
+import { useTaskGraph } from '@/features/exploration/useExplorationQueries'
+import { FactCorrectionRecord } from '@/features/exploration/FactCorrectionRecord'
+import { LoadingState } from '@/components/ui/LoadingState'
 
 interface TaskDetailPaneProps {
   task: TaskSummary | null
@@ -36,6 +39,52 @@ interface TaskDetailPaneProps {
   onOperated?: () => void
   /** 打开来源定时模板（「定时」标记点击）；不传时标记仅展示。 */
   onOpenSchedule?: (scheduleId: string) => void
+}
+
+function TaskCorrections({ task }: { task: TaskSummary }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <section aria-label="事实更正">
+      <button
+        type="button"
+        className="text-xs font-medium text-text-secondary underline-offset-2 hover:text-accent hover:underline"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        {open ? '收起事实更正' : '查看事实更正'}
+      </button>
+      {open && <CorrectionList task={task} />}
+    </section>
+  )
+}
+
+/** 只在展开时订阅整张图，收起后停止轮询。 */
+function CorrectionList({ task }: { task: TaskSummary }) {
+  const graph = useTaskGraph(task.id, task.status === 'active' && !task.paused)
+  const records = useMemo(() => {
+    const nodes = graph.data?.nodes ?? []
+    const byId = new Map(nodes.map((node) => [node.id, node]))
+    return nodes.flatMap((node) => {
+      const correction = node.fact_corrected
+      return correction ? [{ node, corrector: byId.get(correction.by_observation), time: Date.parse(correction.at) }] : []
+    }).sort((a, b) => b.time - a.time)
+  }, [graph.data])
+  if (graph.isPending) return <LoadingState className="py-3" />
+  if (graph.isError) {
+    return <ErrorState className="py-4" message={errorText(graph.error, '读取事实更正失败')} onRetry={() => void graph.refetch()} />
+  }
+  if (!records.length) return <p className="mt-2 text-xs text-text-tertiary">暂无事实更正</p>
+  const context = jumpContext(task, 'task')
+  const nodeHref = (explorationNode: string) => taskJumps({ ...context, explorationNode }, ['exploration'])[0].to
+  return (
+    <ol className="mt-2 divide-y divide-border">
+      {records.map(({ node, corrector }) => (
+        <li key={node.id} className="py-2">
+          <FactCorrectionRecord node={node} corrector={corrector} nodeHref={nodeHref} />
+        </li>
+      ))}
+    </ol>
+  )
 }
 
 function Kv({ k, children }: { k: string; children: React.ReactNode }) {
@@ -320,6 +369,8 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                 </Button>
               </div>
             </section>
+
+            <TaskCorrections key={task.id} task={task} />
 
             <section aria-labelledby="task-goal-heading">
               <h2 id="task-goal-heading" className={cn(SECTION_TITLE_CLASS, 'mb-2')}>

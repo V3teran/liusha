@@ -45,11 +45,13 @@ const maxSummaryRunes = 4000
 // 人读形态（已知协议在解析边界叙述）；协议原文的完整保存在 llm_invocation
 // （审计面），时间线不重复携带。
 type Round struct {
-	Summary   string
-	Thinking  string
-	InTokens  int
-	OutTokens int
-	LatencyMs int64
+	OutputCheck runtime.OutputCheckResult
+	Suspended   bool
+	Summary     string
+	Thinking    string
+	InTokens    int
+	OutTokens   int
+	LatencyMs   int64
 	// Subject 是这一轮的结论所归属的那件工作（执行者的一个动作、评估者验证的一条假设）；
 	// 一轮结论对着整张图时没有（规划、巡查）。时间线据它把结论卡连到图上的节点。
 	Subject *Subject
@@ -101,11 +103,13 @@ func RoundID(ctx context.Context) string {
 // RoundOf 把 ReAct 运行终稿折成时间线一轮的载荷（四 agent 共用，字段映射单一出处）。
 func RoundOf(res *runtime.ReActResult) Round {
 	return Round{
-		Summary:   res.FinalAnswer,
-		Thinking:  res.FinalThinking,
-		InTokens:  res.Usage.InTokens,
-		OutTokens: res.Usage.OutTokens,
-		LatencyMs: res.ElapsedMs,
+		Summary:     res.FinalAnswer,
+		OutputCheck: res.OutputCheck,
+		Suspended:   res.Status == runtime.ReActStatusSuspended,
+		Thinking:    res.FinalThinking,
+		InTokens:    res.Usage.InTokens,
+		OutTokens:   res.Usage.OutTokens,
+		LatencyMs:   res.ElapsedMs,
 	}
 }
 
@@ -299,6 +303,11 @@ func (t agentTap) Done(ctx context.Context, round Round) {
 		"in_tokens":  round.InTokens,
 		"out_tokens": round.OutTokens,
 		"latency_ms": round.LatencyMs,
+	}
+	if round.Suspended {
+		fields["suspended"] = true
+	} else if round.OutputCheck != "" {
+		fields["output_check"] = round.OutputCheck
 	}
 	if round.Subject != nil {
 		fields["subject"] = round.Subject

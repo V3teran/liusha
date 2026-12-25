@@ -16,6 +16,7 @@ import (
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/finding"
 	"github.com/V3teran/liusha/internal/httprepro"
+	"github.com/V3teran/liusha/internal/planner"
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/repro"
 	"github.com/V3teran/liusha/internal/sandbox"
@@ -270,7 +271,7 @@ func graphReader(g *explorationgraph.Store) tools.GraphReader {
 }
 
 // adoptionRecorder 把「动作用到了哪条知识」接到知识库；没有装配知识库时为 nil（规划者就不记）。
-func adoptionRecorder(kb *corpus.Service) func(ctx context.Context, taskID, actionID, entryCode string) error {
+func adoptionRecorder(kb *corpus.Service) planner.RecordAdoption {
 	if kb == nil {
 		return nil
 	}

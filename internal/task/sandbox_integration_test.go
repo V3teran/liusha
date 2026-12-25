@@ -71,7 +71,7 @@ func TestPickSandbox_LeastLoaded(t *testing.T) {
 		t.Fatalf("a 上应有两个进行中的任务，得 %d", len(done))
 	}
 	for _, id := range done {
-		if err := s.CompleteOnBudget(ctx, id); err != nil {
+		if _, err := s.Finish(ctx, id, FinishParams{Ending: EndingBudget}); err != nil {
 			t.Fatal(err)
 		}
 	}

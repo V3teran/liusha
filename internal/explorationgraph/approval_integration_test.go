@@ -420,7 +420,12 @@ func TestApprovalPostgres(t *testing.T) {
 		// 收回路径进行到一半：规划者改了这个节点，节点行还在它手里（触发器还没去改审批）
 		planner, err := pool.Begin(ctx)
 		require.NoError(t, err)
-		defer planner.Rollback(ctx)
+		// 测试中途已显式回滚时这里报 ErrTxClosed，属预期；其余错误要报出来。
+		defer func() {
+			if err := planner.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+				t.Errorf("回滚: %v", err)
+			}
+		}()
 		_, err = planner.Exec(ctx, `SELECT 1 FROM exploration_node WHERE id = $1 FOR UPDATE`, id)
 		require.NoError(t, err)
 

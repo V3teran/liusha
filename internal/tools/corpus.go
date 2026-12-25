@@ -62,7 +62,9 @@ func (t *corpusSearchTool) Execute(ctx context.Context, args json.RawMessage) (r
 		t.deps.Logger.Warn().Err(err).Msg("知识库检索失败")
 		return registry.ToolResult{Error: "corpus_search: 知识库检索失败"}, nil
 	}
-	return registry.ToolResult{Output: renderSearchResult(res)}, nil
+	output := renderSearchResult(res)
+	corpus.ReportSearchHits(ctx, res.Hits)
+	return registry.ToolResult{Output: output}, nil
 }
 
 // renderSearchResult 把检索结果写成交给 LLM 的文本：先写检索方式，再逐条列出。

@@ -240,12 +240,35 @@ func TestCorpusGet(t *testing.T) {
 	assert.Equal(t, "succeeded", first["outcome"])
 	assert.Equal(t, "2023-11-14T22:13:20Z", first["adopted_at"])
 	assert.Equal(t, "2023-11-14T22:13:20Z", first["settled_at"])
+	assert.Equal(t, []any{}, first["citations"], "未记录时仍返回数组")
 	second := adoptions[1].(map[string]any)
 	assert.Equal(t, "unresolved", second["outcome"])
 	assert.Nil(t, second["settled_at"], "还没了结的采用没有落定时刻")
 
 	assert.Equal(t, http.StatusNotFound, serve(r, http.MethodGet, "/corpus/22222222-2222-4333-8444-555555555555", "").Code)
 	assert.Equal(t, http.StatusBadRequest, serve(r, http.MethodGet, "/corpus/not-a-uuid", "").Code)
+}
+
+func TestCorpusGet_OriginalCitations(t *testing.T) {
+	r, kb := newCorpusRouter(t)
+	at := time.Unix(1700000000, 123000).UTC()
+	first, second := "K2", "K5"
+	kb.adoptions = []corpus.Adoption{{ActionID: "a1", AdoptedAt: at, Citations: []corpus.Citation{
+		{Code: &first, AdoptedAt: at, Snapshot: &corpus.CitationSnapshot{Title: "旧标题", Content: "第一行\n第二行", Source: corpus.SourceExpert, UpdatedAt: at.Add(-time.Minute)}},
+		{Code: &second, AdoptedAt: at.Add(time.Second)},
+		{AdoptedAt: at.Add(time.Minute)},
+	}}}
+	w := serve(r, http.MethodGet, "/corpus/"+corpusID, "")
+	require.Equal(t, http.StatusOK, w.Code)
+	rows := corpusBody(t, w)["adoptions"].([]any)
+	require.Len(t, rows, 1)
+	assert.Equal(t, []any{
+		map[string]any{"code": "K2", "adopted_at": "2023-11-14T22:13:20.000123Z", "snapshot": map[string]any{
+			"title": "旧标题", "content": "第一行\n第二行", "source": "expert", "updated_at": "2023-11-14T22:12:20.000123Z",
+		}},
+		map[string]any{"code": "K5", "adopted_at": "2023-11-14T22:13:21.000123Z", "snapshot": nil},
+		map[string]any{"code": nil, "adopted_at": "2023-11-14T22:14:20.000123Z", "snapshot": nil},
+	}, rows[0].(map[string]any)["citations"])
 }
 
 func TestCorpusCreate(t *testing.T) {

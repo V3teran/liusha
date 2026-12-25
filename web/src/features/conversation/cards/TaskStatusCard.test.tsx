@@ -43,6 +43,27 @@ describe('TaskStatusCard', () => {
     expect(screen.queryByText(/converged/)).toBeNull()
   })
 
+  it('分别显示当次未结数、关闭异议和整体收尾异议，缺失不冒充零', () => {
+    const { rerender } = render(<TaskStatusCard md={md({ ending: 'converged', outstanding: 0, disputed_count: 2, wrap_up_objection: '还有争议' })} />)
+    expect(screen.getByText('无未结事项')).toBeVisible()
+    expect(screen.getByText('2 项关闭有异议')).toBeVisible()
+    expect(screen.getByText('监察者不同意收尾')).toBeVisible()
+    rerender(<TaskStatusCard md={md({ ending: 'converged', disputed_count: 0, wrap_up_objection: '' })} />)
+    expect(screen.getByText('无关闭异议')).toBeVisible()
+    expect(screen.queryByText('无未结事项')).toBeNull()
+    rerender(<TaskStatusCard md={md({ ending: 'converged' })} />)
+    expect(screen.getByText('异议情况未记录')).toBeVisible()
+    expect(screen.queryByText('无关闭异议')).toBeNull()
+  })
+
+  it('已知没有事项异议也不代表复核过整个收尾，数量非法不展示为零', () => {
+    render(<TaskStatusCard md={md({ ending: 'converged', disputed_count: 0, outstanding: -1 })} />)
+    expect(screen.getByText('无关闭异议')).toBeVisible()
+    expect(screen.getByText('收尾意见未记录')).toBeVisible()
+    expect(screen.getByText('未结事项未记录')).toBeVisible()
+    expect(screen.queryByText('无未结事项')).toBeNull()
+  })
+
   it('动作预算用尽的完成写明原因：做完了与被迫停下读得出区别', () => {
     render(<TaskStatusCard md={md({ status: 'completed', ending: 'budget' })} />)
     expect(screen.getByText(/动作预算用尽/)).toBeTruthy()
@@ -56,7 +77,9 @@ describe('TaskStatusCard', () => {
 
   it('人停止的终止不另写原因（标签本身已说明）；中断次数达上限由原因说明承担', () => {
     const { rerender } = render(<TaskStatusCard md={md({ status: 'aborted', ending: 'stopped' })} />)
-    expect(screen.getByText('任务已停止').parentElement?.textContent).toBe('任务已停止')
+    expect(screen.getByText('任务已停止')).toBeVisible()
+    expect(screen.queryByText('手动停止')).toBeNull()
+    expect(screen.getByText('异议情况未记录')).toBeVisible()
     rerender(<TaskStatusCard md={md({ status: 'aborted', ending: 'retries', reason: 'runner 连续中断 4 次' })} />)
     expect(screen.getByText(/runner 连续中断 4 次/)).toBeTruthy()
     expect(screen.queryByText(/retries/)).toBeNull()
