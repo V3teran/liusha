@@ -92,6 +92,7 @@ func TestRunRecovery_AbortAfterRetriesWritesTimeline(t *testing.T) {
 		var meta struct{ Kind, Status, Reason string }
 		if json.Unmarshal(msg.Metadata, &meta) == nil && meta.Kind == "task_status" && meta.Status == conversation.TaskStatusAborted {
 			found = meta.Reason != ""
+			assertEndingMessage(t, tasks, tk.ID, msg, task.EndingRetries)
 		}
 	}
 	if !found {

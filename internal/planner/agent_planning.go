@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/V3teran/liusha/internal/explorationgraph"
 )
@@ -179,11 +180,12 @@ func (a *Agent) wrapUp(ctx context.Context, basis explorationgraph.GoalBasis, vi
 		a.conclusion = nil
 		return nil
 	}
-	note := convergenceNote(outcome.Reasoning, a.reviews.wrapUpObjection())
+	objection := a.reviews.wrapUpObjection()
+	reason := strings.TrimSpace(outcome.Reasoning)
 	report, err := a.graph.RevisePlan(ctx, a.taskID, explorationgraph.PlanRevision{
 		Basis: basis, WrapUp: true, WrapUpReason: wrapUpReason,
-		WrapUpNote:       note,  // 与收尾同一事务记在根目标上
-		SurfaceAt:        &view, // 图面前提由数据库在同一事务里核对
+		WrapUpNote:       explorationgraph.WrapUpNote(reason, objection), // 与收尾同一事务记在根目标上
+		SurfaceAt:        &view,                                          // 图面前提由数据库在同一事务里核对
 		ClosedDirections: outcome.ClosedDirections, ClosedLeads: outcome.ClosedLeads,
 		Corrections: outcome.Corrections, // 收尾时认定的事实更正同样落图：账上的依据要是对的
 	})
@@ -197,7 +199,6 @@ func (a *Agent) wrapUp(ctx context.Context, basis explorationgraph.GoalBasis, vi
 		}
 		return fmt.Errorf("收尾: %w", err)
 	}
-	a.wrapUpNote = note
 	a.reviews.settle(report)
 	a.logger.Info().Str("trigger", trigger).Strs("withdrawn", report.WithdrawnActions).
 		Strs("leads_closed", report.ClosedLeads).Strs("directions_closed", report.ClosedDirections).
@@ -210,6 +211,7 @@ func (a *Agent) wrapUp(ctx context.Context, basis explorationgraph.GoalBasis, vi
 	if gErr != nil {
 		return gErr
 	}
+	a.wrapUpReport = Idle{Basis: fresh, Note: reason, WrapUpObjection: objection}
 	return a.handleNoActions(ctx, fresh, trigger)
 }
 
@@ -279,7 +281,7 @@ func (a *Agent) applyPlan(ctx context.Context, basis explorationgraph.GoalBasis,
 	a.reviews.settle(report)
 	a.recordAdoptions(ctx, report.AddedActions, outcome.Adoptions)
 	if len(report.AddedActions)+len(report.AddedObjectives) > 0 {
-		a.wrapUpNote = ""
+		a.wrapUpReport = Idle{}
 	}
 	for _, id := range report.AddedActions {
 		a.eventBus.PublishActionProposed(a.taskID, id)

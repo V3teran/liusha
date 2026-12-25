@@ -168,10 +168,11 @@ type ToolLimits struct {
 type Ruling struct {
 	RulingKind RulingKind // 停止原因
 	// GoalBasis 是收敛所依据的目标（仅自然收敛时有值）：任务以它为前置落 completed，
-	// 收敛之后目标被调整或又有了待执行动作则不结束（见 task.Store.CompleteConverged）。
+	// 收敛之后目标被调整或又有了待执行动作则不结束（见 task.Store.Finish）。
 	GoalBasis explorationgraph.GoalBasis
 	// Note 是规划者对这次收敛的说明（仅自然收敛时有值）：任务的结束说明。
-	Note string
+	Note            string
+	WrapUpObjection *string
 }
 
 // Run 驱动一次任务的认知循环：四个领域 agent（planner/executor/evaluator/monitor）
@@ -284,9 +285,10 @@ func (d *Deps) run(ctx context.Context, taskID, conversationID string) (Ruling, 
 		Msg("认知循环完成")
 
 	report := Ruling{
-		RulingKind: result.RulingKind,
-		GoalBasis:  result.GoalBasis,
-		Note:       result.Note,
+		RulingKind:      result.RulingKind,
+		GoalBasis:       result.GoalBasis,
+		Note:            result.Note,
+		WrapUpObjection: result.WrapUpObjection,
 	}
 	// 致命失败上抛：调用方按出错终结任务。
 	return report, result.Err

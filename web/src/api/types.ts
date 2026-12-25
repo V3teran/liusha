@@ -18,7 +18,11 @@ export interface TimelineEventMeta {
   rounds: number // task_status/completed：推理轮数（与卡片「第 N 轮」同口径：一个智能体的一次运行=一轮）
   findings: number // task_status/completed：坐实发现数（晋升 result 的主张，中性领域词）
   ending?: string // task_status/completed|aborted：任务的结束原因（与任务的 ending 同一组取值：converged/budget/timeout/stopped/failed/retries）
-  outstanding?: number // task_status/completed|aborted：结束时还没交代的事的件数（完整清单在任务的结算里）
+  task_id?: string
+  ending_id?: string // 这一次结束的记录，不随续接改变
+  outstanding?: number
+  disputed_count?: number // 有异议的关闭数量，未记录不等于零
+  wrap_up_objection?: string // 仅收敛时适用，空串表示没有保留异议
   output_check?: 'passed' | 'failed' // 本轮输出约定的检查，不是正式结果
   suspended?: boolean
   reason: string // task_status/aborted|failed：原因
