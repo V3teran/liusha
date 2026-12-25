@@ -5,9 +5,13 @@ package corpus
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/V3teran/liusha/internal/dbtest"
 )
 
 // seedAction 插入一个最小的动作节点（采用表的外键指向它）。
@@ -39,12 +43,15 @@ func TestAdoption_RecordSettleAndRead(t *testing.T) {
 	a2 := seedAction(t, store, task, "换一种做法再试")
 
 	// 幂等：同一个动作对同一条知识只记一次
-	require.NoError(t, s.Adopt(ctx, task, a1, e.Code()))
-	require.NoError(t, s.Adopt(ctx, task, a1, "k"+e.Code()[1:]))
-	require.NoError(t, s.Adopt(ctx, task, a2, e.Code()))
+	require.NoError(t, s.Adopt(ctx, task, a1, e.Code(), nil))
+	require.NoError(t, s.Adopt(ctx, task, a1, "k"+e.Code()[1:], nil))
+	require.NoError(t, s.Adopt(ctx, task, a2, e.Code(), nil))
 	assert.Equal(t, 2, adoptionCount(t, store))
-	assert.ErrorIs(t, s.Adopt(ctx, task, a1, "H1"), ErrInvalid, "不是知识的编号")
-	assert.ErrorIs(t, s.Adopt(ctx, task, a1, "K999999"), ErrNotFound, "知识不存在")
+	var unknown int
+	require.NoError(t, store.pool.QueryRow(ctx, `SELECT count(*) FROM corpus_citation WHERE snapshot IS NULL AND original_seq = $1`, e.Seq).Scan(&unknown))
+	assert.Equal(t, 2, unknown, "没有命中版本时应为 SQL NULL，不能从当前条目补写")
+	assert.ErrorIs(t, s.Adopt(ctx, task, a1, "H1", nil), ErrInvalid, "不是知识的编号")
+	assert.ErrorIs(t, s.Adopt(ctx, task, a1, "K999999", nil), ErrNotFound, "知识不存在")
 
 	got, _, err := s.Get(ctx, e.ID)
 	require.NoError(t, err)
@@ -72,6 +79,10 @@ func TestAdoption_RecordSettleAndRead(t *testing.T) {
 	assert.Equal(t, "照着甲做一遍", first.Instruction)
 	assert.Equal(t, AdoptionUnresolved, first.Outcome)
 	assert.Nil(t, first.SettledAt)
+	require.Len(t, first.Citations, 1)
+	assert.Equal(t, ptr(e.Code()), first.Citations[0].Code)
+	assert.Nil(t, first.Citations[0].Snapshot)
+	assert.True(t, first.Citations[0].AdoptedAt.Equal(first.AdoptedAt))
 
 	mine, err := s.AdoptionsOfTask(ctx, task)
 	require.NoError(t, err)
@@ -104,12 +115,14 @@ func TestAdoption_RecordSettleAndRead(t *testing.T) {
 	_, err = s.Delete(ctx, e.ID)
 	require.NoError(t, err)
 	assert.Zero(t, adoptionCount(t, store))
+	dbtest.AssertCountZero(t, store.pool, `SELECT count(*) FROM corpus_citation`)
 
 	e = mustCreate(t, s, Draft{Title: "丙", Content: "丁"})
-	require.NoError(t, s.Adopt(ctx, task, a1, e.Code()))
+	require.NoError(t, s.Adopt(ctx, task, a1, e.Code(), nil))
 	_, err = store.pool.Exec(ctx, `DELETE FROM task WHERE id = $1`, task)
 	require.NoError(t, err)
 	assert.Zero(t, adoptionCount(t, store))
+	dbtest.AssertCountZero(t, store.pool, `SELECT count(*) FROM corpus_citation`)
 }
 
 func TestList_SortsByFailedAdoptions(t *testing.T) {
@@ -129,7 +142,7 @@ func TestList_SortsByFailedAdoptions(t *testing.T) {
 	adopt := func(e Entry, outcome AdoptionOutcome) {
 		t.Helper()
 		id := seedAction(t, store, task, "照着做的动作")
-		require.NoError(t, s.Adopt(ctx, task, id, e.Code()))
+		require.NoError(t, s.Adopt(ctx, task, id, e.Code(), nil))
 		require.NoError(t, s.SettleAdoptions(ctx, task, map[string]AdoptionOutcome{id: outcome}))
 	}
 	adopt(a, AdoptionFailed)
@@ -140,7 +153,7 @@ func TestList_SortsByFailedAdoptions(t *testing.T) {
 	adopt(c, AdoptionSucceeded)
 	// 一条还没了结的采用：不参与「没做成」的排序
 	pending := seedAction(t, store, task, "还在做")
-	require.NoError(t, s.Adopt(ctx, task, pending, c.Code()))
+	require.NoError(t, s.Adopt(ctx, task, pending, c.Code(), nil))
 
 	page, err := s.List(ctx, ListQuery{Limit: 10})
 	require.NoError(t, err)
@@ -169,9 +182,9 @@ func TestMerge_MovesAdoptions(t *testing.T) {
 	b := mustCreate(t, s, Draft{Title: "乙", Content: "乙正文"})
 	shared := seedAction(t, store, t1, "两条都采用过的动作")
 	onlyB := seedAction(t, store, t1, "只照乙做过的动作")
-	require.NoError(t, s.Adopt(ctx, t1, shared, keep.Code()))
-	require.NoError(t, s.Adopt(ctx, t1, onlyB, b.Code()))
-	require.NoError(t, s.Adopt(ctx, t1, shared, b.Code()))
+	require.NoError(t, s.Adopt(ctx, t1, shared, keep.Code(), nil))
+	require.NoError(t, s.Adopt(ctx, t1, onlyB, b.Code(), nil))
+	require.NoError(t, s.Adopt(ctx, t1, shared, b.Code(), nil))
 	// 同一个动作两边都有：保留的那条还没了结，被合并的那条已落定成没做成
 	require.NoError(t, s.SettleAdoptions(ctx, t1, map[string]AdoptionOutcome{onlyB: AdoptionSucceeded}))
 	got, _, _ := s.Get(ctx, keep.ID)
@@ -194,4 +207,98 @@ func TestMerge_MovesAdoptions(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 2, adoptionCount(t, store), "被合并条目的记录随之清掉")
+}
+
+func TestAdoption_OriginalCitationsSurviveChangesAndRepeatedMerges(t *testing.T) {
+	s, store := newService(t, Models{})
+	ctx := t.Context()
+	task := seedTask(t, store)
+	act := seedAction(t, store, task, "汇总")
+	a := mustCreate(t, s, Draft{Title: "甲", Content: "甲初稿"})
+	b := mustCreate(t, s, Draft{Title: "乙", Content: "乙初稿"})
+	c := mustCreate(t, s, Draft{Title: "丙", Content: "丙初稿"})
+	d := mustCreate(t, s, Draft{Title: "丁", Content: "丁初稿"})
+	// 检索之后、采用之前发生改写。随后再改写、重复写入，也不能改变已有引用。
+	version := &CitationSnapshot{Title: a.Title, Content: a.Content, Source: a.Source, UpdatedAt: a.UpdatedAt}
+	require.NoError(t, s.Revise(ctx, a, "甲二版", "甲二稿", task))
+	require.NoError(t, s.Adopt(ctx, task, act, a.Code(), version))
+	a, _, err := s.Get(ctx, a.ID)
+	require.NoError(t, err)
+	require.NoError(t, s.Adopt(ctx, task, act, a.Code(), &CitationSnapshot{Title: a.Title, Content: a.Content, Source: a.Source, UpdatedAt: a.UpdatedAt}))
+	require.NoError(t, s.SettleAdoptions(ctx, task, map[string]AdoptionOutcome{act: AdoptionSucceeded}))
+	for _, other := range []Entry{b, c} {
+		require.NoError(t, s.Adopt(ctx, task, act, other.Code(), &CitationSnapshot{Title: other.Title, Content: other.Content, Source: other.Source, UpdatedAt: other.UpdatedAt}))
+	}
+	var originals []Citation
+	for _, entry := range []Entry{a, b, c} {
+		rows, err := s.Adoptions(ctx, entry.ID)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Len(t, rows[0].Citations, 1)
+		originals = append(originals, rows[0].Citations[0])
+		assert.Equal(t, ptr(entry.Code()), rows[0].Citations[0].Code)
+		assert.True(t, rows[0].AdoptedAt.Equal(rows[0].Citations[0].AdoptedAt))
+	}
+	require.NotNil(t, originals[0].Snapshot)
+	assert.Equal(t, version.Content, originals[0].Snapshot.Content)
+	assert.True(t, version.UpdatedAt.Equal(originals[0].Snapshot.UpdatedAt))
+	// 同一动作在被合并的条目上既有已落定的回执，也有未落定的回执，保留的条目同样有回执。
+	require.NoError(t, s.Merge(ctx, c, []Entry{b, a}, "合一", "第一版合并稿", task))
+	c, _, err = s.Get(ctx, c.ID)
+	require.NoError(t, err)
+	require.NoError(t, s.Merge(ctx, d, []Entry{c}, "合二", "第二版合并稿", task))
+	_, err = s.Update(ctx, d.ID, Patch{Title: ptr("人工修改"), Content: ptr("改写合并稿")})
+	require.NoError(t, err)
+	rows, err := s.Adoptions(ctx, d.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, originals, rows[0].Citations)
+	assert.Equal(t, AdoptionSucceeded, rows[0].Outcome)
+	assert.NotNil(t, rows[0].SettledAt)
+	current, _, err := s.Get(ctx, d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, AdoptionStats{Succeeded: 1}, current.Adoptions)
+	auto, err := s.AdoptionsOfTask(ctx, task)
+	require.NoError(t, err)
+	require.Len(t, auto, 1)
+	assert.Nil(t, auto[0].Citations, "自动经验链路不加载人工引用原文")
+	assert.Equal(t, "人工修改", auto[0].EntryTitle)
+	_, err = store.pool.Exec(ctx, `DELETE FROM exploration_node WHERE id=$1`, act)
+	require.NoError(t, err)
+	dbtest.AssertCountZero(t, store.pool, `SELECT count(*) FROM corpus_citation`)
+}
+
+func TestMigration0307_UnknownOriginalCitations(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.NewPgPoolBefore(t, 307)
+	store := NewStore(pool)
+	s := NewService(store, StaticModels(Models{}), nil, zerolog.Nop())
+	task := seedTask(t, store)
+	act := seedAction(t, store, task, "汇总")
+	a := mustCreate(t, s, Draft{Title: "旧甲", Content: "旧甲正文"})
+	b := mustCreate(t, s, Draft{Title: "旧乙", Content: "旧乙正文"})
+	at := time.Unix(1700000000, 123000).UTC()
+	_, err := pool.Exec(ctx, `INSERT INTO corpus_adoption (entry_id,task_id,action_id,created_at)
+		VALUES ($1,$3,$4,$5),($2,$3,$4,$5::timestamptz + interval '1 minute')`, a.ID, b.ID, task, act, at)
+	require.NoError(t, err)
+	dbtest.MigrateTo(t, pool, 307)
+	require.NoError(t, s.Merge(ctx, a, []Entry{b}, "现标题", "现正文", task))
+	rows, err := s.Adoptions(ctx, a.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Len(t, rows[0].Citations, 2)
+	for i, ref := range rows[0].Citations {
+		assert.Nil(t, ref.Code)
+		assert.Nil(t, ref.Snapshot)
+		assert.True(t, ref.AdoptedAt.Equal(at.Add(time.Duration(i)*time.Minute)))
+	}
+	dbtest.MigrateTo(t, pool, 306)
+	assert.Equal(t, 1, adoptionCount(t, store))
+	dbtest.MigrateTo(t, pool, 307)
+	rows, err = s.Adoptions(ctx, a.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Len(t, rows[0].Citations, 1)
+	assert.Nil(t, rows[0].Citations[0].Code)
+	assert.Nil(t, rows[0].Citations[0].Snapshot)
 }

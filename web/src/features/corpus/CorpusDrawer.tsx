@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Pencil, Trash2 } from 'lucide-react'
 import { errorText } from '@/api/client'
-import type { CorpusDraft, CorpusEntry } from '@/api/corpus'
+import type { CorpusCitation, CorpusDraft, CorpusEntry } from '@/api/corpus'
 import { Button } from '@/components/ui/Button'
 import { FIELD_LABEL_CLASS, SECTION_TITLE_CLASS } from '@/components/ui/control'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -47,6 +47,31 @@ function draftOf(e: CorpusEntry): CorpusDraft {
     content: e.content,
     scenario: e.scenario?.code ?? null,
   }
+}
+
+function CitationHistory({ citations }: { citations: CorpusCitation[] }) {
+  if (!citations.length) return <p className="text-text-tertiary">原始引用未记录</p>
+  const entries = citations.map(({ code, snapshot, adopted_at }, index) => (
+    <div key={code ?? `unknown-${index}`} className="space-y-1 wrap-anywhere">
+      {snapshot ? (
+        <>
+          <p className="font-medium text-text">{code} · {snapshot.title}</p>
+          <p className="text-2xs text-text-tertiary">
+            {corpusSourceLabel(snapshot.source)} · 版本时间 <time dateTime={snapshot.updated_at} title={snapshot.updated_at}>{fullTime(snapshot.updated_at)}</time>
+          </p>
+          <p className="whitespace-pre-wrap leading-relaxed">{snapshot.content}</p>
+        </>
+      ) : <p className="text-text-tertiary">{code ? `${code} · 引用版本不明` : '原编号与引用版本不明'}</p>}
+      {citations.length > 1 && <p className="text-2xs text-text-tertiary">引用于 {fullTime(adopted_at)}</p>}
+    </div>
+  ))
+  if (!citations.some((c) => c.snapshot)) return <div className="space-y-2">{entries}</div>
+  return (
+    <details>
+      <summary className="cursor-pointer text-accent">查看原始引用（{citations.length}）</summary>
+      <div className="mt-2 space-y-3 rounded-md bg-surface-2 p-3">{entries}</div>
+    </details>
+  )
 }
 
 export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawerProps) {
@@ -122,9 +147,9 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
           </div>
 
           <div className="flex-1 overflow-y-auto px-5 py-4">
-            {detail.isError && !entry ? (
+            {detail.isError && !draft ? (
               <ErrorState message={errorText(detail.error, '加载失败')} onRetry={() => void detail.refetch()} />
-            ) : !entry ? (
+            ) : !entry || !detail.data ? (
               <LoadingState />
             ) : draft ? (
               <div className="flex flex-col gap-4">
@@ -184,48 +209,37 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
 
                 <section aria-labelledby={`${scopeId}-adoptions`}>
                   <h3 id={`${scopeId}-adoptions`} className={cn(SECTION_TITLE_CLASS, 'mb-2')}>
-                    采用{' '}
+                    引用动作{' '}
                     <span className="font-normal tabular-nums text-text-tertiary">{adoptions.length}</span>
                   </h3>
                   {adoptions.length === 0 ? (
-                    <p className="text-xs text-text-tertiary">还没有任务的动作照着这条知识做过。</p>
+                    <p className="text-xs text-text-tertiary">暂无引用动作。</p>
                   ) : (
                     <ul className="flex flex-col divide-y divide-border-subtle rounded-lg border border-border">
                       {adoptions.map((a) => (
-                        <li key={a.action_id} className="flex items-center gap-3 px-3 py-2">
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm text-text" title={a.instruction}>
-                              {a.instruction}
-                            </p>
-                            <p className="truncate text-xs text-text-tertiary" title={a.task_goal}>
-                              {a.task_goal.replace(/\s+/g, ' ')}
-                            </p>
-                            <p className="text-2xs tabular-nums text-text-tertiary">
-                              采用于 {fullTime(a.adopted_at)}
-                              {a.settled_at && ` · 落定于 ${fullTime(a.settled_at)}`}
-                            </p>
+                        <li key={a.action_id} className="space-y-2 px-3 py-2 text-xs text-text-secondary">
+                          <div className="flex items-center gap-2">
+                            <p className="min-w-0 flex-1 wrap-anywhere text-sm text-text">{a.instruction}</p>
+                            <span className={cn('shrink-0', adoptionOutcomeColor(a.outcome))}>{adoptionOutcomeLabel(a)}</span>
+                            <JumpLinks
+                              size="sm"
+                              onNavigate={onClose}
+                              jumps={taskJumps({ taskId: a.task_id, conversationId: '', source: '', from: 'task' }, ['task'])}
+                            />
                           </div>
-                          <span className={cn('text-xs', adoptionOutcomeColor(a.outcome))}>{adoptionOutcomeLabel(a)}</span>
-                          <JumpLinks
-                            size="sm"
-                            onNavigate={onClose}
-                            jumps={taskJumps(
-                              {
-                                taskId: a.task_id,
-                                conversationId: '',
-                                source: '',
-                                from: 'task',
-                              },
-                              ['task'],
-                            )}
-                          />
+                          <p className="truncate text-text-tertiary" title={a.task_goal}>{a.task_goal.replace(/\s+/g, ' ')}</p>
+                          <p className="text-2xs tabular-nums text-text-tertiary">
+                            {a.citations.length <= 1 && `引用于 ${fullTime(a.citations[0]?.adopted_at ?? a.adopted_at)}`}
+                            {a.settled_at && `${a.citations.length <= 1 ? ' · ' : ''}落定于 ${fullTime(a.settled_at)}`}
+                          </p>
+                          <CitationHistory citations={a.citations} />
                         </li>
                       ))}
                     </ul>
                   )}
                   {adoptions.length > 0 && (
                     <p className="mt-2 text-xs text-text-tertiary">
-                      照这条知识做的动作做完且留下了观察算做成，失败或做完没有产出算没做成。任务还在做的是未了结；动作被人否决、被收回后没再排上的没有检验到这条知识，记为没检验。
+                      按动作去重。动作完成并留下事实或假设算有产出，不代表引用的知识已被证实。
                     </p>
                   )}
                 </section>
@@ -240,7 +254,7 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
             )}
           </div>
 
-          {entry && (
+          {entry && detail.data && (!detail.isError || editing) && (
             <div className="flex flex-wrap items-center gap-2 border-t border-border bg-surface-2 px-5 py-3">
               {editing ? (
                 <>
@@ -281,7 +295,7 @@ export function CorpusDrawer({ id, placeholder, semantic, onClose }: CorpusDrawe
             onOpenChange={setConfirmDelete}
             danger
             title="删除知识"
-            message={`「${entry?.title ?? ''}」删除后不可恢复，印证与采用记录一并删除。`}
+            message={`「${entry?.title ?? ''}」删除后不可恢复，印证、引用记录和保留的引用原文一并删除。`}
             confirmLabel="确认删除"
             onConfirm={() => entry && remove.mutate(entry.id, { onSuccess: onClose })}
           />

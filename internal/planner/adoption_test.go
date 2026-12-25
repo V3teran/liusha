@@ -4,68 +4,108 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/registry"
 )
 
-// knowledgeSearchStub 是一条会返回知识编号的 corpus_search：结果按真实工具的写法排版。
 type knowledgeSearchStub struct {
 	stubTool
-	output string
+	hits   []corpus.Hit
+	result registry.ToolResult
+	err    error
 }
 
-func (s *knowledgeSearchStub) Execute(context.Context, json.RawMessage) (registry.ToolResult, error) {
-	return registry.ToolResult{Output: s.output}, nil
+func (s *knowledgeSearchStub) Execute(ctx context.Context, _ json.RawMessage) (registry.ToolResult, error) {
+	corpus.ReportSearchHits(ctx, s.hits)
+	return s.result, s.err
 }
 
 func draftWithID(id string) explorationgraph.ActionDraft {
 	return explorationgraph.ActionDraft{Node: explorationgraph.Node{ID: id, Kind: core.KindAction}}
 }
 
-// 检索结果里出现过的知识编号被记下：每条结果的标题行（`## [K12] 标题`）是唯一的出处。
 func TestPlanTools_RecordsTheKnowledgeSeenInSearchResults(t *testing.T) {
-	search := &knowledgeSearchStub{stubTool: stubTool{name: "corpus_search"},
-		output: "检索方式：语义相关度\n\n## [K12] 显眼位置的串先当诱饵\n来源：任务沉淀\n正文\n\n## [K3] 基线\n来源：人工编写\n正文"}
-	e := NewEngine(nil, zerolog.Nop()).WithExtraTools([]registry.Tool{search})
-
-	var tool registry.Tool
-	for _, t := range e.planTools(nil, []string{"*"}, 0) {
-		if t.Name() == "corpus_search" {
-			tool = t
-		}
+	at := time.Unix(1700000000, 123000).UTC()
+	entry := corpus.Entry{Seq: 12, Title: "版本 [K9]", Content: "第一行\n## [K99] 只是正文", Source: corpus.SourceExpert, UpdatedAt: at}
+	search := &knowledgeSearchStub{stubTool: stubTool{name: "corpus_search"}, hits: []corpus.Hit{{Entry: entry}},
+		result: registry.ToolResult{Output: "## [K12] 版本 [K9]\n来源：人工编写\n" + entry.Content}}
+	e := NewEngine(nil, zerolog.Nop()).WithExtraTools([]registry.Tool{registry.New().WrapTool(search)})
+	tools := e.planTools(nil, []string{"corpus_search"}, 0)
+	require.Len(t, tools, 1)
+	run := func() {
+		t.Helper()
+		out, err := tools[0].Execute(t.Context(), json.RawMessage(`{"query":" 年报 "}`))
+		require.NoError(t, err)
+		assert.Equal(t, search.result, out, "工具文本与审计输出不变")
 	}
-	require.NotNil(t, tool)
-	out, err := tool.Execute(context.Background(), json.RawMessage(`{"query":"诱饵"}`))
-	require.NoError(t, err)
-
-	assert.Equal(t, search.output, out.Output, "记录不打扰检索本身：结果原样交回")
-	assert.True(t, e.searchedKnowledge["K12"])
-	assert.True(t, e.searchedKnowledge["K3"])
-	assert.False(t, e.searchedKnowledge["K1"], "正文里没有的编号不算")
-	assert.Equal(t, []string{"诱饵"}, e.knowledgeQueries, "查询文本照旧记下")
+	run()
+	run()
+	assert.Equal(t, []string{"年报"}, e.knowledgeQueries)
+	proposals := []ActionProposal{{Knowledge: []string{"K12", "K9", "K99"}}}
+	drafts := []explorationgraph.ActionDraft{draftWithID("a")}
+	first := e.adoptionsOf(proposals, drafts)
+	want := &corpus.CitationSnapshot{Title: entry.Title, Content: entry.Content, Source: entry.Source, UpdatedAt: at}
+	assert.Equal(t, []Adoption{{ActionID: "a", EntryCode: "K12", Snapshot: want}, {ActionID: "a", EntryCode: "K9"}, {ActionID: "a", EntryCode: "K99"}}, first, "编号识别不变，但标题和正文里提到的编号没有命中快照")
+	search.hits[0].Entry.Content = "新正文"
+	search.result.Output = "## [K12] 版本 [K9]\n来源：人工编写\n新正文"
+	run()
+	run()
+	assert.Equal(t, []Adoption{{ActionID: "a", EntryCode: "K12"}, {ActionID: "a", EntryCode: "K9"}, {ActionID: "a", EntryCode: "K99"}}, e.adoptionsOf(proposals, drafts), "同一编号见过多个版本，不能猜")
+	assert.Equal(t, want, first[0].Snapshot, "后续检索不影响先前的动作")
 }
 
-// 检索失败（错误交还、没有结果）时没有编号可记。
-func TestPlanTools_NoKnowledgeRecordedWhenSearchFails(t *testing.T) {
-	for _, stub := range []*knowledgeSearchStub{
-		{stubTool: stubTool{name: "corpus_search"}, output: "检索方式：字面匹配\n\n未找到相关知识条目。"},
-		{stubTool: stubTool{name: "corpus_search"}},
+func TestPlanTools_NoSnapshotWithoutSuccessfulHits(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result registry.ToolResult
+		err    error
+		noHits bool
+	}{
+		{name: "只有文本", result: registry.ToolResult{Output: "## [K1] 标题"}, noHits: true},
+		{name: "工具错误", result: registry.ToolResult{Output: "## [K1] 标题", Error: "检索失败"}},
+		{name: "调用失败", result: registry.ToolResult{Output: "## [K1] 标题"}, err: assert.AnError},
+		{name: "未交回文本"},
 	} {
-		e := NewEngine(nil, zerolog.Nop()).WithExtraTools([]registry.Tool{stub})
-		for _, tool := range e.planTools(nil, []string{"*"}, 0) {
-			if tool.Name() == "corpus_search" {
-				_, _ = tool.Execute(context.Background(), json.RawMessage(`{"query":"诱饵"}`))
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &knowledgeSearchStub{stubTool: stubTool{name: "corpus_search"}, result: tc.result, err: tc.err}
+			if !tc.noHits {
+				stub.hits = []corpus.Hit{{Entry: corpus.Entry{Seq: 1}}}
 			}
-		}
-		assert.Empty(t, e.searchedKnowledge)
+			e := NewEngine(nil, zerolog.Nop()).WithExtraTools([]registry.Tool{stub})
+			out, err := e.planTools(nil, []string{"corpus_search"}, 0)[0].Execute(t.Context(), json.RawMessage(`{"query":"年报"}`))
+			assert.Equal(t, tc.result, out)
+			assert.ErrorIs(t, err, tc.err)
+			assert.Empty(t, e.knowledgeSnapshots)
+		})
 	}
+}
+
+func TestPlanTools_ConcurrentSearchRecords(t *testing.T) {
+	stub := &knowledgeSearchStub{stubTool: stubTool{name: "corpus_search"},
+		result: registry.ToolResult{Output: "## [K12] 年报"}, hits: []corpus.Hit{{Entry: corpus.Entry{Seq: 12, Title: "年报", Content: "统计口径", Source: corpus.SourceAgent, UpdatedAt: time.Now()}}}}
+	e := NewEngine(nil, zerolog.Nop()).WithExtraTools([]registry.Tool{stub})
+	tool := e.planTools(nil, []string{"corpus_search"}, 0)[0]
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			_, _ = tool.Execute(t.Context(), json.RawMessage(`{"query":"年报"}`))
+			_ = e.adoptionsOf([]ActionProposal{{Knowledge: []string{"K12"}}}, []explorationgraph.ActionDraft{draftWithID("a")})
+		})
+	}
+	wg.Wait()
+	assert.Equal(t, []string{"年报"}, e.knowledgeQueries)
+	require.NotNil(t, e.knowledgeSnapshots["K12"])
+	assert.Equal(t, "统计口径", e.knowledgeSnapshots["K12"].Content)
 }
 
 // 动作声明的知识只认本次运行检索到的编号：没检索到的、不是知识编号的、随手写的都不记。
@@ -101,8 +141,11 @@ func TestAdoptionsOf_OnlyKnowledgeSeenInThisRun(t *testing.T) {
 // 落图的动作用到了哪条知识就记哪条：没落图的动作（被当作重复拦下的）不记；记不上只记日志，不影响动作。
 func TestRecordAdoptions_OnlyForLandedActions(t *testing.T) {
 	var recorded [][3]string
+	var snapshots []*corpus.CitationSnapshot
+	version := &corpus.CitationSnapshot{Title: "检索原文"}
 	failing := false
-	a := &Agent{taskID: "task-1", logger: zerolog.Nop(), recordAdoption: func(_ context.Context, taskID, actionID, code string) error {
+	a := &Agent{taskID: "task-1", logger: zerolog.Nop(), recordAdoption: func(_ context.Context, taskID, actionID, code string, snapshot *corpus.CitationSnapshot) error {
+		snapshots = append(snapshots, snapshot)
 		recorded = append(recorded, [3]string{taskID, actionID, code})
 		if failing {
 			return assert.AnError
@@ -111,12 +154,14 @@ func TestRecordAdoptions_OnlyForLandedActions(t *testing.T) {
 	}}
 
 	a.recordAdoptions(context.Background(), []string{"a1", "a2"}, []Adoption{
-		{ActionID: "a1", EntryCode: "K12"},
+		{ActionID: "a1", EntryCode: "K12", Snapshot: version},
 		{ActionID: "a2", EntryCode: "K3"},
 		{ActionID: "a3", EntryCode: "K12"},
 	})
 
 	assert.Equal(t, [][3]string{{"task-1", "a1", "K12"}, {"task-1", "a2", "K3"}}, recorded)
+
+	assert.Equal(t, []*corpus.CitationSnapshot{version, nil}, snapshots)
 
 	// 一条记不上，其余照记
 	recorded = nil

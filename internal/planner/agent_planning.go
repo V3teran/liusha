@@ -320,7 +320,7 @@ func (a *Agent) recordAdoptions(ctx context.Context, landed []string, adoptions 
 		if !onGraph[ad.ActionID] {
 			continue
 		}
-		if err := a.recordAdoption(ctx, a.taskID, ad.ActionID, ad.EntryCode); err != nil {
+		if err := a.recordAdoption(ctx, a.taskID, ad.ActionID, ad.EntryCode, ad.Snapshot); err != nil {
 			a.logger.Warn().Err(err).Str("action_id", ad.ActionID).Str("entry", ad.EntryCode).Msg("采用回执没有记上")
 		}
 	}

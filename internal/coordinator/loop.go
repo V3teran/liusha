@@ -118,7 +118,7 @@ type Deps struct {
 
 	// RecordAdoption 记下新排的动作用到了哪条知识（由调用方接到知识库；nil = 不记）：规划者在
 	// 动作上写下做法出自哪条知识，动作了结后知识库据此落定这条知识被采用得做没做成。
-	RecordAdoption func(ctx context.Context, taskID, actionID, entryCode string) error
+	RecordAdoption planner.RecordAdoption
 
 	// ContextRatios 是各角色的上下文历史预算占比（DB compaction 组在任务开始时
 	// 的快照，装配层现读传入；预算 = 比例 × 本角色路由 provider 的 context_window，

@@ -250,15 +250,17 @@ func (h corpusHandlers) get(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"entry": corpusEntryJSON(e, names), "confirmations": cs, "adoptions": corpusAdoptionsJSON(adoptions)})
 }
 
-// corpusAdoptionsJSON 写出一条知识的采用记录。结局 outcome 取 succeeded（照它做的动作有产出）/
-// failed（付出过代价：动作失败或做完没有产出）/ unresolved（没有可判的结局）。unresolved 的两种
-// 情形由 task_status 与 action_status 分辨：任务还在进行、动作未了的是「未了结」，以后会落定；
-// 动作已了结或任务已结束的是「没检验」（被人否决、被收回后没再排上）。
+// corpusAdoptionsJSON 按动作列出回执和原始引用。unresolved 仅表示没有结算结果，不能据此认定知识无效。
 func corpusAdoptionsJSON(adoptions []corpus.Adoption) []gin.H {
 	out := make([]gin.H, 0, len(adoptions))
 	for _, a := range adoptions {
+		citations := a.Citations
+		if citations == nil {
+			citations = []corpus.Citation{}
+		}
 		row := gin.H{
-			"task_id": a.TaskID, "task_goal": a.TaskGoal, "task_status": a.TaskStatus,
+			"citations": citations,
+			"task_id":   a.TaskID, "task_goal": a.TaskGoal, "task_status": a.TaskStatus,
 			"action_id": a.ActionID, "action_status": a.ActionStatus, "instruction": a.Instruction,
 			"outcome": a.Outcome, "adopted_at": a.AdoptedAt.Format(time.RFC3339),
 		}

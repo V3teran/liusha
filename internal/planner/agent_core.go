@@ -11,6 +11,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/bus"
 	"github.com/V3teran/liusha/internal/constants"
+	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 )
 
@@ -86,7 +87,7 @@ type Agent struct {
 
 // RecordAdoption 记下 taskID 的动作 actionID 用到了编号 entryCode 的知识（装配处注入知识库）。
 // 不与动作落图同一个事务：记不上只记日志，不影响动作——采用回执是尽力而为的记录。
-type RecordAdoption func(ctx context.Context, taskID, actionID, entryCode string) error
+type RecordAdoption func(ctx context.Context, taskID, actionID, entryCode string, snapshot *corpus.CitationSnapshot) error
 
 // AgentConfig 配置
 type AgentConfig struct {

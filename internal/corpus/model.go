@@ -94,12 +94,26 @@ type AdoptionOutcome string
 
 const (
 	// AdoptionUnresolved 是没有可判的结局：动作还在途或被交回重做（任务还在进行，以后会落定），
-	// 或者这条知识根本没被检验——动作被人否决、被收回后没再排上。两种情形由 TaskStatus 与
-	// ActionStatus 分辨，不另设结局：结局只有做成与没做成两种是对知识的检验。
+	// 或者这条知识根本没被检验——动作被人否决、被收回后没再排上。动作状态只供展示，不能把未结算当成失败。
 	AdoptionUnresolved AdoptionOutcome = "unresolved"
 	AdoptionSucceeded  AdoptionOutcome = "succeeded"
 	AdoptionFailed     AdoptionOutcome = "failed"
 )
+
+// CitationSnapshot 仅保留规划者检索时收到的版本，供人工回看。
+type CitationSnapshot struct {
+	Title     string    `json:"title"`
+	Content   string    `json:"content"`
+	Source    string    `json:"source"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Citation 是动作对原条目的引用。旧回执没有记录原编号与版本，二者都为空。
+type Citation struct {
+	Code      *string           `json:"code"`
+	AdoptedAt time.Time         `json:"adopted_at"`
+	Snapshot  *CitationSnapshot `json:"snapshot"`
+}
 
 // Adoption 是一次采用：哪个任务的哪个动作用到了哪条知识，结局如何。
 type Adoption struct {
@@ -110,8 +124,9 @@ type Adoption struct {
 	TaskGoal     string
 	TaskStatus   string // 任务的状态（active / completed / aborted）；任务已删除时为空
 	ActionID     string
-	ActionStatus string // 动作的状态（open / running / completed / failed / rejected …）；动作已删除时为空
-	Instruction  string // 采用它的动作的指令
+	ActionStatus string     // 动作的状态（open / running / completed / failed / rejected …）；动作已删除时为空
+	Instruction  string     // 采用它的动作的指令
+	Citations    []Citation // 仅人工详情加载；多个条目合并后仍逐条保留
 	Outcome      AdoptionOutcome
 	AdoptedAt    time.Time
 	SettledAt    *time.Time // 结局落定的时刻；还没了结的为 nil
