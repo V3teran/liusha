@@ -91,6 +91,37 @@ func TestStream_FlushCoalescesPerAgent(t *testing.T) {
 	s.Close()
 }
 
+func TestRoundCarriesOnlyRecordedOutputCheck(t *testing.T) {
+	s, _, w := newTestStream("c1")
+	defer s.Close()
+	tap := s.TapFor("member")
+	for i, check := range []runtime.OutputCheckResult{runtime.OutputPassed, runtime.OutputFailed, ""} {
+		tap.Done(t.Context(), RoundOf(&runtime.ReActResult{FinalAnswer: "说明", OutputCheck: check}))
+		var fields map[string]any
+		if err := json.Unmarshal(w.metas[i], &fields); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := fields["output_check"].(string)
+		if got != string(check) || ok != (check != "") {
+			t.Fatalf("检查记录 %q 被写成 %v", check, fields)
+		}
+	}
+}
+
+func TestRoundRecordsSuspensionWithoutImplyingApproval(t *testing.T) {
+	s, _, w := newTestStream("c1")
+	defer s.Close()
+	tap := s.TapFor("member")
+	tap.Done(t.Context(), RoundOf(&runtime.ReActResult{Status: runtime.ReActStatusSuspended}))
+	var meta map[string]any
+	if err := json.Unmarshal(w.metas[0], &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta["suspended"] != true || meta["output_check"] != nil {
+		t.Fatalf("挂起不表示输出已验收: %v", meta)
+	}
+}
+
 // Done：先冲刷待发增量，再落 kind=event + metadata{kind:reasoning,agent_name}
 // 终态消息并广播；之后该 agent 的新增量进入新一轮。
 func TestStream_DoneFlushesAndPersists(t *testing.T) {

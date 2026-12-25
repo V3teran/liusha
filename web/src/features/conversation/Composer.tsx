@@ -17,6 +17,7 @@ import { MAX_REFS, workItemKindLabel, type PickableNode } from '@/features/workg
 import { ScenarioSelect } from '@/features/scenarios/ScenarioSelect'
 import { insertMention, matchesQuery, mentionTrigger, type MentionTrigger } from './mentionTrigger'
 import { AssistantModelSelect } from './AssistantModelSelect'
+import { messageCategory, messagePreview } from './messageKind'
 import { DEFAULT_ASSISTANT_CHOICE, isDefaultChoice, useSetAssistantModel } from './useAssistantModels'
 
 interface ComposerProps {
@@ -398,7 +399,11 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
         )}
         {replyTo && (
           <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs text-text-secondary">
-            <span className="truncate">{answeringAsk ? '回答求答：' : '回复：'}{reply?.metadata?.withdrawn === true ? '原消息已撤回' : reply?.content || '工作记录'}</span>
+            <span className="truncate">
+              {answeringAsk ? '回答求答：' : '回复：'}
+              {reply && (reply.metadata?.kind === 'finding' || reply.metadata?.kind === 'reasoning') && `${messageCategory(reply)} · `}
+              {reply ? messagePreview(reply) || '无正文' : '原消息不可用'}
+            </span>
             {answeringAsk && <span className="flex-shrink-0 text-accent">发出去，等回应的成员就会读到</span>}
             <button type="button" disabled={locked} aria-label="取消引用" onClick={() => setReplyTo(undefined)}><X size={14} /></button>
           </div>

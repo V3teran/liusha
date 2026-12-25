@@ -19,6 +19,8 @@ export interface TimelineEventMeta {
   findings: number // task_status/completed：坐实发现数（晋升 result 的主张，中性领域词）
   ending?: string // task_status/completed|aborted：任务的结束原因（与任务的 ending 同一组取值：converged/budget/timeout/stopped/failed/retries）
   outstanding?: number // task_status/completed|aborted：结束时还没交代的事的件数（完整清单在任务的结算里）
+  output_check?: 'passed' | 'failed' // 本轮输出约定的检查，不是正式结果
+  suspended?: boolean
   reason: string // task_status/aborted|failed：原因
   call_id: string // tool_call/tool_result：同一次工具调用的关联 ID（并发同名工具乱序完成时按它精确配对）
   tool_name: string // tool_call/tool_result：工具名

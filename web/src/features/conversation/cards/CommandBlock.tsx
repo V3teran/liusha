@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
 import { useConversationStore } from '@/stores/conversation'
 import { WorkItemRefChips } from '@/features/workgroup/WorkItemRefs'
 import { authorLabel } from '../citations'
-import { classifyMessage } from '../messageKind'
+import { classifyMessage, messageCategory, messagePreview } from '../messageKind'
 import { TITLE_CLASS } from './CardHeader'
 
 const actionClass = 'inline-flex h-7 w-7 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-2 hover:text-accent disabled:opacity-50'
@@ -98,20 +98,17 @@ interface CommandBlockProps {
 // 引用从原消息现取，只取公开正文，撤回后不保留摘录。
 function Quote({ original, username, names, onJump }: Pick<CommandBlockProps, 'original' | 'username' | 'names' | 'onJump'>) {
   if (!original) return <p className="mt-1 text-xs text-text-tertiary">原消息不可用</p>
-  const tag = classifyMessage(original)
   const name = authorLabel(original, names, username)
-  const text = tag === 'discussion' && original.metadata?.withdrawn === true ? '消息已撤回'
-    : tag === 'reasoning' ? original.metadata?.text || original.content
-    : original.content || original.metadata?.attachments?.[0]?.name
+  const label = [name, messageCategory(original), messagePreview(original).slice(0, 80)].filter(Boolean).join(' · ')
   return (
     <button
       type="button"
       className="mt-1 block w-full truncate rounded-r-md border-l-2 border-accent/50 bg-background/60 px-2 py-1 text-left text-xs text-text-secondary hover:text-accent"
       title="跳到原消息"
-      aria-label={`跳到原消息：${name} · ${text?.slice(0, 80) ?? ''}`}
+      aria-label={`跳到原消息：${label}`}
       onClick={() => onJump(original.seq)}
     >
-      {name} · {text?.slice(0, 80)}
+      {label}
     </button>
   )
 }
