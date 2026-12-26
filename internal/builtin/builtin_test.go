@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/V3teran/liusha/internal/builtin"
 	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/registry"
@@ -153,4 +156,34 @@ func TestBuiltinTextsDescribeAnonymousIdentityAsEmptyString(t *testing.T) {
 			}
 		}
 	}
+}
+
+// 出厂审批规则可解析、code 不重复、按文件顺序返回副本；SkillByCode / ScenarioByCode 按
+// code 寻址，查不到返回 (零值, false)。
+func TestApprovalRulesAndLookups(t *testing.T) {
+	rules := builtin.ApprovalRules()
+	require.NotEmpty(t, rules)
+	codes := map[string]bool{}
+	for _, r := range rules {
+		require.False(t, codes[r.Code], "code %q 重复", r.Code)
+		codes[r.Code] = true
+		require.NotEmpty(t, r.Name)
+		require.NotEmpty(t, r.Description)
+		require.NotEmpty(t, r.Triggers)
+	}
+	require.NotEmpty(t, rules)
+	first := rules[0].Name
+	rules[0].Name = "改过的副本"
+	assert.Equal(t, first, builtin.ApprovalRules()[0].Name, "返回的是副本，改动不影响内部状态")
+
+	skill, ok := builtin.SkillByCode(builtin.Skills()[0].Code)
+	require.True(t, ok)
+	assert.Equal(t, builtin.Skills()[0].Code, skill.Code)
+	_, ok = builtin.SkillByCode("不存在的技能")
+	assert.False(t, ok)
+
+	_, ok = builtin.ScenarioByCode(builtin.Scenarios()[0].Code)
+	require.True(t, ok)
+	_, ok = builtin.ScenarioByCode("不存在的场景")
+	assert.False(t, ok)
 }
