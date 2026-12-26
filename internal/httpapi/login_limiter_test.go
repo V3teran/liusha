@@ -5,7 +5,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestLoginLimiter_ComboDimension 验证组合维度：同 username+IP 连续 5 次尝试（未成功）锁定该组合，
@@ -90,6 +94,75 @@ func TestLoginLimiter_LockoutExpiry(t *testing.T) {
 	if !l.admit("admin", "1.1.1.1") {
 		t.Fatal("锁定期已过应恢复放行")
 	}
+}
+
+// flood 往限流器里灌入别的账号与来源，直到条目数超过清理线：每次放行新增三个键。
+// 循环有上限：清理若把窗口内的条目也清掉，条目数永远过不了线，用例要当场失败而不是卡住。
+func flood(t *testing.T, l *loginLimiter, octet byte) {
+	t.Helper()
+	for i := 0; len(l.fails) <= pruneThreshold && i < pruneThreshold; i++ {
+		require.True(t, l.admit(fmt.Sprintf("flood-%d", i), fmt.Sprintf("10.%d.%d.%d", octet, i/250, i%250)), "涌入的第 %d 次", i)
+	}
+	require.Greater(t, len(l.fails), pruneThreshold, "条目数应超过清理线")
+}
+
+// 清理只丢掉没有记忆价值的条目。别的键涌入触发清理时，正在被试探的来源与账号的计数必须留着：
+// 两个维度的上限靠的都是计数跨请求累计，清理把它们抹掉，上限就形同虚设——攻击者每灌进来一千
+// 个别的键，就重新换到一整轮猜测。此前清理把「从未锁定过」的条目一律当作无记忆价值。
+func TestLoginLimiter_PruneKeepsRecentCounters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLoginLimiter()
+		for i := 0; i < ipLockFails-1; i++ {
+			require.True(t, l.admit(fmt.Sprintf("victim-%d", i), "6.6.6.6"))
+		}
+		// 同一个账号轮换来源，每个来源 4 次（不触组合阈值）：账号维度累计到阈值减一。
+		for i := 0; i < usernameLockFails-1; i++ {
+			require.True(t, l.admit("admin", fmt.Sprintf("10.9.%d.%d", i/250, i%250)))
+		}
+
+		flood(t, l, 1)
+
+		assert.True(t, l.admit("victim-again", "6.6.6.6"), "来源维度的第 30 次：到阈值的那一次放行")
+		assert.False(t, l.admit("victim-once-more", "6.6.6.6"), "来源维度已锁定")
+		assert.True(t, l.admit("admin", "10.8.0.1"), "账号维度的第 20 次放行")
+		assert.False(t, l.admit("admin", "10.8.0.2"), "账号维度已锁定，换来源也不放行")
+	})
+}
+
+// 锁定是最强的记忆：清理一条都不动。
+func TestLoginLimiter_PruneKeepsLockedEntries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLoginLimiter()
+		for i := 0; i < comboLockFails; i++ {
+			require.True(t, l.admit("root", "1.1.1.1"))
+		}
+		for i := 0; i < usernameLockFails/4; i++ { // 每源 4 次：只锁账号，不锁组合
+			for j := 0; j < 4; j++ {
+				require.True(t, l.admit("admin", fmt.Sprintf("10.0.%d.1", i)))
+			}
+		}
+		for i := 0; i < ipLockFails; i++ {
+			require.True(t, l.admit(fmt.Sprintf("spray-%d", i), "6.6.6.6"))
+		}
+
+		flood(t, l, 2)
+
+		assert.False(t, l.admit("root", "1.1.1.1"), "锁定的组合")
+		assert.False(t, l.admit("admin", "9.9.9.9"), "锁定的账号，换来源也不放行")
+		assert.False(t, l.admit("anyone", "6.6.6.6"), "锁定的来源，换账号也不放行")
+	})
+}
+
+// 一个窗口过去，失败都失去了记忆价值：再有放行时全部清掉，只剩这一次的三个键。
+func TestLoginLimiter_PruneDropsForgottenEntries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLoginLimiter()
+		flood(t, l, 3)
+
+		synctest.Sleep(loginLockoutTTL + time.Second)
+		require.True(t, l.admit("late", "10.3.0.1"))
+		assert.Len(t, l.fails, 3, "窗口之外的条目全部清掉")
+	})
 }
 
 // 放行即记一次尝试：并发的一批请求不能在任何一次失败记账之前全部放进高成本的密码校验——
