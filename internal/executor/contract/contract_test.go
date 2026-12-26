@@ -24,3 +24,8 @@ func TestRender(t *testing.T) {
 func TestRenderTrimmed(t *testing.T) {
 	require.NotContains(t, Render(nil), "\n\n\n")
 }
+
+// 零值注册表（未注册任何形状）：形状段为空，只回核心正文。
+func TestRenderEmptyRegistry(t *testing.T) {
+	assert.Equal(t, Text, Render(&repro.Registry{}))
+}
