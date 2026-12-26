@@ -3,15 +3,17 @@
 package runner
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/require"
 
 	"github.com/V3teran/liusha/internal/agentrun"
 	"github.com/V3teran/liusha/internal/conversation"
+	"github.com/V3teran/liusha/internal/coordinator"
 	"github.com/V3teran/liusha/internal/dbtest"
+	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/task"
 	"github.com/V3teran/liusha/internal/worker"
 )
@@ -20,7 +22,7 @@ import (
 // run（续跑、恢复重投）不重复——时间线上一个任务只有一个开始。判断不依赖运行的序号：序号是全库
 // 自增的，库里早有别的任务时这一次运行的序号远大于 1（实测时因此漏写）。
 func TestHandler_WritesStartedNodeWhenFirstRunBegins(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -79,5 +81,72 @@ func TestHandler_WritesStartedNodeWhenFirstRunBegins(t *testing.T) {
 	}
 	if len(msgs) == 0 || msgs[0].Content != conversation.TaskStartedSummary || json.Unmarshal(msgs[0].Metadata, &meta) != nil || meta.Status != conversation.TaskStatusStarted {
 		t.Fatalf("时间线上第一条应是「任务已开始」节点，得 %+v", msgs)
+	}
+	require.Len(t, msgs, 2)
+	assertEndingMessage(t, tasks, tk.ID, msgs[1], task.EndingFailed)
+}
+
+func assertEndingMessage(t *testing.T, tasks *task.Store, taskID string, msg conversation.Message, want task.Ending) {
+	t.Helper()
+	items, err := tasks.ListEndings(t.Context(), taskID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	r := items[0]
+	require.Equal(t, want, r.Ending)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(msg.Metadata, &m))
+	require.Equal(t, r.ID, m["ending_id"])
+	require.Equal(t, taskID, m["task_id"])
+	require.Equal(t, string(want), m["ending"])
+	require.EqualValues(t, 0, m["outstanding"])
+	require.EqualValues(t, 0, m["disputed_count"])
+	if r.WrapUpObjection != nil {
+		require.Equal(t, *r.WrapUpObjection, m["wrap_up_objection"])
+	} else {
+		require.NotContains(t, m, "wrap_up_objection")
+	}
+}
+
+func TestHandler_EndingMessages(t *testing.T) {
+	pool := dbtest.NewPgPool(t)
+	h := &Handler{Tasks: task.NewStore(pool), Conversations: conversation.NewStore(pool)}
+	approved, objection := "", "未覆盖全部事项"
+	for _, tc := range []struct {
+		name      string
+		ending    task.Ending
+		objection *string
+	}{
+		{"预算", task.EndingBudget, nil}, {"超时", task.EndingTimeout, nil},
+		{"未复核", task.EndingConverged, nil}, {"明确同意", task.EndingConverged, &approved}, {"整体异议", task.EndingConverged, &objection},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			tk, err := h.Tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "核对记录"})
+			require.NoError(t, err)
+			conv, err := h.Conversations.CreateConversation(ctx, "核对记录", tk.ID)
+			require.NoError(t, err)
+			p := worker.Payload{TaskID: tk.ID, ConversationID: conv.ID}
+			report := coordinator.Ruling{RulingKind: coordinator.RulingActionBudget}
+			if tc.ending == task.EndingConverged {
+				report.RulingKind = coordinator.RulingConverged
+				report.GoalBasis, err = explorationgraph.NewStore(pool).GoalBasis(ctx, tk.ID)
+				require.NoError(t, err)
+				report.Note, report.WrapUpObjection = "已核对", tc.objection
+			}
+			for range 2 {
+				if tc.ending == task.EndingTimeout {
+					h.finishTimedOutTask(ctx, zerolog.Nop(), p, tk.ID)
+				} else {
+					h.finishConvergedTask(ctx, zerolog.Nop(), p, tk.ID, report)
+				}
+			}
+			messages, err := h.Conversations.ListMessages(ctx, conv.ID, 0, 20)
+			require.NoError(t, err)
+			require.Len(t, messages, 1)
+			assertEndingMessage(t, h.Tasks, tk.ID, messages[0], tc.ending)
+			items, err := h.Tasks.ListEndings(ctx, tk.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.objection, items[0].WrapUpObjection)
+		})
 	}
 }

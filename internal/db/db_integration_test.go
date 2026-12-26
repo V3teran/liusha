@@ -20,7 +20,7 @@ import (
 // startPostgres 启动一次性 pgvector 容器，返回 DSN。
 func startPostgres(t *testing.T) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 	t.Cleanup(cancel)
 	c, err := containertest.Start(ctx, func(ctx context.Context) (*tcpostgres.PostgresContainer, error) {
 		return tcpostgres.Run(ctx, "pgvector/pgvector:pg17",
@@ -32,7 +32,7 @@ func startPostgres(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = c.Terminate(context.Background()) })
+	t.Cleanup(func() { _ = c.Terminate(context.Background()) }) //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后
 	dsn, err := c.ConnectionString(ctx, "sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func startPostgres(t *testing.T) string {
 }
 
 func TestNewPgPool_Ping(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	dsn := startPostgres(t)
 	pool, err := NewPgPool(ctx, config.PostgresConfig{URL: dsn, MaxConns: 5, MinConns: 1, ConnectTimeoutSeconds: 5, MaxConnLifetimeSeconds: 3600}, zerolog.Nop())
@@ -62,7 +62,7 @@ func TestNewPgPool_Ping(t *testing.T) {
 }
 
 func TestNewRedis_Ping(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	c, err := containertest.Start(ctx, func(ctx context.Context) (*tcredis.RedisContainer, error) { return tcredis.Run(ctx, "redis:8") })
 	if err != nil {
@@ -77,7 +77,11 @@ func TestNewRedis_Ping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	t.Cleanup(func() {
+		if err := r.Close(); err != nil {
+			t.Errorf("关闭 Redis 连接: %v", err)
+		}
+	})
 	if err := r.Ping(ctx).Err(); err != nil {
 		t.Fatalf("ping: %v", err)
 	}

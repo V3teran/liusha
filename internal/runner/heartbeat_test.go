@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
 
 	"github.com/V3teran/liusha/internal/config"
 	"github.com/V3teran/liusha/internal/framework/llm"
@@ -49,9 +52,10 @@ func (h *Heartbeats) latestDeadline(runID string) time.Time {
 
 // 续约的条件只有两个：有未到期的在途操作，或自上一拍以来有操作开始（操作开始本身就是
 // 进展）。两者都没有即停止续约，并且只在停止的那一刻报告一次。
+// 这里的用例直接登记 run、逐拍调用 renew：判断本身不依赖时钟走多久，Attach 的循环另有用例。
 func TestHeartbeats_RenewsOnlyWhileThereIsWork(t *testing.T) {
 	h := NewHeartbeats()
-	defer h.Attach(context.Background(), nil, "run-1", zerolog.Nop())()
+	h.register("run-1")
 
 	if renew, _ := h.renew("run-1"); !renew {
 		t.Fatal("刚开跑、宽限期内应续约")
@@ -95,7 +99,7 @@ func TestHeartbeats_IgnoresUnknownAndFinishedRuns(t *testing.T) {
 		t.Fatalf("没有登记过的 run 不应续约也不应报告，实际 %v %v", renew, quiet)
 	}
 
-	stop := h.Attach(context.Background(), nil, "run-1", zerolog.Nop())
+	stop := h.Attach(t.Context(), &beatRecorder{}, "run-1", zerolog.Nop())
 	release := h.Busy("run-1", time.Now().Add(time.Hour))
 	if got := h.inFlight("run-1"); got != 1 {
 		t.Fatalf("在途操作应登记 1 个，实际 %d", got)
@@ -114,7 +118,7 @@ func TestHeartbeats_IgnoresUnknownAndFinishedRuns(t *testing.T) {
 // 撤销函数重复调用不会多撤销别人的登记。
 func TestHeartbeats_ReleaseIsIdempotent(t *testing.T) {
 	h := NewHeartbeats()
-	defer h.Attach(context.Background(), nil, "run-1", zerolog.Nop())()
+	h.register("run-1")
 	first := h.Busy("run-1", time.Now().Add(time.Hour))
 	second := h.Busy("run-1", time.Now().Add(time.Hour))
 	first()
@@ -126,6 +130,85 @@ func TestHeartbeats_ReleaseIsIdempotent(t *testing.T) {
 	if got := h.inFlight("run-1"); got != 0 {
 		t.Fatalf("全部撤销后不应剩登记，实际剩 %d 个", got)
 	}
+}
+
+// beatRecorder 记下续约心跳的调用：真库要 PostgreSQL，续约循环的用例只关心它被续了几次。
+type beatRecorder struct {
+	mu   sync.Mutex
+	ids  []string
+	fail error
+}
+
+func (r *beatRecorder) Heartbeat(_ context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ids = append(r.ids, id)
+	return r.fail
+}
+
+func (r *beatRecorder) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.ids)
+}
+
+// failing 让之后的续约都失败。
+func (r *beatRecorder) failing(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fail = err
+}
+
+// 续约循环按出厂的 30 秒一拍走（假时钟，不等真实时间）：开跑宽限期内照常续约，之后只在有操作
+// 开始或有未到期的在途操作时续约，两者都没有就停下——由运行恢复器判定，不在这里判死。
+// 气泡里有续约循环在跑，断言一律用 assert：此刻失败会让气泡死锁。
+func TestHeartbeats_AttachLoopRenewsOnlyWhileThereIsWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := NewHeartbeats()
+		beats := &beatRecorder{}
+		stop := h.Attach(context.Background(), beats, "run-1", zerolog.Nop()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
+		defer stop()
+		assert.Zero(t, beats.count(), "登记之后第一拍还没到")
+
+		// 开跑宽限期（等沙盒可达至多 sandboxWait，再留一拍）：还没有任何操作登记也续约。
+		synctest.Sleep(startupGrace - heartbeatInterval)
+		assert.Equal(t, 4, beats.count(), "宽限期内每一拍都续约")
+		synctest.Sleep(2 * heartbeatInterval)
+		assert.Equal(t, 4, beats.count(), "宽限期一过、没有任何操作：停止续约")
+
+		// 停摆多久都不再续约：有操作开始才重新续。
+		synctest.Sleep(10 * time.Minute)
+		assert.Equal(t, 4, beats.count())
+		release := h.Busy("run-1", time.Now().Add(heartbeatInterval))
+		synctest.Sleep(heartbeatInterval)
+		assert.Equal(t, 5, beats.count(), "有操作开始：下一拍续约")
+		release()
+		synctest.Sleep(2 * heartbeatInterval)
+		assert.Equal(t, 5, beats.count(), "操作已结束、没有新的操作：停止续约")
+
+		// 一个有期限的长操作在途：每一拍都续约，直到它结束——长操作在途不是停摆。
+		long := h.Busy("run-1", time.Now().Add(10*time.Minute))
+		synctest.Sleep(9 * time.Minute)
+		assert.Equal(t, 23, beats.count(), "长操作在途的 9 分钟里续约 18 次")
+		long()
+		synctest.Sleep(2 * heartbeatInterval)
+		assert.Equal(t, 23, beats.count(), "长操作结束后停止续约")
+
+		// 续约写库失败不终止循环：有在途操作的每一拍照旧续。
+		beats.failing(errors.New("库不可用"))
+		hold := h.Busy("run-1", time.Now().Add(3*heartbeatInterval))
+		synctest.Sleep(2 * heartbeatInterval)
+		assert.Equal(t, 25, beats.count(), "写库失败的每一拍照旧续约")
+		hold()
+		synctest.Sleep(2 * heartbeatInterval)
+		assert.Equal(t, 25, beats.count(), "在途操作结束后停止续约")
+
+		// 停止函数：循环退出、登记撤销，此后不再续约。
+		stop()
+		synctest.Sleep(time.Minute)
+		assert.Equal(t, 25, beats.count())
+		assert.Zero(t, h.inFlight("run-1"))
+	})
 }
 
 // 判定阈值的下界要容得下三次续约，开跑宽限期要盖得住等沙盒可达的上限：这两层关系断了，
@@ -181,10 +264,10 @@ func boolToInt64(b bool) int64 {
 // 不属于任何 run 的调用不登记。
 func TestHeartbeats_TrackCalls(t *testing.T) {
 	h := NewHeartbeats()
-	defer h.Attach(context.Background(), nil, "run-1", zerolog.Nop())()
+	h.register("run-1")
 	inner := &observingProvider{beats: h, run: "run-1"}
 	p := h.TrackCalls(inner)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	ctx = llm.WithCallMeta(ctx, llm.CallMeta{TaskID: "t", AgentRunID: "run-1", Role: "executor"})
 
@@ -218,7 +301,7 @@ func TestHeartbeats_TrackCalls(t *testing.T) {
 	}
 
 	// 不属于任何 run 的调用：不登记，也不出错。
-	if _, err := p.Complete(context.Background(), llm.Request{}); err != nil {
+	if _, err := p.Complete(t.Context(), llm.Request{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := inner.observed.Load(); got != 0 {
@@ -229,9 +312,9 @@ func TestHeartbeats_TrackCalls(t *testing.T) {
 // 建流即败：登记当场撤销，不留到 nobody 去清理。
 func TestHeartbeats_TrackCallsReleasesWhenStreamFailsToStart(t *testing.T) {
 	h := NewHeartbeats()
-	defer h.Attach(context.Background(), nil, "run-1", zerolog.Nop())()
+	h.register("run-1")
 	p := h.TrackCalls(&failingStreamProvider{beats: h, run: "run-1"})
-	ctx := llm.WithCallMeta(context.Background(), llm.CallMeta{AgentRunID: "run-1"})
+	ctx := llm.WithCallMeta(t.Context(), llm.CallMeta{AgentRunID: "run-1"})
 
 	if _, err := p.Stream(ctx, llm.Request{}); err == nil {
 		t.Fatal("建流失败应原样交还错误")
@@ -264,7 +347,7 @@ func (p *failingStreamProvider) ProviderID() string { return "p" }
 func TestHeartbeats_NilIsInert(t *testing.T) {
 	var none *Heartbeats
 	none.Busy("run-1", time.Now().Add(time.Hour))()
-	none.Attach(context.Background(), nil, "run-1", zerolog.Nop())()
+	none.Attach(t.Context(), nil, "run-1", zerolog.Nop())()
 	inner := &observingProvider{}
 	if got := none.TrackCalls(inner); got != llm.Provider(inner) {
 		t.Fatal("nil 登记处不应包装调用链")
@@ -298,9 +381,9 @@ func (o *deadlineObserver) ProviderID() string { return "p" }
 // 其次部署值；调用方自己给的截止时间更早时取更早的）。
 func TestModelCallChain_RegistersTheWatchdogDeadline(t *testing.T) {
 	h := NewHeartbeats()
-	defer h.Attach(context.Background(), nil, "run-1", zerolog.Nop())()
+	h.register("run-1")
 	inner := &deadlineObserver{beats: h, run: "run-1"}
-	runCtx := llm.WithCallMeta(context.Background(), llm.CallMeta{AgentRunID: "run-1"})
+	runCtx := llm.WithCallMeta(t.Context(), llm.CallMeta{AgentRunID: "run-1"})
 	cases := []struct {
 		name     string
 		hot      time.Duration // 热配置给出的上限；0 = 读不到，回落部署值

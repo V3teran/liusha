@@ -67,7 +67,9 @@ func (r *reactRuntime) completeForced(
 			return llm.Response{}, fmt.Errorf("forced output LLM call failed: %w", err)
 		}
 		result.Usage = result.Usage.Add(resp.Usage)
-		if !forcedDraftIncomplete(config, resp) {
+		check := forcedOutputCheck(config, resp)
+		if strings.TrimSpace(resp.Content) != "" && check != OutputFailed {
+			result.OutputCheck = check
 			return resp, nil
 		}
 		if strings.TrimSpace(resp.Content) != "" {
@@ -75,17 +77,21 @@ func (r *reactRuntime) completeForced(
 		}
 		last = resp
 	}
+	if strings.TrimSpace(last.Content) != "" {
+		result.OutputCheck = OutputFailed
+	}
 	return last, fmt.Errorf("forced output 连续 3 次没有写完（输出预算 %d）", budget)
 }
 
-// forcedDraftIncomplete 判定收尾调用交回的输出是不是没写完（要再要一次）：正文为空；或被
-// 输出上限截断、验收又取不出完整的输出。被截断但验收通过的照常交付（砍掉的只是 JSON 之后的
-// 说明）；没有输出契约的运行只看正文是否为空——终稿只是叙述，截断的叙述照样交付。
-func forcedDraftIncomplete(config *ReActConfig, resp llm.Response) bool {
-	if strings.TrimSpace(resp.Content) == "" {
-		return true
+// 收尾只对被截断的非空输出做检查。未检查的重述稿不继承上一版的结论。
+func forcedOutputCheck(config *ReActConfig, resp llm.Response) OutputCheckResult {
+	if config.OutputCheck == nil || !llm.HitOutputLimit(resp.FinishReason) || strings.TrimSpace(resp.Content) == "" {
+		return ""
 	}
-	return llm.HitOutputLimit(resp.FinishReason) && config.OutputCheck != nil && config.OutputCheck(resp.Content) != nil
+	if config.OutputCheck(resp.Content) != nil {
+		return OutputFailed
+	}
+	return OutputPassed
 }
 
 // appendForcedResult 把强制收尾得到的正文落进消息历史（思考块随行，供多轮

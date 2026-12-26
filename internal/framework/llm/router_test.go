@@ -8,7 +8,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // fakeRouterStore 是 RouterStore 的内存实现：每个角色一张池、code → spec 的注册表。
@@ -58,7 +62,7 @@ func TestRouter_RoleFallsBackToDefaultPool(t *testing.T) {
 		providers: map[string]ProviderSpec{"glm": goodSpec("glm")},
 	})
 	for _, role := range CallRoles {
-		if _, err := r.For(context.Background(), role); err != nil {
+		if _, err := r.For(t.Context(), role); err != nil {
 			t.Fatalf("角色 %s 应落到缺省池: %v", role, err)
 		}
 	}
@@ -73,7 +77,7 @@ func TestRouter_RolePoolWinsOverDefault(t *testing.T) {
 		},
 		providers: map[string]ProviderSpec{"cheap": goodSpec("cheap"), "strong": goodSpec("strong")},
 	})
-	p, err := r.For(context.Background(), CallAssistant)
+	p, err := r.For(t.Context(), CallAssistant)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +89,7 @@ func TestRouter_RolePoolWinsOverDefault(t *testing.T) {
 // 什么都没配（既没有角色池也没有缺省池）→ 明确报错并带补齐指引。
 func TestRouter_NothingConfigured(t *testing.T) {
 	r := newTestRouter(&fakeRouterStore{pools: map[CallRole][]PoolMember{}, providers: map[string]ProviderSpec{}})
-	_, err := r.For(context.Background(), CallPlanner)
+	_, err := r.For(t.Context(), CallPlanner)
 	if err == nil {
 		t.Fatal("零池应报错")
 	}
@@ -106,7 +110,7 @@ func TestRouter_PrefersEarlierTier(t *testing.T) {
 		providers: map[string]ProviderSpec{"primary": goodSpec("primary"), "backup": goodSpec("backup")},
 	})
 	for i := 0; i < 8; i++ {
-		p, err := r.For(context.Background(), CallPlanner)
+		p, err := r.For(t.Context(), CallPlanner)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,7 +130,7 @@ func TestRouter_SkipsUnusableTier(t *testing.T) {
 		pools:     map[CallRole][]PoolMember{CallExecutor: {stopped, noKey, member("backup", 2)}},
 		providers: map[string]ProviderSpec{"stopped": goodSpec("stopped"), "nokey": goodSpec("nokey"), "backup": goodSpec("backup")},
 	})
-	p, err := r.For(context.Background(), CallExecutor)
+	p, err := r.For(t.Context(), CallExecutor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +149,7 @@ func TestRouter_SpreadsWithinTier(t *testing.T) {
 	})
 	seen := map[string]bool{}
 	for i := 0; i < 200; i++ {
-		p, err := r.For(context.Background(), CallExecutor)
+		p, err := r.For(t.Context(), CallExecutor)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,19 +172,19 @@ func TestRouter_PicksLeastLoadedWithinTier(t *testing.T) {
 	})
 	// 先把两个成员都构造一次：账号身份要构造之后才学得到（选择时不解密密钥）。
 	for i := 0; i < 32; i++ {
-		if _, err := r.For(context.Background(), CallEvaluator); err != nil {
+		if _, err := r.For(t.Context(), CallEvaluator); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// 把 busy 的账号占满：它在同顺位里的负载高于 idle，选择应避开它。
 	account := quotaIdentity(busySpec.BaseURL, busySpec.APIKey)
-	hold, err := r.governor.quota.(*inflight).acquire(context.Background(), account, busySpec.Concurrency, false)
+	hold, err := r.governor.quota.(*inflight).acquire(t.Context(), account, busySpec.Concurrency, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer hold()
 
-	p, err := r.For(context.Background(), CallEvaluator)
+	p, err := r.For(t.Context(), CallEvaluator)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +200,7 @@ func TestRouter_AllUnusableStillPicksOne(t *testing.T) {
 		providers: map[string]ProviderSpec{"only": goodSpec("only")},
 	})
 	r.breakMember("only")
-	if _, err := r.For(context.Background(), CallMonitor); err != nil {
+	if _, err := r.For(t.Context(), CallMonitor); err != nil {
 		t.Fatalf("熔断期间仍要交出成员（由调用层等待恢复），实际 %v", err)
 	}
 }
@@ -209,7 +213,7 @@ func TestRouter_NoUsableMemberIsNotConfigured(t *testing.T) {
 		pools:     map[CallRole][]PoolMember{CallDistill: {off}},
 		providers: map[string]ProviderSpec{"off": goodSpec("off")},
 	})
-	_, err := r.For(context.Background(), CallDistill)
+	_, err := r.For(t.Context(), CallDistill)
 	if !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("全部停用应是 ErrNotConfigured，实际 %v", err)
 	}
@@ -242,9 +246,7 @@ func TestRouter_ConcurrencyIsEnforcedPerAccount(t *testing.T) {
 		},
 		providers: map[string]ProviderSpec{"a": shared, "a2": sibling, "b": other},
 	}, RetryOptions{})
-	r.governor.quota.(*inflight).maxWait = 20 * time.Millisecond
-	ctx, cancel := giveUpSoon() // 预算小：排不到名额的调用约 80ms 就放弃
-	defer cancel()
+	ctx := giveUpCtx() // 预算小：排不到名额的调用排掉预算的一半（80ms）就放弃
 
 	hold, err := r.governor.quota.(*inflight).acquire(ctx, quotaIdentity(shared.BaseURL, shared.APIKey), shared.Concurrency, false)
 	if err != nil {
@@ -356,7 +358,7 @@ func TestRouter_PoolChangeTakesEffectInvalidateRebuildsSpec(t *testing.T) {
 		providers: map[string]ProviderSpec{"p": goodSpec("p"), "q": goodSpec("q")},
 	}}
 	r := newTestRouter(s)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	cached, err := r.For(ctx, CallPlanner)
 	if err != nil {
@@ -388,6 +390,36 @@ func TestRouter_PoolChangeTakesEffectInvalidateRebuildsSpec(t *testing.T) {
 	}
 }
 
+// 没经作废的变更（绕过写路径直接改库）由缓存的有效期兜底：有效期（出厂 30 秒）之内沿用
+// 已构造的实例，过了那一刻，下一次调用按当前配置重建。这也是模型配置变更生效时间的上界。
+func TestRouter_CachedInstanceExpiresAfterTTL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &countingStore{fakeRouterStore: fakeRouterStore{
+			pools:     map[CallRole][]PoolMember{CallPlanner: {member("p", 1)}},
+			providers: map[string]ProviderSpec{"p": goodSpec("p")},
+		}}
+		r := newTestRouter(s)
+		first, err := r.For(context.Background(), CallPlanner) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
+		require.NoError(t, err)
+
+		updated := goodSpec("p")
+		updated.Model = "m-p-v2"
+		s.providers["p"] = updated // 没有人调 InvalidateAll
+
+		synctest.Sleep(providerCacheTTL - time.Nanosecond)
+		p, err := r.For(context.Background(), CallPlanner) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
+		require.NoError(t, err)
+		assert.Same(t, innerProvider(first), innerProvider(p), "有效期之内仍是缓存里的实例")
+		assert.EqualValues(t, 1, s.specs.Load())
+
+		synctest.Sleep(time.Nanosecond)
+		p, err = r.For(context.Background(), CallPlanner) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
+		require.NoError(t, err)
+		assert.Equal(t, "m-p-v2", p.ModelID(), "过了有效期按当前配置重建")
+		assert.EqualValues(t, 2, s.specs.Load())
+	})
+}
+
 // 一次构造跨越了作废：它读到的是作废前的配置，结果不进缓存——进了就要再活一个 TTL，这次
 // 变更对该成员就不是立即生效。这一次调用照用它的结果：它开始于作废之前。
 func TestRouter_ConstructionSpanningInvalidationIsNotCached(t *testing.T) {
@@ -396,7 +428,7 @@ func TestRouter_ConstructionSpanningInvalidationIsNotCached(t *testing.T) {
 		providers: map[string]ProviderSpec{"old": goodSpec("old"), "new": goodSpec("new")},
 	}}, read: make(chan struct{}), proceed: make(chan struct{})}
 	r := newTestRouter(s)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	type outcome struct {
 		p   Provider
@@ -444,7 +476,7 @@ func TestRouter_ForAndInvalidateAllAreSafeConcurrently(t *testing.T) {
 		providers: map[string]ProviderSpec{"a": goodSpec("a")},
 	}}
 	r := newTestRouter(s)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	const workers = 8
 	var wg sync.WaitGroup
@@ -484,7 +516,7 @@ func TestRouter_TagsProviderWithMemberFacts(t *testing.T) {
 	r.SetProviderWrapper(func(p Provider) Provider {
 		return InstrumentProvider(WithDynamicCallTimeout(p, time.Minute, func(context.Context) time.Duration { return time.Minute }), nil)
 	})
-	prov, err := r.For(context.Background(), CallExecutor)
+	prov, err := r.For(t.Context(), CallExecutor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +540,7 @@ func TestRouter_Ready(t *testing.T) {
 		pools:     map[CallRole][]PoolMember{CallDefault: {member("glm", 1)}},
 		providers: map[string]ProviderSpec{"glm": goodSpec("glm")},
 	})
-	if err := r.Ready(context.Background()); err != nil {
+	if err := r.Ready(t.Context()); err != nil {
 		t.Fatalf("只配缺省池即应就绪: %v", err)
 	}
 
@@ -520,7 +552,7 @@ func TestRouter_Ready(t *testing.T) {
 		pools:     all,
 		providers: map[string]ProviderSpec{"p": goodSpec("p")},
 	})
-	if err := r.Ready(context.Background()); err != nil {
+	if err := r.Ready(t.Context()); err != nil {
 		t.Fatalf("角色都配齐时应就绪: %v", err)
 	}
 
@@ -528,7 +560,7 @@ func TestRouter_Ready(t *testing.T) {
 		pools:     map[CallRole][]PoolMember{CallAssistant: {member("p", 1)}},
 		providers: map[string]ProviderSpec{"p": goodSpec("p")},
 	})
-	if err := r.Ready(context.Background()); !errors.Is(err, ErrNotConfigured) {
+	if err := r.Ready(t.Context()); !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("有角色解析不到成员时应未就绪，实际 %v", err)
 	}
 }
@@ -540,7 +572,7 @@ func TestMemberProvider_BreaksMemberAndRewritesError(t *testing.T) {
 		pools:     map[CallRole][]PoolMember{CallExecutor: {member("bad", 1), member("good", 2)}},
 		providers: map[string]ProviderSpec{"bad": spec, "good": goodSpec("good")},
 	})
-	p, err := r.For(context.Background(), CallExecutor)
+	p, err := r.For(t.Context(), CallExecutor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +582,7 @@ func TestMemberProvider_BreaksMemberAndRewritesError(t *testing.T) {
 	}
 	configErr := fmt.Errorf("401 未授权：请检查密钥: %w", &HTTPError{Code: 401})
 
-	got := mp.screen(context.Background(), configErr)
+	got := mp.screen(t.Context(), configErr)
 	if !errors.Is(got, ErrMemberBroken) {
 		t.Fatalf("池里还有别的成员时应交还成员故障，实际 %v", got)
 	}
@@ -578,14 +610,14 @@ func TestMemberProvider_SingleMemberKeepsConfigError(t *testing.T) {
 		pools:     map[CallRole][]PoolMember{CallExecutor: {member("only", 1)}},
 		providers: map[string]ProviderSpec{"only": goodSpec("only")},
 	})
-	p, err := r.For(context.Background(), CallExecutor)
+	p, err := r.For(t.Context(), CallExecutor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mp := p.(*memberProvider)
 	configErr := fmt.Errorf("404 模型不存在: %w", &HTTPError{Code: 404})
 
-	got := mp.screen(context.Background(), configErr)
+	got := mp.screen(t.Context(), configErr)
 	if errors.Is(got, ErrMemberBroken) {
 		t.Fatalf("池里只剩它时不该改写成成员故障，实际 %v", got)
 	}
@@ -622,7 +654,7 @@ func TestRouter_ForMember(t *testing.T) {
 		},
 	}
 	r := newTestRouter(store)
-	p, err := r.ForMember(context.Background(), CallAssistant, "pick")
+	p, err := r.ForMember(t.Context(), CallAssistant, "pick")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -631,20 +663,20 @@ func TestRouter_ForMember(t *testing.T) {
 		t.Fatalf("ForMember 应交出点名的那名成员，实际 %+v", p)
 	}
 	configErr := fmt.Errorf("401 未授权: %w", &HTTPError{Code: 401})
-	if got := mp.screen(context.Background(), configErr); errors.Is(got, ErrMemberBroken) || !IsConfigError(got) {
+	if got := mp.screen(t.Context(), configErr); errors.Is(got, ErrMemberBroken) || !IsConfigError(got) {
 		t.Fatalf("点名的成员报配置错误应原样交出（不改写成换成员），实际 %v", got)
 	}
 	if !r.brokenUntil("pick", time.Now()) {
 		t.Fatal("配置错误应熔断点名的成员")
 	}
 
-	if _, err := r.ForMember(context.Background(), CallAssistant, "off"); !errors.Is(err, ErrNotConfigured) {
+	if _, err := r.ForMember(t.Context(), CallAssistant, "off"); !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("点名的成员已停用应报未配置，实际 %v", err)
 	}
-	if _, err := r.ForMember(context.Background(), CallAssistant, "gone"); err == nil {
+	if _, err := r.ForMember(t.Context(), CallAssistant, "gone"); err == nil {
 		t.Fatal("点名的成员不存在应报错，不换成池里的别人")
 	}
-	if _, err := r.ForMember(context.Background(), CallAssistant, "pool"); err != nil {
+	if _, err := r.ForMember(t.Context(), CallAssistant, "pool"); err != nil {
 		t.Fatalf("池里的成员也能点名: %v", err)
 	}
 }
@@ -661,11 +693,11 @@ func TestRouter_LeadTier(t *testing.T) {
 		},
 		providers: map[string]ProviderSpec{"a": goodSpec("a"), "b": goodSpec("b"), "d": goodSpec("d")},
 	})
-	lead, err := r.LeadTier(context.Background(), CallAssistant)
+	lead, err := r.LeadTier(t.Context(), CallAssistant)
 	if err != nil || len(lead) != 2 || lead[0].Code != "a" || lead[1].Code != "b" {
 		t.Fatalf("助手缺省的第一档应是 a、b（停用的 off 出局），实际 %+v（错误 %v）", lead, err)
 	}
-	if lead, err = r.LeadTier(context.Background(), CallPlanner); err != nil || len(lead) != 1 || lead[0].Code != "d" {
+	if lead, err = r.LeadTier(t.Context(), CallPlanner); err != nil || len(lead) != 1 || lead[0].Code != "d" {
 		t.Fatalf("没配自己池的角色应是缺省池的那一档，实际 %+v（错误 %v）", lead, err)
 	}
 
@@ -673,7 +705,7 @@ func TestRouter_LeadTier(t *testing.T) {
 		pools:     map[CallRole][]PoolMember{CallAssistant: {disabled}},
 		providers: map[string]ProviderSpec{},
 	})
-	if lead, err = empty.LeadTier(context.Background(), CallAssistant); err != nil || len(lead) != 0 {
+	if lead, err = empty.LeadTier(t.Context(), CallAssistant); err != nil || len(lead) != 0 {
 		t.Fatalf("一档都没有应交回空，实际 %+v（错误 %v）", lead, err)
 	}
 }
@@ -684,14 +716,14 @@ func TestMemberProvider_DoesNotBreakOnTransientErrors(t *testing.T) {
 		pools:     map[CallRole][]PoolMember{CallExecutor: {member("a", 1), member("b", 2)}},
 		providers: map[string]ProviderSpec{"a": goodSpec("a"), "b": goodSpec("b")},
 	})
-	p, err := r.For(context.Background(), CallExecutor)
+	p, err := r.For(t.Context(), CallExecutor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mp := p.(*memberProvider)
 	transient := fmt.Errorf("429 too many requests: %w", &HTTPError{Code: 429})
 
-	if got := mp.screen(context.Background(), transient); errors.Is(got, ErrMemberBroken) || Classify(got) != Class429 {
+	if got := mp.screen(t.Context(), transient); errors.Is(got, ErrMemberBroken) || Classify(got) != Class429 {
 		t.Fatalf("瞬时错误应原样交出（分类不变），实际 %v / %v", got, Classify(got))
 	}
 	if r.brokenUntil("a", time.Now()) {
@@ -707,7 +739,7 @@ func TestRouter_BreakerSkipsMemberAndClearsOnInvalidate(t *testing.T) {
 	})
 	r.breakMember("a")
 	for i := 0; i < 20; i++ {
-		p, err := r.For(context.Background(), CallExecutor)
+		p, err := r.For(t.Context(), CallExecutor)
 		if err != nil {
 			t.Fatal(err)
 		}

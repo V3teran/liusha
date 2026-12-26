@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0233 uint = 233
 // 迁移 0233：动作不再携带类型（固定阶段词表本身是某个领域的方法论），存量动作节点去掉
 // content.type；其它节点类型的同名键不动。
 func TestMigration0233_ActionDropType(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0233)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

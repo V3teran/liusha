@@ -1,7 +1,6 @@
 package monitor
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -21,7 +20,7 @@ import (
 func newGraphWithActions(t *testing.T) *explorationgraph.Store {
 	t.Helper()
 	graph := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	obj, err := graph.CreateNode(ctx, explorationgraph.Node{
 		ID: "obj-1", TaskID: "t1", Kind: core.KindObjective,
@@ -51,7 +50,7 @@ func newGraphWithActions(t *testing.T) *explorationgraph.Store {
 
 func TestTaskSurveyTool_SumsExplorationState(t *testing.T) {
 	graph := newGraphWithActions(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 创建 metrics collector
 	metricsCollector := metrics.NewCollector(graph, "t1")
@@ -76,7 +75,7 @@ func TestTaskSurveyTool_SumsExplorationState(t *testing.T) {
 // 全局状态按提交先后列出假设的陈述、验证状态与反驳原因；事实观察不在其列。
 func TestTaskSurveyTool_ListsHypotheses(t *testing.T) {
 	graph := newGraphWithActions(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	base := time.Unix(1700000000, 0)
 	pending := explorationgraph.VerificationPending
 	refuted := explorationgraph.VerificationRefuted
@@ -116,7 +115,7 @@ func TestTaskSurveyTool_ListsHypotheses(t *testing.T) {
 // 不在其列。
 func TestTaskSurveyTool_ListsOpenLeads(t *testing.T) {
 	graph := newGraphWithActions(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	base := time.Now().Add(-30 * time.Minute)
 	lead := func(id, statement string, age time.Duration) explorationgraph.Node {
 		return explorationgraph.Node{ID: id, TaskID: "t1", Kind: core.KindObservation, SourceType: explorationgraph.SourceExecutor,
@@ -185,7 +184,7 @@ func TestDecisionPublishTool_RejectAction_AppliesStateChange(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, out.Error)
 
-	node, err := graph.GetNode(context.Background(), "a-running")
+	node, err := graph.GetNode(t.Context(), "a-running")
 	require.NoError(t, err)
 	assert.Equal(t, explorationgraph.StateRejected, *node.State)
 	assert.Equal(t, explorationgraph.SourceMonitor, node.RejectedBy())
@@ -196,7 +195,7 @@ func TestDecisionPublishTool_RejectAction_AppliesStateChange(t *testing.T) {
 // 这条线本身，被否决的动作所跟进的线索随之关闭。
 func TestDecisionPublishTool_RejectAction_ScopeSettlesThePursuedLead(t *testing.T) {
 	graph := newGraphWithActions(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	running := explorationgraph.StateRunning
 	_, err := graph.CreateNode(ctx, explorationgraph.Node{ID: "lead-1", TaskID: "t1", Kind: core.KindObservation,
 		SourceType: explorationgraph.SourceExecutor, Content: []byte(`{"category":"access","statement":"探通一条路"}`),
@@ -247,7 +246,7 @@ func TestDecisionPublishTool_RejectAction_ScopeSettlesThePursuedLead(t *testing.
 func TestDecisionPublishTool_RejectAction_SparesUserAssigned(t *testing.T) {
 	graph := newGraphWithActions(t)
 	open := explorationgraph.StateOpen
-	_, err := graph.CreateNode(context.Background(), explorationgraph.Node{
+	_, err := graph.CreateNode(t.Context(), explorationgraph.Node{
 		ID: "a-user", TaskID: "t1", Kind: core.KindAction, State: &open,
 		Content: []byte(`{"instruction":"用户指定的一步"}`), SourceType: explorationgraph.SourceUser,
 	})
@@ -260,7 +259,7 @@ func TestDecisionPublishTool_RejectAction_SparesUserAssigned(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	assert.Contains(t, out.Error, "用户指派")
-	node, err := graph.GetNode(context.Background(), "a-user")
+	node, err := graph.GetNode(t.Context(), "a-user")
 	require.NoError(t, err)
 	assert.Equal(t, explorationgraph.StateOpen, *node.State)
 }
@@ -293,7 +292,7 @@ func TestDecisionPublishTool_RejectAction_StaleGoalRefused(t *testing.T) {
 	graph := newGraphWithActions(t)
 	ctx := observedCtx(t, graph, "t1")
 	// 读过态势之后用户改写了目标（根目标版本推进）
-	require.NoError(t, graph.UpdateNodeContent(context.Background(), "obj-1", []byte(`{"description":"新目标"}`)))
+	require.NoError(t, graph.UpdateNodeContent(t.Context(), "obj-1", []byte(`{"description":"新目标"}`)))
 	tool := NewDecisionPublishTool(graph, &replanRecorder{}, "t1", nil)
 
 	out, err := tool.Execute(ctx, decisionArgs(t, Decision{
@@ -303,7 +302,7 @@ func TestDecisionPublishTool_RejectAction_StaleGoalRefused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out.Error, "task_survey")
 
-	node, err := graph.GetNode(context.Background(), "a-running")
+	node, err := graph.GetNode(t.Context(), "a-running")
 	require.NoError(t, err)
 	assert.Equal(t, explorationgraph.StateOpen, *node.State, "依据失效的否决不得生效")
 }

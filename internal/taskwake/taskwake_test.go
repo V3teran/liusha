@@ -38,7 +38,7 @@ func TestPublishSubscribeRoundTrip(t *testing.T) {
 	assert.Equal(t, KindActionAssigned, got.Kind)
 	assert.Equal(t, "a1", got.ActionID)
 	assert.False(t, got.At.IsZero(), "没给时间就记发送时刻")
-	assert.Equal(t, Channel("t1"), "liusha:task-wake:t1")
+	assert.Equal(t, "liusha:task-wake:t1", Channel("t1"))
 
 	cancel()
 	select {
@@ -89,7 +89,7 @@ func TestRedisDown(t *testing.T) {
 	mr.Close()
 
 	err = pub.Publish(t.Context(), "t1", Event{Kind: KindControl})
-	assert.ErrorContains(t, err, "taskwake: 发送 task.control 失败")
+	require.ErrorContains(t, err, "taskwake: 发送 task.control 失败")
 	_, err = src.Subscribe(t.Context(), "t1")
 	assert.ErrorContains(t, err, "订阅任务 t1 的唤醒事件失败")
 }

@@ -3,7 +3,6 @@
 package agentrun
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -17,7 +16,7 @@ func setup(t *testing.T) (*Store, string) {
 	t.Helper()
 	pool := dbtest.NewPgPool(t)
 	ts := task.NewStore(pool)
-	tk, err := ts.Create(context.Background(), task.NewParams{
+	tk, err := ts.Create(t.Context(), task.NewParams{
 		Sandbox:      "main",
 		AssignmentID: dbtest.SeedAssignment(t, pool),
 		Goal:         "test agent run",
@@ -30,7 +29,7 @@ func setup(t *testing.T) (*Store, string) {
 
 // TestStore_CreateThenComplete 验证：pending → running → completed 完整生命周期。
 func TestStore_CreateThenComplete(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	id, err := s.Create(ctx, NewParams{TaskID: taskID})
@@ -74,7 +73,7 @@ func TestStore_CreateThenComplete(t *testing.T) {
 
 // TestStore_SetError 验证：error 终态可达（运行恢复器按它计重投次数）。
 func TestStore_SetError(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 	id, err := s.Create(ctx, NewParams{TaskID: taskID})
 	if err != nil {
@@ -94,7 +93,7 @@ func TestStore_SetError(t *testing.T) {
 
 // TestStore_SetAborted 验证：aborted 终态可达。
 func TestStore_SetAborted(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 	id, err := s.Create(ctx, NewParams{TaskID: taskID})
 	if err != nil {
@@ -111,7 +110,7 @@ func TestStore_SetAborted(t *testing.T) {
 
 // TestStore_TerminalIsSticky 验证：done/error/aborted 终态后再 SetRunning 应该报错。
 func TestStore_TerminalIsSticky(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 	id, err := s.Create(ctx, NewParams{TaskID: taskID})
 	if err != nil {
@@ -129,7 +128,7 @@ func TestStore_TerminalIsSticky(t *testing.T) {
 // 同任务可有任意多个 run，但同时至多一个存活（部分唯一索引）——顺序创建、
 // 每个先落终态再建下一个。
 func TestStore_ListByTask(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	for i := 0; i < 3; i++ {
@@ -162,7 +161,7 @@ func TestStore_ListByTask(t *testing.T) {
 // 挡不住跨进程竞态——双存活 run 即双认知循环并发（双倍 LLM 账单 + 探索图
 // 双写），违例写入由数据库直接拒绝、以哨兵 ErrLiveRunExists 上抛。
 func TestCreate_OneLiveRunPerTask(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	runID, err := s.Create(ctx, NewParams{TaskID: taskID})
@@ -195,7 +194,7 @@ func TestCreate_OneLiveRunPerTask(t *testing.T) {
 // 存活心跳从开跑起算（排队可能排了很久，建行时刻不代表存活），续约只认 running：与 run 收尾
 // 并发时不把已经结束的 run 写成刚活过。
 func TestStore_Heartbeat(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	ts := task.NewStore(pool)
 	tk, err := ts.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "test agent run"})
@@ -255,7 +254,7 @@ func TestStore_Heartbeat(t *testing.T) {
 // （长操作结束、新调用开始），回收必须落空——否则一个活着的 run 会被判停摆、任务被重投，
 // 新旧两轮同时在一个任务上跑。
 func TestStore_ReclaimStale(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 	id, err := s.Create(ctx, NewParams{TaskID: taskID})
 	if err != nil {

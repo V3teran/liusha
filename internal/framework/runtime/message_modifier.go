@@ -54,17 +54,17 @@ type RetryConfig struct {
 }
 
 // DefaultRetryConfig 返回默认重试策略：
-// - 最多重试 2 次
-// - 初始退避 100ms，最大退避 2s
-// - 仅重试网络/超时错误
+//   - 最多重试 2 次
+//   - 初始退避 100ms，最大退避 2s
+//   - 只重试瞬时错误（网络、超时、限流）：判定经 llm.IsTransient，与模型调用、规划者、评估者
+//     同一个分类事实源。确定性失败重试多少次都一样——长度校验哨兵（ErrMessageTooLong）就是，
+//     重试它只是把一次明确的失败拖成三次、再白等两段退避。
 func DefaultRetryConfig() RetryConfig {
 	return RetryConfig{
 		MaxAttempts:    2,
 		InitialBackoff: 100 * time.Millisecond,
 		MaxBackoff:     2 * time.Second,
-		ShouldRetry: func(err error) bool {
-			return err != nil
-		},
+		ShouldRetry:    llm.IsTransient,
 	}
 }
 

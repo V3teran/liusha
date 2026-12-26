@@ -1,7 +1,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -119,7 +118,7 @@ func TestTypedLeadFieldsRoundTrip(t *testing.T) {
 // 线索与关闭批注是节点上的类型化字段：经存储写回读回不丢，也不再躺在无类型的扩展字段里。
 func TestLeadFieldsSurviveStorage(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	lead := factLead("l1")
 	lead.LeadClosed = &LeadClosure{Kind: ClosureBlocked, Reason: "受阻"}
 	seedNode(t, store, lead)
@@ -170,17 +169,19 @@ func TestDeriveLeads_OutcomeFollowsStopReason(t *testing.T) {
 	}{
 		{name: "没有动作跟进：待深挖", wantPending: true, check: untouched},
 		{name: "open 跟进：在办", state: stateOf(StateOpen), check: func(t *testing.T, lead Lead) {
+			t.Helper()
 			assert.True(t, lead.InFlight)
 		}},
 		{name: "running 跟进：在办", state: stateOf(StateRunning), check: func(t *testing.T, lead Lead) {
+			t.Helper()
 			assert.True(t, lead.InFlight)
 		}},
 		{name: "completed 且报出了主张：有结论", state: stateOf(StateCompleted), observations: []Node{claim},
 			wantClosure: ClosureConcluded},
 		{name: "completed 且留下了新事实：推进了，仍待深挖", state: stateOf(StateCompleted), observations: []Node{fact},
-			wantPending: true, check: func(t *testing.T, lead Lead) { assert.Equal(t, 1, lead.Progressed) }},
+			wantPending: true, check: func(t *testing.T, lead Lead) { t.Helper(); assert.Equal(t, 1, lead.Progressed) }},
 		{name: "completed 且留下了新线索：推进了，仍待深挖", state: stateOf(StateCompleted), observations: []Node{sideLead},
-			wantPending: true, check: func(t *testing.T, lead Lead) { assert.Equal(t, 1, lead.Progressed) }},
+			wantPending: true, check: func(t *testing.T, lead Lead) { t.Helper(); assert.Equal(t, 1, lead.Progressed) }},
 		{name: "completed 且只留下杂记：干涸", state: stateOf(StateCompleted), observations: []Node{note},
 			wantClosure: ClosureDry},
 		{name: "completed 且什么观察都没有：干涸", state: stateOf(StateCompleted), wantClosure: ClosureDry},
@@ -189,23 +190,27 @@ func TestDeriveLeads_OutcomeFollowsStopReason(t *testing.T) {
 			wantClosure: ClosureDry},
 		{name: "exhausted：没做完，重新待深挖", state: stateOf(StateExhausted), wantPending: true,
 			check: func(t *testing.T, lead Lead) {
+				t.Helper()
 				assert.Equal(t, 1, lead.Truncated)
 				assert.Equal(t, 1, lead.TruncationStreak)
 				assert.Zero(t, lead.Faults)
 			}},
 		{name: "failed：故障，重新待深挖", state: stateOf(StateFailed), wantPending: true,
 			check: func(t *testing.T, lead Lead) {
+				t.Helper()
 				assert.Equal(t, 1, lead.Faults)
 				assert.Zero(t, lead.Truncated)
 			}},
 		{name: "aborted：收回，什么都不计", state: stateOf(StateAborted), wantPending: true, check: untouched},
 		{name: "rejected 只否决这一步：带着理由重新待深挖", state: stateOf(StateRejected), scope: RejectStep,
 			wantPending: true, check: func(t *testing.T, lead Lead) {
+				t.Helper()
 				assert.Equal(t, 1, lead.Vetoes)
 				assert.Equal(t, "重复：已在动作甲里做过", lead.LastVetoReason)
 			}},
 		{name: "rejected 连线索一起：关闭", state: stateOf(StateRejected), scope: RejectLead,
 			wantClosure: ClosureVetoed, check: func(t *testing.T, lead Lead) {
+				t.Helper()
 				require.NotNil(t, lead.Closure)
 				assert.Equal(t, "偏离目标：对象不在任务范围内", lead.Closure.Reason)
 			}},
@@ -360,7 +365,7 @@ func TestDeriveLeads_ClosureKeepsTheEarliestReason(t *testing.T) {
 
 // 在办动作跟进的线索不在待跟进清单里，已关闭的单列；跟进完什么都没留下的线索已干涸。
 func TestStore_OpenLeads_SplitByStanding(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := revisionFixture(t)
 	leads, err := store.OpenLeads(ctx, revTask)
 	require.NoError(t, err)
@@ -388,7 +393,7 @@ func TestStore_OpenLeads_SplitByStanding(t *testing.T) {
 
 // PursuedLeads 只返回这个动作认领的线索，别的动作认领的不在其列。
 func TestStore_PursuedLeads_OnlyOwnClaims(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	seedLead(t, store, "claimed")
 	seedLead(t, store, "other")
@@ -410,7 +415,7 @@ func TestStore_PursuedLeads_OnlyOwnClaims(t *testing.T) {
 
 // 认领落 pursues 边：线索由在办动作跟进，退出待深挖清单。
 func TestRevisePlan_ClaimCreatesPursuesEdge(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := revisionFixture(t)
 	seedLead(t, store, "lead-1")
 
@@ -429,7 +434,7 @@ func TestRevisePlan_ClaimCreatesPursuesEdge(t *testing.T) {
 }
 
 func TestRevisePlan_PursuitRejectsStaleReferences(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := revisionFixture(t)
 	seedLead(t, store, "busy")
 	seedLead(t, store, "shut")
@@ -468,7 +473,7 @@ func TestRevisePlan_PursuitRejectsStaleReferences(t *testing.T) {
 // 关闭线索：类别与理由批注在线索上，它退出待跟进、进入已关闭；线索信号与节点来源不受
 // 影响。同一条线索在一次修订里出现两次只关一次。
 func TestRevisePlan_ClosesLead(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := revisionFixture(t)
 	seedLead(t, store, "lead-1")
 	seedLead(t, store, "lead-2")
@@ -501,7 +506,7 @@ func TestRevisePlan_ClosesLead(t *testing.T) {
 // 关闭的引用失效（不是待深挖的线索）、类别不是规划者可判定的、或没给理由：剔除该条并
 // 报告，不在线索上留批注，线索照常待深挖。
 func TestRevisePlan_ClosingRejectsStaleAndMalformed(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := revisionFixture(t)
 	seedLead(t, store, "busy")
 	seedLead(t, store, "reasonless")
@@ -537,7 +542,7 @@ func TestRevisePlan_ClosingRejectsStaleAndMalformed(t *testing.T) {
 // 既不跟进也不关闭线索的修订不加载线索快照：不碰线索的常规规划零额外开销。
 func TestRevisePlan_WithoutLeadReferencesAddsActions(t *testing.T) {
 	store := revisionFixture(t)
-	report, err := store.RevisePlan(context.Background(), revTask, PlanRevision{
+	report, err := store.RevisePlan(t.Context(), revTask, PlanRevision{
 		Basis:        basisOf(t, store),
 		AddedActions: []ActionDraft{{Node: plannedAction("act-3", StateOpen)}},
 	})

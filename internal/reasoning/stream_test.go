@@ -7,11 +7,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/V3teran/liusha/internal/conversation"
+	"github.com/V3teran/liusha/internal/convstream"
 	"github.com/V3teran/liusha/internal/framework/runtime"
 )
 
@@ -30,6 +34,13 @@ func (f *fakePub) PublishDelta(_ context.Context, _, agent, round, channel, text
 	defer f.mu.Unlock()
 	f.deltas = append(f.deltas, struct{ agent, round, channel, text string }{agent, round, channel, text})
 	return nil
+}
+
+// publishedDeltas 是到目前为止发出的增量帧。
+func (f *fakePub) publishedDeltas() []struct{ agent, round, channel, text string } {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.deltas)
 }
 
 func (f *fakePub) Publish(_ context.Context, _ string, payload []byte) error {
@@ -91,6 +102,63 @@ func TestStream_FlushCoalescesPerAgent(t *testing.T) {
 	s.Close()
 }
 
+// 合批窗口（出厂 150 毫秒）：窗口之内增量攒着不发——不逐 token 发；窗口一到，同 agent 的增量
+// 合并成帧发出（思考一帧、正文一帧）；没有新增量的窗口不发空帧。
+func TestStream_DeltasGoOutAtTheEndOfEachFlushWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, pub, _ := newTestStream("c1")
+		tap := s.TapFor("executor")
+		tap.ThinkingDelta(context.Background(), "想") //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
+		tap.TextDelta(context.Background(), "探")     //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
+		synctest.Sleep(flushInterval - time.Millisecond)
+		assert.Empty(t, pub.publishedDeltas(), "窗口之内不逐 token 发")
+
+		tap.TextDelta(context.Background(), "测") //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
+		synctest.Sleep(time.Millisecond)
+		frames := pub.publishedDeltas()
+		require.Len(t, frames, 2, "窗口一到就发")
+		assert.Equal(t, convstream.ChannelThinking, frames[0].channel)
+		assert.Equal(t, "想", frames[0].text)
+		assert.Equal(t, convstream.ChannelText, frames[1].channel)
+		assert.Equal(t, "探测", frames[1].text, "窗口内同通道的增量合并成一帧")
+
+		synctest.Sleep(10 * flushInterval)
+		assert.Len(t, pub.publishedDeltas(), 2, "没有新增量就不发空帧")
+		s.Close()
+	})
+}
+
+func TestRoundCarriesOnlyRecordedOutputCheck(t *testing.T) {
+	s, _, w := newTestStream("c1")
+	defer s.Close()
+	tap := s.TapFor("member")
+	for i, check := range []runtime.OutputCheckResult{runtime.OutputPassed, runtime.OutputFailed, ""} {
+		tap.Done(t.Context(), RoundOf(&runtime.ReActResult{FinalAnswer: "说明", OutputCheck: check}))
+		var fields map[string]any
+		if err := json.Unmarshal(w.metas[i], &fields); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := fields["output_check"].(string)
+		if got != string(check) || ok != (check != "") {
+			t.Fatalf("检查记录 %q 被写成 %v", check, fields)
+		}
+	}
+}
+
+func TestRoundRecordsSuspensionWithoutImplyingApproval(t *testing.T) {
+	s, _, w := newTestStream("c1")
+	defer s.Close()
+	tap := s.TapFor("member")
+	tap.Done(t.Context(), RoundOf(&runtime.ReActResult{Status: runtime.ReActStatusSuspended}))
+	var meta map[string]any
+	if err := json.Unmarshal(w.metas[0], &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta["suspended"] != true || meta["output_check"] != nil {
+		t.Fatalf("挂起不表示输出已验收: %v", meta)
+	}
+}
+
 // Done：先冲刷待发增量，再落 kind=event + metadata{kind:reasoning,agent_name}
 // 终态消息并广播；之后该 agent 的新增量进入新一轮。
 func TestStream_DoneFlushesAndPersists(t *testing.T) {
@@ -98,7 +166,7 @@ func TestStream_DoneFlushesAndPersists(t *testing.T) {
 	tap := s.TapFor("executor")
 
 	tap.TextDelta(t.Context(), "思考片段")
-	tap.Done(context.Background(), Round{Summary: "本轮结论", Thinking: "思考终稿", InTokens: 120, OutTokens: 80, LatencyMs: 2500})
+	tap.Done(t.Context(), Round{Summary: "本轮结论", Thinking: "思考终稿", InTokens: 120, OutTokens: 80, LatencyMs: 2500})
 
 	if len(pub.deltas) != 1 || pub.deltas[0].text != "思考片段" {
 		t.Fatalf("Done 应先冲刷待发增量, got %+v", pub.deltas)
@@ -138,7 +206,7 @@ func TestStream_DisabledWhenNoConversation(t *testing.T) {
 	s, pub, w := newTestStream("")
 	tap := s.TapFor("executor")
 	tap.TextDelta(t.Context(), "x")
-	tap.Done(context.Background(), Round{Summary: "y"})
+	tap.Done(t.Context(), Round{Summary: "y"})
 	s.flush()
 	s.Close()
 	if len(pub.deltas) != 0 || len(pub.payloads) != 0 || len(w.appended) != 0 {
@@ -164,7 +232,7 @@ func TestStream_SummaryTruncated(t *testing.T) {
 	for i := range long {
 		long[i] = '字'
 	}
-	s.TapFor("planner").Done(context.Background(), Round{Summary: string(long)})
+	s.TapFor("planner").Done(t.Context(), Round{Summary: string(long)})
 	got := []rune(w.appended[0].Content)
 	if len(got) > maxSummaryRunes+10 {
 		t.Fatalf("终稿应截断, got %d runes", len(got))
@@ -217,7 +285,7 @@ func TestStream_DualChannelThinkingAndText(t *testing.T) {
 		t.Fatalf("text 帧 = %+v", pub.deltas[1])
 	}
 
-	tap.Done(context.Background(), Round{Summary: "结论", Thinking: "完整思考"})
+	tap.Done(t.Context(), Round{Summary: "结论", Thinking: "完整思考"})
 	var meta struct {
 		Kind      string `json:"kind"`
 		AgentName string `json:"agent_name"`
@@ -234,10 +302,10 @@ func TestStream_DualChannelThinkingAndText(t *testing.T) {
 
 // 轮次标识：BeginRound 给 ctx 一个新标识，RoundID 在轮外为空。
 func TestBeginRound(t *testing.T) {
-	if RoundID(context.Background()) != "" {
+	if RoundID(t.Context()) != "" {
 		t.Fatal("轮外不应有标识")
 	}
-	a, b := BeginRound(context.Background()), BeginRound(context.Background())
+	a, b := BeginRound(t.Context()), BeginRound(t.Context())
 	if RoundID(a) == "" || RoundID(a) == RoundID(b) {
 		t.Fatalf("每一轮一个新标识, a=%q b=%q", RoundID(a), RoundID(b))
 	}
@@ -252,9 +320,9 @@ func TestBeginRound(t *testing.T) {
 // 不在任何一轮里（ctx 没经 BeginRound）就不写这个键。
 func TestStream_DoneCarriesRoundID(t *testing.T) {
 	s, _, w := newTestStream("c1")
-	ctx := BeginRound(context.Background())
+	ctx := BeginRound(t.Context())
 	s.TapFor("executor").Done(ctx, Round{Summary: "结论"})
-	s.TapFor("executor").Done(context.Background(), Round{Summary: "不在轮里"})
+	s.TapFor("executor").Done(t.Context(), Round{Summary: "不在轮里"})
 
 	var first, second map[string]any
 	if err := json.Unmarshal(w.metas[0], &first); err != nil {
@@ -276,9 +344,9 @@ func TestStream_DoneCarriesRoundID(t *testing.T) {
 // 它说的是哪一件事，点一下到图上的那个节点。结论对着整张图的轮（规划、巡查）没有归属，不写这个键。
 func TestStream_DoneCarriesSubject(t *testing.T) {
 	s, _, w := newTestStream("c1")
-	s.TapFor("executor").Done(context.Background(), Round{Summary: "结论",
+	s.TapFor("executor").Done(t.Context(), Round{Summary: "结论",
 		Subject: &Subject{Kind: "action", ID: "a1", Title: "核对订单导出与页面统计是否一致"}})
-	s.TapFor("planner").Done(context.Background(), Round{Summary: "规划"})
+	s.TapFor("planner").Done(t.Context(), Round{Summary: "规划"})
 
 	var first, second map[string]any
 	if err := json.Unmarshal(w.metas[0], &first); err != nil {
@@ -317,7 +385,7 @@ func TestStream_FinalWriteHasOwnDeadline(t *testing.T) {
 	s := NewStream(pub, w, "c1", zerolog.Nop())
 	s.Close()
 
-	s.TapFor("executor").Done(context.Background(), Round{Summary: "结论"})
+	s.TapFor("executor").Done(t.Context(), Round{Summary: "结论"})
 
 	if w.ctxErr != nil {
 		t.Fatalf("终稿落库的 ctx 不应已结束: %v", w.ctxErr)
@@ -367,7 +435,7 @@ func TestStream_FinalNeverOvertakesInFlightDeltas(t *testing.T) {
 	pub := &gatedPub{entered: make(chan struct{}), gate: make(chan struct{})}
 	s := &Stream{
 		pub: pub, writer: &fakeWriter{}, conversationID: "c1", logger: zerolog.Nop(),
-		pending: map[laneID]*laneBuffer{}, ctx: context.Background(),
+		pending: map[laneID]*laneBuffer{}, ctx: t.Context(),
 	}
 	tap := s.TapFor("executor")
 	tap.TextDelta(t.Context(), "半句")
@@ -377,7 +445,7 @@ func TestStream_FinalNeverOvertakesInFlightDeltas(t *testing.T) {
 	<-pub.entered // 冲刷已取走增量，阻塞在广播里
 
 	done := make(chan struct{})
-	go func() { tap.Done(context.Background(), Round{Summary: "结论"}); close(done) }()
+	go func() { tap.Done(t.Context(), Round{Summary: "结论"}); close(done) }()
 	// 给终态一个抢跑的机会：没有排在增量之后的话，它会在这段时间里发出
 	deadline := time.After(200 * time.Millisecond)
 	for !pub.published("final") {
@@ -401,7 +469,7 @@ func TestStream_FinalNeverOvertakesInFlightDeltas(t *testing.T) {
 // agent 的待发增量（保序）。既没写正文也没有思考的一步不落——它的工具照样带步标识。
 func TestStream_StepPersistsBeforeItsTools(t *testing.T) {
 	s, pub, w := newTestStream("c1")
-	ctx := BeginRound(context.Background())
+	ctx := BeginRound(t.Context())
 	tap := s.TapFor("executor")
 	tap.TextDelta(ctx, "先看两处")
 	tap.Step(ctx, runtime.Step{ID: "step-1", Text: "先看两处", Thinking: "要确认入口"})

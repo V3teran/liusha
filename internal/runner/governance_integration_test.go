@@ -3,7 +3,6 @@
 package runner
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -23,7 +22,7 @@ import (
 // 无场景的任务只用对全部任务生效的规则；场景之后被停用，规则对已建任务照常适用（任务看的是建
 // 任务时的快照）。停用的规则对谁都不适用。
 func TestApprovalRuleSource_AppliesByTaskScenarioSnapshot(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	mr := miniredis.RunT(t)
 	cfg := configstore.New(pool, cachestore.New(redis.NewClient(&redis.Options{Addr: mr.Addr()}), 0), configstore.ToolCatalogFrom(nil))

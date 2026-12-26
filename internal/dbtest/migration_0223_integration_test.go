@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -13,7 +12,7 @@ const migration0223 uint = 223
 // monitor）；任务收口的中止（原因「任务已完成」「任务已终止」或空）保持 aborted；自定义
 // 监察章程里的旧决策名改写。
 func TestMigration0223_RejectedActions(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0223)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

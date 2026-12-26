@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0261 uint = 261
 // 迁移 0261：探索图的关系收敛为五种。serves（动作或线索「推进」某个派生目标）连同已有的边
 // 一起去掉；attaches 更名 covers，存量的边跟着改名，一条不丢；约束不再接受这两个旧取值。
 func TestMigration0261_ExplorationRelationsConverge(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0261)
 	exec := func(sql string, args ...any) {
 		t.Helper()

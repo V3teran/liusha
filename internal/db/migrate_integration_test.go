@@ -3,7 +3,6 @@
 package db
 
 import (
-	"context"
 	"io/fs"
 	"sort"
 	"strconv"
@@ -40,7 +39,7 @@ func currentVersion(t *testing.T, conn *pgx.Conn) (uint, bool) {
 	t.Helper()
 	var v int64
 	var dirty bool
-	if err := conn.QueryRow(context.Background(), `SELECT version, dirty FROM schema_migrations`).Scan(&v, &dirty); err != nil {
+	if err := conn.QueryRow(t.Context(), `SELECT version, dirty FROM schema_migrations`).Scan(&v, &dirty); err != nil {
 		t.Fatalf("读 schema_migrations: %v", err)
 	}
 	return uint(v), dirty
@@ -48,7 +47,7 @@ func currentVersion(t *testing.T, conn *pgx.Conn) (uint, bool) {
 
 // 空库：迁移到最新版本，重复执行是空操作。
 func TestMigrate_EmptyDatabase(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dsn := startPostgres(t)
 	if err := Migrate(ctx, dsn, zerolog.Nop()); err != nil {
 		t.Fatalf("首次迁移: %v", err)
@@ -71,7 +70,7 @@ func TestMigrate_EmptyDatabase(t *testing.T) {
 // 存量库：此前由 golang-migrate 命令行工具（postgres 驱动）迁移到倒数第二个版本，
 // 版本表格式与其一致；内置迁移器应只补跑最后一个版本。
 func TestMigrate_ContinuesFromCommandLineTool(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dsn := startPostgres(t)
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
@@ -108,7 +107,7 @@ func TestMigrate_ContinuesFromCommandLineTool(t *testing.T) {
 
 // 上次迁移中途失败（dirty）：拒绝执行并说明原因，不在半成品结构上继续。
 func TestMigrate_RefusesDirtyDatabase(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dsn := startPostgres(t)
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {

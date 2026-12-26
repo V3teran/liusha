@@ -30,7 +30,7 @@ func mkAssignment(t *testing.T, s *Store, ctx context.Context) Assignment {
 
 func TestCreateAndGetByID(t *testing.T) {
 	asg, _ := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	a := mkAssignment(t, asg, ctx)
 	got, err := asg.GetByID(ctx, a.ID)
@@ -47,7 +47,7 @@ func TestCreateAndGetByID(t *testing.T) {
 
 func TestDeriveStatus(t *testing.T) {
 	asgs, tasks := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	a := mkAssignment(t, asgs, ctx)
 
@@ -64,13 +64,13 @@ func TestDeriveStatus(t *testing.T) {
 	}
 
 	// 全 completed → completed
-	if err := tasks.CompleteOnBudget(ctx, t1.ID); err != nil {
+	if _, err := tasks.Finish(ctx, t1.ID, task.FinishParams{Ending: task.EndingBudget}); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := asgs.DeriveStatus(ctx, a.ID); st != StatusRunning {
 		t.Fatalf("仍有 active 应保持 running, got %s", st)
 	}
-	if err := tasks.CompleteOnBudget(ctx, t2.ID); err != nil {
+	if _, err := tasks.Finish(ctx, t2.ID, task.FinishParams{Ending: task.EndingBudget}); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := asgs.DeriveStatus(ctx, a.ID); st != StatusCompleted {
@@ -80,7 +80,7 @@ func TestDeriveStatus(t *testing.T) {
 
 func TestSourceValidation(t *testing.T) {
 	asg, _ := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if _, err := asg.Create(ctx, NewParams{Source: "bogus", Title: "x"}); err == nil {
 		t.Fatal("非法 source 应报错")

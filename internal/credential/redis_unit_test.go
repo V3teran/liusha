@@ -1,7 +1,6 @@
 package credential
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -47,7 +46,7 @@ func TestSessionIdentityNaming(t *testing.T) {
 // 首次写入打点、更新保留原录入时间、anonymous 防御性跳过。
 func TestSaveIdentitiesUpsertAndStamping(t *testing.T) {
 	p, _ := newTestProvider(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	first := Identity{Username: "admin", Credentials: []Credential{{Type: TypeHeaders, Key: "Cookie", Value: "abc"}}}
 	if err := p.SaveIdentities(ctx, "h.com:8080", []Identity{first}); err != nil {
@@ -90,7 +89,7 @@ func TestSaveIdentitiesUpsertAndStamping(t *testing.T) {
 // 变体落到同一 field（唯一性不变式），不拆成两个身份。
 func TestSaveIdentities_NameNormalization(t *testing.T) {
 	p, _ := newTestProvider(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if err := p.SaveIdentities(ctx, "n.com", []Identity{{Username: "  Admin  "}}); err != nil {
 		t.Fatalf("save: %v", err)
@@ -108,7 +107,7 @@ func TestSaveIdentities_NameNormalization(t *testing.T) {
 // 整 host 清空全部。
 func TestDeletePaths(t *testing.T) {
 	p, _ := newTestProvider(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := p.SaveIdentities(ctx, "t.com", []Identity{
 		{Username: "admin"}, {Username: "user"},
 		{Username: SessionIdentityName("t1")}, {Username: SessionIdentityName("t2")},
@@ -130,7 +129,7 @@ func TestDeletePaths(t *testing.T) {
 // 按身份名分类计数、非 hash 键（历史借名残留）与空 hash 不上枚举。
 func TestListHostsClassification(t *testing.T) {
 	p, mr := newTestProvider(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := p.SaveIdentities(ctx, "a.com", []Identity{
 		{Username: "admin"}, {Username: SessionIdentityName("t1")},
 	}); err != nil {

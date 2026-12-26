@@ -209,25 +209,23 @@ func ApprovalMetaFields(approvalID, requestedBy, nodeID, ruleCode, ruleName stri
 
 // TaskStatusMeta 构造时间线任务状态节点的 metadata（单一契约源，五处迁移写者共用）：
 //
-//	{kind:"task_status", status:..., 其余字段按迁移可选（ending/rounds/findings/outstanding/
-//	 reason——completed 与 aborted 携任务的结束原因 ending 与报告、failed 携出错原因）}
-//
-// 负值哨兵（调用方读依赖失败时的 -1 缺省）与零值一并省略——wire 上不出现
-// "无意义字段"。前端按 kind=task_status 渲染系统状态卡。
+// 终态以 task_id / ending_id 绑定独立结束记录。遗留数与事项异议数的 0、收尾异议的空串
+// 都是已知结论，不能按未知省略；其它字段照旧省略零值和读依赖失败的负值哨兵。
 func TaskStatusMeta(status string, fields map[string]any) json.RawMessage {
 	m := map[string]any{"kind": "task_status", "status": status}
 	for k, v := range fields {
+		keepZero := k == "outstanding" || k == "disputed_count"
 		switch t := v.(type) {
 		case string:
-			if t != "" {
+			if t != "" || k == "wrap_up_objection" {
 				m[k] = t
 			}
 		case int:
-			if t > 0 {
+			if t > 0 || t == 0 && keepZero {
 				m[k] = t
 			}
 		case int64:
-			if t > 0 {
+			if t > 0 || t == 0 && keepZero {
 				m[k] = t
 			}
 		default:

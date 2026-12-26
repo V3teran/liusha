@@ -51,7 +51,7 @@ func TestChain_FailsOverInOrder(t *testing.T) {
 	b, bCalls := fakeService(t, "b", badKey)
 	c, cCalls := fakeService(t, "c", ok)
 	chain := newChain(a, b, c)
-	p, err := chain.Search(context.Background(), "q", 1)
+	p, err := chain.Search(t.Context(), "q", 1)
 	if err != nil || len(p.Results) != 1 {
 		t.Fatalf("前两个不行时应由第三个给出结果：p=%v err=%v", p, err)
 	}
@@ -60,7 +60,7 @@ func TestChain_FailsOverInOrder(t *testing.T) {
 	}
 
 	// 冷却：下一次（换个查询，不走缓存）先跳过刚失败的两个，直接由第三个回答
-	if _, err := chain.Search(context.Background(), "q2", 1); err != nil {
+	if _, err := chain.Search(t.Context(), "q2", 1); err != nil {
 		t.Fatal(err)
 	}
 	if aCalls.Load() != 1 || bCalls.Load() != 1 || cCalls.Load() != 2 {
@@ -75,11 +75,11 @@ func TestChain_PagesFromCache(t *testing.T) {
 	pages := NewPages()
 	chain := NewChain(TargetWeb, []Service{a}, NewHealth(), pages)
 
-	p1, err := chain.Search(context.Background(), " q  词 ", 1)
+	p1, err := chain.Search(t.Context(), " q  词 ", 1)
 	if err != nil || len(p1.Results) != PageSize || !p1.HasMore || p1.Fetched != BatchSize || p1.Cached {
 		t.Fatalf("第一页：%+v %v", p1, err)
 	}
-	p2, err := chain.Search(context.Background(), "q 词", 2)
+	p2, err := chain.Search(t.Context(), "q 词", 2)
 	if err != nil || len(p2.Results) != BatchSize-PageSize || p2.HasMore || !p2.Cached || p2.Results[0].URL != "https://ok.test/11" {
 		t.Fatalf("第二页取自缓存（只差空白的查询是同一个）：%+v %v", p2, err)
 	}
@@ -87,18 +87,18 @@ func TestChain_PagesFromCache(t *testing.T) {
 		t.Fatalf("翻页不应再请求服务，调用 %d 次", calls.Load())
 	}
 	var out *ErrPageOutOfRange
-	if _, err := chain.Search(context.Background(), "q 词", 3); !errors.As(err, &out) || out.Pages != 2 {
+	if _, err := chain.Search(t.Context(), "q 词", 3); !errors.As(err, &out) || out.Pages != 2 {
 		t.Fatalf("超出这一批应说清共几页：%v", err)
 	}
 
 	code := NewChain(TargetCode, []Service{a}, NewHealth(), pages)
-	if _, err := code.Search(context.Background(), "q 词", 1); err != nil || calls.Load() != 2 {
+	if _, err := code.Search(t.Context(), "q 词", 1); err != nil || calls.Load() != 2 {
 		t.Fatalf("检索代码的缓存与网页分开：%v 调用 %d 次", err, calls.Load())
 	}
 
 	// 过期之后重新请求
 	pages.now = func() time.Time { return time.Now().Add(pagesTTL + time.Second) }
-	if _, err := chain.Search(context.Background(), "q 词", 1); err != nil || calls.Load() != 3 {
+	if _, err := chain.Search(t.Context(), "q 词", 1); err != nil || calls.Load() != 3 {
 		t.Fatalf("缓存过期后应重新请求：%v 调用 %d 次", err, calls.Load())
 	}
 }
@@ -107,7 +107,7 @@ func TestChain_PagesFromCache(t *testing.T) {
 func TestChain_EmptyIsAnAnswer(t *testing.T) {
 	a, _ := fakeService(t, "a", empty)
 	b, bCalls := fakeService(t, "b", ok)
-	p, err := newChain(a, b).Search(context.Background(), "q", 1)
+	p, err := newChain(a, b).Search(t.Context(), "q", 1)
 	if err != nil || len(p.Results) != 0 || p.HasMore || bCalls.Load() != 0 {
 		t.Fatalf("p=%+v err=%v b 调用=%d", p, err, bCalls.Load())
 	}
@@ -116,7 +116,7 @@ func TestChain_EmptyIsAnAnswer(t *testing.T) {
 func TestChain_Exhausted(t *testing.T) {
 	a, _ := fakeService(t, "a", limited)
 	b, _ := fakeService(t, "b", badKey)
-	_, err := newChain(a, b).Search(context.Background(), "q", 1)
+	_, err := newChain(a, b).Search(t.Context(), "q", 1)
 	var ex *Exhausted
 	if !errors.As(err, &ex) || len(ex.Attempts) != 2 || !strings.Contains(ex.Advice(), "稍后再试") {
 		t.Fatalf("得 %v", err)
@@ -124,7 +124,7 @@ func TestChain_Exhausted(t *testing.T) {
 
 	// 全部是接入有误：重试无用
 	c, _ := fakeService(t, "c", badKey)
-	_, err = newChain(c).Search(context.Background(), "q", 1)
+	_, err = newChain(c).Search(t.Context(), "q", 1)
 	if !errors.As(err, &ex) || !strings.Contains(ex.Advice(), "重试无用") {
 		t.Fatalf("全部接入有误时应说明重试无用：%v", err)
 	}
@@ -141,11 +141,11 @@ func TestChain_FailureNotCached(t *testing.T) {
 		limited(w)
 	})
 	chain := newChain(a)
-	if _, err := chain.Search(context.Background(), "q", 1); err == nil {
+	if _, err := chain.Search(t.Context(), "q", 1); err == nil {
 		t.Fatal("前置：第一次应失败")
 	}
 	healthy.Store(true)
-	if p, err := chain.Search(context.Background(), "q", 1); err != nil || len(p.Results) != 1 || calls.Load() != 2 {
+	if p, err := chain.Search(t.Context(), "q", 1); err != nil || len(p.Results) != 1 || calls.Load() != 2 {
 		t.Fatalf("失败不进缓存、唯一的服务在冷却期也照试：p=%+v err=%v 调用=%d", p, err, calls.Load())
 	}
 }
@@ -159,18 +159,18 @@ func TestChain_QueryRefusedFailsOverWithoutCooldown(t *testing.T) {
 	b, _ := fakeService(t, "b", ok)
 	h := NewHealth()
 	chain := NewChain(TargetWeb, []Service{a, b}, h, NewPages())
-	if p, err := chain.Search(context.Background(), "q", 1); err != nil || len(p.Results) != 1 {
+	if p, err := chain.Search(t.Context(), "q", 1); err != nil || len(p.Results) != 1 {
 		t.Fatalf("第一个没接受查询，应由第二个给出结果：p=%v err=%v", p, err)
 	}
 	if h.cooling(a) {
 		t.Fatal("查询没被接受不应让服务进入冷却")
 	}
-	_, _ = chain.Search(context.Background(), "q2", 1)
+	_, _ = chain.Search(t.Context(), "q2", 1)
 	if aCalls.Load() != 2 {
 		t.Fatalf("下一次检索应照样先试第一个服务，调用 %d 次", aCalls.Load())
 	}
 
-	_, err := newChain(a).Search(context.Background(), "q3", 1)
+	_, err := newChain(a).Search(t.Context(), "q3", 1)
 	var ex *Exhausted
 	if !errors.As(err, &ex) || !strings.Contains(err.Error(), "Query is too long.") || !strings.Contains(ex.Advice(), "更短、更简单") {
 		t.Fatalf("原因应带上服务给的说明，下一步提示改查询：%v", err)
@@ -217,7 +217,7 @@ func TestHealth_Durations(t *testing.T) {
 // 调用方取消：原样交回 ctx 的错误，不当成服务故障、不登记冷却。
 func TestChain_ContextCanceled(t *testing.T) {
 	a, _ := fakeService(t, "a", ok)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	h := NewHealth()
 	_, err := NewChain(TargetWeb, []Service{a}, h, NewPages()).Search(ctx, "q", 1)

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/V3teran/liusha/internal/agentbase"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/constraint"
+	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/framework/llm"
@@ -61,13 +63,17 @@ type Engine struct {
 	// 工厂构建并已包装进共享拦截链），Plan 时按白名单注册进 ReAct，不再经 toolWrap。
 	extraTools []registry.Tool
 
+	// 工具超时后仍可能迟到返回，访问本次运行的检索记录都持这把锁。
+	knowledgeMu sync.Mutex
 	// knowledgeQueries 是本次运行发出过的知识库查询（去重，按发出顺序）：每轮规划是一次新的推理，
-	// 看不到前几轮检索过什么，由引擎记下写进状态摘要。Engine 由单个 planner goroutine 串行使用。
+	// 看不到前几轮检索过什么，由引擎记下写进状态摘要。
 	knowledgeQueries []string
 
 	// searchedKnowledge 是本次运行的知识库检索结果里出现过的知识编号（K…，见 queryRecorder）：动作上
 	// 声明用到的知识只认它们——模型照抄检索结果里的编号才作数，凭记忆写的不算。
 	searchedKnowledge map[string]bool
+	// 引用原文只来自结构化命中，不参与是否记采用的判断。
+	knowledgeSnapshots map[string]*corpus.CitationSnapshot
 
 	// toolWrap 是共享拦截链包装器（coordinator 注入 reg.WrapTool；nil=不包装），只包装
 	// 引擎自有的图读工具——它们与 executor 工具同一执行面，遥测/时间线无盲区。
@@ -372,8 +378,9 @@ type PlanOutcome struct {
 // Adoption 是一个动作对一条知识的采用：这个动作的做法出自它。规划者在提案上声明、引擎按本次
 // 运行检索到的编号核对，动作落图后由装配处注入的记录器记进知识库（见 AgentConfig.RecordAdoption）。
 type Adoption struct {
-	ActionID  string // 动作节点的编号
-	EntryCode string // 知识的永久编号（K…）
+	ActionID  string                   // 动作节点的编号
+	EntryCode string                   // 知识的永久编号（K…）
+	Snapshot  *corpus.CitationSnapshot // 仅用于引用留档，不进入动作草稿
 }
 
 // planTools 按 function_tools 白名单列出本次规划要注册的工具。共享拦截链只包装
@@ -410,6 +417,8 @@ const knowledgeSearchTool = "corpus_search"
 var knowledgeRef = regexp.MustCompile(`^K[1-9][0-9]*$`)
 
 func (e *Engine) recordKnowledgeQuery(q string) {
+	e.knowledgeMu.Lock()
+	defer e.knowledgeMu.Unlock()
 	q = strings.TrimSpace(q)
 	if q == "" || slices.Contains(e.knowledgeQueries, q) {
 		return
@@ -421,7 +430,7 @@ func (e *Engine) recordKnowledgeQuery(q string) {
 type queryRecorder struct {
 	registry.Tool
 	record func(query string)
-	saw    func(output string)
+	saw    func(string, []corpus.Hit)
 }
 
 func (r *queryRecorder) Execute(ctx context.Context, args json.RawMessage) (registry.ToolResult, error) {
@@ -431,21 +440,44 @@ func (r *queryRecorder) Execute(ctx context.Context, args json.RawMessage) (regi
 	if json.Unmarshal(args, &a) == nil {
 		r.record(a.Query)
 	}
+	var hits []corpus.Hit
+	ctx = corpus.WithSearchHits(ctx, func(result []corpus.Hit) { hits = result })
 	out, err := r.Tool.Execute(ctx, args)
-	r.saw(out.Output)
+	if err != nil || out.Error != "" || out.Output == "" || len(out.Suspend) != 0 || ctx.Err() != nil {
+		hits = nil
+	}
+	r.saw(out.Output, hits)
 	return out, err
 }
 
-// knowledgeCode 是检索结果里知识编号的写法（每条结果的标题行：`## [K12] 标题`）。
 var knowledgeCode = regexp.MustCompile(`\[K([1-9][0-9]*)\]`)
 
-// recordSearchedKnowledge 从检索结果里记下出现过的知识编号。
-func (e *Engine) recordSearchedKnowledge(output string) {
+func (e *Engine) recordSearchedKnowledge(output string, hits []corpus.Hit) {
+	e.knowledgeMu.Lock()
+	defer e.knowledgeMu.Unlock()
+	// 采用统计沿用原有编号识别，不依赖工具是否提供快照。
 	for _, m := range knowledgeCode.FindAllStringSubmatch(output, -1) {
 		if e.searchedKnowledge == nil {
 			e.searchedKnowledge = make(map[string]bool)
 		}
 		e.searchedKnowledge["K"+m[1]] = true
+	}
+	// 原文只取结构化命中。提案只给编号，同一编号见过不同版本时不能猜是哪一份。
+	for _, hit := range hits {
+		entry := hit.Entry
+		if entry.Seq <= 0 {
+			continue
+		}
+		if e.knowledgeSnapshots == nil {
+			e.knowledgeSnapshots = make(map[string]*corpus.CitationSnapshot)
+		}
+		code := entry.Code()
+		snapshot := corpus.CitationSnapshot{Title: entry.Title, Content: entry.Content, Source: entry.Source, UpdatedAt: entry.UpdatedAt}
+		if prev, seen := e.knowledgeSnapshots[code]; !seen {
+			e.knowledgeSnapshots[code] = &snapshot
+		} else if prev != nil && *prev != snapshot {
+			e.knowledgeSnapshots[code] = nil
+		}
 	}
 }
 
@@ -453,6 +485,8 @@ func (e *Engine) recordSearchedKnowledge(output string) {
 // 落图的动作一一对应（提案与草稿同序）。对不上的记日志后丢弃：采用回执是尽力而为的记录，
 // 不影响动作，也不为此追问。
 func (e *Engine) adoptionsOf(proposals []ActionProposal, drafts []explorationgraph.ActionDraft) []Adoption {
+	e.knowledgeMu.Lock()
+	defer e.knowledgeMu.Unlock()
 	var out []Adoption
 	seen := make(map[[2]string]bool)
 	for i, draft := range drafts {
@@ -475,7 +509,7 @@ func (e *Engine) adoptionsOf(proposals []ActionProposal, drafts []explorationgra
 				continue
 			}
 			seen[key] = true
-			out = append(out, Adoption{ActionID: actionID, EntryCode: code})
+			out = append(out, Adoption{ActionID: actionID, EntryCode: code, Snapshot: e.knowledgeSnapshots[code]})
 		}
 	}
 	return out
@@ -507,7 +541,9 @@ func (e *Engine) Plan(ctx context.Context, graph *explorationgraph.Store, taskID
 	planCtx.ReplanReasons = req.ReplanReasons
 	planCtx.Objections = req.Objections
 	planCtx.ActionBudget = req.ActionBudget
+	e.knowledgeMu.Lock()
 	planCtx.KnowledgeQueries = slices.Clone(e.knowledgeQueries)
+	e.knowledgeMu.Unlock()
 	prompt := e.buildPlanningPrompt(planCtx)
 
 	// 2. 组装 ReAct 规划器：graph_read / progress_evaluate 只读图工具

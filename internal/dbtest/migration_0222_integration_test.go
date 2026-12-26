@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ const migration0222 uint = 222
 
 // 迁移 0222：验证审计链的复现配方列与全系统同名（repro，原 primitives），数据原样保留。
 func TestMigration0222_VerificationReproColumn(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0222)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

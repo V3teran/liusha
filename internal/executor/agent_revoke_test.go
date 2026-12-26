@@ -40,7 +40,7 @@ func (r revokedExecutor) Execute(ctx context.Context, action explorationgraph.No
 func TestExecuteAction_RevokedMidwayKeepsExternalDecision(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
 	open := explorationgraph.StateOpen
-	_, err := store.CreateNode(context.Background(), explorationgraph.Node{
+	_, err := store.CreateNode(t.Context(), explorationgraph.Node{
 		ID: "a1", TaskID: "t1", Kind: core.KindAction, State: &open,
 		SourceType: explorationgraph.SourcePlanner, Content: []byte(`{"instruction":"扫描 C 段"}`),
 	})
@@ -49,19 +49,20 @@ func TestExecuteAction_RevokedMidwayKeepsExternalDecision(t *testing.T) {
 	exec := revokedExecutor{store: store, started: make(chan struct{})}
 	a := NewAgent(AgentConfig{
 		TaskID: "t1", AgentRunID: "run-1", Graph: store, Executor: exec,
-		EventBus: bus.New(context.Background()), Logger: zerolog.Nop(),
+		EventBus: bus.New(t.Context()), Logger: zerolog.Nop(),
 	})
 
+	action := claimed(t, a, store, "a1")
 	done := make(chan error, 1)
-	go func() { done <- a.executeAction(context.Background(), claimed(t, a, store, "a1")) }()
+	go func() { done <- a.executeAction(t.Context(), action) }()
 	<-exec.started
-	ok, err := store.RejectAction(context.Background(), "t1", "a1", explorationgraph.SourceUser, explorationgraph.RejectStep, "超出授权范围")
+	ok, err := store.RejectAction(t.Context(), "t1", "a1", explorationgraph.SourceUser, explorationgraph.RejectStep, "超出授权范围")
 	require.NoError(t, err)
 	require.True(t, ok)
 
 	select {
 	case err := <-done:
-		assert.NoError(t, err, "被收回不是执行失败")
+		require.NoError(t, err, "被收回不是执行失败")
 	case <-time.After(5 * time.Second):
 		t.Fatal("executeAction 未在动作被收回后返回")
 	}

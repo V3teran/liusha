@@ -69,7 +69,7 @@ func TestRenderMaterials(t *testing.T) {
 // 材料覆盖：证伪的主张（带原因与说明）、事实、结果；动作按结局分类——失败、被否决、做完却
 // 没有产出的是弯路，有产出的附产出数；被中止与未结束的动作不入材料。
 func TestCollect_ClassifiesTrajectory(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	g := explorationgraph.NewMemoryStore()
 	state := func(s explorationgraph.State) *explorationgraph.State { return &s }
 	vstatus := func(v explorationgraph.VerificationStatus) *explorationgraph.VerificationStatus { return &v }
@@ -124,7 +124,7 @@ func TestCollect_ClassifiesTrajectory(t *testing.T) {
 // 被规划层更正过的事实不再成立：不入材料（既不是走通的路，也不是走错的路），取而代之的那条
 // 照常入。
 func TestCollect_SkipsCorrectedFacts(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	g := explorationgraph.NewMemoryStore()
 	for _, n := range []explorationgraph.Node{
 		{ID: "o-stale", TaskID: "t", Kind: core.KindObservation,
@@ -147,7 +147,7 @@ func TestCollect_SkipsCorrectedFacts(t *testing.T) {
 // 这些都不是弯路——那是人对一次操作的取舍，不是技术上走错了；人批准过却仍没做成的、监察者否决的
 // 与没人驳回的失败动作照常算弯路。
 func TestCollect_DeniedByHumanIsNoDetour(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	g := explorationgraph.NewMemoryStore()
 	open := explorationgraph.StateOpen
 	for _, id := range []string{"a-denied", "a-denied-empty", "a-approved", "a-plain", "a-vetoed", "a-monitor-rejected"} {
@@ -253,7 +253,7 @@ func (g failingGraph) ListNodesByKind(ctx context.Context, taskID string, kind c
 func TestCollect_ReadFailureIsAnError(t *testing.T) {
 	for _, kind := range []core.NodeKind{core.KindObservation, core.KindResult, core.KindAction} {
 		s := &Service{graph: failingGraph{Store: explorationgraph.NewMemoryStore(), failKind: kind}, logger: zerolog.Nop()}
-		_, err := s.collect(context.Background(), "t")
+		_, err := s.collect(t.Context(), "t")
 		assert.Error(t, err, "读 %s 失败应报错", kind)
 	}
 }
@@ -270,12 +270,12 @@ func (r statusReader) GetByID(_ context.Context, id string) (task.Task, error) {
 func TestDistillTask_SkipsTaskNoLongerCompleted(t *testing.T) {
 	g := explorationgraph.NewMemoryStore()
 	failed := explorationgraph.StateFailed
-	require.NoError(t, g.CreateNodeWithEdges(context.Background(), explorationgraph.Node{
+	require.NoError(t, g.CreateNodeWithEdges(t.Context(), explorationgraph.Node{
 		ID: "a", TaskID: "t", Kind: core.KindAction, State: &failed, Content: json.RawMessage(`{"instruction":"失败的事"}`),
 	}, nil))
 	for _, st := range []task.Status{task.StatusActive, task.StatusAborted} {
 		s := &Service{graph: g, tasks: statusReader{status: st}, logger: zerolog.Nop()}
-		out, err := s.DistillTask(context.Background(), "t")
+		out, err := s.DistillTask(t.Context(), "t")
 		require.NoError(t, err, st)
 		assert.Zero(t, out.Total(), st)
 	}

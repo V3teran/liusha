@@ -1,7 +1,6 @@
 package graphtools
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -19,7 +18,7 @@ import (
 // 同一份，此前事实的更正要在两份实现里各改一遍。
 func TestGraphReadTool_MarksCorrectedFacts(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	ctx := WithTaskID(context.Background(), "t-corrected")
+	ctx := WithTaskID(t.Context(), "t-corrected")
 	seed := func(n explorationgraph.Node) {
 		t.Helper()
 		n.TaskID = "t-corrected"
@@ -74,7 +73,7 @@ func TestRenderFindings_ShowsResultStatement(t *testing.T) {
 // 以为图上没有在验的主张、转身去重取。
 func TestGraphReadTool_OverviewCountsVerifyingAsPending(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	ctx := WithTaskID(context.Background(), "t-verifying")
+	ctx := WithTaskID(t.Context(), "t-verifying")
 	for id, status := range map[string]explorationgraph.VerificationStatus{
 		"h1": explorationgraph.VerificationPending,
 		"h2": explorationgraph.VerificationVerifying,
@@ -97,7 +96,7 @@ func TestGraphReadTool_OverviewCountsVerifyingAsPending(t *testing.T) {
 // 较早事实、按方向筛选、查单节点详情与上下游边、查看线索与假设证伪说明。
 func TestGraphReadTool_OnDemandDeepInspection(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	ctx := WithTaskID(context.Background(), "t-read")
+	ctx := WithTaskID(t.Context(), "t-read")
 	open, done := explorationgraph.StateOpen, explorationgraph.StateCompleted
 	refuted := explorationgraph.VerificationRefuted
 	now := time.Now()
@@ -174,7 +173,7 @@ func TestGraphReadTool_OnDemandDeepInspection(t *testing.T) {
 // 不把数据库的报错交给模型。
 func TestGraphReadTool_NodeByPrefix(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	ctx := WithTaskID(context.Background(), "t-prefix")
+	ctx := WithTaskID(t.Context(), "t-prefix")
 	done, open := explorationgraph.StateCompleted, explorationgraph.StateOpen
 	now := time.Now()
 	dir := "11111111-aaaa-4000-8000-000000000001"

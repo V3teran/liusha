@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -27,11 +26,11 @@ func TestComplete_PassesRequestMaxTokens(t *testing.T) {
 
 	cfg := openai.DefaultConfig("k")
 	cfg.BaseURL = srv.URL
-	gen, err := NewOpenAIChatCompletions(context.Background(), "p", OpenAIChatCompletionsConfig{Model: "m", Limit: NewClientPool().OutputLimitFor("", "", "m", 8000)}, openai.NewClientWithConfig(cfg))
+	gen, err := NewOpenAIChatCompletions(t.Context(), "p", OpenAIChatCompletionsConfig{Model: "m", Limit: NewClientPool().OutputLimitFor("", "", "m", 8000)}, openai.NewClientWithConfig(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewProvider(gen).Complete(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}, MaxTokens: 1500}); err != nil {
+	if _, err := NewProvider(gen).Complete(t.Context(), Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}, MaxTokens: 1500}); err != nil {
 		t.Fatal(err)
 	}
 	if gotMax != 1500 {

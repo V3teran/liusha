@@ -17,14 +17,14 @@ import (
 // 用真实 Redis（testcontainers 拉起）测 publish→subscribe 往返：Pub/Sub 的订阅就绪、
 // 投递顺序是 Redis 的行为，内存替身不足以覆盖。
 func TestPubSub_RoundTrip(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 
 	c, err := containertest.Start(ctx, func(ctx context.Context) (*tcredis.RedisContainer, error) { return tcredis.Run(ctx, "redis:8") })
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = c.Terminate(context.Background()) })
+	t.Cleanup(func() { _ = c.Terminate(t.Context()) })
 	url, err := c.ConnectionString(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -34,11 +34,19 @@ func TestPubSub_RoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	rdb := redis.NewClient(opts)
-	defer rdb.Close()
+	t.Cleanup(func() {
+		if err := rdb.Close(); err != nil {
+			t.Errorf("关闭 Redis 连接: %v", err)
+		}
+	})
 
 	const conversationID = "test-conv-roundtrip"
 	sub := convstream.Subscribe(ctx, rdb, conversationID)
-	defer sub.Close()
+	defer func() {
+		if err := sub.Close(); err != nil {
+			t.Errorf("关闭订阅: %v", err)
+		}
+	}()
 	// 等订阅就绪（go-redis 异步建立订阅，过早 publish 会丢）。
 	time.Sleep(200 * time.Millisecond)
 

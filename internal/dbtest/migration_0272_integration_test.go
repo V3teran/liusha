@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 	"time"
 )
@@ -13,7 +12,7 @@ const migration0272 uint = 272
 // 迁移 0272：run 有了只增不减的序号。存量按建行先后回填（与插入顺序无关），之后新建的 run 接着
 // 存量往上走；序号由数据库给出，写入方不能自己指定。
 func TestMigration0272_AgentRunSeq(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0272)
 
 	assignment := SeedAssignment(t, pool)
@@ -64,7 +63,7 @@ func TestMigration0272_AgentRunSeq(t *testing.T) {
 
 // 空表迁移：序号从 1 开始。
 func TestMigration0272_AgentRunSeqOnEmptyTable(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0272)
 	MigrateTo(t, pool, migration0272)
 

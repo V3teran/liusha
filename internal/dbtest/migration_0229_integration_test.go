@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ const migration0229 uint = 229
 
 // 迁移 0229：LLM 调用记下所在对话（对话内直接发起的调用）；对话删除时置空，调用记录保留。
 func TestMigration0229_InvocationConversation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0229)
 	MigrateTo(t, pool, migration0229)
 	var conv string

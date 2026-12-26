@@ -12,11 +12,11 @@ describe('RoundHeader', () => {
     expect(screen.queryByText('推理中')).toBeNull()
   })
 
-  it('还在推理时显示「推理中」，没等到结论就结束的显示「未产出结论」', () => {
+  it('还在推理时显示「推理中」，没等到结论就结束的显示「未见终稿」', () => {
     const { rerender } = render(<RoundHeader phase="live" />)
     expect(screen.getByText('推理中')).toBeTruthy()
     rerender(<RoundHeader phase="unconcluded" />)
-    expect(screen.getByText('未产出结论')).toBeTruthy()
+    expect(screen.getByText('未见终稿')).toBeTruthy()
     rerender(<RoundHeader phase="live" />)
     expect(screen.getByText('推理中')).toBeTruthy()
     expect(screen.queryByText('推理')).toBeNull()
@@ -89,7 +89,7 @@ describe('RoundConclusion', () => {
     const { rerender } = render(<Conclusion text="" thinking="很长的思考" />)
     expect(screen.getByText('（本轮未产出正文，仅有内部思考）')).toBeTruthy()
     rerender(<Conclusion text="  " />)
-    expect(screen.getByText('（本轮未产出正文，仅有内部思考）')).toBeTruthy()
+    expect(screen.getByText('（本轮未产出正文）')).toBeTruthy()
   })
 })
 

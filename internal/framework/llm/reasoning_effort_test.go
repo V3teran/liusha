@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -32,7 +31,7 @@ func captureBody(t *testing.T, body string) (*httptest.Server, func() map[string
 
 // 思考深度：每种协议按自己的字段下发，取值是各家的通行叫法；没设置就不发这个参数。
 func TestReasoningEffort_PerProtocol(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	msgs := []Message{{Role: RoleUser, Content: "ping"}}
 
 	t.Run("Chat Completions：reasoning_effort", func(t *testing.T) {
@@ -110,7 +109,7 @@ func TestReasoningEffort_PerProtocol(t *testing.T) {
 func TestReasoningEffort_RejectedAtConstruction(t *testing.T) {
 	for name, build := range map[string]func() error{
 		"Chat Completions": func() error {
-			_, err := NewOpenAIChatCompletions(context.Background(), "p", OpenAIChatCompletionsConfig{
+			_, err := NewOpenAIChatCompletions(t.Context(), "p", OpenAIChatCompletionsConfig{
 				Model: "m", ReasoningEffort: "xhigh",
 				Limit: NewClientPool().OutputLimitFor("", "", "m", 4096),
 			}, openai.NewClient("test"))
@@ -118,7 +117,7 @@ func TestReasoningEffort_RejectedAtConstruction(t *testing.T) {
 		},
 		"Anthropic Messages": func() error {
 			client := anthropic.NewClient(option.WithAPIKey("test"))
-			_, err := NewAnthropicMessages(context.Background(), "p", AnthropicMessagesConfig{
+			_, err := NewAnthropicMessages(t.Context(), "p", AnthropicMessagesConfig{
 				Model: "m", ReasoningEffort: "none",
 				Limit: NewClientPool().OutputLimitFor("", "", "m", 4096),
 			}, &client)

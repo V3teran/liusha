@@ -10,7 +10,7 @@ import (
 // MemoryBus 是全平台事件骨干：Task 级路由 / Action 级路由 / 背压丢弃 / 关停语义。
 
 func TestSubscribeTask_ReceivesPublishedEvent(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := New(ctx)
 
@@ -31,7 +31,7 @@ func TestSubscribeTask_ReceivesPublishedEvent(t *testing.T) {
 }
 
 func TestSubscribeTask_Isolation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := New(ctx)
 
@@ -49,7 +49,7 @@ func TestSubscribeTask_Isolation(t *testing.T) {
 // Cancel 返回即注销生效：run 在订阅表操作与发布两路就绪时随机择一，
 // 若 Cancel 只入队不等确认，紧随其后的事件可能先于注销被分发给已取消的订阅。
 func TestSubscriptionCancel_TakesEffectBeforeReturn(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := New(ctx)
 
@@ -69,7 +69,7 @@ func TestSubscriptionCancel_TakesEffectBeforeReturn(t *testing.T) {
 
 // 总线停止后 Cancel 不得永久阻塞（与 SubscribeTask 同一约束）。
 func TestSubscriptionCancel_DoesNotBlockAfterBusStopped(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	b := New(ctx)
 	subs := make([]*TaskSubscription, 50)
 	for i := range subs {
@@ -93,7 +93,7 @@ func TestSubscriptionCancel_DoesNotBlockAfterBusStopped(t *testing.T) {
 }
 
 func TestPublish_DoesNotBlockWhenNoSubscriber(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := New(ctx)
 
@@ -116,7 +116,7 @@ func (b *MemoryBus) PublishForTest(taskID string) {
 // TestSubscribeTask_Broadcast：同一 task 的多个订阅者（四智能体场景）
 // 必须各自收到全部事件拷贝——单通道独吞是本轮修复的 P0。
 func TestSubscribeTask_Broadcast(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := New(ctx)
 
@@ -151,7 +151,7 @@ func TestSubscribeTask_Broadcast(t *testing.T) {
 
 // 总线已停止（ctx 取消、run 退出）后订阅不得永久阻塞：操作可能已入队却永不被处理。
 func TestSubscribeTask_DoesNotBlockAfterBusStopped(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	b := New(ctx)
 	cancel()
 	time.Sleep(20 * time.Millisecond) // 让 run 观察到取消并退出

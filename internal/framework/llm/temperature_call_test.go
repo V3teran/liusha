@@ -32,9 +32,10 @@ func protocolCases(t *testing.T) []protocolCase {
 		{
 			name: "Chat Completions",
 			build: func(t *testing.T, srv *httptest.Server, _ bool) Generator {
+				t.Helper()
 				cfg := openai.DefaultConfig("test")
 				cfg.BaseURL = srv.URL + "/v1"
-				gen, err := NewOpenAIChatCompletions(context.Background(), "p", OpenAIChatCompletionsConfig{
+				gen, err := NewOpenAIChatCompletions(t.Context(), "p", OpenAIChatCompletionsConfig{
 					Model: "m", Limit: NewClientPool().OutputLimitFor(srv.URL, "test", "m", 4096),
 				}, openai.NewClientWithConfig(cfg))
 				if err != nil {
@@ -48,6 +49,7 @@ func protocolCases(t *testing.T) []protocolCase {
 		{
 			name: "Responses",
 			build: func(t *testing.T, srv *httptest.Server, _ bool) Generator {
+				t.Helper()
 				return responsesGen(t, srv, "", false)
 			},
 			plain:  responsesOK,
@@ -56,12 +58,13 @@ func protocolCases(t *testing.T) []protocolCase {
 		{
 			name: "Anthropic Messages",
 			build: func(t *testing.T, srv *httptest.Server, thinking bool) Generator {
+				t.Helper()
 				client := anthropic.NewClient(option.WithAPIKey("test"), option.WithBaseURL(srv.URL))
 				effort := ReasoningEffort("")
 				if thinking {
 					effort = ReasoningEffortLow
 				}
-				gen, err := NewAnthropicMessages(context.Background(), "p", AnthropicMessagesConfig{
+				gen, err := NewAnthropicMessages(t.Context(), "p", AnthropicMessagesConfig{
 					Model: "m", ReasoningEffort: effort,
 					Limit: NewClientPool().OutputLimitFor(srv.URL, "test", "m", 4096),
 				}, &client)

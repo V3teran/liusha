@@ -23,7 +23,7 @@ var factBase = time.Unix(1700000000, 0)
 func seeded(t *testing.T, nodes ...explorationgraph.Node) (*explorationgraph.Store, context.Context) {
 	t.Helper()
 	store := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	all := append([]explorationgraph.Node{revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0)}, nodes...)
 	for _, n := range all {
 		_, err := store.CreateNode(ctx, n)
@@ -268,15 +268,15 @@ func TestApplyOutcome_CorrectionIsAGraphChange(t *testing.T) {
 	a := &Agent{taskID: revisionTask, graph: store, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
 		onIdle: convergesWith(store, &converged)}
 
-	require.NoError(t, a.applyOutcome(context.Background(), basisOf(t, store), mustSurface(t, a), PlanOutcome{
+	require.NoError(t, a.applyOutcome(t.Context(), basisOf(t, store), mustSurface(t, a), PlanOutcome{
 		Corrections: corrections.drafts,
 	}, "planning"))
 
-	stale, err := store.GetNode(context.Background(), "lead-stale")
+	stale, err := store.GetNode(t.Context(), "lead-stale")
 	require.NoError(t, err)
 	require.NotNil(t, stale.FactCorrected, "更正批注落在事实上")
 	assert.Equal(t, "账户已被禁用", stale.FactCorrected.Reason)
-	assert.Equal(t, []string{"lead-other"}, openLeadIDs(t, store, context.Background()), "线索随更正关闭")
+	assert.Equal(t, []string{"lead-other"}, openLeadIDs(t, store, t.Context()), "线索随更正关闭")
 	assert.Nil(t, a.conclusion, "图面有变化，等待结论不作数")
 	assert.Equal(t, 0, converged, "不因这一轮没有新动作就走收敛判定")
 }

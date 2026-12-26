@@ -3,7 +3,6 @@
 package llminvocation
 
 import (
-	"context"
 	"encoding/json"
 	"reflect"
 	"regexp"
@@ -21,7 +20,7 @@ func setup(t *testing.T) (*Store, string) {
 	t.Helper()
 	pool := dbtest.NewPgPool(t)
 	ts := task.NewStore(pool)
-	tk, err := ts.Create(context.Background(), task.NewParams{
+	tk, err := ts.Create(t.Context(), task.NewParams{
 		Sandbox:      "main",
 		AssignmentID: dbtest.SeedAssignment(t, pool),
 		Goal:         "test brief",
@@ -29,12 +28,14 @@ func setup(t *testing.T) (*Store, string) {
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	return NewStore(pool), tk.ID
+	inv := NewStore(pool)
+	t.Cleanup(func() { _ = inv.Close() }) // 刷写协程随用例收尾，泄漏检查看到的就是它
+	return inv, tk.ID
 }
 
 // TestStore_Append_ListAll 验证：插一条调用 → flush → 读回，token/role 正确。
 func TestStore_Append_ListAll(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	s.Append(Invocation{
@@ -71,7 +72,7 @@ func TestStore_Append_ListAll(t *testing.T) {
 // TestStore_ListAll_Pagination 验证：offset 分页——limit 截断 + offset 取下一页，
 // 不重不漏，且顺序按 id ASC（而非 created_at，同批 flush 的行 created_at 几乎相同不可靠）。
 func TestStore_ListAll_Pagination(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	for i := 0; i < 3; i++ {
@@ -108,7 +109,7 @@ func TestStore_ListAll_Pagination(t *testing.T) {
 // TestStore_GetDetailByID 验证：详情按 id 全局定位（搜索页钻取路径），能读到
 // messages/result 原文；不存在的 id 报错而非静默零值。
 func TestStore_GetDetailByID(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	s.Append(Invocation{
@@ -155,7 +156,7 @@ func TestStore_GetDetailByID(t *testing.T) {
 
 // TestStore_AggregateAll 验证：插多条 → 按 TaskID 范围合计 token/latency/calls 等于各项之和。
 func TestStore_AggregateAll(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	rows := []Invocation{
@@ -189,7 +190,7 @@ func TestStore_AggregateAll(t *testing.T) {
 // TestStore_AggregateByRole 验证：按调用方角色分组的合计调用多的排前，各分组之和等于全量合计；
 // 没有调用时是空表。
 func TestStore_AggregateByRole(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	byRole, err := s.AggregateByRole(ctx, ListFilter{TaskID: taskID})
@@ -234,7 +235,7 @@ func TestStore_AggregateByRole(t *testing.T) {
 // seedFiltered 插入一组差异化的调用（role/model/error/时间各不同），供筛选类测试复用。
 func seedFiltered(t *testing.T, s *Store, taskID string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	rows := []Invocation{
 		{Role: "planner", Model: "glm-5.3-flash", InTokens: 100, OutTokens: 10},
 		{Role: "executor", Model: "glm-5.3-flash", InTokens: 200, OutTokens: 20},
@@ -252,7 +253,7 @@ func seedFiltered(t *testing.T, s *Store, taskID string) {
 
 // TestStore_ListAll_Filters 验证 role/model/仅错误 三个筛选维度各自生效。
 func TestStore_ListAll_Filters(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 	seedFiltered(t, s, taskID)
 
@@ -284,7 +285,7 @@ func TestStore_ListAll_Filters(t *testing.T) {
 // TestStore_AggregateAll_Filtered 验证统计吃筛选（与列表同源），且不受分页游标影响——
 // 否则会出现「明细筛剩 1 条、合计仍是全量」的自相矛盾。
 func TestStore_AggregateAll_Filtered(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 	seedFiltered(t, s, taskID)
 
@@ -308,7 +309,7 @@ func TestStore_AggregateAll_Filtered(t *testing.T) {
 
 // TestStore_AggregateAll_Empty 验证：无任何调用时返回零值，不报错。
 func TestStore_AggregateAll_Empty(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	agg, err := s.AggregateAll(ctx, ListFilter{TaskID: taskID})
@@ -323,7 +324,7 @@ func TestStore_AggregateAll_Empty(t *testing.T) {
 // 角色 / 模型筛选的选项来自整个筛选结果集（不是当前页），每个维度不受自身筛选影响：
 // 选中一个模型后，其它模型仍可选；其它筛选（仅错误）照常收窄选项。
 func TestStore_Facets(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 	seedFiltered(t, s, taskID)
 
@@ -357,7 +358,7 @@ func TestStore_Facets(t *testing.T) {
 func TestErrorKindConstraintMatchesVocabulary(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	var def string
-	if err := pool.QueryRow(context.Background(),
+	if err := pool.QueryRow(t.Context(),
 		`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'llm_invocation_error_kind_check'`).Scan(&def); err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +383,7 @@ func TestErrorKindConstraintMatchesVocabulary(t *testing.T) {
 // 输出常带 NUL，经 JSON 序列化成 \u0000 写进 messages），text 列拒收 NUL 字节，任务删掉之后
 // 缓冲里的记录还会撞外键。成批写入时一行出错整批作废，失败现场（错误信息、完整提示词）随之丢失。
 func TestStore_BadRowDoesNotDropBatch(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 	gone := "00000000-0000-0000-0000-000000000001" // 不存在的任务（已删除）
 

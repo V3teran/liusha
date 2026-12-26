@@ -87,7 +87,7 @@ func TestCommandRunExecute_ReturnsOutputUncut(t *testing.T) {
 	sb := &scriptedSandbox{res: sandbox.ExecResult{Stdout: strings.Repeat("a", 9000), Stderr: "warn", StdoutBytes: 9000, StderrBytes: 4}}
 	tool := newCommandRunTool(Deps{Sandbox: sb, StepToolTimeoutSeconds: 60, OutputWindowBytes: 4096}, time.Minute)
 
-	res, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"cat big"}`))
+	res, err := tool.Execute(t.Context(), json.RawMessage(`{"command":"cat big"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestCommandRunExecute_PointsToSavedFullOutput(t *testing.T) {
 	}}
 	tool := newCommandRunTool(Deps{Sandbox: sb, StepToolTimeoutSeconds: 60, OutputWindowBytes: 4096}, time.Minute)
 
-	res, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"nmap -p- target","timeout_seconds":60}`))
+	res, err := tool.Execute(t.Context(), json.RawMessage(`{"command":"nmap -p- target","timeout_seconds":60}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func (s *scriptedSandbox) Exec(_ context.Context, req sandbox.ExecRequest) (sand
 func TestCommandRunExecute_ClampsToConfiguredCeiling(t *testing.T) {
 	sb := &scriptedSandbox{}
 	tool := newCommandRunTool(Deps{Sandbox: sb, StepToolTimeoutSeconds: 2, OutputWindowBytes: 65536}, 2*time.Second)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if _, err := tool.Execute(ctx, json.RawMessage(`{"command":"echo hi","timeout_seconds":100}`)); err != nil {
 		t.Fatal(err)
@@ -174,7 +174,7 @@ func TestCommandRunExecute_CarriesRunIdentity(t *testing.T) {
 	sb := &scriptedSandbox{}
 	tool := newCommandRunTool(Deps{Sandbox: sb, AgentRunID: "run-1", RunSeq: 7,
 		StepToolTimeoutSeconds: 60, OutputWindowBytes: 65536}, time.Minute)
-	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"true"}`)); err != nil {
+	if _, err := tool.Execute(t.Context(), json.RawMessage(`{"command":"true"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if sb.got.AgentRunID != "run-1" || sb.got.RunSeq != 7 {

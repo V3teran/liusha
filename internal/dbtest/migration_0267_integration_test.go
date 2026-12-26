@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ const migration0267 uint = 267
 
 // 迁移 0267：协议取值改为「厂商 + 接口名」，存量按原名改写；之后旧取值被约束拒绝。
 func TestMigration0267_ProtocolNames(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0267)
 	exec := func(sql string, args ...any) {
 		t.Helper()

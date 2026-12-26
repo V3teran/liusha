@@ -40,7 +40,7 @@ func blocking(name string, rec *recorder, linger time.Duration) Component {
 // 父 ctx 取消：先停后面的层并等其完全退出，再停前面的层。
 func TestServe_StopsLayersInReverseOrder(t *testing.T) {
 	rec := &recorder{}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
 		done <- Serve(ctx,
@@ -62,7 +62,7 @@ func TestServe_StopsLayersInReverseOrder(t *testing.T) {
 func TestServe_ComponentErrorStopsAll(t *testing.T) {
 	rec := &recorder{}
 	boom := errors.New("listen: address already in use")
-	err := Serve(context.Background(),
+	err := Serve(t.Context(),
 		[]Component{blocking("sandbox", rec, 0)},
 		[]Component{
 			blocking("runner", rec, 0),
@@ -80,7 +80,7 @@ func TestServe_ComponentErrorStopsAll(t *testing.T) {
 // 组件未被要求停止却返回 nil：视为异常退出，整体停止。
 func TestServe_UnexpectedExitIsError(t *testing.T) {
 	rec := &recorder{}
-	err := Serve(context.Background(),
+	err := Serve(t.Context(),
 		[]Component{blocking("runner", rec, 0)},
 		[]Component{{Name: "proxy", Run: func(context.Context) error { return nil }}},
 	)

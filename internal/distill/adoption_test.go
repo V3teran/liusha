@@ -47,7 +47,7 @@ func adoption(actionID string, settled bool) corpus.Adoption {
 // 另有一个早就落定过的（不再改写）和一个没被采用过的。
 func adoptionGraph(t *testing.T) *explorationgraph.Store {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	g := explorationgraph.NewMemoryStore()
 	state := func(s explorationgraph.State) *explorationgraph.State { return &s }
 	for _, n := range []explorationgraph.Node{
@@ -92,7 +92,7 @@ func TestSettleAdoptions_OutcomesFollowTheActions(t *testing.T) {
 	}}
 	s := &Service{graph: adoptionGraph(t), adoptions: ledger, logger: zerolog.Nop()}
 
-	require.NoError(t, s.SettleAdoptions(context.Background(), "t"))
+	require.NoError(t, s.SettleAdoptions(t.Context(), "t"))
 
 	require.Len(t, ledger.settled, 1)
 	assert.Equal(t, map[string]corpus.AdoptionOutcome{
@@ -104,7 +104,7 @@ func TestSettleAdoptions_OutcomesFollowTheActions(t *testing.T) {
 
 // 没有未了的采用就不写；没有装配知识库时什么都不做；读不到采用记录是错误（调用方记日志）。
 func TestSettleAdoptions_NothingToDo(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	ledger := &fakeLedger{adoptions: []corpus.Adoption{adoption("a-fail", true)}}
 	require.NoError(t, (&Service{graph: adoptionGraph(t), adoptions: ledger, logger: zerolog.Nop()}).SettleAdoptions(ctx, "t"))
 	assert.Empty(t, ledger.settled, "都已落定：不写")
@@ -128,7 +128,7 @@ func TestCollect_ListsAdoptedKnowledgeWithItsOutcome(t *testing.T) {
 	}}
 	s := &Service{graph: adoptionGraph(t), adoptions: ledger, logger: zerolog.Nop()}
 
-	ms, err := s.collect(context.Background(), "t")
+	ms, err := s.collect(t.Context(), "t")
 	require.NoError(t, err)
 	got := strings.Join(texts(ms), "\n")
 
@@ -143,7 +143,7 @@ func TestCollect_ListsAdoptedKnowledgeWithItsOutcome(t *testing.T) {
 	}
 
 	none := &Service{graph: adoptionGraph(t), logger: zerolog.Nop()}
-	ms, err = none.collect(context.Background(), "t")
+	ms, err = none.collect(t.Context(), "t")
 	require.NoError(t, err)
 	assert.NotContains(t, strings.Join(texts(ms), "\n"), "采用的知识")
 }

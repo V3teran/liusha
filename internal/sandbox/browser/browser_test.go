@@ -2,7 +2,6 @@ package browser
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -110,7 +109,7 @@ func TestReleaseTask_OnlyOwnTask(t *testing.T) {
 	reused := fakeService(t, dir, "task1", "reused", ok)
 	writeEndpoint(t, dir, "task1", "reused", portOf(t, dir, "task1", "reused"), "旧服务的口令")
 
-	n, err := ReleaseTask(context.Background(), dir, "task1")
+	n, err := ReleaseTask(t.Context(), dir, "task1")
 	if err != nil || n != 1 {
 		t.Fatalf("应关闭 1 个会话: n=%d err=%v", n, err)
 	}
@@ -330,7 +329,7 @@ func TestProbeImports_MatchService(t *testing.T) {
 }
 
 func TestProbe_MissingInterpreter(t *testing.T) {
-	st := Probe(context.Background(), "no-such-python")
+	st := Probe(t.Context(), "no-such-python")
 	if st.Installed || !strings.Contains(st.Detail, "no-such-python") {
 		t.Fatalf("got %+v", st)
 	}

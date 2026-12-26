@@ -3,7 +3,6 @@
 package dispatch
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -25,7 +24,7 @@ import (
 // echo 调用，比中规则的操作按 key 区分：key 相同即同一个操作。
 func (f steeringFixture) suspendAction(t *testing.T, key string) (string, approval.Request) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	id := f.action(t, explorationgraph.StateOpen, explorationgraph.SourcePlanner)
 	ok, err := f.graph.ClaimAction(ctx, f.taskID, id, "run-1")
 	require.NoError(t, err)
@@ -45,7 +44,7 @@ func (f steeringFixture) suspendAction(t *testing.T, key string) (string, approv
 
 func (f steeringFixture) approval(t *testing.T, id string) approval.Request {
 	t.Helper()
-	r, err := f.graph.Approval(context.Background(), id)
+	r, err := f.graph.Approval(t.Context(), id)
 	require.NoError(t, err)
 	return r
 }
@@ -54,7 +53,7 @@ func (f steeringFixture) approval(t *testing.T, id string) approval.Request {
 // （停驻的任务只由人的操作唤醒）。驳回必须写理由；已决定的、任务已结束的不能再决定；连动作一起
 // 否决只对驳回成立。
 func TestDecideApproval(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newSteeringFixture(t)
 
 	approved, req := f.suspendAction(t, "a")
@@ -66,11 +65,11 @@ func TestDecideApproval(t *testing.T) {
 	assert.Equal(t, explorationgraph.StateOpen, f.state(t, approved))
 	assert.Equal(t, 1, f.liveRuns(t), "批准后唤醒停驻的任务")
 	_, err = f.svc.DecideApproval(ctx, f.taskID, req.ID, approval.Decision{By: "user:admin", Note: "改主意了"})
-	assert.ErrorIs(t, err, approval.ErrSettled)
+	require.ErrorIs(t, err, approval.ErrSettled)
 
 	rejected, req2 := f.suspendAction(t, "b")
 	_, err = f.svc.DecideApproval(ctx, f.taskID, req2.ID, approval.Decision{By: "user:admin", Note: " "})
-	assert.ErrorIs(t, err, approval.ErrNoteRequired)
+	require.ErrorIs(t, err, approval.ErrNoteRequired)
 	_, err = f.svc.DecideApproval(ctx, f.taskID, req2.ID, approval.Decision{By: "user:admin", Note: "不允许改生产数据"})
 	require.NoError(t, err)
 	assert.Equal(t, explorationgraph.StateOpen, f.state(t, rejected), "驳回的是那一次调用：动作回到待执行，执行者带着理由续跑")
@@ -85,7 +84,7 @@ func TestDecideApproval(t *testing.T) {
 
 	req4Node, req4 := f.suspendAction(t, "d")
 	_, err = f.svc.DecideApproval(ctx, f.taskID, req4.ID, approval.Decision{Approve: true, VetoAction: true, By: "user:admin", Note: ""})
-	assert.ErrorIs(t, err, approval.ErrVetoNotAllowed, "批准没有「连动作一起否决」")
+	require.ErrorIs(t, err, approval.ErrVetoNotAllowed, "批准没有「连动作一起否决」")
 	assert.Equal(t, explorationgraph.StateAwaitingApproval, f.state(t, req4Node), "什么都不改")
 
 	_, req3 := f.suspendAction(t, "c")
@@ -99,7 +98,7 @@ func TestDecideApproval(t *testing.T) {
 // 已经查明的事实、以被人否决收尾；回执带着 veto_action。同一个操作的别的申请一并落定时只驳回调用，
 // 它们背后的动作不连带着被否决：人否决的是他看着的那一个。
 func TestDecideApproval_VetoAction(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newSteeringFixture(t)
 
 	vetoed, req := f.suspendAction(t, "veto")
@@ -135,7 +134,7 @@ func TestDecideApproval_VetoAction(t *testing.T) {
 
 // 假设的申请驳回后本来就落为无定论：连动作一起否决用不上，什么都不改。
 func TestDecideApproval_VetoNotAllowedOnHypothesis(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newSteeringFixture(t)
 	pending := explorationgraph.VerificationPending
 	hypothesisID, err := f.graph.CreateNode(ctx, explorationgraph.Node{
@@ -158,14 +157,14 @@ func TestDecideApproval_VetoNotAllowedOnHypothesis(t *testing.T) {
 	})
 	require.NoError(t, err)
 	_, err = f.svc.DecideApproval(ctx, f.taskID, req.ID, approval.Decision{VetoAction: true, By: "user:admin", Note: "不要这样做"})
-	assert.ErrorIs(t, err, approval.ErrVetoNotAllowed)
+	require.ErrorIs(t, err, approval.ErrVetoNotAllowed)
 	assert.Equal(t, approval.StatusPending, f.approval(t, req.ID).Status, "什么都不改")
 }
 
 // 人对一个操作的决定在本任务里作数：两个动作卡在同一个操作上，人决定其中一个，另一个在同一事务里
 // 一并落定（批准随批准、驳回随驳回），回执写明；别的操作的申请留着等人。
 func TestDecideApproval_SettlesSameOperationTogether(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newSteeringFixture(t)
 
 	_, first := f.suspendAction(t, "same")
@@ -199,7 +198,7 @@ func TestDecideApproval_SettlesSameOperationTogether(t *testing.T) {
 
 // 批次约束改写落在批次上，回执写进这一批每个进行中任务的时间线。
 func TestUpdateBatchConstraints(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newSteeringFixture(t)
 	tk, err := f.svc.Tasks.GetByID(ctx, f.taskID)
 	require.NoError(t, err)

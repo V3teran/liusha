@@ -11,7 +11,14 @@ import (
 
 // bcryptCost 是密码哈希强度。12 在现代硬件上约数百毫秒一次，对单管理员低频
 // 登录无感知成本，对拿到哈希后的离线爆破是实质代价。
-const bcryptCost = 12
+//
+// 出厂值不变；变量只为测试能把强度调低——强度 12 的一次哈希在带竞态检测的测试进程里要几秒，
+// 登录链路的用例做几十次就是一分多钟，而没有用例在验证这个强度本身（由 password_test.go
+// 守着出厂值）。测试调它时用 TestMain 一次改好。
+var bcryptCost = shippedBcryptCost
+
+// shippedBcryptCost 是出厂的哈希强度。
+const shippedBcryptCost = 12
 
 // HashPassword 生成 bcrypt PHC 哈希（内含盐与 cost，直接落库）。
 // 明文长度必须在调用前校验（bcrypt 上限 72 字节，超出即报错）。

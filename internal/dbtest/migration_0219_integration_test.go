@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ const migration0219 uint = 219
 
 // 迁移 0219：节点不再记 source_id（没有任何读者，四处写法各不相同），存量删除。
 func TestMigration0219_DropSourceID(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0219)
 	assignment := SeedAssignment(t, pool)
 	var taskID, nodeID string

@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0212 uint = 212
 // 迁移 0212：监察者的重规划请求直达规划者、不再写进图，存量目标内容里的
 // monitor_request 删除，其余字段保留。
 func TestMigration0212_DropMonitorRequest(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0212)
 	assignment := SeedAssignment(t, pool)
 	var taskID, nodeID string

@@ -44,11 +44,11 @@ func incidentStore(t *testing.T, withUserAction bool) *explorationgraph.Store {
 		nodes = append(nodes, revisionNode("u-run", core.KindAction, explorationgraph.SourceUser, openState(), 3*time.Second))
 	}
 	for _, n := range nodes {
-		_, err := store.CreateNode(context.Background(), n)
+		_, err := store.CreateNode(t.Context(), n)
 		require.NoError(t, err)
 	}
 	if withUserAction {
-		ok, err := store.ClaimAction(context.Background(), revisionTask, "u-run", "run-1")
+		ok, err := store.ClaimAction(t.Context(), revisionTask, "u-run", "run-1")
 		require.NoError(t, err)
 		require.True(t, ok)
 	}
@@ -57,7 +57,7 @@ func incidentStore(t *testing.T, withUserAction bool) *explorationgraph.Store {
 
 func settleHypothesis(t *testing.T, store *explorationgraph.Store, id string, status explorationgraph.VerificationStatus) {
 	t.Helper()
-	require.NoError(t, store.UpdateNodeMetadata(context.Background(), id, explorationgraph.MustJSON(map[string]string{"verification_status": string(status)})))
+	require.NoError(t, store.UpdateNodeMetadata(t.Context(), id, explorationgraph.MustJSON(map[string]string{"verification_status": string(status)})))
 }
 
 func conclusionAgent(store *explorationgraph.Store, p GraphPlanner, converged *int) *Agent {
@@ -82,7 +82,7 @@ func TestPlanActions_StopWithdrawsInFlightWorkAndDoesNotResolve(t *testing.T) {
 	p := &scriptedPlanner{outcomes: []PlanOutcome{{WrapUp: true}}}
 	converged := 0
 	a := conclusionAgent(store, p, &converged)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	require.NoError(t, a.planActions(ctx))
 	n, err := store.GetNode(ctx, "p-run")
@@ -106,7 +106,7 @@ func TestPlanActions_StopKeepsUserAssignedWork(t *testing.T) {
 	p := &scriptedPlanner{outcomes: []PlanOutcome{{WrapUp: true}}}
 	converged := 0
 	a := conclusionAgent(store, p, &converged)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	require.NoError(t, a.planActions(ctx))
 	n, err := store.GetNode(ctx, "u-run")
@@ -129,7 +129,7 @@ func TestPlanActions_StopIsReopenedByNewResult(t *testing.T) {
 	p := &scriptedPlanner{outcomes: []PlanOutcome{{WrapUp: true}}}
 	converged := 0
 	a := conclusionAgent(store, p, &converged)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	require.NoError(t, a.planActions(ctx))
 	_, err := store.CreateNode(ctx, revisionNode("r1", core.KindResult, explorationgraph.SourceEvaluator, nil, 5*time.Second))
@@ -145,7 +145,7 @@ func TestPlanActions_WaitIsReusedUntilProgress(t *testing.T) {
 	p := &scriptedPlanner{outcomes: []PlanOutcome{{}}}
 	converged := 0
 	a := conclusionAgent(store, p, &converged)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	require.NoError(t, a.planActions(ctx))
 	require.NoError(t, a.planActions(ctx))
@@ -166,7 +166,7 @@ func TestPlanActions_GoalChangeInvalidatesConclusion(t *testing.T) {
 	p := &scriptedPlanner{outcomes: []PlanOutcome{{WrapUp: true}}}
 	converged := 0
 	a := conclusionAgent(store, p, &converged)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	require.NoError(t, a.planActions(ctx))
 	require.NoError(t, store.UpdateNodeContent(ctx, "root", explorationgraph.MustJSON(map[string]string{"description": "调整后的目标"})))

@@ -82,7 +82,7 @@ func startProxy(t *testing.T, cfg config.ProxyConfig, pub SnapshotPublisher) (*S
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // Serve 要活到 Cleanup 里优雅停机，t.Context() 那时已经取消
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ctx, ln) }()
 	t.Cleanup(func() {

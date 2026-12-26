@@ -43,7 +43,7 @@ func (a *stubAttachments) Manifest(context.Context, attachment.Dest, []attachmen
 func TestExpandItem_GoalIsCompleteFromCreation(t *testing.T) {
 	r, pool := newTestScheduler(t)
 	s := r.Dispatcher
-	ctx := context.Background()
+	ctx := t.Context()
 	refs := []attachment.Ref{{Name: "a.txt"}}
 
 	activeTasks := func() int {
@@ -111,7 +111,7 @@ func TestExpandItem_AuditActor(t *testing.T) {
 	s := r.Dispatcher
 	s.Audit = audit.NewStore(pool)
 	var assignmentID string
-	if err := pool.QueryRow(context.Background(), `INSERT INTO assignment (source, title) VALUES ('direct', 't') RETURNING id::text`).Scan(&assignmentID); err != nil {
+	if err := pool.QueryRow(t.Context(), `INSERT INTO assignment (source, title) VALUES ('direct', 't') RETURNING id::text`).Scan(&assignmentID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -120,15 +120,15 @@ func TestExpandItem_AuditActor(t *testing.T) {
 		ctx  context.Context
 		want string
 	}{
-		{"带操作者", audit.WithActor(context.Background(), "user:admin"), "user:admin"},
-		{"系统路径", context.Background(), audit.ActorSystem},
+		{"带操作者", audit.WithActor(t.Context(), "user:admin"), "user:admin"},
+		{"系统路径", t.Context(), audit.ActorSystem},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			taskID, runID, err := s.expandItem(tc.ctx, assignmentID, "扫描 http://a.test", "", nil, 0, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			page, err := s.Audit.List(context.Background(), audit.Filter{TargetKind: "task", TargetID: taskID})
+			page, err := s.Audit.List(t.Context(), audit.Filter{TargetKind: "task", TargetID: taskID})
 			if err != nil {
 				t.Fatal(err)
 			}

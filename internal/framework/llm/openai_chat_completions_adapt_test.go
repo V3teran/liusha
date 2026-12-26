@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -47,7 +46,7 @@ func compatGen(t *testing.T, g *fieldGate, limit OutputLimitParam) Generator {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(g.handler))
 	t.Cleanup(srv.Close)
-	gen, err := BuildGeneratorWithKey(context.Background(), ProviderSpec{
+	gen, err := BuildGeneratorWithKey(t.Context(), ProviderSpec{
 		Code: "p", Type: ProviderTypeOpenAIChatCompletions, BaseURL: srv.URL, Model: "m", APIKey: "k",
 		MaxTokens: 64, OutputLimitParam: limit,
 	}, NewClientPool())
@@ -64,7 +63,7 @@ func TestRequestCompat_SwitchesOutputLimitParamAndRemembers(t *testing.T) {
 		"max_tokens": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
 	}}
 	gen := compatGen(t, g, OutputLimitMaxTokens)
-	ctx := context.Background()
+	ctx := t.Context()
 	msgs := []Message{{Role: RoleUser, Content: "ping"}}
 
 	if _, err := gen.Generate(ctx, msgs, nil); err != nil {
@@ -91,7 +90,7 @@ func TestRequestCompat_FallsBackToMaxTokens(t *testing.T) {
 		"max_completion_tokens": "Unrecognized request argument supplied: max_completion_tokens",
 	}}
 	gen := compatGen(t, g, OutputLimitMaxCompletionTokens)
-	if _, err := gen.Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil); err != nil {
+	if _, err := gen.Generate(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil); err != nil {
 		t.Fatalf("应回退成功: %v", err)
 	}
 	if _, has := g.requests[len(g.requests)-1]["max_tokens"]; !has {
@@ -106,7 +105,7 @@ func TestRequestCompat_OmitsRejectedTemperature(t *testing.T) {
 	}}
 	gen := compatGen(t, g, OutputLimitMaxTokens).(*chatCompletionsGen)
 	temp := 0.3
-	if _, err := gen.GenerateWithOptions(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil, GenerateOptions{Temperature: &temp}); err != nil {
+	if _, err := gen.GenerateWithOptions(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil, GenerateOptions{Temperature: &temp}); err != nil {
 		t.Fatalf("应省略温度后成功: %v", err)
 	}
 	if _, has := g.requests[len(g.requests)-1]["temperature"]; has {
@@ -121,11 +120,11 @@ func TestRequestCompat_OmitsRejectedStreamOptions(t *testing.T) {
 	}}
 	gen := compatGen(t, g, OutputLimitMaxTokens).(*chatCompletionsGen)
 	for range 2 {
-		ch, err := gen.StreamChat(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil, GenerateOptions{})
+		ch, err := gen.StreamChat(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil, GenerateOptions{})
 		if err != nil {
 			t.Fatalf("应省略流式用量后成功: %v", err)
 		}
-		if _, err := CollectStream(context.Background(), ch, nil, nil); err != nil {
+		if _, err := CollectStream(t.Context(), ch, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -147,14 +146,14 @@ func TestRequestCompat_UnsupportedFieldDoesNotLowerLimit(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(g.handler))
 	t.Cleanup(srv.Close)
 	pool := NewClientPool()
-	gen, err := BuildGeneratorWithKey(context.Background(), ProviderSpec{
+	gen, err := BuildGeneratorWithKey(t.Context(), ProviderSpec{
 		Code: "p", Type: ProviderTypeOpenAIChatCompletions, BaseURL: srv.URL, Model: "m", APIKey: "k",
 		MaxTokens: 131072, OutputLimitParam: OutputLimitMaxTokens,
 	}, pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gen.Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil); err != nil {
+	if _, err := gen.Generate(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil); err != nil {
 		t.Fatalf("换字段后应成功: %v", err)
 	}
 	if len(g.requests) != 2 {
@@ -172,7 +171,7 @@ func TestRequestCompat_UnsupportedFieldDoesNotLowerLimit(t *testing.T) {
 func TestRequestCompat_IgnoresUnrelatedBadRequest(t *testing.T) {
 	g := &fieldGate{rejects: map[string]string{"model": "Invalid model name"}}
 	gen := compatGen(t, g, OutputLimitMaxTokens)
-	_, err := gen.Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil)
+	_, err := gen.Generate(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "Invalid model name") {
 		t.Fatalf("应原样返回上游错误，got %v", err)
 	}
@@ -202,7 +201,7 @@ func TestRequestCompat_ConcurrentRejectionsBothRecover(t *testing.T) {
 		_, _ = w.Write([]byte(openAIOK))
 	}))
 	t.Cleanup(srv.Close)
-	gen, err := BuildGeneratorWithKey(context.Background(), ProviderSpec{
+	gen, err := BuildGeneratorWithKey(t.Context(), ProviderSpec{
 		Code: "p", Type: ProviderTypeOpenAIChatCompletions, BaseURL: srv.URL, Model: "m", APIKey: "k", MaxTokens: 64,
 	}, NewClientPool())
 	if err != nil {
@@ -215,7 +214,7 @@ func TestRequestCompat_ConcurrentRejectionsBothRecover(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, errs[i] = gen.Generate(context.Background(), []Message{{Role: RoleUser, Content: "hi"}}, nil)
+			_, errs[i] = gen.Generate(t.Context(), []Message{{Role: RoleUser, Content: "hi"}}, nil)
 		}()
 	}
 	wg.Wait()

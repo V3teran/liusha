@@ -121,6 +121,8 @@ export function useCorpusDetail(id: string) {
   return useQuery({
     queryKey: corpusKeys.detail(id),
     queryFn: () => getCorpusEntry(id),
+    // 详情带引用原文，离开条目即释放缓存。
+    gcTime: 0,
     enabled: id !== '',
   })
 }

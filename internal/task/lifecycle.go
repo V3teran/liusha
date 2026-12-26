@@ -20,101 +20,74 @@ var ErrStaleConvergence = fmt.Errorf("收敛依据已失效：目标已调整或
 // API 层据此映射 409。
 var ErrNotActive = fmt.Errorf("任务已结束，仅进行中的任务可执行该操作")
 
-// Abort 把 task 推进到 aborted 终态：写 status / ended_at / 结束原因与说明。ending 须是落
-// aborted 的那几类（见 Ending.Status）。用户停止 / 超时 / 错误路径 / 恢复上限共用。
-//
-// 守卫：仅 active 可迁入 aborted（CAS）；已 aborted 幂等（并发双写者——用户停止 vs
-// 运行恢复器判死——先到者赢）；已 completed 是冲突（迟到的 abort 不得把成功终态改写成
-// aborted），返回错误但不覆盖。applied 报告本次是否真正完成了迁移：时间线的终态节点只由
-// 真正迁移的一方落，幂等的重复停止不重复落节点。
-func (s *Store) Abort(ctx context.Context, id string, ending Ending, note string) (applied bool, err error) {
+// FinishParams 描述一次结束。只有收敛需要目标依据和整体复核结论。
+type FinishParams struct {
+	Ending          Ending
+	Note            string
+	GoalBasis       explorationgraph.GoalBasis
+	WrapUpObjection *string
+}
+
+// Abort 是不需要通知的终止入口（如建好任务但不能开始）。
+func (s *Store) Abort(ctx context.Context, id string, ending Ending, note string) (*EndingRecord, error) {
 	if ending.Status() != StatusAborted {
-		return false, fmt.Errorf("task %s：%q 不是终止的结束原因", id, ending)
+		return nil, fmt.Errorf("task %s：%q 不是终止的结束原因", id, ending)
 	}
-	return s.finishApplied(ctx, id, StatusAborted, nil, finishSQL, string(StatusAborted), string(ending), note)
+	return s.Finish(ctx, id, FinishParams{Ending: ending, Note: note})
 }
 
-// CompleteOnBudget 把动作预算用尽的 task 置为 completed（结束原因 budget）：预算是硬上限，
-// 不以收敛依据为前置——账上剩下的如实留在结算里。守卫同 Abort：已 completed 幂等，已
-// aborted 是冲突（迟到的收尾不得覆盖用户停止/判死），返回错误但不覆盖。
-func (s *Store) CompleteOnBudget(ctx context.Context, id string) error {
-	_, err := s.finishApplied(ctx, id, StatusCompleted, nil, finishSQL, string(StatusCompleted), string(EndingBudget), "")
-	return err
-}
-
-// CompleteConverged 把因规划收敛而结束的 task 置为 completed，前置是任务没有暂停、收敛依据
-// 仍成立（见 explorationgraph.ConvergenceHolds）：判定在锁住任务行之后进行，与暂停、目标
-// 调整、指派动作这些先写任务行的操作串行。已暂停或依据失效返回 ErrStaleConvergence，任务
-// 保持 active、图不收口——暂停是人要在这时介入（调整目标、指派动作），迟到的收敛不得把
-// 任务收掉；继续时以新 run 从图上续跑。其余守卫与 CompleteOnBudget 相同。note 是规划者对这次
-// 收敛的说明（收尾的理由，监察者仍不同意时连同异议），记为结束说明。
-func (s *Store) CompleteConverged(ctx context.Context, id string, basis explorationgraph.GoalBasis, note string) error {
-	_, err := s.finishApplied(ctx, id, StatusCompleted, func(tx pgx.Tx) error {
-		var paused bool
-		if err := tx.QueryRow(ctx, `SELECT paused FROM task WHERE id = $1`, id).Scan(&paused); err != nil {
-			return fmt.Errorf("读取暂停标记: %w", err)
-		}
-		if paused {
-			return ErrStaleConvergence
-		}
-		holds, err := explorationgraph.ConvergenceHolds(ctx, tx, id, basis)
-		if err != nil {
-			return err
-		}
-		if !holds {
-			return ErrStaleConvergence
-		}
-		return nil
-	}, finishSQL, string(StatusCompleted), string(EndingConverged), note)
-	return err
-}
-
-// finishSQL 是 active → 终态的 CAS 迁移：$2 状态、$3 结束原因、$4 说明。
-const finishSQL = `
-		UPDATE task SET
-			status=$2,
-			ending=$3,
-			ending_note=$4,
-			ended_at=now()
-		WHERE id=$1 AND status='active'`
-
-// finishApplied 执行一次 active → 终态的 CAS 迁移，并在同一事务内让任务图收口（见
-// explorationgraph.SyncWithTask）：任务结局与图上的收口同时成立。guard 非空时先锁住
-// 任务行（仍 active 才判定），guard 返回错误即整体放弃。CAS 未命中时不改动任何东西，
-// 交 terminalOrConflict 判定幂等或冲突。
-// 返回本次是否真正完成了迁移（已是目标终态的幂等成功为 false）。
-func (s *Store) finishApplied(ctx context.Context, id string, to Status, guard func(pgx.Tx) error, update string, args ...any) (bool, error) {
-	applied := false
+// Finish 在同一事务内落任务终态、收口任务图、按收口后的图留档。仅完成迁移的一方拿到记录；
+// 同终态重复写入返回 nil，不得据此重复落时间线。
+func (s *Store) Finish(ctx context.Context, id string, p FinishParams) (*EndingRecord, error) {
+	to := p.Ending.Status()
+	if to == "" {
+		return nil, fmt.Errorf("task %s：未知结束原因 %q", id, p.Ending)
+	}
+	var record *EndingRecord
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if guard != nil {
-			var active bool
-			if err := tx.QueryRow(ctx, `SELECT status = 'active' FROM task WHERE id = $1 FOR UPDATE`, id).Scan(&active); err != nil {
-				return fmt.Errorf("锁定任务: %w", err)
-			}
-			if !active {
-				return nil
-			}
-			if err := guard(tx); err != nil {
-				return err
-			}
+		var status Status
+		var paused bool
+		if err := tx.QueryRow(ctx, `SELECT status, paused FROM task WHERE id=$1 FOR UPDATE`, id).
+			Scan(&status, &paused); err != nil {
+			return fmt.Errorf("锁定任务: %w", err)
 		}
-		tag, err := tx.Exec(ctx, update, append([]any{id}, args...)...)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
+		if status == to {
 			return nil
 		}
-		applied = true
-		return explorationgraph.SyncWithTask(ctx, tx, []string{id}, graphStatus(to))
+		if status != StatusActive {
+			return fmt.Errorf("%w: task %s 当前 %s，拒绝迁入 %s", ErrConflict, id, status, to)
+		}
+		r := &EndingRecord{TaskID: id, Status: to, Ending: p.Ending, EndingNote: p.Note}
+		if p.Ending == EndingConverged {
+			if paused {
+				return ErrStaleConvergence
+			}
+			holds, err := explorationgraph.ConvergenceHolds(ctx, tx, id, p.GoalBasis)
+			if err != nil {
+				return err
+			}
+			if !holds {
+				return ErrStaleConvergence
+			}
+			r.WrapUpObjection = p.WrapUpObjection
+		}
+		if err := tx.QueryRow(ctx, `UPDATE task SET status=$2, ending=$3, ending_note=$4, ended_at=clock_timestamp()
+			WHERE id=$1 AND status='active' RETURNING ended_at`, id, to, p.Ending, explorationgraph.WrapUpNote(p.Note, r.WrapUpObjection)).Scan(&r.EndedAt); err != nil {
+			return err
+		}
+		if err := explorationgraph.SyncWithTask(ctx, tx, []string{id}, graphStatus(to)); err != nil {
+			return err
+		}
+		if err := r.save(ctx, tx); err != nil {
+			return err
+		}
+		record = r
+		return nil
 	})
 	if err != nil {
-		return false, fmt.Errorf("task %s 迁入 %s: %w", id, to, err)
+		return nil, fmt.Errorf("task %s 迁入 %s: %w", id, to, err)
 	}
-	if !applied {
-		return false, s.terminalOrConflict(ctx, id, to)
-	}
-	return true, nil
+	return record, nil
 }
 
 // graphStatus 把任务状态映射为任务图的生命周期状态。
@@ -127,19 +100,6 @@ func graphStatus(st Status) explorationgraph.TaskStatus {
 	default:
 		return explorationgraph.TaskActive
 	}
-}
-
-// terminalOrConflict 是 CAS 零行更新后的判定：当前已是目标终态 → 幂等成功；
-// 另一终态 → 冲突错误（不覆盖）；active/不存在 → 状态竞争窗口（视为冲突，调用方重试语义自理）。
-func (s *Store) terminalOrConflict(ctx context.Context, id string, want Status) error {
-	t, err := s.GetByID(ctx, id)
-	if err != nil {
-		return fmt.Errorf("task %s 迁移后读回失败: %w", id, err)
-	}
-	if t.Status == want {
-		return nil
-	}
-	return fmt.Errorf("%w: task %s 当前 %s，拒绝迁入 %s", ErrConflict, id, t.Status, want)
 }
 
 // ReopenTx 在调用方事务内把已终态的 task 置回 active（对话里续接已结束的任务），清

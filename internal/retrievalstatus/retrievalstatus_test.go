@@ -1,7 +1,6 @@
 package retrievalstatus
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -20,7 +19,7 @@ func newStore(t *testing.T) *Store {
 // TestFailGetRecover 锁定降级记录的语义：Fail 写入带原因与时间（读取可见），
 // Recover 清除（幂等），无记录时 ok=false。
 func TestFailGetRecover(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st := newStore(t)
 
 	if _, ok, err := st.Get(ctx); err != nil || ok {
@@ -52,7 +51,7 @@ func TestFailGetRecover(t *testing.T) {
 
 // TestFailRefreshesTTL 锁定「持续失败期间记录不过期」：两次 Fail 后 TTL 被刷新到满额。
 func TestFailRefreshesTTL(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })

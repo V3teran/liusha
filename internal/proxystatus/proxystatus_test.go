@@ -39,7 +39,7 @@ func TestRecord_Online(t *testing.T) {
 
 func TestStore_PutGet(t *testing.T) {
 	store, _ := newStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, ok, err := store.Get(ctx)
 	require.NoError(t, err)
@@ -61,14 +61,14 @@ func TestStore_PutGet(t *testing.T) {
 // 记录不设过期：代理停掉后仍能读到最后状态与证书。
 func TestStore_RecordDoesNotExpire(t *testing.T) {
 	store, mr := newStore(t)
-	require.NoError(t, store.Put(context.Background(), Record{HeartbeatAt: time.Now()}))
+	require.NoError(t, store.Put(t.Context(), Record{HeartbeatAt: time.Now()}))
 	assert.Equal(t, time.Duration(0), mr.TTL(key))
 }
 
 // 启动即上报；ctx 取消后写入停止时间，记录随之判为离线。
 func TestReport_WritesHeartbeatAndStop(t *testing.T) {
 	store, _ := newStore(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
 		Report(ctx, store, func() Record { return Record{PublicAddr: ":8588", CAPEM: "pem"} }, zerolog.Nop())
@@ -76,13 +76,13 @@ func TestReport_WritesHeartbeatAndStop(t *testing.T) {
 	}()
 
 	require.Eventually(t, func() bool {
-		r, ok, err := store.Get(context.Background())
+		r, ok, err := store.Get(t.Context())
 		return err == nil && ok && r.Online(time.Now())
 	}, 2*time.Second, 10*time.Millisecond, "启动后应立即上报")
 
 	cancel()
 	<-done
-	r, ok, err := store.Get(context.Background())
+	r, ok, err := store.Get(t.Context())
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.NotNil(t, r.StoppedAt)

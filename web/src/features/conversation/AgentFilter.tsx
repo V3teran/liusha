@@ -14,7 +14,7 @@ interface AgentFilterProps {
   onChange: (names: string[]) => void
 }
 
-const VIEWS: Record<ThreadView, string> = { all: '全部', discussion: '讨论', work: '工作记录', conclusions: '结论' }
+const VIEWS: Record<ThreadView, string> = { all: '全部', discussion: '讨论', work: '工作', results: '结果与结局' }
 
 /**
  * 按智能体筛选时间线：每个智能体一枚身份胶囊（图标与颜色同它的卡片头像），可以多选——选中的

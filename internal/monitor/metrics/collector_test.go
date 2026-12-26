@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -17,7 +16,7 @@ import (
 func addNodes(t *testing.T, g *explorationgraph.Store, kind core.NodeKind, n int, at time.Time) {
 	t.Helper()
 	for i := 0; i < n; i++ {
-		_, err := g.CreateNode(context.Background(), explorationgraph.Node{
+		_, err := g.CreateNode(t.Context(), explorationgraph.Node{
 			ID: fmt.Sprintf("%s-%d-%d", kind, at.UnixNano(), i), TaskID: "t", Kind: kind,
 			Content: json.RawMessage(`{}`), CreatedAt: at,
 		})
@@ -32,10 +31,10 @@ func TestSnapshot_CountsTheLastHour(t *testing.T) {
 	addNodes(t, g, core.KindResult, 1, now.Add(-5*time.Minute))
 	c := &Collector{graph: g, taskID: "t", now: func() time.Time { return now }}
 
-	s, err := c.Snapshot(context.Background())
+	s, err := c.Snapshot(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, 10.0, s.ActionRatePerHour)
-	assert.Equal(t, 1.0, s.ResultRatePerHour)
+	assert.InDelta(t, 10.0, s.ActionRatePerHour, 1e-9)
+	assert.InDelta(t, 1.0, s.ResultRatePerHour, 1e-9)
 	assert.InDelta(t, 0.1, s.AvgResultActionRatio, 1e-9)
 }
 
@@ -48,19 +47,19 @@ func TestSnapshot_OldNodesAgeOut(t *testing.T) {
 	addNodes(t, g, core.KindAction, 2, now.Add(-30*time.Minute))
 	c := &Collector{graph: g, taskID: "t", now: func() time.Time { return now }}
 
-	s, err := c.Snapshot(context.Background())
+	s, err := c.Snapshot(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, 2.0, s.ActionRatePerHour, "两小时前的动作不计入")
+	assert.InDelta(t, 2.0, s.ActionRatePerHour, 1e-9, "两小时前的动作不计入")
 
 	c.now = func() time.Time { return now.Add(time.Hour) }
-	s, err = c.Snapshot(context.Background())
+	s, err = c.Snapshot(t.Context())
 	require.NoError(t, err)
 	assert.Zero(t, s.ActionRatePerHour, "一小时没有新动作，速率归零")
 	assert.Zero(t, s.AvgResultActionRatio)
 }
 
 func TestSnapshot_EmptyGraph(t *testing.T) {
-	s, err := NewCollector(explorationgraph.NewMemoryStore(), "t").Snapshot(context.Background())
+	s, err := NewCollector(explorationgraph.NewMemoryStore(), "t").Snapshot(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, Snapshot{}, s)
 }

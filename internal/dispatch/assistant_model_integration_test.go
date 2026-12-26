@@ -7,9 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,42 +19,25 @@ import (
 	fwllm "github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/llmconfig"
 	"github.com/V3teran/liusha/internal/llmstore"
+	"github.com/V3teran/liusha/internal/llmtest"
 )
 
-// modelServer 是一行模型的替身：记下收到的每个请求体，流式请求以事件流应答、其余以整份应答。
-type modelServer struct {
-	*httptest.Server
-	mu     sync.Mutex
-	bodies []map[string]any
-}
-
-func newModelServer(t *testing.T) *modelServer {
+// newModelServer 起一行模型的替身：一律答「好」，密钥按这一行的编号给。
+func newModelServer(t *testing.T, code string) *llmtest.Model {
 	t.Helper()
-	s := &modelServer{}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		s.mu.Lock()
-		s.bodies = append(s.bodies, body)
-		s.mu.Unlock()
-		if body["stream"] == true {
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = fmt.Fprint(w, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"好\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
-			return
-		}
-		_, _ = fmt.Fprint(w, `{"id":"c1","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"好"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
-	}))
-	t.Cleanup(s.Close)
-	return s
+	m := llmtest.New(llmtest.WithKey("k-" + code))
+	for range 5 {
+		m.Reply("好")
+	}
+	m.Server(t)
+	return m
 }
 
-// efforts 是每个请求下发的思考深度（没带为空串）。
-func (s *modelServer) efforts() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]string, len(s.bodies))
-	for i, b := range s.bodies {
-		out[i], _ = b["reasoning_effort"].(string)
+// efforts 是每个请求下发的思考深度（没带为空串），按先后。
+func efforts(m *llmtest.Model) []string {
+	var out []string
+	for _, c := range m.Calls() {
+		out = append(out, string(c.ReasoningEffort))
 	}
 	return out
 }
@@ -89,9 +69,9 @@ func (f modelRows) GetProviderSpec(_ context.Context, code string) (fwllm.Provid
 func TestAssistantModelChoice(t *testing.T) {
 	env := newAddressingEnv(t)
 	ctx := t.Context()
-	poolModel, pinnedModel := newModelServer(t), newModelServer(t)
+	poolModel, pinnedModel := newModelServer(t, "pool"), newModelServer(t, "pinned")
 	rows := modelRows{
-		urls:    map[string]string{"pool": poolModel.URL + "/v1", "pinned": pinnedModel.URL + "/v1"},
+		urls:    map[string]string{"pool": poolModel.Server(t).URL, "pinned": pinnedModel.Server(t).URL},
 		refused: map[string]error{},
 	}
 	router := fwllm.NewRouterWithOpts(rows, fwllm.RetryOptions{})
@@ -166,8 +146,8 @@ func TestAssistantModelChoice(t *testing.T) {
 		answer, err := ask(t, conv.ID)
 		require.NoError(t, err)
 		require.Equal(t, assistant.AnsweredBy{Code: "pool", ID: "m-pool", Name: "模型甲"}, answeredBy(answer), "回答上应记下是模型池里的那名成员答的，连同显示名")
-		require.Equal(t, []string{""}, poolModel.efforts())
-		require.Empty(t, pinnedModel.efforts(), "没点名就不该找池外的模型")
+		require.Equal(t, []string{""}, efforts(poolModel))
+		require.Empty(t, efforts(pinnedModel), "没点名就不该找池外的模型")
 	})
 
 	t.Run("选了模型与深度就照它，不在池里的也能点名", func(t *testing.T) {
@@ -185,8 +165,8 @@ func TestAssistantModelChoice(t *testing.T) {
 		answer, err := ask(t, conv.ID)
 		require.NoError(t, err)
 		require.Equal(t, assistant.AnsweredBy{Code: "pinned", ID: "m-pinned", Name: "模型乙"}, answeredBy(answer))
-		require.Equal(t, []string{"max"}, pinnedModel.efforts(), "请求应带着另选的深度发给点名的模型")
-		require.Len(t, poolModel.efforts(), 1, "点名之后不再找模型池")
+		require.Equal(t, []string{"max"}, efforts(pinnedModel), "请求应带着另选的深度发给点名的模型")
+		require.Len(t, efforts(poolModel), 1, "点名之后不再找模型池")
 	})
 
 	t.Run("改回跟随缺省：交回的前后看得出改回了什么；再记一次相同的，前后一样", func(t *testing.T) {
@@ -225,7 +205,7 @@ func TestAssistantModelChoice(t *testing.T) {
 		_, err = ask(t, conv.ID)
 		require.ErrorIs(t, err, errAssistantModelUnavailable)
 		require.Contains(t, answerFailureNotice(err), "给助手选的模型现在用不了")
-		require.Len(t, poolModel.efforts(), 1, "点名的模型用不了也不该换成模型池")
+		require.Len(t, efforts(poolModel), 1, "点名的模型用不了也不该换成模型池")
 	})
 
 	t.Run("新会话随首条消息带上选择", func(t *testing.T) {
@@ -254,6 +234,6 @@ func TestAssistantModelChoice(t *testing.T) {
 			return false
 		}, 10*time.Second, 50*time.Millisecond, "助手应落下回答")
 		require.Equal(t, "pinned", by)
-		require.Equal(t, []string{"max", "low"}, pinnedModel.efforts(), "最后一次请求应带着新会话另选的深度")
+		require.Equal(t, []string{"max", "low"}, efforts(pinnedModel), "最后一次请求应带着新会话另选的深度")
 	})
 }

@@ -3,7 +3,6 @@
 package llmstore
 
 import (
-	"context"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -21,7 +20,7 @@ func TestProviderCodeRoundtrip(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	s := New(pool, cachestore.New(rdb, 0))
 
-	if _, err := s.CreateProvider(context.Background(), llmconfig.ProviderParams{
+	if _, err := s.CreateProvider(t.Context(), llmconfig.ProviderParams{
 		Code: "deepseek", DisplayName: "deepseek", Type: "openai_chat_completions", BaseURL: "https://api.deepseek.com",
 		DefaultModel: "deepseek-chat", MaxTokens: 4096, SupportsTools: true,
 		ContextWindow: 64000,
@@ -29,7 +28,7 @@ func TestProviderCodeRoundtrip(t *testing.T) {
 		t.Fatalf("create provider: %v", err)
 	}
 
-	got, err := s.ProviderByCode(context.Background(), "deepseek")
+	got, err := s.ProviderByCode(t.Context(), "deepseek")
 	if err != nil {
 		t.Fatalf("by code: %v", err)
 	}
@@ -37,10 +36,10 @@ func TestProviderCodeRoundtrip(t *testing.T) {
 		t.Fatalf("provider = %+v", got)
 	}
 
-	if _, err := s.SetPool(context.Background(), "planner", []llmconfig.PoolMemberParams{{ProviderCode: "deepseek", Tier: 1}}); err != nil {
+	if _, err := s.SetPool(t.Context(), "planner", []llmconfig.PoolMemberParams{{ProviderCode: "deepseek", Tier: 1}}); err != nil {
 		t.Fatalf("upsert role route: %v", err)
 	}
-	routes, err := s.ListPoolMembers(context.Background())
+	routes, err := s.ListPoolMembers(t.Context())
 	if err != nil {
 		t.Fatalf("routes: %v", err)
 	}

@@ -21,10 +21,7 @@ import (
 // 审批与节点状态同属一个事实：挂起与建审批同事务；人的决定先改审批、再改节点；节点经别的
 // 路径离开待批准（目标调整撤回……）时，触发器把审批落成已收回。批准的调用至多取走一次。
 func TestApprovalPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -115,7 +112,7 @@ func TestApprovalPostgres(t *testing.T) {
 		assert.Equal(t, 1, st.AwaitingActions)
 
 		_, err = store.SuspendAction(ctx, taskID, id, runID, draft(`{}`, nil))
-		assert.ErrorIs(t, err, ErrActionNotHeld, "已不由本 run 持有的动作不能再挂起")
+		require.ErrorIs(t, err, ErrActionNotHeld, "已不由本 run 持有的动作不能再挂起")
 		got, err := store.Approval(ctx, req.ID)
 		require.NoError(t, err)
 		assert.Equal(t, approval.RequestedByExecutor, got.RequestedBy)
@@ -129,7 +126,7 @@ func TestApprovalPostgres(t *testing.T) {
 		assert.Equal(t, approval.StatusApproved, decided.Status)
 		assert.Equal(t, StateOpen, state(id))
 		_, err = decide(req.ID, approval.Decision{Approve: true})
-		assert.ErrorIs(t, err, approval.ErrSettled, "已决定的审批不能再决定")
+		require.ErrorIs(t, err, approval.ErrSettled, "已决定的审批不能再决定")
 
 		ok, err := store.ClaimAction(ctx, taskID, id, "run-next")
 		require.NoError(t, err)
@@ -183,7 +180,7 @@ func TestApprovalPostgres(t *testing.T) {
 		action(id, SourcePlanner)
 		req := suspend(id)
 		_, err := decide(req.ID, approval.Decision{Approve: true, VetoAction: true, By: "user:admin"})
-		assert.ErrorIs(t, err, approval.ErrVetoNotAllowed, "批准没有「连动作一起否决」")
+		require.ErrorIs(t, err, approval.ErrVetoNotAllowed, "批准没有「连动作一起否决」")
 		assert.Equal(t, StateAwaitingApproval, state(id), "被拒的决定不动节点")
 
 		decided, err := decide(req.ID, approval.Decision{VetoAction: true, By: "user:admin", Note: "整个动作都不要做"})
@@ -385,12 +382,12 @@ func TestApprovalPostgres(t *testing.T) {
 
 		// 还在待验证的不属于任何一轮：挂不起。认领之后只由认领它的 run 挂起
 		_, err = store.SuspendVerification(ctx, taskID, claimID, "run-1", draft(`{}`, nil))
-		assert.ErrorIs(t, err, ErrHypothesisSettled, "还没被认领的假设不能挂起")
+		require.ErrorIs(t, err, ErrHypothesisSettled, "还没被认领的假设不能挂起")
 		ok, err := store.ClaimHypothesis(ctx, taskID, claimID, "run-1")
 		require.NoError(t, err)
 		require.True(t, ok)
 		_, err = store.SuspendVerification(ctx, taskID, claimID, "run-2", draft(`{}`, nil))
-		assert.ErrorIs(t, err, ErrHypothesisSettled, "别的 run 认领的：挂不起")
+		require.ErrorIs(t, err, ErrHypothesisSettled, "别的 run 认领的：挂不起")
 		req, err := store.SuspendVerification(ctx, taskID, claimID, "run-1", draft(`{}`, nil))
 		require.NoError(t, err)
 		n, err := store.GetNode(ctx, claimID)
@@ -402,7 +399,7 @@ func TestApprovalPostgres(t *testing.T) {
 		assert.Equal(t, approval.RequestedByEvaluator, got.RequestedBy)
 
 		_, err = store.SuspendVerification(ctx, taskID, claimID, "run-1", draft(`{}`, nil))
-		assert.ErrorIs(t, err, ErrHypothesisSettled, "已挂起的假设不能再挂起")
+		require.ErrorIs(t, err, ErrHypothesisSettled, "已挂起的假设不能再挂起")
 
 		_, err = decide(req.ID, approval.Decision{Approve: true, By: "user:admin"})
 		require.NoError(t, err)
@@ -420,7 +417,12 @@ func TestApprovalPostgres(t *testing.T) {
 		// 收回路径进行到一半：规划者改了这个节点，节点行还在它手里（触发器还没去改审批）
 		planner, err := pool.Begin(ctx)
 		require.NoError(t, err)
-		defer planner.Rollback(ctx)
+		// 测试中途已显式回滚时这里报 ErrTxClosed，属预期；其余错误要报出来。
+		defer func() {
+			if err := planner.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+				t.Errorf("回滚: %v", err)
+			}
+		}()
 		_, err = planner.Exec(ctx, `SELECT 1 FROM exploration_node WHERE id = $1 FOR UPDATE`, id)
 		require.NoError(t, err)
 

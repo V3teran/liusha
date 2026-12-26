@@ -35,7 +35,7 @@ func TestRun_ThoughtDeltaStreaming(t *testing.T) {
 	}
 	narrator := &recordingNarrator{}
 	rt := NewReActRuntime()
-	result, err := rt.Run(context.Background(), &ReActConfig{
+	result, err := rt.Run(t.Context(), &ReActConfig{
 		LLMProvider:   provider,
 		MaxIterations: 1,
 		Narrator:      narrator,
@@ -60,7 +60,7 @@ func TestRun_ThoughtDeltaFallback(t *testing.T) {
 	}}
 	narrator := &recordingNarrator{}
 	rt := NewReActRuntime()
-	_, err := rt.Run(context.Background(), &ReActConfig{
+	_, err := rt.Run(t.Context(), &ReActConfig{
 		LLMProvider:   provider,
 		MaxIterations: 1,
 		Narrator:      narrator,
@@ -92,7 +92,7 @@ func TestRun_StreamingCarriesTemperature(t *testing.T) {
 				mockLLMProvider: mockLLMProvider{responses: []llm.Response{{Content: "完成"}}},
 				chunks:          []string{"完成"},
 			}
-			_, err := NewReActRuntime().Run(context.Background(), &ReActConfig{
+			_, err := NewReActRuntime().Run(t.Context(), &ReActConfig{
 				LLMProvider:   provider,
 				MaxIterations: 1,
 				Narrator:      &recordingNarrator{},

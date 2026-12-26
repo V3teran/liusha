@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 
 	"github.com/V3teran/liusha/internal/builtinsync"
@@ -16,7 +15,7 @@ const migration0236 uint = 236
 //   - 用户改过内容的内置行一并改名（没改过的由出厂同步跟随新版，迁移不碰，否则会被误判为改过）；
 //   - 自建场景与其它场景的任务不动。
 func TestMigration0236_RenameCTFScenario(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0236)
 	exec := func(sql string, args ...any) {
 		t.Helper()
@@ -54,7 +53,7 @@ func TestMigration0236_RenameCTFScenario(t *testing.T) {
 
 // 没改过的内置 ctf 行迁移不碰：出厂同步按「当前内容哈希 == 基线」认出它没改过并跟随新版。
 func TestMigration0236_UnmodifiedBuiltinLeftToSync(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0236)
 	const oldName, oldBody = "CTF 夺旗", "解题夺旗"
 	if _, err := pool.Exec(ctx, `INSERT INTO scenario (code, name, description, body, is_builtin, seed_hash) VALUES

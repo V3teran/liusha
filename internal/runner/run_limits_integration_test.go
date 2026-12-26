@@ -3,7 +3,6 @@
 package runner
 
 import (
-	"context"
 	"path/filepath"
 	"testing"
 
@@ -21,16 +20,18 @@ import (
 // （库故障）时回落到出厂值——与没有任何自定义时同一个取值，不留零值。出厂值取自配置文件的
 // runtime / compaction 段，代码里没有另一套数。
 func TestRunLimits_FallBackToFactoryWhenStoreIsUnreadable(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, err := config.Load(filepath.Join("..", "config", "config.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	factory := settingstore.DefaultsFrom(cfg)
 	// 出厂值确实来自配置文件：改掉配置里的数，出厂值跟着变。
+	if before := settingstore.DefaultsFrom(cfg); before.Runtime.StepToolTimeoutSeconds == 900 || before.Compaction.ExecutorContextRatio == 0.7 {
+		t.Fatalf("配置模板已是测试要改成的值，无法证明出厂值跟着配置变：%+v %+v", before.Runtime, before.Compaction)
+	}
 	cfg.Runtime.StepToolTimeoutSeconds = 900
 	cfg.Compaction.ExecutorContextRatio = 0.7
-	factory = settingstore.DefaultsFrom(cfg)
+	factory := settingstore.DefaultsFrom(cfg)
 	if factory.Runtime.StepToolTimeoutSeconds != 900 || factory.Compaction.ExecutorContextRatio != 0.7 {
 		t.Fatalf("出厂值应取自配置文件的 runtime / compaction 段，实际 %+v %+v", factory.Runtime, factory.Compaction)
 	}

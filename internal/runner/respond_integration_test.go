@@ -87,6 +87,10 @@ func newRespondFixture(t *testing.T) respondFixture {
 	srv := asynq.NewServer(redisOpt, asynq.Config{
 		Concurrency: 2, Queues: map[string]int{worker.QueueRespond: 1}, Logger: quietLogger{},
 		RetryDelayFunc: func(int, error, *asynq.Task) time.Duration { return 10 * time.Millisecond },
+		// 重试任务到点后由转发器搬回队列，缺省每 5 秒查一次；队列空时处理器的检查间隔缺省 1 秒。
+		// 两条都缩到几十毫秒：失败重试的用例每次重试不必白等一个周期。
+		DelayedTaskCheckInterval: 20 * time.Millisecond,
+		TaskCheckInterval:        20 * time.Millisecond,
 	})
 	mux := worker.NewMux()
 	mux.HandleRespond(h.HandleRespond)
@@ -182,7 +186,7 @@ func TestHandleRespond_ReplyWithoutARun(t *testing.T) {
 	var meta map[string]any
 	require.NoError(t, json.Unmarshal(reply.Metadata, &meta))
 	assert.Equal(t, constants.AgentCodePlanner, meta["agent_name"])
-	assert.Equal(t, float64(msg.Seq), meta["reply_to"])
+	assert.EqualValues(t, msg.Seq, meta["reply_to"])
 	assert.Equal(t, []any{"executor"}, meta["mentions"])
 	assert.NotEmpty(t, meta["round_id"])
 
@@ -291,11 +295,11 @@ func TestHandleRespond_ActingCallGoesThroughApprovalGate(t *testing.T) {
 // 回应。
 func TestHandleRespond_RetriesTransientFailures(t *testing.T) {
 	f := newRespondFixture(t)
-	f.model.Fail(errors.New("网络抖动")).Fail(errors.New("网络抖动")).Reply("按目标，登录页是第一项。")
+	f.model.Fail(llmtest.Overloaded()).Fail(llmtest.Overloaded()).Reply("按目标，登录页是第一项。")
 	msg := f.ask(t, constants.AgentCodePlanner, "@规划者 为什么先测登录页？")
 
 	reply := f.waitMessages(t, conversation.RoleAssistant, "reasoning", 1)[0]
-	assert.Equal(t, float64(msg.Seq), metaOf(t, reply)["reply_to"])
+	assert.EqualValues(t, msg.Seq, metaOf(t, reply)["reply_to"])
 	assert.Len(t, f.model.Calls(), 3)
 	assert.Empty(t, f.messages(t, conversation.RoleAssistant, conversation.KindNotice), "重试成功不落提示")
 	assert.Empty(t, f.messages(t, conversation.RoleAssistant, ""), "系统的提示不挂在助手名下")
@@ -305,7 +309,7 @@ func TestHandleRespond_RetriesTransientFailures(t *testing.T) {
 func TestHandleRespond_NoticesAfterLastAttempt(t *testing.T) {
 	f := newRespondFixture(t)
 	for range 3 {
-		f.model.Fail(errors.New("网络抖动"))
+		f.model.Fail(llmtest.Overloaded())
 	}
 	msg := f.ask(t, constants.AgentCodePlanner, "@规划者 为什么先测登录页？")
 
@@ -321,7 +325,7 @@ func TestHandleRespond_NoticesAfterLastAttempt(t *testing.T) {
 // 重试无济于事的失败（模型配置错误）不重试：一次之后直接放弃并说明原因。
 func TestHandleRespond_FatalFailureSkipsRetry(t *testing.T) {
 	f := newRespondFixture(t)
-	f.model.Fail(fwllm.ErrNotConfigured)
+	f.model.Fail(llmtest.Unauthorized())
 	f.ask(t, constants.AgentCodeEvaluator, "@评估者 那条假设验到哪了？")
 
 	notice := f.waitMessages(t, conversation.RoleAssistant, conversation.KindNotice, 1)[0]
@@ -357,11 +361,11 @@ func TestHandleRespond_TaskGone(t *testing.T) {
 	require.NoError(t, err)
 	_ = msg
 	err = f.h.HandleRespond(t.Context(), worker.RespondRequest{ConversationID: f.convID, TaskID: "00000000-0000-0000-0000-000000000000", Member: "planner", ReplyTo: msg.Seq})
-	assert.ErrorIs(t, err, asynq.SkipRetry)
+	require.ErrorIs(t, err, asynq.SkipRetry)
 	assert.Empty(t, f.model.Calls())
 }
 
 // 不在队列任务里调用（没有重试信息）：当作最后一步——失败就落提示，没有下一次了。
 func TestLastAttemptOutsideQueue(t *testing.T) {
-	assert.True(t, lastAttempt(context.Background()))
+	assert.True(t, lastAttempt(t.Context()))
 }

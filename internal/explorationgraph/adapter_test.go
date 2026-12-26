@@ -1,7 +1,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -28,7 +27,7 @@ func mkActionNode(id, taskID string, state State) Node {
 // TestStore_CreateNode 验证生产主路径 CreateNode：action 落地带状态。
 func TestStore_CreateNode(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	objID := "obj-1"
 	_, err := store.CreateNode(ctx, Node{
@@ -51,7 +50,7 @@ func TestStore_CreateNode(t *testing.T) {
 // TestStore_ActionStateManagement 验证状态机：列表、带理由状态迁移、CAS。
 func TestStore_ActionStateManagement(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := store.CreateNode(ctx, mkActionNode("action-open-1", "task-001", StateOpen))
 	require.NoError(t, err)
@@ -81,7 +80,7 @@ func TestStore_ActionStateManagement(t *testing.T) {
 func TestStore_RecordVerification_MemoryStoreRejects(t *testing.T) {
 	store := NewMemoryStore()
 
-	_, err := store.RecordVerification(context.Background(), Verification{
+	_, err := store.RecordVerification(t.Context(), Verification{
 		ID: "v-1", TaskID: "task-001", NodeID: "n-1",
 		Outcome: VerificationConfirmed,
 	})

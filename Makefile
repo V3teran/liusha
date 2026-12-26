@@ -105,6 +105,17 @@ test-unit:
 test-integration:
 	go test -race -tags=integration ./...
 
+# 覆盖率棘轮：单测与集成各采一份跨包 profile，拼接后与基线逐包比较，下降即失败。
+# 更新基线：make coverage UPDATE=1（提交 scripts/ci/coverage/go-baseline.json）。
+COV_DIR := $(shell mkdir -p $(TMPDIR)/liusha-cov && echo $(TMPDIR)/liusha-cov)
+UPDATE :=
+
+coverage:
+	go test -race -short -coverpkg=./... -coverprofile=$(COV_DIR)/unit.out ./...
+	go test -race -tags=integration -coverpkg=./... -coverprofile=$(COV_DIR)/int.out -p 2 -timeout 25m ./...
+	cat $(COV_DIR)/unit.out $(COV_DIR)/int.out > $(COV_DIR)/all.out
+	go run ./scripts/ci/coverage -baseline scripts/ci/coverage/go-baseline.json -profile $(COV_DIR)/all.out $(if $(UPDATE),-update)
+
 lint: lint-terminology
 	go vet ./...
 	golangci-lint run ./...

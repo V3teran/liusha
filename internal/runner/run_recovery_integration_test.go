@@ -42,7 +42,7 @@ func (p *recordingPublisher) PublishMessage(_ context.Context, conversationID st
 // 自动恢复连续中断达上限、任务落 aborted 时，对话时间线要有终态节点（与用户停止、
 // 运行出错同一口径）：否则对话里任务停在「工作中」的最后一条消息，看不出它已被终止及原因。
 func TestRunRecovery_AbortAfterRetriesWritesTimeline(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -92,6 +92,7 @@ func TestRunRecovery_AbortAfterRetriesWritesTimeline(t *testing.T) {
 		var meta struct{ Kind, Status, Reason string }
 		if json.Unmarshal(msg.Metadata, &meta) == nil && meta.Kind == "task_status" && meta.Status == conversation.TaskStatusAborted {
 			found = meta.Reason != ""
+			assertEndingMessage(t, tasks, tk.ID, msg, task.EndingRetries)
 		}
 	}
 	if !found {
@@ -113,7 +114,7 @@ func TestRunRecovery_AbortAfterRetriesWritesTimeline(t *testing.T) {
 // 中断次数从续接那一刻数起：因中断达上限被中止的任务续接之后，旧的次数不再算——此前续接后第一次
 // 中断就又被中止。续接之后的中断照常计数，再达上限照样中止。
 func TestRunRecovery_RetriesCountFromReopen(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -190,7 +191,7 @@ func TestRunRecovery_RetriesCountFromReopen(t *testing.T) {
 // 停在 pending，搁浅规则又把它算作存活 run——任务卡在进行中。运行恢复器按队列实况收掉它（从未执行，
 // 不计入重投上限）并在同一轮重投；队列里还在排的、刚建不久的、队列查不了的都不动。
 func TestRunRecovery_OrphanPendingRunIsRedispatched(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -278,7 +279,7 @@ func TestRunRecovery_OrphanPendingRunIsRedispatched(t *testing.T) {
 // 记录都没有：一个有超时的长操作在途时正是这样（此前按调用记录判定，一个要跑十分钟的命令
 // 会在第 6 分钟被回收重投）。暂停中、已终态的任务只收行、不重投。
 func TestRunRecovery_ZombieIsRunWithoutHeartbeat(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -384,7 +385,7 @@ func TestRunRecovery_ZombieIsRunWithoutHeartbeat(t *testing.T) {
 // 停驻的任务（图上只剩等人批准的事）不重投：新 run 只会立刻再停驻，人的决定会投递新 run。
 // 图上还有可做的事（待执行的动作）的照常重投。
 func TestRunRecovery_ParkedTaskIsNotRedispatched(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	mr := miniredis.RunT(t)
 	wc := worker.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})

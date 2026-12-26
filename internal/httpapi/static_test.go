@@ -34,7 +34,7 @@ func get(t *testing.T, url string, header map[string]string, cookies ...*http.Co
 		req.AddCookie(c)
 	}
 	// 关闭 Transport 的自动解压，断言服务端真实返回的编码。
-	resp, err := (&http.Transport{DisableCompression: true}).RoundTrip(req)
+	resp, err := (&http.Transport{DisableCompression: true, DisableKeepAlives: true}).RoundTrip(req)
 	if err != nil {
 		t.Fatal(err)
 	}

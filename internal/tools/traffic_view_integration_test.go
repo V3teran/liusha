@@ -3,7 +3,6 @@
 package tools
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -19,7 +18,7 @@ import (
 // traffic_view 只给本任务的流量：编号是全局自增的，换一个数字就是别的任务的记录——请求头、
 // 正文与会话都在里面。两种来源都要拒绝，且不透露那条记录是否存在。
 func TestTrafficView_OtherTasksTrafficIsNotFound(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	mine, other := uuid.NewString(), uuid.NewString()
 	dbtest.SeedTask(t, pool, mine)

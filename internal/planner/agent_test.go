@@ -21,7 +21,7 @@ import (
 // 动作）。任何 open 动作都可执行——图上残留的依赖声明不得让动作永久停在 open：
 // 被依赖的动作一旦失败或被中止，依赖方从此不可执行，又因非终态阻止任务收敛。
 func TestHasOpenActions_IgnoresOtherActionStates(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := explorationgraph.NewMemoryStore()
 	a := &Agent{taskID: "t1", graph: store, logger: zerolog.Nop()}
 
@@ -81,7 +81,7 @@ func TestForcePlanActions_PassesReasonsToPlanner(t *testing.T) {
 	rec := &recordingPlanner{}
 	a := NewAgent(AgentConfig{TaskID: revisionTask, Planner: rec, Graph: rootOnlyStore(t),
 		EventBus: &fakeEventBus{}, OnIdle: func(Idle) {}})
-	require.NoError(t, a.forcePlanActions(context.Background(), []string{"探索停滞"}))
+	require.NoError(t, a.forcePlanActions(t.Context(), []string{"探索停滞"}))
 	assert.Equal(t, []string{"探索停滞"}, rec.req.ReplanReasons)
 }
 
@@ -102,7 +102,7 @@ func TestRequestReplan_GoalChangeAbortsInFlightRound(t *testing.T) {
 	var roundErr error
 	go func() {
 		defer close(done)
-		roundErr = a.planningRound(context.Background(), func(ctx context.Context) error {
+		roundErr = a.planningRound(t.Context(), func(ctx context.Context) error {
 			close(entered)
 			<-ctx.Done()
 			return fmt.Errorf("ReAct 规划失败: %w", ctx.Err())
@@ -141,7 +141,7 @@ func TestRequestReplan_GoalChangeAbortsInFlightRound(t *testing.T) {
 // 不因恰好撞上目标改写就被当成「被取代」吞掉——那样一个确定性的失败会被一轮轮跳过。
 func TestPlanningRound_SupersedeKeepsRealFailure(t *testing.T) {
 	a := NewAgent(AgentConfig{TaskID: "t1"})
-	err := a.planningRound(context.Background(), func(context.Context) error {
+	err := a.planningRound(t.Context(), func(context.Context) error {
 		a.RequestReplan("任务目标已被用户调整", nil)
 		return fmt.Errorf("拼装规划输入: %w", runtime.ErrMessageTooLong)
 	})
@@ -153,7 +153,7 @@ func TestPlanningRound_SupersedeKeepsRealFailure(t *testing.T) {
 // 规划者自己被停掉（Run 的 ctx 结束）不是「被取代」：错误原样交还，由事件循环收尾。
 func TestPlanningRound_StopIsNotSupersede(t *testing.T) {
 	a := NewAgent(AgentConfig{TaskID: "t1"})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	err := a.planningRound(ctx, func(c context.Context) error {
 		cancel()
 		<-c.Done()

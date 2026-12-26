@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0228 uint = 228
 // 迁移 0228：删除 finding.source_traffic_id。这一列声明了「漏洞来自哪条流量」，但从没有
 // 任何代码写入它，界面据此提供「这条流量的漏洞」会是一个伪造的关系。
 func TestMigration0228_DropFindingSourceTraffic(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0228)
 	MigrateTo(t, pool, migration0228)
 	var exists bool

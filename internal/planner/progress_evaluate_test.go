@@ -1,7 +1,6 @@
 package planner
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -17,7 +16,7 @@ import (
 // 不设预算时没有这一行。
 func TestProgressEvaluateTool_ShowsTheActionBudget(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	ctx := graphtools.WithTaskID(context.Background(), "t-budget")
+	ctx := graphtools.WithTaskID(t.Context(), "t-budget")
 	running, done, open := explorationgraph.StateRunning, explorationgraph.StateCompleted, explorationgraph.StateOpen
 	claimed := json.RawMessage(`{"claimed_by":"run-1"}`)
 	for _, n := range []explorationgraph.Node{
@@ -49,11 +48,11 @@ func TestProgressEvaluateTool_ReadsTaskIDLikeGraphRead(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
 	tool := NewProgressEvaluateTool(store, 0)
 
-	res, err := tool.Execute(context.Background(), nil)
+	res, err := tool.Execute(t.Context(), nil)
 	require.NoError(t, err)
 	assert.Equal(t, "task_id not in context", res.Error)
 
-	res, err = tool.Execute(graphtools.WithTaskID(context.Background(), "t-ctx"), nil)
+	res, err = tool.Execute(graphtools.WithTaskID(t.Context(), "t-ctx"), nil)
 	require.NoError(t, err)
 	require.Empty(t, res.Error)
 	assert.Contains(t, res.Output, "## 任务进展")

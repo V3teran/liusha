@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -53,7 +52,7 @@ data: {"type":"response.completed","response":` + strings.ReplaceAll(responsesOK
 // 调用另选的思考深度：三种协议、流式与非流式都以下发的这次为准；没另选时是成员的缺省；
 // 不在档位表里的取值报错，不发到上游去碰。
 func TestReasoningEffort_PerCall(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	msgs := []Message{{Role: RoleUser, Content: "ping"}}
 
 	cases := []struct {

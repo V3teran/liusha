@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -86,7 +87,7 @@ func TestTaskStateWatcher_ObservesLifecycle(t *testing.T) {
 				stopRun: func(reason RulingKind) { stopped = reason },
 				logger:  zerolog.Nop(),
 			}
-			assert.Equal(t, tc.finished, w.observe(context.Background()))
+			assert.Equal(t, tc.finished, w.observe(t.Context()))
 			assert.Equal(t, tc.stopWhy, stopped)
 		})
 	}
@@ -110,7 +111,7 @@ func TestTaskStateWatcher_NotifiesGoalChange(t *testing.T) {
 		logger:        zerolog.Nop(),
 	}
 	for range 3 {
-		w.observe(context.Background())
+		w.observe(t.Context())
 	}
 	assert.Equal(t, 1, changes)
 }
@@ -133,7 +134,7 @@ func TestTaskStateWatcher_StopsWhenRunIsReclaimed(t *testing.T) {
 				stopRun: func(reason RulingKind) { stopped = reason },
 				logger:  zerolog.Nop(),
 			}
-			assert.True(t, w.observe(context.Background()), "run=%s task=%+v", status, tk.Status)
+			assert.True(t, w.observe(t.Context()), "run=%s task=%+v", status, tk.Status)
 			assert.Equal(t, RulingReclaimed, stopped, "run=%s task=%+v", status, tk.Status)
 		}
 	}
@@ -146,7 +147,7 @@ func TestTaskStateWatcher_StopsWhenRunIsReclaimed(t *testing.T) {
 		stopRun: func(reason RulingKind) { stopped = reason },
 		logger:  zerolog.Nop(),
 	}
-	assert.True(t, w.observe(context.Background()))
+	assert.True(t, w.observe(t.Context()))
 	assert.Equal(t, RulingTerminated, stopped)
 
 	// run 行读不到：不下结论，等下一轮
@@ -157,36 +158,70 @@ func TestTaskStateWatcher_StopsWhenRunIsReclaimed(t *testing.T) {
 		stopRun: func(reason RulingKind) { stopped = reason },
 		logger:  zerolog.Nop(),
 	}
-	assert.False(t, w.observe(context.Background()))
+	assert.False(t, w.observe(t.Context()))
 	assert.Empty(t, stopped)
 }
 
 // run 行被回收后的下一个轮询周期内停 agents：曾有一轮 run 被判停摆并重投之后继续在进程里跑了
-// 四十分钟，与四轮后继 run 同时在同一个任务上规划。
+// 四十分钟，与四轮后继 run 同时在同一个任务上规划。假时钟里按出厂的轮询周期（5 秒）走。
 func TestTaskStateWatcher_StopsPromptlyAfterReclaim(t *testing.T) {
-	stopped := make(chan RulingKind, 1)
-	runs := &fakeRunReader{rows: []agentrun.Run{{ID: "r1", Status: agentrun.StatusRunning}}}
-	w := &TaskStateWatcher{
-		taskID:   "t1",
-		tasks:    &fakeTaskReader{rows: []task.Task{{Status: task.StatusActive}}},
-		runs:     runs,
-		interval: 5 * time.Millisecond,
-		stopRun:  func(reason RulingKind) { stopped <- reason },
-		logger:   zerolog.Nop(),
-	}
-	stop := w.start(context.Background())
-	defer stop()
-	// 先确认监视在跑且不误停，再让 run 行被回收
-	select {
-	case reason := <-stopped:
-		t.Fatalf("run 仍在运行就被结束：%s", reason)
-	case <-time.After(40 * time.Millisecond):
-	}
-	runs.flip(agentrun.StatusError)
-	select {
-	case reason := <-stopped:
-		assert.Equal(t, RulingReclaimed, reason)
-	case <-time.After(2 * time.Second):
-		t.Fatal("run 行被回收后应在一个轮询周期内停 agents")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		stopped := make(chan RulingKind, 1)
+		runs := &fakeRunReader{rows: []agentrun.Run{{ID: "r1", Status: agentrun.StatusRunning}}}
+		w := &TaskStateWatcher{
+			taskID:  "t1",
+			tasks:   &fakeTaskReader{rows: []task.Task{{Status: task.StatusActive}}},
+			runs:    runs,
+			stopRun: func(reason RulingKind) { stopped <- reason },
+			logger:  zerolog.Nop(),
+		}
+		stop := w.start(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
+		defer stop()
+		// 先确认监视在跑且不误停（过了两拍），再让 run 行被回收
+		synctest.Sleep(2*taskStateWatchInterval + time.Second)
+		select {
+		case reason := <-stopped:
+			t.Fatalf("run 仍在运行就被结束：%s", reason)
+		default:
+		}
+		runs.flip(agentrun.StatusError)
+		synctest.Sleep(taskStateWatchInterval) // 下一拍
+		select {
+		case reason := <-stopped:
+			assert.Equal(t, RulingReclaimed, reason)
+		default:
+			t.Fatal("run 行被回收后应在一个轮询周期内停 agents")
+		}
+	})
+}
+
+// Wake 让监视立刻看一眼任务行，不等下一个周期：接口层暂停 / 停止 / 指派之后调它。正确性不依赖
+// 它（周期观察照旧），这里只验证它确实把观察提前了。
+func TestTaskStateWatcher_WakeLooksNow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stopped := make(chan RulingKind, 1)
+		w := &TaskStateWatcher{
+			taskID:  "t1",
+			tasks:   &fakeTaskReader{rows: []task.Task{{Status: task.StatusActive, Paused: true}}},
+			runs:    runningRun(),
+			stopRun: func(reason RulingKind) { stopped <- reason },
+			logger:  zerolog.Nop(),
+		}
+		stop := w.start(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
+		defer stop()
+		synctest.Wait() // 第一个周期还没到
+		select {
+		case reason := <-stopped:
+			t.Fatalf("周期没到不该观察：%s", reason)
+		default:
+		}
+		w.Wake()
+		synctest.Wait() // 监视协程处理完这次唤醒
+		select {
+		case reason := <-stopped:
+			assert.Equal(t, RulingPaused, reason)
+		default:
+			t.Fatal("Wake 之后应立刻观察到暂停")
+		}
+	})
 }

@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -16,7 +15,7 @@ import (
 // TestMemoryGraphStore_CreateAndGetNode 测试节点的创建和获取
 func TestMemoryGraphStore_CreateAndGetNode(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 准备测试数据
 	node := &core.GraphNode{
@@ -46,17 +45,17 @@ func TestMemoryGraphStore_CreateAndGetNode(t *testing.T) {
 // TestMemoryGraphStore_GetNode_NotFound 测试获取不存在的节点
 func TestMemoryGraphStore_GetNode_NotFound(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := store.GetNode(ctx, "non-existent")
-	assert.Error(t, err, "获取不存在的节点应该返回错误")
+	require.Error(t, err, "获取不存在的节点应该返回错误")
 	assert.ErrorIs(t, err, core.ErrGraphNodeNotFound)
 }
 
 // TestMemoryGraphStore_UpdateNode 测试节点更新
 func TestMemoryGraphStore_UpdateNode(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 创建初始节点
 	node := &core.GraphNode{
@@ -89,7 +88,7 @@ func TestMemoryGraphStore_UpdateNode(t *testing.T) {
 // TestMemoryGraphStore_GuardedTransition 测试条件迁移：状态前置与 Guard 都须成立
 func TestMemoryGraphStore_GuardedTransition(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	node := &core.GraphNode{
 		ID:     "node-1",
@@ -108,8 +107,8 @@ func TestMemoryGraphStore_GuardedTransition(t *testing.T) {
 		}}})
 	}
 
-	assert.ErrorIs(t, transition(string(core.NodeStateOpen), nil), core.ErrGraphStateConflict, "状态前置不成立")
-	assert.ErrorIs(t, transition(string(core.NodeStateRunning), map[string]string{"claimed_by": "run-2"}),
+	require.ErrorIs(t, transition(string(core.NodeStateOpen), nil), core.ErrGraphStateConflict, "状态前置不成立")
+	require.ErrorIs(t, transition(string(core.NodeStateRunning), map[string]string{"claimed_by": "run-2"}),
 		core.ErrGraphStateConflict, "Guard 不成立")
 	require.NoError(t, transition(string(core.NodeStateRunning), map[string]string{"claimed_by": "run-1"}))
 
@@ -120,7 +119,7 @@ func TestMemoryGraphStore_GuardedTransition(t *testing.T) {
 // TestMemoryGraphStore_DeleteNode 测试节点删除
 func TestMemoryGraphStore_DeleteNode(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 创建节点
 	node := &core.GraphNode{
@@ -145,7 +144,7 @@ func TestMemoryGraphStore_DeleteNode(t *testing.T) {
 // TestMemoryGraphStore_ListNodes 测试节点列表查询
 func TestMemoryGraphStore_ListNodes(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 创建多个节点
 	nodes := []*core.GraphNode{
@@ -223,7 +222,7 @@ func TestMemoryGraphStore_ListNodes(t *testing.T) {
 // TestMemoryGraphStore_CreateEdge 测试边的创建
 func TestMemoryGraphStore_CreateEdge(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 创建两个节点
 	node1 := &core.GraphNode{
@@ -267,7 +266,7 @@ func TestMemoryGraphStore_CreateEdge(t *testing.T) {
 // TestMemoryGraphStore_CreateEdge_Idempotent 测试边创建的幂等性
 func TestMemoryGraphStore_CreateEdge_Idempotent(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 创建节点
 	for _, id := range []string{"node-1", "node-2"} {
@@ -304,7 +303,7 @@ func TestMemoryGraphStore_CreateEdge_Idempotent(t *testing.T) {
 // TestMemoryGraphStore_DeleteEdge 测试边删除
 func TestMemoryGraphStore_DeleteEdge(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 创建节点和边
 	for _, id := range []string{"node-1", "node-2"} {
@@ -333,13 +332,13 @@ func TestMemoryGraphStore_DeleteEdge(t *testing.T) {
 
 	// 验证边已删除
 	edges, _ := store.ListEdges(ctx, core.GraphEdgeQuery{TaskID: "task-1"})
-	assert.Len(t, edges, 0)
+	assert.Empty(t, edges)
 }
 
 // TestMemoryGraphStore_CreateNodeWithEdges 测试事务性创建
 func TestMemoryGraphStore_CreateNodeWithEdges(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 创建一个已存在的节点
 	existingNode := &core.GraphNode{
@@ -387,7 +386,7 @@ func TestMemoryGraphStore_CreateNodeWithEdges(t *testing.T) {
 // ApplyChangeSet 与 Postgres 事务同语义：新节点先生效，迁移与批注可作用于它们；
 // 任务不符或前置不成立即整体不生效。
 func TestGraphStore_ApplyChangeSet(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	newNode := func(id, task string) *core.GraphNode {
 		return &core.GraphNode{ID: id, Kind: "action", State: "open", TaskID: task, Metadata: map[string]interface{}{}}
 	}
@@ -443,7 +442,7 @@ func TestGraphStore_ApplyChangeSet(t *testing.T) {
 
 // 一次性批注：键已存在（节点上或本批更早写入）即冲突；连续迁移逐条递增版本。
 func TestGraphStore_ApplyChangeSet_OnceAndVersion(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewGraphStore()
 	node := &core.GraphNode{ID: "n1", Kind: "action", State: "open", TaskID: "t1", Metadata: map[string]interface{}{}}
 	if err := store.CreateNode(ctx, node); err != nil {
@@ -477,7 +476,7 @@ func TestGraphStore_ApplyChangeSet_OnceAndVersion(t *testing.T) {
 
 // 版本前置：节点版本与依据一致才整批生效；不一致或节点不属于声明的任务时整批不落。
 func TestGraphStore_ApplyChangeSet_VersionPrecondition(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewGraphStore()
 	root := &core.GraphNode{ID: "root", Kind: "objective", State: "open", TaskID: "t1", Metadata: map[string]interface{}{}}
 	if err := store.CreateNode(ctx, root); err != nil {
@@ -528,7 +527,7 @@ func TestGraphStore_ApplyChangeSet_VersionPrecondition(t *testing.T) {
 // 那个节点（逐步写入再回滚的实现会让它短暂可见）。
 func TestGraphStore_CreateNodeWithEdges_AtomicForReaders(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	stop := make(chan struct{})
 	seen := make(chan bool, 1)
 	go func() {
@@ -558,7 +557,7 @@ func TestGraphStore_CreateNodeWithEdges_AtomicForReaders(t *testing.T) {
 // 批注的 Guard：元数据不满足时整批不生效，满足时生效；同批更早的批注计入判定。
 func TestGraphStore_ApplyChangeSet_AnnotationGuard(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	require.NoError(t, store.CreateNode(ctx, &core.GraphNode{ID: "h", Kind: string(core.KindObservation), TaskID: "t",
 		Metadata: map[string]interface{}{"verification_status": "pending"}}))
 
@@ -569,7 +568,7 @@ func TestGraphStore_ApplyChangeSet_AnnotationGuard(t *testing.T) {
 		}}})
 	}
 	require.NoError(t, settle("confirmed"))
-	assert.ErrorIs(t, settle("refuted"), core.ErrGraphStateConflict, "已落定的结论不得被另一轮覆盖")
+	require.ErrorIs(t, settle("refuted"), core.ErrGraphStateConflict, "已落定的结论不得被另一轮覆盖")
 	n, err := store.GetNode(ctx, "h")
 	require.NoError(t, err)
 	assert.Equal(t, "confirmed", n.Metadata["verification_status"])
@@ -579,7 +578,7 @@ func TestGraphStore_ApplyChangeSet_AnnotationGuard(t *testing.T) {
 // 第二个变更集看到版本已变，整批不生效。
 func TestGraphStore_ApplyChangeSet_Touch(t *testing.T) {
 	store := NewGraphStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	require.NoError(t, store.CreateNode(ctx, &core.GraphNode{ID: "lead", Kind: string(core.KindObservation), TaskID: "t", Metadata: map[string]interface{}{}}))
 	read, err := store.GetNode(ctx, "lead")
 	require.NoError(t, err)
@@ -592,9 +591,9 @@ func TestGraphStore_ApplyChangeSet_Touch(t *testing.T) {
 		})
 	}
 	require.NoError(t, claim("a1"))
-	assert.ErrorIs(t, claim("a2"), core.ErrGraphNodeChanged, "拿着旧版本的排他决定落空")
+	require.ErrorIs(t, claim("a2"), core.ErrGraphNodeChanged, "拿着旧版本的排他决定落空")
 	_, err = store.GetNode(ctx, "a2")
-	assert.Error(t, err, "落空的变更集整批不生效")
+	require.Error(t, err, "落空的变更集整批不生效")
 	after, err := store.GetNode(ctx, "lead")
 	require.NoError(t, err)
 	assert.Equal(t, read.Version+1, after.Version, "排他前置改写一次节点")

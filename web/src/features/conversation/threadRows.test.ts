@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentActivity, authorOf, buildThreadRows, filterByAgent, groupSteps, inFlightToolCalls, isSkeleton, placeRounds, roundKey, type ThreadView } from './threadRows'
+import { agentActivity, authorOf, buildThreadRows, filterByAgent, groupSteps, pairToolResults, isSkeleton, roundKey, type ThreadView } from './threadRows'
 import type { Message } from '@/api/types'
 
 const base = { conversation_id: 'c', created_at: '', content: '' }
@@ -14,13 +14,13 @@ function toolMsg(seq: number, kind: 'tool_call' | 'tool_result', agent: string, 
   } as Message
 }
 
-describe('inFlightToolCalls', () => {
+describe('调用配对与未返回的调用', () => {
   it('配对完成的调用不在执行中集合', () => {
     const msgs = [
       toolMsg(1, 'tool_call', 'executor', 'command_run'),
       toolMsg(2, 'tool_result', 'executor', 'command_run'),
     ]
-    expect(inFlightToolCalls(msgs).size).toBe(0)
+    expect(pairToolResults(msgs).running.size).toBe(0)
   })
 
   it('悬挂 call（已发未见配对 result）在执行中集合', () => {
@@ -29,7 +29,7 @@ describe('inFlightToolCalls', () => {
       toolMsg(2, 'tool_result', 'executor', 'command_run'),
       toolMsg(3, 'tool_call', 'executor', 'command_run'),
     ]
-    const running = inFlightToolCalls(msgs)
+    const running = pairToolResults(msgs).running
     expect(running.size).toBe(1)
     expect(running.has(3)).toBe(true)
   })
@@ -40,7 +40,7 @@ describe('inFlightToolCalls', () => {
       toolMsg(2, 'tool_call', 'executor', 'command_run'),
       toolMsg(3, 'tool_result', 'executor', 'command_run'),
     ]
-    const running = inFlightToolCalls(msgs)
+    const running = pairToolResults(msgs).running
     expect(running.size).toBe(1)
     expect(running.has(2)).toBe(true)
   })
@@ -51,7 +51,7 @@ describe('inFlightToolCalls', () => {
       toolMsg(2, 'tool_result', 'evaluator', 'command_run'), // 异 agent result 不消耗
       toolMsg(3, 'tool_result', 'executor', 'http_request'), // 异工具 result 不消耗
     ]
-    const running = inFlightToolCalls(msgs)
+    const running = pairToolResults(msgs).running
     expect(running.size).toBe(1)
     expect(running.has(1)).toBe(true)
   })
@@ -72,8 +72,7 @@ describe('call_id 配对', () => {
     return m
   }
 
-  it('乱序完成按 call_id 精确配对（FIFO 会错配的场景）', async () => {
-    const { pairToolResults } = await import('./threadRows')
+  it('乱序完成按 call_id 精确配对（FIFO 会错配的场景）', () => {
     const msgs = [
       toolMsgWithId(1, 'tool_call', 'executor', 'http_request', 'c1'),
       toolMsgWithId(2, 'tool_call', 'executor', 'http_request', 'c2'),
@@ -86,8 +85,18 @@ describe('call_id 配对', () => {
     expect(pairs.orphanResults.length).toBe(0)
   })
 
-  it('带 call_id 但 call 事件丢失的 result 是孤儿（不 FIFO 错拿他人 call）', async () => {
-    const { pairToolResults } = await import('./threadRows')
+  it('同一成员在两轮中使用相同调用编号时，迟到的结果不串轮', () => {
+    const msgs = ['first', 'second', 'first', 'second'].map((round, i) => {
+      const msg = toolMsgWithId(i + 1, i < 2 ? 'tool_call' : 'tool_result', 'member', 'read', 'c1')
+      msg.metadata!.round_id = round
+      return msg
+    })
+    const { matched } = pairToolResults(msgs)
+    expect(matched.get(1)?.seq).toBe(3)
+    expect(matched.get(2)?.seq).toBe(4)
+  })
+
+  it('带 call_id 但 call 事件丢失的 result 是孤儿（不 FIFO 错拿他人 call）', () => {
     const msgs = [
       toolMsg(1, 'tool_call', 'executor', 'http_request'), // 历史无 call_id
       toolMsgWithId(2, 'tool_result', 'executor', 'http_request', 'lost'),
@@ -95,11 +104,10 @@ describe('call_id 配对', () => {
     const pairs = pairToolResults(msgs)
     expect(pairs.orphanResults.length).toBe(1)
     expect(pairs.matched.size).toBe(0)
-    expect(inFlightToolCalls(msgs).size).toBe(1) // 旧 call 仍未完成
+    expect(pairToolResults(msgs).running.size).toBe(1) // 旧 call 仍未完成
   })
 
-  it('无 call_id 的历史事件仍按 FIFO 配对', async () => {
-    const { pairToolResults } = await import('./threadRows')
+  it('无 call_id 的历史事件仍按 FIFO 配对', () => {
     const msgs = [
       toolMsg(1, 'tool_call', 'executor', 'http_request'),
       toolMsg(2, 'tool_call', 'executor', 'http_request'),
@@ -107,7 +115,7 @@ describe('call_id 配对', () => {
     ]
     const pairs = pairToolResults(msgs)
     expect(pairs.matched.get(1)?.seq).toBe(3)
-    expect(inFlightToolCalls(msgs).has(2)).toBe(true)
+    expect(pairToolResults(msgs).running.has(2)).toBe(true)
   })
 })
 
@@ -141,6 +149,19 @@ describe('buildThreadRows：工具事件归到所属的轮', () => {
     expect(rows.map((r) => r.kind)).toEqual(['msg', 'msg'])
     expect(toolsOf(rows[0]).map((t) => t.seq)).toEqual([1, 3])
     expect(toolsOf(rows[1]).map((t) => t.seq)).toEqual([2, 4, 6])
+  })
+
+  it('终稿之后才补到的同轮结果只归原轮，续接后不会产生新的在途轮', () => {
+    const rows = buildThreadRows([
+      toolMsgInRound(1, 'tool_call', 'executor', 'old'),
+      reasoningInRound(2, 'executor', 'old'),
+      { ...base, seq: 3, role: 'assistant', kind: 'event', metadata: { kind: 'task_status', status: 'completed' } } as Message,
+      toolMsgInRound(4, 'tool_result', 'executor', 'old'),
+      toolMsgInRound(5, 'tool_call', 'executor', 'new'),
+    ], deps, true)
+    expect(rows.map(r => r.kind)).toEqual(['msg', 'msg', 'round'])
+    expect(toolsOf(rows[0]).map(t => t.seq)).toEqual([1, 4])
+    expect(toolsOf(rows[2]).map(t => t.seq)).toEqual([5])
   })
 
   it('不带标识的事件归同一 agent 的下一条终稿', () => {
@@ -198,7 +219,7 @@ describe('按智能体筛选', () => {
     ) as ThreadRowLike[]
   }
   const outline = (rows: ThreadRowLike[]) =>
-    rows.map((r) => (r.kind === 'divider' ? `divider:${r.label}` : r.kind === 'round' ? 'round' : `msg:${r.msg.metadata?.kind ?? r.msg.role}`))
+    rows.map((r) => (r.kind === 'divider' ? `divider:${r.label}` : r.kind === 'msg' ? `msg:${r.msg.metadata?.kind ?? r.msg.role}` : r.kind))
 
   it('只留选中的那几个智能体的行；人的指令与系统节点留着做上下文', () => {
     expect(outline(filterByAgent(sample(), ['executor']))).toEqual([
@@ -260,12 +281,9 @@ describe('按智能体筛选', () => {
       deps,
     ) as ThreadRowLike[]
     expect(outline(filterByAgent(rows, ['planner']))).toEqual(['divider:d1', 'msg:reasoning', 'msg:notice'])
-    // 讨论视图里没有工作记录，只有这条提示；工作与结论视图里规划那一轮照常在，提示也留着
     expect(outline(filterByAgent(rows, [], 'discussion'))).toEqual(['divider:d1', 'msg:notice'])
-    const views: ThreadView[] = ['work', 'conclusions']
-    for (const view of views) {
-      expect(outline(filterByAgent(rows, [], view))).toEqual(['divider:d1', 'msg:reasoning', 'msg:notice'])
-    }
+    expect(outline(filterByAgent(rows, [], 'results'))).toEqual(['divider:d1', 'msg:notice'])
+    expect(outline(filterByAgent(rows, [], 'work'))).toEqual(['divider:d1', 'msg:reasoning', 'msg:notice'])
   })
 
   it('智能体清单：登记过的身份在前，其余按首现；条目数一轮算一条，工具调用数是它各轮的和', () => {
@@ -369,17 +387,36 @@ describe('groupSteps', () => {
   })
 })
 
-describe('placeRounds', () => {
-  // 没有终稿的轮挪回首个过程事件之后的位置；没有更晚的行时留在最后
-  it('按首个过程事件的位置放回', () => {
-    const user = { seq: 1, role: 'user', kind: 'message', ...base, metadata: null } as Message
-    const final = { seq: 5, role: 'assistant', kind: 'event', ...base, metadata: { kind: 'reasoning', agent_name: 'planner', round_id: 'p' } } as Message
-    const rows = buildThreadRows([user, { ...toolMsg(3, 'tool_call', 'executor', 'x'), metadata: { kind: 'tool_call', agent_name: 'executor', tool_name: 'x', round_id: 'e' } } as Message, final], {
-      dayKey: () => '',
-      dayLabel: () => '',
-    })
-    expect(rows.map((r) => r.kind)).toEqual(['msg', 'msg', 'round'])
-    expect(placeRounds(rows).map((r) => (r.kind === 'msg' ? r.msg.seq : r.kind))).toEqual([1, 'round', 5])
+describe('工作轮的历史边界', () => {
+  const deps = { dayKey: (day: string) => day, dayLabel: (day: string) => day }
+  const status = (seq: number, status: string) => ({ ...base, seq, role: 'assistant', kind: 'event', metadata: { kind: 'task_status', status } } as Message)
+
+  it.each(['completed', 'aborted', 'failed', 'paused'])('%s 前未结束的旧轮按原日期归位，不能被续接后的同一成员领走', (state) => {
+    const messages = [
+      { ...toolMsg(1, 'tool_call', 'executor', 'x'), created_at: 'd1' },
+      { ...status(2, state), created_at: 'd2' }, status(3, 'resumed'),
+      { ...base, seq: 4, role: 'assistant', kind: 'event', metadata: { kind: 'reasoning', agent_name: 'executor' } } as Message,
+      toolMsg(5, 'tool_call', 'executor', 'x'),
+    ]
+    const rows = buildThreadRows(messages, deps)
+    expect(rows.map((r) => r.kind === 'divider' ? r.label : r.kind)).toEqual(['d1', 'history', 'd2', 'msg', 'msg', 'msg', 'round'])
+    expect(toolsOf(rows[4])).toEqual([])
+    expect(toolsOf(rows[5])).toEqual([])
+    expect(pairToolResults(messages).running).toEqual(new Set([5]))
+    expect(buildThreadRows(messages, deps, false).at(-1)?.kind).toBe('history')
+  })
+
+  it('结果与结局只留正式结果、终态与提示；任务中间状态仍在工作里', () => {
+    const rows = buildThreadRows([
+      ...['dispatched', 'started', 'paused', 'resumed', 'completed', 'aborted', 'failed'].map((value, i) => status(i + 1, value)),
+      ...['reasoning', 'finding', 'approval', 'steering', 'notice'].map((kind, i) => ({
+        ...base, seq: 8 + i, role: 'assistant', kind: 'event', metadata: { kind, agent_name: 'evaluator', output_check: 'passed' },
+      } as Message)),
+      toolMsg(13, 'tool_call', 'planner', 'x'),
+    ], deps)
+    expect(filterByAgent(rows, [], 'results').map((r) => r.key)).toEqual([5, 6, 7, 9, 12])
+    expect(filterByAgent(rows, ['planner'], 'results').map((r) => r.key)).toEqual([5, 6, 7, 12])
+    expect(filterByAgent(rows, [], 'work').map((r) => r.key)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 'round-13'])
   })
 })
 
@@ -424,7 +461,7 @@ describe('工作群里的点名、回应与发言', () => {
     expect(rounds).toEqual([undefined, undefined, 1, undefined, undefined])
   })
 
-  it('讨论视图有公开讨论、成员发言、回应轮与助手的回答；工作与结论视图里没有回应轮', () => {
+  it('讨论视图有公开讨论、成员发言、回应轮与助手的回答；工作与结果视图里没有回应轮', () => {
     const assistantReply = { seq: 9, role: 'assistant', kind: 'message', ...base, content: '还没有', metadata: { reply_to: 1 } } as Message
     const rows = buildThreadRows([
       user(1, '那个动作开始了吗'),
@@ -436,7 +473,7 @@ describe('工作群里的点名、回应与发言', () => {
     const seqs = (view: ThreadView) => filterByAgent(rows, [], view).filter((r) => r.kind === 'msg').map((r) => (r as { msg: Message }).msg.seq)
     expect(seqs('discussion')).toEqual([1, 2, 3, 9])
     expect(seqs('work')).toEqual([4])
-    expect(seqs('conclusions')).toEqual([4])
+    expect(seqs('results')).toEqual([])
     expect(seqs('all')).toEqual([1, 2, 3, 4, 9])
   })
 

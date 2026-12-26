@@ -17,7 +17,7 @@ import (
 func TestHistory_CutsAtCurrentMessageSeq(t *testing.T) {
 	r, _ := newTestScheduler(t)
 	s := r.Dispatcher
-	ctx := context.Background()
+	ctx := t.Context()
 	c, err := s.Conversations.CreateConversation(ctx, "t", "")
 	if err != nil {
 		t.Fatal(err)
@@ -67,15 +67,15 @@ func TestHistory_CutsAtCurrentMessageSeq(t *testing.T) {
 func TestPublishNotice_SurvivesExpiredContext(t *testing.T) {
 	r, _ := newTestScheduler(t)
 	s := r.Dispatcher
-	c, err := s.Conversations.CreateConversation(context.Background(), "t", "")
+	c, err := s.Conversations.CreateConversation(t.Context(), "t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	expired, cancel := context.WithCancel(context.Background())
+	expired, cancel := context.WithCancel(t.Context())
 	cancel()
 	s.publishNotice(expired, c.ID, "（回答生成失败，请重试）")
 
-	msgs, err := s.Conversations.ListMessages(context.Background(), c.ID, 0, 10)
+	msgs, err := s.Conversations.ListMessages(t.Context(), c.ID, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -173,7 +173,7 @@ func TestTriggerDescribe(t *testing.T) {
 }
 
 func TestRenderRules(t *testing.T) {
-	assert.Equal(t, "", RenderRules(nil))
+	assert.Empty(t, RenderRules(nil))
 	assert.Equal(t, "<approval_rules>\n- H1「写操作」：改动目标数据之前\n</approval_rules>",
 		RenderRules([]Rule{{Code: "H1", Name: "写操作", Description: "改动目标数据之前"}}))
 }
@@ -190,8 +190,8 @@ func TestCheckRulesTotal(t *testing.T) {
 
 	with := func(extra ...Rule) []Rule { return append(append([]Rule(nil), others...), extra...) }
 
-	assert.NoError(t, CheckRulesTotal(with(Rule{Name: "甲", Description: strings.Repeat("约", rest-1), Enabled: true})), "正好到上限")
-	assert.ErrorIs(t, CheckRulesTotal(with(Rule{Name: "甲乙", Description: strings.Repeat("约", rest-1), Enabled: true})), ErrInvalid)
+	require.NoError(t, CheckRulesTotal(with(Rule{Name: "甲", Description: strings.Repeat("约", rest-1), Enabled: true})), "正好到上限")
+	require.ErrorIs(t, CheckRulesTotal(with(Rule{Name: "甲乙", Description: strings.Repeat("约", rest-1), Enabled: true})), ErrInvalid)
 	assert.NoError(t, CheckRulesTotal(with(Rule{Name: "写操作", Description: strings.Repeat("约", MaxRuleDescriptionRunes)})), "停用的不占额度")
 	assert.NoError(t, CheckRulesTotal(with(deleted, Rule{Name: "甲", Description: strings.Repeat("约", rest-1), Enabled: true})),
 		"被删除的出厂规则不占额度")

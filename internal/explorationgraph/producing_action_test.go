@@ -1,7 +1,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -22,7 +21,7 @@ const (
 // 产出一个节点的动作沿推导关系往上找：动作是它自己，观察是执行它的动作，结果往上经过假设到产出
 // 假设的动作；目标不是动作产出的；不存在的、别的任务的节点读不到。
 func TestProducingAction(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	seedNode(t, store, rootObjective(paRoot))
 	seedNode(t, store, plannedAction(paAction, StateCompleted))
@@ -57,7 +56,7 @@ func TestProducingAction(t *testing.T) {
 // 引用节点时常只写编号的开头：本任务里唯一的前缀（至少 8 位、不分大小写）照样认；对应不止一个节点
 // 的要写全；太短的、别的任务的前缀不认。
 func TestProducingAction_ByPrefix(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	seedNode(t, store, plannedAction(paAction, StateCompleted))
 	fact := observation(paFact, "access", "探到一个入口")
@@ -75,7 +74,7 @@ func TestProducingAction_ByPrefix(t *testing.T) {
 		assert.Equal(t, paAction, got.ID, ref)
 	}
 	_, err := store.ProducingAction(ctx, revTask, "cccccccc")
-	assert.ErrorIs(t, err, ErrNodeRefAmbiguous, "前 8 位对应事实与假设两个节点")
+	require.ErrorIs(t, err, ErrNodeRefAmbiguous, "前 8 位对应事实与假设两个节点")
 	for _, ref := range []string{"bbbbbbb", "eeeeeeee"} {
 		_, err := store.ProducingAction(ctx, revTask, ref)
 		assert.ErrorIs(t, err, ErrNodeNotInTask, ref)
@@ -87,7 +86,7 @@ func TestProducingAction_ByPrefix(t *testing.T) {
 // 合法的编号」，每次还记一条错误日志。现在完整编号、本任务里唯一的前缀都认；编号不是 UUID 形式又
 // 不足 8 位的只认完全相同的；解析不了的不碰数据库。
 func TestNodeByRef(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	seedNode(t, store, plannedAction(paAction, StateCompleted))
 	seedNode(t, store, observation(paFact, "access", "探到一个入口"))
@@ -106,7 +105,7 @@ func TestNodeByRef(t *testing.T) {
 		assert.Equal(t, tc.want, got.ID, tc.ref)
 	}
 	_, err := store.NodeByRef(ctx, revTask, paFact[:MinNodeRefLen])
-	assert.ErrorIs(t, err, ErrNodeRefAmbiguous, "前 8 位对应事实与假设两个节点")
+	require.ErrorIs(t, err, ErrNodeRefAmbiguous, "前 8 位对应事实与假设两个节点")
 	for _, ref := range []string{"", "bbbbbbb", "lead", "lead-", paForeign, "ffffffff-0000-4000-8000-000000000009", "L1", "H33"} {
 		_, err := store.NodeByRef(ctx, revTask, ref)
 		assert.ErrorIs(t, err, ErrNodeNotInTask, ref)

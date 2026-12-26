@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0211 uint = 211
 // 迁移 0211：任务图跟随任务状态。已结束任务里残留的 open 工作按任务结局收口；
 // 根目标的 failed 不再存在（根目标跟随任务，任务只有 completed / aborted）。
 func TestMigration0211_SettleGraphsOfFinishedTasks(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0211)
 	assignment := SeedAssignment(t, pool)
 

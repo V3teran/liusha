@@ -2,7 +2,6 @@ package httprepro
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"testing"
 
@@ -33,6 +32,6 @@ func TestReplayerOperations(t *testing.T) {
 
 	for _, bad := range []string{`[1]`, `{"kind":"http","recipe":[1]}`} {
 		_, err := r.Operations(json.RawMessage(bad))
-		assert.True(t, errors.Is(err, evaluator.ErrInvalidRecipe), bad)
+		assert.ErrorIs(t, err, evaluator.ErrInvalidRecipe, bad)
 	}
 }

@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0221 uint = 221
 // 迁移 0221：节点的状态原因统一叫 state_reason（原 blocked_reason——系统里没有「阻塞」
 // 状态，它记的是失败、中止、停摆的原因）。
 func TestMigration0221_StateReason(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0221)
 	assignment := SeedAssignment(t, pool)
 	var taskID, nodeID string

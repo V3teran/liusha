@@ -19,7 +19,7 @@ import (
 // store 往返：验证 scan 字段顺序、COALESCE/NULLIF、bigserial seq 递增、增量拉取。
 func TestConversationStore_RoundTrip(t *testing.T) {
 	pool := dbtest.NewPgPool(t) // 先起库：容器启动耗时不计入下方用例超时
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	store := conversation.NewStore(pool)
 
@@ -36,7 +36,7 @@ func TestConversationStore_RoundTrip(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		// message 经 FK CASCADE 随会话删。
-		fctx, fc := context.WithTimeout(context.Background(), 10*time.Second)
+		fctx, fc := context.WithTimeout(t.Context(), 10*time.Second)
 		defer fc()
 		_, _ = pool.Exec(fctx, "DELETE FROM conversation WHERE id=$1", c.ID)
 	})
@@ -101,7 +101,7 @@ func TestConversationStore_RoundTrip(t *testing.T) {
 // 改写为 inbox 路径。会话+seq 双重定位——改错行 = 芯片指向别人的文件。
 func TestSetMessageMetadata(t *testing.T) {
 	pool := dbtest.NewPgPool(t) // 先起库：容器启动耗时不计入下方用例超时
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	store := conversation.NewStore(pool)
 
@@ -161,7 +161,7 @@ func TestSetMessageMetadata(t *testing.T) {
 // 影响 0 行的静默成功或空列表——API 层据此返回 404，前端据此区分「已删除」与「暂无消息」。
 func TestConversationStore_MissingConversationIsNotFound(t *testing.T) {
 	pool := dbtest.NewPgPool(t) // 先起库：容器启动耗时不计入下方用例超时
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	store := conversation.NewStore(pool)
 
@@ -181,7 +181,7 @@ func TestConversationStore_MissingConversationIsNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("建会话: %v", err)
 	}
-	defer func() { _, _ = store.DeleteConversation(context.Background(), c.ID) }()
+	defer func() { _, _ = store.DeleteConversation(t.Context(), c.ID) }()
 	msgs, err := store.ListMessages(ctx, c.ID, 0, 10)
 	if err != nil || len(msgs) != 0 {
 		t.Errorf("零消息会话应返回空列表无错误，得 len=%d err=%v", len(msgs), err)
@@ -195,7 +195,7 @@ func TestConversationStore_MissingConversationIsNotFound(t *testing.T) {
 // 分页在搜索结果上进行；搜索词按字面匹配。
 func TestListConversations_Search(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	store := conversation.NewStore(pool)
 	assignment := dbtest.SeedAssignment(t, pool)
 	var taskID string

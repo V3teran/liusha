@@ -31,7 +31,7 @@ func ptr(s string) *string { return &s }
 // 入口对场景的选择落定为任务快照：不指定 → 缺省场景；"" → 无场景；点名 → 必须可用，否则拒绝
 // （不悄悄换成别的场景）。
 func TestResolveScenario(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := &Service{Scenarios: fakeScenarioResolver{
 		"pentest": {Code: "pentest", Name: "渗透测试", Body: "正文", Enabled: true},
 		"off":     {Code: "off", Name: "停用", Body: "b"},
@@ -54,7 +54,7 @@ func TestResolveScenario(t *testing.T) {
 
 // 缺省场景被停用或删除时，不指定场景即无场景（用户的操作决定，不另找兜底）；但点名它仍被拒。
 func TestResolveScenario_DefaultUnavailableMeansNone(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for name, scenarios := range map[string]fakeScenarioResolver{
 		"停用": {"pentest": {Code: "pentest", Name: "渗透测试", Body: "b"}},
 		"删除": {},

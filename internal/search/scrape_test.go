@@ -1,7 +1,6 @@
 package search
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,7 +26,7 @@ const sogouPage = `<html><body><div class="results">
 
 func TestSogou(t *testing.T) {
 	srv, got, _ := serve(t, 200, sogouPage, map[string]string{"Content-Type": "text/html; charset=utf-8"})
-	b, err := Service{Protocol: ProtocolSogou, Endpoint: srv.URL + "/web"}.Search(context.Background(), "spring4shell poc")
+	b, err := Service{Protocol: ProtocolSogou, Endpoint: srv.URL + "/web"}.Search(t.Context(), "spring4shell poc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +57,7 @@ func TestSogou_Antispider(t *testing.T) {
 		_, _ = w.Write([]byte(`<html><body>请输入验证码</body></html>`))
 	}))
 	defer srv.Close()
-	_, err := Service{Protocol: ProtocolSogou, Endpoint: srv.URL + "/web"}.Search(context.Background(), "q")
+	_, err := Service{Protocol: ProtocolSogou, Endpoint: srv.URL + "/web"}.Search(t.Context(), "q")
 	if f := failureOf(t, err); f.Kind != Unavailable || !strings.Contains(f.Reason, "自动请求") {
 		t.Fatalf("得 %+v", f)
 	}
@@ -75,7 +74,7 @@ const page360 = `<html><body><div id="main"><ul class="result">
 
 func Test360(t *testing.T) {
 	srv, got, _ := serve(t, 200, page360, nil)
-	b, err := Service{Protocol: Protocol360, Endpoint: srv.URL + "/s"}.Search(context.Background(), "spring4shell poc")
+	b, err := Service{Protocol: Protocol360, Endpoint: srv.URL + "/s"}.Search(t.Context(), "spring4shell poc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,12 +96,12 @@ func Test360(t *testing.T) {
 // 360 没有结果的页面带着 no-result：是没有结果，不是故障；什么结构都读不出（验证页）是暂时不可用。
 func Test360_NoResultVersusUnreadable(t *testing.T) {
 	srv, _, _ := serve(t, 200, `<html><body><div id="no-result">没有找到</div></body></html>`, nil)
-	b, err := Service{Protocol: Protocol360, Endpoint: srv.URL}.Search(context.Background(), "q")
+	b, err := Service{Protocol: Protocol360, Endpoint: srv.URL}.Search(t.Context(), "q")
 	if err != nil || len(b.Results) != 0 {
 		t.Fatalf("没有结果：%+v %v", b, err)
 	}
 	srv, _, _ = serve(t, 200, `<html><body><form action="/qcaptcha">验证</form></body></html>`, nil)
-	_, err = Service{Protocol: Protocol360, Endpoint: srv.URL}.Search(context.Background(), "q")
+	_, err = Service{Protocol: Protocol360, Endpoint: srv.URL}.Search(t.Context(), "q")
 	if f := failureOf(t, err); f.Kind != Unavailable {
 		t.Fatalf("读不出结果应是暂时不可用：%+v", f)
 	}
@@ -119,7 +118,7 @@ const ddgPage = `<html><body><div class="serp__results">
 
 func TestDuckDuckGo(t *testing.T) {
 	srv, got, body := serve(t, 200, ddgPage, nil)
-	b, err := Service{Protocol: ProtocolDuckDuckGo, Endpoint: srv.URL + "/html/"}.Search(context.Background(), "spring4shell poc")
+	b, err := Service{Protocol: ProtocolDuckDuckGo, Endpoint: srv.URL + "/html/"}.Search(t.Context(), "spring4shell poc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,12 +140,12 @@ func TestDuckDuckGo(t *testing.T) {
 // DuckDuckGo 识别为自动请求时回 202 与验证页：暂时不可用。没有结果的页面带着 no-results。
 func TestDuckDuckGo_BlockedVersusNoResults(t *testing.T) {
 	srv, _, _ := serve(t, http.StatusAccepted, `<html><body><form id="challenge-form">anomaly</form></body></html>`, nil)
-	_, err := Service{Protocol: ProtocolDuckDuckGo, Endpoint: srv.URL}.Search(context.Background(), "q")
+	_, err := Service{Protocol: ProtocolDuckDuckGo, Endpoint: srv.URL}.Search(t.Context(), "q")
 	if f := failureOf(t, err); f.Kind != Unavailable || !strings.Contains(f.Reason, "202") {
 		t.Fatalf("得 %+v", f)
 	}
 	srv, _, _ = serve(t, 200, `<html><body><div class="no-results">No results.</div></body></html>`, nil)
-	b, err := Service{Protocol: ProtocolDuckDuckGo, Endpoint: srv.URL}.Search(context.Background(), "q")
+	b, err := Service{Protocol: ProtocolDuckDuckGo, Endpoint: srv.URL}.Search(t.Context(), "q")
 	if err != nil || len(b.Results) != 0 {
 		t.Fatalf("没有结果：%+v %v", b, err)
 	}

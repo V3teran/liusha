@@ -96,7 +96,7 @@ func mustCreate(t *testing.T, s *Service, d Draft) Entry {
 	if d.Source == "" {
 		d.Source = SourceAgent
 	}
-	e, err := s.Create(context.Background(), d)
+	e, err := s.Create(t.Context(), d)
 	require.NoError(t, err)
 	return e
 }
@@ -113,7 +113,7 @@ func titles(hits []Hit) []string {
 func seedTask(t *testing.T, s *Store) string {
 	t.Helper()
 	var id string
-	require.NoError(t, s.pool.QueryRow(context.Background(), `
+	require.NoError(t, s.pool.QueryRow(t.Context(), `
 		WITH a AS (INSERT INTO assignment (source, title) VALUES ('direct', 't') RETURNING id)
 		INSERT INTO task (goal, assignment_id, sandbox) SELECT 'g', a.id, 'main' FROM a RETURNING id`).Scan(&id))
 	return id
@@ -122,7 +122,7 @@ func seedTask(t *testing.T, s *Store) string {
 func TestCorpusTerms_ChineseBigramsAndWords(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	var terms []string
-	require.NoError(t, pool.QueryRow(context.Background(),
+	require.NoError(t, pool.QueryRow(t.Context(),
 		`SELECT corpus_terms('先查 robots.txt 定位隐藏目录，C++ 与 a 1')`).Scan(&terms))
 	assert.Subset(t, terms, []string{"robots.txt", "c++", "先查", "定位", "位隐", "隐藏", "藏目", "目录", "与"})
 	assert.NotContains(t, terms, "a", "单个字母不成词元")
@@ -137,7 +137,7 @@ func TestSearch_LexicalRecallsChineseLongQuery(t *testing.T) {
 		Content: "页面注释中的 flag 串若含 fake、decoy 等字样或伴随嘲讽文案，多半是诱饵。"})
 	mustCreate(t, s, Draft{Title: "先建 404 基线再批量探测端点", Content: "批量探测前先记录不存在路径的响应作为基线。"})
 
-	res, err := s.Search(context.Background(), Query{Text: "CTF 靶场 状态门户 网页 flag 区分真假 诱饵"})
+	res, err := s.Search(t.Context(), Query{Text: "CTF 靶场 状态门户 网页 flag 区分真假 诱饵"})
 	require.NoError(t, err)
 	assert.Equal(t, ModeLexical, res.Mode)
 	assert.Equal(t, []string{"诱饵 flag 常自带标记词，勿当战利品提交"}, titles(res.Hits))
@@ -151,7 +151,7 @@ func TestSearch_ScopeLimitsVisibility(t *testing.T) {
 	mustCreate(t, s, Draft{Title: "通用 诱饵识别", Content: "诱饵常伴随异常显眼的位置"})
 
 	search := func(scope Scope) []string {
-		res, err := s.Search(context.Background(), Query{Text: "诱饵识别", Scope: scope})
+		res, err := s.Search(t.Context(), Query{Text: "诱饵识别", Scope: scope})
 		require.NoError(t, err)
 		return titles(res.Hits)
 	}
@@ -166,7 +166,7 @@ func TestSearch_SemanticFiltersByRelevance(t *testing.T) {
 	mustCreate(t, s, Draft{Title: "诱饵串不提交", Content: "带 fake 字样的串是诱饵"})
 	mustCreate(t, s, Draft{Title: "编码载荷先解码", Content: "标注 encoded 的载荷先解码再看结构"})
 
-	res, err := s.Search(context.Background(), Query{Text: "怎么分辨诱饵"})
+	res, err := s.Search(t.Context(), Query{Text: "怎么分辨诱饵"})
 	require.NoError(t, err)
 	assert.Equal(t, ModeSemantic, res.Mode)
 	require.Len(t, res.Hits, 1)
@@ -181,7 +181,7 @@ func TestSearch_FallsBackToLexicalWhenRerankFails(t *testing.T) {
 	mustCreate(t, s, Draft{Title: "诱饵串不提交", Content: "带 fake 字样的串是诱饵"})
 	rr.fail.Store(true)
 
-	res, err := s.Search(context.Background(), Query{Text: "诱饵串"})
+	res, err := s.Search(t.Context(), Query{Text: "诱饵串"})
 	require.NoError(t, err)
 	assert.Equal(t, ModeLexical, res.Mode)
 	assert.Contains(t, res.Fallback, "重排服务不可用")
@@ -193,7 +193,7 @@ func TestSearch_LimitIsCapped(t *testing.T) {
 	for i := 0; i < MaxLimit+3; i++ {
 		mustCreate(t, s, Draft{Title: "诱饵识别 " + strings.Repeat("甲", i+1), Content: "诱饵识别要点 " + strings.Repeat("乙", i+1)})
 	}
-	res, err := s.Search(context.Background(), Query{Text: "诱饵识别", Limit: 100})
+	res, err := s.Search(t.Context(), Query{Text: "诱饵识别", Limit: 100})
 	require.NoError(t, err)
 	assert.Len(t, res.Hits, MaxLimit)
 }
@@ -202,7 +202,7 @@ func TestCreate_DuplicateCarriesExistingID(t *testing.T) {
 	s, _ := newService(t, Models{})
 	first := mustCreate(t, s, Draft{Title: "甲", Content: "同一条知识"})
 
-	_, err := s.Create(context.Background(), Draft{Title: "乙", Content: "  同一条知识  ", Source: SourceExpert})
+	_, err := s.Create(t.Context(), Draft{Title: "乙", Content: "  同一条知识  ", Source: SourceExpert})
 
 	var dup *DuplicateError
 	require.ErrorAs(t, err, &dup)
@@ -218,7 +218,7 @@ func TestCreate_Validates(t *testing.T) {
 		{Title: "x", Content: strings.Repeat("长", MaxContentRunes+1), Source: SourceExpert},
 		{Title: "x", Content: "x", Source: "bogus"},
 	} {
-		_, err := s.Create(context.Background(), d)
+		_, err := s.Create(t.Context(), d)
 		assert.ErrorIs(t, err, ErrInvalid, "%+v", d)
 	}
 }
@@ -227,7 +227,7 @@ func TestCreate_Validates(t *testing.T) {
 func TestUpdate_TextMakesEntryAuthored(t *testing.T) {
 	models, emb, _ := semanticModels()
 	s, _ := newService(t, models)
-	ctx := context.Background()
+	ctx := t.Context()
 	e := mustCreate(t, s, Draft{Title: "诱饵", Content: "旧正文"})
 
 	got, err := s.Update(ctx, e.ID, Patch{Scenario: ptr("ctf"), ScenarioSet: true})
@@ -248,15 +248,15 @@ func TestUpdate_TextMakesEntryAuthored(t *testing.T) {
 
 func TestRevise_RespectsAuthorAndVersion(t *testing.T) {
 	s, store := newService(t, Models{})
-	ctx := context.Background()
+	ctx := t.Context()
 	task := seedTask(t, store)
 	human := mustCreate(t, s, Draft{Title: "人工", Content: "人工正文", Source: SourceExpert})
-	assert.ErrorIs(t, s.Revise(ctx, human, "改", "改写", task), ErrAuthored)
+	require.ErrorIs(t, s.Revise(ctx, human, "改", "改写", task), ErrAuthored)
 
 	learned := mustCreate(t, s, Draft{Title: "沉淀", Content: "沉淀正文"})
 	_, err := s.Update(ctx, learned.ID, Patch{ScenarioSet: true, Scenario: ptr("ctf")})
 	require.NoError(t, err)
-	assert.ErrorIs(t, s.Revise(ctx, learned, "改", "改写", task), ErrStale, "其间被改过的条目不能按旧版本改写")
+	require.ErrorIs(t, s.Revise(ctx, learned, "改", "改写", task), ErrStale, "其间被改过的条目不能按旧版本改写")
 
 	fresh, _, err := s.Get(ctx, learned.ID)
 	require.NoError(t, err)
@@ -271,7 +271,7 @@ func TestRevise_RespectsAuthorAndVersion(t *testing.T) {
 
 func TestConfirm_IdempotentAndCascades(t *testing.T) {
 	s, store := newService(t, Models{})
-	ctx := context.Background()
+	ctx := t.Context()
 	task := seedTask(t, store)
 	e := mustCreate(t, s, Draft{Title: "甲", Content: "乙"})
 
@@ -296,7 +296,7 @@ func TestConfirm_IdempotentAndCascades(t *testing.T) {
 
 func TestListAndFacets(t *testing.T) {
 	s, _ := newService(t, Models{})
-	ctx := context.Background()
+	ctx := t.Context()
 	mustCreate(t, s, Draft{Title: "a1", Content: "诱饵一", Scenario: ptr("ctf")})
 	mustCreate(t, s, Draft{Title: "a2", Content: "诱饵二", Scenario: ptr("ctf"), Source: SourceExpert})
 	mustCreate(t, s, Draft{Title: "a3", Content: "基线三"})
@@ -329,7 +329,7 @@ func TestListAndFacets(t *testing.T) {
 func TestIndexPending_FillsMissingVectors(t *testing.T) {
 	models, emb, _ := semanticModels()
 	s, _ := newService(t, models)
-	ctx := context.Background()
+	ctx := t.Context()
 	emb.fail.Store(true)
 	e := mustCreate(t, s, Draft{Title: "诱饵串不提交", Content: "带 fake 字样的串是诱饵"})
 	assert.False(t, e.Indexed)
@@ -347,7 +347,7 @@ func TestIndexPending_FillsMissingVectors(t *testing.T) {
 // 写锁跨连接互斥：第二个持锁方要等第一个释放。
 func TestExclusive_Serializes(t *testing.T) {
 	s, _ := newService(t, Models{})
-	ctx := context.Background()
+	ctx := t.Context()
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	go func() {
@@ -377,7 +377,7 @@ func TestExclusive_Serializes(t *testing.T) {
 
 func TestImport_SplitsAndSkipsDuplicates(t *testing.T) {
 	s, _ := newService(t, Models{})
-	ctx := context.Background()
+	ctx := t.Context()
 	md := "# 侦察\n先看 robots.txt\n\n## 基线\n先建 404 基线\n```sh\n# 这是注释不是标题\ncurl x\n```\n"
 
 	res, err := s.Import(ctx, md, ptr("ctf"))
@@ -396,7 +396,7 @@ func TestImport_SplitsAndSkipsDuplicates(t *testing.T) {
 // 合并：保留第一条并改写，其余的印证转给它后删除；同一任务的印证只记一次。
 func TestMerge_MovesConfirmationsAndDeletesAbsorbed(t *testing.T) {
 	s, store := newService(t, Models{})
-	ctx := context.Background()
+	ctx := t.Context()
 	t1, t2, t3 := seedTask(t, store), seedTask(t, store), seedTask(t, store)
 	keep := mustCreate(t, s, Draft{Title: "甲", Content: "甲正文"})
 	b := mustCreate(t, s, Draft{Title: "乙", Content: "乙正文"})
@@ -419,20 +419,20 @@ func TestMerge_MovesConfirmationsAndDeletesAbsorbed(t *testing.T) {
 
 func TestMerge_Guards(t *testing.T) {
 	s, store := newService(t, Models{})
-	ctx := context.Background()
+	ctx := t.Context()
 	task := seedTask(t, store)
 	a := mustCreate(t, s, Draft{Title: "甲", Content: "甲正文"})
 	b := mustCreate(t, s, Draft{Title: "乙", Content: "乙正文"})
 	human := mustCreate(t, s, Draft{Title: "人", Content: "人工正文", Source: SourceExpert})
 	scoped := mustCreate(t, s, Draft{Title: "场", Content: "场景正文", Scenario: ptr("ctf")})
 
-	assert.ErrorIs(t, s.Merge(ctx, a, []Entry{human}, "x", "y", task), ErrAuthored)
-	assert.ErrorIs(t, s.Merge(ctx, a, []Entry{scoped}, "x", "y", task), ErrInvalid, "适用范围不同不能合并")
-	assert.ErrorIs(t, s.Merge(ctx, a, nil, "x", "y", task), ErrInvalid)
+	require.ErrorIs(t, s.Merge(ctx, a, []Entry{human}, "x", "y", task), ErrAuthored)
+	require.ErrorIs(t, s.Merge(ctx, a, []Entry{scoped}, "x", "y", task), ErrInvalid, "适用范围不同不能合并")
+	require.ErrorIs(t, s.Merge(ctx, a, nil, "x", "y", task), ErrInvalid)
 
 	_, err := s.Update(ctx, b.ID, Patch{ScenarioSet: true}) // 其间被改过
 	require.NoError(t, err)
-	assert.ErrorIs(t, s.Merge(ctx, a, []Entry{b}, "x", "y", task), ErrStale)
+	require.ErrorIs(t, s.Merge(ctx, a, []Entry{b}, "x", "y", task), ErrStale)
 	_, _, err = s.Get(ctx, b.ID)
 	assert.NoError(t, err, "合并失败不删任何条目")
 }
@@ -447,11 +447,11 @@ func TestSearch_LexicalNeedsTwoMatchedTerms(t *testing.T) {
 		mustCreate(t, s, Draft{Title: topic + "要点", Content: fmt.Sprintf("%s 的第 %d 条笔记。", topic, i)})
 	}
 
-	res, err := s.Search(context.Background(), Query{Text: "怎么分辨真假 flag"})
+	res, err := s.Search(t.Context(), Query{Text: "怎么分辨真假 flag"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"显眼位置的 flag 串先当诱饵再验证"}, titles(res.Hits))
 
-	res, err = s.Search(context.Background(), Query{Text: "诱饵"})
+	res, err = s.Search(t.Context(), Query{Text: "诱饵"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"显眼位置的 flag 串先当诱饵再验证"}, titles(res.Hits), "单词元查询命中一个即可")
 }
@@ -460,7 +460,7 @@ func TestSearch_LexicalNeedsTwoMatchedTerms(t *testing.T) {
 func TestNeighbors_IgnoreRelevanceThreshold(t *testing.T) {
 	models, _, _ := semanticModels()
 	s, _ := newService(t, models)
-	ctx := context.Background()
+	ctx := t.Context()
 	mustCreate(t, s, Draft{Title: "诱饵串不提交", Content: "带 fake 字样的串是诱饵"})
 	mustCreate(t, s, Draft{Title: "编码载荷先看结构", Content: "标注 encoded 的载荷先看结构"})
 	mustCreate(t, s, Draft{Title: "场景专属", Content: "只对 ctf 可见", Scenario: ptr("ctf")})
@@ -482,7 +482,7 @@ func TestNeighbors_IgnoreRelevanceThreshold(t *testing.T) {
 // 导入预览不写入；与已有正文相同、或与本批前面（含前面的文件）相同的条目标为重复。
 func TestPreviewImport_MarksDuplicatesAcrossBatch(t *testing.T) {
 	s, _ := newService(t, Models{})
-	ctx := context.Background()
+	ctx := t.Context()
 	mustCreate(t, s, Draft{Title: "已有", Content: "已有正文", Source: SourceExpert})
 
 	got, err := s.PreviewImport(ctx, []string{"# 一\n已有正文\n# 二\n新正文", "# 三\n新正文\n# 四\n另一段"})
@@ -506,9 +506,6 @@ func TestPreviewImport_MarksDuplicatesAcrossBatch(t *testing.T) {
 // 密文解不开）时字面检索，Status 带出不可用原因；来源恢复后同一 Service 实例不做任何
 // 重启即回到语义检索——密钥热改后下一次操作立即生效。
 func TestSearch_FollowsLiveModelSource(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 	store := NewStore(dbtest.NewPgPool(t))
 	e, r := &fakeEmbedder{}, &fakeReranker{}
 	semantic := Models{Embedder: e, Reranker: r, EmbeddingModel: "fake-embed", RerankModel: "fake-rerank"}
@@ -522,40 +519,40 @@ func TestSearch_FollowsLiveModelSource(t *testing.T) {
 
 	// 未配置：字面检索，无不可用原因
 	cur, reason = Models{}, ""
-	res, err := kb.Search(context.Background(), Query{Text: "C"})
+	res, err := kb.Search(t.Context(), Query{Text: "C"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Mode != ModeLexical || res.Fallback != "" {
 		t.Fatalf("未配置应字面检索且无 Fallback: %+v", res)
 	}
-	st, err := kb.Status(context.Background())
+	st, err := kb.Status(t.Context())
 	if err != nil || st.Mode != ModeLexical || st.Unavailable != "" {
 		t.Fatalf("Status 应为字面且无原因: %+v err=%v", st, err)
 	}
 
 	// 密文解不开：字面检索 + 原因透出
 	cur, reason = Models{}, "检索模型密钥无法解密，请重新填写"
-	if _, err = kb.Search(context.Background(), Query{Text: "C"}); err != nil {
+	if _, err = kb.Search(t.Context(), Query{Text: "C"}); err != nil {
 		t.Fatal(err)
 	}
-	if st, err = kb.Status(context.Background()); err != nil || st.Unavailable == "" {
+	if st, err = kb.Status(t.Context()); err != nil || st.Unavailable == "" {
 		t.Fatalf("Status 应带不可用原因: %+v err=%v", st, err)
 	}
 
 	// 配置生效：同一实例即回语义检索
 	cur, reason = semantic, ""
-	if _, err = kb.IndexPending(context.Background()); err != nil {
+	if _, err = kb.IndexPending(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	res, err = kb.Search(context.Background(), Query{Text: "C"})
+	res, err = kb.Search(t.Context(), Query{Text: "C"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Mode != ModeSemantic {
 		t.Fatalf("配置生效后应语义检索: %+v", res)
 	}
-	if st, err = kb.Status(context.Background()); err != nil || st.Mode != ModeSemantic || st.Unavailable != "" {
+	if st, err = kb.Status(t.Context()); err != nil || st.Mode != ModeSemantic || st.Unavailable != "" {
 		t.Fatalf("Status 应为语义且无原因: %+v err=%v", st, err)
 	}
 }
@@ -587,7 +584,7 @@ func namedModels(name string) Models {
 // 重嵌——不靠保存配置时另外作废一遍（那一步与保存不在一个事务里，中间的空档里迟到的写入会把
 // 旧向量写回）。只认向量是哪个模型算的。
 func TestEmbeddingModelSwitch_OldVectorsStaleUntilReembedded(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	kb, store, set := switchableService(t, namedModels("embed-a"))
 	e := mustCreate(t, kb, Draft{Title: "诱饵串不提交", Content: "带 fake 字样的串是诱饵"})
 	require.True(t, e.Indexed)
@@ -616,7 +613,7 @@ func TestEmbeddingModelSwitch_OldVectorsStaleUntilReembedded(t *testing.T) {
 
 // 换模型之前开始的补齐迟到地写回旧模型的向量：它不得把条目记成已按新模型建好索引。
 func TestIndexPending_LateWriteUnderOldModelStaysPending(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	kb, store, _ := switchableService(t, namedModels("embed-b"))
 	stale := namedModels("embed-a")
 	staleEmb := stale.Embedder.(*fakeEmbedder)
@@ -651,15 +648,12 @@ func (h *recordingHealth) Healthy(_ context.Context) {
 // TestSearch_ReportsSemanticHealth 锁定健康上报语义：语义调用失败（含嵌入失败）上报
 // Degraded（带原因），恢复后上报 Healthy；字面路径（未配置语义）不上报。
 func TestSearch_ReportsSemanticHealth(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 	models, embedder, _ := semanticModels()
 	embedder.fail.Store(true) // 嵌入不可用：语义调用必然失败
 	health := &recordingHealth{}
 	kb, _ := newServiceWithHealth(t, models, health)
 
-	if _, err := kb.Search(context.Background(), Query{Text: "C"}); err != nil {
+	if _, err := kb.Search(t.Context(), Query{Text: "C"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(health.events) == 0 || !strings.HasPrefix(health.events[0], "degraded:") {
@@ -668,7 +662,7 @@ func TestSearch_ReportsSemanticHealth(t *testing.T) {
 
 	// 恢复：下一次语义调用成功上报 Healthy
 	embedder.fail.Store(false)
-	if _, err := kb.Search(context.Background(), Query{Text: "C"}); err != nil {
+	if _, err := kb.Search(t.Context(), Query{Text: "C"}); err != nil {
 		t.Fatal(err)
 	}
 	if health.events[len(health.events)-1] != "healthy" {
@@ -678,7 +672,7 @@ func TestSearch_ReportsSemanticHealth(t *testing.T) {
 	// 字面模式（模型不可用）不上报
 	before := len(health.events)
 	kb2, _ := newServiceWithHealth(t, Models{}, health)
-	if _, err := kb2.Search(context.Background(), Query{Text: "C"}); err != nil {
+	if _, err := kb2.Search(t.Context(), Query{Text: "C"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(health.events) != before {
@@ -691,7 +685,7 @@ func TestSearch_ReportsSemanticHealth(t *testing.T) {
 func TestIndexPending_RunsUnderWriteLock(t *testing.T) {
 	models, emb, _ := semanticModels()
 	s, _ := newService(t, models)
-	ctx := context.Background()
+	ctx := t.Context()
 	emb.fail.Store(true)
 	mustCreate(t, s, Draft{Title: "解码", Content: "先解码再比较"})
 	emb.fail.Store(false)

@@ -3,7 +3,6 @@
 package runner
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"testing"
@@ -23,7 +22,7 @@ import (
 // 载荷补交付：摘要、严重度、主机、复现配方、验证证据都取自结果节点与坐实它的那次验证；
 // 按结果节点幂等，重复执行不新增。
 func TestRedeliverUndeliveredFindings(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	graph := explorationgraph.NewStore(pool)

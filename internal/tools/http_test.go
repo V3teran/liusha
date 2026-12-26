@@ -28,7 +28,7 @@ func newHTTPToolForTest() *httpRequestTool {
 
 func runHTTPTool(t *testing.T, tool *httpRequestTool, args string) map[string]interface{} {
 	t.Helper()
-	res, err := tool.Execute(context.Background(), json.RawMessage(args))
+	res, err := tool.Execute(t.Context(), json.RawMessage(args))
 	if err != nil {
 		t.Fatalf("执行失败: %v", err)
 	}
@@ -571,18 +571,18 @@ func TestSyncSessionToStore_SlowOlderWriteDoesNotRollBack(t *testing.T) {
 
 	tool.storeCookies(host, []*http.Cookie{{Name: "sid", Value: "old"}})
 	done := make(chan struct{})
-	go func() { tool.syncSessionToStore(context.Background(), host); close(done) }()
+	go func() { tool.syncSessionToStore(t.Context(), host); close(done) }()
 	<-creds.entered // 旧值的写回卡在入口
 
 	tool.storeCookies(host, []*http.Cookie{{Name: "sid", Value: "new"}})
 	newer := make(chan struct{})
-	go func() { tool.syncSessionToStore(context.Background(), host); close(newer) }()
+	go func() { tool.syncSessionToStore(t.Context(), host); close(newer) }()
 	time.Sleep(20 * time.Millisecond) // 让新响应的写回先跑（修复前它会先落库）
 	close(creds.release)
 	<-done
 	<-newer
 
-	ids, _ := creds.GetIdentitiesByHost(context.Background(), host)
+	ids, _ := creds.GetIdentitiesByHost(t.Context(), host)
 	for _, id := range ids {
 		if id.Username != mine {
 			continue

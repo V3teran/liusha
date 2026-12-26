@@ -61,6 +61,20 @@ type Result struct {
 	Hits      []Hit
 }
 
+type searchHitsKey struct{}
+
+// WithSearchHits 接收本次 corpus_search 交回的结构化命中。只用于引用留档，不改工具文本。
+func WithSearchHits(ctx context.Context, receive func([]Hit)) context.Context {
+	return context.WithValue(ctx, searchHitsKey{}, receive)
+}
+
+// ReportSearchHits 由工具在成功返回时调用；没有订阅者的调用不留存结果。
+func ReportSearchHits(ctx context.Context, hits []Hit) {
+	if receive, _ := ctx.Value(searchHitsKey{}).(func([]Hit)); receive != nil {
+		receive(hits)
+	}
+}
+
 func (q Query) limit() int {
 	switch {
 	case q.Limit <= 0:

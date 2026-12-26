@@ -104,5 +104,5 @@ func TestGroupBody(t *testing.T) {
 	assert.Equal(t, "解释一下", g.body("解释一下 "))
 	assert.Equal(t, "POST /login\nHost: a.test", g.body("POST /login\nHost: a.test"), "没有点名时正文不动")
 	assert.Equal(t, "联系 a@planner.com", g.body("联系 a@planner.com"))
-	assert.Equal(t, "", g.body("@执行者"), "只剩点名时正文为空")
+	assert.Empty(t, g.body("@执行者"), "只剩点名时正文为空")
 }

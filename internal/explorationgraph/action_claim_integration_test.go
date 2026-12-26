@@ -3,7 +3,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"sync"
 	"testing"
 	"time"
@@ -27,7 +26,7 @@ func seedClaimAction(t *testing.T, store *Store, taskID string, created time.Dur
 	if mutate != nil {
 		mutate(&n)
 	}
-	_, err := store.CreateNode(context.Background(), n)
+	_, err := store.CreateNode(t.Context(), n)
 	require.NoError(t, err)
 	return id
 }
@@ -35,7 +34,7 @@ func seedClaimAction(t *testing.T, store *Store, taskID string, created time.Dur
 // 认领按派发规则排序：用户指派 → 加急 → 认领了线索的 → 其余，同档按创建先后。与内存后端的
 // DispatchRank 同一规则。
 func TestClaimNextAction_OrderMatchesDispatchRank(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -68,7 +67,7 @@ func TestClaimNextAction_OrderMatchesDispatchRank(t *testing.T) {
 
 // 宽度与预算按任务在事务里判定：并发的认领方合起来也不越过上限。
 func TestClaimNextAction_ConcurrentClaimersRespectLimits(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -78,9 +77,11 @@ func TestClaimNextAction_ConcurrentClaimersRespectLimits(t *testing.T) {
 		seedClaimAction(t, store, taskID, time.Duration(i)*time.Second, nil)
 	}
 
+	// 认领失败在主协程断言：require 在协程里只终结那一个协程，错误会悄悄漏掉。
 	claimAll := func(lim ClaimLimits) int {
 		var mu sync.Mutex
 		claimed := 0
+		var claimErr error
 		var wg sync.WaitGroup
 		for w := range 8 {
 			wg.Add(1)
@@ -88,16 +89,19 @@ func TestClaimNextAction_ConcurrentClaimersRespectLimits(t *testing.T) {
 				defer wg.Done()
 				for range 3 {
 					n, err := store.ClaimNextAction(ctx, taskID, "run-"+string(rune('a'+w)), lim)
-					require.NoError(t, err)
-					if n != nil {
-						mu.Lock()
-						claimed++
-						mu.Unlock()
+					mu.Lock()
+					if err != nil && claimErr == nil {
+						claimErr = err
 					}
+					if n != nil {
+						claimed++
+					}
+					mu.Unlock()
 				}
 			}()
 		}
 		wg.Wait()
+		require.NoError(t, claimErr)
 		return claimed
 	}
 	assert.Equal(t, 3, claimAll(ClaimLimits{Width: 3}), "8 个认领方并发，宽度 3 只认领出 3 个")

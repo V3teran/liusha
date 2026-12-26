@@ -55,7 +55,7 @@ func TestPlanTools_RecordsKnowledgeQueries(t *testing.T) {
 	for _, args := range []string{`{"query":" 诱饵 真假分辨 "}`, `{"query":""}`, `{"query":"诱饵 真假分辨"}`, `not json`} {
 		for _, tool := range e.planTools(nil, []string{"*"}, 0) {
 			if tool.Name() == "corpus_search" {
-				_, _ = tool.Execute(context.Background(), json.RawMessage(args))
+				_, _ = tool.Execute(t.Context(), json.RawMessage(args))
 			}
 		}
 	}

@@ -3,7 +3,6 @@
 package task
 
 import (
-	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,7 +16,7 @@ func graphFixture(t *testing.T, pool *pgxpool.Pool, taskID string) map[string]st
 	t.Helper()
 	ids := map[string]string{}
 	var root string
-	if err := pool.QueryRow(context.Background(), `
+	if err := pool.QueryRow(t.Context(), `
 		SELECT id FROM exploration_node WHERE task_id = $1 AND kind = 'objective' AND metadata->>'source_type' = 'user'`,
 		taskID).Scan(&root); err != nil {
 		t.Fatalf("read root: %v", err)
@@ -32,7 +31,7 @@ func graphFixture(t *testing.T, pool *pgxpool.Pool, taskID string) map[string]st
 	}
 	for _, n := range nodes {
 		var id string
-		if err := pool.QueryRow(context.Background(), `
+		if err := pool.QueryRow(t.Context(), `
 			INSERT INTO exploration_node (id, task_id, kind, state, metadata)
 			VALUES (gen_random_uuid(), $1::uuid, $2, $3, jsonb_build_object('task_id', $1::text, 'source_type', $4::text))
 			RETURNING id`, taskID, n.kind, n.state, n.source).Scan(&id); err != nil {
@@ -48,7 +47,7 @@ func nodeStates(t *testing.T, pool *pgxpool.Pool, ids map[string]string) map[str
 	states := map[string]string{}
 	for name, id := range ids {
 		var state string
-		if err := pool.QueryRow(context.Background(), `SELECT state FROM exploration_node WHERE id = $1`, id).Scan(&state); err != nil {
+		if err := pool.QueryRow(t.Context(), `SELECT state FROM exploration_node WHERE id = $1`, id).Scan(&state); err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
 		states[name] = state
@@ -72,7 +71,7 @@ func TestGraphFollowsTask_Abort(t *testing.T) {
 	id := newActiveTask(t, s)
 	ids := graphFixture(t, s.pool, id)
 
-	if _, err := s.Abort(context.Background(), id, EndingStopped, "用户手动停止"); err != nil {
+	if _, err := s.Abort(t.Context(), id, EndingStopped, "用户手动停止"); err != nil {
 		t.Fatal(err)
 	}
 	assertStates(t, nodeStates(t, s.pool, ids), map[string]string{
@@ -88,14 +87,14 @@ func TestGraphFollowsTask_Complete(t *testing.T) {
 	id := newActiveTask(t, s)
 	ids := graphFixture(t, s.pool, id)
 
-	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
+	if _, err := s.Finish(t.Context(), id, FinishParams{Ending: EndingBudget}); err != nil {
 		t.Fatal(err)
 	}
 	assertStates(t, nodeStates(t, s.pool, ids), map[string]string{
 		"root": "completed", "derived-open": "open", "derived-done": "completed",
 		"action-open": "aborted", "action-running": "aborted", "action-done": "completed",
 	})
-	tk, err := s.GetByID(context.Background(), id)
+	tk, err := s.GetByID(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,17 +109,17 @@ func TestGraphFollowsTask_Reopen(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 	ids := graphFixture(t, s.pool, id)
-	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
+	if _, err := s.Finish(t.Context(), id, FinishParams{Ending: EndingBudget}); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := reopen(s, context.Background(), id); err != nil {
+	if err := reopen(s, t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
 	assertStates(t, nodeStates(t, s.pool, ids), map[string]string{
 		"root": "open", "derived-open": "open", "action-open": "aborted",
 	})
-	tk, err := s.GetByID(context.Background(), id)
+	tk, err := s.GetByID(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,10 +133,10 @@ func TestGraphFollowsTask_RejectedTransitionLeavesGraph(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 	ids := graphFixture(t, s.pool, id)
-	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
+	if _, err := s.Finish(t.Context(), id, FinishParams{Ending: EndingBudget}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Abort(context.Background(), id, EndingStopped, "迟到的停止"); err == nil {
+	if _, err := s.Abort(t.Context(), id, EndingStopped, "迟到的停止"); err == nil {
 		t.Fatal("completed 后 Abort 应被拒")
 	}
 	assertStates(t, nodeStates(t, s.pool, ids), map[string]string{"root": "completed", "derived-open": "open"})

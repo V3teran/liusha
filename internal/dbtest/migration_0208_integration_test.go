@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"encoding/json"
 	"maps"
 	"testing"
@@ -17,7 +16,7 @@ const migration0208 uint = 208
 // result 不再带任何置信度；评估者不可用的出圈原因 adjudication_failed 改名 judge_unavailable
 // （节点与审计链两处）。存量数据形状取自实际库。
 func TestMigration0208_VerificationStatus(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0208)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

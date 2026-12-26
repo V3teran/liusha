@@ -26,7 +26,7 @@ import (
 // 每一轮 run 的收尾都落定采用回执：照着知识做完且留下了观察的动作，这次采用落成「做成」——
 // 这一轮怎样结束都一样（这里以停驻收尾：任务还在进行，run 落 aborted）。
 func TestRunEnd_SettlesAdoptionReceipts(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -57,7 +57,7 @@ func TestRunEnd_SettlesAdoptionReceipts(t *testing.T) {
 			SourceType: explorationgraph.SourceExecutor, Content: json.RawMessage(`{"category":"access","statement":"登录入口在 /admin/login"}`)},
 		[]explorationgraph.Edge{{TaskID: tk.ID, SrcID: "aaaaaaaa-0000-4000-8000-000000000001",
 			Rel: explorationgraph.RelGenerates, DstID: "aaaaaaaa-0000-4000-8000-000000000002"}}))
-	require.NoError(t, kb.Adopt(ctx, tk.ID, "aaaaaaaa-0000-4000-8000-000000000001", e.Code()))
+	require.NoError(t, kb.Adopt(ctx, tk.ID, "aaaaaaaa-0000-4000-8000-000000000001", e.Code(), nil))
 
 	require.NoError(t, h.executeTask(ctx, worker.Payload{AgentRunID: runID, TaskID: tk.ID}, tk, 1, zerolog.Nop()))
 

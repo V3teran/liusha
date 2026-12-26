@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -13,7 +12,7 @@ const migration0225 uint = 225
 // 根目标描述（下发时拼上的附件清单、代理捕获的完整说明）；没有根目标的任务补建一个，
 // 状态跟随任务；run 不再携带输入，agent_run.input 删除。
 func TestMigration0225_TaskGoal(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0225)
 	assignment := SeedAssignment(t, pool)
 	newTask := func(brief, status string) string {
