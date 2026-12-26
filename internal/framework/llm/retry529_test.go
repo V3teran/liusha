@@ -113,3 +113,74 @@ func TestRetry529_HonorsCancelDuringBackoff(t *testing.T) {
 		assert.Equal(t, 1, inner.sent)
 	})
 }
+
+// 建流失败（非流式的瞬时限流）：按退避表重试建流，恢复后把流交回去。
+func TestRetryStream_RecoversAfterTransientFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := &flakyStreamProvider{results: []streamAttempt{
+			{err: &HTTPError{Code: 503}},
+			{err: &HTTPError{Code: 503}},
+			{ok: true},
+		}}
+		opts := RetryOptions{MaxRetries5xx: 2, Backoff5xx: []time.Duration{time.Second, time.Second}}
+		p := WithRetry(inner, opts, testGovernor(newCooldown()), testAccount, 0)
+
+		ch, err := p.Stream(t.Context(), Request{})
+		require.NoError(t, err)
+		require.NotNil(t, ch)
+		assert.Equal(t, 3, inner.sent, "失败两次，第三次建流成功")
+	})
+}
+
+// 重试次数用尽仍建不起来：交还最后一次的错误。
+func TestRetryStream_ExhaustsAndReturnsTheLastFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		overload := &HTTPError{Code: 503}
+		inner := &flakyStreamProvider{results: []streamAttempt{
+			{err: overload}, {err: overload}, {err: overload},
+		}}
+		opts := RetryOptions{MaxRetries5xx: 2, Backoff5xx: []time.Duration{time.Second, time.Second}}
+		p := WithRetry(inner, opts, testGovernor(newCooldown()), testAccount, 0)
+
+		_, err := p.Stream(t.Context(), Request{})
+		require.Error(t, err)
+		var he *HTTPError
+		require.ErrorAs(t, err, &he)
+		assert.Equal(t, 503, he.Code)
+		assert.Equal(t, 3, inner.sent, "初次 + 两次重试")
+	})
+}
+
+// streamAttempt 是一次建流脚本的条目；用完之后重复最后一个。
+type streamAttempt struct {
+	ok  bool
+	err error
+}
+
+// flakyStreamProvider 前若干次建流失败，用完后成功；数发出过几次建流。
+type flakyStreamProvider struct {
+	results []streamAttempt
+	sent    int
+}
+
+func (p *flakyStreamProvider) Stream(_ context.Context, _ Request) (<-chan StreamEvent, error) {
+	i := p.sent
+	if i >= len(p.results) {
+		i = len(p.results) - 1
+	}
+	p.sent++
+	if p.results[i].ok {
+		ch := make(chan StreamEvent, 1)
+		ch <- StreamEvent{Kind: StreamDone}
+		close(ch)
+		return ch, nil
+	}
+	return nil, p.results[i].err
+}
+
+func (p *flakyStreamProvider) Complete(context.Context, Request) (Response, error) {
+	return Response{}, errors.New("not used")
+}
+
+func (p *flakyStreamProvider) ModelID() string    { return "m" }
+func (p *flakyStreamProvider) ProviderID() string { return "p" }
