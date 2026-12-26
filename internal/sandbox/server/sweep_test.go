@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -62,5 +63,55 @@ func TestSweepExpiredTaskDirs_PerTaskActivity(t *testing.T) {
 	}
 	if len(removed) != 3 {
 		t.Errorf("应删除 3 项（task-old、task-gone、asg-2），得 %v", removed)
+	}
+}
+
+// 留存清扫循环：启动即扫一轮（不等首个周期）；retentionDays ≤ 0 = 永久保留直接返回；
+// ctx 取消即退出。周期本体（6 小时）不测，清扫的判定逻辑由 sweepExpiredTaskDirs 的用例守住。
+func TestRunWorkspaceSweep(t *testing.T) {
+	root := t.TempDir()
+	expired := filepath.Join(root, "w", "old-task")
+	fresh := filepath.Join(root, "w", "new-task")
+	for _, dir := range []string{expired, fresh} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().AddDate(0, 0, -30)
+	if err := os.Chtimes(expired, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	// 永久保留：直接返回，什么都不动。
+	RunWorkspaceSweep(t.Context(), root, 0)
+	if _, err := os.Stat(expired); err != nil {
+		t.Fatalf("retentionDays=0 不应清扫: %v", err)
+	}
+
+	// 启动即扫：过期目录被清掉、新目录保留；随后阻塞在周期上，取消即退出。
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RunWorkspaceSweep(ctx, root, 7)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(expired); os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Stat(expired); !os.IsNotExist(err) {
+		t.Fatal("启动即扫应清掉过期目录")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("未过期目录不应受影响: %v", err)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("取消后清扫循环未退出")
 	}
 }
