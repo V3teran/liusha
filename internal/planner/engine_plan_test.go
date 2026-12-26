@@ -11,6 +11,7 @@ import (
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/llmtest"
+	"github.com/V3teran/liusha/internal/reasontest"
 )
 
 // explorationgraphStore 是内存图（类型别名避免各用例直接引包名）。
@@ -53,6 +54,23 @@ func TestEngine_Plan_WrapsUpWithoutActions(t *testing.T) {
 	assert.True(t, out.WrapUp)
 	assert.Equal(t, "目标已达成，收尾", out.Reasoning)
 	assert.Empty(t, out.Actions)
+}
+
+// 配上讲述者：规划的结论作为一轮终稿落到讲述者上（摘要写的是规划叙述，不是模型原文）。
+func TestEngine_Plan_NarratesTheRound(t *testing.T) {
+	tap := reasontest.New()
+	engine, store := planEngine(t, func(call llmtest.Call) (llm.Response, error) {
+		return llm.Response{Content: `{"should_continue":true,"actions":[` +
+			`{"instruction":"对登录页做弱口令探测","complexity":"simple"}]}`, FinishReason: "stop"}, nil
+	})
+	engine.narrator = tap
+
+	out, err := engine.Plan(t.Context(), store, revisionTask, PlanRequest{FunctionTools: []string{"*"}})
+	require.NoError(t, err)
+	require.Len(t, out.Actions, 1)
+	rounds := tap.Rounds()
+	require.Len(t, rounds, 1, "规划的结论作为一轮终稿落到讲述者")
+	assert.Contains(t, rounds[0].Summary, "弱口令探测", "摘要是规划叙述")
 }
 
 // 模型交出的规划 JSON 不合法：验收不过、按重述机制再来一次也不合法——规划失败原样交还。
