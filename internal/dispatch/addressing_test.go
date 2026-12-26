@@ -1,12 +1,14 @@
 package dispatch
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/V3teran/liusha/internal/assistant"
+	"github.com/V3teran/liusha/internal/attachment"
 	"github.com/V3teran/liusha/internal/constants"
 	"github.com/V3teran/liusha/internal/framework/workgroup"
 )
@@ -105,4 +107,38 @@ func TestGroupBody(t *testing.T) {
 	assert.Equal(t, "POST /login\nHost: a.test", g.body("POST /login\nHost: a.test"), "没有点名时正文不动")
 	assert.Equal(t, "联系 a@planner.com", g.body("联系 a@planner.com"))
 	assert.Empty(t, g.body("@执行者"), "只剩点名时正文为空")
+}
+
+// memberName 取成员显示名（生效配置），认不出的代码原样返回——提示文案里至少能对上号。
+func TestMemberName(t *testing.T) {
+	s := &Service{}
+	ctx := t.Context()
+	name := s.memberName(ctx, "executor")
+	if name == "" || name == "executor" {
+		t.Fatalf("应取出厂显示名，得 %q", name)
+	}
+	if got := s.memberName(ctx, "no-such-member"); got != "no-such-member" {
+		t.Fatalf("认不出的代码应原样返回，得 %q", got)
+	}
+}
+
+// attachmentMeta 把附件引用序列化进用户消息 metadata；空引用返回 nil（metadata 列保持 NULL）。
+func TestAttachmentMeta(t *testing.T) {
+	if got := attachmentMeta(nil); got != nil {
+		t.Fatalf("空引用应返回 nil，得 %s", got)
+	}
+	refs := []attachment.Ref{{Name: "报告.pdf", Size: 12, Path: ".staging/c1/u/报告.pdf"}}
+	got := attachmentMeta(refs)
+	if got == nil {
+		t.Fatal("带引用应返回 metadata")
+	}
+	var meta struct {
+		Attachments []attachment.Ref `json:"attachments"`
+	}
+	if err := json.Unmarshal(got, &meta); err != nil {
+		t.Fatalf("metadata 应是合法 JSON: %v", err)
+	}
+	if len(meta.Attachments) != 1 || meta.Attachments[0].Name != "报告.pdf" {
+		t.Fatalf("引用应原样进 metadata，得 %s", got)
+	}
 }
