@@ -423,3 +423,59 @@ func TestRunRecovery_ParkedTaskIsNotRedispatched(t *testing.T) {
 		t.Fatalf("有可做的事的搁浅任务应重投，得 %+v %v", latest, err)
 	}
 }
+
+// StartRunRecovery 的循环本体：到点即巡检——僵尸 run 不等手工调用 recoverOnce 就被回收重投；
+// ctx 取消即退出。
+func TestStartRunRecovery_LoopRecoversZombie(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pool := dbtest.NewPgPool(t)
+	tasks := task.NewStore(pool)
+	runs := agentrun.NewStore(pool)
+	mr := miniredis.RunT(t)
+	wc := worker.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = wc.Close() })
+
+	tk, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://loop.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.SetRunning(ctx, runID, "runner-test"); err != nil {
+		t.Fatal(err)
+	}
+	// 心跳停在 10 分钟前：回收阈值（1s）内即判僵尸。
+	if _, err := pool.Exec(ctx, `UPDATE agent_run SET heartbeat_at = now() - interval '10 minutes' WHERE id = $1`, runID); err != nil {
+		t.Fatal(err)
+	}
+
+	StartRunRecovery(ctx, pool, wc, runs, tasks, nil, nil, nil, zerolog.New(io.Discard), 30*time.Millisecond, time.Second, 4)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := runs.GetByID(ctx, runID)
+		if err == nil && got.Status == agentrun.StatusError {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	got, err := runs.GetByID(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != agentrun.StatusError {
+		t.Fatalf("循环应回收僵尸 run（标 error 并重投），得 %s", got.Status)
+	}
+	if n := func() int {
+		var n int
+		_ = pool.QueryRow(ctx, `SELECT count(*) FROM agent_run WHERE task_id = $1 AND status IN ('pending','running')`, tk.ID).Scan(&n)
+		return n
+	}(); n != 1 {
+		t.Fatalf("应已重投一条存活 run，得 %d", n)
+	}
+
+	cancel()
+}
