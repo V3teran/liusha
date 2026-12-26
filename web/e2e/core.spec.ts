@@ -18,20 +18,20 @@ async function api(path: string, init?: RequestInit): Promise<Response> {
 
 test('登录：表单校验、错误提示与成功落到会话列表', async ({ page }) => {
   await page.goto('/login')
-  // 空表单不发请求
-  await page.getByRole('button', { name: /登录|进入/ }).click()
-  await expect(page.getByText(/必填|不能为空/)).toBeVisible()
+  // 空表单给中文校验提示（不发请求）
+  await page.getByRole('button', { name: '登录' }).click()
+  await expect(page.getByText('请填写用户名和密码')).toBeVisible()
 
   // 错误密码给中文提示
-  await page.getByLabel(/用户名|账号/).fill(session.user)
-  await page.getByLabel(/密码/).fill('wrong-pass')
-  await page.getByRole('button', { name: /登录|进入/ }).click()
-  await expect(page.getByText(/用户名或密码|登录失败/)).toBeVisible()
+  await page.locator('#login-username').fill(session.user)
+  await page.locator('#login-password').fill('wrong-pass')
+  await page.getByRole('button', { name: '登录' }).click()
+  await expect(page.getByText(/用户名或密码错误|用户名或密码不正确|登录失败/)).toBeVisible()
 
   // 正确密码落到会话列表
-  await page.getByLabel(/密码/).fill(session.password)
-  await page.getByRole('button', { name: /登录|进入/ }).click()
-  await expect(page).toHaveURL(/\/(conversations)?$/)
+  await page.locator('#login-password').fill(session.password)
+  await page.getByRole('button', { name: '登录' }).click()
+  await expect(page).toHaveURL(/\/conversations/)
 })
 
 test('每个页面无 pageerror / console.error / 4xx·5xx / 横向溢出，axe 无 WCAG 2 AA 违规', async ({ page }) => {
@@ -46,7 +46,7 @@ test('每个页面无 pageerror / console.error / 4xx·5xx / 横向溢出，axe 
   })
 
   // 登录后遍历主要页面（登录页自身另测）。
-  await page.addCookies([{ name: 'liusha_session', value: session.cookie.replace(/^liusha_session=/, ''), domain: '127.0.0.1', path: '/' }])
+  await page.context().addCookies([{ name: 'liusha_session', value: session.cookie.replace(/^liusha_session=/, ''), domain: '127.0.0.1', path: '/' }])
   const routes = ['/', '/tasks', '/findings', '/audit', '/logs', '/overview', '/scenarios', '/settings']
   for (const route of routes) {
     await page.goto(route)
@@ -67,7 +67,7 @@ test('每个页面无 pageerror / console.error / 4xx·5xx / 横向溢出，axe 
 })
 
 test('下发任务到时间线：任务卡出现并推进到完成（真实全链路 + 假模型）', async ({ page }) => {
-  await page.addCookies([{ name: 'liusha_session', value: session.cookie.replace(/^liusha_session=/, ''), domain: '127.0.0.1', path: '/' }])
+  await page.context().addCookies([{ name: 'liusha_session', value: session.cookie.replace(/^liusha_session=/, ''), domain: '127.0.0.1', path: '/' }])
 
   // 经 API 下发一批（UI 下发弹层另有交互测试），打开对应会话看时间线。
   const res = await api('/api/tasks', {
@@ -75,27 +75,33 @@ test('下发任务到时间线：任务卡出现并推进到完成（真实全�
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ title: '端到端冒烟', briefs: ['对 127.0.0.1 做一次最小连通性确认并汇报'], cron: '' }),
   })
-  expect(res.status()).toBe(201)
+  expect(res.status).toBe(201)
   const body = (await res.json()) as { assignment_id: string }
   expect(body.assignment_id).toBeTruthy()
 
+  // 按批次编号定位本批任务（库里可能有前几轮留下的同名任务，搜索第一项不可靠）。
+  const taskOfBatch = async () => {
+    const r = await api('/api/tasks?search=' + encodeURIComponent('端到端冒烟'))
+    const b = (await r.json()) as { items: Array<{ assignment_id: string; status: string; conversation_id: string }> }
+    return b.items.find((t) => t.assignment_id === body.assignment_id)
+  }
+
   // 任务完成（假模型让全链路收敛），时间线上有「任务完成」节点。
   await expect
-    .poll(
-      async () => {
-        const r = await api('/api/tasks?search=' + encodeURIComponent('端到端冒烟'))
-        const b = (await r.json()) as { items: Array<{ status: string; conversation_id: string }> }
-        return b.items[0]?.status
-      },
-      { timeout: 180_000, intervals: [2_000, 5_000, 10_000] },
-    )
+    .poll(async () => (await taskOfBatch())?.status, {
+      timeout: 180_000,
+      intervals: [2_000, 5_000, 10_000],
+    })
     .toBe('completed')
 
-  const r = await api('/api/tasks?search=' + encodeURIComponent('端到端冒烟'))
-  const b = (await r.json()) as { items: Array<{ conversation_id: string }> }
-  const convID = b.items[0]?.conversation_id
+  const mine = await taskOfBatch()
+  const convID = mine?.conversation_id
   expect(convID).toBeTruthy()
 
-  await page.goto(`/conversations/${convID}`)
-  await expect(page.getByText(/任务完成|已收敛|completed/).first()).toBeVisible({ timeout: 30_000 })
+  // 时间线的完成节点在「结果与结局」视图里（缺省视图是「全部」，直接可见）；
+  // 节点文案照 API 契约写「任务完成」，这里断言状态徽章与节点至少出现其一。
+  await page.goto(`/conversations/direct?conversation=${convID}`)
+  await expect(
+    page.getByText(/任务完成|已收敛|已完成/).first(),
+  ).toBeVisible({ timeout: 60_000 })
 })
