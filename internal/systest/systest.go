@@ -9,11 +9,14 @@
 package systest
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +30,7 @@ import (
 	"github.com/V3teran/liusha/internal/app/runner"
 	"github.com/V3teran/liusha/internal/config"
 	"github.com/V3teran/liusha/internal/dbtest"
+	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/llmtest"
 	"github.com/V3teran/liusha/internal/sandbox/sandboxtest"
 	"github.com/V3teran/liusha/internal/sandbox/server"
@@ -46,13 +50,20 @@ type Stack struct {
 
 	client *http.Client // 登录之后的会话
 
-	mu      sync.Mutex
-	compErr []error // 组件提前退出的错误；断言时顺带报出来
+	mu           sync.Mutex
+	compErr      []error            // 组件提前退出的错误；断言时顺带报出来
+	redis        string             // miniredis 地址（队列与 Stream 都在这套 Redis 上）
+	cfg          config.AppConfig   // 这套栈的配置（重启 runner 复用）
+	runnerCancel context.CancelFunc // 当前 runner 的取消函数
+	runnerDone   chan struct{}      // 当前 runner 的退出信号
 }
+
+// ConfigMutator 是场景对这套栈配置的局部改写（如把恢复阈值调小、把攒批窗口调短）。
+type ConfigMutator func(*config.AppConfig)
 
 // Start 起整套组件并等到 api 可用。组件的 ctx 是 t.Context()：测试结束即按生产停机
 // 顺序收尾（runner 排空在途、api 关 http server、沙盒最后停）。
-func Start(t *testing.T) *Stack {
+func Start(t *testing.T, mutators ...ConfigMutator) *Stack {
 	t.Helper()
 
 	pool := dbtest.NewPgPool(t)
@@ -60,8 +71,11 @@ func Start(t *testing.T) *Stack {
 	model := llmtest.New()
 	model.Server(t)
 
-	// 一台真实沙盒：任务钉在它上面执行命令、落产物。
-	sbx := server.New(server.Config{Token: sandboxtest.Token, WorkspaceDir: t.TempDir()})
+	// 一台真实沙盒：任务钉在它上面执行命令、落产物。Shell 按生产装配同一口径解析
+	// （internal/app/sandbox 的 resolveShell 首分支）：PATH 中的 sh。
+	shell, err := exec.LookPath("sh")
+	require.NoError(t, err, "PATH 中应有 sh（沙盒执行命令用）")
+	sbx := server.New(server.Config{Token: sandboxtest.Token, WorkspaceDir: t.TempDir(), Shell: shell})
 	sbxHTTP := httptest.NewServer(sbx.Handler())
 	t.Cleanup(func() { _ = sbx.Close() })
 	t.Cleanup(sbxHTTP.Close)
@@ -99,23 +113,61 @@ func Start(t *testing.T) *Stack {
 		Sandbox:    config.SandboxConfig{Token: sandboxtest.Token},
 		Sandboxes:  map[string]string{"main": sbxHTTP.URL},
 	}
+	for _, m := range mutators {
+		m(&cfg)
+	}
 
 	ctx := t.Context()
-	st := &Stack{Model: model, Pool: pool}
+	st := &Stack{Model: model, Pool: pool, redis: mr.Addr(), cfg: cfg}
 	go func() {
 		if err := api.Run(ctx, cfg, "systest"); err != nil && ctx.Err() == nil {
 			st.componentError(err)
 		}
 	}()
-	go func() {
-		if err := runner.Run(ctx, cfg); err != nil && ctx.Err() == nil {
-			st.componentError(err)
-		}
-	}()
-
 	st.Base = "http://" + cfg.API.ListenAddr
 	st.waitAPI(t)
+	st.StartRunner(t)
 	return st
+}
+
+// StartRunner 起一份 runner（多副本场景再起一份、停机续跑场景重启时都用它），
+// 复用本栈的配置——同一个 Postgres、Redis、沙盒池。
+func (s *Stack) StartRunner(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	s.mu.Lock()
+	s.runnerCancel = cancel
+	s.runnerDone = done
+	s.mu.Unlock()
+	go func() {
+		defer close(done)
+		if err := runner.Run(ctx, s.cfg); err != nil && ctx.Err() == nil {
+			s.componentError(err)
+		}
+	}()
+}
+
+// StopRunner 按生产停机顺序停掉当前 runner（排空在途，宽限 5 秒）并等它退出。
+func (s *Stack) StopRunner(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	cancel, done := s.runnerCancel, s.runnerDone
+	s.mu.Unlock()
+	require.NotNil(t, cancel, "没有在跑的 runner")
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("runner 停机 15 秒内没有退出（排空超时）")
+	}
+}
+
+// RestartRunner 停掉当前 runner 再起一份（停机续跑场景用）。
+func (s *Stack) RestartRunner(t *testing.T) {
+	t.Helper()
+	s.StopRunner(t)
+	s.StartRunner(t)
 }
 
 func (s *Stack) componentError(err error) {
@@ -210,4 +262,46 @@ func freePort(t *testing.T) string {
 	addr := ln.Addr().String()
 	_ = ln.Close()
 	return addr
+}
+
+// RedisAddr 暴露这套栈的 Redis 地址（代理捕获场景直接往 Stream 投快照）。
+func (s *Stack) RedisAddr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.redis
+}
+
+// ConfigureRoles 给每个角色建一个假模型 provider 并配成单成员池（地址带角色后缀，
+// llmtest 按它认出调用替谁发的）。缺省池故意不配：没覆盖到的角色 loudly 失败。
+func (s *Stack) ConfigureRoles(t *testing.T, roles ...llm.CallRole) {
+	t.Helper()
+	for _, role := range roles {
+		provider := fmt.Sprintf("fake-%s", role)
+		code, body := s.Do(t, "POST", "/api/models/providers", map[string]any{
+			"code": provider, "type": llm.ProviderTypeOpenAIChatCompletions,
+			"base_url": s.Model.Server(t).URL + "/" + string(role), "default_model": "llmtest-model",
+			"api_key": "llmtest-key", "context_window": 200000, "max_tokens": 4096,
+			"supports_tools": true, "enabled": true, "display_name": "系统测试假模型·" + string(role),
+		})
+		require.Equal(t, 200, code, "建 provider %s: %v", role, body)
+		code, body = s.Do(t, "PUT", "/api/models/pools/"+string(role), map[string]any{
+			"members": []map[string]any{{"provider_code": provider, "tier": 1}},
+		})
+		require.Equal(t, 200, code, "配 %s 模型池: %v", role, body)
+	}
+}
+
+// Dispatch 下发一批任务，返回（批次编号，首个任务编号）。
+func (s *Stack) Dispatch(t *testing.T, title string, briefs ...string) (string, string) {
+	t.Helper()
+	code, body := s.Do(t, "POST", "/api/tasks", map[string]any{
+		"title": title, "briefs": briefs,
+	})
+	require.Equal(t, 201, code, "下发任务: %v", body)
+	assignmentID, _ := body["assignment_id"].(string)
+	require.NotEmpty(t, assignmentID, "响应应带批次编号: %v", body)
+	var id string
+	require.NoError(t, s.Pool.QueryRow(t.Context(),
+		`SELECT id FROM task WHERE assignment_id=$1`, assignmentID).Scan(&id), "任务已随批次建出")
+	return assignmentID, id
 }
