@@ -154,7 +154,7 @@ func TestFindings_TaskFilter(t *testing.T) {
 			t.Fatalf("%s 非法 task 应 400，得 %d", path, bad.StatusCode)
 		}
 	}
-	doReq(t, "GET", srv.URL+"/api/findings?task="+taskID+"&source=direct&search=xss", "")
+	doReqDiscard(t, "GET", srv.URL+"/api/findings?task="+taskID+"&source=direct&search=xss", "")
 	if fk.gotListFilter.TaskID != taskID || fk.gotListFilter.Source != "direct" || fk.gotListFilter.Search != "xss" {
 		t.Fatalf("列表筛选未透传: %+v", fk.gotListFilter)
 	}
@@ -178,7 +178,7 @@ func TestFindings_ConversationFilter(t *testing.T) {
 			t.Fatalf("%s 非法 conversation 应 400，得 %d", path, bad.StatusCode)
 		}
 	}
-	doReq(t, "GET", srv.URL+"/api/findings?conversation="+convID, "")
+	doReqDiscard(t, "GET", srv.URL+"/api/findings?conversation="+convID, "")
 	if fk.gotListFilter.ConversationID != convID || fk.gotStatFilter.ConversationID != convID {
 		t.Fatalf("对话筛选未透传: list=%+v stat=%+v", fk.gotListFilter, fk.gotStatFilter)
 	}
@@ -236,7 +236,7 @@ func TestFindings_VocabularyFilters(t *testing.T) {
 			}
 		}
 	}
-	doReq(t, "GET", srv.URL+"/api/findings?severity=%20High%20&class=SQL_Injection&status=OPEN", "")
+	doReqDiscard(t, "GET", srv.URL+"/api/findings?severity=%20High%20&class=SQL_Injection&status=OPEN", "")
 	if fk.gotListFilter.Severity != "high" || fk.gotListFilter.Class != "sql_injection" || fk.gotListFilter.Status != "open" {
 		t.Fatalf("词表内取值应归一成小写透传: %+v", fk.gotListFilter)
 	}
@@ -248,7 +248,7 @@ func TestFindings_ClassFilterAndFacets(t *testing.T) {
 	srv := newTestServer(t, Deps{Findings: fk})
 	defer srv.Close()
 
-	doReq(t, "GET", srv.URL+"/api/findings?class=sql_injection&status=open", "")
+	doReqDiscard(t, "GET", srv.URL+"/api/findings?class=sql_injection&status=open", "")
 	if fk.gotListFilter.Class != "sql_injection" || fk.gotListFilter.Status != "open" {
 		t.Fatalf("类型筛选未透传: %+v", fk.gotListFilter)
 	}

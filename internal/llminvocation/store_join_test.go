@@ -17,6 +17,7 @@ func TestListAll_JoinConversationAndAssignment(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	invStore := NewStore(pool)
+	t.Cleanup(func() { _ = invStore.Close() })
 	taskStore := task.NewStore(pool)
 	conversationStore := conversation.NewStore(pool)
 
@@ -86,6 +87,7 @@ func TestConversationScopedInvocation(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	invStore := NewStore(pool)
+	t.Cleanup(func() { _ = invStore.Close() })
 	var assignmentID string
 	if err := pool.QueryRow(ctx, `INSERT INTO assignment (source, title) VALUES ('proxy', 'p.test') RETURNING id`).
 		Scan(&assignmentID); err != nil {
@@ -165,6 +167,7 @@ func TestListAll_ScopeFilters(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	invStore := NewStore(pool)
+	t.Cleanup(func() { _ = invStore.Close() })
 	tasks, conversations := task.NewStore(pool), conversation.NewStore(pool)
 	var assignmentID string
 	if err := pool.QueryRow(ctx, `INSERT INTO assignment (source, title) VALUES ('direct', 'scope.test') RETURNING id`).Scan(&assignmentID); err != nil {

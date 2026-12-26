@@ -50,7 +50,22 @@ func doReq(t *testing.T, method, url, body string) *http.Response {
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, url, err)
 	}
+	// 只看状态码的调用点不会关响应体，连接就一直开着（泄漏检查看到的就是它们）：
+	// 统一挂在用例的清理里收尾。
+	t.Cleanup(func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	})
 	return resp
+}
+
+// doReqDiscard 只发请求不读响应（有的用例只需要触发这条路由）；响应体当场收尾，
+// 不然连接一直开着，goroutine 泄漏检查看到的就是它。
+func doReqDiscard(t *testing.T, method, url, body string) {
+	t.Helper()
+	resp := doReq(t, method, url, body)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
 }
 
 func decode(t *testing.T, resp *http.Response, out any) {

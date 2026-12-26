@@ -28,7 +28,9 @@ func setup(t *testing.T) (*Store, string) {
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	return NewStore(pool), tk.ID
+	inv := NewStore(pool)
+	t.Cleanup(func() { _ = inv.Close() }) // 刷写协程随用例收尾，泄漏检查看到的就是它
+	return inv, tk.ID
 }
 
 // TestStore_Append_ListAll 验证：插一条调用 → flush → 读回，token/role 正确。

@@ -1,0 +1,5 @@
+{
+  "internal/app/": "装配：整套组件的编排只能由系统测试触达（PR 4 的系统场景落地前先豁免，落地后收窄到装不进去的部分）",
+  "cmd/": "程序入口与开发工具（cmd/e2e、cmd/tsecbench、cmd/fakemodel 不进发布包）：由发布冒烟与端到端覆盖，不进单测口径",
+  "internal/leaktest/": "测试基建：一行 TestMain 助手"
+}

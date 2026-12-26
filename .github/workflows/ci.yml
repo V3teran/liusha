@@ -62,6 +62,15 @@ jobs:
         # `-run Integration` 按名字过滤，实际一个集成用例都没跑过）。dbtest 经 testcontainers
         # 在 runner 上拉起真实 pgvector/pg17。
         run: go test -race -tags=integration ./...
+      - name: coverage ratchet
+        # 跨包覆盖率棘轮：单测与集成各采一份 profile（-coverpkg=./...，被别的包的测试
+        # 间接执行到的代码也算），拼接后与基线逐包比较，任一包下降即失败。基线的更新
+        # 是有意的动作：make coverage UPDATE=1 后提交 scripts/ci/coverage/go-baseline.json。
+        run: |
+          go test -race -short -coverpkg=./... -coverprofile=/tmp/cov-unit.out ./...
+          go test -race -tags=integration -coverpkg=./... -coverprofile=/tmp/cov-int.out -p 2 -timeout 25m ./...
+          cat /tmp/cov-unit.out /tmp/cov-int.out > /tmp/cov-all.out
+          go run ./scripts/ci/coverage -baseline scripts/ci/coverage/go-baseline.json -profile /tmp/cov-all.out
 
   macos:
     # macOS 原生运行：全部单测在真实 macOS 上跑（进程归属经 sysctl 读取进程环境、launchd 下的
