@@ -649,23 +649,23 @@ INSERT INTO migration_setting_fields (group_key, field) VALUES
 
 -- ── 判定函数（会话临时，迁移结束即失效）────────────────────────────────
 
-CREATE FUNCTION pg_temp.text_fp(t text) RETURNS jsonb LANGUAGE sql IMMUTABLE AS
+CREATE OR REPLACE FUNCTION pg_temp.text_fp(t text) RETURNS jsonb LANGUAGE sql IMMUTABLE AS
 $$ SELECT to_jsonb(md5(btrim(t, E' \t\r\n'))) $$;
 
-CREATE FUNCTION pg_temp.is_historical(r text, k text, f text, v jsonb) RETURNS boolean LANGUAGE sql STABLE AS
+CREATE OR REPLACE FUNCTION pg_temp.is_historical(r text, k text, f text, v jsonb) RETURNS boolean LANGUAGE sql STABLE AS
 $$ SELECT EXISTS (SELECT 1 FROM migration_history h WHERE h.resource = r AND h.key = k AND h.field = f AND h.value = v) $$;
 
 -- 整值字段：等于历史出厂值 → NULL（不算自定义），否则 {value}（基线未知）。
-CREATE FUNCTION pg_temp.replace_entry(r text, k text, f text, v jsonb, fingerprint jsonb) RETURNS jsonb LANGUAGE sql STABLE AS
+CREATE OR REPLACE FUNCTION pg_temp.replace_entry(r text, k text, f text, v jsonb, fingerprint jsonb) RETURNS jsonb LANGUAGE sql STABLE AS
 $$ SELECT CASE WHEN v IS NULL OR pg_temp.is_historical(r, k, f, fingerprint) THEN NULL
                ELSE jsonb_build_object('value', v) END $$;
 
-CREATE FUNCTION pg_temp.set_norm(a jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS
+CREATE OR REPLACE FUNCTION pg_temp.set_norm(a jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS
 $$ SELECT COALESCE((SELECT jsonb_agg(DISTINCT e ORDER BY e) FROM jsonb_array_elements(a) e), '[]'::jsonb) $$;
 
 -- 名单字段：等于任一历史出厂名单 → NULL；否则以最接近的历史名单（对称差最小，
 -- 同距取较新）为起点，返回 {added, removed}。
-CREATE FUNCTION pg_temp.set_entry(r text, k text, f text, cur jsonb) RETURNS jsonb LANGUAGE plpgsql STABLE AS
+CREATE OR REPLACE FUNCTION pg_temp.set_entry(r text, k text, f text, cur jsonb) RETURNS jsonb LANGUAGE plpgsql STABLE AS
 $$
 DECLARE
     c jsonb := pg_temp.set_norm(cur);
