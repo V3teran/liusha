@@ -6,6 +6,9 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func newStore(t *testing.T) *Store {
@@ -72,4 +75,24 @@ func TestFailRefreshesTTL(t *testing.T) {
 	if !ok || rec.Reason != "第二次" {
 		t.Fatalf("持续失败应刷新 TTL: ok=%v rec=%+v", ok, rec)
 	}
+}
+
+// Sink 是检索状态的上报口（corpus 的语义检索成败经它写降级记录）：Degraded 写入、Healthy 清除。
+func TestSink_ReportsDegradedAndHealthy(t *testing.T) {
+	ctx := t.Context()
+	st := newStore(t)
+	sink := NewSink(st.rdb, zerolog.Nop())
+
+	sink.Degraded(ctx, "语义调用超时")
+	rec, ok, err := st.Get(ctx)
+	require.NoError(t, err)
+	require.True(t, ok, "降级写入可见")
+	assert.Equal(t, "语义调用超时", rec.Reason)
+
+	sink.Healthy(ctx)
+	_, ok, _ = st.Get(ctx)
+	assert.False(t, ok, "恢复后记录清除")
+
+	// 幂等：恢复后再 Healthy 不报错。
+	sink.Healthy(ctx)
 }
