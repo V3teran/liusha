@@ -155,7 +155,7 @@ func (s *Suite) createAndGet(t *testing.T) {
 
 func (s *Suite) getNodeNotFound(t *testing.T) {
 	_, err := s.store.GetNode(t.Context(), s.nextNode())
-	assert.ErrorIs(t, err, core.ErrGraphNodeNotFound)
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound)
 }
 
 func (s *Suite) updateNode(t *testing.T) {
@@ -189,7 +189,7 @@ func (s *Suite) updateOptimisticLock(t *testing.T) {
 		State:           string(core.NodeStateCompleted),
 		ExpectedVersion: &stale,
 	})
-	assert.ErrorIs(t, err, core.ErrVersionMismatch, "期望版本过期应拒绝")
+	require.ErrorIs(t, err, core.ErrVersionMismatch, "期望版本过期应拒绝")
 
 	unchanged := s.mustGet(task, id)
 	assert.Equal(t, got.State, unchanged.State, "被拒绝的更新不改状态")
@@ -216,8 +216,8 @@ func (s *Suite) deleteNodeRemovesEdges(t *testing.T) {
 
 	require.NoError(t, s.store.DeleteNode(ctx, a))
 	_, err := s.store.GetNode(ctx, a)
-	assert.ErrorIs(t, err, core.ErrGraphNodeNotFound, "节点已删除")
-	assert.Empty(t, s.edgesOf(task), "删节点连带删掉它的全部边")
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound, "节点已删除")
+	require.Empty(t, s.edgesOf(task), "删节点连带删掉它的全部边")
 	s.mustGet(task, b) // 另一端还在
 }
 
@@ -300,9 +300,9 @@ func (s *Suite) createNodeWithEdges(t *testing.T) {
 	err := s.store.CreateNodeWithEdges(ctx, node(ghost, task, nil), []*core.GraphEdge{
 		{TaskID: task, From: ghost, To: missing, Relation: "generates"},
 	})
-	assert.Error(t, err, "边引用不存在的节点应失败")
+	require.Error(t, err, "边引用不存在的节点应失败")
 	_, err = s.store.GetNode(ctx, ghost)
-	assert.ErrorIs(t, err, core.ErrGraphNodeNotFound, "失败的批次不留下半创建的节点")
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound, "失败的批次不留下半创建的节点")
 	assert.Len(t, s.edgesOf(task), 1, "失败的批次不留下任何边")
 }
 
@@ -390,10 +390,10 @@ func (s *Suite) rollsBackWhole(t *testing.T, make func(extraNode string) core.Gr
 	extra := s.nextNode()
 
 	err := s.store.ApplyChangeSet(t.Context(), make(extra))
-	assert.ErrorIs(t, err, wantErr)
+	require.ErrorIs(t, err, wantErr)
 
 	_, err = s.store.GetNode(t.Context(), extra)
-	assert.ErrorIs(t, err, core.ErrGraphNodeNotFound, "整批回滚：新节点不存在")
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound, "整批回滚：新节点不存在")
 	assert.Empty(t, s.edgesOf(task), "整批回滚：边不存在")
 	assert.NotNil(t, s.mustGet(task, anchor.ID), "既有的锚点节点不受影响")
 }
@@ -425,7 +425,7 @@ func (s *Suite) exclusiveTouch(t *testing.T) {
 	second := core.GraphChangeSet{Touches: []core.GraphNodeVersion{{TaskID: task, NodeID: touched.ID, Version: ver}},
 		Nodes: []*core.GraphNode{node(s.nextNode(), task, nil)}}
 	err := s.store.ApplyChangeSet(t.Context(), second)
-	assert.ErrorIs(t, err, core.ErrGraphNodeChanged, "版本已被别人改写：整批失效")
+	require.ErrorIs(t, err, core.ErrGraphNodeChanged, "版本已被别人改写：整批失效")
 
 	s.rollsBackWhole(t, func(extra string) core.GraphChangeSet {
 		return core.GraphChangeSet{Touches: []core.GraphNodeVersion{{TaskID: task, NodeID: touched.ID, Version: ver}},
@@ -446,7 +446,7 @@ func (s *Suite) statePrecondition(t *testing.T) {
 	wrong := core.GraphChangeSet{StatePreconditions: []core.GraphStatePrecondition{{TaskID: task, NodeID: seed.ID, State: string(core.NodeStateCompleted)}},
 		Nodes: []*core.GraphNode{node(s.nextNode(), task, nil)}}
 	err := s.store.ApplyChangeSet(t.Context(), wrong)
-	assert.ErrorIs(t, err, core.ErrGraphStateConflict)
+	require.ErrorIs(t, err, core.ErrGraphStateConflict)
 }
 
 func (s *Suite) guardedTransition(t *testing.T) {
@@ -459,7 +459,7 @@ func (s *Suite) guardedTransition(t *testing.T) {
 		To: string(core.NodeStateRunning), Guard: map[string]string{"owner": "run-2"}}},
 		Nodes: []*core.GraphNode{node(s.nextNode(), task, nil)}}
 	err := s.store.ApplyChangeSet(t.Context(), badGuard)
-	assert.ErrorIs(t, err, core.ErrGraphStateConflict)
+	require.ErrorIs(t, err, core.ErrGraphStateConflict)
 	assert.Equal(t, string(core.NodeStateOpen), s.mustGet(task, seed.ID).State, "失败的迁移不改状态")
 
 	// 前置状态不成立：同样整批回滚。
@@ -468,7 +468,7 @@ func (s *Suite) guardedTransition(t *testing.T) {
 		To: string(core.NodeStateRunning), Guard: map[string]string{"owner": "run-1"}}},
 		Nodes: []*core.GraphNode{node(s.nextNode(), task, nil)}}
 	err = s.store.ApplyChangeSet(t.Context(), badFrom)
-	assert.ErrorIs(t, err, core.ErrGraphStateConflict)
+	require.ErrorIs(t, err, core.ErrGraphStateConflict)
 
 	// 都成立：迁移生效。
 	require.NoError(t, s.store.ApplyChangeSet(t.Context(), core.GraphChangeSet{Transitions: []core.GraphStateTransition{{
@@ -494,7 +494,7 @@ func (s *Suite) annotationMergeAndGuard(t *testing.T) {
 		TaskID: task, NodeID: seed.ID, Guard: map[string]string{"gate": "关"},
 		Metadata: map[string]interface{}{"nope": "不该写进来"}}}}
 	err := s.store.ApplyChangeSet(t.Context(), guarded)
-	assert.ErrorIs(t, err, core.ErrGraphStateConflict)
+	require.ErrorIs(t, err, core.ErrGraphStateConflict)
 	_, has := s.mustGet(task, seed.ID).Metadata["nope"]
 	assert.False(t, has, "Guard 不成立的批注不落任何键")
 }
@@ -531,10 +531,10 @@ func (s *Suite) uniqueConstraint(t *testing.T) {
 	dup := conflicting
 	dup.Nodes = []*core.GraphNode{node(s.nextNode(), task, map[string]interface{}{"dedupe": "一号"})}
 	err := s.store.ApplyChangeSet(t.Context(), dup)
-	assert.ErrorAs(t, err, &conflict, "唯一前置冲突应返回 *GraphUniqueConflict")
+	require.ErrorAs(t, err, &conflict, "唯一前置冲突应返回 *GraphUniqueConflict")
 	require.NotNil(t, conflict)
 	assert.NotEmpty(t, conflict.ExistingID, "错误带着既有节点的 ID")
-	assert.Len(t, s.edgesOf(task), 0)
+	assert.Empty(t, s.edgesOf(task))
 
 	// 值不同（唯一前置也换成新值）：放行。
 	different := core.GraphChangeSet{
@@ -552,12 +552,12 @@ func (s *Suite) missingNodes(t *testing.T) {
 	err := s.store.ApplyChangeSet(t.Context(), core.GraphChangeSet{
 		Preconditions: []core.GraphNodeVersion{{TaskID: task, NodeID: ghost, Version: 1}},
 		Nodes:         []*core.GraphNode{node(s.nextNode(), task, nil)}})
-	assert.ErrorIs(t, err, core.ErrGraphNodeNotFound)
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound)
 
 	// 一次性批注的节点不存在。
 	err = s.store.ApplyChangeSet(t.Context(), core.GraphChangeSet{
 		Annotations: []core.GraphNodeAnnotation{{TaskID: task, NodeID: ghost, Once: true,
 			Metadata: map[string]interface{}{"k": "v"}}},
 		Nodes: []*core.GraphNode{node(s.nextNode(), task, nil)}})
-	assert.ErrorIs(t, err, core.ErrGraphNodeNotFound)
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound)
 }

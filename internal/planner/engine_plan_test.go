@@ -14,9 +14,6 @@ import (
 	"github.com/V3teran/liusha/internal/reasontest"
 )
 
-// explorationgraphStore 是内存图（类型别名避免各用例直接引包名）。
-type explorationgraphStore = explorationgraph.Store
-
 // planEngine 起一个只差图的规划引擎：按角色接统一假模型，章程非空（系统提示词组装需要）。
 func planEngine(t *testing.T, step llmtest.Step) (*Engine, *explorationgraph.Store) {
 	t.Helper()

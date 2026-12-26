@@ -73,5 +73,5 @@ func TestReviewClosings_EmptyCharterFailsFast(t *testing.T) {
 
 	_, err := a.ReviewClosings(t.Context(), closingreview.Review{WrapUp: true})
 	require.Error(t, err)
-	assert.Zero(t, len(m.Calls()), "章程为空不应发起模型调用")
+	assert.Empty(t, m.Calls(), "章程为空不应发起模型调用")
 }
