@@ -20,6 +20,7 @@ import (
 	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/conversation"
 	"github.com/V3teran/liusha/internal/dbtest"
+	"github.com/V3teran/liusha/internal/proxy"
 	"github.com/V3teran/liusha/internal/task"
 	"github.com/V3teran/liusha/internal/traffic"
 	"github.com/V3teran/liusha/internal/worker"
@@ -33,14 +34,25 @@ func newTestTraffic(t *testing.T, batchSize int) (*Traffic, *miniredis.Miniredis
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
+	// 消费组预先建出（生产由 NewTraffic 建）；要测 NOGROUP 自愈的用例自行拆组。
+	if err := rdb.XGroupCreateMkStream(t.Context(), proxy.TrafficStream, consumerGroup, "$").Err(); err != nil &&
+		!strings.Contains(err.Error(), "BUSYGROUP") {
+		t.Fatalf("create consumer group: %v", err)
+	}
 	enq := worker.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = enq.Close() })
 	return &Traffic{
 		rdb:         rdb,
+		stream:      proxy.TrafficStream,
+		group:       consumerGroup,
+		name:        "test-ingestor",
+		readBlock:   50 * time.Millisecond, // 消费循环快速轮转：取消后至多一个阻塞窗口就回到循环头
+		internalCh:  make(chan *proxy.TrafficSnapshot, internalQueueSize),
 		assignments: assignment.NewStore(pool),
 		tasks:       task.NewStore(pool),
 		agg:         newAggregator(rdb, batchSize, 10*time.Second, zerolog.Nop()),
 		proxyStore:  traffic.NewProxyStore(pool),
+		agentStore:  traffic.NewAgentStore(pool),
 		agentRuns:   agentrun.NewStore(pool),
 		enq:         enq,
 		// 沙盒池：建代理捕获任务时从这些名字里挑一台（池里只有一台，任务都落在它上面）
