@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/llmtest"
 )
@@ -36,8 +35,6 @@ func approvalScript() llmtest.Step {
 // 疑点在停驻裁定的图面可见性（explorationgraph.Stats/ListNodes 或其事务口径），
 // 证据链与采样输出见本文件的诊断代码。
 func TestScenario_ApprovalGateAndDecision(t *testing.T) {
-	t.Skip("已知缺陷的复现：停驻裁定读不到待批准动作，把任务误收敛（见上方注释与 explorationgraph 可见性排查）")
-
 	st := Start(t)
 	dumpCallsOnFailure(t, st)
 	st.Login(t)
@@ -61,6 +58,24 @@ func TestScenario_ApprovalGateAndDecision(t *testing.T) {
 		"enabled": true,
 	})
 	require.True(t, code == 200 || code == 201, "建审批规则: %d %v", code, body)
+
+	// TEMP 诊断：记录该任务动作行的每次 UPDATE（旧态→新态＋当前语句）
+	_, err := st.Pool.Exec(t.Context(), `
+		CREATE TABLE temp_state_log (at timestamptz DEFAULT now(), node_id uuid, old_state text, new_state text, stmt text)
+	`)
+	require.NoError(t, err)
+	_, err = st.Pool.Exec(t.Context(), `
+		CREATE FUNCTION temp_state_log_fn() RETURNS trigger AS $$
+		BEGIN
+		  INSERT INTO temp_state_log (node_id, old_state, new_state, stmt)
+		  VALUES (NEW.id, OLD.state::text, NEW.state::text, current_query());
+		  RETURN NEW;
+		END $$ LANGUAGE plpgsql`)
+	require.NoError(t, err)
+	_, err = st.Pool.Exec(t.Context(), `
+		CREATE TRIGGER temp_state_log_trg AFTER UPDATE OF state ON exploration_node
+		FOR EACH ROW WHEN (NEW.kind = 'action') EXECUTE FUNCTION temp_state_log_fn()`)
+	require.NoError(t, err)
 
 	var ruleCount int
 	require.NoError(t, st.Pool.QueryRow(t.Context(),
@@ -139,29 +154,7 @@ func TestScenario_ApprovalGateAndDecision(t *testing.T) {
 		var runStatus string
 		require.NoError(t, st.Pool.QueryRow(t.Context(),
 			`SELECT status FROM agent_run WHERE task_id=$1 ORDER BY created_at DESC LIMIT 1`, id).Scan(&runStatus))
-		if runStatus != "aborted" {
-			var n int
-			var states string
-			_ = st.Pool.QueryRow(t.Context(),
-				`SELECT count(*), coalesce(string_agg(coalesce(state::text,'null'), ','), '') FROM exploration_node
-				 WHERE task_id=$1 AND kind='action'`, id).Scan(&n, &states)
-			t.Logf("采样 run=%s 动作节点=%d states=[%s]", runStatus, n, states)
-			gs := explorationgraph.NewStore(st.Pool)
-			ts, sErr := gs.Stats(t.Context(), id)
-			t.Logf("采样 Stats: awaiting=%d open=%d running=%d err=%v", ts.AwaitingActions, ts.OpenActions, ts.RunningActions, sErr)
-			nodes, nErr := gs.ListNodesByTask(t.Context(), id, "action")
-			if nErr == nil {
-				for _, nd := range nodes {
-					st := "?"
-					if nd.State != nil {
-						st = string(*nd.State)
-					}
-					t.Logf("采样 ListNodes action state=%s", st)
-				}
-			}
-			return false
-		}
-		return true
+		return runStatus == "aborted"
 	})
 	var paused bool
 	require.NoError(t, st.Pool.QueryRow(t.Context(),
@@ -171,7 +164,7 @@ func TestScenario_ApprovalGateAndDecision(t *testing.T) {
 	// 批准：执行者从断点接着做（动作已完成过的部分不重跑），照常收敛。
 	code, list := st.Do(t, "GET", "/api/approvals", nil)
 	require.Equal(t, 200, code)
-	items, _ := list["items"].([]any)
+	items, _ := list["approvals"].([]any)
 	require.NotEmpty(t, items, "收件箱应有待批请求")
 	first, _ := items[0].(map[string]any)
 	requestID, _ := first["id"].(string)
