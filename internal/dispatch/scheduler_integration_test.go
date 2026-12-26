@@ -3,6 +3,7 @@
 package dispatch
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -259,5 +260,37 @@ func TestFireDue_WritesDispatchedBoundary(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("定时展开的任务应落 1 个下发边界，得 %d", n)
+	}
+}
+
+// TestRun_FiresDueOnShutdown 验证停机兜尾：ctx 取消前再扫一轮到点模板——关停瞬间刚好到点、
+// 没赶上 30 秒轮询的模板不因关停错过（与流量攒批超时补偿的关停扫尾同一语义）。
+func TestRun_FiresDueOnShutdown(t *testing.T) {
+	r, pool := newTestScheduler(t)
+	items := []cronschedule.Item{{Brief: "关停前的最后一班"}}
+	sched, err := r.Schedules.Create(t.Context(), cronschedule.NewParams{
+		CronExpr: "* * * * *", Items: items, Title: "shutdown",
+	})
+	if err != nil {
+		t.Fatalf("create schedule: %v", err)
+	}
+	forceDue(t, pool, sched.ID)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); r.Run(ctx) }()
+	cancel() // 不等 30 秒轮询：只有停机兜尾会处理到点模板
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("取消后 Run 未退出")
+	}
+
+	got, err := r.Schedules.GetByID(t.Context(), sched.ID)
+	if err != nil {
+		t.Fatalf("get schedule: %v", err)
+	}
+	if got.LastRunAt == nil {
+		t.Fatal("停机兜尾应触发到点模板（last_run_at 已回写）")
 	}
 }
