@@ -7,11 +7,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/V3teran/liusha/internal/conversation"
+	"github.com/V3teran/liusha/internal/convstream"
 	"github.com/V3teran/liusha/internal/framework/runtime"
 )
 
@@ -30,6 +34,13 @@ func (f *fakePub) PublishDelta(_ context.Context, _, agent, round, channel, text
 	defer f.mu.Unlock()
 	f.deltas = append(f.deltas, struct{ agent, round, channel, text string }{agent, round, channel, text})
 	return nil
+}
+
+// publishedDeltas 是到目前为止发出的增量帧。
+func (f *fakePub) publishedDeltas() []struct{ agent, round, channel, text string } {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.deltas)
 }
 
 func (f *fakePub) Publish(_ context.Context, _ string, payload []byte) error {
@@ -89,6 +100,32 @@ func TestStream_FlushCoalescesPerAgent(t *testing.T) {
 		t.Fatalf("planner 帧 = %+v", pub.deltas[1])
 	}
 	s.Close()
+}
+
+// 合批窗口（出厂 150 毫秒）：窗口之内增量攒着不发——不逐 token 发；窗口一到，同 agent 的增量
+// 合并成帧发出（思考一帧、正文一帧）；没有新增量的窗口不发空帧。
+func TestStream_DeltasGoOutAtTheEndOfEachFlushWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, pub, _ := newTestStream("c1")
+		tap := s.TapFor("executor")
+		tap.ThinkingDelta(t.Context(), "想")
+		tap.TextDelta(t.Context(), "探")
+		synctest.Sleep(flushInterval - time.Millisecond)
+		assert.Empty(t, pub.publishedDeltas(), "窗口之内不逐 token 发")
+
+		tap.TextDelta(t.Context(), "测")
+		synctest.Sleep(time.Millisecond)
+		frames := pub.publishedDeltas()
+		require.Len(t, frames, 2, "窗口一到就发")
+		assert.Equal(t, convstream.ChannelThinking, frames[0].channel)
+		assert.Equal(t, "想", frames[0].text)
+		assert.Equal(t, convstream.ChannelText, frames[1].channel)
+		assert.Equal(t, "探测", frames[1].text, "窗口内同通道的增量合并成一帧")
+
+		synctest.Sleep(10 * flushInterval)
+		assert.Len(t, pub.publishedDeltas(), 2, "没有新增量就不发空帧")
+		s.Close()
+	})
 }
 
 func TestRoundCarriesOnlyRecordedOutputCheck(t *testing.T) {

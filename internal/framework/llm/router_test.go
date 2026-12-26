@@ -8,7 +8,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // fakeRouterStore 是 RouterStore 的内存实现：每个角色一张池、code → spec 的注册表。
@@ -242,9 +246,7 @@ func TestRouter_ConcurrencyIsEnforcedPerAccount(t *testing.T) {
 		},
 		providers: map[string]ProviderSpec{"a": shared, "a2": sibling, "b": other},
 	}, RetryOptions{})
-	r.governor.quota.(*inflight).maxWait = 20 * time.Millisecond
-	ctx, cancel := giveUpSoon() // 预算小：排不到名额的调用约 80ms 就放弃
-	defer cancel()
+	ctx := giveUpCtx() // 预算小：排不到名额的调用排掉预算的一半（80ms）就放弃
 
 	hold, err := r.governor.quota.(*inflight).acquire(ctx, quotaIdentity(shared.BaseURL, shared.APIKey), shared.Concurrency, false)
 	if err != nil {
@@ -386,6 +388,36 @@ func TestRouter_PoolChangeTakesEffectInvalidateRebuildsSpec(t *testing.T) {
 	if got := s.specs.Load(); got != 3 {
 		t.Fatalf("应构造三次（p、换成 q、作废后的 q），实际 %d 次", got)
 	}
+}
+
+// 没经作废的变更（绕过写路径直接改库）由缓存的有效期兜底：有效期（出厂 30 秒）之内沿用
+// 已构造的实例，过了那一刻，下一次调用按当前配置重建。这也是模型配置变更生效时间的上界。
+func TestRouter_CachedInstanceExpiresAfterTTL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &countingStore{fakeRouterStore: fakeRouterStore{
+			pools:     map[CallRole][]PoolMember{CallPlanner: {member("p", 1)}},
+			providers: map[string]ProviderSpec{"p": goodSpec("p")},
+		}}
+		r := newTestRouter(s)
+		first, err := r.For(t.Context(), CallPlanner)
+		require.NoError(t, err)
+
+		updated := goodSpec("p")
+		updated.Model = "m-p-v2"
+		s.providers["p"] = updated // 没有人调 InvalidateAll
+
+		synctest.Sleep(providerCacheTTL - time.Nanosecond)
+		p, err := r.For(t.Context(), CallPlanner)
+		require.NoError(t, err)
+		assert.Same(t, innerProvider(first), innerProvider(p), "有效期之内仍是缓存里的实例")
+		assert.EqualValues(t, 1, s.specs.Load())
+
+		synctest.Sleep(time.Nanosecond)
+		p, err = r.For(t.Context(), CallPlanner)
+		require.NoError(t, err)
+		assert.Equal(t, "m-p-v2", p.ModelID(), "过了有效期按当前配置重建")
+		assert.EqualValues(t, 2, s.specs.Load())
+	})
 }
 
 // 一次构造跨越了作废：它读到的是作废前的配置，结果不进缓存——进了就要再活一个 TTL，这次

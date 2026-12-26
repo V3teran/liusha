@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -28,7 +29,7 @@ func (f *switchReader) GetNode(_ context.Context, id string) (*explorationgraph.
 }
 
 // 动作在执行期间被收回（否决、任务收口、被新 run 回收后重新认领）：action 级 context
-// 必须被取消，在途工具随之退出。
+// 必须被取消，在途工具随之退出。假时钟里按出厂的核对周期（3 秒）走。
 func TestWatchOwnership_CancelsWhenRevoked(t *testing.T) {
 	rejected := explorationgraph.StateRejected
 	running := explorationgraph.StateRunning
@@ -38,33 +39,38 @@ func TestWatchOwnership_CancelsWhenRevoked(t *testing.T) {
 	}
 	for name, after := range cases {
 		t.Run(name, func(t *testing.T) {
-			r := &switchReader{after: after}
-			ctx, own, stop := watchOwnership(context.Background(), r, "a1", "run-1", 5*time.Millisecond, zerolog.Nop())
-			defer stop()
+			synctest.Test(t, func(t *testing.T) {
+				r := &switchReader{after: after}
+				ctx, own, stop := watchOwnership(t.Context(), r, "a1", "run-1", ownershipPollInterval, zerolog.Nop())
+				defer stop()
 
-			go func() {
-				time.Sleep(20 * time.Millisecond)
-				r.change.Store(true)
-			}()
-			select {
-			case <-ctx.Done(): // 模拟长工具：仅在 context 取消时返回
-			case <-time.After(2 * time.Second):
-				t.Fatal("动作被收回后 action 级 context 未被取消")
-			}
-			if !own.Lost() {
-				t.Fatal("动作被收回后 Lost() 应为 true")
-			}
+				go func() { <-ctx.Done() }() // 模拟长工具：仅在 context 取消时返回
+				synctest.Sleep(ownershipPollInterval - time.Second)
+				r.change.Store(true) // 收回落在两拍之间
+				synctest.Sleep(ownershipPollInterval)
+
+				select {
+				case <-ctx.Done():
+				default:
+					t.Fatal("动作被收回后 action 级 context 未被取消")
+				}
+				if !own.Lost() {
+					t.Fatal("动作被收回后 Lost() 应为 true")
+				}
+			})
 		})
 	}
 }
 
 // 正常结束：stop 回收轮询，不误报收回。
 func TestWatchOwnership_StopWhileHeld(t *testing.T) {
-	r := &switchReader{}
-	_, own, stop := watchOwnership(context.Background(), r, "a1", "run-1", 5*time.Millisecond, zerolog.Nop())
-	time.Sleep(15 * time.Millisecond)
-	stop()
-	if own.Lost() {
-		t.Fatal("仍持有时不应置位")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := &switchReader{}
+		_, own, stop := watchOwnership(t.Context(), r, "a1", "run-1", ownershipPollInterval, zerolog.Nop())
+		synctest.Sleep(3 * ownershipPollInterval)
+		stop()
+		if own.Lost() {
+			t.Fatal("仍持有时不应置位")
+		}
+	})
 }

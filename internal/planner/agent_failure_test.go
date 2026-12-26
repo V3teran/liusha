@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -29,22 +31,25 @@ func TestPlanFailure_InputTooLongIsFatal(t *testing.T) {
 	assert.False(t, a.coolingDown(), "致命失败不进入冷却")
 }
 
+// 冷却的时刻是精确的：第一次失败冷却 5 秒，连续 6 次之后封顶 2 分钟。
 func TestPlanFailure_OtherFailuresCoolDownWithBackoff(t *testing.T) {
-	a := &Agent{logger: zerolog.Nop()}
-	before := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		a := &Agent{logger: zerolog.Nop()}
+		now := time.Now()
 
-	require.NoError(t, a.planFailure(errors.New("图库连接中断"), "定期规划"))
-	assert.True(t, a.coolingDown())
-	require.WithinDuration(t, before.Add(5*time.Second), a.planRetryAt, time.Second)
-
-	for i := 0; i < 6; i++ {
 		require.NoError(t, a.planFailure(errors.New("图库连接中断"), "定期规划"))
-	}
-	require.WithinDuration(t, time.Now().Add(2*time.Minute), a.planRetryAt, time.Second, "冷却封顶 2 分钟")
+		assert.True(t, a.coolingDown())
+		assert.Equal(t, now.Add(5*time.Second), a.planRetryAt)
 
-	require.NoError(t, a.planFailure(nil, "定期规划"))
-	assert.False(t, a.coolingDown(), "成功一次即清零")
-	assert.Zero(t, a.planFailures)
+		for i := 0; i < 6; i++ {
+			require.NoError(t, a.planFailure(errors.New("图库连接中断"), "定期规划"))
+		}
+		assert.Equal(t, now.Add(2*time.Minute), a.planRetryAt, "冷却封顶 2 分钟")
+
+		require.NoError(t, a.planFailure(nil, "定期规划"))
+		assert.False(t, a.coolingDown(), "成功一次即清零")
+		assert.Zero(t, a.planFailures)
+	})
 }
 
 func TestPlanBackoff(t *testing.T) {
@@ -86,68 +91,90 @@ func TestPlanFailure_TransientAndCanceledFailuresDoNotCount(t *testing.T) {
 	assert.Error(t, a.planFailure(errors.New("图库连接中断"), "定期规划"))
 }
 
-// 事件循环层面：规划一直非瞬时地失败，Run 在冷却走完之后带着原因退出，而不是被运行恢复器
-// 当成僵尸收场。
-func TestRun_PersistentHardFailureEndsTheRunWithTheCause(t *testing.T) {
-	planner := &countingPlanner{err: errors.New("图库连接中断")}
-	a := runnableAgent(t, planner)
-	a.planBackoffBase = time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+// ─── 事件循环：按出厂的冷却节奏走（假时钟，不等真实时间） ─────────────────────────
 
-	err := a.Run(ctx)
-
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "图库连接中断")
-	assert.NotErrorIs(t, err, context.DeadlineExceeded, "是规划者自己退出，不是测试的超时")
-	assert.EqualValues(t, persistentPlanFailures, planner.calls)
-}
-
-// countingPlanner 每次规划都返回同一个错误，并数自己被调用了几次。
+// countingPlanner 每次规划都返回同一个错误，并数自己被调用了几次。计数是原子的：事件循环跑在
+// 另一个协程里时，测试要在它停稳之后读。
 type countingPlanner struct {
-	calls int32
+	calls atomic.Int32
 	err   error
 }
 
 func (p *countingPlanner) Plan(context.Context, *explorationgraph.Store, string, PlanRequest) (PlanOutcome, error) {
-	p.calls++
+	p.calls.Add(1)
 	return PlanOutcome{}, p.err
 }
 
+// runnableAgent 是一个只差事件循环的规划者：真实的内存总线与内存图，轮询间隔按出厂的 10 秒，
+// 冷却起点按出厂的 5 秒。用例在假时钟里推进时间。
 func runnableAgent(t *testing.T, planner GraphPlanner) *Agent {
 	t.Helper()
 	store := explorationgraph.NewMemoryStore()
-	_, err := store.CreateNode(context.Background(), revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0))
+	_, err := store.CreateNode(t.Context(), revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0))
 	require.NoError(t, err)
 	return &Agent{
 		// 真实的事件总线：Run 要订阅它（测试替身的 SubscribeTask 返回空）
-		taskID: revisionTask, graph: store, planner: planner, eventBus: bus.New(context.Background()), logger: zerolog.Nop(),
-		pollInterval: 5 * time.Millisecond, stopCh: make(chan struct{}), replanCh: make(chan struct{}, 1),
+		taskID: revisionTask, graph: store, planner: planner, eventBus: bus.New(t.Context()), logger: zerolog.Nop(),
+		pollInterval: 10 * time.Second, stopCh: make(chan struct{}), replanCh: make(chan struct{}, 1),
 	}
+}
+
+// 事件循环层面：规划一直非瞬时地失败，Run 在冷却走完之后带着原因退出，而不是被运行恢复器
+// 当成僵尸收场。冷却按出厂节奏 5 秒起每次翻倍、封顶 2 分钟，规划只发生在每 10 秒一次的轮询点上：
+// 第 n 次失败发生在 0、10、20、40、80、160、280、400、520、640 秒——第 10 次撞上上限，Run 带着
+// 原因退出，全程 10 分 40 秒（手册写的「约 11 分钟」）。
+func TestRun_PersistentHardFailureEndsTheRunWithTheCause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		planner := &countingPlanner{err: errors.New("图库连接中断")}
+		a := runnableAgent(t, planner)
+		start := time.Now()
+
+		err := a.Run(context.Background())
+
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "图库连接中断")
+		assert.Equal(t, 10*time.Minute+40*time.Second, time.Since(start), "按冷却节奏走完 10 次，不多撞也不早退")
+		assert.EqualValues(t, persistentPlanFailures, planner.calls.Load())
+	})
 }
 
 // 规划持续失败时不再每隔几秒撞一次：第一次失败之后进入冷却，轮询与事件都不再触发规划。
 // 曾有一轮规划在两个半小时里失败了 1342 次。
 func TestRun_PersistentPlanningFailureCoolsDownInsteadOfHamming(t *testing.T) {
-	planner := &countingPlanner{err: errors.New("图库连接中断")}
-	a := runnableAgent(t, planner)
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(300*time.Millisecond, cancel)
+	synctest.Test(t, func(t *testing.T) {
+		planner := &countingPlanner{err: errors.New("图库连接中断")}
+		a := runnableAgent(t, planner)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	_ = a.Run(ctx)
+		done := make(chan error, 1)
+		go func() { done <- a.Run(ctx) }()
+		synctest.Wait()
+		require.EqualValues(t, 1, planner.calls.Load(), "初始规划一次")
 
-	assert.EqualValues(t, 1, planner.calls, "第一次失败之后是 5 秒冷却，300 毫秒内不应再撞")
+		// 冷却的 5 秒里：10 秒一次的轮询还没到，到点也不规划；图上的事件到来同样跳过。
+		synctest.Sleep(4 * time.Second)
+		a.eventBus.PublishVerificationPassed(revisionTask, "n1")
+		synctest.Wait()
+		assert.EqualValues(t, 1, planner.calls.Load(), "冷却期里事件不触发规划")
+
+		// 第 10 秒是冷却到期后的第一次轮询：规划一次，再次进入冷却。
+		synctest.Sleep(6 * time.Second)
+		synctest.Wait()
+		assert.EqualValues(t, 2, planner.calls.Load(), "冷却一过，兜底轮询接上")
+
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
 }
 
 // 输入超长：Run 以那个错误退出，而不是带着一个永远排不出动作的规划者继续空转。
 func TestRun_InputTooLongEndsTheRun(t *testing.T) {
 	planner := &countingPlanner{err: fmt.Errorf("message 1 exceeds max length: 103778 > 100000: %w", runtime.ErrMessageTooLong)}
 	a := runnableAgent(t, planner)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
 
-	err := a.Run(ctx)
+	err := a.Run(context.Background())
 
 	require.ErrorIs(t, err, runtime.ErrMessageTooLong)
-	assert.EqualValues(t, 1, planner.calls)
+	assert.EqualValues(t, 1, planner.calls.Load())
 }

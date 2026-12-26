@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -305,53 +306,61 @@ func TestReActRuntime_RunIsolationAndContinuation(t *testing.T) {
 		"显式 InitialHistory 延续应包含传入的历史")
 }
 
-// TestReActRuntime_ContextCancellation 测试上下文取消
+// 调用方取消了上下文：在途的工具调用被打断，这一轮以「已取消」收场——恰好在取消的那一刻，
+// 不等慢工具做完。
 func TestReActRuntime_ContextCancellation(t *testing.T) {
-	runtime := NewReActRuntime()
-
-	mockProvider := &mockLLMProvider{
-		responses: []llm.Response{
-			{
-				Content: "思考中...",
-				ToolCalls: []llm.ToolCall{
-					{
-						ID:        "call_1",
-						Name:      "slow_tool",
-						Arguments: json.RawMessage(`{}`),
+	synctest.Test(t, func(t *testing.T) {
+		rt := NewReActRuntime()
+		mockProvider := &mockLLMProvider{
+			responses: []llm.Response{
+				{
+					Content: "思考中...",
+					ToolCalls: []llm.ToolCall{
+						{
+							ID:        "call_1",
+							Name:      "slow_tool",
+							Arguments: json.RawMessage(`{}`),
+						},
 					},
+					FinishReason: "tool_use",
 				},
-				FinishReason: "tool_use",
 			},
-		},
-	}
+		}
+		// 一个慢工具：一直不返回，直到调用方取消
+		_ = rt.RegisterTool(&interruptibleTool{&mockTool{name: "slow_tool", description: "慢工具"}})
+		config := defaultTestConfig()
+		config.Objective = "测试取消"
+		config.LLMProvider = mockProvider
+		ctx, cancel := context.WithCancel(t.Context())
 
-	// 注册一个慢工具
-	slowTool := &mockTool{
-		name:        "slow_tool",
-		description: "慢工具",
-		handler: func(_ json.RawMessage) (any, error) {
-			time.Sleep(1 * time.Second)
-			return "done", nil
-		},
-	}
-	_ = runtime.RegisterTool(slowTool)
+		type run struct {
+			result *ReActResult
+			err    error
+		}
+		done := make(chan run, 1)
+		started := time.Now()
+		go func() {
+			result, err := rt.Run(ctx, config)
+			done <- run{result, err}
+		}()
+		synctest.Wait() // 模型已答、停在慢工具上
+		synctest.Sleep(100 * time.Millisecond)
 
-	config := defaultTestConfig()
-	config.Objective = "测试取消"
-	config.LLMProvider = mockProvider
-
-	// 创建可取消的上下文
-	ctx, cancel := context.WithCancel(context.Background())
-
-	// 100ms 后取消
-	go func() {
-		time.Sleep(100 * time.Millisecond)
 		cancel()
-	}()
+		got := <-done
+		assert.Error(t, got.err)
+		assert.Equal(t, ReActStatusCancelled, got.result.Status)
+		assert.Equal(t, 100*time.Millisecond, time.Since(started), "不等慢工具做完")
+	})
+}
 
-	result, err := runtime.Run(ctx, config)
-	assert.Error(t, err)
-	assert.Equal(t, ReActStatusCancelled, result.Status)
+// interruptibleTool 等到调用方取消才返回：和真实工具一样尊重上下文。运行时在取消时不等工具
+// 协程——不理上下文的工具被放弃后仍会在后台跑完，在假时钟的用例里会留下一个没结束的协程。
+type interruptibleTool struct{ *mockTool }
+
+func (t *interruptibleTool) Execute(ctx context.Context, _ json.RawMessage) (registry.ToolResult, error) {
+	<-ctx.Done()
+	return registry.ToolResult{}, ctx.Err()
 }
 
 // TestReActRuntime_NarratorAndIteration 测试讲述者（Narrator）收到的过程与逐轮迭代回调

@@ -81,19 +81,26 @@ func TestLoginLimiter_SourceDimension(t *testing.T) {
 	}
 }
 
-// TestLoginLimiter_LockoutExpiry 验证锁定期过后自动恢复（无需后台任务）。
-func TestLoginLimiter_LockoutExpiry(t *testing.T) {
-	l := newLoginLimiter()
-	lf := l.fails[accountKey("admin")] // 未触发前为 nil——直接构造已锁条目验证过期语义
-	if lf != nil {
-		t.Fatal("未失败过不应有条目")
-	}
-	l.mu.Lock()
-	l.fails[accountKey("admin")] = &loginFailState{blockedTill: time.Now().Add(-time.Second)}
-	l.mu.Unlock()
-	if !l.admit("admin", "1.1.1.1") {
-		t.Fatal("锁定期已过应恢复放行")
-	}
+// 锁定期按出厂的 15 分钟走（假时钟，不等真实时间），到期自动恢复，不需要后台任务。
+// 到阈值的那一次尝试是放行的（它通过了检查才记账），从下一次起才拒绝。
+func TestLoginLimiter_LockoutExpiresAfterTTL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLoginLimiter()
+		for i := 0; i < comboLockFails; i++ {
+			require.True(t, l.admit("admin", "1.1.1.1"), "第 %d 次应放行", i+1)
+		}
+		require.False(t, l.admit("admin", "1.1.1.1"), "达阈值后锁定")
+		require.Equal(t, 901, l.retryAfter("admin", "1.1.1.1"), "Retry-After：剩余秒数取整再加一")
+
+		synctest.Sleep(loginLockoutTTL / 2)
+		assert.False(t, l.admit("admin", "1.1.1.1"), "锁定期过半仍拒绝")
+		assert.Equal(t, 451, l.retryAfter("admin", "1.1.1.1"))
+
+		synctest.Sleep(loginLockoutTTL / 2)
+		assert.False(t, l.admit("admin", "1.1.1.1"), "到期的那一刻仍在锁定期内")
+		synctest.Sleep(time.Nanosecond)
+		assert.True(t, l.admit("admin", "1.1.1.1"), "过了一瞬即恢复放行")
+	})
 }
 
 // flood 往限流器里灌入别的账号与来源，直到条目数超过清理线：每次放行新增三个键。
