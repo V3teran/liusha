@@ -50,7 +50,3 @@ func TestMigration0253_ErrorKindVocabulary(t *testing.T) {
 		VALUES ($1, NULL, 'p', 'm', 'planner', 0, 0, 0, 0, 'weird', '', now())`, taskID)
 	assert.Error(t, err, "词表之外的类别应被 CHECK 拒绝")
 }
-
-func nullIfEmpty(s string) string {
-	return s
-}
