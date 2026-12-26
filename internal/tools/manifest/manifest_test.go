@@ -85,3 +85,32 @@ func TestLoad_RejectsInvalidNames(t *testing.T) {
 		})
 	}
 }
+
+// 分桶与排序：ByCategory 桶内按名字典序（稳定 prompt 顺序，利于 prompt cache 命中），
+// OrderedCategories 按 order 排序（渲染顺序），均不改原实例。
+func TestByCategoryAndOrderedCategories(t *testing.T) {
+	m := &ToolManifest{
+		Categories: []Category{{Code: "b", Name: "乙", Order: 2}, {Code: "a", Name: "甲", Order: 1}},
+		Tools: []Tool{
+			{Name: "zebra", Category: "recon"},
+			{Name: "apple", Category: "recon"},
+			{Name: "solo", Category: "fuzz"},
+		},
+	}
+	buckets := m.ByCategory()
+	if got := buckets["recon"]; len(got) != 2 || got[0].Name != "apple" || got[1].Name != "zebra" {
+		t.Fatalf("桶内应按名字典序，得 %v", got)
+	}
+	if len(buckets["fuzz"]) != 1 {
+		t.Fatalf("fuzz 桶应 1 条，得 %v", buckets["fuzz"])
+	}
+
+	ordered := m.OrderedCategories()
+	if len(ordered) != 2 || ordered[0].Code != "a" || ordered[1].Code != "b" {
+		t.Fatalf("应按 order 升序，得 %+v", ordered)
+	}
+	// 原实例的顺序不受排序影响（不可变）。
+	if m.Categories[0].Code != "b" {
+		t.Fatal("OrderedCategories 不应改原实例")
+	}
+}
