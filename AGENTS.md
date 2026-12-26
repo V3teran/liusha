@@ -615,7 +615,8 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 - 并发代码一律带 `-race` 跑。偶发失败按真实竞态处理：找到根因修掉，不加 sleep，也不靠重跑放行。
 - 前端用 vitest + Testing Library，按角色与可访问名称查询元素（`getByRole('button', { name })`、`getByLabelText`），这同时校验了可访问性。
 - 前端覆盖率棘轮：`pnpm test:coverage`（vitest json-summary）按目录聚合行覆盖，`scripts/ci/coverage/webratchet` 与已提交的 `web-baseline.json` 逐目录比较，任一目录下降即失败；接口模块（`src/api/*.ts`）的每个导出函数要有 HTTP 级用例（URL、方法、字段名、响应解包——snake_case 字段与后端契约靠它对齐）。基线更新是有意的动作：`go run ./scripts/ci/coverage/webratchet -update`。
-- 浏览器实测：用 `/tmp` 下的一次性 Playwright 脚本（不入库）驱动 dev 栈，每步同时核对页面与库内数据。全量巡检覆盖 320 / 375 / 390 / 768 / 1024 / 1440 / 1920 视口、深浅两套主题，采集 pageerror / console.error / 4xx·5xx / 横向溢出，并跑 axe-core（WCAG 2 AA）要求 0 违规；弹层逐个验证遮罩、层级、控件可点与 Esc 关闭。跨浏览器至少覆盖 Chrome，条件允许补 Firefox / Safari，跑不了的如实记为阻塞。
+- 端到端入库（`web/e2e/`，Playwright 走系统 Chrome）：真实后端 + 真实 UI + 假模型，`global-setup` 起 fakemodel 与 serve、按角色配好模型池。入库用例是 Chrome 子集：登录（表单校验、错误提示、成功落地）、主要页面健康巡检（pageerror / console.error / 4xx·5xx / 横向溢出 + axe WCAG 2 AA 零违规）、下发任务到时间线推进完成。CI 经夜间作业跑（`.github/workflows/e2e.yml`）。
+- 浏览器实测（dev 栈，人工与一次性脚本）：入库子集之外，全量巡检覆盖 320 / 375 / 390 / 768 / 1024 / 1440 / 1920 视口、深浅两套主题，弹层逐个验证遮罩、层级、控件可点与 Esc 关闭；跨浏览器至少覆盖 Chrome，条件允许补 Firefox / Safari，跑不了的如实记为阻塞。
 - 涉及控制面、恢复、停机、定时、沙盒的改动要实机验证跨进程行为（如重启 runner 看续跑、等真实 cron 到点、释放后沙盒内无该任务残留进程），单测覆盖不到进程边界。
 
 ### 不变式与守门测试（映射）
