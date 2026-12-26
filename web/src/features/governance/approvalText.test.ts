@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { describeTrigger, describeTriggers, operationFields, operationLine } from './approvalText'
 import type { RuleTrigger } from '@/api/governance'
 
-const trigger = (tool: string, field: string, match: RuleTrigger['conditions'] extends (infer C)[] | undefined ? C['match'] : never, values: string[]): RuleTrigger => ({
+const trigger = (tool: string, field: string, match: 'is' | 'contains' | 'regex', values: string[]): RuleTrigger => ({
   tool,
   conditions: [{ field, match, values }],
 })

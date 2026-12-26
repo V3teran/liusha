@@ -11,8 +11,14 @@ vi.mock('@/features/conversation/useConversationQueries', () => ({
   useConversation: vi.fn((id: string) => convFor(id)),
 }))
 
-const taskDetailFor = vi.fn((id: string | null) => ({ data: id ? { goal: '扫描\n  目标' } : undefined }))
-const convFor = vi.fn((id: string) => ({ data: { title: '对话标题', id } }))
+const taskDetailFor = vi.fn((id: string | null) => ({
+  data: id ? { goal: '扫描\n  目标' } : undefined,
+  isError: false,
+}))
+const convFor = vi.fn((id: string) => ({
+  data: { title: '对话标题', id },
+  isError: false,
+}))
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -26,7 +32,7 @@ describe('useScopeLabel 范围显示名', () => {
   })
 
   it('会话范围显示「会话：标题」', async () => {
-    taskDetailFor.mockReturnValue({ data: undefined })
+    taskDetailFor.mockReturnValue({ data: undefined, isError: false })
     const { result } = renderHook(() => useScopeLabel({ kind: 'conversation', id: 'c1' }), { wrapper })
     await waitFor(() => expect(result.current).toBe('会话：对话标题'))
   })
