@@ -368,15 +368,16 @@ func TestScenario_ProxyCaptureSpawnsTask(t *testing.T) {
 		}).Err())
 	}
 
-	// 代理捕获的任务建出来（source=proxy、审计 system）并照常收敛。
-	var taskID string
-	waitFor(t, "代理捕获任务建成", 2*time.Minute, func() bool {
-		return st.Pool.QueryRow(t.Context(), `SELECT t.id FROM task t
-			JOIN assignment a ON a.id=t.assignment_id WHERE a.source='proxy' LIMIT 1`).Scan(&taskID) == nil
+	// 代理捕获的任务建出来并落审计（审计在目标定稿之后才写：等任务行会查到空，等审计行才稳）。
+	var taskID, actor string
+	waitFor(t, "代理捕获任务建成并落审计", 2*time.Minute, func() bool {
+		if st.Pool.QueryRow(t.Context(), `SELECT t.id FROM task t
+			JOIN assignment a ON a.id=t.assignment_id WHERE a.source='proxy' LIMIT 1`).Scan(&taskID) != nil {
+			return false
+		}
+		return st.Pool.QueryRow(t.Context(),
+			`SELECT actor FROM audit_log WHERE action='task.create' AND target_id=$1`, taskID).Scan(&actor) == nil
 	})
-	var actor string
-	require.NoError(t, st.Pool.QueryRow(t.Context(),
-		`SELECT actor FROM audit_log WHERE action='task.create' AND target_id=$1`, taskID).Scan(&actor))
 	require.Equal(t, "system", actor, "代理捕获自动建任务的操作者是 system")
 
 	status := st.WaitTaskStatus(t, taskID, 3*time.Minute)
