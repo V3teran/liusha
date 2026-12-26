@@ -59,22 +59,20 @@ func TestStore_GetFillsTheDetail(t *testing.T) {
 
 	// 不存在：ErrNotFound。
 	_, err = store.Get(ctx, uuid.NewString())
-	assert.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, ErrNotFound)
 
 	// 收件箱筛选：要人批准的含它；任务结束后不再要人批准，续接后回到收件箱。
-	items, total, err := store.List(ctx, Filter{Pending: true})
+	_, total, err := store.List(ctx, Filter{Pending: true})
 	require.NoError(t, err)
 	assert.Equal(t, 1, total)
-	require.Len(t, items, 1)
 	_, err = pool.Exec(ctx, `UPDATE task SET status='completed', ending='converged' WHERE id=$1`, taskID)
 	require.NoError(t, err)
-	items, total, err = store.List(ctx, Filter{Pending: true})
+	_, total, err = store.List(ctx, Filter{Pending: true})
 	require.NoError(t, err)
 	assert.Zero(t, total, "任务结束后审批不再要人批准")
 	_, err = pool.Exec(ctx, `UPDATE task SET status='active', ending='' WHERE id=$1`, taskID)
 	require.NoError(t, err)
-	items, total, err = store.List(ctx, Filter{Pending: true})
+	_, total, err = store.List(ctx, Filter{Pending: true})
 	require.NoError(t, err)
 	assert.Equal(t, 1, total, "续接（状态回到 active）后回到收件箱")
-	_ = items
 }

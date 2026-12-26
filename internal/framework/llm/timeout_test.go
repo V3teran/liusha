@@ -122,7 +122,7 @@ func TestTimeoutProvider_StreamClosesWhenTheBudgetExpires(t *testing.T) {
 				got = append(got, ev.Content)
 			}
 		}
-		assert.Equal(t, budget, time.Now().Sub(start).Round(time.Second),
+		assert.Equal(t, budget, time.Since(start).Round(time.Second),
 			"预算到期掐断流：预算内的事件已到达，预算外的那条等不到")
 		assert.Equal(t, []string{"a", "b"}, got)
 	})

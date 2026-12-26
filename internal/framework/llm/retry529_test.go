@@ -109,7 +109,7 @@ func TestRetry529_HonorsCancelDuringBackoff(t *testing.T) {
 			cancel()
 		}()
 		_, err := p.Complete(ctx, Request{})
-		assert.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, context.Canceled)
 		assert.Equal(t, 1, inner.sent)
 	})
 }
