@@ -26,6 +26,8 @@ export default defineConfig({
     },
   },
   test: {
+    // 端到端（e2e/*.spec.ts）归 Playwright，不进 vitest 的收集范围。
+    exclude: ['**/node_modules/**', '**/e2e/**'],
     environment: 'jsdom',
     environmentOptions: {
       jsdom: {
