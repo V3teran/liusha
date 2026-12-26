@@ -608,3 +608,23 @@ func TestFormatWait(t *testing.T) {
 	assert.Equal(t, "0 秒", formatWait(100*time.Millisecond), "不满一秒不说成 0 分钟")
 	assert.Contains(t, NewAskTool(testGroup, constants.AgentCodeExecutor, newFakeStore(), &fakePublisher{}, &fakeQueue{}, 0, NewBudget(), testLogger).Desc(), "最多等 3 分钟")
 }
+
+// 工具的寻址名与描述段：注册器按它们登记，时间线按 Quiet 过滤——元数据段锁定字面值。
+func TestToolMetadataAccessors(t *testing.T) {
+	say := NewSayTool(testGroup, constants.AgentCodeExecutor, newFakeStore(), nil, NewBudget(), testLogger)
+	assert.Equal(t, "group_say", say.Name())
+	assert.Equal(t, "在工作群里公开发言", say.ShortDesc())
+	assert.NotEmpty(t, say.Desc())
+	assert.True(t, say.Quiet(), "发言本身就是时间线消息")
+
+	ask := NewAskTool(testGroup, constants.AgentCodeExecutor, newFakeStore(), nil, nil, 0, NewBudget(), testLogger)
+	assert.Equal(t, "group_ask", ask.Name())
+	assert.Equal(t, "在群里求答并等待回应", ask.ShortDesc())
+	assert.NotEmpty(t, ask.Desc())
+
+	var schema struct {
+		Required []string `json:"required"`
+	}
+	require.NoError(t, json.Unmarshal(ask.Schema(), &schema))
+	assert.Equal(t, []string{"content"}, schema.Required, "求答的 content 必填")
+}
