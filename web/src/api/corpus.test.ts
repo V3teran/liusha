@@ -31,14 +31,14 @@ describe('知识库域 API', () => {
     const fn = mockJson(200, { items: [], total: 0 })
     ;(globalThis as any).fetch = fn
 
-    await listCorpus({ search: '注入', scenario: 'ctf', sort: 'newest' }, 1, 20)
+    await listCorpus({ search: '注入', scenario: 'ctf', general: false, source: '', sort: 'updated' }, 1, 20)
     const url = (fn.mock.calls[0] as unknown as string[])[0] as string
     expect(url).toContain('/api/corpus?')
     expect(url).toContain('search=' + encodeURIComponent('注入'))
     expect(url).toContain('scenario=ctf')
     expect(url).not.toContain('sort')
 
-    await listCorpus({ search: '', scenario: '', general: true, sort: 'failed' }, 2, 20)
+    await listCorpus({ search: '', scenario: '', general: true, source: '', sort: 'failed' }, 2, 20)
     const url2 = (fn.mock.calls[1] as unknown as string[])[0] as string
     expect(url2).toContain('general=true')
     expect(url2).not.toContain('scenario=')
@@ -51,7 +51,7 @@ describe('知识库域 API', () => {
     const fn = mockJson(200, {})
     ;(globalThis as any).fetch = fn
 
-    await getCorpusFacets({ search: 'x', scenario: 'ctf' })
+    await getCorpusFacets({ search: 'x', scenario: 'ctf', general: false, source: '', sort: 'updated' })
     await getCorpusStatus()
     await getCorpusEntry('k1')
     const urls = fn.mock.calls.map((c) => c[0] as string)
