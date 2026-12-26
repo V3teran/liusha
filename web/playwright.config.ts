@@ -4,8 +4,8 @@ import { defineConfig } from '@playwright/test'
 // cmd/fakemodel 与 liusha serve（测试库 + 队列），数据库与队列的供给见 e2e/README。
 // 数据库与队列由 CI services 或本地 make dev-up 提供（见 e2e/global-setup.ts 顶注）。
 export default defineConfig({
-  testDir: '.',
-  globalSetup: './global-setup.ts',
+  testDir: './e2e',
+  globalSetup: './e2e/global-setup.ts',
   timeout: 120_000,
   use: {
     baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8680',

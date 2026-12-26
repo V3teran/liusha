@@ -111,10 +111,11 @@ type Model struct {
 	vision   bool
 	apiKey   string
 
-	mu        sync.Mutex
-	script    []Step
-	calls     []Call
-	exhausted int
+	mu          sync.Mutex
+	script      []Step
+	roleScripts map[string][]Step
+	calls       []Call
+	exhausted   int
 
 	serverOnce sync.Once
 	server     *httptest.Server
@@ -198,10 +199,19 @@ func (m *Model) Exhausted() int {
 }
 
 // answer 记下这次调用并取出脚本里的下一步；脚本已用完时 ok 为假。
+// 角色脚本优先：该角色配了专属脚本就只从这里取步（端到端多角色并发的编排口径）。
 func (m *Model) answer(call Call) (step Step, ok bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls = append(m.calls, call)
+	if roleScript, ok := m.roleScripts[string(call.Role)]; ok {
+		if len(roleScript) == 0 {
+			m.exhausted++
+			return nil, false
+		}
+		step, m.roleScripts[string(call.Role)] = roleScript[0], roleScript[1:]
+		return step, true
+	}
 	if len(m.script) == 0 {
 		m.exhausted++
 		return nil, false

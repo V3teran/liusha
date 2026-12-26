@@ -11,7 +11,8 @@
 // monitor、compaction、distill、assistant，别的角色一律落 default），密钥填 -key 给的那一把。
 // 模型请求按这个地址进来；脚本经控制接口整份换上，调用经它读回：
 //
-//	POST /~llmtest/script   {"steps":[{"kind":"reply","content":"好"}]}   整份换上脚本（步骤的写法见 llmtest.StepSpec）
+//	POST /~llmtest/script   {"steps":[…]}                 整份换上全局脚本（步骤的写法见 llmtest.StepSpec）
+//	                        {"role":"planner","steps":[…]}  只给 planner 换脚本（角色脚本优先于全局）
 //	GET  /~llmtest/status   记下的调用与脚本用完后又来的调用数
 //	POST /~llmtest/reset    清空脚本与调用
 //
@@ -70,13 +71,18 @@ func newMux(model *llmtest.Model) *http.ServeMux {
 func loadScript(model *llmtest.Model) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
+			Role  string             `json:"role,omitempty"`
 			Steps []llmtest.StepSpec `json:"steps"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxScriptBytes)).Decode(&body); err != nil {
 			http.Error(w, "脚本不是合法 JSON: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := model.LoadScript(body.Steps); err != nil {
+		if err := model.LoadScriptForRole(body.Role, body.Steps); body.Role != "" && err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := model.LoadScript(body.Steps); body.Role == "" && err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
