@@ -2,7 +2,14 @@ package runtime
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/V3teran/liusha/internal/framework/llm"
 )
@@ -102,17 +109,90 @@ func TestMessageModifierChain(t *testing.T) {
 	})
 }
 
+// 压缩之后的长度校验哨兵：单条超长消息越线即失败（fail-fast）——压缩解决体量问题，哨兵守住
+// 不变量。哨兵是确定性的：当场交还，不重试、不等待。
 func TestCompactionChain_ValidationSentinel(t *testing.T) {
-	// 压缩之后的长度校验哨兵：单条超长消息越线即失败（fail-fast）——
-	// 压缩解决体量问题，哨兵守住不变量。
-	messages := []llm.Message{
-		{Role: llm.RoleSystem, Content: "系统提示"},
-		{Role: llm.RoleUser, Content: string(make([]byte, 100001))},
+	synctest.Test(t, func(t *testing.T) {
+		messages := []llm.Message{
+			{Role: llm.RoleSystem, Content: "系统提示"},
+			{Role: llm.RoleUser, Content: string(make([]byte, 100001))},
+		}
+		chain := NewCompactionChain(1<<20, "test", nil, testTimeouts)
+		started := time.Now()
+		_, err := chain.Apply(t.Context(), messages)
+		require.ErrorIs(t, err, ErrMessageTooLong)
+		assert.Zero(t, time.Since(started), "确定性失败不重试")
+	})
+}
+
+// flakyModifier 按给的先后依次失败，用完之后原样放行；数自己被调用了几次。
+type flakyModifier struct {
+	failures []error
+	calls    int
+}
+
+func (m *flakyModifier) Modify(_ context.Context, messages []llm.Message) ([]llm.Message, error) {
+	m.calls++
+	if len(m.failures) == 0 {
+		return messages, nil
 	}
-	chain := NewCompactionChain(1<<20, "test", nil, testTimeouts)
-	if _, err := chain.Apply(context.Background(), messages); err == nil {
-		t.Error("expected validation error for oversized message, got nil")
-	}
+	err := m.failures[0]
+	m.failures = m.failures[1:]
+	return nil, err
+}
+
+var passable = []llm.Message{{Role: llm.RoleUser, Content: "短消息"}}
+
+// 链只重试瞬时错误（网络、超时、限流），按指数退避、封顶之后不再增长；确定性失败与被取消的
+// 那一次当场交还；重试用尽交还最后一次的错误。
+func TestMessageModifierChainRetriesOnlyTransientFailures(t *testing.T) {
+	t.Run("瞬时失败按指数退避重试到成功", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			m := &flakyModifier{failures: []error{io.ErrUnexpectedEOF, fmt.Errorf("蒸馏: %w", context.DeadlineExceeded)}}
+			chain := NewMessageModifierChain([]MessageModifier{m}, ErrorStrategyFailFast, DefaultRetryConfig(), 60)
+			started := time.Now()
+			_, err := chain.Apply(t.Context(), passable)
+			require.NoError(t, err)
+			assert.Equal(t, 3, m.calls)
+			assert.Equal(t, 300*time.Millisecond, time.Since(started), "两次退避：100ms、200ms")
+		})
+	})
+	t.Run("退避封顶", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			dropped := fmt.Errorf("dial tcp: %w", io.EOF)
+			m := &flakyModifier{failures: []error{dropped, dropped, dropped, dropped, dropped}}
+			cfg := RetryConfig{MaxAttempts: 5, InitialBackoff: time.Second, MaxBackoff: 3 * time.Second, ShouldRetry: llm.IsTransient}
+			chain := NewMessageModifierChain([]MessageModifier{m}, ErrorStrategyFailFast, cfg, 60)
+			started := time.Now()
+			_, err := chain.Apply(t.Context(), passable)
+			require.NoError(t, err)
+			assert.Equal(t, 6, m.calls)
+			assert.Equal(t, 12*time.Second, time.Since(started), "1s、2s、3s、3s、3s")
+		})
+	})
+	t.Run("确定性失败当场交还", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tooLong := fmt.Errorf("消息 1 超过长度上限: %w", ErrMessageTooLong)
+			m := &flakyModifier{failures: []error{tooLong, tooLong, tooLong}}
+			chain := NewMessageModifierChain([]MessageModifier{m}, ErrorStrategyFailFast, DefaultRetryConfig(), 60)
+			started := time.Now()
+			_, err := chain.Apply(t.Context(), passable)
+			assert.ErrorIs(t, err, ErrMessageTooLong)
+			assert.Equal(t, 1, m.calls, "同一个消息重试多少次都一样")
+			assert.Zero(t, time.Since(started))
+		})
+	})
+	t.Run("重试用尽交还最后一次的错误", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			m := &flakyModifier{failures: []error{io.EOF, io.EOF, llm.ErrStreamTruncated}}
+			chain := NewMessageModifierChain([]MessageModifier{m}, ErrorStrategyFailFast, DefaultRetryConfig(), 60)
+			started := time.Now()
+			_, err := chain.Apply(t.Context(), passable)
+			assert.ErrorIs(t, err, llm.ErrStreamTruncated)
+			assert.Equal(t, 3, m.calls)
+			assert.Equal(t, 300*time.Millisecond, time.Since(started))
+		})
+	})
 }
 
 // mockFailingModifier 总是失败的修改器（用于测试）
