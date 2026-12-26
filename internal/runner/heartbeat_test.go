@@ -415,3 +415,15 @@ func TestModelCallChain_RegistersTheWatchdogDeadline(t *testing.T) {
 		})
 	}
 }
+
+// callTracker 的身份透传：心跳包装不改变 provider 的模型与身份标识（用量记账按它归属）。
+func TestCallTracker_PassesThroughIdentity(t *testing.T) {
+	inner := &observingProvider{}
+	tk := (&Heartbeats{}).TrackCalls(inner)
+	if got := tk.ModelID(); got != "m" {
+		t.Fatalf("ModelID 应透传，得 %q", got)
+	}
+	if got := tk.ProviderID(); got != inner.ProviderID() {
+		t.Fatalf("ProviderID 应透传，得 %q", got)
+	}
+}
