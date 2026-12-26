@@ -28,9 +28,9 @@ describe('corpus 来源与展示', () => {
 })
 
 describe('adoptionOutcomeLabel 采用回执读法', () => {
-  it('outcome 已落定：有产出 / 失败或无产出', () => {
-    expect(adoptionOutcomeLabel({ outcome: 'succeeded' })).toBe('有产出')
-    expect(adoptionOutcomeLabel({ outcome: 'failed' })).toBe('失败或无产出')
+  it('outcome 已落定：有产出 / 失败或无产出（任务与动作状态不参与判定）', () => {
+    expect(adoptionOutcomeLabel({ outcome: 'succeeded', task_status: 'completed', action_status: 'completed' })).toBe('有产出')
+    expect(adoptionOutcomeLabel({ outcome: 'failed', task_status: 'aborted', action_status: 'failed' })).toBe('失败或无产出')
   })
 
   it('未落定：任务进行中是尚未结算，不能说它没有检验过', () => {
@@ -39,8 +39,8 @@ describe('adoptionOutcomeLabel 采用回执读法', () => {
     ).toBe('尚未结算')
   })
 
-  it('未落定且没有任务/动作状态：状态未知', () => {
-    expect(adoptionOutcomeLabel({ outcome: 'unresolved' })).toBe('状态未知')
+  it('未落定且没有任务/动作状态：状态未知（空串视同没有）', () => {
+    expect(adoptionOutcomeLabel({ outcome: 'unresolved', task_status: '', action_status: '' })).toBe('状态未知')
   })
 
   it('回执晚于动作落定：被否决或中止的动作是未检验', () => {
