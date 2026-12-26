@@ -73,6 +73,15 @@ func TestSmoke_InstallConfigureDispatchConverge(t *testing.T) {
 	}
 	require.Equal(t, "completed", status, "任务应完成；组件错误: %v", st.failures())
 
+	// 沙盒真实执行过命令：工具调用记录里的输出是 echo 的真实结果（观察文本出自脚本，
+	// 不能证明沙盒工作过；真实输出才能）。
+	var toolOutput string
+	require.NoError(t, st.Pool.QueryRow(t.Context(),
+		`SELECT o.content FROM tool_invocation i JOIN tool_output o ON o.digest=i.output_digest
+		 WHERE i.tool_name='command_run' LIMIT 1`).Scan(&toolOutput),
+		"执行者的命令调用已记录（输出按内容寻址存 tool_output）")
+	require.Contains(t, toolOutput, "systest", "沙盒应真实执行 echo 并把输出交回")
+
 	// 结局是「规划收敛」，不是预算或超时。
 	var ending string
 	require.NoError(t, st.Pool.QueryRow(t.Context(),
