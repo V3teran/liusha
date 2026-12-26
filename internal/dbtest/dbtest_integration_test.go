@@ -51,7 +51,9 @@ func TestPoolBeforeStopsOneMigrationShort(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, latest, version, "MigrateTo 只执行被测的那一个迁移")
 	}
-	assert.Len(t, shared.templates, 2, "最新结构与被测版本之前的那个版本各一份模板")
+	// 同版本第二次要库走同一份模板（复制不重迁）——其余版本可能已被同包其它用例建过，不断言总数。
+	require.Contains(t, shared.templates, prev, "被测版本之前的那个版本有模板")
+	require.Contains(t, shared.templates, latest, "最新结构有模板")
 }
 
 func TestDatabaseSuffixKeepsOnlySafeCharacters(t *testing.T) {
