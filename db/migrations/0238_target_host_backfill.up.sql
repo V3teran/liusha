@@ -7,12 +7,16 @@
 -- 交付失败当时被错误计入验证阶梯、耗尽后按 not_reproducible 出圈：审计链里那次
 -- confirmed 判定才是真结论，这类假设恢复为已坐实，交由补交付收回台账。
 
+-- 各段各自 NULLIF 包住（正则不中的分支是 NULL，NULL 与任何字符串拼接仍是 NULL，会穿透
+-- COALESCE 把 target_host 写成 NULL、撞 NOT NULL 使整个迁移失败），末尾兜空串：认不出的
+-- 保持空，迁移不失败。
 UPDATE task
 SET target_host = COALESCE(
-    substring(goal FROM 'https?://([^/[:space:]]+)'),
-    (regexp_match(goal, '\m(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(:[0-9]{1,5})?\M'))[1]
-        || COALESCE((regexp_match(goal, '\m(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(:[0-9]{1,5})?\M'))[2], ''),
-    (regexp_match(goal, '\m([A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9-]+:[0-9]{1,5})\M'))[1]
+    NULLIF(substring(goal FROM 'https?://([^/[:space:]]+)'), ''),
+    NULLIF((regexp_match(goal, '\m(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(:[0-9]{1,5})?\M'))[1]
+        || COALESCE((regexp_match(goal, '\m(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(:[0-9]{1,5})?\M'))[2], ''), ''),
+    NULLIF((regexp_match(goal, '\m([A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9-]+:[0-9]{1,5})\M'))[1], ''),
+    ''
 )
 WHERE target_host = '' AND goal <> '';
 
