@@ -614,8 +614,62 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 - 要经过真实模型路由的测试用 `internal/llmtest`（单测、集成测试都行）：它是一个说真协议的假模型服务，调用照常经过生产的路由、重试与协议适配（三种协议、流式与非流式），因此协议解析或流式聚合出了偏差，用它的测试会一起变红。脚本按调用先后应答，可注入限流、过载、不应答、输出被上限截断、流中途断开这些故障；脚本用完的调用报错——调用次数因此也是断言的一部分。智能体的测试给运行时配上讲述者，走的才是生产的流式路径。假模型不在同一个进程里时（端到端、手工联调）用 `cmd/fakemodel`（开发工具，不进发布包）。
 - 并发代码一律带 `-race` 跑。偶发失败按真实竞态处理：找到根因修掉，不加 sleep，也不靠重跑放行。
 - 前端用 vitest + Testing Library，按角色与可访问名称查询元素（`getByRole('button', { name })`、`getByLabelText`），这同时校验了可访问性。
-- 浏览器实测：用 `/tmp` 下的一次性 Playwright 脚本（不入库）驱动 dev 栈，每步同时核对页面与库内数据。全量巡检覆盖 320 / 375 / 390 / 768 / 1024 / 1440 / 1920 视口、深浅两套主题，采集 pageerror / console.error / 4xx·5xx / 横向溢出，并跑 axe-core（WCAG 2 AA）要求 0 违规；弹层逐个验证遮罩、层级、控件可点与 Esc 关闭。跨浏览器至少覆盖 Chrome，条件允许补 Firefox / Safari，跑不了的如实记为阻塞。
+- 前端覆盖率棘轮：`pnpm test:coverage`（vitest json-summary）按目录聚合行覆盖，`scripts/ci/coverage/webratchet` 与已提交的 `web-baseline.json` 逐目录比较，任一目录下降即失败；接口模块（`src/api/*.ts`）的每个导出函数要有 HTTP 级用例（URL、方法、字段名、响应解包——snake_case 字段与后端契约靠它对齐）。基线更新是有意的动作：`go run ./scripts/ci/coverage/webratchet -update`。
+- 端到端入库（`web/e2e/`，Playwright 走系统 Chrome）：真实后端 + 真实 UI + 假模型，`global-setup` 起 fakemodel 与 serve、按角色配好模型池。入库用例是 Chrome 子集：登录（表单校验、错误提示、成功落地）、主要页面健康巡检（pageerror / console.error / 4xx·5xx / 横向溢出 + axe WCAG 2 AA 零违规）、下发任务到时间线推进完成。CI 经夜间作业跑（`.github/workflows/e2e.yml`）。
+- 浏览器实测（dev 栈，人工与一次性脚本）：入库子集之外，全量巡检覆盖 320 / 375 / 390 / 768 / 1024 / 1440 / 1920 视口、深浅两套主题，弹层逐个验证遮罩、层级、控件可点与 Esc 关闭；跨浏览器至少覆盖 Chrome，条件允许补 Firefox / Safari，跑不了的如实记为阻塞。
 - 涉及控制面、恢复、停机、定时、沙盒的改动要实机验证跨进程行为（如重启 runner 看续跑、等真实 cron 到点、释放后沙盒内无该任务残留进程），单测覆盖不到进程边界。
+
+### 不变式与守门测试（映射）
+
+手册里每条可验证的不变式应当点名守着它的测试；`internal/docsguard` 的 `TestManualNamedTestsExist`
+守住「点名的测试真实存在」（重命名后手册没跟上，它先红）。系统测试场景在 `internal/systest`
+（真实装配 + 统一假模型，见下）；标注「systest」的由场景守着，标注「评审」的靠代码评审与浏览器实测。
+
+| 不变式（手册条目） | 守门测试 |
+|---|---|
+| 图存储接口语义（版本前置、排他前置、一次性批注、整体回滚） | `internal/framework/persistence/graphsuite`（20 条共享用例，内存与 PG 各跑一遍） |
+| 修改链只重试瞬时错误 | `internal/framework/llm` 的 `TestRetry529…`、`TestTimeout…`（529 四条路径、预算到期掐断） |
+| 终稿验收取输出对象（说明里夹的 JSON 不影响验收） | `internal/framework/llm` 的 `extract_test` 与 `FuzzFindOutput` |
+| 工具结果窗口（不超预算、切口在字符边界） | `internal/framework/runtime` 的 `FuzzWindowToolOutput`、`FuzzFitStepOutputs` |
+| 规划摘要预算（装不下只收不涨） | `internal/planner` 的 `FuzzFitPrompt` 与 `prompt_budget` 用例 |
+| 规划失败不空转（冷却、连续致命失败终止） | `internal/planner` 的 planFailure 用例 |
+| 上下文压缩优先取得名额、时限推导 | `internal/executor`、`internal/coordinator`、`internal/framework/runtime` 的 chain-timeouts 用例 |
+| 任务的暂停/继续/停止只写任务行，回执照实落 | `internal/dispatch` 的 `TestPauseResumeWriteTimelineReceipts`；systest `TestScenario_PauseResumeConverges` |
+| 停止后立刻续接，迟到收尾不终止任务 | systest `TestScenario_StopThenReopen` |
+| run 收尾按退出原因分流（classifyRunExit 表） | `internal/runner` 的 `task_test` 与 handover/redeliver 集成用例 |
+| 运行恢复器三条规则（僵尸、孤儿 pending、搁浅） | `internal/runner` 的 `run_recovery_integration_test`（五条）与 `TestStartRunRecovery_LoopRecoversZombie` |
+| 停机续跑：run 随停机中断，恢复器重投续跑 | systest `TestScenario_RunnerRestartRecovers` |
+| 心跳只在有工作时续约；存活判定唯一归运行恢复器 | `internal/runner` 的 `heartbeat_test`（含 `TestHeartbeats_RenewsOnlyWhileThereIsWork`） |
+| 留存清理批删到删完、孤儿输出清理、启动即扫 | `internal/toolinvocation` 的 `TestDeleteOlderThanPostgres`、`internal/runner` 的 `TestStartRetentionSweep_InitialSweep` |
+| 调用审计：取消不是失败、完整输出按内容只存一份、调用记在动作名下 | `internal/llminvocation`、`internal/toolinvocation` 的 store 用例与迁移 0280/0281/0282 专项 |
+| 审计不出现密钥的任何部分 | `internal/httpapi` 的 `assertNoSecret` 系列断言 |
+| 每个改动接口都落审计（豁免三类） | `internal/httpapi` 的 `TestWriteRoutesDeclareAudit`（豁免带理由，构造行有核对针） |
+| 除白名单外全部路由无会话 401 | `internal/httpapi` 的 `TestAllAPIRoutesRequireAuth`（全量路由清单核对） |
+| 群消息调度（点名是地址、意图分类、问题不得到两份回答） | `internal/dispatch` 的 `TestGroupAddress`、`TestAddressedFormal`、`TestGroupBody` |
+| 回应轮只读（工具面、不带运行） | `internal/runner` 的 respond 用例 |
+| 求答的处境更新同一条消息 | `internal/conversation` 的 CloseAsk 用例 |
+| 代理捕获攒批建任务、超时补偿、停机先关闸再排空、PEL 回收重投、NOGROUP 自愈 | `internal/ingestor` 的 `loop_integration_test`（`TestHandleExternalSnap_BatchesIntoTask`、`TestSweepOnce_SpawnsTaskForExpiredWindow`、`TestDrainInternal_ClosesGateAndDrains`、`TestProcess_AckDisciplineAndReclaim`、`TestRun_SelfHealsMissingGroup`） |
+| 代理捕获建任务落审计（system、目标定稿后才落） | `internal/ingestor` 的 `TestSpawnProxyTask_AuditsCreatedTask`；systest `TestScenario_ProxyCaptureSpawnsTask` |
+| 定时下发：先认领再展开、停用不触发、停机兜尾 | `internal/dispatch` 的 `scheduler_integration_test`（`TestFireOne_ClaimsBeforeExpanding`、`TestRun_FiresDueOnShutdown`）；systest `TestScenario_ScheduleFiresAndConverges` |
+| 多副本：任务只执行一次、leader 唯一 | systest `TestScenario_TwoRunnersExecuteOnce` |
+| 工作群问助手不改变任务、回答落时间线 | systest `TestScenario_WorkgroupAskOnlyAnswer` |
+| 沙盒进程按任务归组、残留清理先核验标识 | `internal/sandbox/server` 的 `procs_scan_test`（`TestRelease_KillsEscapedTaskProcesses`、`TestKillLeftover_VerifiesTaskMarkerBeforeKill`） |
+| 任务文件面读取不逃根、暂存路径映射 | `internal/workspace` 的 `FuzzReadStaysInRoot`、`internal/taskfiles` 的 `FuzzStagingRel` |
+| 配方信封归一（错误与结果互斥） | `internal/repro` 的 `FuzzNormalize` 与 envelope 用例 |
+| 取网页入口校验（只放行 http(s)、拦字面私网） | `internal/webfetch` 的 `FuzzCheckURL`、`FuzzCheckLiteral` |
+| 自定义表协议（空层删行、fn 报错回滚） | `internal/overridestore` 的 `table_integration_test` |
+| 技能出厂同步（改回出厂不算自定义、删除留标记可恢复） | `internal/skillstore` 的 `store_integration_test` |
+| 模型池顺位连续、同账号并发上限取较小者 | `internal/llmstore` 的 `spec_concurrency_test`、迁移 0300 专项 |
+| 迁移改写存量数据 | `internal/dbtest` 的 `migration_*_integration_test`（一迁移一文件）+ `TestMigrator_RoundTripUpDownUp`（升降升往返） |
+| 数据库结构版本三态（空库明确报错、最新、dirty 拒读） | `internal/db` 的 `TestSchemaVersion` |
+| 角色词表与页面对照（工作群叫法） | `scripts/lint-terminology.sh` 与 `TestFrontendRosterShowsTheSameAssistant` |
+| 手册点名的测试真实存在 | `internal/docsguard` 的 `TestManualNamedTestsExist` |
+
+systest 场景清单：冒烟（首装→配模型→下发→收敛，断言沙盒真实执行过命令）之外，
+`TestScenario_PauseResumeConverges` / `TestScenario_StopThenReopen` / `TestScenario_RunnerRestartRecovers` /
+`TestScenario_ProxyCaptureSpawnsTask` / `TestScenario_ScheduleFiresAndConverges` / `TestScenario_TwoRunnersExecuteOnce` /
+`TestScenario_WorkgroupAskOnlyAnswer`，另有 `TestScenario_ApprovalGateAndDecision`（已知缺陷的复现，暂 Skip——
+挂起后停驻裁定读图看不到待批准动作，把任务误收敛，见该文件注释）。
 
 ## 数据库迁移
 

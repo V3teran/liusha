@@ -358,30 +358,36 @@ func (t *Traffic) reclaimLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		start := "0-0"
-		for {
-			msgs, next, err := t.rdb.XAutoClaim(ctx, &redis.XAutoClaimArgs{
-				Stream:   t.stream,
-				Group:    t.group,
-				Consumer: t.name,
-				MinIdle:  reclaimMinIdle,
-				Start:    start,
-				Count:    t.readBatch,
-			}).Result()
-			if err != nil {
-				if !errors.Is(err, context.Canceled) {
-					t.logger.Warn().Err(err).Msg("XAUTOCLAIM 失败（下轮重试）")
-				}
-				break
+		t.reclaimOnce(ctx)
+	}
+}
+
+// reclaimOnce 执行一轮 PEL 回收（循环体单独成方法，测试按需直接调用）：领走滞留超过
+// reclaimMinIdle 的消息逐条重处理，处理完本轮才结束。
+func (t *Traffic) reclaimOnce(ctx context.Context) {
+	start := "0-0"
+	for {
+		msgs, next, err := t.rdb.XAutoClaim(ctx, &redis.XAutoClaimArgs{
+			Stream:   t.stream,
+			Group:    t.group,
+			Consumer: t.name,
+			MinIdle:  reclaimMinIdle,
+			Start:    start,
+			Count:    t.readBatch,
+		}).Result()
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				t.logger.Warn().Err(err).Msg("XAUTOCLAIM 失败（下轮重试）")
 			}
-			for _, msg := range msgs {
-				t.process(ctx, msg)
-			}
-			if next == "0-0" || len(msgs) == 0 {
-				break
-			}
-			start = next
+			break
 		}
+		for _, msg := range msgs {
+			t.process(ctx, msg)
+		}
+		if next == "0-0" || len(msgs) == 0 {
+			break
+		}
+		start = next
 	}
 }
 

@@ -30,12 +30,18 @@ func (n *Node) Reviewed() bool {
 		*n.State != StateAwaitingApproval && !n.State.IsTerminal()
 }
 
+// AwaitingApproval 报告动作是否在等人的批准（审批已建、人还没有决定）。
+func (n *Node) AwaitingApproval() bool {
+	return n.State != nil && *n.State == StateAwaitingApproval
+}
+
 // WithdrawableByPlanner 报告规划者能否单方面收回这个动作（收尾、关闭方向）：只有它自己
 // 排出、人没有介入过的。用户指派的与经人审过的动作照常做完——人介入过的工作不由智能体单方面
 // 丢掉（实测驳回后任务被唤醒，规划者读到「人驳回的操作」随即停止探索，把正从断点续跑的动作
-// 连同挂起前查明的事实一起收回了）。
+// 连同挂起前查明的事实一起收回了）。待批准的同样收不得：审批在等人的决定，规划者收尾把它
+// 收回等于悄悄取消一次「要先问人」的操作——收尾时它留在图上，运行协调器按停驻收场，等人的决定。
 func (n *Node) WithdrawableByPlanner() bool {
-	return n.SourceType == SourcePlanner && !n.Reviewed()
+	return n.SourceType == SourcePlanner && !n.Reviewed() && !n.AwaitingApproval()
 }
 
 // SuspendAction 把本 run 持有的动作挂起等人批准：running → awaiting_approval，记下审批 ID，同一

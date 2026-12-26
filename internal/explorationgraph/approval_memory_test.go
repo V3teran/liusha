@@ -301,3 +301,40 @@ func TestDecideApprovalInMemory_GuardsLikePostgres(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StateAborted, *n.State, "被拒的决定不动节点")
 }
+
+// 待批准的动作不得被规划者单方面收回（收尾与关闭方向都走这个判定）：审批在等人的决定，
+// 规划者收尾把它收回等于悄悄取消一次「要先问人」的操作。人已决定过的（Reviewed）同样收不得；
+// 只有规划者排出、与审批无牵连的动作才收得回。
+func TestWithdrawableByPlanner(t *testing.T) {
+	awaiting := StateAwaitingApproval
+	running := StateRunning
+	open := StateOpen
+
+	plannerNode := func(state *State, approvalID string) Node {
+		n := Node{ID: "a1", Kind: core.KindAction, SourceType: SourcePlanner, State: state,
+			Content: []byte(`{"instruction":"echo"}`)}
+		if approvalID != "" {
+			n.Metadata = []byte(`{"` + metaApprovalID + `":"` + approvalID + `"}`)
+		}
+		return n
+	}
+
+	// 待批准：人已介入（审批在等决定），收不得。
+	awaitingNode := plannerNode(&awaiting, "ap-1")
+	assert.False(t, awaitingNode.WithdrawableByPlanner())
+	// 人已决定过（批准后回到运行中/待执行）：收不得。
+	decided1 := plannerNode(&running, "ap-1")
+	assert.False(t, decided1.WithdrawableByPlanner())
+	decided2 := plannerNode(&open, "ap-1")
+	assert.False(t, decided2.WithdrawableByPlanner())
+	// 终态不进收回的范围（收尾只迭代未做完的状态），谓词不在此赘判。
+	// 规划者排出、与审批无牵连：收得回。
+	free1 := plannerNode(&running, "")
+	assert.True(t, free1.WithdrawableByPlanner())
+	free2 := plannerNode(&open, "")
+	assert.True(t, free2.WithdrawableByPlanner())
+	// 用户指派的收不得。
+	userNode := plannerNode(&running, "")
+	userNode.SourceType = SourceUser
+	assert.False(t, userNode.WithdrawableByPlanner())
+}

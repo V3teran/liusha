@@ -92,7 +92,28 @@ func (m *Model) LoadScript(specs []StepSpec) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// 全局脚本与角色脚本各自独立：换全局不清角色脚本（端到端先铺全局兜底、再按角色覆盖）。
 	m.script, m.calls, m.exhausted = steps, nil, 0
+	return nil
+}
+
+// LoadScriptForRole 给单个角色换上脚本：该角色的调用只从这里取步（不消耗全局脚本），
+// 别的角色照旧走全局脚本。端到端这类多角色并发、调用顺序不定的场合用它按角色编排。
+func (m *Model) LoadScriptForRole(role string, specs []StepSpec) error {
+	steps := make([]Step, len(specs))
+	for i, spec := range specs {
+		step, err := spec.step()
+		if err != nil {
+			return fmt.Errorf("第 %d 步: %w", i+1, err)
+		}
+		steps[i] = step
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.roleScripts == nil {
+		m.roleScripts = map[string][]Step{}
+	}
+	m.roleScripts[role] = steps
 	return nil
 }
 

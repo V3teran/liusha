@@ -1,0 +1,53 @@
+# 端到端：Chrome 子集（登录巡检、每页健康、下发到时间线）。完整矩阵与弹层验证留给
+# 发版前的手动巡检（手册「测试」节）。夜间作业另跑模糊测试（nightly-fuzz）。
+name: e2e
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 21 * * *' # 每日 21:00 UTC（北京早上 5 点）
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: liusha
+          POSTGRES_PASSWORD: liusha
+          POSTGRES_DB: liusha
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U liusha"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: corepack enable
+      - name: build liusha（带前端）
+        run: make build
+      - name: install e2e deps
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+      - name: run e2e
+        working-directory: web
+        env:
+          E2E_LIUSHA_BIN: ${{ github.workspace }}/liusha
+          E2E_CONFIG: ${{ github.workspace }}/web/e2e/config.yaml
+          LIUSHA_POSTGRES_URL: postgres://liusha:liusha@127.0.0.1:5432/liusha?sslmode=disable
+          LIUSHA_REDIS_URL: redis://127.0.0.1:6379/2
+          LIUSHA_SANDBOX_TOKEN: e2e-sandbox-token
+          LIUSHA_LLM_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          LIUSHA_ADMIN_INITIAL_PASSWORD: e2e-admin-pass
+        run: npx playwright test

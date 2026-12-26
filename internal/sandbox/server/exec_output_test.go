@@ -154,3 +154,72 @@ func TestPublish_InPlaceEditOfReplacedFileDoesNotClobber(t *testing.T) {
 		t.Fatalf("A 的新版不应被覆盖, got %q", got)
 	}
 }
+
+// 命令未能运行时放弃暂存目录：整目录删除，任何未发布内容都不进 out/。
+func TestStageOutput_Discard(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, "out")
+	if err := os.Mkdir(shared, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	o, err := stageOutput(root, shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(o.dir, "x.txt"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o.discard()
+	if _, err := os.Stat(o.dir); !os.IsNotExist(err) {
+		t.Fatalf("暂存目录应已删除: %v", err)
+	}
+}
+
+// moveInto 并入 out/ 的子目录：目标不存在整体改名（原子）；已存在时逐项合并，子目录递归并入。
+func TestMoveInto(t *testing.T) {
+	root := t.TempDir()
+	// out/ 在生产里由任务目录预建；rename 分支要求目标的父目录存在。
+	out := filepath.Join(root, "out")
+	if err := os.Mkdir(out, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	// 目标不存在：整体改名。
+	src := filepath.Join(root, "stg1", "sub")
+	if err := os.MkdirAll(src, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(out, "sub")
+	if err := moveInto(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dst, "a.txt")); err != nil || string(b) != "a" {
+		t.Fatalf("整体改名后应读得到 a.txt: %v", err)
+	}
+
+	// 目标已存在：逐项合并，子目录递归并入。
+	src2 := filepath.Join(root, "stg2", "sub")
+	if err := os.MkdirAll(filepath.Join(src2, "nested"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src2, "b.txt"), []byte("b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src2, "nested", "c.txt"), []byte("c"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "keep.txt"), []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveInto(src2, dst); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"a.txt": "a", "b.txt": "b", "nested/c.txt": "c", "keep.txt": "k"} {
+		if b, err := os.ReadFile(filepath.Join(dst, filepath.FromSlash(name))); err != nil || string(b) != want {
+			t.Fatalf("合并后 %s 应为 %q: %v", name, want, err)
+		}
+	}
+}
