@@ -50,19 +50,19 @@ func TestContentPartsToAnthropicToolBlocks(t *testing.T) {
 func TestContentPartsRejectBadParts(t *testing.T) {
 	bad := []ContentPart{{Type: "audio"}}
 	_, err := contentPartsToOpenAIParts(bad)
-	assert.ErrorContains(t, err, "unsupported content part type")
+	require.ErrorContains(t, err, "unsupported content part type")
 	_, err = contentPartsToAnthropicUserBlocks(bad)
-	assert.ErrorContains(t, err, "unsupported content part type")
+	require.ErrorContains(t, err, "unsupported content part type")
 	_, err = contentPartsToAnthropicToolBlocks(bad)
-	assert.ErrorContains(t, err, "unsupported content part type")
+	require.ErrorContains(t, err, "unsupported content part type")
 
 	missing := []ContentPart{{Type: "image_url", ImageURL: &ImageContent{MediaType: "image/png"}}}
 	_, err = contentPartsToOpenAIParts(missing)
-	assert.ErrorContains(t, err, "Base64Data 必填")
+	require.ErrorContains(t, err, "Base64Data 必填")
 	_, err = contentPartsToAnthropicUserBlocks(missing)
-	assert.ErrorContains(t, err, "Base64Data 必填")
+	require.ErrorContains(t, err, "Base64Data 必填")
 	_, err = contentPartsToAnthropicToolBlocks(missing)
-	assert.ErrorContains(t, err, "Base64Data 必填")
+	require.ErrorContains(t, err, "Base64Data 必填")
 }
 
 // 输出上限字段的归一：Anthropic 只有 max_tokens；OpenAI Responses 只认 max_output_tokens；
@@ -93,4 +93,13 @@ func TestEstimateMessagesTokens(t *testing.T) {
 	assert.Less(t, EstimateMessagesTokens(small), EstimateMessagesTokens(large), "更长的文本估更多 token")
 	assert.Positive(t, EstimateMessagesTokens(small))
 	assert.Equal(t, 0, EstimateMessagesTokens(nil), "空历史估 0")
+}
+
+// 用量累加：三个字段各自相加，不改 receiver。
+func TestUsageAdd(t *testing.T) {
+	a := Usage{InTokens: 10, OutTokens: 5, CachedTokens: 3}
+	b := Usage{InTokens: 1, OutTokens: 2, CachedTokens: 4}
+	got := a.Add(b)
+	assert.Equal(t, Usage{InTokens: 11, OutTokens: 7, CachedTokens: 7}, got)
+	assert.Equal(t, Usage{InTokens: 10, OutTokens: 5, CachedTokens: 3}, a, "receiver 不被修改")
 }
