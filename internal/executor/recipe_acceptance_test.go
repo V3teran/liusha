@@ -15,7 +15,8 @@ import (
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/framework/llm"
-	"github.com/V3teran/liusha/internal/framework/llm/llmtest"
+	"github.com/V3teran/liusha/internal/llmtest"
+	"github.com/V3teran/liusha/internal/reasontest"
 	"github.com/V3teran/liusha/internal/registry"
 	"github.com/V3teran/liusha/internal/repro"
 )
@@ -103,10 +104,12 @@ func TestFinalAnswerCheck_Recipes(t *testing.T) {
 	}
 }
 
-// recipeRun 造一个待执行的动作，配上按 replies 依次回复的模型，认领并跑完这一个动作。
-func recipeRun(t *testing.T, replies ...llmtest.Reply) (*explorationgraph.Store, *llmtest.Server) {
+// recipeRun 造一个待执行的动作，模型由 model 扮演，认领并跑完这一个动作。配上记录型讲述者：
+// 模型调用走生产的流式路径。
+func recipeRun(t *testing.T, model *llmtest.Model) (*explorationgraph.Store, *reasontest.Tap) {
 	t.Helper()
 	graph := explorationgraph.NewMemoryStore()
+	tap := reasontest.New()
 	const taskID = "t-recipe"
 	// 内存图里动作由测试直接落图并留在待执行（生产里由规划者排出，派发时认领）
 	open := explorationgraph.StateOpen
@@ -115,30 +118,35 @@ func recipeRun(t *testing.T, replies ...llmtest.Reply) (*explorationgraph.Store,
 		Content: json.RawMessage(`{"instruction":"列出接口是否需要登录"}`),
 	})
 	require.NoError(t, err)
-	srv := llmtest.New(t, replies...)
 	tools := registry.New()
 	tools.Register(&echoTool{})
 	engine := NewEngine(EngineConfig{
-		Router: srv.Router(), Graph: graph, AgentRunID: testRunID, Charter: "章程", Logger: zerolog.Nop(),
+		Router: model.Router(t), Narrator: tap, Graph: graph, AgentRunID: testRunID, Charter: "章程", Logger: zerolog.Nop(),
 		Registry: NewRegistry(tools), FunctionTools: []string{"*"}, Repro: repro.NewRegistry(pickyKind{}),
 	})
 	agent := NewAgent(AgentConfig{TaskID: taskID, AgentRunID: testRunID, Graph: graph, Executor: engine,
 		EventBus: bus.New(context.Background()), Logger: zerolog.Nop()})
 	require.NoError(t, agent.executeAction(context.Background(), claimed(t, agent, graph, "act-1")))
-	return graph, srv
+	return graph, tap
 }
 
 // 执行者交终稿时配方机器跑不起来：带着原因请模型重述一次——哪条主张、哪里不对——重述的终稿成为
 // 最终输出，落图的是改对之后的配方。此前不合格的配方只记一条日志就落图，执行者已经收工，
 // 主张在复现门被判死，没人知道错在哪。
 func TestExecute_BrokenRecipeIsRestatedOnce(t *testing.T) {
-	graph, srv := recipeRun(t,
-		llmtest.Text("做完了。\n\n```json\n"+outputOf(pickyBad)+"\n```"),
-		llmtest.Text(outputOf(pickyGood)))
+	model := llmtest.New().
+		Reply("做完了。\n\n```json\n" + outputOf(pickyBad) + "\n```").
+		Reply(outputOf(pickyGood))
+	graph, tap := recipeRun(t, model)
 
-	reqs := srv.Requests()
-	require.Len(t, reqs, 2, "不合格的终稿退回重述一次")
-	ask := reqs[1].Messages[len(reqs[1].Messages)-1]
+	calls := model.Calls()
+	require.Len(t, calls, 2, "不合格的终稿退回重述一次")
+	// 第一版终稿逐片到了讲述者这里（模型调用走的是流式路径）；重述那一次是收尾调用，运行时不
+	// 走流式：它的正文不产生增量，只随这一轮的终稿到达。
+	assert.Equal(t, "做完了。\n\n```json\n"+outputOf(pickyBad)+"\n```", tap.Text())
+	require.Len(t, tap.Rounds(), 1, "重述属于同一轮")
+	assert.Contains(t, tap.Rounds()[0].Summary, "执行完成")
+	ask := calls[1].Messages[len(calls[1].Messages)-1]
 	assert.Equal(t, llm.RoleUser, ask.Role)
 	assert.Contains(t, ask.Content, "上一版终稿没通过验收（第 1 条观察（主张「GET /api/items 无需登录」）复现配方不合格：")
 	assert.Contains(t, ask.Content, "recipe.ok 须为 true")
@@ -153,11 +161,10 @@ func TestExecute_BrokenRecipeIsRestatedOnce(t *testing.T) {
 // 重述后配方仍不合格：终稿原样交付，观察照常落图（带着原样的配方），由复现门终局——不因为配方
 // 把动作判成失败，也不再多问第三次。
 func TestExecute_RecipeStillBrokenAfterRestateIsHarvestedAsIs(t *testing.T) {
-	graph, srv := recipeRun(t,
-		llmtest.Text(outputOf(pickyBad)),
-		llmtest.Text(outputOf(pickyBad)))
+	model := llmtest.New().Reply(outputOf(pickyBad)).Reply(outputOf(pickyBad))
+	graph, _ := recipeRun(t, model)
 
-	assert.Len(t, srv.Requests(), 2, "只重述一次")
+	assert.Len(t, model.Calls(), 2, "只重述一次")
 	hyps, err := graph.ListHypotheses(context.Background(), "t-recipe", explorationgraph.VerificationPending, 0)
 	require.NoError(t, err)
 	require.Len(t, hyps, 1, "观察照常落图，等复现门处置")

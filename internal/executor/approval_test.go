@@ -15,6 +15,8 @@ import (
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
+	"github.com/V3teran/liusha/internal/llmtest"
+	"github.com/V3teran/liusha/internal/reasontest"
 	"github.com/V3teran/liusha/internal/registry"
 )
 
@@ -80,14 +82,14 @@ func (t *gatedEcho) Execute(ctx context.Context, args json.RawMessage) (registry
 // 普通的 echo，再调一次比中规则的 echo，运行停在这次调用上。
 func suspendedOnApproval(t *testing.T, graph *explorationgraph.Store, taskID, systemPrompt string) *runtime.ReActResult {
 	t.Helper()
-	provider := &scriptedProvider{responses: []llm.Response{
-		{ToolCalls: []llm.ToolCall{{ID: "call-1", Name: "echo", Arguments: json.RawMessage(`{"id":1}`)}}},
-		{ToolCalls: []llm.ToolCall{{ID: "call-9", Name: "echo", Arguments: json.RawMessage(`{"id":7}`)}}},
-	}}
+	provider := llmtest.New().
+		ToolCalls(llm.ToolCall{ID: "call-1", Name: "echo", Arguments: json.RawMessage(`{"id":1}`)}).
+		ToolCalls(llm.ToolCall{ID: "call-9", Name: "echo", Arguments: json.RawMessage(`{"id":7}`)})
 	rt := runtime.NewReActRuntime()
 	require.NoError(t, rt.RegisterTool(newGatedEcho(graph, taskID)))
 	result, err := rt.Run(context.Background(), &runtime.ReActConfig{
-		Objective: "## 动作指令\n改数据", SystemPrompt: systemPrompt, LLMProvider: provider, OutputCheck: stepsEngine().finalAnswerCheck,
+		Objective: "## 动作指令\n改数据", SystemPrompt: systemPrompt, LLMProvider: provider.Provider(llm.CallExecutor),
+		Narrator: reasontest.New(), OutputCheck: stepsEngine().finalAnswerCheck,
 	})
 	require.NoError(t, err)
 	require.Equal(t, runtime.ReActStatusSuspended, result.Status, "调用比中规则，运行停在这次调用上")
@@ -179,8 +181,9 @@ func TestSuspendApproveResume(t *testing.T) {
 	echo := newGatedEcho(graph, taskID)
 	rt := runtime.NewReActRuntime()
 	require.NoError(t, rt.RegisterTool(echo))
-	continued := &scriptedProvider{responses: []llm.Response{{Content: outputJSON}}}
-	config := &runtime.ReActConfig{SystemPrompt: "新系统提示", LLMProvider: continued, OutputCheck: stepsEngine().finalAnswerCheck}
+	continued := llmtest.New().Reply(outputJSON)
+	config := &runtime.ReActConfig{SystemPrompt: "新系统提示", LLMProvider: continued.Provider(llm.CallExecutor),
+		Narrator: reasontest.New(), OutputCheck: stepsEngine().finalAnswerCheck}
 	require.NoError(t, e.resume(ctx, rt, *action, config))
 	require.Len(t, echo.calls, 1, "被批准的调用原样执行一次：门放行了人批准过的操作")
 	assert.JSONEq(t, `{"id":7}`, string(echo.calls[0]))
@@ -189,7 +192,7 @@ func TestSuspendApproveResume(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, runtime.ReActStatusSuccess, again.Status)
 	assert.Len(t, echo.calls, 1, "续跑不重放被批准的调用")
-	sent := continued.requests[0].Messages
+	sent := continued.Calls()[0].Messages
 	require.Len(t, sent, 6)
 	assert.Equal(t, llm.Message{Role: llm.RoleSystem, Content: "新系统提示"}, sent[0], "系统提示换成新组装的（规则可能已改）")
 	assert.Equal(t, "## 动作指令\n改数据", sent[1].Content, "目标还在，不重给")
@@ -233,7 +236,8 @@ func TestApprovedCall_DeniedOnResumeByLaterRejection(t *testing.T) {
 	echo := newGatedEcho(graph, taskID)
 	rt := runtime.NewReActRuntime()
 	require.NoError(t, rt.RegisterTool(echo))
-	config := &runtime.ReActConfig{LLMProvider: &scriptedProvider{}, OutputCheck: stepsEngine().finalAnswerCheck}
+	config := &runtime.ReActConfig{LLMProvider: llmtest.New().Provider(llm.CallExecutor), Narrator: reasontest.New(),
+		OutputCheck: stepsEngine().finalAnswerCheck}
 	require.NoError(t, e.resume(ctx, rt, *action, config))
 	assert.Empty(t, echo.calls, "人最新的决定是驳回：被批准的调用也不执行")
 	assert.Contains(t, config.Resume.Result, "人驳回过这个操作")
@@ -269,13 +273,14 @@ func TestSuspendRejectResume(t *testing.T) {
 	echo := newGatedEcho(graph, taskID)
 	rt := runtime.NewReActRuntime()
 	require.NoError(t, rt.RegisterTool(echo))
-	continued := &scriptedProvider{responses: []llm.Response{{Content: outputJSON}}}
-	config := &runtime.ReActConfig{SystemPrompt: "新系统提示", LLMProvider: continued, OutputCheck: stepsEngine().finalAnswerCheck}
+	continued := llmtest.New().Reply(outputJSON)
+	config := &runtime.ReActConfig{SystemPrompt: "新系统提示", LLMProvider: continued.Provider(llm.CallExecutor),
+		Narrator: reasontest.New(), OutputCheck: stepsEngine().finalAnswerCheck}
 	require.NoError(t, e.resume(ctx, rt, *action, config))
 	_, err = rt.Run(ctx, config)
 	require.NoError(t, err)
 	assert.Empty(t, echo.calls, "驳回的调用不执行")
-	sent := continued.requests[0].Messages
+	sent := continued.Calls()[0].Messages
 	require.Len(t, sent, 6)
 	assert.Equal(t, "执行了 {\"id\":1}", sent[3].Content, "驳回前做过的都在")
 	assert.Equal(t, llm.RoleTool, sent[5].Role)
@@ -319,12 +324,14 @@ func TestApprovalContext_DoesNotConsumeTheDecision(t *testing.T) {
 	echo := newGatedEcho(graph, taskID)
 	rt := runtime.NewReActRuntime()
 	require.NoError(t, rt.RegisterTool(echo))
-	config := &runtime.ReActConfig{LLMProvider: &scriptedProvider{}, OutputCheck: stepsEngine().finalAnswerCheck}
+	config := &runtime.ReActConfig{LLMProvider: llmtest.New().Provider(llm.CallExecutor), Narrator: reasontest.New(),
+		OutputCheck: stepsEngine().finalAnswerCheck}
 	require.NoError(t, e.resume(ctx, rt, *action, config))
 	require.Len(t, echo.calls, 1, "被批准的调用只执行这一次")
 	assert.Contains(t, config.Resume.Result, `执行了 {"id":7}`)
 
-	again := &runtime.ReActConfig{LLMProvider: &scriptedProvider{}, OutputCheck: stepsEngine().finalAnswerCheck}
+	again := &runtime.ReActConfig{LLMProvider: llmtest.New().Provider(llm.CallExecutor), Narrator: reasontest.New(),
+		OutputCheck: stepsEngine().finalAnswerCheck}
 	require.ErrorContains(t, e.resume(ctx, rt, *action, again), "已不待续跑", "决定已经取走，续不上第二次")
 	assert.Nil(t, again.Resume)
 	assert.Len(t, echo.calls, 1, "调用不重放")

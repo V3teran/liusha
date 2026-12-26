@@ -17,7 +17,8 @@ import (
 	"github.com/V3teran/liusha/internal/bus"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
-	"github.com/V3teran/liusha/internal/framework/llm/llmtest"
+	"github.com/V3teran/liusha/internal/llmtest"
+	"github.com/V3teran/liusha/internal/reasontest"
 	"github.com/V3teran/liusha/internal/registry"
 )
 
@@ -286,8 +287,10 @@ func TestRouterJudge_SuspendsAndResumes(t *testing.T) {
 	in := JudgeInput{Hypothesis: "删除接口未鉴权", Recipe: json.RawMessage(`{"kind":"stub"}`), Evidence: json.RawMessage(`{}`),
 		Replay: replay, ReplayOps: ops}
 
-	srv := llmtest.New(t, llmtest.Calls(llmtest.Call{Name: "repro_replay", Arguments: `{}`}))
-	_, err := NewRouterJudge(srv.Router(), zerolog.Nop()).WithCharter("章程").WithFunctionTools([]string{"repro_replay"}).
+	model := llmtest.New().ToolCall("repro_replay", `{}`)
+	// 配上记录型讲述者：模型调用走生产的流式路径
+	_, err := NewRouterJudge(model.Router(t), zerolog.Nop()).WithNarrator(reasontest.New()).
+		WithCharter("章程").WithFunctionTools([]string{"repro_replay"}).
 		WithToolWrapper(gateLike).Judge(context.Background(), in)
 	var suspended *SuspendedError
 	require.True(t, errors.As(err, &suspended), "判定停在被拦下的重放上：%v", err)
@@ -305,15 +308,18 @@ func TestRouterJudge_SuspendsAndResumes(t *testing.T) {
 			Checkpoint: suspended.Checkpoint,
 		}, nil
 	}
-	srv2 := llmtest.New(t, llmtest.Text(`{"verdict":"confirmed","confidence":0.9,"reasoning":"重放坐实"}`))
-	v, err := NewRouterJudge(srv2.Router(), zerolog.Nop()).WithCharter("章程").WithFunctionTools([]string{"repro_replay"}).
+	resumed := llmtest.New().Reply(`{"verdict":"confirmed","confidence":0.9,"reasoning":"重放坐实"}`)
+	tap := reasontest.New()
+	v, err := NewRouterJudge(resumed.Router(t), zerolog.Nop()).WithNarrator(tap).
+		WithCharter("章程").WithFunctionTools([]string{"repro_replay"}).
 		WithToolWrapper(gateLike).Judge(context.Background(), in)
 	require.NoError(t, err)
 	assert.Equal(t, VerdictConfirmed, v.Verdict)
 	assert.EqualValues(t, 1, replays.Load(), "被批准的重放执行一次")
-	reqs := srv2.Requests()
-	require.Len(t, reqs, 1)
-	last := reqs[0].Messages[len(reqs[0].Messages)-1]
+	assert.Equal(t, `{"verdict":"confirmed","confidence":0.9,"reasoning":"重放坐实"}`, tap.Text(), "判定逐片交给讲述者，聚合成终稿")
+	calls := resumed.Calls()
+	require.Len(t, calls, 1)
+	last := calls[0].Messages[len(calls[0].Messages)-1]
 	assert.Contains(t, last.Content, "人批准了这一调用（H1「改数据」）", "人的决定作为被拦下的那次重放的结果交回")
 	assert.Contains(t, last.Content, "assert_passed")
 }

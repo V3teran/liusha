@@ -13,8 +13,9 @@ import (
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
 	"github.com/V3teran/liusha/internal/framework/llm"
-	"github.com/V3teran/liusha/internal/framework/llm/llmtest"
 	"github.com/V3teran/liusha/internal/framework/runtime"
+	"github.com/V3teran/liusha/internal/llmtest"
+	"github.com/V3teran/liusha/internal/reasontest"
 	"github.com/V3teran/liusha/internal/registry"
 )
 
@@ -33,19 +34,19 @@ func vetoedAction(t *testing.T, graph *explorationgraph.Store, taskID, note stri
 	return *action, notified.got[0]
 }
 
-// vetoEngine 是带工具与审批规则的执行引擎：模型服务按 replies 依次回复，工具是过门的 echo（过门的
-// 口径同工具链上的审批门）。不配讲述者：配了它模型调用走流式，假服务只应答非流式。
-func vetoEngine(t *testing.T, graph *explorationgraph.Store, taskID string, replies ...llmtest.Reply) (*Engine, *llmtest.Server, *gatedEcho) {
+// vetoEngine 是带工具与审批规则的执行引擎：模型由 model 扮演，工具是过门的 echo（过门的口径同
+// 工具链上的审批门）。配上记录型讲述者：模型调用走生产的流式路径。
+func vetoEngine(t *testing.T, graph *explorationgraph.Store, taskID string, model *llmtest.Model) (*Engine, *gatedEcho, *reasontest.Tap) {
 	t.Helper()
-	srv := llmtest.New(t, replies...)
 	echo := newGatedEcho(graph, taskID)
+	tap := reasontest.New()
 	reg := registry.New()
 	reg.Register(echo)
 	return NewEngine(EngineConfig{
-		Router: srv.Router(), Graph: graph, AgentRunID: testRunID, Charter: "章程", Logger: zerolog.Nop(),
+		Router: model.Router(t), Narrator: tap, Graph: graph, AgentRunID: testRunID, Charter: "章程", Logger: zerolog.Nop(),
 		Registry: NewRegistry(reg), FunctionTools: []string{"*"},
 		ApprovalRules: func(context.Context) ([]approval.Rule, error) { return testRules, nil },
-	}), srv, echo
+	}), echo, tap
 }
 
 // 人连动作一起否决：执行者重新认领后只跑一轮没有工具的收尾——人的决定（含否决）作为被拦下的那次
@@ -59,7 +60,8 @@ func TestVetoedAction_WrapsUpWithoutToolsAndEndsRejected(t *testing.T) {
 	assert.Equal(t, explorationgraph.StateOpen, *action.State, "连动作一起否决，动作同样回到待执行：由执行者交回已查明的事实后收尾")
 	assert.True(t, action.Reviewed(), "人决定过：排在规划者的动作前面被认领")
 
-	engine, srv, echo := vetoEngine(t, graph, taskID, llmtest.Text(outputJSON))
+	model := llmtest.New().Reply(outputJSON)
+	engine, echo, tap := vetoEngine(t, graph, taskID, model)
 	a := NewAgent(AgentConfig{TaskID: taskID, AgentRunID: testRunID, Graph: graph, Executor: engine,
 		EventBus: bus.New(ctx), Logger: zerolog.Nop()})
 	require.NoError(t, a.executeAction(ctx, claimed(t, a, graph, action.ID)))
@@ -77,16 +79,23 @@ func TestVetoedAction_WrapsUpWithoutToolsAndEndsRejected(t *testing.T) {
 	assert.Empty(t, echo.calls, "被拦下的调用不执行")
 
 	// 只调一次模型：系统提示里不列工具，人的决定（含否决）作为被拦下的那次调用的结果交回，终稿即是收尾
-	reqs := srv.Requests()
-	require.Len(t, reqs, 1, "收尾一轮只有一次模型调用")
-	system := reqs[0].Messages[0].Content
+	calls := model.Calls()
+	require.Len(t, calls, 1, "收尾一轮只有一次模型调用")
+	system := calls[0].Messages[0].Content
 	assert.Contains(t, system, "（无可用工具）", "这一轮不装配工具")
 	assert.NotContains(t, system, "- echo:", "工具清单里没有本来可用的工具")
 	assert.NotContains(t, system, "<approval_rules>", "没有工具就没有要过门的调用，规则块不拼")
-	last := reqs[0].Messages[len(reqs[0].Messages)-1]
+	last := calls[0].Messages[len(calls[0].Messages)-1]
 	assert.Equal(t, llm.RoleTool, last.Role)
 	assert.Equal(t, "人驳回了这一调用（H1「写操作」），理由：这个数据不许动。这一调用没有执行。"+
 		"人同时否决了这个动作：余下的步骤不再做，这次运行没有提供工具。", last.Content)
+
+	// 流式路径上讲述者拿到了什么：终稿逐片到达、拼起来是全文；这一轮只有终稿、没有带工具的步
+	assert.Len(t, tap.TextDeltas(), 3, "假模型分三片发出的正文逐片交给讲述者")
+	assert.Equal(t, outputJSON, tap.Text())
+	assert.Empty(t, tap.Steps(), "收尾一轮没有调工具的步")
+	require.Len(t, tap.Rounds(), 1)
+	assert.Equal(t, "动作被人否决，交回已经查明的事实 · 1 条观察\n\n登录成功并建立了会话", tap.Rounds()[0].Summary)
 
 	// 决定至多续跑一次：收尾之后动作已结束，审批记着人连动作一起否决了它
 	all, err := graph.TaskApprovals(ctx, taskID)
@@ -102,8 +111,8 @@ func TestVetoedAction_EndsRejectedEvenIfWrapUpFails(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
 	const taskID = "t-veto-fail"
 	action, _ := vetoedAction(t, graph, taskID, "不要做这个动作")
-	// 假服务只备了一个回复：终稿被截断之后运行时请模型重述，之后的请求都是 500，收尾一轮以错误收场
-	engine, _, _ := vetoEngine(t, graph, taskID, llmtest.Text(""))
+	// 模型只备了一个回复（空终稿）：运行时请模型重述，之后的请求都是 500，收尾一轮以错误收场
+	engine, _, _ := vetoEngine(t, graph, taskID, llmtest.New().Reply(""))
 	a := NewAgent(AgentConfig{TaskID: taskID, AgentRunID: testRunID, Graph: graph, Executor: engine,
 		EventBus: bus.New(context.Background()), Logger: zerolog.Nop()})
 	require.NoError(t, a.executeAction(context.Background(), claimed(t, a, graph, action.ID)))
@@ -133,15 +142,17 @@ func TestVetoedAction_InterruptedWrapUpEndsRejectedWithoutRunning(t *testing.T) 
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	// 假服务一个回复都不备：调了模型就会以 500 失败，这里根本不该调
-	engine, srv, _ := vetoEngine(t, graph, taskID)
+	// 模型一个回复都不备：调了模型就会以 500 失败，这里根本不该调
+	model := llmtest.New()
+	engine, _, tap := vetoEngine(t, graph, taskID, model)
 	holdAction(t, graph, taskID, "act-1")
 	held, err := graph.GetNode(ctx, "act-1")
 	require.NoError(t, err)
 	outcome, err := engine.Execute(ctx, *held)
 	require.NoError(t, err)
 	assert.Equal(t, OutcomeRejected, outcome)
-	assert.Empty(t, srv.Requests(), "不再跑收尾一轮")
+	assert.Empty(t, model.Calls(), "不再跑收尾一轮")
+	assert.Empty(t, tap.Rounds())
 
 	got := mustNode(t, graph, "act-1")
 	assert.Equal(t, explorationgraph.StateRejected, *got.State)
