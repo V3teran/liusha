@@ -30,7 +30,7 @@ func mkAssignment(t *testing.T, s *Store, ctx context.Context) Assignment {
 
 func TestCreateAndGetByID(t *testing.T) {
 	asg, _ := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	a := mkAssignment(t, asg, ctx)
 	got, err := asg.GetByID(ctx, a.ID)
@@ -47,7 +47,7 @@ func TestCreateAndGetByID(t *testing.T) {
 
 func TestDeriveStatus(t *testing.T) {
 	asgs, tasks := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	a := mkAssignment(t, asgs, ctx)
 
@@ -80,7 +80,7 @@ func TestDeriveStatus(t *testing.T) {
 
 func TestSourceValidation(t *testing.T) {
 	asg, _ := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if _, err := asg.Create(ctx, NewParams{Source: "bogus", Title: "x"}); err == nil {
 		t.Fatal("非法 source 应报错")

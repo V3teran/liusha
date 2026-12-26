@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ const migration0218 uint = 218
 
 // 迁移 0218：节点的任务归属只在 task_id 列一份，元数据里重复的 task_id 删除。
 func TestMigration0218_DropMetadataTaskID(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0218)
 	assignment := SeedAssignment(t, pool)
 	var taskID, nodeID string

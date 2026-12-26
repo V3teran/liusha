@@ -14,7 +14,7 @@ import (
 
 // 场景块拼在评估者系统提示词末尾，约束块与审批规则块依次在后；都没有时不加。
 func TestJudgeSystemPrompt_AppendsScenarioConstraintsAndRules(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	prompt := func(j *RouterJudge) string {
 		t.Helper()
 		got, err := j.systemPrompt(ctx)

@@ -25,10 +25,7 @@ func (prefixDecrypter) Decrypt(sealed []byte) (string, error) {
 
 // 迁移出厂接入三个不要密钥的网页搜索并启用：没配任何密钥也能检索网页；代码检索没有出厂接入。
 func TestStoreShippedServices(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	s := NewStore(pool)
@@ -45,10 +42,7 @@ func TestStoreShippedServices(t *testing.T) {
 // 重排必须恰好列出全部服务、按检索对象的启用判定与装配时的密钥解密；库表 CHECK 与 Protocols
 // 一一对应。各阶段依次作用在同一份库上：后面的阶段改的是新建阶段建出的那些行。
 func TestStorePostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	if _, err := pool.Exec(ctx, "DELETE FROM search_service"); err != nil {
@@ -70,6 +64,7 @@ func TestStorePostgres(t *testing.T) {
 // checkCreateEveryProtocol：库表 CHECK 与 Protocols 一致——每个协议都能落库，不在其中的被拒；
 // 新建依次排在最后。返回按新建先后的编号与按协议索引的编号。
 func checkCreateEveryProtocol(ctx context.Context, t *testing.T, s *Store) (ids []string, byProtocol map[Protocol]string) {
+	t.Helper()
 	byProtocol = map[Protocol]string{}
 	for _, spec := range Protocols() {
 		r, err := s.Create(ctx, Params{Protocol: spec.Protocol, Endpoint: "https://x.test/search", Enabled: true,
@@ -93,6 +88,7 @@ func checkCreateEveryProtocol(ctx context.Context, t *testing.T, s *Store) (ids 
 // checkUpdateKeyAndProxy：修改时不重填密钥即保留；清除后为空；代理随修改落库；改不存在的
 // ErrNotFound。
 func checkUpdateKeyAndProxy(ctx context.Context, t *testing.T, s *Store, searx string) {
+	t.Helper()
 	r, err := s.Update(ctx, searx, Params{Protocol: ProtocolSearXNG, Endpoint: "http://127.0.0.1:8888/search", Proxy: "socks5://127.0.0.1:1080", Enabled: true, KeepExistingKey: true})
 	if err != nil || string(r.EncryptedAPIKey) != "sealed:k-searxng_search" || r.APIKeyLast4 != "last" || r.Proxy != "socks5://127.0.0.1:1080" {
 		t.Fatalf("保留密钥、写入代理：%+v %v", r, err)
@@ -108,6 +104,7 @@ func checkUpdateKeyAndProxy(ctx context.Context, t *testing.T, s *Store, searx s
 
 // checkReorder：重排恰好列出全部服务才行（少列、重复都 ErrOrderMismatch）；倒过来排之后按新顺序读回。
 func checkReorder(ctx context.Context, t *testing.T, s *Store, ids []string) {
+	t.Helper()
 	if err := s.Reorder(ctx, ids[:2]); !errors.Is(err, ErrOrderMismatch) {
 		t.Fatalf("少列应 ErrOrderMismatch，得 %v", err)
 	}
@@ -130,6 +127,7 @@ func checkReorder(ctx context.Context, t *testing.T, s *Store, ids []string) {
 // checkServicesAssembly：装配只取检索这种对象的、启用的，按顺序，解开密钥；解不开的跳过并报出。
 // 某种检索对象的服务都停用了，按它判为未接入（别的对象的不算）。
 func checkServicesAssembly(ctx context.Context, t *testing.T, pool *pgxpool.Pool, s *Store, byProtocol map[Protocol]string) {
+	t.Helper()
 	if _, err := s.Update(ctx, byProtocol[ProtocolTavily], Params{Protocol: ProtocolTavily, Endpoint: "https://api.tavily.com/search", Enabled: false, KeepExistingKey: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +163,7 @@ func checkServicesAssembly(ctx context.Context, t *testing.T, pool *pgxpool.Pool
 
 // checkDeleteAll：删除返回被删的那一行；重复删除 ErrNotFound。
 func checkDeleteAll(ctx context.Context, t *testing.T, s *Store, ids []string) {
+	t.Helper()
 	for _, id := range ids {
 		deleted, err := s.Delete(ctx, id)
 		if err != nil {

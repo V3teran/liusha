@@ -53,7 +53,7 @@ func newTestTraffic(t *testing.T, batchSize int) (*Traffic, *miniredis.Miniredis
 func seedProxyTraffic(t *testing.T, tr *Traffic, host string, n int) {
 	t.Helper()
 	for range n {
-		if _, err := tr.proxyStore.Append(context.Background(), traffic.ProxyTraffic{
+		if _, err := tr.proxyStore.Append(t.Context(), traffic.ProxyTraffic{
 			Host: host, Method: "GET", URL: "http://" + host + "/", Path: "/", StatusCode: 200,
 		}); err != nil {
 			t.Fatalf("append proxy_traffic: %v", err)
@@ -66,7 +66,7 @@ func seedProxyTraffic(t *testing.T, tr *Traffic, host string, n int) {
 func TestSpawnProxyTask_ReopensWindowForBacklog(t *testing.T) {
 	const host = "backlog.example.com"
 	tr, mr, _ := newTestTraffic(t, 3)
-	ctx := context.Background()
+	ctx := t.Context()
 	seedProxyTraffic(t, tr, host, 5)
 
 	if won, err := tr.agg.claimAndReset(ctx, host); err != nil || !won {
@@ -96,7 +96,7 @@ func TestSpawnProxyTask_ReopensWindowForBacklog(t *testing.T) {
 func TestSpawnProxyTask_NoReopenWhenBatchDrainsHost(t *testing.T) {
 	const host = "exact.example.com"
 	tr, mr, _ := newTestTraffic(t, 3)
-	ctx := context.Background()
+	ctx := t.Context()
 	seedProxyTraffic(t, tr, host, 3)
 
 	if won, err := tr.agg.claimAndReset(ctx, host); err != nil || !won {
@@ -136,7 +136,7 @@ func TestSpawnProxyTask_AppendsDispatchedNode(t *testing.T) {
 	tr.conversations = convs
 	pub := &recordingPublisher{}
 	tr.publisher = pub
-	ctx := context.Background()
+	ctx := t.Context()
 	seedProxyTraffic(t, tr, host, 2)
 
 	if won, err := tr.agg.claimAndReset(ctx, host); err != nil || !won {
@@ -171,7 +171,7 @@ func TestSpawnProxyTask_AuditsCreatedTask(t *testing.T) {
 	const host = "audited.example.com"
 	tr, _, pool := newTestTraffic(t, 3)
 	tr.audit = audit.NewStore(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 	rows := func() []audit.Event {
 		t.Helper()
 		rs, err := pool.Query(ctx, `SELECT actor, action, target_kind, target_id, metadata FROM audit_log ORDER BY id`)

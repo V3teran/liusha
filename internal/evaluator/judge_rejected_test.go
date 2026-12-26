@@ -25,7 +25,7 @@ func TestRouterJudge_SystemPromptListsRejectedOperations(t *testing.T) {
 		Operations: []registry.Operation{{Tool: "http_request", Fields: map[string]string{"method": "POST", "url": "http://127.0.0.1/x"}}},
 	}
 	with := func(src approval.HistorySource) string {
-		prompt, err := NewRouterJudge(model.Router(t), zerolog.Nop()).WithCharter("章程").WithApprovals(src).systemPrompt(context.Background())
+		prompt, err := NewRouterJudge(model.Router(t), zerolog.Nop()).WithCharter("章程").WithApprovals(src).systemPrompt(t.Context())
 		require.NoError(t, err)
 		return prompt
 	}
@@ -39,6 +39,6 @@ func TestRouterJudge_SystemPromptListsRejectedOperations(t *testing.T) {
 
 	_, err := NewRouterJudge(model.Router(t), zerolog.Nop()).WithCharter("章程").
 		WithApprovals(func(context.Context) ([]approval.Request, error) { return nil, errors.New("库不可用") }).
-		systemPrompt(context.Background())
+		systemPrompt(t.Context())
 	assert.ErrorIs(t, err, ErrContextUnavailable, "读不到人的决定：不在不知道人说了什么的情况下取证")
 }

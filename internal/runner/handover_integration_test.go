@@ -42,7 +42,7 @@ func (q *recordingQueue) enqueued() []string {
 // 收敛之后依据作废（目标被改写、又有了待执行动作）：任务保持进行中，收尾当场交接下一轮，
 // 不等运行恢复器巡检；暂停中的任务不交接，等用户继续。
 func TestStaleConvergence_HandsOverNextRun(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)

@@ -33,7 +33,7 @@ func mkAssignment(t *testing.T, s *assignment.Store, ctx context.Context) string
 
 func TestCreateAndSummary(t *testing.T) {
 	tasks, assignments := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	asg := mkAssignment(t, assignments, ctx)
 	for _, brief := range []string{"对 http://a.example.com 做存活探测", "对 http://b.example.com 做存活探测"} {
@@ -91,7 +91,7 @@ func TestCreateAndSummary(t *testing.T) {
 
 func TestStatusTransitions(t *testing.T) {
 	tasks, assignments := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	asg := mkAssignment(t, assignments, ctx)
 	tk, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: "对 http://c.example.com 做存活探测"})
@@ -116,7 +116,7 @@ func TestStatusTransitions(t *testing.T) {
 
 func TestListFilteredSearchAndSource(t *testing.T) {
 	tasks, assignments := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	asg := mkAssignment(t, assignments, ctx)
 	if _, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: "分析 10.0.0.1 的代理流量"}); err != nil {
@@ -156,7 +156,7 @@ func TestListFilteredSearchAndSource(t *testing.T) {
 func TestSummaryScheduleLink(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	tasks, assignments := NewStore(pool), assignment.NewStore(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	var scheduleID string
 	if err := pool.QueryRow(ctx,
@@ -208,7 +208,7 @@ func TestSummaryScheduleLink(t *testing.T) {
 // 同一批次的任务显示同一个批次名（批次名写入时确定，不按行推导）。
 func TestListFilteredSearchByBatchTitle(t *testing.T) {
 	tasks, assignments := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	asg, err := assignments.Create(ctx, assignment.NewParams{Source: assignment.SourceDirect, Title: "夜间复扫"})
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +239,7 @@ func TestListFilteredSearchByBatchTitle(t *testing.T) {
 // 序号与总数仍按整个批次计，不受筛选影响（筛掉兄弟任务后也不会显示成 [1/1]）。
 func TestListFilteredScope(t *testing.T) {
 	tasks, assignments := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	asg := mkAssignment(t, assignments, ctx)
 	first, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: "扫描 http://a.test"})
 	if err != nil {
@@ -289,7 +289,7 @@ func TestListFilteredScope(t *testing.T) {
 // 搜索词里的 % _ 按字面匹配：搜「user_id」不应命中「userXid」。
 func TestListFilteredSearchIsLiteral(t *testing.T) {
 	tasks, assignments := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	asg := mkAssignment(t, assignments, ctx)
 	for _, goal := range []string{"测试 user_id 参数", "测试 userXid 参数", "折扣 100% 的接口"} {
 		if _, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: goal}); err != nil {
@@ -310,7 +310,7 @@ func TestListFilteredSearchIsLiteral(t *testing.T) {
 // 工作空间目录的显示名：批次取批次名，任务取目标；查不到的 ID 不出现。
 func TestDirectoryLabels(t *testing.T) {
 	tasks, assignments := newStores(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	titled, err := assignments.Create(ctx, assignment.NewParams{Source: assignment.SourceDirect, Title: "夜间复扫"})
 	if err != nil {
 		t.Fatal(err)
@@ -340,7 +340,7 @@ func TestDirectoryLabels(t *testing.T) {
 func TestSummaryFindingsBySeverity(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	tasks, assignments := NewStore(pool), assignment.NewStore(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 	asg := mkAssignment(t, assignments, ctx)
 	withFindings, err := tasks.Create(ctx, NewParams{Sandbox: "main", AssignmentID: asg, Goal: "有发现的目标"})
 	if err != nil {

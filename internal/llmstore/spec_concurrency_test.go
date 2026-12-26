@@ -1,7 +1,6 @@
 package llmstore
 
 import (
-	"context"
 	"testing"
 
 	"github.com/V3teran/liusha/internal/llmconfig"
@@ -39,7 +38,7 @@ func TestGetProviderSpec_CarriesDeclaredConcurrency(t *testing.T) {
 	}}}
 	a := newLLMTestStore(t, f).AsRouterStore(plainCipher{})
 
-	spec, err := a.GetProviderSpec(context.Background(), "solo")
+	spec, err := a.GetProviderSpec(t.Context(), "solo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +59,7 @@ func TestGetProviderSpec_ConcurrencyIsMinWithinAccount(t *testing.T) {
 		{Code: "elsewhere", Enabled: true, BaseURL: "https://other.example/v1", EncryptedAPIKey: sealed("same"), Concurrency: 1},
 	}}
 	a := newLLMTestStore(t, f).AsRouterStore(plainCipher{})
-	ctx := context.Background()
+	ctx := t.Context()
 
 	for code, want := range map[string]int{"generous": 2, "strict": 2, "other": 1, "elsewhere": 1} {
 		spec, err := a.GetProviderSpec(ctx, code)
@@ -81,7 +80,7 @@ func TestGetProviderSpec_UnlimitedDoesNotWinMinimum(t *testing.T) {
 		{Code: "limited", Enabled: true, BaseURL: "https://gw.example/v1", EncryptedAPIKey: sealed("same"), Concurrency: 3},
 	}}
 	a := newLLMTestStore(t, f).AsRouterStore(plainCipher{})
-	ctx := context.Background()
+	ctx := t.Context()
 
 	for _, code := range []string{"unlimited", "limited"} {
 		spec, err := a.GetProviderSpec(ctx, code)
@@ -113,7 +112,7 @@ func TestGetProviderSpec_BrokenPeerKeyFallsBackToOwnLimit(t *testing.T) {
 		{Code: "mine", Enabled: true, BaseURL: "https://gw.example/v1", EncryptedAPIKey: sealed("same"), Concurrency: 5},
 		{Code: "rot", Enabled: true, BaseURL: "https://gw.example/v1", EncryptedAPIKey: []byte("别的密钥加密的"), Concurrency: 1},
 	}}
-	spec, err := newLLMTestStore(t, f).AsRouterStore(plainCipher{}).GetProviderSpec(context.Background(), "mine")
+	spec, err := newLLMTestStore(t, f).AsRouterStore(plainCipher{}).GetProviderSpec(t.Context(), "mine")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,12 +131,12 @@ func TestSameAccount_ListsSameAccountPeersOnly(t *testing.T) {
 	}}
 	s := newLLMTestStore(t, f)
 
-	got := s.Accounts(plainCipher{}).SameAccount(context.Background(), "self")
+	got := s.Accounts(plainCipher{}).SameAccount(t.Context(), "self")
 	if len(got) != 1 || got[0].Code != "twin" {
 		t.Fatalf("只应列出同账号的 twin，得 %+v", got)
 	}
 	// 没有解密器就认不出账号：不提示，也不报错
-	if got := s.Accounts(nil).SameAccount(context.Background(), "self"); len(got) != 0 {
+	if got := s.Accounts(nil).SameAccount(t.Context(), "self"); len(got) != 0 {
 		t.Fatalf("没有解密器时不该认出任何同账号行，得 %+v", got)
 	}
 }
@@ -151,14 +150,14 @@ func TestGetProviderSpec_DisabledPeerDoesNotConstrain(t *testing.T) {
 	}}
 	s := newLLMTestStore(t, f)
 
-	spec, err := s.AsRouterStore(plainCipher{}).GetProviderSpec(context.Background(), "active")
+	spec, err := s.AsRouterStore(plainCipher{}).GetProviderSpec(t.Context(), "active")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if spec.Concurrency != 4 {
 		t.Fatalf("停用行的声明不该约束在用的行，得 %d", spec.Concurrency)
 	}
-	if peers := s.Accounts(plainCipher{}).SameAccount(context.Background(), "active"); len(peers) != 0 {
+	if peers := s.Accounts(plainCipher{}).SameAccount(t.Context(), "active"); len(peers) != 0 {
 		t.Fatalf("停用的同账号行不该出现在提示里，得 %+v", peers)
 	}
 }

@@ -1,7 +1,6 @@
 package reasontest
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,7 +11,7 @@ import (
 
 func TestTapRecordsEverythingHandedToIt(t *testing.T) {
 	tap := New()
-	ctx := context.Background()
+	ctx := t.Context()
 	tap.TextDelta(ctx, "先")
 	tap.ThinkingDelta(ctx, "想")
 	tap.TextDelta(ctx, "生")

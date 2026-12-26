@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -20,7 +19,7 @@ func TestLoopDetectionMiddleware_SameToolDifferentArgsIsNotALoop(t *testing.T) {
 		calls = append(calls, callSig("http_request", `{"url":"http://host/item/`+string(rune('a'+i))+`"}`))
 	}
 
-	signal, err := m.AfterIteration(context.Background(), &IterationState{
+	signal, err := m.AfterIteration(t.Context(), &IterationState{
 		Iteration:       20,
 		RecentToolCalls: calls,
 	})
@@ -48,7 +47,7 @@ func TestLoopDetectionMiddleware_SameToolAndArgsRepeatsTriggersStop(t *testing.T
 		},
 	}
 
-	signal, err := m.AfterIteration(context.Background(), state)
+	signal, err := m.AfterIteration(t.Context(), state)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -73,7 +72,7 @@ func TestLoopDetectionMiddleware_ChineseThoughtSimilarity(t *testing.T) {
 			"目标页面返回了空响应，我再试一次同一个参数看有没有变化",
 		},
 	}
-	signal, err := m.AfterIteration(context.Background(), repeating)
+	signal, err := m.AfterIteration(t.Context(), repeating)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -90,7 +89,7 @@ func TestLoopDetectionMiddleware_ChineseThoughtSimilarity(t *testing.T) {
 			"对照请求和验证请求差异明显，整理可复现配方并提交主张。",
 		},
 	}
-	signal, err = m.AfterIteration(context.Background(), varied)
+	signal, err = m.AfterIteration(t.Context(), varied)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -103,7 +102,7 @@ func TestLoopDetectionMiddleware_ChineseThoughtSimilarity(t *testing.T) {
 		Iteration:      4,
 		RecentThoughts: []string{"继续测试", "继续测试", "继续测试", "继续测试"},
 	}
-	signal, err = m.AfterIteration(context.Background(), shortFillers)
+	signal, err = m.AfterIteration(t.Context(), shortFillers)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -160,7 +159,7 @@ func TestBuildIterationState_ChronologicalAndThinkingFallback(t *testing.T) {
 func TestMiddlewareChain(t *testing.T) {
 	chain := NewMiddlewareChain(NewLoopDetectionMiddleware(3, 5))
 	sig := callSig("tool_a", `{"k":"v"}`)
-	signal, err := chain.AfterIteration(context.Background(), &IterationState{
+	signal, err := chain.AfterIteration(t.Context(), &IterationState{
 		Iteration:       3,
 		RecentToolCalls: []ToolCallSignature{sig, sig, sig},
 	})

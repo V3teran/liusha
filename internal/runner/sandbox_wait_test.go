@@ -30,7 +30,7 @@ var errRefused = errors.New("dial tcp: connection refused")
 // 沙盒短暂不可达（启动中、重启中）在等待上限内恢复：任务照常开始。
 func TestAwaitInventory_RidesOutBriefOutage(t *testing.T) {
 	stub := &inventoryStub{errs: []error{errRefused, &sandbox.StatusError{Code: http.StatusBadGateway}}}
-	inv, err := awaitInventory(context.Background(), stub, time.Minute, time.Millisecond)
+	inv, err := awaitInventory(t.Context(), stub, time.Minute, time.Millisecond)
 	if err != nil {
 		t.Fatalf("沙盒恢复后应拿到安装状态，got %v", err)
 	}
@@ -46,7 +46,7 @@ func TestAwaitInventory_GivesUpAfterWait(t *testing.T) {
 		stub.errs[i] = errRefused
 	}
 	begin := time.Now()
-	_, err := awaitInventory(context.Background(), stub, 50*time.Millisecond, time.Millisecond)
+	_, err := awaitInventory(t.Context(), stub, 50*time.Millisecond, time.Millisecond)
 	if !sandbox.Unavailable(err) {
 		t.Fatalf("应返回不可达错误，got %v", err)
 	}
@@ -61,7 +61,7 @@ func TestAwaitInventory_GivesUpAfterWait(t *testing.T) {
 // 沙盒拒绝请求（4xx，配置问题不会自愈）：不等待，立即返回。
 func TestAwaitInventory_RejectionIsNotRetried(t *testing.T) {
 	stub := &inventoryStub{errs: []error{&sandbox.StatusError{Code: http.StatusUnauthorized}}}
-	_, err := awaitInventory(context.Background(), stub, time.Minute, time.Millisecond)
+	_, err := awaitInventory(t.Context(), stub, time.Minute, time.Millisecond)
 	if err == nil || sandbox.Unavailable(err) || stub.calls != 1 {
 		t.Fatalf("err=%v calls=%d", err, stub.calls)
 	}
@@ -73,7 +73,7 @@ func TestAwaitInventory_StopsOnShutdown(t *testing.T) {
 	for i := range stub.errs {
 		stub.errs[i] = errRefused
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(20*time.Millisecond, cancel)
 	begin := time.Now()
 	_, err := awaitInventory(ctx, stub, time.Minute, 10*time.Millisecond)

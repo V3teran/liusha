@@ -90,7 +90,7 @@ func newLLMTestStore(t *testing.T, f *fakeLLM) *Store {
 
 // TestListProviders_CachedAndInvalidated 验证：ListProviders 走缓存（二读不打底层），provider 写后失效。
 func TestListProviders_CachedAndInvalidated(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := &fakeLLM{providers: []llmconfig.Provider{{Code: "glm", Enabled: true}}}
 	s := newLLMTestStore(t, f)
 
@@ -123,7 +123,7 @@ func TestListProviders_CachedAndInvalidated(t *testing.T) {
 
 // TestListProviders_EnabledFlagSeparateKeys 验证：onlyEnabled 分两键，互不串味。
 func TestListProviders_EnabledFlagSeparateKeys(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := &fakeLLM{providers: []llmconfig.Provider{{Code: "glm", Enabled: true}}}
 	s := newLLMTestStore(t, f)
 
@@ -144,7 +144,7 @@ func TestListProviders_EnabledFlagSeparateKeys(t *testing.T) {
 
 // TestListPoolMembers_CachedAndInvalidated 验证：池成员读走缓存，池写后失效（含池快照哨兵）。
 func TestListPoolMembers_CachedAndInvalidated(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := &fakeLLM{poolMembers: []llmconfig.PoolMember{{Role: "planner", ProviderCode: "glm", Tier: 1}}}
 	s := newLLMTestStore(t, f)
 
@@ -178,7 +178,7 @@ func TestListPoolMembers_CachedAndInvalidated(t *testing.T) {
 // TestPools_SnapshotFromMembersAndProviders 验证池快照：成员带上 provider 行的事实
 // （启用、有无密钥、上下文窗口、并发上限），这是「选成员不解密密钥」的前提。
 func TestPools_SnapshotFromMembersAndProviders(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := &fakeLLM{
 		providers: []llmconfig.Provider{
 			{Code: "a", Enabled: true, EncryptedAPIKey: []byte{1}, ContextWindow: 128000, Concurrency: 4},
@@ -221,7 +221,7 @@ func TestPools_SnapshotFromMembersAndProviders(t *testing.T) {
 func TestRetrievalModel_CachedAndInvalidated(t *testing.T) {
 	f := &fakeLLM{}
 	st := newLLMTestStore(t, f)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if _, err := st.RetrievalModel(ctx); err != nil {
 		t.Fatal(err)

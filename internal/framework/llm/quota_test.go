@@ -65,7 +65,7 @@ func requireQueued(t *testing.T, i *testInflight, account string, n int) {
 func requirePermit(t *testing.T, i *testInflight, account string) func() {
 	t.Helper()
 	synctest.Wait()
-	release, err := i.acquire(context.Background(), account, false)
+	release, err := i.acquire(t.Context(), account, false)
 	if err != nil {
 		t.Fatalf("名额应当拿得到：%v", err)
 	}
@@ -117,7 +117,7 @@ func TestInflight_Unlimited(t *testing.T) {
 	i := quota(0)
 	var releases []func()
 	for k := 0; k < 16; k++ {
-		release, err := i.acquire(context.Background(), testAccount, false)
+		release, err := i.acquire(t.Context(), testAccount, false)
 		if err != nil {
 			t.Fatalf("不限名额时不应失败：%v", err)
 		}
@@ -176,7 +176,7 @@ func TestInflight_CapsConcurrentRequests(t *testing.T) {
 func TestInflight_IsPerAccount(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		i := quota(1)
-		releaseA, err := i.acquire(context.Background(), "account-a", false)
+		releaseA, err := i.acquire(context.Background(), "account-a", false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +184,7 @@ func TestInflight_IsPerAccount(t *testing.T) {
 
 		_, err = i.acquire(giveUpCtx(), "account-a", false)
 		assertBusy(t, err)
-		releaseB, err := i.acquire(context.Background(), "account-b", false)
+		releaseB, err := i.acquire(context.Background(), "account-b", false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		if err != nil {
 			t.Fatalf("别的账户满了不应约束这个账户：%v", err)
 		}
@@ -196,7 +196,7 @@ func TestInflight_IsPerAccount(t *testing.T) {
 func TestInflight_FirstComeFirstServed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		i := quota(1)
-		hold, _ := i.acquire(context.Background(), testAccount, false)
+		hold, _ := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 
 		var order []string
 		for n, name := range []string{"first", "second", "third"} {
@@ -226,11 +226,11 @@ func TestInflight_FirstComeFirstServed(t *testing.T) {
 func TestInflight_GivesUpAfterMaxWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		i := quota(1)
-		hold, _ := i.acquire(context.Background(), testAccount, false)
+		hold, _ := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		defer hold()
 
 		start := time.Now()
-		_, err := i.acquire(context.Background(), testAccount, false)
+		_, err := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		assertBusy(t, err)
 		if waited := time.Since(start); waited != inflightWaitMax {
 			t.Fatalf("应恰好排队一分钟（%v）再放弃，实际等了 %v", inflightWaitMax, waited)
@@ -240,7 +240,7 @@ func TestInflight_GivesUpAfterMaxWait(t *testing.T) {
 		}
 
 		hold()
-		release, err := i.acquire(context.Background(), testAccount, false)
+		release, err := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		if err != nil {
 			t.Fatalf("持有者归还后名额应当拿得到：%v", err)
 		}
@@ -277,10 +277,10 @@ func TestInflight_ExhaustedBudgetIsReportedAsCallers(t *testing.T) {
 		want error
 	}{
 		{"截止时间已过", func() (context.Context, context.CancelFunc) {
-			return context.WithTimeout(context.Background(), -time.Second)
+			return context.WithTimeout(context.Background(), -time.Second) //nolint:usetesting // 在假时钟气泡里调用
 		}, context.DeadlineExceeded},
 		{"已被取消", func() (context.Context, context.CancelFunc) {
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // 在假时钟气泡里调用
 			cancel()
 			return ctx, func() {}
 		}, context.Canceled},
@@ -295,7 +295,7 @@ func TestInflight_ExhaustedBudgetIsReportedAsCallers(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					i := quota(1) // 没有截止时间时排队上限是一分钟：挡住它的只能是对调用方错误的如实交还
 					if full {
-						hold, _ := i.acquire(context.Background(), testAccount, false)
+						hold, _ := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 						defer hold()
 					}
 					ctx, cancel := tc.ctx()
@@ -324,8 +324,8 @@ func TestInflight_ExhaustedBudgetIsReportedAsCallers(t *testing.T) {
 // 排队至多用掉本次调用剩余预算的一半：另一半留给请求本身。
 func TestInflight_WaitsAtMostHalfTheCallBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		i := quota(1) // 没有截止时间时的上限是一分钟：这里只有预算的一半能约束它
-		hold, _ := i.acquire(context.Background(), testAccount, false)
+		i := quota(1)                                                  // 没有截止时间时的上限是一分钟：这里只有预算的一半能约束它
+		hold, _ := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		defer hold()
 		ctx, cancel := withBudget(100 * time.Millisecond)
 		defer cancel()
@@ -342,11 +342,11 @@ func TestInflight_WaitsAtMostHalfTheCallBudget(t *testing.T) {
 // 排队中调用方取消：立即以取消返回，名额不多不少。
 func TestInflight_CancelWhileWaiting(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		i := quota(1) // 没有截止时间时排队上限是一分钟：只有取消能让它返回
-		hold, _ := i.acquire(context.Background(), testAccount, false)
+		i := quota(1)                                                  // 没有截止时间时排队上限是一分钟：只有取消能让它返回
+		hold, _ := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		defer hold()
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		done := make(chan error, 1)
 		go func() { _, err := i.acquire(ctx, testAccount, false); done <- err }()
 		requireQueued(t, i, testAccount, 1)
@@ -364,11 +364,11 @@ func TestInflight_CancelWhileWaiting(t *testing.T) {
 func TestInflight_ReleaserReturnsOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		i := quota(1)
-		release, _ := i.acquire(context.Background(), testAccount, false)
+		release, _ := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		release()
 		release()
 
-		hold, _ := i.acquire(context.Background(), testAccount, false)
+		hold, _ := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		defer hold()
 		_, err := i.acquire(giveUpCtx(), testAccount, false)
 		assertBusy(t, err)
@@ -394,7 +394,7 @@ func enqueueWaiter(t *testing.T, i *testInflight, account string) *inflightWaite
 // 放弃发生在放行之前：等待者从队列里撤出，名额不多不少。
 func TestInflight_GiveUpBeforeGrantWithdraws(t *testing.T) {
 	i := quota(1)
-	hold, _ := i.acquire(context.Background(), testAccount, false)
+	hold, _ := i.acquire(t.Context(), testAccount, false)
 	defer hold()
 	w := enqueueWaiter(t, i, testAccount)
 
@@ -413,7 +413,7 @@ func TestInflight_GiveUpBeforeGrantWithdraws(t *testing.T) {
 func TestInflight_GiveUpAfterGrantHandsBackPermit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		i := quota(1)
-		hold, _ := i.acquire(context.Background(), testAccount, false)
+		hold, _ := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		w := enqueueWaiter(t, i, testAccount)
 		hold() // 名额直接转给等待者
 		<-w.granted
@@ -427,7 +427,7 @@ func TestInflight_GiveUpAfterGrantHandsBackPermit(t *testing.T) {
 		_, err = i.acquire(giveUpCtx(), testAccount, false)
 		assertBusy(t, err)
 		release()
-		probe, err := i.acquire(context.Background(), testAccount, false)
+		probe, err := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		if err != nil {
 			t.Fatalf("归还后名额应当拿得到：%v", err)
 		}
@@ -441,7 +441,7 @@ func TestInflight_NoPermitLostWhenGiveUpRacesWithGrant(t *testing.T) {
 	i := &testInflight{inflight: newInflight(), limit: 1}
 	i.maxWait = 2 * time.Millisecond
 	for round := 0; round < 400; round++ {
-		hold, _ := i.acquire(context.Background(), testAccount, false)
+		hold, _ := i.acquire(t.Context(), testAccount, false)
 		done := make(chan func(), 1)
 		go func() {
 			ctx, cancel := canQueue()
@@ -458,7 +458,7 @@ func TestInflight_NoPermitLostWhenGiveUpRacesWithGrant(t *testing.T) {
 		if r := <-done; r != nil {
 			r()
 		}
-		probe, err := i.acquire(context.Background(), testAccount, false)
+		probe, err := i.acquire(t.Context(), testAccount, false)
 		if err != nil {
 			t.Fatalf("第 %d 轮后名额丢失：%v", round, err)
 		}
@@ -477,7 +477,7 @@ func inflightFor(inner Provider, i *testInflight) Provider {
 func TestInflightBusyEndsCallWithoutSending(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		i := quota(1)
-		hold, _ := i.acquire(context.Background(), testAccount, false)
+		hold, _ := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		defer hold()
 		inner := &scriptedProvider{outcomes: []error{nil}}
 		p := inflightFor(inner, i)
@@ -691,7 +691,7 @@ func requireGranted(t *testing.T, w *inflightWaiter, who string) {
 // 优先的调用排在普通调用之前：普通的先到也让位。
 func TestInflight_PriorityJumpsAheadOfOrdinaryWaiters(t *testing.T) {
 	i := quota(1)
-	hold, _ := i.acquire(context.Background(), testAccount, false)
+	hold, _ := i.acquire(t.Context(), testAccount, false)
 	enqueueWaiter(t, i, testAccount) // 普通的先到
 	enqueueWaiter(t, i, testAccount)
 	urgent := enqueuePriorityWaiter(t, i, testAccount)
@@ -706,8 +706,8 @@ func TestInflight_PriorityJumpsAheadOfOrdinaryWaiters(t *testing.T) {
 // 优先的调用之间同样先来先得。
 func TestInflight_PriorityWaitersAreFirstComeFirstServed(t *testing.T) {
 	i := quota(2)
-	holdA, _ := i.acquire(context.Background(), testAccount, false)
-	holdB, _ := i.acquire(context.Background(), testAccount, false)
+	holdA, _ := i.acquire(t.Context(), testAccount, false)
+	holdB, _ := i.acquire(t.Context(), testAccount, false)
 	first := enqueuePriorityWaiter(t, i, testAccount)
 	second := enqueuePriorityWaiter(t, i, testAccount)
 
@@ -725,7 +725,7 @@ func TestInflight_PriorityWaitersAreFirstComeFirstServed(t *testing.T) {
 // 优先的调用放弃时从优先队列撤出，不影响排队的普通调用。
 func TestInflight_PriorityGivesUpCleanly(t *testing.T) {
 	i := quota(1)
-	hold, _ := i.acquire(context.Background(), testAccount, false)
+	hold, _ := i.acquire(t.Context(), testAccount, false)
 	defer hold()
 	enqueueWaiter(t, i, testAccount)
 	urgent := enqueuePriorityWaiter(t, i, testAccount)
@@ -749,7 +749,7 @@ func TestPriorityRequestIsServedBeforeOrdinary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		i := quota(1)
 		g := &governor{cooldown: newCooldown(), quota: i.inflight}
-		hold, _ := i.acquire(context.Background(), testAccount, false)
+		hold, _ := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 
 		var order []string
 		named := func(name string) Provider {
@@ -786,7 +786,7 @@ func TestPriorityRequestIsServedBeforeOrdinary(t *testing.T) {
 func TestInflight_AcquireRoutesPriorityToItsQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		i := quota(1)
-		hold, _ := i.acquire(context.Background(), testAccount, false)
+		hold, _ := i.acquire(context.Background(), testAccount, false) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		defer hold()
 
 		go func() {

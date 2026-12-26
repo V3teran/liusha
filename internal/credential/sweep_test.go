@@ -69,7 +69,7 @@ func (f *fakeVault) ListHosts(_ context.Context) ([]HostSummary, error) {
 // active（含 Reopen 复活中）保留，终态/任务行已删回收，持久身份与
 // 全局会话不归清扫管。
 func TestSweepTerminalSessions(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	vault := newFakeVault()
 	must := func(err error) {
 		if err != nil {
@@ -126,7 +126,7 @@ func TestSweepTerminalSessions(t *testing.T) {
 // 任务状态查询失败（DB 抖动/超时）不等于任务不存在：无法确认终态的会话必须保留，
 // 否则一次瞬时故障就会清掉运行中任务的登录态。
 func TestSweepTerminalSessions_KeepsSessionWhenLookupFails(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	vault := newFakeVault()
 	if err := vault.SaveIdentities(ctx, "a.com", []Identity{
 		{Username: SessionIdentityName("t-unknown")},

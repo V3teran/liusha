@@ -3,7 +3,6 @@
 package task
 
 import (
-	"context"
 	"testing"
 
 	"github.com/V3teran/liusha/internal/dbtest"
@@ -13,7 +12,7 @@ import (
 // 已结束的任务不占负载（任务的文件与进程随任务结束释放，只有进行中的任务真在用沙盒）。
 func TestPickSandbox_LeastLoaded(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
-	ctx := context.Background()
+	ctx := t.Context()
 	asg := dbtest.SeedAssignment(t, s.pool)
 	pool := []string{"a", "b", "c"}
 
@@ -89,7 +88,7 @@ func TestPickSandbox_LeastLoaded(t *testing.T) {
 // 至多 32 字符）——名字会被拼进路径与日志，不能带任意字符。
 func TestTaskSandbox_StoredAndConstrained(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
-	ctx := context.Background()
+	ctx := t.Context()
 	asg := dbtest.SeedAssignment(t, s.pool)
 
 	tk, err := s.Create(ctx, NewParams{AssignmentID: asg, Sandbox: "edge-2", Goal: "扫描 http://a.test"})

@@ -56,7 +56,7 @@ func TestOnRoutingChange(t *testing.T) {
 // 端到端：在页面上保存模型配置（走 Store 的真实写方法）→ 失效经真实的 Redis 广播 → 另一个
 // 进程里挂在总线上的回调被触发、Router 丢掉旧 Provider。检索模型密钥的保存不触发它。
 func TestOnRoutingChange_RoutedThroughRealInvalidationBus(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})

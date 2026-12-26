@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -19,7 +18,7 @@ func TestRun_ToolCallWithoutToolsEndsInWrapUp(t *testing.T) {
 	provider := &limitedProvider{recordingProvider: &recordingProvider{mockLLMProvider: mockLLMProvider{responses: []llm.Response{toolCall, {Content: planJSON}}}}, limit: 8192}
 	config := structuredConfig(provider)
 
-	result, err := NewReActRuntime().Run(context.Background(), config)
+	result, err := NewReActRuntime().Run(t.Context(), config)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2, "工具调用的回执之后就是收尾")
 	wrapUp := provider.requests[1]
@@ -29,8 +28,8 @@ func TestRun_ToolCallWithoutToolsEndsInWrapUp(t *testing.T) {
 	assert.Equal(t, "工具 graph_read 未执行：本次运行没有提供工具。", messages[len(messages)-2].Content)
 	assert.True(t, strings.HasPrefix(lastUserMessage(wrapUp), whyNoFinalAnswer))
 	assert.Equal(t, 8192, wrapUp.MaxTokens, "这是一次收尾：按 provider 的上限请求预算，不是循环里的再一次调用")
-	assert.Equal(t, planJSON, result.FinalAnswer)
-	assert.Nil(t, result.InternalError)
+	assert.JSONEq(t, planJSON, result.FinalAnswer)
+	assert.NoError(t, result.InternalError)
 }
 
 // 注册了工具的运行里模型调了不存在的工具：失败照常回给模型，它可以改调真正的工具——这
@@ -42,13 +41,13 @@ func TestRun_UnregisteredToolInTooledRunIsBouncedBack(t *testing.T) {
 	react := NewReActRuntime()
 	require.NoError(t, react.RegisterTool(&mockTool{name: "probe", description: "探测", handler: func(json.RawMessage) (any, error) { return "ok", nil }}))
 
-	result, err := react.Run(context.Background(), config)
+	result, err := react.Run(t.Context(), config)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2, "循环继续，模型的下一次回复就是终稿")
 	messages := provider.requests[1].Messages
 	assert.Equal(t, llm.RoleTool, messages[len(messages)-1].Role, "失败作为工具结果回给模型，循环继续")
 	assert.Equal(t, "工具执行失败: 工具 ghost 未注册", messages[len(messages)-1].Content)
-	assert.Equal(t, planJSON, result.FinalAnswer)
+	assert.JSONEq(t, planJSON, result.FinalAnswer)
 }
 
 // 收尾调用自己的输出也被上限截断：验收取不出完整的输出，它是已知没写完的，不当终稿交付——
@@ -62,15 +61,15 @@ func TestRun_TruncatedRestatementIsAskedAgainWithBiggerBudget(t *testing.T) {
 	config := structuredConfig(provider)
 	config.MaxTokens = 1500
 
-	result, err := NewReActRuntime().Run(context.Background(), config)
+	result, err := NewReActRuntime().Run(t.Context(), config)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 3)
 	assert.Equal(t, 1500, provider.requests[1].MaxTokens, "收尾先按调用方的输出预算请求")
 	assert.Equal(t, 3000, provider.requests[2].MaxTokens, "收尾的输出又被截断：预算放大一倍再要一次")
 	assert.Contains(t, lastUserMessage(provider.requests[2]), "上一条输出达到输出上限被截断，没有写完", "重试如实说明上一次是被截断的")
-	assert.Equal(t, planJSON, result.FinalAnswer)
+	assert.JSONEq(t, planJSON, result.FinalAnswer)
 	assert.Equal(t, 3900, result.Usage.OutTokens, "三次调用的用量都要计入")
-	assert.Nil(t, result.InternalError)
+	assert.NoError(t, result.InternalError)
 }
 
 // 收尾的输出虽被截断、但验收取得到完整的输出（砍掉的只是 JSON 之后的说明）：照常交付。
@@ -81,7 +80,7 @@ func TestRun_TruncatedRestatementThatPassesCheckStands(t *testing.T) {
 		{Content: restated, FinishReason: "length", Usage: llm.Usage{OutTokens: 4096}},
 	}}}
 
-	result, err := NewReActRuntime().Run(context.Background(), structuredConfig(provider))
+	result, err := NewReActRuntime().Run(t.Context(), structuredConfig(provider))
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2, "验收通过就不再要")
 	assert.Equal(t, restated, result.FinalAnswer)

@@ -18,7 +18,7 @@ func (r *identityReviewer) ReviewClosings(ctx context.Context, _ planner.Closing
 func TestClosingReview_RunsAsMonitor(t *testing.T) {
 	reviewer := &identityReviewer{}
 	review := &monitorReviewer{monitor: reviewer}
-	if _, err := review.ReviewClosings(WithAgent(context.Background(), "planner"), planner.ClosingReview{}); err != nil {
+	if _, err := review.ReviewClosings(WithAgent(t.Context(), "planner"), planner.ClosingReview{}); err != nil {
 		t.Fatal(err)
 	}
 	if reviewer.seen != "monitor" {

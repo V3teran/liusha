@@ -52,7 +52,7 @@ func testSource() *fakeSource {
 // TestStoreReader_Metas：只返回启用项，Key=code，索引字段齐全。
 func TestStoreReader_Metas(t *testing.T) {
 	r := NewStoreReader(testSource())
-	metas, err := r.Metas(context.Background())
+	metas, err := r.Metas(t.Context())
 	if err != nil {
 		t.Fatalf("Metas: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestStoreReader_Metas(t *testing.T) {
 
 // TestStoreReader_Load：启用项返回全文；禁用项拒载且报错可读；不存在报错。
 func TestStoreReader_Load(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r := NewStoreReader(testSource())
 
 	c, err := r.Load(ctx, "bac")
@@ -95,7 +95,7 @@ func TestStoreReader_SourceError(t *testing.T) {
 	src := testSource()
 	src.err = errors.New("redis down")
 	r := NewStoreReader(src)
-	if _, err := r.Metas(context.Background()); err == nil {
+	if _, err := r.Metas(t.Context()); err == nil {
 		t.Error("后端错误应透传")
 	}
 }

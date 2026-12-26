@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 )
@@ -20,7 +19,7 @@ const migration0257 uint = 257
 // 恰好同形但不是工具名的文本不改：沙盒里 browser-use 命令报错原文里的事件名
 // drive_browser.browser…（Go 代码靠匹配它识别浏览器退化）。
 func TestMigration0257_ToolNames(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0257)
 
 	// agent_override 只属于四个内置智能体（表上有 CHECK），名单字段的自定义一律是 added / removed。
@@ -140,7 +139,7 @@ func TestMigration0257_ToolNames(t *testing.T) {
 // 没改过函数工具名单的部署：迁移不碰它们的任何一行（没有 function_tools 自定义、或该字段为空）。
 // 这条迁移改写的是用户配置，对没改过的用户必须是零影响。
 func TestMigration0257_LeavesUntouchedListsAlone(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0257)
 	for _, q := range []string{
 		`INSERT INTO agent_override (agent_code, fields) VALUES ('executor', '{"complexity":{"value":"simple"}}')`,
@@ -172,7 +171,7 @@ func TestMigration0257_LeavesUntouchedListsAlone(t *testing.T) {
 
 // 回退：三处的工具名改回旧名（前提是程序也退回改名的版本）。
 func TestMigration0257_Down(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0257)
 	MigrateTo(t, pool, migration0257)
 	for _, q := range []string{

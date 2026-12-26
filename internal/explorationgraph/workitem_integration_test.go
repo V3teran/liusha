@@ -3,7 +3,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -19,7 +18,7 @@ import (
 // statement），按传入的编号顺序交回；过长的主文本截到够认出是哪一件事，假设按「假设」认。
 // 不属于这个任务的、根本不存在的编号整体拒绝——消息里不留指向别处的引用。
 func TestWorkItems(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)

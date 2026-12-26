@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -113,7 +112,7 @@ func recipeRun(t *testing.T, model *llmtest.Model) (*explorationgraph.Store, *re
 	const taskID = "t-recipe"
 	// 内存图里动作由测试直接落图并留在待执行（生产里由规划者排出，派发时认领）
 	open := explorationgraph.StateOpen
-	_, err := graph.CreateNode(context.Background(), explorationgraph.Node{
+	_, err := graph.CreateNode(t.Context(), explorationgraph.Node{
 		ID: "act-1", TaskID: taskID, Kind: core.KindAction, State: &open,
 		Content: json.RawMessage(`{"instruction":"列出接口是否需要登录"}`),
 	})
@@ -125,8 +124,8 @@ func recipeRun(t *testing.T, model *llmtest.Model) (*explorationgraph.Store, *re
 		Registry: NewRegistry(tools), FunctionTools: []string{"*"}, Repro: repro.NewRegistry(pickyKind{}),
 	})
 	agent := NewAgent(AgentConfig{TaskID: taskID, AgentRunID: testRunID, Graph: graph, Executor: engine,
-		EventBus: bus.New(context.Background()), Logger: zerolog.Nop()})
-	require.NoError(t, agent.executeAction(context.Background(), claimed(t, agent, graph, "act-1")))
+		EventBus: bus.New(t.Context()), Logger: zerolog.Nop()})
+	require.NoError(t, agent.executeAction(t.Context(), claimed(t, agent, graph, "act-1")))
 	return graph, tap
 }
 
@@ -152,7 +151,7 @@ func TestExecute_BrokenRecipeIsRestatedOnce(t *testing.T) {
 	assert.Contains(t, ask.Content, "recipe.ok 须为 true")
 	assert.Contains(t, ask.Content, `kind = "picky"`, "重述时重申输出契约")
 
-	hyps, err := graph.ListHypotheses(context.Background(), "t-recipe", explorationgraph.VerificationPending, 0)
+	hyps, err := graph.ListHypotheses(t.Context(), "t-recipe", explorationgraph.VerificationPending, 0)
 	require.NoError(t, err)
 	require.Len(t, hyps, 1)
 	assert.Contains(t, string(hyps[0].Content), `"ok":true`, "落图的是重述之后改对的配方")
@@ -165,7 +164,7 @@ func TestExecute_RecipeStillBrokenAfterRestateIsHarvestedAsIs(t *testing.T) {
 	graph, _ := recipeRun(t, model)
 
 	assert.Len(t, model.Calls(), 2, "只重述一次")
-	hyps, err := graph.ListHypotheses(context.Background(), "t-recipe", explorationgraph.VerificationPending, 0)
+	hyps, err := graph.ListHypotheses(t.Context(), "t-recipe", explorationgraph.VerificationPending, 0)
 	require.NoError(t, err)
 	require.Len(t, hyps, 1, "观察照常落图，等复现门处置")
 	assert.Contains(t, string(hyps[0].Content), `"ok":false`)

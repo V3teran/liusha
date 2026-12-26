@@ -1,7 +1,6 @@
 package llmstore
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -20,7 +19,7 @@ func TestRouterStoreAdapter_MissingKeyWrapsNotConfigured(t *testing.T) {
 	}}}
 	s := newLLMTestStore(t, f)
 	a := s.AsRouterStore(nil) // cipher nil：密文为空的 provider 走不到解密
-	_, err := a.GetProviderSpec(context.Background(), "p1")
+	_, err := a.GetProviderSpec(t.Context(), "p1")
 	if !errors.Is(err, fwllm.ErrNotConfigured) {
 		t.Fatalf("密钥缺失应透传 ErrNotConfigured 链，得 %v", err)
 	}

@@ -20,7 +20,7 @@ import (
 // 停不掉。锁跨进程（api 多副本），不同对话互不阻塞。
 func TestExclusiveDispatch_SerializesPerConversation(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	store := conversation.NewStore(pool)
 	a, err := store.CreateConversation(ctx, "a", "")
 	if err != nil {
@@ -79,7 +79,7 @@ func TestExclusiveDispatch_SerializesPerConversation(t *testing.T) {
 // 追加要求重开任务，先锁任务行）不会留下一个正在跑、对话却没了的任务。
 func TestDeleteConversation(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	store := conversation.NewStore(pool)
 	tasks := task.NewStore(pool)
 	tk, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://a.test"})
@@ -124,7 +124,7 @@ func TestDeleteConversation(t *testing.T) {
 // 同理。没被人改过的照常回填；把标题清空即撤销人工标记。
 func TestSetGeneratedTitle_NeverOverwritesManualTitle(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	store := conversation.NewStore(pool)
 	title := func(id string) string {
 		t.Helper()

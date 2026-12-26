@@ -3,7 +3,6 @@ package llmtest
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -163,7 +162,7 @@ func TestTruncatedReplyIsRecognizedAsOutputLimit(t *testing.T) {
 				require.NoError(t, got.err)
 				assert.Equal(t, d.limit, got.resp.FinishReason)
 				assert.True(t, llm.HitOutputLimit(got.resp.FinishReason), "调用方据此识别输出被上限截断")
-				assert.Equal(t, `{"status":"ok","observations":[{"a":1`, got.resp.Content, "截断的正文原样留下")
+				assert.Equal(t, `{"status":"ok","observations":[{"a":1`, got.resp.Content, "截断的正文原样留下") //nolint:testifylint // 截断的文本不是合法 JSON，逐字比较
 			})
 		}
 	}
@@ -487,7 +486,7 @@ func TestHangEndsWhenTheCallerGivesUp(t *testing.T) {
 	defer cancel()
 	_, err = p.Complete(ctx, ping())
 	require.Error(t, err)
-	assert.True(t, errors.Is(err, context.DeadlineExceeded), "调用方在自己的超时里放弃：%v", err)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "调用方在自己的超时里放弃：%v", err)
 	assert.Len(t, m.Calls(), 1)
 }
 
@@ -763,7 +762,7 @@ func TestInProcessProviderTurnsFaultsIntoErrorsTheCallerSees(t *testing.T) {
 		ch, err := p.Stream(t.Context(), ping())
 		require.NoError(t, err)
 		_, err = llm.CollectStream(t.Context(), ch, func(s string) { got = append(got, s) }, nil)
-		assert.ErrorIs(t, err, llm.ErrStreamTruncated)
+		require.ErrorIs(t, err, llm.ErrStreamTruncated)
 		assert.Equal(t, "写了一", strings.Join(got, ""), "断开之前交出了第一片")
 
 		_, err = New().Cut("写了一半就断了").Provider(llm.CallExecutor).Complete(t.Context(), ping())

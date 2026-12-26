@@ -14,7 +14,7 @@ import (
 //
 // 场景：模拟 ReAct 循环中 Planner 根据观察结果动态生成新 Actions
 func TestDynamicActionGeneration(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := setupTestStore(t)
 	taskID := uuid.New().String()
 
@@ -50,7 +50,7 @@ func TestDynamicActionGeneration(t *testing.T) {
 //
 // 场景：多个 runner 实例并发抢占同一个 Action
 func TestConcurrentActionClaim(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := setupTestStore(t)
 	taskID := uuid.New().String()
 
@@ -114,6 +114,7 @@ func setupTestStore(t *testing.T) *explorationgraph.Store {
 }
 
 func createTestAction(ctx context.Context, t *testing.T, store *explorationgraph.Store, taskID string) string {
+	t.Helper()
 	actionID := uuid.New().String()
 	state := explorationgraph.StateOpen
 

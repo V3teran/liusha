@@ -25,7 +25,7 @@ func liveServer(t *testing.T, opts ...func(*Config)) (*harness, func() error) {
 	}
 	addr := freeAddr(t)
 	srv := New(cfg)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe(ctx, addr) }()
 	stop := sync.OnceValue(func() error { cancel(); return <-done })

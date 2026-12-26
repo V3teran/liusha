@@ -219,11 +219,11 @@ func (m *Model) Handler() http.Handler {
 
 // Server 起假模型的 HTTP 服务（只起一次），随 t 结束关闭。一个假模型只跟一个测试：服务随第一个
 // 用它的 t 结束而关闭。
-func (m *Model) Server(t testing.TB) *httptest.Server {
-	t.Helper()
+func (m *Model) Server(tb testing.TB) *httptest.Server {
+	tb.Helper()
 	m.serverOnce.Do(func() {
 		m.server = httptest.NewServer(m.Handler())
-		t.Cleanup(func() {
+		tb.Cleanup(func() {
 			// 先掐掉还挂着的连接（脚本里有 Hang 时会有），关闭才不会被一次不应答的请求拖住。
 			m.server.CloseClientConnections()
 			m.server.Close()
@@ -251,9 +251,9 @@ func WithRetry(opts llm.RetryOptions) RouterOption {
 }
 
 // Router 构造一个模型路由：每个角色都落到本假模型，请求经真实的协议适配器发出。
-func (m *Model) Router(t testing.TB, opts ...RouterOption) *llm.Router {
-	t.Helper()
-	m.Server(t)
+func (m *Model) Router(tb testing.TB, opts ...RouterOption) *llm.Router {
+	tb.Helper()
+	m.Server(tb)
 	var cfg routerConfig
 	for _, opt := range opts {
 		opt(&cfg)

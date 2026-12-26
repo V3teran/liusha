@@ -17,14 +17,14 @@ import (
 // 用真实 Redis（testcontainers 拉起）测 publish→subscribe 往返：Pub/Sub 的订阅就绪、
 // 投递顺序是 Redis 的行为，内存替身不足以覆盖。
 func TestPubSub_RoundTrip(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 
 	c, err := containertest.Start(ctx, func(ctx context.Context) (*tcredis.RedisContainer, error) { return tcredis.Run(ctx, "redis:8") })
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = c.Terminate(context.Background()) })
+	t.Cleanup(func() { _ = c.Terminate(t.Context()) })
 	url, err := c.ConnectionString(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -92,7 +92,7 @@ func TestBuildRejectedActionsSection_NamesRejecterAndMeaning(t *testing.T) {
 // 人驳回的操作进系统提示词：规划者看到的与执行者、评估者同一种写法——
 // 被驳回的操作（与门比对的是同一个写法）、规则与人的理由，小标题只陈述这是什么。
 func TestBuildPlannerSystemPrompt_RejectedCallsInSystemPrompt(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	rejected := []approval.Request{{
 		RuleCode: "H1", RuleName: "提交表单", Note: "一次成功登录已足够。",
 		Operations: []registry.Operation{{Tool: "http_request", Fields: map[string]string{"method": "POST", "url": "http://target.local/login"}}},
@@ -187,7 +187,7 @@ func TestActionSections_LabelUserAssigned(t *testing.T) {
 
 // 场景块拼在规划系统提示词末尾，约束块在场景块之后；都没有时只有章程与输出契约。
 func TestPlannerSystemPrompt_AppendScenarioAndConstraints(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	prompt := func(e *Engine) string {
 		t.Helper()
 		got, err := e.buildPlannerSystemPrompt(ctx, nil)

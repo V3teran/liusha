@@ -58,7 +58,7 @@ func snapshotSkill(t *testing.T, code string) builtin.Skill {
 // 迁移 0201：老库按旧结构（agent / skill / system_setting 存整份配置）写入「当年出厂值」与
 // 「用户改过的值」的混合，迁移后只有改过的字段进入用户层，其余跟随当前出厂值。
 func TestMigration0201_SeparatesUserChangesFromDefaults(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0201)
 
 	seedLegacy0201Agents(ctx, t, pool)
@@ -81,6 +81,7 @@ func TestMigration0201_SeparatesUserChangesFromDefaults(t *testing.T) {
 
 // seedLegacy0201Agents 按旧结构写入四个 agent：planner 全为出厂值，其余三个各改了一处。
 func seedLegacy0201Agents(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
 	planner := snapshotAgent(t, "planner")
 	executor := snapshotAgent(t, "executor")
 	evaluator := snapshotAgent(t, "evaluator")
@@ -111,6 +112,7 @@ func insertLegacyAgent(ctx context.Context, t *testing.T, pool *pgxpool.Pool, co
 // seedLegacy0201Skills 按旧结构写入技能：改过的内置、未改的内置、自建、已下线但改过的内置。
 // 返回快照里的 bac（生效值阶段核对它的名称跟随出厂）。
 func seedLegacy0201Skills(ctx context.Context, t *testing.T, pool *pgxpool.Pool) builtin.Skill {
+	t.Helper()
 	bac := snapshotSkill(t, "bac")
 	browser := snapshotSkill(t, "browser-use")
 	insertLegacySkill(ctx, t, pool, "bac", "vuln", bac.Name, bac.Description, "我改过的 BAC 正文", true, false)
@@ -131,6 +133,7 @@ func insertLegacySkill(ctx context.Context, t *testing.T, pool *pgxpool.Pool, co
 
 // seedLegacy0201Settings 按旧结构写入三组系统设置，各含出厂值与改过的值的混合。
 func seedLegacy0201Settings(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
 	insertLegacySetting(ctx, t, pool, "runtime", `{"step_tool_timeout_seconds":1800,"step_llm_timeout_seconds":240,"run_tail_bytes":8192,"tool_output_tail_bytes":32768}`)
 	insertLegacySetting(ctx, t, pool, "compaction", `{"planner_context_ratio":0.6,"executor_context_ratio":0.5,"evaluator_context_ratio":0.5,"monitor_context_ratio":0.5,"planner_window_messages":40}`)
 	insertLegacySetting(ctx, t, pool, "proxy_filter", `{"allow_hosts":[],"exclude_methods":["OPTIONS","HEAD","CONNECT"],"exclude_hosts":["a.com"],
@@ -162,6 +165,7 @@ func overrideFields(ctx context.Context, t *testing.T, pool *pgxpool.Pool, table
 
 // check0201AgentOverrides：agent 的用户层只含改过的字段；改过的提示词不进用户层，原文归档。
 func check0201AgentOverrides(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
 	if f := overrideFields(ctx, t, pool, "agent_override", "agent_code", "planner"); f != nil {
 		t.Errorf("planner 全为出厂值，不应有自定义: %v", f)
 	}
@@ -190,6 +194,7 @@ func check0201AgentOverrides(ctx context.Context, t *testing.T, pool *pgxpool.Po
 // check0201SkillOverrides：改过的内置技能只把改过的字段放进用户层，未改的没有；自建技能与已下线
 // 但改过的内置技能进 custom_skill。
 func check0201SkillOverrides(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
 	if f := overrideFields(ctx, t, pool, "skill_override", "skill_code", "bac"); len(f) != 2 || !jsonEq(f["body"], `{"value":"我改过的 BAC 正文"}`) ||
 		!jsonEq(f["enabled"], `{"value":false}`) {
 		t.Errorf("bac 自定义应为正文与停用: %v", f)
@@ -212,6 +217,7 @@ func check0201SkillOverrides(ctx context.Context, t *testing.T, pool *pgxpool.Po
 
 // check0201SettingOverrides：系统设置的用户层只含改过的字段（旧字段丢弃）；旧的三张表都已删除。
 func check0201SettingOverrides(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
 	if f := overrideFields(ctx, t, pool, "setting_override", "group_key", "runtime"); len(f) != 1 || !jsonEq(f["step_llm_timeout_seconds"], `{"value":240}`) {
 		t.Errorf("runtime 自定义应只有 LLM 超时: %v", f)
 	}
@@ -234,6 +240,7 @@ func check0201SettingOverrides(ctx context.Context, t *testing.T, pool *pgxpool.
 // check0201EffectiveAgentsAndSkills：迁移到最新后经读写入口读 agent 与技能的生效值——改过的字段
 // 保留，未自定义的跟随当前出厂值。
 func check0201EffectiveAgentsAndSkills(ctx context.Context, t *testing.T, pool *pgxpool.Pool, bac builtin.Skill) {
+	t.Helper()
 	curExecutor, _ := builtin.AgentByCode("executor")
 	curMonitor, _ := builtin.AgentByCode("monitor")
 	cfg := configstore.New(pool, smokeCache(t), configstore.ToolCatalogFrom(nil))
@@ -263,6 +270,7 @@ func check0201EffectiveAgentsAndSkills(ctx context.Context, t *testing.T, pool *
 // check0201EffectiveSettings：系统设置的生效值——出厂默认按交给用户的 config.yaml 算出，改过的
 // 字段保留。
 func check0201EffectiveSettings(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
 	// 出厂默认按交给用户的 config.yaml 算出。
 	defaults, err := config.Load(filepath.Join("..", "config", "config.yaml"))
 	if err != nil {

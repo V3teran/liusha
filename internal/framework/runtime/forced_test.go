@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -26,7 +25,7 @@ func TestRun_ForcedOutputUsageAccumulates(t *testing.T) {
 		},
 	}}}
 
-	result, err := NewReActRuntime().Run(context.Background(), &ReActConfig{
+	result, err := NewReActRuntime().Run(t.Context(), &ReActConfig{
 		LLMProvider:        provider,
 		MaxIterations:      3,
 		Objective:          "hi",
@@ -73,7 +72,7 @@ func TestRun_MixedIterationsAndForcedUsage(t *testing.T) {
 		t.Fatalf("注册工具: %v", err)
 	}
 
-	result, err := rt.Run(context.Background(), &ReActConfig{
+	result, err := rt.Run(t.Context(), &ReActConfig{
 		LLMProvider:        provider,
 		MaxIterations:      5,
 		Objective:          "hi",
@@ -104,7 +103,7 @@ func TestRun_ForcedExhaustedKeepsLastDraft(t *testing.T) {
 		truncated(`{"should_continue":true,"act`),
 		truncated(`{"should_continue":true,"actions":[{"in`),
 	}}}
-	result, err := NewReActRuntime().Run(context.Background(), &ReActConfig{
+	result, err := NewReActRuntime().Run(t.Context(), &ReActConfig{
 		LLMProvider: provider, MaxIterations: 3, Objective: "hi",
 		OutputFormatPrompt: "规划者", OutputCheck: planCheck,
 	})

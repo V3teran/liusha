@@ -1,7 +1,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,7 +12,7 @@ import (
 // 图面按类计数，目标版本取自调用方给出的依据。
 func TestSurface_CountsByKindWithBasisVersion(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	open, done := StateOpen, StateCompleted
 	refuted, pending := VerificationRefuted, VerificationPending
 	for _, n := range []Node{

@@ -54,7 +54,7 @@ func (s *rejectingSandbox) Tunnel(context.Context, sandbox.Run, string) (net.Con
 // 一轮 run 从开跑到收尾都登记在存活心跳上，收尾之后撤销：运行恢复器只凭心跳判定，执行期间
 // 没有登记就等于被判停摆。
 func TestHandler_RunIsAttachedToHeartbeatsWhileExecuting(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)

@@ -155,7 +155,7 @@ func TestDecompressIfEncoded_CorruptBrotli(t *testing.T) {
 func TestServer_RunCancellation(t *testing.T) {
 	tmp := t.TempDir()
 	srv, _ := newTestServer(t, "127.0.0.1:0", tmp, defaultCfg())
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	err := srv.Run(ctx)
 	if err == nil {
@@ -184,7 +184,7 @@ func TestServer_StoppedServerDoesNotServeAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.Serve(context.Background(), ln); err != nil {
+	if err := srv.Serve(t.Context(), ln); err != nil {
 		t.Fatalf("已停止的 Server 再 Serve 应直接返回: %v", err)
 	}
 	if _, err := ln.Accept(); err == nil {

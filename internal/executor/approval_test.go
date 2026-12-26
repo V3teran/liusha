@@ -87,7 +87,7 @@ func suspendedOnApproval(t *testing.T, graph *explorationgraph.Store, taskID, sy
 		ToolCalls(llm.ToolCall{ID: "call-9", Name: "echo", Arguments: json.RawMessage(`{"id":7}`)})
 	rt := runtime.NewReActRuntime()
 	require.NoError(t, rt.RegisterTool(newGatedEcho(graph, taskID)))
-	result, err := rt.Run(context.Background(), &runtime.ReActConfig{
+	result, err := rt.Run(t.Context(), &runtime.ReActConfig{
 		Objective: "## 动作指令\n改数据", SystemPrompt: systemPrompt, LLMProvider: provider.Provider(llm.CallExecutor),
 		Narrator: reasontest.New(), OutputCheck: stepsEngine().finalAnswerCheck,
 	})
@@ -105,12 +105,12 @@ func heldAction(t *testing.T, graph *explorationgraph.Store, taskID, instruction
 func heldActionID(t *testing.T, graph *explorationgraph.Store, taskID, id, instruction string) *explorationgraph.Node {
 	t.Helper()
 	open := explorationgraph.StateOpen
-	_, err := graph.CreateNode(context.Background(), explorationgraph.Node{
+	_, err := graph.CreateNode(t.Context(), explorationgraph.Node{
 		ID: id, TaskID: taskID, Kind: core.KindAction, State: &open, Content: json.RawMessage(`{"instruction":"` + instruction + `"}`),
 	})
 	require.NoError(t, err)
 	holdAction(t, graph, taskID, id)
-	action, err := graph.GetNode(context.Background(), id)
+	action, err := graph.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	return action
 }
@@ -129,7 +129,7 @@ func newApprovalEngine(t *testing.T, graph *explorationgraph.Store, notified *no
 // rejectedInForce 列出本任务仍然作数的驳回（规划者看到的「人驳回的操作」）。
 func rejectedInForce(t *testing.T, graph *explorationgraph.Store, taskID string) []approval.Request {
 	t.Helper()
-	all, err := graph.TaskApprovals(context.Background(), taskID)
+	all, err := graph.TaskApprovals(t.Context(), taskID)
 	require.NoError(t, err)
 	return approval.RejectedInForce(all)
 }
@@ -140,7 +140,7 @@ func rejectedInForce(t *testing.T, graph *explorationgraph.Store, taskID string)
 // 新组装的：挂着之前做过的都在对话里。
 func TestSuspendApproveResume(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	const taskID = "t-approval"
 	action := heldAction(t, graph, taskID, "改数据")
 	notified := &notifiedApprovals{}
@@ -218,7 +218,7 @@ func TestSuspendApproveResume(t *testing.T) {
 // 是驳回，就不执行——交还的结果写明人驳回过这个操作，不能写着执行了。
 func TestApprovedCall_DeniedOnResumeByLaterRejection(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	const taskID = "t-overruled"
 	notified := &notifiedApprovals{}
 	e := newApprovalEngine(t, graph, notified)
@@ -248,7 +248,7 @@ func TestApprovedCall_DeniedOnResumeByLaterRejection(t *testing.T) {
 // 人的理由，执行者从断点继续做完其余部分——驳回前这个动作做过的都在对话历史里，不丢。
 func TestSuspendRejectResume(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	const taskID = "t-reject"
 	action := heldAction(t, graph, taskID, "改数据")
 	notified := &notifiedApprovals{}
@@ -304,7 +304,7 @@ func TestSuspendRejectResume(t *testing.T) {
 // 续跑那一刻，且只有一次。
 func TestApprovalContext_DoesNotConsumeTheDecision(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	const taskID = "t-late"
 	action := heldAction(t, graph, taskID, "改数据")
 	notified := &notifiedApprovals{}
@@ -340,7 +340,7 @@ func TestApprovalContext_DoesNotConsumeTheDecision(t *testing.T) {
 // 人的最新决定作数：同一个操作先被驳回、后来又被批准，先前的驳回不再列进「人驳回的操作」。
 func TestRejectedCalls_LaterApprovalLiftsTheRejection(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	const taskID = "t-lift"
 	notified := &notifiedApprovals{}
 	e := newApprovalEngine(t, graph, notified)
@@ -361,7 +361,7 @@ func TestRejectedCalls_LaterApprovalLiftsTheRejection(t *testing.T) {
 // 有审批规则也不在执行者这里拦。
 func TestHypothesisIsReportedPending(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	const taskID = "t-claim"
 	heldAction(t, graph, taskID, "x")
 	notified := &notifiedApprovals{}
@@ -382,7 +382,7 @@ func TestHypothesisIsReportedPending(t *testing.T) {
 // 人已经说了不——拦下它的规则后来一条都不剩时照样列。批准过的、没有审批的门时都不列。
 func TestRejectedOperationsListedForOtherActions(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	const taskID = "t-rejected"
 	heldActionID(t, graph, taskID, "a-old", "改一条数据")
 	call := approval.Call{Tool: "echo", Arguments: json.RawMessage(`{"id":7}`)}

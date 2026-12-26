@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -36,7 +35,7 @@ func TestFinalAnswerCheck_OutputJSON(t *testing.T) {
 		"字符串里有裸反斜杠":         "```json\n" + strings.Replace(outputJSON, "登录成功并建立了会话", "读了 C:\\www\\config", 1) + "\n```",
 		"说明里引用带 status 的响应": "健康检查返回 {\"status\":\"ok\",\"db\":\"up\"}。\n" + outputJSON,
 	} {
-		assert.NoError(t, e.finalAnswerCheck(answer), name)
+		require.NoError(t, e.finalAnswerCheck(answer), name)
 	}
 	for name, answer := range map[string]string{
 		"纯散文":            "验证完成，四个路径都是 404。",
@@ -94,7 +93,7 @@ func TestExecute_SummaryBeforeJSONIsAcceptedInOneCall(t *testing.T) {
 	tap := reasontest.New()
 	e := &Engine{narrator: tap, logger: zerolog.Nop()}
 
-	_, err := e.executeReActRuntime(context.Background(), runtime.NewReActRuntime(),
+	_, err := e.executeReActRuntime(t.Context(), runtime.NewReActRuntime(),
 		finalAnswerConfig(model.Provider(llm.CallExecutor), tap), &reasoning.Subject{Kind: "action", ID: "a1"}, false)
 	require.NoError(t, err)
 	require.Len(t, model.Calls(), 1, "说明文字 + JSON 的终稿不该被重述")
@@ -110,18 +109,18 @@ func TestExecute_ProseFinalIsRestatedOnce(t *testing.T) {
 	tap := reasontest.New()
 	e := &Engine{narrator: tap, logger: zerolog.Nop()}
 
-	result, err := e.executeReActRuntime(context.Background(), runtime.NewReActRuntime(),
+	result, err := e.executeReActRuntime(t.Context(), runtime.NewReActRuntime(),
 		finalAnswerConfig(model.Provider(llm.CallExecutor), tap), &reasoning.Subject{Kind: "action", ID: "a1"}, false)
 	require.NoError(t, err)
 	calls := model.Calls()
 	require.Len(t, calls, 2)
 	assert.Contains(t, calls[1].LastUser(), "上一版终稿没通过验收（输出里没有 JSON 对象）")
-	assert.Equal(t, outputJSON, result.FinalAnswer, "重述的 JSON 成为终稿")
+	assert.JSONEq(t, outputJSON, result.FinalAnswer, "重述的 JSON 成为终稿")
 	assert.Equal(t, "执行完成 · 1 条观察\n\n登录成功并建立了会话", tap.Rounds()[0].Summary)
 
 	model = llmtest.New().Reply("都做完了，没有发现。").Reply("还是没有 JSON。")
 	tap = reasontest.New()
-	result, err = (&Engine{narrator: tap, logger: zerolog.Nop()}).executeReActRuntime(context.Background(),
+	result, err = (&Engine{narrator: tap, logger: zerolog.Nop()}).executeReActRuntime(t.Context(),
 		runtime.NewReActRuntime(), finalAnswerConfig(model.Provider(llm.CallExecutor), tap), &reasoning.Subject{Kind: "action", ID: "a1"}, false)
 	require.NoError(t, err)
 	assert.Equal(t, "还是没有 JSON。", result.FinalAnswer)

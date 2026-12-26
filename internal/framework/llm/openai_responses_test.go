@@ -27,7 +27,7 @@ func responsesGen(t *testing.T, srv *httptest.Server, effort ReasoningEffort, vi
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen, err := NewOpenAIResponses(context.Background(), "p", OpenAIResponsesConfig{
+	gen, err := NewOpenAIResponses(t.Context(), "p", OpenAIResponsesConfig{
 		BaseURL: srv.URL, Model: "m", ReasoningEffort: effort, SupportsVision: vision,
 		Limit: pool.OutputLimitFor(srv.URL, "test", "m", 4096),
 	}, client)
@@ -69,7 +69,7 @@ func TestResponses_RequestShape(t *testing.T) {
 	}
 	tools := []ToolSchema{{Name: "probe", Description: "探测", Parameters: json.RawMessage(`{"type":"object","properties":{}}`)}}
 	temperature := 0.3
-	if _, err := gen.(OptionsGenerator).GenerateWithOptions(context.Background(), msgs, tools, GenerateOptions{Temperature: &temperature}); err != nil {
+	if _, err := gen.(OptionsGenerator).GenerateWithOptions(t.Context(), msgs, tools, GenerateOptions{Temperature: &temperature}); err != nil {
 		t.Fatal(err)
 	}
 	got := body()
@@ -127,7 +127,7 @@ func TestResponses_RequestShape(t *testing.T) {
 func TestResponses_OmittedWhenUnset(t *testing.T) {
 	srv, body := captureJSON(t, 200, responsesOK)
 	gen := responsesGen(t, srv, "", false)
-	_, err := gen.Generate(context.Background(), []Message{{Role: RoleUser, ContentParts: []ContentPart{{Type: "image_url", ImageURL: &ImageContent{MediaType: "image/png", Base64Data: "AAAA"}}}}}, nil)
+	_, err := gen.Generate(t.Context(), []Message{{Role: RoleUser, ContentParts: []ContentPart{{Type: "image_url", ImageURL: &ImageContent{MediaType: "image/png", Base64Data: "AAAA"}}}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestResponses_OmittedWhenUnset(t *testing.T) {
 func TestResponses_ResultAndReasoningPassThrough(t *testing.T) {
 	srv, body := captureJSON(t, 200, responsesOK)
 	gen := responsesGen(t, srv, "", false)
-	res, err := gen.Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil)
+	res, err := gen.Generate(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestResponses_ResultAndReasoningPassThrough(t *testing.T) {
 		t.Errorf("结束原因应为 completed，实际 %q", res.FinishReason)
 	}
 	// 下一轮：带推理项的 assistant 消息放回输入
-	_, err = gen.Generate(context.Background(), []Message{
+	_, err = gen.Generate(t.Context(), []Message{
 		{Role: RoleUser, Content: "ping"},
 		{Role: RoleAssistant, Content: res.Content, ToolCalls: res.ToolCalls, Thinking: res.Thinking},
 		{Role: RoleTool, ToolCallID: "call_1", Content: "ok"},
@@ -185,7 +185,7 @@ func TestResponses_ResultAndReasoningPassThrough(t *testing.T) {
 func TestResponses_FinishReasonsAndFailures(t *testing.T) {
 	incomplete := strings.Replace(responsesOK, `"status":"completed","output":[`, `"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[`, 1)
 	srv, _ := captureJSON(t, 200, incomplete)
-	res, err := responsesGen(t, srv, "", false).Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil)
+	res, err := responsesGen(t, srv, "", false).Generate(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestResponses_FinishReasonsAndFailures(t *testing.T) {
 
 	failed := `{"id":"resp_2","status":"failed","error":{"code":"server_error","message":"boom"},"output":[]}`
 	srv, _ = captureJSON(t, 200, failed)
-	if _, err := responsesGen(t, srv, "", false).Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil); err == nil || !strings.Contains(err.Error(), "boom") {
+	if _, err := responsesGen(t, srv, "", false).Generate(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("生成失败应带上上游的说明，实际 %v", err)
 	}
 
@@ -204,7 +204,7 @@ func TestResponses_FinishReasonsAndFailures(t *testing.T) {
 		"HTML":  `<html>502</html>`,
 	} {
 		srv, _ := captureJSON(t, 200, body)
-		if _, err := responsesGen(t, srv, "", false).Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil); !errors.Is(err, ErrUnexpectedResponse) {
+		if _, err := responsesGen(t, srv, "", false).Generate(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil); !errors.Is(err, ErrUnexpectedResponse) {
 			t.Errorf("%s：应判为不符合协议，实际 %v", name, err)
 		}
 	}
@@ -213,7 +213,7 @@ func TestResponses_FinishReasonsAndFailures(t *testing.T) {
 // 非 2xx 归一为 HTTPError，响应体原文留给探测取说明；限流带上恢复时刻。
 func TestResponses_HTTPErrors(t *testing.T) {
 	srv, _ := captureJSON(t, 400, `{"error":{"message":"bad request","type":"invalid_request_error"}}`)
-	_, err := responsesGen(t, srv, "", false).Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil)
+	_, err := responsesGen(t, srv, "", false).Generate(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil)
 	var he *HTTPError
 	var ue *UpstreamError
 	if !errors.As(err, &he) || he.Code != 400 || !errors.As(err, &ue) || !strings.Contains(string(ue.Body), "bad request") {
@@ -226,7 +226,7 @@ func TestResponses_HTTPErrors(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":{"message":"slow down"}}`))
 	}))
 	defer srv429.Close()
-	_, err = responsesGen(t, srv429, "", false).Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil)
+	_, err = responsesGen(t, srv429, "", false).Generate(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil)
 	if d, ok := RetryAfter(err, time.Now()); !ok || d <= 0 || !errors.As(err, &he) || he.Code != 429 {
 		t.Fatalf("限流应带上恢复时刻，实际 %v", err)
 	}
@@ -250,13 +250,13 @@ func TestResponsesLowersOutputLimitWhenRejected(t *testing.T) {
 	defer srv.Close()
 	pool := NewClientPool()
 	client, _ := pool.GetOrCreateHTTP(srv.URL, "test", "")
-	gen, err := NewOpenAIResponses(context.Background(), "p", OpenAIResponsesConfig{
+	gen, err := NewOpenAIResponses(t.Context(), "p", OpenAIResponsesConfig{
 		BaseURL: srv.URL, Model: "m", Limit: pool.OutputLimitFor(srv.URL, "test", "m", 131072),
 	}, client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gen.Generate(context.Background(), userMessage(), nil); err != nil {
+	if _, err := gen.Generate(t.Context(), userMessage(), nil); err != nil {
 		t.Fatalf("降下来之后应被接受: %v", err)
 	}
 	if got := up.limits(); len(got) != 3 || got[0] != 131072 || got[2] != 32768 {
@@ -268,7 +268,7 @@ func TestResponsesLowersOutputLimitWhenRejected(t *testing.T) {
 func TestResponses_ReasoningEffort(t *testing.T) {
 	for effort, want := range map[ReasoningEffort]any{ReasoningEffortMedium: "medium", ReasoningEffortMax: "max", "": nil} {
 		srv, body := captureJSON(t, 200, responsesOK)
-		if _, err := responsesGen(t, srv, effort, false).Generate(context.Background(), userMessage(), nil); err != nil {
+		if _, err := responsesGen(t, srv, effort, false).Generate(t.Context(), userMessage(), nil); err != nil {
 			t.Fatal(err)
 		}
 		got := body()["reasoning"]
@@ -324,11 +324,11 @@ func TestResponsesStream_AggregatesLikeComplete(t *testing.T) {
 		`response.completed {"type":"response.completed","sequence_number":9,"response":`+strings.ReplaceAll(responsesOK, "\n", " ")+"}",
 	)
 	gen := responsesGen(t, srv, ReasoningEffortHigh, false)
-	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil, GenerateOptions{})
+	ch, err := gen.(StreamChatGenerator).StreamChat(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := CollectStream(context.Background(), ch, nil, nil)
+	resp, err := CollectStream(t.Context(), ch, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,11 +365,11 @@ func TestResponsesStream_Terminations(t *testing.T) {
 	}
 	for name, tc := range cases {
 		srv, _ := responsesStreamServer(t, tc.events...)
-		ch, err := responsesGen(t, srv, "", false).(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
+		ch, err := responsesGen(t, srv, "", false).(StreamChatGenerator).StreamChat(t.Context(), userMessage(), nil, GenerateOptions{})
 		if err != nil {
 			t.Fatalf("%s: 建流: %v", name, err)
 		}
-		resp, err := CollectStream(context.Background(), ch, nil, nil)
+		resp, err := CollectStream(t.Context(), ch, nil, nil)
 		if tc.err != "" {
 			if err == nil || !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("%s：应报错含 %q，实际 %v", name, tc.err, err)
@@ -385,11 +385,11 @@ func TestResponsesStream_Terminations(t *testing.T) {
 	}
 	// 2xx 但不是事件流（网关把错误页包成 200）
 	srv, _ := captureJSON(t, 200, `{"code":500,"msg":"404 NOT_FOUND","success":false}`)
-	ch, err := responsesGen(t, srv, "", false).(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
+	ch, err := responsesGen(t, srv, "", false).(StreamChatGenerator).StreamChat(t.Context(), userMessage(), nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CollectStream(context.Background(), ch, nil, nil); !errors.Is(err, ErrUnexpectedResponse) {
+	if _, err := CollectStream(t.Context(), ch, nil, nil); !errors.Is(err, ErrUnexpectedResponse) {
 		t.Errorf("不是事件流的 2xx 响应应判为不符合协议，实际 %v", err)
 	}
 }
@@ -405,7 +405,7 @@ func TestResponsesStream_AbandonedByCaller(t *testing.T) {
 	}))
 	defer srv.Close()
 	defer close(release)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	ch, err := responsesGen(t, srv, "", false).(StreamChatGenerator).StreamChat(ctx, userMessage(), nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)

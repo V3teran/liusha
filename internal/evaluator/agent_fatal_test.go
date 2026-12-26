@@ -46,12 +46,12 @@ func TestRun_FatalWaitsForInFlightVerifications(t *testing.T) {
 	memGraph := explorationgraph.NewMemoryStore()
 	a := NewAgent(AgentConfig{
 		AgentRunID: "run-1",
-		TaskID:     "t-fatal", Gate: gate, EventBus: bus.New(context.Background()), Graph: memGraph,
+		TaskID:     "t-fatal", Gate: gate, EventBus: bus.New(t.Context()), Graph: memGraph,
 		MaxConcurrent: 2, PollInterval: time.Hour, Logger: zerolog.Nop(),
 	})
 	for _, id := range []string{"obs-slow", "obs-bad"} {
 		c := explorationgraph.VerificationPending
-		if _, err := memGraph.CreateNode(context.Background(), explorationgraph.Node{
+		if _, err := memGraph.CreateNode(t.Context(), explorationgraph.Node{
 			ID: id, TaskID: "t-fatal", Kind: core.KindObservation, VerificationStatus: &c,
 			Content: json.RawMessage(`{"statement":"` + id + `","repro":{"kind":"steps","recipe":{"steps":"s"},"assert":{"description":"d"}}}`),
 		}); err != nil {
@@ -60,7 +60,7 @@ func TestRun_FatalWaitsForInFlightVerifications(t *testing.T) {
 	}
 
 	done := make(chan error, 1)
-	go func() { done <- a.Run(context.Background()) }()
+	go func() { done <- a.Run(t.Context()) }()
 
 	select {
 	case err := <-done:

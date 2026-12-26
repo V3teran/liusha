@@ -3,8 +3,6 @@
 package explorationgraph
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -23,11 +21,8 @@ import (
 // ck_exploration_edge_rel）；变更集的前置不成立时整体回滚——内存后端证明不了的约束与
 // 事务语义在这里兜底。
 func TestRevisePlanPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 
@@ -95,7 +90,7 @@ func TestRevisePlanPostgres(t *testing.T) {
 		Transitions: []core.GraphStateTransition{{TaskID: taskID, NodeID: newA, From: "open", To: "completed"}},
 		Edges:       []*core.GraphEdge{{TaskID: taskID, From: newC, To: newA, Relation: string(RelTriggers)}},
 	})
-	require.True(t, errors.Is(err, core.ErrGraphStateConflict), "got %v", err)
+	require.ErrorIs(t, err, core.ErrGraphStateConflict, "got %v", err)
 	_, err = store.GetNode(ctx, newC)
 	assert.Error(t, err, "冲突时新节点随事务回滚")
 }
@@ -104,10 +99,7 @@ func TestRevisePlanPostgres(t *testing.T) {
 // 进行中的派生目标而不是根目标，一个动作只有一条所属边；方向引用失效的动作照旧落在根
 // 目标下。
 func TestActionHangsOnDirectionPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -160,10 +152,7 @@ func TestActionHangsOnDirectionPostgres(t *testing.T) {
 // （state_reason / rejected_by / rejected_scope）：整体替换 metadata 会抹掉节点的来源、加急等
 // 身份字段，而内存后端是合并语义，单测看不出来。
 func TestRejectKeepsIdentityPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -201,10 +190,7 @@ func TestRejectKeepsIdentityPostgres(t *testing.T) {
 // 边）；另一条线索被规划层按类别关闭，批注在它身上（与线索同为类型化字段）。线索的三样
 // 与节点来源都不受影响。
 func TestLeadAccountingPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -296,10 +282,7 @@ func TestLeadAccountingPostgres(t *testing.T) {
 
 // 加急是动作上的类型化字段：经存储写回读回不丢；库约束只许规划者排出的动作带。
 func TestUrgentFieldPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -332,10 +315,7 @@ func TestUrgentFieldPostgres(t *testing.T) {
 // 线索的形状由库约束兜底（ck_exploration_node_lead）：线索只属于事实观察，假设与动作带上它
 // 被拒；关闭批注只落在线索上。
 func TestLeadShapeEnforcedByPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -367,10 +347,7 @@ func TestLeadShapeEnforcedByPostgres(t *testing.T) {
 // 类别投影的终态（过得了 ck_exploration_node_state），类别与理由经批注合并在 direction_closed
 // 上、不抹掉来源；之后它退出进行中的方向，处境读得回来，路线宽度也按关闭后的图算。
 func TestDirectionClosingPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -431,7 +408,7 @@ func TestDirectionClosingPostgres(t *testing.T) {
 
 func nodeStateByID(t *testing.T, store *Store, id string) State {
 	t.Helper()
-	n, err := store.GetNode(context.Background(), id)
+	n, err := store.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	require.NotNil(t, n.State)
 	return *n.State
@@ -440,7 +417,7 @@ func nodeStateByID(t *testing.T, store *Store, id string) State {
 // pgBasis 读取任务当前的目标依据。
 func pgBasis(t *testing.T, store *Store, taskID string) GoalBasis {
 	t.Helper()
-	basis, err := store.GoalBasis(context.Background(), taskID)
+	basis, err := store.GoalBasis(t.Context(), taskID)
 	require.NoError(t, err)
 	return basis
 }
@@ -449,16 +426,15 @@ func pgBasis(t *testing.T, store *Store, taskID string) GoalBasis {
 // 跟进它，一边认领、一边关闭也只有一方成立——落空的一方按失效引用剔除，修订的其余部分照常
 // 落图。待深挖在修订开始时读取，两次修订都读到它待深挖时，提交前须在线索上互斥地重判。
 func TestRevisePlanLeadDispositionIsExclusivePostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
 	open := StateOpen
 
 	setup := func(t *testing.T) (taskID, leadID string) {
+		t.Helper()
+		t.Helper()
 		taskID, leadID = uuid.NewString(), uuid.NewString()
 		dbtest.SeedTask(t, pool, taskID)
 		_, err := store.CreateNode(ctx, Node{ID: uuid.NewString(), TaskID: taskID, Kind: core.KindObjective,
@@ -476,6 +452,7 @@ func TestRevisePlanLeadDispositionIsExclusivePostgres(t *testing.T) {
 	}
 	// concurrently 让几次修订读完快照后一起提交（各自的快照里线索都待深挖）
 	concurrently := func(t *testing.T, taskID string, revs []PlanRevision) []error {
+		t.Helper()
 		var wg sync.WaitGroup
 		start := make(chan struct{})
 		errs := make([]error, len(revs))
@@ -492,6 +469,7 @@ func TestRevisePlanLeadDispositionIsExclusivePostgres(t *testing.T) {
 		return errs
 	}
 	pursuers := func(t *testing.T, taskID, leadID string) int {
+		t.Helper()
 		edges, err := store.ListEdgesByTask(ctx, taskID)
 		require.NoError(t, err)
 		n := 0

@@ -269,7 +269,7 @@ func TestBudgetCountsPerWorkAndMember(t *testing.T) {
 	}
 	roundA, roundB := reasoning.BeginRound(t.Context()), reasoning.BeginRound(t.Context())
 	assert.Empty(t, post(roundA, tool))
-	assert.Equal(t, workKey(roundA), workKey(roundA))
+	assert.NotEqual(t, workKey(roundA), workKey(roundB), "每一轮有独立的工作键")
 	assert.Equal(t, "round:", workKey(roundA)[:6])
 	assert.Equal(t, "action:a1", workKey(registry.WithActionID(t.Context(), "a1")))
 	assert.Equal(t, "loose", workKey(t.Context()))
@@ -317,7 +317,7 @@ func TestAskToolPostsAskAndEnqueuesResponds(t *testing.T) {
 
 		store.seedReplies(ownerReply(1, "先跳过验证码，测别的入口"))
 		started := time.Now()
-		res, err := tool.Execute(t.Context(), askArgs(t, "planner", "planner", "evaluator"))
+		res, err := tool.Execute(context.Background(), askArgs(t, "planner", "planner", "evaluator")) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		require.NoError(t, err)
 		assert.Equal(t, conversation.ReplyPollInterval, time.Since(started), "群主已回：第一次回头读就结束")
 		assert.Empty(t, res.Error)
@@ -372,7 +372,7 @@ func TestAskToolReturnsWhenAskedMembersReplied(t *testing.T) {
 		store.seedReplies(memberReply(1, "evaluator", "换入口，验证码那边我已经看过"), memberReply(1, "planner", "同意，先看找回密码页"))
 
 		started := time.Now()
-		res, err := tool.Execute(t.Context(), askArgs(t, "planner", "evaluator"))
+		res, err := tool.Execute(context.Background(), askArgs(t, "planner", "evaluator")) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		require.NoError(t, err)
 		assert.Equal(t, conversation.ReplyPollInterval, time.Since(started), "点到的成员都回了：第一次回头读就结束")
 		assert.Equal(t, "群里的回应（按先后）：\n〔评估者〕换入口，验证码那边我已经看过\n〔规划者〕同意，先看找回密码页\n"+
@@ -394,7 +394,7 @@ func TestAskToolEndsAtTheNextPollAfterTheOwnerReplies(t *testing.T) {
 		}()
 
 		started := time.Now()
-		res, err := tool.Execute(t.Context(), askArgs(t, "planner"))
+		res, err := tool.Execute(context.Background(), askArgs(t, "planner")) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		require.NoError(t, err)
 		assert.Equal(t, replied.Truncate(conversation.ReplyPollInterval)+conversation.ReplyPollInterval, time.Since(started),
 			"回应到了之后，到下一拍回头读才结束")
@@ -412,7 +412,7 @@ func TestAskToolTimesOutWithPartialReplies(t *testing.T) {
 		store.seedReplies(memberReply(1, "planner", "建议先看 robots.txt"))
 
 		started := time.Now()
-		res, err := tool.Execute(t.Context(), askArgs(t, "planner", "evaluator"))
+		res, err := tool.Execute(context.Background(), askArgs(t, "planner", "evaluator")) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		require.NoError(t, err)
 		assert.Equal(t, defaultAskWait, time.Since(started), "恰好等到时限")
 		assert.Equal(t, "群里的回应（按先后）：\n〔规划者〕建议先看 robots.txt\n〔评估者〕没有回应。\n（已到等待时限。）\n"+
@@ -446,7 +446,7 @@ func TestAskToolTimesOut(t *testing.T) {
 				store.seedReplies(c.reply)
 			}
 			started := time.Now()
-			res, err := tool.Execute(t.Context(), askArgs(t, c.members...))
+			res, err := tool.Execute(context.Background(), askArgs(t, c.members...)) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 			require.NoError(t, err, c.name)
 			assert.Equal(t, defaultAskWait, time.Since(started), "%s：恰好等到时限", c.name)
 			assert.Equal(t, c.expected, res.Output, c.name)
@@ -461,7 +461,7 @@ func TestAskToolAbandonedWhenInterrupted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store, pub, queue := newFakeStore(), &fakePublisher{}, &fakeQueue{}
 		tool := askTool(store, pub, queue, NewBudget())
-		ctx, cancel := context.WithCancel(t.Context())
+		ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		type result struct {
 			res registry.ToolResult
 			err error
@@ -481,14 +481,14 @@ func TestAskToolAbandonedWhenInterrupted(t *testing.T) {
 
 		cancel()
 		got := <-done
-		assert.ErrorIs(t, got.err, context.Canceled)
+		require.ErrorIs(t, got.err, context.Canceled)
 		assert.Empty(t, got.res.Output)
 		assert.Equal(t, conversation.AskAbandoned, store.closed[1])
 		state, outcome := askStates(store, 1)
 		assert.Equal(t, conversation.AskClosed, state, "群里的状态：已结束")
 		assert.Equal(t, conversation.AskAbandoned, outcome, "群里的状态写明没等到")
 		// 已经结束的求答不再动
-		_, closed, err := store.CloseAsk(t.Context(), "c1", 1, conversation.AskAnswered)
+		_, closed, err := store.CloseAsk(context.Background(), "c1", 1, conversation.AskAnswered) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		require.NoError(t, err)
 		assert.False(t, closed)
 		assert.Equal(t, conversation.AskAbandoned, store.closed[1])
@@ -502,7 +502,7 @@ func TestAskToolAbandonsWhenRespondNotEnqueued(t *testing.T) {
 		queue := &fakeQueue{err: errors.New("队列不可用")}
 		tool := askTool(store, pub, queue, NewBudget())
 		started := time.Now()
-		res, err := tool.Execute(t.Context(), askArgs(t, "planner"))
+		res, err := tool.Execute(context.Background(), askArgs(t, "planner")) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		require.NoError(t, err)
 		assert.Zero(t, time.Since(started), "当场结束")
 		assert.Contains(t, res.Error, "没能请到 规划者 回应: 队列不可用")
@@ -515,7 +515,7 @@ func TestAskToolBudgetPerAction(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store, pub, queue := newFakeStore(), &fakePublisher{}, &fakeQueue{}
 		tool := askTool(store, pub, queue, NewBudget())
-		ctx := registry.WithActionID(t.Context(), "a1")
+		ctx := registry.WithActionID(context.Background(), "a1") //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		started := time.Now()
 		for range maxAsksPerAction {
 			res, err := tool.Execute(ctx, askArgs(t))

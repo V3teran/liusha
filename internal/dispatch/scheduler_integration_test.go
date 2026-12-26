@@ -3,7 +3,6 @@
 package dispatch
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -63,7 +62,7 @@ func newTestScheduler(t *testing.T) (*Scheduler, *pgxpool.Pool) {
 // forceDue 把模板的 next_run_at 回拨到过去，模拟"已到点"（不等真实 cron 周期）。
 func forceDue(t *testing.T, pool *pgxpool.Pool, scheduleID string) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(),
+	if _, err := pool.Exec(t.Context(),
 		"UPDATE cron_schedule SET next_run_at=$1 WHERE id=$2", time.Now().Add(-time.Minute), scheduleID); err != nil {
 		t.Fatalf("回拨 next_run_at: %v", err)
 	}
@@ -73,7 +72,7 @@ func forceDue(t *testing.T, pool *pgxpool.Pool, scheduleID string) {
 // 克隆 assignment → 展开 task + agent run + enqueue，且 next_run_at 推进到未来。
 func TestFireDue_BriefItem_ExpandsTaskAndAgent(t *testing.T) {
 	r, pool := newTestScheduler(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	items := []cronschedule.Item{{Brief: "夜间复扫 http://target.com"}}
 	sched, err := r.Schedules.Create(ctx, cronschedule.NewParams{
@@ -146,7 +145,7 @@ func TestFireDue_BriefItem_ExpandsTaskAndAgent(t *testing.T) {
 // TestFireDue_DisabledSchedule_NotFired 验证：停用的模板即使到点也不触发。
 func TestFireDue_DisabledSchedule_NotFired(t *testing.T) {
 	r, pool := newTestScheduler(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	items := []cronschedule.Item{{Brief: "should not fire"}}
 	sched, err := r.Schedules.Create(ctx, cronschedule.NewParams{
@@ -178,7 +177,7 @@ func TestFireDue_DisabledSchedule_NotFired(t *testing.T) {
 // 了 next_run_at（这里直接模拟），本副本不得再克隆出任何东西。
 func TestFireOne_ClaimsBeforeExpanding(t *testing.T) {
 	r, pool := newTestScheduler(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	sched, err := r.Schedules.Create(ctx, cronschedule.NewParams{
 		CronExpr: "* * * * *", Items: []cronschedule.Item{{Brief: "夜间复扫 http://dup.test"}}, Title: "dup",
 	})
@@ -208,7 +207,7 @@ func TestFireOne_ClaimsBeforeExpanding(t *testing.T) {
 // 读出到点模板之后被停用：认领以「仍启用」为前置，停用之后不再触发。
 func TestFireOne_DisabledAfterListingNotFired(t *testing.T) {
 	r, pool := newTestScheduler(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	sched, err := r.Schedules.Create(ctx, cronschedule.NewParams{
 		CronExpr: "* * * * *", Items: []cronschedule.Item{{Brief: "夜间复扫 http://off.test"}}, Title: "off",
 	})
@@ -239,7 +238,7 @@ func TestFireOne_DisabledAfterListingNotFired(t *testing.T) {
 // 都按它取（缺了它，轮数统计退回到整个对话）。
 func TestFireDue_WritesDispatchedBoundary(t *testing.T) {
 	r, pool := newTestScheduler(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	sched, err := r.Schedules.Create(ctx, cronschedule.NewParams{
 		CronExpr: "* * * * *", Items: []cronschedule.Item{{Brief: "夜间复扫 http://edge.test"}}, Title: "edge",
 	})

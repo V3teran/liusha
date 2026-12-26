@@ -91,7 +91,7 @@ func (s *recordingSandbox) releaseCount() int {
 // 曾有一轮 run 被判停摆并重投之后继续在进程里跑了四十分钟：既不退出，收尾时又把后继 run 的
 // 沙盒进程释放掉。
 func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -149,7 +149,7 @@ func TestReclaimedRun_LeavesTaskToSuccessor(t *testing.T) {
 // 察觉之前就收敛或出错了。它迟到的结论不得改写任务行——收敛会把后继 run 正在推进的任务
 // 落成完成，出错会把它终止掉。run 行的 CAS 是判据：落不下 run 终态，就不是本 run 的任务了。
 func TestReclaimedRun_LateOutcomeDoesNotTouchTask(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -201,7 +201,7 @@ func (s *statusAtReleaseSandbox) Release(ctx context.Context, taskID string, run
 // 沙盒先释放、再交出任务：run 行一落终态，存活名额就空出来了——暂停后立刻继续、续接都能
 // 马上建出后继 run。释放若排在落终态之后，迟到的释放会结束后继 run 已经起来的进程与浏览器。
 func TestRunExit_ReleasesSandboxBeforeHandingOver(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -243,7 +243,7 @@ func releasedRunIDs(reqs []sandbox.ReleaseRequest) []string {
 // 认出已被后继接手的旧 run——按到达沙盒的顺序判定时，回收前没执行过命令的旧 run 晚到的第一条
 // 命令会抢走栅栏，它退出时的释放就结束了后继 run 的全部进程。
 func TestHandle_SandboxCallsCarryRunSeq(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)

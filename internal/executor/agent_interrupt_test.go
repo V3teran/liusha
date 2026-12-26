@@ -28,7 +28,7 @@ func (b blockingExecutor) Execute(ctx context.Context, _ explorationgraph.Node) 
 func TestExecuteAction_RunInterruptionReturnsActionToOpen(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
 	open := explorationgraph.StateOpen
-	_, err := store.CreateNode(context.Background(), explorationgraph.Node{
+	_, err := store.CreateNode(t.Context(), explorationgraph.Node{
 		ID: "a1", TaskID: "t1", Kind: core.KindAction, State: &open,
 		SourceType: explorationgraph.SourcePlanner, Content: []byte(`{"instruction":"扫描"}`),
 	})
@@ -37,17 +37,18 @@ func TestExecuteAction_RunInterruptionReturnsActionToOpen(t *testing.T) {
 	exec := blockingExecutor{started: make(chan struct{})}
 	a := NewAgent(AgentConfig{
 		TaskID: "t1", AgentRunID: "run-1", Graph: store, Executor: exec,
-		EventBus: bus.New(context.Background()), Logger: zerolog.Nop(),
+		EventBus: bus.New(t.Context()), Logger: zerolog.Nop(),
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	action := claimed(t, a, store, "a1")
 	done := make(chan error, 1)
-	go func() { done <- a.executeAction(ctx, claimed(t, a, store, "a1")) }()
+	go func() { done <- a.executeAction(ctx, action) }()
 	<-exec.started
 	cancel()
 	select {
 	case err := <-done:
-		assert.NoError(t, err, "中断不是执行错误")
+		require.NoError(t, err, "中断不是执行错误")
 	case <-time.After(5 * time.Second):
 		t.Fatal("executeAction 未在 run 中断后返回")
 	}
@@ -59,7 +60,7 @@ func TestExecuteAction_RunInterruptionReturnsActionToOpen(t *testing.T) {
 
 func mustNode(t *testing.T, store *explorationgraph.Store, id string) explorationgraph.Node {
 	t.Helper()
-	n, err := store.GetNode(context.Background(), id)
+	n, err := store.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	return *n
 }

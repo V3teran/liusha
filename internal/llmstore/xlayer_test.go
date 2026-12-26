@@ -42,11 +42,11 @@ func TestRouter_DeclaredConcurrencyGatesRequests(t *testing.T) {
 	}
 	r := fwllm.NewRouterWithOpts(newLLMTestStore(t, f).AsRouterStore(plainCipher{}), fwllm.RetryOptions{})
 
-	p, err := r.For(context.Background(), fwllm.CallExecutor)
+	p, err := r.For(t.Context(), fwllm.CallExecutor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	done := make(chan error, 4)

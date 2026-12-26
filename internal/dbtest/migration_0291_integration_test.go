@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ const migration0291 uint = 291
 
 // 迁移 0291：删除提示词归档（表 agent_prompt_archive）。升级前库里还挂着的归档随表删除；其余表不动。
 func TestMigration0291_DropsPromptArchive(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0291)
 	SeedTask(t, pool, "02910000-0291-4291-8291-000000000001")
 	var exists bool

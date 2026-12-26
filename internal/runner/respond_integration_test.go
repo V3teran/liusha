@@ -186,7 +186,7 @@ func TestHandleRespond_ReplyWithoutARun(t *testing.T) {
 	var meta map[string]any
 	require.NoError(t, json.Unmarshal(reply.Metadata, &meta))
 	assert.Equal(t, constants.AgentCodePlanner, meta["agent_name"])
-	assert.Equal(t, float64(msg.Seq), meta["reply_to"])
+	assert.EqualValues(t, msg.Seq, meta["reply_to"])
 	assert.Equal(t, []any{"executor"}, meta["mentions"])
 	assert.NotEmpty(t, meta["round_id"])
 
@@ -299,7 +299,7 @@ func TestHandleRespond_RetriesTransientFailures(t *testing.T) {
 	msg := f.ask(t, constants.AgentCodePlanner, "@规划者 为什么先测登录页？")
 
 	reply := f.waitMessages(t, conversation.RoleAssistant, "reasoning", 1)[0]
-	assert.Equal(t, float64(msg.Seq), metaOf(t, reply)["reply_to"])
+	assert.EqualValues(t, msg.Seq, metaOf(t, reply)["reply_to"])
 	assert.Len(t, f.model.Calls(), 3)
 	assert.Empty(t, f.messages(t, conversation.RoleAssistant, conversation.KindNotice), "重试成功不落提示")
 	assert.Empty(t, f.messages(t, conversation.RoleAssistant, ""), "系统的提示不挂在助手名下")
@@ -361,11 +361,11 @@ func TestHandleRespond_TaskGone(t *testing.T) {
 	require.NoError(t, err)
 	_ = msg
 	err = f.h.HandleRespond(t.Context(), worker.RespondRequest{ConversationID: f.convID, TaskID: "00000000-0000-0000-0000-000000000000", Member: "planner", ReplyTo: msg.Seq})
-	assert.ErrorIs(t, err, asynq.SkipRetry)
+	require.ErrorIs(t, err, asynq.SkipRetry)
 	assert.Empty(t, f.model.Calls())
 }
 
 // 不在队列任务里调用（没有重试信息）：当作最后一步——失败就落提示，没有下一次了。
 func TestLastAttemptOutsideQueue(t *testing.T) {
-	assert.True(t, lastAttempt(context.Background()))
+	assert.True(t, lastAttempt(t.Context()))
 }

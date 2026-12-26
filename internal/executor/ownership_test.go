@@ -41,7 +41,7 @@ func TestWatchOwnership_CancelsWhenRevoked(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := &switchReader{after: after}
-				ctx, own, stop := watchOwnership(t.Context(), r, "a1", "run-1", ownershipPollInterval, zerolog.Nop())
+				ctx, own, stop := watchOwnership(context.Background(), r, "a1", "run-1", ownershipPollInterval, zerolog.Nop()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 				defer stop()
 
 				go func() { <-ctx.Done() }() // 模拟长工具：仅在 context 取消时返回
@@ -66,7 +66,7 @@ func TestWatchOwnership_CancelsWhenRevoked(t *testing.T) {
 func TestWatchOwnership_StopWhileHeld(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := &switchReader{}
-		_, own, stop := watchOwnership(t.Context(), r, "a1", "run-1", ownershipPollInterval, zerolog.Nop())
+		_, own, stop := watchOwnership(context.Background(), r, "a1", "run-1", ownershipPollInterval, zerolog.Nop()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		synctest.Sleep(3 * ownershipPollInterval)
 		stop()
 		if own.Lost() {

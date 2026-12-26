@@ -27,7 +27,7 @@ func newTestQuota(t *testing.T) (*Quota, *redis.Client) {
 // holding 返回一个预算宽裕的 ctx（跨进程账本要等远端租约）。
 func holding(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -64,7 +64,7 @@ func TestQuota_CountedAcrossProcesses(t *testing.T) {
 	release2()
 
 	// 都还掉之后 Redis 里没有残留（本进程两个、另一进程一个都清了）
-	if n := a.Load(context.Background(), account); n != 0 {
+	if n := a.Load(t.Context(), account); n != 0 {
 		t.Fatalf("全都归还后占用应为 0，得 %d", n)
 	}
 }
@@ -91,7 +91,7 @@ func TestQuota_LeaseExpires(t *testing.T) {
 	const account = "acct"
 
 	// 直接登记一条已经到期的租约（模拟上一个进程的遗留），再抢名额
-	if err := rdb.ZAdd(context.Background(), leaseKey(account),
+	if err := rdb.ZAdd(t.Context(), leaseKey(account),
 		redis.Z{Score: float64(time.Now().Add(-time.Minute).UnixMilli()), Member: "dead-process-1"}).Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -118,12 +118,12 @@ func TestQuota_BusyReleasesLocalSlot(t *testing.T) {
 	defer hold()
 
 	// b 的本地上限也是 1：先是本地排到位，再去 Redis 发现满了——本地那一位子要还回来
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	if _, err := b.Acquire(ctx, account, 1, false); !errors.Is(err, llm.ErrInflightBusy) {
 		t.Fatalf("应报名额已满，得 %v", err)
 	}
-	if n := b.local.Load(context.Background(), account); n != 0 {
+	if n := b.local.Load(t.Context(), account); n != 0 {
 		t.Fatalf("抢不到远端名额时本地位子要归还，占用 %d", n)
 	}
 }
@@ -155,7 +155,7 @@ func TestQuota_FallsBackWhenRedisDown(t *testing.T) {
 	release()
 
 	// 读占用也退回本进程的数字，不报错
-	if n := q.Load(context.Background(), account); n != 0 {
+	if n := q.Load(t.Context(), account); n != 0 {
 		t.Fatalf("占用应为 0，得 %d", n)
 	}
 }
@@ -173,7 +173,7 @@ func TestQuota_FailFastDoesNotQueue(t *testing.T) {
 	defer hold()
 
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	if _, err := q.Acquire(ctx, account, 1, false); !errors.Is(err, llm.ErrInflightBusy) {
 		t.Fatalf("应立刻交还名额已满，得 %v", err)
@@ -201,7 +201,7 @@ func TestQuota_NoOversellUnderConcurrency(t *testing.T) {
 				return
 			default:
 			}
-			n, err := rdb.ZCard(context.Background(), leaseKey(account)).Result()
+			n, err := rdb.ZCard(t.Context(), leaseKey(account)).Result()
 			if err == nil && int(n) > maxSeen {
 				mu.Lock()
 				maxSeen = int(n)
@@ -286,7 +286,7 @@ func TestQuota_CancelIsNotDegraded(t *testing.T) {
 	}
 	defer hold()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		cancel()
@@ -318,7 +318,7 @@ func TestQuota_BudgetExhaustedIsBusy(t *testing.T) {
 	}
 	defer hold()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
 	defer cancel()
 	if _, err := b.Acquire(ctx, account, 1, false); !errors.Is(err, llm.ErrInflightBusy) {
 		t.Fatalf("预算用完应报名额已满，得 %v", err)
@@ -327,16 +327,16 @@ func TestQuota_BudgetExhaustedIsBusy(t *testing.T) {
 
 // 租约的有效期跟着调用截止时间走；没给截止时间时按内置上限。
 func TestLeaseExpiry(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	if got := leaseExpiry(ctx); got <= 2*time.Minute || got > 2*time.Minute+leaseMargin*2 {
 		t.Fatalf("有效期应覆盖到截止时刻再加余量，得 %v", got)
 	}
-	if got := leaseExpiry(context.Background()); got != leaseMax {
+	if got := leaseExpiry(t.Context()); got != leaseMax {
 		t.Fatalf("没有截止时间时按内置上限，得 %v", got)
 	}
 	// 很短截止时间的调用：有效期至少留一个余量，不能在请求跑到一半时就过期
-	short, cancelShort := context.WithTimeout(context.Background(), time.Second)
+	short, cancelShort := context.WithTimeout(t.Context(), time.Second)
 	defer cancelShort()
 	if got := leaseExpiry(short); got < leaseMargin {
 		t.Fatalf("短调用也应给足余量，得 %v", got)
@@ -368,7 +368,7 @@ func TestQuota_LeaseFollowsCallDeadline(t *testing.T) {
 	q := New(rdb, NewLocal(), zerolog.Nop())
 	const account = "acct"
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	release, err := q.Acquire(ctx, account, 1, false)
 	if err != nil {
@@ -376,7 +376,7 @@ func TestQuota_LeaseFollowsCallDeadline(t *testing.T) {
 	}
 	defer release()
 
-	scores, err := rdb.ZRangeWithScores(context.Background(), leaseKey(account), 0, -1).Result()
+	scores, err := rdb.ZRangeWithScores(t.Context(), leaseKey(account), 0, -1).Result()
 	if err != nil {
 		t.Fatal(err)
 	}

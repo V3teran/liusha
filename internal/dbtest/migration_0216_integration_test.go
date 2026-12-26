@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 	"time"
 )
@@ -14,7 +13,7 @@ const migration0216 uint = 216
 // 建）删除，挂在它们上的边改挂到保留的最早根目标；目标内容去掉 target_host；唯一
 // 索引改为「每个任务一个根目标」。
 func TestMigration0216_SingleRootObjective(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0216)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -85,7 +84,7 @@ func TestChatCompletionsLowersOutputLimitWhenRejected(t *testing.T) {
 	pool := NewClientPool()
 	build := func(model string) Generator {
 		t.Helper()
-		gen, err := NewOpenAIChatCompletions(context.Background(), "p", OpenAIChatCompletionsConfig{
+		gen, err := NewOpenAIChatCompletions(t.Context(), "p", OpenAIChatCompletionsConfig{
 			Model: model, Limit: pool.OutputLimitFor(srv.URL, "test", model, 131072),
 		}, client)
 		if err != nil {
@@ -94,21 +93,21 @@ func TestChatCompletionsLowersOutputLimitWhenRejected(t *testing.T) {
 		return gen
 	}
 
-	if _, err := build("m").Generate(context.Background(), userMessage(), nil); err != nil {
+	if _, err := build("m").Generate(t.Context(), userMessage(), nil); err != nil {
 		t.Fatalf("降下来之后应被接受: %v", err)
 	}
 	if got := up.limits(); len(got) != 3 || got[0] != 131072 || got[1] != 65536 || got[2] != 32768 {
 		t.Fatalf("应 131072 → 65536 → 32768 逐次减半，实际 %v", got)
 	}
 	// 记住了：同一账户同一模型的新实例直接从 32768 起
-	if _, err := build("m").Generate(context.Background(), userMessage(), nil); err != nil {
+	if _, err := build("m").Generate(t.Context(), userMessage(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := up.limits(); got[3] != 32768 {
 		t.Fatalf("记住的上限应让新实例直接请求 32768，实际 %v", got)
 	}
 	// 别的模型不受影响：仍从配置的值起
-	if _, err := build("other").Generate(context.Background(), userMessage(), nil); err != nil {
+	if _, err := build("other").Generate(t.Context(), userMessage(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := up.limits(); got[4] != 131072 {
@@ -135,13 +134,13 @@ func TestAnthropicLowersOutputLimitWhenRejected(t *testing.T) {
 	defer srv.Close()
 	client := anthropic.NewClient(option.WithAPIKey("test"), option.WithBaseURL(srv.URL))
 	pool := NewClientPool()
-	gen, err := NewAnthropicMessages(context.Background(), "p", AnthropicMessagesConfig{
+	gen, err := NewAnthropicMessages(t.Context(), "p", AnthropicMessagesConfig{
 		Model: "m", Limit: pool.OutputLimitFor(srv.URL, "test", "m", 131072),
 	}, &client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gen.Generate(context.Background(), userMessage(), nil); err != nil {
+	if _, err := gen.Generate(t.Context(), userMessage(), nil); err != nil {
 		t.Fatalf("降下来之后应被接受: %v", err)
 	}
 	if got := up.limits(); len(got) != 3 || got[2] != 32768 {
@@ -158,13 +157,13 @@ func TestOutputLimitGivesUpAtFloor(t *testing.T) {
 	cfg := openai.DefaultConfig("test")
 	cfg.BaseURL = srv.URL
 	pool := NewClientPool()
-	gen, err := NewOpenAIChatCompletions(context.Background(), "p", OpenAIChatCompletionsConfig{
+	gen, err := NewOpenAIChatCompletions(t.Context(), "p", OpenAIChatCompletionsConfig{
 		Model: "m", Limit: pool.OutputLimitFor(srv.URL, "test", "m", 4096),
 	}, openai.NewClientWithConfig(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = gen.Generate(context.Background(), userMessage(), nil)
+	_, err = gen.Generate(t.Context(), userMessage(), nil)
 	var he *HTTPError
 	if !errors.As(err, &he) || he.Code != http.StatusBadRequest {
 		t.Fatalf("应原样交还上游的 400，实际 %v", err)

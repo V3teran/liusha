@@ -3,7 +3,6 @@
 package postgres
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -17,11 +16,8 @@ import (
 
 // TestGraphStore_CreateAndGetNode 测试 PostgreSQL 实现的节点创建和获取
 func TestGraphStore_CreateAndGetNode(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := newGraphPool(t)
 	defer pool.Close()
 
@@ -51,11 +47,8 @@ func TestGraphStore_CreateAndGetNode(t *testing.T) {
 
 // TestGraphStore_UpdateNode 测试节点更新
 func TestGraphStore_UpdateNode(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := newGraphPool(t)
 	defer pool.Close()
 
@@ -89,11 +82,8 @@ func TestGraphStore_UpdateNode(t *testing.T) {
 
 // TestGraphStore_OptimisticLocking 测试乐观锁
 func TestGraphStore_OptimisticLocking(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := newGraphPool(t)
 	defer pool.Close()
 
@@ -124,7 +114,7 @@ func TestGraphStore_OptimisticLocking(t *testing.T) {
 		ExpectedVersion: &v1, // 还是用版本1，但实际已经是版本2
 	}
 	err = store.UpdateNode(ctx, "33333333-3333-4333-8333-333333333333", update2)
-	assert.Error(t, err, "版本冲突时更新应该失败")
+	require.Error(t, err, "版本冲突时更新应该失败")
 	assert.Contains(t, err.Error(), "version mismatch", "应该包含版本冲突错误信息")
 
 	// 验证状态未被错误更新
@@ -135,11 +125,8 @@ func TestGraphStore_OptimisticLocking(t *testing.T) {
 
 // TestGraphStore_GuardedTransition 测试条件迁移：状态前置与 Guard 都须成立
 func TestGraphStore_GuardedTransition(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := newGraphPool(t)
 	defer pool.Close()
 
@@ -161,8 +148,8 @@ func TestGraphStore_GuardedTransition(t *testing.T) {
 		}}})
 	}
 
-	assert.ErrorIs(t, transition(string(core.NodeStateOpen), nil), core.ErrGraphStateConflict, "状态前置不成立")
-	assert.ErrorIs(t, transition(string(core.NodeStateRunning), map[string]string{"claimed_by": "run-2"}),
+	require.ErrorIs(t, transition(string(core.NodeStateOpen), nil), core.ErrGraphStateConflict, "状态前置不成立")
+	require.ErrorIs(t, transition(string(core.NodeStateRunning), map[string]string{"claimed_by": "run-2"}),
 		core.ErrGraphStateConflict, "Guard 不成立")
 	require.NoError(t, transition(string(core.NodeStateRunning), map[string]string{"claimed_by": "run-1"}))
 
@@ -173,11 +160,8 @@ func TestGraphStore_GuardedTransition(t *testing.T) {
 
 // TestGraphStore_ListNodes 测试节点列表查询
 func TestGraphStore_ListNodes(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := newGraphPool(t)
 	defer pool.Close()
 
@@ -262,11 +246,8 @@ func TestGraphStore_ListNodes(t *testing.T) {
 
 // TestGraphStore_CreateAndListEdges 测试边的创建和查询
 func TestGraphStore_CreateAndListEdges(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := newGraphPool(t)
 	defer pool.Close()
 
@@ -319,11 +300,8 @@ func TestGraphStore_CreateAndListEdges(t *testing.T) {
 
 // TestGraphStore_CreateNodeWithEdges 测试事务性创建
 func TestGraphStore_CreateNodeWithEdges(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := newGraphPool(t)
 	defer pool.Close()
 
@@ -372,11 +350,8 @@ func TestGraphStore_CreateNodeWithEdges(t *testing.T) {
 
 // TestGraphStore_DeleteNode 测试节点删除
 func TestGraphStore_DeleteNode(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := newGraphPool(t)
 	defer pool.Close()
 
@@ -403,11 +378,8 @@ func TestGraphStore_DeleteNode(t *testing.T) {
 
 // TestGraphStore_DeleteEdge 测试边删除
 func TestGraphStore_DeleteEdge(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := newGraphPool(t)
 	defer pool.Close()
 
@@ -452,10 +424,7 @@ func TestGraphStore_DeleteEdge(t *testing.T) {
 // 前置节点在事务内被共享锁定——并发改写它的事务要等变更集提交后才能落定，因此
 // 改写之后的语句总能看到变更集的写入（目标调整撤回规划依赖这一点）。
 func TestGraphStore_VersionPrecondition(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := newGraphPool(t)
 	defer pool.Close()
 	store := NewGraphStore(pool)

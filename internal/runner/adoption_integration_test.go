@@ -26,7 +26,7 @@ import (
 // 每一轮 run 的收尾都落定采用回执：照着知识做完且留下了观察的动作，这次采用落成「做成」——
 // 这一轮怎样结束都一样（这里以停驻收尾：任务还在进行，run 落 aborted）。
 func TestRunEnd_SettlesAdoptionReceipts(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)

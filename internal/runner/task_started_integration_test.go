@@ -3,7 +3,6 @@
 package runner
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -23,7 +22,7 @@ import (
 // run（续跑、恢复重投）不重复——时间线上一个任务只有一个开始。判断不依赖运行的序号：序号是全库
 // 自增的，库里早有别的任务时这一次运行的序号远大于 1（实测时因此漏写）。
 func TestHandler_WritesStartedNodeWhenFirstRunBegins(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -99,8 +98,8 @@ func assertEndingMessage(t *testing.T, tasks *task.Store, taskID string, msg con
 	require.Equal(t, r.ID, m["ending_id"])
 	require.Equal(t, taskID, m["task_id"])
 	require.Equal(t, string(want), m["ending"])
-	require.Equal(t, float64(0), m["outstanding"])
-	require.Equal(t, float64(0), m["disputed_count"])
+	require.EqualValues(t, 0, m["outstanding"])
+	require.EqualValues(t, 0, m["disputed_count"])
 	if r.WrapUpObjection != nil {
 		require.Equal(t, *r.WrapUpObjection, m["wrap_up_objection"])
 	} else {

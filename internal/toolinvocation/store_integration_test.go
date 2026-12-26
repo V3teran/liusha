@@ -23,7 +23,7 @@ import (
 // seedRun 落一个真实任务与一轮运行：tool_invocation 的两个 uuid 列都是外键。返回任务 ID 与 run ID。
 func seedRun(t *testing.T, pool *pgxpool.Pool) (string, string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	taskID := uuid.NewString()
 	dbtest.SeedTask(t, pool, taskID)
 	var runID string
@@ -38,7 +38,7 @@ func seedAction(t *testing.T, pool *pgxpool.Pool, taskID string) string {
 	t.Helper()
 	open := explorationgraph.StateOpen
 	id := uuid.NewString()
-	if _, err := explorationgraph.NewStore(pool).CreateNode(context.Background(), explorationgraph.Node{
+	if _, err := explorationgraph.NewStore(pool).CreateNode(t.Context(), explorationgraph.Node{
 		ID: id, TaskID: taskID, Kind: core.KindAction, State: &open, SourceType: explorationgraph.SourcePlanner,
 		Content: []byte(`{"instruction":"读一页资料"}`), CreatedAt: time.Now(),
 	}); err != nil {
@@ -53,10 +53,7 @@ func all(taskID string) Scope { return Scope{TaskID: taskID} }
 // 完整输出一字不差地留下：超过旧预览上限（4 KB）的输出，按编号读回来就是全文——此前只存预览，
 // 智能体没有办法读到别人已经取回的内容。
 func TestAppendKeepsFullOutputPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -92,10 +89,7 @@ func TestAppendKeepsFullOutputPostgres(t *testing.T) {
 
 // 回应轮（工作成员被群里点名之后公开回应）不是一轮运行：调用记录不带运行也照样落库、照样读得到。
 func TestAppendWithoutRunPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -122,10 +116,7 @@ func TestAppendWithoutRunPostgres(t *testing.T) {
 
 // 按编号读一段：offset 与 limit 按字符计；越界、不存在、别的任务的调用都读不到内容。
 func TestReadSlicePostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -189,10 +180,7 @@ func TestReadSlicePostgres(t *testing.T) {
 // 读得到哪些调用随范围里的工具走：读的一方没有的工具，别人调用时交回的内容它读不到、搜不到、
 // 清单里也不出现。
 func TestScopeLimitsToolsPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -230,10 +218,7 @@ func TestScopeLimitsToolsPostgres(t *testing.T) {
 // 动作做过的调用记在动作名下：按动作列得出来；不在动作里的调用不混进来；动作节点被删除时只清掉
 // 归属，记录本身照留。
 func TestListByActionPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -291,10 +276,7 @@ func TestListByActionPostgres(t *testing.T) {
 // 在一次调用的完整输出里找一个词：不分大小写；位置按字符计，与 Read 的 offset 同一口径——照着位置读
 // 就读得到命中的原文；前后文各留若干字；命中处多了只列前面几处；别的任务的调用一样搜不到。
 func TestSearchPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -369,10 +351,7 @@ func TestSearchPostgres(t *testing.T) {
 
 // 清单：只列本任务的调用、最近的在前、可按工具名筛；每行带着参数的值与留下内容的字数。
 func TestListPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -417,10 +396,7 @@ func TestListPostgres(t *testing.T) {
 // 迁移：旧版的预览列变成完整输出列。原本完整的行不变；带省略说明的行（4 KB 之外的原文已取不回来）
 // 把标称省略的字节数记进 output_truncated_bytes，不冒充完整。
 func TestMigrationKeepsPreviewAsOutputPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPoolBefore(t, 280)
 	taskID := uuid.NewString()
 	dbtest.SeedTask(t, pool, taskID)
@@ -468,10 +444,7 @@ func TestMigrationKeepsPreviewAsOutputPostgres(t *testing.T) {
 // TestDeleteOlderThanPostgres 锁定留存批删语义：只删 cutoff 之前的行、循环批删到删完、
 // cutoff 之后的行为零值（无行可删）。
 func TestDeleteOlderThanPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -529,10 +502,7 @@ func TestDeleteOlderThanPostgres(t *testing.T) {
 // 工具超时或被取消时，调用方传进来的 ctx 已经结束；这条记录——「这次工具调用为什么
 // 失败」——恰恰要在这种时候留下（此前库里带超时字样的工具记录为 0 条）。
 func TestAppendSurvivesEndedContextPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -558,10 +528,7 @@ func TestAppendSurvivesEndedContextPostgres(t *testing.T) {
 // 按调用方角色分组的工具用量（任务详情的「智能体调用情况」）：调用多的排前，各分组之和等于全量
 // 合计；没有调用时是空表。
 func TestAggregateByTaskRolePostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)

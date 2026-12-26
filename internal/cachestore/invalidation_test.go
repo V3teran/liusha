@@ -30,7 +30,7 @@ func TestOnInvalidate_HookFiredWithKeys(t *testing.T) {
 	fired := make(chan []string, 4)
 	c.OnInvalidate(func(_ context.Context, keys []string) { fired <- keys })
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	// 订阅生效时的同步会清掉订阅之前回填的条目：先放一个哨兵键，等它被清掉——此后预热的条目
 	// 只会被失效消息清掉。
@@ -78,7 +78,7 @@ func TestOnInvalidate_MultipleHooks(t *testing.T) {
 	c.OnInvalidate(func(_ context.Context, _ []string) { wg.Done() })
 	c.OnInvalidate(func(_ context.Context, _ []string) { wg.Done() })
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go func() { _ = c.Subscribe(ctx) }()
 	waitSubscribed(t, c)
@@ -101,7 +101,7 @@ func waitSubscribed(t *testing.T, c *Cache) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if n, err := c.rdb.PubSubNumSub(context.Background(), c.channel).Result(); err == nil {
+		if n, err := c.rdb.PubSubNumSub(t.Context(), c.channel).Result(); err == nil {
 			if cnt, ok := n[c.channel]; ok && cnt >= 1 {
 				return
 			}

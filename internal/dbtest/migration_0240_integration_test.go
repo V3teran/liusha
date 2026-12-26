@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -15,7 +14,7 @@ const migration0240 uint = 240
 // 漏洞的类型从它的结果节点回填；没有规范键的（评估者没给出指纹）类型为空。没有写入方的
 // cwe_id / owasp_category 两列删除。
 func TestMigration0240_FindingClass(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0240)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

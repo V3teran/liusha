@@ -48,7 +48,7 @@ func (s *staleSandbox) Tunnel(context.Context, sandbox.Run, string) (net.Conn, e
 // （旧沙盒不认 run 栅栏，被接手的 run 迟到的释放会结束后继的进程），悄悄降级就是放任这个问题。
 func TestHandle_SandboxProtocolMismatchFailsTask(t *testing.T) {
 	for _, version := range []int{0, sandbox.ProtocolVersion - 1} {
-		ctx := context.Background()
+		ctx := t.Context()
 		pool := dbtest.NewPgPool(t)
 		tasks := task.NewStore(pool)
 		runs := agentrun.NewStore(pool)

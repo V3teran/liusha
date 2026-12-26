@@ -14,7 +14,7 @@ const staleKey = "settingstore:override:runtime"
 // readWithLoad 经 ReadThrough 读 staleKey，load 返回 src 并在返回前执行 during（模拟慢读期间发生的事）。
 func readWithLoad(t *testing.T, c *Cache, src string, during func()) string {
 	t.Helper()
-	v, err := ReadThrough(context.Background(), c, staleKey,
+	v, err := ReadThrough(t.Context(), c, staleKey,
 		func(string) []string { return []string{staleKey} },
 		func(context.Context) (string, error) {
 			if during != nil {
@@ -32,7 +32,7 @@ func readWithLoad(t *testing.T, c *Cache, src string, during func()) string {
 // L1 没有其它驱逐手段，旧值会一直留到下一次失效。
 func TestReadThrough_LateFillAfterLocalInvalidateIsDropped(t *testing.T) {
 	c := newTestCache(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	got := readWithLoad(t, c, "旧值", func() {
 		if err := c.Invalidate(ctx, staleKey); err != nil {
@@ -60,7 +60,7 @@ func TestReadThrough_LateFillAfterRemoteInvalidateIsDropped(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
 	reader, writer := New(rdb, 0), New(rdb, 0)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	readWithLoad(t, reader, "旧值", func() {
 		if err := writer.Invalidate(ctx, staleKey); err != nil {
@@ -82,7 +82,7 @@ func TestReadThrough_L1EntriesExpire(t *testing.T) {
 	c.l1.now = func() time.Time { return now }
 
 	readWithLoad(t, c, "旧值", nil)
-	_ = c.rdb.Del(context.Background(), c.l2Key(staleKey)).Err() // 只看 L1 的行为
+	_ = c.rdb.Del(t.Context(), c.l2Key(staleKey)).Err() // 只看 L1 的行为
 	if got := readWithLoad(t, c, "不应回源", nil); got != "旧值" {
 		t.Fatalf("有效期内应命中 L1，得 %q", got)
 	}
@@ -102,7 +102,7 @@ func TestSubscribe_ResubscribeDropsL1AndFiresHooks(t *testing.T) {
 	fired := make(chan []string, 4)
 	c.OnInvalidate(func(_ context.Context, keys []string) { fired <- keys })
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go func() { _ = c.Subscribe(ctx) }()
 	waitSubscribed(t, c)
@@ -136,7 +136,7 @@ func TestSubscribe_FirstSubscriptionDropsL1AndFiresHooks(t *testing.T) {
 	fired := make(chan []string, 4)
 	c.OnInvalidate(func(_ context.Context, keys []string) { fired <- keys })
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	c.Fill(ctx, "v", []string{staleKey}) // 订阅建立之前就回填了
 

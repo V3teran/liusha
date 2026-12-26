@@ -35,7 +35,7 @@ func TestDecisionPublishTool_ViolatesConstraint_CitesALiveConstraint(t *testing.
 	assert.NotEmpty(t, reject("C9"), "不存在的约束不成立")
 	require.Empty(t, reject("C3"))
 
-	node, err := graph.GetNode(context.Background(), "a-open")
+	node, err := graph.GetNode(t.Context(), "a-open")
 	require.NoError(t, err)
 	assert.Equal(t, explorationgraph.StateRejected, *node.State)
 	assert.Equal(t, explorationgraph.RejectStep, node.RejectionScope(), "违反约束只否决这一步")
@@ -62,7 +62,7 @@ func TestDecisionPublishTool_ViolatesConstraint_BatchCode(t *testing.T) {
 // 等人批准与经人审过（批准或驳回后正从断点继续）的动作由人决定，监察者不能否决；状态不得改变。
 func TestDecisionPublishTool_RejectAction_SparesApprovalDecisions(t *testing.T) {
 	graph := newGraphWithActions(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	awaiting, open := explorationgraph.StateAwaitingApproval, explorationgraph.StateOpen
 	for id, st := range map[string]*explorationgraph.State{"a-awaiting": &awaiting, "a-reviewed": &open} {
 		_, err := graph.CreateNode(ctx, explorationgraph.Node{

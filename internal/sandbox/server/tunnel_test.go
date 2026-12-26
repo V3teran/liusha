@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -44,7 +43,7 @@ func TestTunnel_EgressReachesTarget(t *testing.T) {
 // 隧道与命令同一套鉴权：没有令牌回 401。
 func TestTunnel_RequiresToken(t *testing.T) {
 	h := newHarness(t)
-	_, err := sandbox.NewClient(h.ts.URL, "wrong").Tunnel(context.Background(), testRun(1), "127.0.0.1:1")
+	_, err := sandbox.NewClient(h.ts.URL, "wrong").Tunnel(t.Context(), testRun(1), "127.0.0.1:1")
 	var se *sandbox.StatusError
 	if !errors.Is(err, sandbox.ErrEgressUnavailable) || !errors.As(err, &se) || se.Code != http.StatusUnauthorized {
 		t.Fatalf("令牌错误应 401 且标出口不可用，得 %v", err)
@@ -59,12 +58,12 @@ func TestTunnel_FencedByRunSeq(t *testing.T) {
 	addr := strings.TrimPrefix(target.URL, "http://")
 	c := sandbox.NewClient(h.ts.URL, testToken)
 
-	conn, err := c.Tunnel(context.Background(), testRun(2), addr)
+	conn, err := c.Tunnel(t.Context(), testRun(2), addr)
 	if err != nil {
 		t.Fatalf("新 run 应打通: %v", err)
 	}
 	_ = conn.Close()
-	_, err = c.Tunnel(context.Background(), testRun(1), addr)
+	_, err = c.Tunnel(t.Context(), testRun(1), addr)
 	var se *sandbox.StatusError
 	if !errors.Is(err, sandbox.ErrEgressUnavailable) || !errors.As(err, &se) || se.Code != http.StatusConflict {
 		t.Fatalf("旧 run 应被栅栏拒绝（409），得 %v", err)
@@ -81,7 +80,7 @@ func TestTunnel_UnreachableTarget(t *testing.T) {
 	addr := ln.Addr().String()
 	_ = ln.Close()
 
-	_, err = sandbox.NewClient(h.ts.URL, testToken).Tunnel(context.Background(), testRun(1), addr)
+	_, err = sandbox.NewClient(h.ts.URL, testToken).Tunnel(t.Context(), testRun(1), addr)
 	if !errors.Is(err, sandbox.ErrTargetUnreachable) || errors.Is(err, sandbox.ErrEgressUnavailable) {
 		t.Fatalf("连不上目标应标目标不可达，得 %v", err)
 	}
@@ -95,7 +94,7 @@ func TestTunnel_SandboxDown(t *testing.T) {
 	}
 	url := "http://" + ln.Addr().String()
 	_ = ln.Close()
-	_, err = sandbox.NewClient(url, testToken).Tunnel(context.Background(), testRun(1), "127.0.0.1:80")
+	_, err = sandbox.NewClient(url, testToken).Tunnel(t.Context(), testRun(1), "127.0.0.1:80")
 	if !errors.Is(err, sandbox.ErrEgressUnavailable) {
 		t.Fatalf("沙盒连不上应标出口不可用，得 %v", err)
 	}
@@ -108,7 +107,7 @@ func TestTunnel_RejectsBadIdentity(t *testing.T) {
 		"缺序号":   {AssignmentID: "a", TaskID: "t", AgentRunID: "r"},
 		"ID 越界": {AssignmentID: "../x", TaskID: "t", AgentRunID: "r", RunSeq: 1},
 	} {
-		_, err := sandbox.NewClient(h.ts.URL, testToken).Tunnel(context.Background(), run, "127.0.0.1:80")
+		_, err := sandbox.NewClient(h.ts.URL, testToken).Tunnel(t.Context(), run, "127.0.0.1:80")
 		var se *sandbox.StatusError
 		if !errors.As(err, &se) || se.Code != http.StatusBadRequest {
 			t.Fatalf("%s：应 400，得 %v", name, err)
@@ -133,7 +132,7 @@ func TestTunnel_ClosedOnRelease(t *testing.T) {
 	}()
 
 	run := testRun(1)
-	conn, err := sandbox.NewClient(h.ts.URL, testToken).Tunnel(context.Background(), run, ln.Addr().String())
+	conn, err := sandbox.NewClient(h.ts.URL, testToken).Tunnel(t.Context(), run, ln.Addr().String())
 	if err != nil {
 		t.Fatalf("打通隧道: %v", err)
 	}

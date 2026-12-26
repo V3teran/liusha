@@ -40,7 +40,7 @@ func TestClassify(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			g := &fakeGen{replies: []string{c.reply}}
-			got, err := Classify(context.Background(), g, "用户消息", nil)
+			got, err := Classify(t.Context(), g, "用户消息", nil)
 			if err != nil {
 				t.Fatalf("reply=%q 意外错误: %v", c.reply, err)
 			}
@@ -62,7 +62,7 @@ func TestClassify_MessageIsDataNotInstruction(t *testing.T) {
 		{Role: llm.RoleUser, Content: "扫一下 http://t.local"},
 		{Role: llm.RoleAssistant, Content: "已开始扫描"},
 	}
-	if _, err := Classify(context.Background(), g, "继续，重点看登录页", recent); err != nil {
+	if _, err := Classify(t.Context(), g, "继续，重点看登录页", recent); err != nil {
 		t.Fatal(err)
 	}
 	msgs := g.calls[0]
@@ -87,7 +87,7 @@ func TestClassify_MessageIsDataNotInstruction(t *testing.T) {
 
 func TestClassify_RetriesOnceOnUnrecognizedOutput(t *testing.T) {
 	g := &fakeGen{replies: []string{"开始对目标进行反射型 XSS 测试。先探测页面结构……", "action"}}
-	got, err := Classify(context.Background(), g, "对 http://t.local 做 XSS 测试", nil)
+	got, err := Classify(t.Context(), g, "对 http://t.local 做 XSS 测试", nil)
 	if err != nil || got != Action {
 		t.Fatalf("重问后应得 action，得 %v, %v", got, err)
 	}
@@ -115,7 +115,7 @@ func TestClassify_UnrecognizedTwiceIsError(t *testing.T) {
 	}
 	for _, reply := range cases {
 		g := &fakeGen{replies: []string{reply}}
-		got, err := Classify(context.Background(), g, "用户消息", nil)
+		got, err := Classify(t.Context(), g, "用户消息", nil)
 		if !errors.Is(err, ErrUnrecognized) {
 			t.Errorf("reply=%q 应返回 ErrUnrecognized，得 %v", reply, err)
 		}
@@ -130,7 +130,7 @@ func TestClassify_UnrecognizedTwiceIsError(t *testing.T) {
 
 func TestClassify_ErrorReturnsError(t *testing.T) {
 	// 生成失败必须显式报错：意图闸失明静默降级 ask 会把扫描请求悄悄变成助手回答。
-	got, err := Classify(context.Background(), &fakeGen{err: context.DeadlineExceeded}, "x", nil)
+	got, err := Classify(t.Context(), &fakeGen{err: context.DeadlineExceeded}, "x", nil)
 	if err == nil {
 		t.Fatal("调用失败应返回 error，得 nil")
 	}

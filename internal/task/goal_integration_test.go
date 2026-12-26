@@ -3,7 +3,6 @@
 package task
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -14,7 +13,7 @@ import (
 // rootGoal 读取任务根目标的描述与数量。
 func rootGoal(t *testing.T, graph *explorationgraph.Store, id string) (string, int) {
 	t.Helper()
-	objectives, err := graph.ListNodesByTask(context.Background(), id, "objective")
+	objectives, err := graph.ListNodesByTask(t.Context(), id, "objective")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +30,7 @@ func rootGoal(t *testing.T, graph *explorationgraph.Store, id string) (string, i
 
 // 任务创建即带根目标：目标在任务行与根目标描述各一份，同一事务写入。
 func TestCreate_CreatesRootObjective(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := NewStore(dbtest.NewPgPool(t))
 	graph := explorationgraph.NewStore(s.pool)
 
@@ -61,7 +60,7 @@ func TestCreate_CreatesRootObjective(t *testing.T) {
 
 // SetGoal 是目标的唯一写入口：任务行与根目标描述同事务改写；内容不变不写；已结束的任务拒绝。
 func TestSetGoal_WritesTaskAndRootTogether(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := NewStore(dbtest.NewPgPool(t))
 	graph := explorationgraph.NewStore(s.pool)
 	id := newActiveTask(t, s)

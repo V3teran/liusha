@@ -87,7 +87,7 @@ func TestTaskStateWatcher_ObservesLifecycle(t *testing.T) {
 				stopRun: func(reason RulingKind) { stopped = reason },
 				logger:  zerolog.Nop(),
 			}
-			assert.Equal(t, tc.finished, w.observe(context.Background()))
+			assert.Equal(t, tc.finished, w.observe(t.Context()))
 			assert.Equal(t, tc.stopWhy, stopped)
 		})
 	}
@@ -111,7 +111,7 @@ func TestTaskStateWatcher_NotifiesGoalChange(t *testing.T) {
 		logger:        zerolog.Nop(),
 	}
 	for range 3 {
-		w.observe(context.Background())
+		w.observe(t.Context())
 	}
 	assert.Equal(t, 1, changes)
 }
@@ -134,7 +134,7 @@ func TestTaskStateWatcher_StopsWhenRunIsReclaimed(t *testing.T) {
 				stopRun: func(reason RulingKind) { stopped = reason },
 				logger:  zerolog.Nop(),
 			}
-			assert.True(t, w.observe(context.Background()), "run=%s task=%+v", status, tk.Status)
+			assert.True(t, w.observe(t.Context()), "run=%s task=%+v", status, tk.Status)
 			assert.Equal(t, RulingReclaimed, stopped, "run=%s task=%+v", status, tk.Status)
 		}
 	}
@@ -147,7 +147,7 @@ func TestTaskStateWatcher_StopsWhenRunIsReclaimed(t *testing.T) {
 		stopRun: func(reason RulingKind) { stopped = reason },
 		logger:  zerolog.Nop(),
 	}
-	assert.True(t, w.observe(context.Background()))
+	assert.True(t, w.observe(t.Context()))
 	assert.Equal(t, RulingTerminated, stopped)
 
 	// run 行读不到：不下结论，等下一轮
@@ -158,7 +158,7 @@ func TestTaskStateWatcher_StopsWhenRunIsReclaimed(t *testing.T) {
 		stopRun: func(reason RulingKind) { stopped = reason },
 		logger:  zerolog.Nop(),
 	}
-	assert.False(t, w.observe(context.Background()))
+	assert.False(t, w.observe(t.Context()))
 	assert.Empty(t, stopped)
 }
 
@@ -175,7 +175,7 @@ func TestTaskStateWatcher_StopsPromptlyAfterReclaim(t *testing.T) {
 			stopRun: func(reason RulingKind) { stopped <- reason },
 			logger:  zerolog.Nop(),
 		}
-		stop := w.start(t.Context())
+		stop := w.start(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		defer stop()
 		// 先确认监视在跑且不误停（过了两拍），再让 run 行被回收
 		synctest.Sleep(2*taskStateWatchInterval + time.Second)
@@ -207,7 +207,7 @@ func TestTaskStateWatcher_WakeLooksNow(t *testing.T) {
 			stopRun: func(reason RulingKind) { stopped <- reason },
 			logger:  zerolog.Nop(),
 		}
-		stop := w.start(t.Context())
+		stop := w.start(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		defer stop()
 		synctest.Wait() // 第一个周期还没到
 		select {

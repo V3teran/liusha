@@ -23,7 +23,7 @@ import (
 // 调用时否决了整个动作。动作回到待执行，返回它与审批。
 func vetoedAction(t *testing.T, graph *explorationgraph.Store, taskID, note string) (explorationgraph.Node, approval.Request) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	action := heldAction(t, graph, taskID, "改数据")
 	notified := &notifiedApprovals{}
 	require.NoError(t, newApprovalEngine(t, graph, notified).suspend(ctx, *action, suspendedOnApproval(t, graph, taskID, "")))
@@ -54,7 +54,7 @@ func vetoEngine(t *testing.T, graph *explorationgraph.Store, taskID string, mode
 // 只否决这一步、原因是人的理由）。模型想接着调工具也没有工具可用：被拦下的调用不执行。
 func TestVetoedAction_WrapsUpWithoutToolsAndEndsRejected(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	const taskID = "t-veto"
 	action, _ := vetoedAction(t, graph, taskID, "这个数据不许动")
 	assert.Equal(t, explorationgraph.StateOpen, *action.State, "连动作一起否决，动作同样回到待执行：由执行者交回已查明的事实后收尾")
@@ -92,7 +92,7 @@ func TestVetoedAction_WrapsUpWithoutToolsAndEndsRejected(t *testing.T) {
 
 	// 流式路径上讲述者拿到了什么：终稿逐片到达、拼起来是全文；这一轮只有终稿、没有带工具的步
 	assert.Len(t, tap.TextDeltas(), 3, "假模型分三片发出的正文逐片交给讲述者")
-	assert.Equal(t, outputJSON, tap.Text())
+	assert.JSONEq(t, outputJSON, tap.Text())
 	assert.Empty(t, tap.Steps(), "收尾一轮没有调工具的步")
 	require.Len(t, tap.Rounds(), 1)
 	assert.Equal(t, "动作被人否决，交回已经查明的事实 · 1 条观察\n\n登录成功并建立了会话", tap.Rounds()[0].Summary)
@@ -114,15 +114,15 @@ func TestVetoedAction_EndsRejectedEvenIfWrapUpFails(t *testing.T) {
 	// 模型只备了一个回复（空终稿）：运行时请模型重述，之后的请求都是 500，收尾一轮以错误收场
 	engine, _, _ := vetoEngine(t, graph, taskID, llmtest.New().Reply(""))
 	a := NewAgent(AgentConfig{TaskID: taskID, AgentRunID: testRunID, Graph: graph, Executor: engine,
-		EventBus: bus.New(context.Background()), Logger: zerolog.Nop()})
-	require.NoError(t, a.executeAction(context.Background(), claimed(t, a, graph, action.ID)))
+		EventBus: bus.New(t.Context()), Logger: zerolog.Nop()})
+	require.NoError(t, a.executeAction(t.Context(), claimed(t, a, graph, action.ID)))
 
 	got := mustNode(t, graph, "act-1")
 	assert.Equal(t, explorationgraph.StateRejected, *got.State, "收尾没成，动作照样以否决结束")
 	assert.Equal(t, explorationgraph.SourceUser, got.RejectedBy())
 	require.NotNil(t, got.StateReason)
 	assert.Equal(t, "不要做这个动作", *got.StateReason)
-	obs, err := graph.ListNodesByKind(context.Background(), taskID, core.KindObservation)
+	obs, err := graph.ListNodesByKind(t.Context(), taskID, core.KindObservation)
 	require.NoError(t, err)
 	assert.Empty(t, obs, "终稿没有写成，没有观察可落")
 }
@@ -131,7 +131,7 @@ func TestVetoedAction_EndsRejectedEvenIfWrapUpFails(t *testing.T) {
 // 否决结束。
 func TestVetoedAction_InterruptedWrapUpEndsRejectedWithoutRunning(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	const taskID = "t-veto-cut"
 	action, _ := vetoedAction(t, graph, taskID, "整个动作都不要做")
 	holdAction(t, graph, taskID, "act-1") // 上一次的收尾：认领、取走决定，随后被打断

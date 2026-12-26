@@ -4,7 +4,6 @@ package traffic
 
 import (
 	"bytes"
-	"context"
 	"testing"
 	"time"
 
@@ -18,7 +17,7 @@ import (
 func newProxyTask(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	pool := dbtest.NewPgPool(t)
-	tk, err := task.NewStore(pool).Create(context.Background(), task.NewParams{
+	tk, err := task.NewStore(pool).Create(t.Context(), task.NewParams{
 		Sandbox:      "main",
 		AssignmentID: dbtest.SeedAssignment(t, pool),
 		Goal:         "test traffic ingest",
@@ -34,7 +33,7 @@ func newProxyTask(t *testing.T) (*pgxpool.Pool, string) {
 // TestProxyStore_Append_RawRoundtrip 验证：raw 报文（请求/响应）作为唯一存储原样写入并取回，
 // body 截断在 ingest 组装 raw 前完成，store 不再二次截断。
 func TestProxyStore_Append_RawRoundtrip(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, _ := newProxyTask(t)
 	s := NewProxyStore(pool)
 
@@ -81,7 +80,7 @@ func TestProxyStore_Append_RawRoundtrip(t *testing.T) {
 // task（M:N traffic_task），之后 ListByTask 按 captured_at 升序取回这批（含 raw）；GetByID 的
 // ConsumedBy 列出该消费者。
 func TestProxyStore_ClaimThenListByTask(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, taskID := newProxyTask(t)
 	s := NewProxyStore(pool)
 
@@ -181,7 +180,7 @@ func consumedByTaskID(consumers []ConsumerTask, taskID string) bool {
 // TestProxyStore_ListByTaskFiltered_Pagination 验证：limit/offset 在 task 消费范围内起作用
 // （captured_at DESC，最新优先）。
 func TestProxyStore_ListByTaskFiltered_Pagination(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, taskID := newProxyTask(t)
 	s := NewProxyStore(pool)
 
@@ -219,7 +218,7 @@ func TestProxyStore_ListByTaskFiltered_Pagination(t *testing.T) {
 
 // TestAgentStore_Append_TruncatesLargeBody 验证：agent_traffic 大 body 同样截断到 32 KiB。
 func TestAgentStore_Append_TruncatesLargeBody(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, taskID := newProxyTask(t)
 	s := NewAgentStore(pool)
 
@@ -263,7 +262,7 @@ func TestAgentStore_Append_TruncatesLargeBody(t *testing.T) {
 // TestAgentStore_ListByTaskFiltered 验证：Append 多条后 ListByTaskFiltered 按 task 取回摘要，
 // created_at DESC（最新优先），并可按 host 过滤。
 func TestAgentStore_ListByTaskFiltered(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, taskID := newProxyTask(t)
 	s := NewAgentStore(pool)
 
@@ -313,7 +312,7 @@ func TestAgentStore_ListByTaskFiltered(t *testing.T) {
 
 // TestProxyStore_CountSince 验证：按捕获时间统计时间窗内的代理流量（概览的近期流量）。
 func TestProxyStore_CountSince(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, _ := newProxyTask(t)
 	s := NewProxyStore(pool)
 	for range 3 {
@@ -339,10 +338,7 @@ func TestProxyStore_CountSince(t *testing.T) {
 //   - agent_traffic：created_at 过期的行删除，新鲜行保留；
 //   - 两者都循环批删到返回 0。
 func TestRetention_DeleteOlderThan(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, taskID := newProxyTask(t)
 	proxy := NewProxyStore(pool)
 	agent := NewAgentStore(pool)
@@ -448,7 +444,7 @@ func TestRetention_DeleteOlderThan(t *testing.T) {
 // 被活跃或已完成的 task 认领过的不算，只被 aborted task 认领过的算（可回收重分析），别的 host
 // 不算；计数至多数到 limit。
 func TestProxyStore_CountUnconsumedByHost(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, activeTask := newProxyTask(t)
 	s := NewProxyStore(pool)
 	tasks := task.NewStore(pool)

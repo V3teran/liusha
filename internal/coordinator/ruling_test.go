@@ -37,7 +37,7 @@ func newRuler(t *testing.T, maxActions int) (*RunCoordinator, *explorationgraph.
 // seedAction 建一个动作；claimed 为真时模拟已被执行者认领（执行过）。
 func seedAction(t *testing.T, store *explorationgraph.Store, id string, claimed bool) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	open := explorationgraph.StateOpen
 	_, err := store.CreateNode(ctx, explorationgraph.Node{
 		ID: id, TaskID: detTask, Kind: core.KindAction, State: &open,
@@ -55,7 +55,7 @@ func seedAction(t *testing.T, store *explorationgraph.Store, id string, claimed 
 // 不抢跑掐死在途动作与待验证假设，等它们全部落定后再以动作预算收尾。
 func TestRunCoordinator_ActionBudgetCountsExecutedActions(t *testing.T) {
 	d, store := newRuler(t, 2)
-	ctx := context.Background()
+	ctx := t.Context()
 	seedAction(t, store, "a1", true)
 	seedAction(t, store, "a2", false)
 
@@ -94,7 +94,7 @@ func TestRunCoordinator_ActionBudgetCountsExecutedActions(t *testing.T) {
 // 报告统计从图上读：执行过的动作、坐实结果、提出的假设。
 func TestRunCoordinator_ReportStatsFromGraph(t *testing.T) {
 	d, store := newRuler(t, 0)
-	ctx := context.Background()
+	ctx := t.Context()
 	seedAction(t, store, "a1", true)
 	seedAction(t, store, "a2", false)
 	pending := explorationgraph.VerificationPending
@@ -138,7 +138,7 @@ func TestRunCoordinator_AbortCarriesPauseReason(t *testing.T) {
 func TestRunCoordinator_AbortBeatsCancellation(t *testing.T) {
 	d, _ := newRuler(t, 0)
 	d.Abort(RulingPaused)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	res := d.Start(ctx)
@@ -153,7 +153,7 @@ func TestRunCoordinator_FailStopsWithError(t *testing.T) {
 	go d.Fail(cause)
 
 	done := make(chan Result, 1)
-	go func() { done <- d.Start(context.Background()) }()
+	go func() { done <- d.Start(t.Context()) }()
 	select {
 	case res := <-done:
 		if !errors.Is(res.Err, cause) {
@@ -175,7 +175,7 @@ func TestRunCoordinator_IdleOnEmptyGraphConvergesImmediately(t *testing.T) {
 			TaskID: detTask, Graph: explorationgraph.NewMemoryStore(), Logger: zerolog.Nop(), CheckInterval: time.Hour,
 		})
 		done := make(chan Result, 1)
-		go func() { done <- d.Start(context.Background()) }()
+		go func() { done <- d.Start(t.Context()) }()
 
 		basis := explorationgraph.GoalBasis{ObjectiveID: "root", Version: 3}
 		objection := "未核对"
@@ -204,7 +204,7 @@ func TestRunCoordinator_IdleWithOutstandingWorkKeepsWaiting(t *testing.T) {
 	assert.False(t, done, "有在途动作不收敛")
 	assert.Nil(t, d.idle.Load(), "继续等时清掉报告")
 
-	ok, err := store.FinishAction(context.Background(), detTask, "a1", "run-1", explorationgraph.StateCompleted, "")
+	ok, err := store.FinishAction(t.Context(), detTask, "a1", "run-1", explorationgraph.StateCompleted, "")
 	require.NoError(t, err)
 	require.True(t, ok)
 	_, done = d.rule()
@@ -215,7 +215,7 @@ func TestRunCoordinator_IdleWithOutstandingWorkKeepsWaiting(t *testing.T) {
 func TestRunCoordinator_IdleWithOnlyApprovalsParks(t *testing.T) {
 	d, store := newRuler(t, 0)
 	awaiting := explorationgraph.StateAwaitingApproval
-	_, err := store.CreateNode(context.Background(), explorationgraph.Node{
+	_, err := store.CreateNode(t.Context(), explorationgraph.Node{
 		ID: "a1", TaskID: detTask, Kind: core.KindAction, State: &awaiting,
 		SourceType: explorationgraph.SourcePlanner, Content: []byte(`{"instruction":"x"}`),
 	})
@@ -230,7 +230,7 @@ func TestRunCoordinator_IdleWithOnlyApprovalsParks(t *testing.T) {
 // ctx 取消（run 被打断）时裁定循环结束并如实报告。
 func TestRunCoordinator_ContextCancelled(t *testing.T) {
 	d, _ := newRuler(t, 0)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan Result, 1)
 	go func() { done <- d.Start(ctx) }()
 	cancel()
@@ -251,7 +251,7 @@ func TestAgentLifecycle_ReportsUnexpectedExit(t *testing.T) {
 		defer mu.Unlock()
 		got = append(got, name+":"+err.Error())
 	}
-	l := newAgentLifecycle(context.Background(), zerolog.Nop(), []agentSpec{
+	l := newAgentLifecycle(t.Context(), zerolog.Nop(), []agentSpec{
 		{code: "planner", start: func(context.Context) error { return errors.New("http 401") }},
 		{code: "executor", start: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }},
 	}, report)
@@ -299,7 +299,7 @@ func TestRunCoordinator_AbortStopsImmediately(t *testing.T) {
 		TaskID: detTask, Graph: explorationgraph.NewMemoryStore(), Logger: zerolog.Nop(), CheckInterval: time.Hour,
 	})
 	done := make(chan Result, 1)
-	go func() { done <- d.Start(context.Background()) }()
+	go func() { done <- d.Start(t.Context()) }()
 
 	d.Abort(RulingPaused)
 

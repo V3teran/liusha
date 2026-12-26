@@ -568,7 +568,7 @@ func TestQuotaHoldHonorsCancel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		inner := &scriptedProvider{outcomes: []error{quotaError(quotaWindow)}}
 		p := retryFor(inner, newCooldown())
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 
 		done := make(chan error, 1)
 		go func() { _, err := p.Complete(ctx, Request{}); done <- err }()
@@ -706,7 +706,7 @@ func TestInstrumentProviderHeldCallKeepsNoMessages(t *testing.T) {
 		sink := &recordingSink{}
 		inner := &scriptedProvider{outcomes: []error{&HTTPError{Code: 400}}}
 		p := InstrumentProvider(retryFor(inner, newCooldown()), sink)
-		_, _ = p.Complete(context.Background(), req)
+		_, _ = p.Complete(t.Context(), req)
 		if len(sink.recs) != 1 || len(sink.recs[0].Messages) == 0 {
 			t.Fatalf("发往上游的失败调用应留存提示词，实际 %+v", sink.recs)
 		}

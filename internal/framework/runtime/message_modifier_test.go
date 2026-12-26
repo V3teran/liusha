@@ -23,7 +23,7 @@ func TestValidateModifier(t *testing.T) {
 			{Role: llm.RoleAssistant, Content: "回复"},
 		}
 
-		_, err := modifier.Modify(context.Background(), messages)
+		_, err := modifier.Modify(t.Context(), messages)
 		if err != nil {
 			t.Errorf("expected no error, got %v", err)
 		}
@@ -39,7 +39,7 @@ func TestValidateModifier(t *testing.T) {
 			{Role: llm.RoleUser, Content: string(longContent)},
 		}
 
-		_, err := modifier.Modify(context.Background(), messages)
+		_, err := modifier.Modify(t.Context(), messages)
 		if err == nil {
 			t.Error("expected error for too long message, got nil")
 		}
@@ -50,7 +50,7 @@ func TestValidateModifier(t *testing.T) {
 			{Role: "", Content: "无角色"},
 		}
 
-		_, err := modifier.Modify(context.Background(), messages)
+		_, err := modifier.Modify(t.Context(), messages)
 		if err == nil {
 			t.Error("expected error for empty role, got nil")
 		}
@@ -70,7 +70,7 @@ func TestMessageModifierChain(t *testing.T) {
 	t.Run("FailFast strategy", func(t *testing.T) {
 		chain := NewCompactionChain(8, "test", nil, testTimeouts) // 预算 8 token：朴素保留装不下全量历史
 
-		result, err := chain.Apply(context.Background(), messages)
+		result, err := chain.Apply(t.Context(), messages)
 		if err != nil {
 			t.Fatalf("Apply failed: %v", err)
 		}
@@ -98,7 +98,7 @@ func TestMessageModifierChain(t *testing.T) {
 			10,
 		)
 
-		result, err := chain.Apply(context.Background(), messages)
+		result, err := chain.Apply(t.Context(), messages)
 		if err != nil {
 			t.Fatalf("Apply failed: %v", err)
 		}
@@ -119,7 +119,7 @@ func TestCompactionChain_ValidationSentinel(t *testing.T) {
 		}
 		chain := NewCompactionChain(1<<20, "test", nil, testTimeouts)
 		started := time.Now()
-		_, err := chain.Apply(t.Context(), messages)
+		_, err := chain.Apply(context.Background(), messages) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		require.ErrorIs(t, err, ErrMessageTooLong)
 		assert.Zero(t, time.Since(started), "确定性失败不重试")
 	})
@@ -151,7 +151,7 @@ func TestMessageModifierChainRetriesOnlyTransientFailures(t *testing.T) {
 			m := &flakyModifier{failures: []error{io.ErrUnexpectedEOF, fmt.Errorf("蒸馏: %w", context.DeadlineExceeded)}}
 			chain := NewMessageModifierChain([]MessageModifier{m}, ErrorStrategyFailFast, DefaultRetryConfig(), 60)
 			started := time.Now()
-			_, err := chain.Apply(t.Context(), passable)
+			_, err := chain.Apply(context.Background(), passable) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 			require.NoError(t, err)
 			assert.Equal(t, 3, m.calls)
 			assert.Equal(t, 300*time.Millisecond, time.Since(started), "两次退避：100ms、200ms")
@@ -164,7 +164,7 @@ func TestMessageModifierChainRetriesOnlyTransientFailures(t *testing.T) {
 			cfg := RetryConfig{MaxAttempts: 5, InitialBackoff: time.Second, MaxBackoff: 3 * time.Second, ShouldRetry: llm.IsTransient}
 			chain := NewMessageModifierChain([]MessageModifier{m}, ErrorStrategyFailFast, cfg, 60)
 			started := time.Now()
-			_, err := chain.Apply(t.Context(), passable)
+			_, err := chain.Apply(context.Background(), passable) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 			require.NoError(t, err)
 			assert.Equal(t, 6, m.calls)
 			assert.Equal(t, 12*time.Second, time.Since(started), "1s、2s、3s、3s、3s")
@@ -176,8 +176,8 @@ func TestMessageModifierChainRetriesOnlyTransientFailures(t *testing.T) {
 			m := &flakyModifier{failures: []error{tooLong, tooLong, tooLong}}
 			chain := NewMessageModifierChain([]MessageModifier{m}, ErrorStrategyFailFast, DefaultRetryConfig(), 60)
 			started := time.Now()
-			_, err := chain.Apply(t.Context(), passable)
-			assert.ErrorIs(t, err, ErrMessageTooLong)
+			_, err := chain.Apply(context.Background(), passable) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
+			require.ErrorIs(t, err, ErrMessageTooLong)
 			assert.Equal(t, 1, m.calls, "同一个消息重试多少次都一样")
 			assert.Zero(t, time.Since(started))
 		})
@@ -187,8 +187,8 @@ func TestMessageModifierChainRetriesOnlyTransientFailures(t *testing.T) {
 			m := &flakyModifier{failures: []error{io.EOF, io.EOF, llm.ErrStreamTruncated}}
 			chain := NewMessageModifierChain([]MessageModifier{m}, ErrorStrategyFailFast, DefaultRetryConfig(), 60)
 			started := time.Now()
-			_, err := chain.Apply(t.Context(), passable)
-			assert.ErrorIs(t, err, llm.ErrStreamTruncated)
+			_, err := chain.Apply(context.Background(), passable) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
+			require.ErrorIs(t, err, llm.ErrStreamTruncated)
 			assert.Equal(t, 3, m.calls)
 			assert.Equal(t, 300*time.Millisecond, time.Since(started))
 		})

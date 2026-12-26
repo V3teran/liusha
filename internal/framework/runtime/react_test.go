@@ -111,14 +111,14 @@ func TestReActRuntime_SimpleQuestion(t *testing.T) {
 	config.Objective = "计算 2 + 2"
 	config.LLMProvider = mockProvider
 
-	result, err := runtime.Run(context.Background(), config)
+	result, err := runtime.Run(t.Context(), config)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
 	assert.Equal(t, ReActStatusSuccess, result.Status)
 	assert.Equal(t, "2 + 2 = 4", result.FinalAnswer)
 	assert.Equal(t, 1, result.Iterations)
-	assert.Equal(t, 1, len(result.Trace))
+	assert.Len(t, result.Trace, 1)
 }
 
 // TestReActRuntime_ToolCalling 测试工具调用
@@ -174,7 +174,7 @@ func TestReActRuntime_ToolCalling(t *testing.T) {
 	config.Objective = "计算 2+2"
 	config.LLMProvider = mockProvider
 
-	result, err := runtime.Run(context.Background(), config)
+	result, err := runtime.Run(t.Context(), config)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -183,10 +183,10 @@ func TestReActRuntime_ToolCalling(t *testing.T) {
 	assert.Equal(t, 2, result.Iterations)
 
 	// 验证执行轨迹
-	assert.Equal(t, 2, len(result.Trace))
-	assert.Equal(t, 1, len(result.Trace[0].Actions))
+	assert.Len(t, result.Trace, 2)
+	assert.Len(t, result.Trace[0].Actions, 1)
 	assert.Equal(t, "calculator", result.Trace[0].Actions[0].ToolCall.Name)
-	assert.Equal(t, 1, len(result.Trace[0].Observations))
+	assert.Len(t, result.Trace[0].Observations, 1)
 }
 
 // TestReActRuntime_MaxIterations 测试最大迭代次数限制
@@ -225,12 +225,12 @@ func TestReActRuntime_MaxIterations(t *testing.T) {
 	config.LLMProvider = mockProvider
 	config.MaxIterations = 3
 
-	result, err := runtime.Run(context.Background(), config)
+	result, err := runtime.Run(t.Context(), config)
 	require.NoError(t, err)
 
 	assert.Equal(t, ReActStatusMaxIterations, result.Status)
 	assert.Equal(t, 3, result.Iterations)
-	assert.Equal(t, 3, len(result.Trace))
+	assert.Len(t, result.Trace, 3)
 }
 
 // TestReActRuntime_EarlyStopCondition 测试提前终止条件
@@ -254,7 +254,7 @@ func TestReActRuntime_EarlyStopCondition(t *testing.T) {
 		return len(thought) > 0 && thought[:4] == "最终答案"
 	}
 
-	result, err := runtime.Run(context.Background(), config)
+	result, err := runtime.Run(t.Context(), config)
 	require.NoError(t, err)
 
 	assert.Equal(t, ReActStatusSuccess, result.Status)
@@ -281,7 +281,7 @@ func TestReActRuntime_RunIsolationAndContinuation(t *testing.T) {
 
 	// 第一轮对话
 	config.Objective = "问题1"
-	result1, err := runtime.Run(context.Background(), config)
+	result1, err := runtime.Run(t.Context(), config)
 	require.NoError(t, err)
 	require.NotEmpty(t, result1.MessageHistory)
 
@@ -289,18 +289,18 @@ func TestReActRuntime_RunIsolationAndContinuation(t *testing.T) {
 	mockProvider.callIndex = 0
 	mockProvider.responses[0].Content = "回答2"
 	config.Objective = "问题2"
-	result2, err := runtime.Run(context.Background(), config)
+	result2, err := runtime.Run(t.Context(), config)
 	require.NoError(t, err)
 
 	// 两次 Run 历史长度一致（各含 system + user + assistant）
-	assert.Equal(t, len(result1.MessageHistory), len(result2.MessageHistory),
+	assert.Len(t, result2.MessageHistory, len(result1.MessageHistory),
 		"复用同一运行时不得隐式携带上一轮历史")
 
 	// 显式延续：InitialHistory 携带第一轮历史
 	mockProvider.callIndex = 0
 	config.InitialHistory = result1.MessageHistory
 	config.Objective = "追问"
-	result3, err := runtime.Run(context.Background(), config)
+	result3, err := runtime.Run(t.Context(), config)
 	require.NoError(t, err)
 	assert.Greater(t, len(result3.MessageHistory), len(result1.MessageHistory),
 		"显式 InitialHistory 延续应包含传入的历史")
@@ -331,7 +331,7 @@ func TestReActRuntime_ContextCancellation(t *testing.T) {
 		config := defaultTestConfig()
 		config.Objective = "测试取消"
 		config.LLMProvider = mockProvider
-		ctx, cancel := context.WithCancel(t.Context())
+		ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 
 		type run struct {
 			result *ReActResult
@@ -348,7 +348,7 @@ func TestReActRuntime_ContextCancellation(t *testing.T) {
 
 		cancel()
 		got := <-done
-		assert.Error(t, got.err)
+		require.Error(t, got.err)
 		assert.Equal(t, ReActStatusCancelled, got.result.Status)
 		assert.Equal(t, 100*time.Millisecond, time.Since(started), "不等慢工具做完")
 	})
@@ -406,12 +406,12 @@ func TestReActRuntime_NarratorAndIteration(t *testing.T) {
 		iterations = append(iterations, iteration)
 	}
 
-	result, err := runtime.Run(context.Background(), config)
+	result, err := runtime.Run(t.Context(), config)
 	require.NoError(t, err)
 
 	// 调了工具的那一步交给讲述者，写终稿的最后一步不交（它随结果交给调用方）
 	require.Len(t, narrator.steps, 1)
 	assert.NotEmpty(t, narrator.steps[0].ID)
-	assert.Equal(t, 2, len(iterations))
+	assert.Len(t, iterations, 2)
 	assert.Equal(t, ReActStatusSuccess, result.Status)
 }

@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -52,15 +51,15 @@ data: {"type":"message_stop"}
 `
 	srv := sseServer(t, body)
 	client := anthropic.NewClient(option.WithAPIKey("test"), option.WithBaseURL(srv.URL))
-	gen, err := NewAnthropicMessages(context.Background(), "p", AnthropicMessagesConfig{Model: "m", Limit: NewClientPool().OutputLimitFor(srv.URL, "test", "m", 4096)}, &client)
+	gen, err := NewAnthropicMessages(t.Context(), "p", AnthropicMessagesConfig{Model: "m", Limit: NewClientPool().OutputLimitFor(srv.URL, "test", "m", 4096)}, &client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
+	ch, err := gen.(StreamChatGenerator).StreamChat(t.Context(), userMessage(), nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := CollectStream(context.Background(), ch, nil, nil)
+	resp, err := CollectStream(t.Context(), ch, nil, nil)
 	if err != nil {
 		t.Fatalf("流应正常收尾: %v", err)
 	}
@@ -89,15 +88,15 @@ data: [DONE]
 	cfg := openai.DefaultConfig("test")
 	cfg.BaseURL = srv.URL + "/v1"
 	client := openai.NewClientWithConfig(cfg)
-	gen, err := NewOpenAIChatCompletions(context.Background(), "p", OpenAIChatCompletionsConfig{Model: "m", Limit: NewClientPool().OutputLimitFor(srv.URL, "test", "m", 4096)}, client)
+	gen, err := NewOpenAIChatCompletions(t.Context(), "p", OpenAIChatCompletionsConfig{Model: "m", Limit: NewClientPool().OutputLimitFor(srv.URL, "test", "m", 4096)}, client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
+	ch, err := gen.(StreamChatGenerator).StreamChat(t.Context(), userMessage(), nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := CollectStream(context.Background(), ch, nil, nil)
+	resp, err := CollectStream(t.Context(), ch, nil, nil)
 	if err != nil {
 		t.Fatalf("流应正常收尾: %v", err)
 	}
@@ -121,22 +120,22 @@ func TestChatCompletionsStreamWithoutFinishIsTruncated(t *testing.T) {
 	srv := sseServer(t, body)
 	cfg := openai.DefaultConfig("test")
 	cfg.BaseURL = srv.URL + "/v1"
-	gen, err := NewOpenAIChatCompletions(context.Background(), "p", OpenAIChatCompletionsConfig{Model: "m", Limit: NewClientPool().OutputLimitFor(srv.URL, "test", "m", 4096)}, openai.NewClientWithConfig(cfg))
+	gen, err := NewOpenAIChatCompletions(t.Context(), "p", OpenAIChatCompletionsConfig{Model: "m", Limit: NewClientPool().OutputLimitFor(srv.URL, "test", "m", 4096)}, openai.NewClientWithConfig(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
+	ch, err := gen.(StreamChatGenerator).StreamChat(t.Context(), userMessage(), nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CollectStream(context.Background(), ch, nil, nil); !errors.Is(err, ErrStreamTruncated) {
+	if _, err := CollectStream(t.Context(), ch, nil, nil); !errors.Is(err, ErrStreamTruncated) {
 		t.Fatalf("没有结束原因就断流应是 ErrStreamTruncated，得 %v", err)
 	}
 }
 
 // 收尾事件不带结束原因（适配器取不到）：仍按 stop 聚合——能走到收尾的流没有被截断或出错。
 func TestCollectStreamDoneWithoutFinishReasonIsStop(t *testing.T) {
-	resp, err := CollectStream(context.Background(), feed(StreamEvent{Kind: StreamDone}), nil, nil)
+	resp, err := CollectStream(t.Context(), feed(StreamEvent{Kind: StreamDone}), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +169,7 @@ func TestInstrumentProvider_StreamRecordsFinishReason(t *testing.T) {
 		{Kind: StreamText, Content: `{"a":`},
 		{Kind: StreamDone, Usage: &Usage{OutTokens: 4096}, FinishReason: "max_tokens"},
 	}}, sink)
-	ch, err := p.Stream(context.Background(), Request{Messages: userMessage()})
+	ch, err := p.Stream(t.Context(), Request{Messages: userMessage()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,15 +212,15 @@ data: [DONE]
 	t.Cleanup(srv.Close)
 	cfg := openai.DefaultConfig("test")
 	cfg.BaseURL = srv.URL + "/v1"
-	gen, err := NewOpenAIChatCompletions(context.Background(), "p", OpenAIChatCompletionsConfig{Model: "m", Limit: NewClientPool().OutputLimitFor(srv.URL, "test", "m", 4096)}, openai.NewClientWithConfig(cfg))
+	gen, err := NewOpenAIChatCompletions(t.Context(), "p", OpenAIChatCompletionsConfig{Model: "m", Limit: NewClientPool().OutputLimitFor(srv.URL, "test", "m", 4096)}, openai.NewClientWithConfig(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
+	ch, err := gen.(StreamChatGenerator).StreamChat(t.Context(), userMessage(), nil, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := CollectStream(context.Background(), ch, nil, nil)
+	resp, err := CollectStream(t.Context(), ch, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ const migration0224 uint = 224
 
 // 迁移 0224：删除没有生产者的控制事件队列 task_control_event。
 func TestMigration0224_DropTaskControlEvent(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0224)
 
 	MigrateTo(t, pool, migration0224)

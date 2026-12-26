@@ -68,7 +68,7 @@ func TestPlanFailure_PersistentHardFailuresEndTheRun(t *testing.T) {
 	}
 	err := a.planFailure(errors.New("图库连接中断"), "定期规划")
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "图库连接中断")
+	require.ErrorContains(t, err, "图库连接中断")
 	assert.Contains(t, err.Error(), fmt.Sprintf("规划连续 %d 次失败", persistentPlanFailures))
 }
 
@@ -107,14 +107,16 @@ func (p *countingPlanner) Plan(context.Context, *explorationgraph.Store, string,
 
 // runnableAgent 是一个只差事件循环的规划者：真实的内存总线与内存图，轮询间隔按出厂的 10 秒，
 // 冷却起点按出厂的 5 秒。用例在假时钟里推进时间。
-func runnableAgent(t *testing.T, planner GraphPlanner) *Agent {
+// busCtx 是事件总线的生命周期：气泡里的调用方传入气泡内派生的 ctx 并在退出前停掉总线，
+// 不留一个堵在气泡里的后台协程。
+func runnableAgent(t *testing.T, planner GraphPlanner, busCtx context.Context) *Agent {
 	t.Helper()
 	store := explorationgraph.NewMemoryStore()
-	_, err := store.CreateNode(t.Context(), revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0))
+	_, err := store.CreateNode(context.Background(), revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0)) //nolint:usetesting // 这个辅助会被假时钟气泡里的用例调用，气泡内不能派生 t.Context()
 	require.NoError(t, err)
 	return &Agent{
 		// 真实的事件总线：Run 要订阅它（测试替身的 SubscribeTask 返回空）
-		taskID: revisionTask, graph: store, planner: planner, eventBus: bus.New(t.Context()), logger: zerolog.Nop(),
+		taskID: revisionTask, graph: store, planner: planner, eventBus: bus.New(busCtx), logger: zerolog.Nop(),
 		pollInterval: 10 * time.Second, stopCh: make(chan struct{}), replanCh: make(chan struct{}, 1),
 	}
 }
@@ -126,13 +128,15 @@ func runnableAgent(t *testing.T, planner GraphPlanner) *Agent {
 func TestRun_PersistentHardFailureEndsTheRunWithTheCause(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		planner := &countingPlanner{err: errors.New("图库连接中断")}
-		a := runnableAgent(t, planner)
+		busCtx, stopBus := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内
+		defer stopBus()
+		a := runnableAgent(t, planner, busCtx)
 		start := time.Now()
 
-		err := a.Run(context.Background())
+		err := a.Run(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 
 		require.Error(t, err)
-		assert.ErrorContains(t, err, "图库连接中断")
+		require.ErrorContains(t, err, "图库连接中断")
 		assert.Equal(t, 10*time.Minute+40*time.Second, time.Since(start), "按冷却节奏走完 10 次，不多撞也不早退")
 		assert.EqualValues(t, persistentPlanFailures, planner.calls.Load())
 	})
@@ -143,8 +147,10 @@ func TestRun_PersistentHardFailureEndsTheRunWithTheCause(t *testing.T) {
 func TestRun_PersistentPlanningFailureCoolsDownInsteadOfHamming(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		planner := &countingPlanner{err: errors.New("图库连接中断")}
-		a := runnableAgent(t, planner)
-		ctx, cancel := context.WithCancel(context.Background())
+		busCtx, stopBus := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内
+		defer stopBus()
+		a := runnableAgent(t, planner, busCtx)
+		ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		defer cancel()
 
 		done := make(chan error, 1)
@@ -171,9 +177,11 @@ func TestRun_PersistentPlanningFailureCoolsDownInsteadOfHamming(t *testing.T) {
 // 输入超长：Run 以那个错误退出，而不是带着一个永远排不出动作的规划者继续空转。
 func TestRun_InputTooLongEndsTheRun(t *testing.T) {
 	planner := &countingPlanner{err: fmt.Errorf("message 1 exceeds max length: 103778 > 100000: %w", runtime.ErrMessageTooLong)}
-	a := runnableAgent(t, planner)
+	busCtx, stopBus := context.WithCancel(t.Context())
+	defer stopBus()
+	a := runnableAgent(t, planner, busCtx)
 
-	err := a.Run(context.Background())
+	err := a.Run(t.Context())
 
 	require.ErrorIs(t, err, runtime.ErrMessageTooLong)
 	assert.EqualValues(t, 1, planner.calls.Load())

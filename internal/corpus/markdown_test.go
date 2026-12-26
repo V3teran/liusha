@@ -58,8 +58,8 @@ func TestKeep_ThresholdAndLimit(t *testing.T) {
 	got := keep(hits, 0.5, 2)
 
 	require.Len(t, got, 2)
-	assert.Equal(t, 0.9, got[0].Score)
-	assert.Equal(t, 0.7, got[1].Score)
+	assert.InDelta(t, 0.9, got[0].Score, 1e-9)
+	assert.InDelta(t, 0.7, got[1].Score, 1e-9)
 	assert.Empty(t, keep([]Hit{{Score: 0.49}}, 0.5, 5), "门槛以下宁可为空")
 }
 

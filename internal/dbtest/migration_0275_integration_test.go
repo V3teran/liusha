@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0275 uint = 275
 // 迁移 0275 可回退、可再升级：回退拿掉约束与审批的表、列与触发器，节点状态的约束回到没有
 // 「待批准」的写法；再升级照常建回来。
 func TestMigration0275_DownAndUpAgain(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPool(t)
 	tables := func() int {
 		t.Helper()

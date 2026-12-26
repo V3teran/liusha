@@ -2,7 +2,6 @@ package executor
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -26,18 +25,19 @@ func (stuckExecutor) Execute(ctx context.Context, _ explorationgraph.Node) (Outc
 
 // newWatchdogAgent 造一个带看门狗的执行者：停摆窗口按出厂的单步上限推导（单步 LLM 300 秒、
 // 工具 1800 秒），巡检周期按出厂的 30 秒。
-func newWatchdogAgent(t *testing.T, exec ActionExecutor, activity *ActivityTracker) (*Agent, *explorationgraph.Store) {
+// busCtx 是事件总线的生命周期：气泡里的调用方传入气泡内派生的 ctx 并在退出前停掉总线。
+func newWatchdogAgent(t *testing.T, exec ActionExecutor, activity *ActivityTracker, busCtx context.Context) (*Agent, *explorationgraph.Store) {
 	t.Helper()
 	store := explorationgraph.NewMemoryStore()
 	open := explorationgraph.StateOpen
-	_, err := store.CreateNode(t.Context(), explorationgraph.Node{
+	_, err := store.CreateNode(context.Background(), explorationgraph.Node{ //nolint:usetesting // 这个辅助会被假时钟气泡里的用例调用，气泡内不能派生 t.Context()
 		ID: "a1", TaskID: "t1", Kind: core.KindAction, State: &open,
 		SourceType: explorationgraph.SourcePlanner, Content: []byte(`{"instruction":"扫描"}`),
 	})
 	require.NoError(t, err)
 	a := NewAgent(AgentConfig{
 		TaskID: "t1", AgentRunID: "run-1", Graph: store, Executor: exec,
-		EventBus: bus.New(t.Context()), Logger: zerolog.Nop(),
+		EventBus: bus.New(busCtx), Logger: zerolog.Nop(),
 		Activity: activity, StallTimeout: StallTimeout(300*time.Second, 1800*time.Second), StallCheckInterval: 30 * time.Second,
 	})
 	return a, store
@@ -49,14 +49,17 @@ func newWatchdogAgent(t *testing.T, exec ActionExecutor, activity *ActivityTrack
 func TestWatchdog_StalledActionFailsWithReason(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		activity := NewActivityTracker()
-		a, store := newWatchdogAgent(t, stuckExecutor{}, activity)
-		ctx, cancel := context.WithCancel(t.Context())
+		busCtx, stopBus := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内
+		defer stopBus()
+		a, store := newWatchdogAgent(t, stuckExecutor{}, activity, busCtx)
+		ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		defer cancel()
 		go a.watchStalls(ctx)
 
 		start := time.Now()
+		action := claimed(t, a, store, "a1")
 		done := make(chan error, 1)
-		go func() { done <- a.executeAction(ctx, claimed(t, a, store, "a1")) }()
+		go func() { done <- a.executeAction(ctx, action) }()
 		err := <-done
 		require.Error(t, err, "停摆是执行失败")
 
@@ -68,7 +71,7 @@ func TestWatchdog_StalledActionFailsWithReason(t *testing.T) {
 		n := mustNode(t, store, "a1")
 		assert.Equal(t, explorationgraph.StateFailed, *n.State)
 		require.NotNil(t, n.StateReason)
-		assert.True(t, strings.Contains(*n.StateReason, "停摆"), "原因应说明停摆：%s", *n.StateReason)
+		assert.Contains(t, *n.StateReason, "停摆", "原因应说明停摆：%s", *n.StateReason)
 	})
 }
 
@@ -76,13 +79,16 @@ func TestWatchdog_StalledActionFailsWithReason(t *testing.T) {
 func TestWatchdog_ProgressPostponesTheDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		activity := NewActivityTracker()
-		a, store := newWatchdogAgent(t, stuckExecutor{}, activity)
-		ctx, cancel := context.WithCancel(t.Context())
+		busCtx, stopBus := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内
+		defer stopBus()
+		a, store := newWatchdogAgent(t, stuckExecutor{}, activity, busCtx)
+		ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		defer cancel()
 		go a.watchStalls(ctx)
 
+		action := claimed(t, a, store, "a1")
 		done := make(chan error, 1)
-		go func() { done <- a.executeAction(ctx, claimed(t, a, store, "a1")) }()
+		go func() { done <- a.executeAction(ctx, action) }()
 		synctest.Sleep(a.stallTimeout - time.Minute) // 离窗口只差一分钟
 		activity.Touch("a1")                         // 一次工具调用结束
 		synctest.Sleep(2 * time.Minute)              // 窗口按原时刻算已经过了
@@ -105,10 +111,11 @@ func TestWatchdog_ProgressPostponesTheDeadline(t *testing.T) {
 func TestWatchdog_ActiveActionIsNotKilled(t *testing.T) {
 	activity := NewActivityTracker()
 	exec := newGatedExecutor("a1")
-	a, store := newWatchdogAgent(t, exec, activity)
+	a, store := newWatchdogAgent(t, exec, activity, t.Context())
 
+	action := claimed(t, a, store, "a1")
 	done := make(chan error, 1)
-	go func() { done <- a.executeAction(context.Background(), claimed(t, a, store, "a1")) }()
+	go func() { done <- a.executeAction(t.Context(), action) }()
 	exec.waitStarted(t, "a1")
 
 	// 动作已运行了 10 个停摆阈值之久，但刚有过进展。

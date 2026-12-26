@@ -89,7 +89,7 @@ func MigrateTo(t *testing.T, pool *pgxpool.Pool, version uint) {
 func MigrateUp(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	withMigrator(t, pool, func(m *db.Migrator) error {
-		_, _, err := m.Up(context.Background())
+		_, _, err := m.Up(t.Context())
 		return err
 	})
 }
@@ -211,7 +211,7 @@ func (s *server) clone(t *testing.T, version uint) *url.URL {
 // createDatabase 建一个库，from 非空时以它为模板。复制要求模板上没有别的连接：先断掉它们。
 func (s *server) createDatabase(t *testing.T, name, from string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, s.dsn.String())
 	if err != nil {
 		t.Fatalf("连维护库建 %s: %v", name, err)
@@ -276,7 +276,7 @@ func (s *server) pool(t *testing.T, dsn *url.URL) *pgxpool.Pool {
 		_ = pgxvec.RegisterTypes(ctx, conn)
 		return nil
 	}
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("创建 pgxpool 失败: %v", err)
 	}
@@ -287,7 +287,7 @@ func (s *server) pool(t *testing.T, dsn *url.URL) *pgxpool.Pool {
 // drop 删掉用例的库。删不掉只是多占一点盘（容器随进程回收），不叫用例失败。
 func (s *server) drop(t *testing.T, name string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	conn, err := pgx.Connect(ctx, s.dsn.String())
 	if err != nil {
@@ -321,7 +321,7 @@ func AssertCountZero(t *testing.T, pool *pgxpool.Pool, query string) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var n int
-		if err := pool.QueryRow(context.Background(), query).Scan(&n); err != nil {
+		if err := pool.QueryRow(t.Context(), query).Scan(&n); err != nil {
 			t.Fatalf("数残留对象（%s）: %v", query, err)
 		}
 		if n == 0 {
@@ -339,7 +339,7 @@ func AssertCountZero(t *testing.T, pool *pgxpool.Pool, query string) {
 func SeedAssignment(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	var id string
-	err := pool.QueryRow(context.Background(),
+	err := pool.QueryRow(t.Context(),
 		`INSERT INTO assignment (source, title) VALUES ('direct', 'test') RETURNING id`).Scan(&id)
 	if err != nil {
 		t.Fatalf("seed assignment: %v", err)
@@ -356,7 +356,7 @@ func SeedAssignment(t *testing.T, pool *pgxpool.Pool) string {
 func SeedTask(t *testing.T, pool *pgxpool.Pool, id string) {
 	t.Helper()
 	var hasSandbox bool
-	if err := pool.QueryRow(context.Background(), `
+	if err := pool.QueryRow(t.Context(), `
 		SELECT EXISTS (SELECT 1 FROM information_schema.columns
 		               WHERE table_schema = 'public' AND table_name = 'task' AND column_name = 'sandbox')`,
 	).Scan(&hasSandbox); err != nil {
@@ -366,7 +366,7 @@ func SeedTask(t *testing.T, pool *pgxpool.Pool, id string) {
 	if hasSandbox {
 		sql = `INSERT INTO task (id, assignment_id, goal, sandbox) VALUES ($1::uuid, $2::uuid, 'test', 'main')`
 	}
-	if _, err := pool.Exec(context.Background(), sql, id, SeedAssignment(t, pool)); err != nil {
+	if _, err := pool.Exec(t.Context(), sql, id, SeedAssignment(t, pool)); err != nil {
 		t.Fatalf("seed task %s: %v", id, err)
 	}
 }

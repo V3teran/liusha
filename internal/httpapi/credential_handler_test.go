@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -234,7 +233,7 @@ func TestCredentialUpsert_ValidationAndHostNormalization(t *testing.T) {
 		}
 	}
 
-	ids, _ := env.fake.GetIdentitiesByHost(context.Background(), "a.com:8080")
+	ids, _ := env.fake.GetIdentitiesByHost(t.Context(), "a.com:8080")
 	if len(ids) != 1 || ids[0].Username != "admin" {
 		t.Fatalf("host 未归一（应含端口）或未落库: %+v", ids)
 	}

@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0262 uint = 262
 // 迁移 0262：探索图的关系收敛为三种。covers 与 supersedes 的边删除，pursues 留下；约束不再
 // 接受这两个取值。节点状态的 superseded 去掉：存量改写成 aborted，约束不再接受它。
 func TestMigration0262_ExplorationRelationsThree(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0262)
 	exec := func(sql string, args ...any) {
 		t.Helper()

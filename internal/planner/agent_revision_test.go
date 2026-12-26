@@ -2,7 +2,6 @@ package planner
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -47,7 +46,7 @@ func revisionAgent(t *testing.T) (*Agent, *explorationgraph.Store) {
 		revisionNode("d2", core.KindObjective, explorationgraph.SourcePlanner, openState(), 2*time.Second),
 		revisionNode("r1", core.KindResult, explorationgraph.SourceEvaluator, nil, 3*time.Second),
 	} {
-		_, err := store.CreateNode(context.Background(), n)
+		_, err := store.CreateNode(t.Context(), n)
 		require.NoError(t, err)
 	}
 	return &Agent{
@@ -61,7 +60,7 @@ func revisionAgent(t *testing.T) (*Agent, *explorationgraph.Store) {
 
 func stateIn(t *testing.T, store *explorationgraph.Store, id string) explorationgraph.State {
 	t.Helper()
-	n, err := store.GetNode(context.Background(), id)
+	n, err := store.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	require.NotNil(t, n.State)
 	return *n.State
@@ -69,7 +68,7 @@ func stateIn(t *testing.T, store *explorationgraph.Store, id string) exploration
 
 func edgesIn(t *testing.T, store *explorationgraph.Store) [][3]string {
 	t.Helper()
-	edges, err := store.ListEdgesByTask(context.Background(), revisionTask)
+	edges, err := store.ListEdgesByTask(t.Context(), revisionTask)
 	require.NoError(t, err)
 	out := make([][3]string, 0, len(edges))
 	for _, e := range edges {
@@ -87,14 +86,14 @@ func TestGatherContext_SplitsOpenAndClosedDirections(t *testing.T) {
 		revisionNode("live", core.KindObjective, explorationgraph.SourcePlanner, openState(), time.Second),
 		closedDirectionNode("done", explorationgraph.DirectionClosure{Kind: explorationgraph.DirectionExhausted, Reason: "名下能做的都做了"}, 2*time.Second),
 	} {
-		_, err := store.CreateNode(context.Background(), n)
+		_, err := store.CreateNode(t.Context(), n)
 		require.NoError(t, err)
 	}
 	action := revisionNode("a1", core.KindAction, explorationgraph.SourcePlanner, openState(), 3*time.Second)
-	require.NoError(t, store.CreateNodeWithEdges(context.Background(), action,
+	require.NoError(t, store.CreateNodeWithEdges(t.Context(), action,
 		[]explorationgraph.Edge{{TaskID: revisionTask, SrcID: "live", Rel: explorationgraph.RelGenerates, DstID: "a1", CreatedAt: time.Now()}}))
 
-	planCtx, err := (&Engine{}).gatherContext(context.Background(), store, revisionTask)
+	planCtx, err := (&Engine{}).gatherContext(t.Context(), store, revisionTask)
 	require.NoError(t, err)
 
 	assert.Equal(t, "root", planCtx.RootID)
@@ -109,7 +108,7 @@ func TestGatherContext_SplitsOpenAndClosedDirections(t *testing.T) {
 
 	section := buildObjectiveSection(planCtx)
 	assert.Contains(t, section, "### 进行中的方向\n（本轮每个方向都要交代；要提出新方向时，编号从 D2 起接着编）\n- [D1] live（")
-	assert.False(t, strings.Contains(section, "done"), "已关闭的方向另列一节：%s", section)
+	assert.NotContains(t, section, "done", "已关闭的方向另列一节：%s", section)
 	closed := buildClosedDirectionsSection(planCtx.ClosedDirections)
 	assert.Contains(t, closed, "## 已关闭的方向\n- done（已走到头：名下能做的都做了）")
 }
@@ -141,7 +140,7 @@ func TestBuildObjectiveSection_NoDirections(t *testing.T) {
 // 名下没做完的动作——同一个修订里要么全落、要么都不落。
 func TestApplyOutcome_DirectionsLandWithActionsInOneRevision(t *testing.T) {
 	a, store := revisionAgent(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	queued := revisionNode("stale", core.KindAction, explorationgraph.SourcePlanner, openState(), 4*time.Second)
 	require.NoError(t, store.CreateNodeWithEdges(ctx, queued,
 		[]explorationgraph.Edge{{TaskID: revisionTask, SrcID: "d1", Rel: explorationgraph.RelGenerates, DstID: "stale", CreatedAt: time.Now()}}))
@@ -173,7 +172,7 @@ func TestApplyOutcome_ClosingADirectionIsAGraphChange(t *testing.T) {
 	converged := 0
 	a.onIdle = convergesWith(store, &converged)
 
-	require.NoError(t, a.applyOutcome(context.Background(), basisOf(t, store), mustSurface(t, a), PlanOutcome{
+	require.NoError(t, a.applyOutcome(t.Context(), basisOf(t, store), mustSurface(t, a), PlanOutcome{
 		ClosedDirections: []explorationgraph.DirectionClosing{{DirectionID: "d2", Kind: explorationgraph.DirectionAbandoned, Reason: "超出任务目标"}},
 	}, "planning"))
 
@@ -187,7 +186,8 @@ func TestApplyOutcome_ClosingADirectionIsAGraphChange(t *testing.T) {
 func TestHandleNoActions_OutstandingBlocksConvergence(t *testing.T) {
 	pending := explorationgraph.VerificationPending
 	closeDirections := func(t *testing.T, store *explorationgraph.Store) {
-		_, err := store.RevisePlan(context.Background(), revisionTask, explorationgraph.PlanRevision{Basis: basisOf(t, store),
+		t.Helper()
+		_, err := store.RevisePlan(t.Context(), revisionTask, explorationgraph.PlanRevision{Basis: basisOf(t, store),
 			ClosedDirections: []explorationgraph.DirectionClosing{
 				{DirectionID: "d1", Kind: explorationgraph.DirectionExhausted, Reason: "走到头"},
 				{DirectionID: "d2", Kind: explorationgraph.DirectionAbandoned, Reason: "放弃"},
@@ -202,15 +202,17 @@ func TestHandleNoActions_OutstandingBlocksConvergence(t *testing.T) {
 		{"方向没交代", func(*testing.T, *explorationgraph.Store) {}, true},
 		{"只有结果", closeDirections, false},
 		{"待验证假设", func(t *testing.T, store *explorationgraph.Store) {
+			t.Helper()
 			closeDirections(t, store)
 			obs := revisionNode("o1", core.KindObservation, explorationgraph.SourceExecutor, nil, 5*time.Second)
 			obs.VerificationStatus = &pending
-			_, err := store.CreateNode(context.Background(), obs)
+			_, err := store.CreateNode(t.Context(), obs)
 			require.NoError(t, err)
 		}, true},
 		{"在途动作", func(t *testing.T, store *explorationgraph.Store) {
+			t.Helper()
 			closeDirections(t, store)
-			_, err := store.CreateNode(context.Background(), revisionNode("a1", core.KindAction, explorationgraph.SourcePlanner, openState(), 5*time.Second))
+			_, err := store.CreateNode(t.Context(), revisionNode("a1", core.KindAction, explorationgraph.SourcePlanner, openState(), 5*time.Second))
 			require.NoError(t, err)
 		}, true},
 	}
@@ -222,7 +224,7 @@ func TestHandleNoActions_OutstandingBlocksConvergence(t *testing.T) {
 				a.onIdle = convergesWith(store, &converged)
 				tc.seed(t, store)
 
-				require.NoError(t, a.handleNoActions(context.Background(), basisOf(t, store), trigger))
+				require.NoError(t, a.handleNoActions(t.Context(), basisOf(t, store), trigger))
 
 				assert.Equal(t, !tc.blocked, converged == 1)
 			})
@@ -234,7 +236,7 @@ func TestHandleNoActions_OutstandingBlocksConvergence(t *testing.T) {
 // 或「收尾」不据此判收敛，下一轮按新图面重判；图面没有变化时照常收敛。
 func TestApplyOutcome_ProgressUnseenByThePlannerHoldsConvergence(t *testing.T) {
 	a, store := revisionAgent(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	basis, view, err := a.planningBasis(ctx)
 	require.NoError(t, err)
 	converged := 0
@@ -291,7 +293,7 @@ func TestApplyOutcome_ProgressUnseenByThePlannerHoldsConvergence(t *testing.T) {
 // 动作预算已用尽时，规划者跳过新一轮规划，等在途工作落定后由运行协调器收尾。
 func TestPlanRound_SkipsWhenActionBudgetReached(t *testing.T) {
 	a, store := revisionAgent(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	_, err := store.CreateNode(ctx, revisionNode("a1", core.KindAction, explorationgraph.SourcePlanner, openState(), 5*time.Second))
 	require.NoError(t, err)
 	ok, err := store.ClaimAction(ctx, revisionTask, "a1", "run-1")
@@ -315,7 +317,7 @@ func (p *countingBudgetPlanner) Plan(context.Context, *explorationgraph.Store, s
 
 func mustSurface(t *testing.T, a *Agent) explorationgraph.Surface {
 	t.Helper()
-	_, view, err := a.planningBasis(context.Background())
+	_, view, err := a.planningBasis(t.Context())
 	require.NoError(t, err)
 	return view
 }
@@ -330,7 +332,7 @@ func planAction(id, instruction string) explorationgraph.ActionDraft {
 // TestEngineAdmitActions_FiltersRepeatsAndBlanks）。
 func TestApplyPlan_HangsOnRoot(t *testing.T) {
 	a, store := revisionAgent(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), PlanOutcome{Actions: []explorationgraph.ActionDraft{
 		planAction("p1", "探测登录接口"),
@@ -349,9 +351,9 @@ func TestPlanActions_RequiresRootObjective(t *testing.T) {
 	planner := &goalShiftingPlanner{store: store, plans: [][]explorationgraph.ActionDraft{{planAction("p1", "x")}}}
 	a := &Agent{taskID: revisionTask, graph: store, planner: planner, eventBus: &fakeEventBus{}, logger: zerolog.Nop()}
 
-	require.Error(t, a.planActions(context.Background()))
+	require.Error(t, a.planActions(t.Context()))
 	assert.Zero(t, planner.planCalls)
-	actions, err := store.ListNodesByKind(context.Background(), revisionTask, core.KindAction)
+	actions, err := store.ListNodesByKind(t.Context(), revisionTask, core.KindAction)
 	require.NoError(t, err)
 	assert.Empty(t, actions, "无根目标不落孤立动作")
 }

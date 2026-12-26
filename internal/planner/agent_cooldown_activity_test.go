@@ -88,10 +88,12 @@ func TestPlanFailure_CooldownIsRegisteredAsBoundedWait(t *testing.T) {
 func TestRun_ReleasesCooldownRegistrationOnExit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		act := &recordingActivity{}
-		a := runnableAgent(t, &countingPlanner{err: errors.New("图库连接中断")})
+		busCtx, stopBus := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内
+		defer stopBus()
+		a := runnableAgent(t, &countingPlanner{err: errors.New("图库连接中断")}, busCtx)
 		a.agentRunID, a.activity = "run-1", act
 
-		err := a.Run(context.Background()) // 规划连续失败达上限，带着原因退出
+		err := a.Run(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 
 		require.Error(t, err)
 		assert.Equal(t, 0, act.heldCount())

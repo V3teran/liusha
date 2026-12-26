@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0244 uint = 244
 // 迁移 0244：探索图与审计链挂上任务外键。不可达的孤儿行先清掉；假设节点上没有读取方的四个
 // 元数据键清掉，节点版本（规划依据）不因清理而改变；非 UUID 形式的审计链主键换成新 UUID。
 func TestMigration0244_ExplorationIntegrity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0244)
 	var taskID string
 	if err := pool.QueryRow(ctx, `INSERT INTO task (assignment_id, goal) VALUES ($1, 'x') RETURNING id::text`,

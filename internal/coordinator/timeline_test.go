@@ -88,7 +88,7 @@ func (t *expireTool) Execute(ctx context.Context, _ json.RawMessage) (registry.T
 func TestToolTimelineInterceptor_ResultEventOutlivesToolDeadline(t *testing.T) {
 	w, pub := &deadlineAwareWriter{}, &fakeTimelinePub{}
 	e := newToolTimelineEvents(w, pub, zerolog.Nop())
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	tool := &expireTool{cancel: cancel}
 
@@ -129,7 +129,7 @@ func TestApprovalEvent_FollowsRequester(t *testing.T) {
 func TestToolTimelineInterceptor_MarksSuspended(t *testing.T) {
 	w, pub := &fakeTimelineWriter{}, &fakeTimelinePub{}
 	interceptor := newToolTimelineEvents(w, pub, zerolog.Nop()).interceptor("conv-1")
-	ctx := WithAgent(context.Background(), "executor")
+	ctx := WithAgent(t.Context(), "executor")
 
 	suspend := registry.ExecuteFunc(func(_ context.Context, _ registry.Tool, _ []byte) (registry.ToolResult, error) {
 		return registry.ToolResult{Output: "等人决定", Suspend: json.RawMessage(`{"rule":{}}`)}, nil
@@ -167,7 +167,7 @@ func TestToolTimelineInterceptor_EmitsCallAndResult(t *testing.T) {
 	next := registry.ExecuteFunc(func(_ context.Context, _ registry.Tool, _ []byte) (registry.ToolResult, error) {
 		return registry.ToolResult{Output: "观测原文"}, nil
 	})
-	ctx := WithAgent(context.Background(), "executor")
+	ctx := WithAgent(t.Context(), "executor")
 	res, err := interceptor(ctx, echoTool{}, []byte(`{"url":"http://example.com"}`), next)
 	if err != nil || res.Output != "观测原文" {
 		t.Fatalf("拦截器应透传执行结果: res=%+v err=%v", res, err)
@@ -222,7 +222,7 @@ func TestToolTimelineInterceptor_ErrorInlined(t *testing.T) {
 	next := registry.ExecuteFunc(func(_ context.Context, _ registry.Tool, _ []byte) (registry.ToolResult, error) {
 		return registry.ToolResult{Output: "", Error: "连接超时"}, nil
 	})
-	if _, err := interceptor(context.Background(), echoTool{}, []byte(`{}`), next); err != nil {
+	if _, err := interceptor(t.Context(), echoTool{}, []byte(`{}`), next); err != nil {
 		t.Fatalf("错误经 ToolResult.Error 表达, err=%v", err)
 	}
 
@@ -246,7 +246,7 @@ func TestToolTimelineInterceptor_PassThroughWithoutConversation(t *testing.T) {
 
 	// 空 conversationID：直通。
 	ic := newToolTimelineEvents(w, pub, zerolog.Nop()).interceptor("")
-	if _, err := ic(context.Background(), echoTool{}, []byte(`{}`), next); err != nil {
+	if _, err := ic(t.Context(), echoTool{}, []byte(`{}`), next); err != nil {
 		t.Fatalf("直通失败: %v", err)
 	}
 	if len(w.metas) != 0 {
@@ -254,7 +254,7 @@ func TestToolTimelineInterceptor_PassThroughWithoutConversation(t *testing.T) {
 	}
 
 	// 依赖缺位（无落库通道）：同样直通。
-	if _, err := newToolTimelineEvents(nil, pub, zerolog.Nop()).interceptor("conv-1")(context.Background(), echoTool{}, []byte(`{}`), next); err != nil {
+	if _, err := newToolTimelineEvents(nil, pub, zerolog.Nop()).interceptor("conv-1")(t.Context(), echoTool{}, []byte(`{}`), next); err != nil {
 		t.Fatalf("依赖缺位直通失败: %v", err)
 	}
 	if pub.payloads != 0 {
@@ -290,11 +290,11 @@ func TestToolTimelineInterceptor_CarriesRoundID(t *testing.T) {
 		return registry.ToolResult{Output: "观测原文"}, nil
 	})
 
-	ctx := reasoning.BeginRound(WithAgent(context.Background(), "executor"))
+	ctx := reasoning.BeginRound(WithAgent(t.Context(), "executor"))
 	if _, err := interceptor(ctx, echoTool{}, []byte(`{}`), next); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := interceptor(context.Background(), echoTool{}, []byte(`{}`), next); err != nil {
+	if _, err := interceptor(t.Context(), echoTool{}, []byte(`{}`), next); err != nil {
 		t.Fatal(err)
 	}
 
@@ -330,7 +330,7 @@ func TestToolTimelineInterceptor_CarriesStepID(t *testing.T) {
 	next := registry.ExecuteFunc(func(_ context.Context, _ registry.Tool, _ []byte) (registry.ToolResult, error) {
 		return registry.ToolResult{Output: "观测原文"}, nil
 	})
-	round := reasoning.BeginRound(WithAgent(context.Background(), "executor"))
+	round := reasoning.BeginRound(WithAgent(t.Context(), "executor"))
 	if _, err := interceptor(runtime.WithStepID(round, "step-1"), echoTool{}, []byte(`{}`), next); err != nil {
 		t.Fatal(err)
 	}

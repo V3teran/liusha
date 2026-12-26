@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -31,17 +30,17 @@ func TestRun_TruncatedFinalDraftIsRestatedAsTruncated(t *testing.T) {
 	}}}
 	config := structuredConfig(provider)
 
-	result, err := NewReActRuntime().Run(context.Background(), config)
+	result, err := NewReActRuntime().Run(t.Context(), config)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2)
 	ask := lastUserMessage(provider.requests[1])
 	assert.True(t, strings.HasPrefix(ask, "上一版输出达到输出上限（4096 token）被截断，没有写完。"), ask)
 	assert.NotContains(t, ask, "没通过验收", "原因是截断，取不出 JSON 只是它的结果")
 	messages := provider.requests[1].Messages
-	assert.Equal(t, truncatedPlan, messages[len(messages)-2].Content, "模型看得到被截断的那一版")
+	assert.Equal(t, truncatedPlan, messages[len(messages)-2].Content, "模型看得到被截断的那一版") //nolint:testifylint // 截断的文本不是合法 JSON，逐字比较
 	assert.Contains(t, ask, "契约", "收尾请求照常重申输出契约")
-	assert.Equal(t, planJSON, result.FinalAnswer)
-	assert.Nil(t, result.InternalError)
+	assert.JSONEq(t, planJSON, result.FinalAnswer)
+	assert.NoError(t, result.InternalError)
 }
 
 // JSON 写完了、被砍掉的只是 JSON 之后的说明：验收取得到，终稿原样交付，不多花一次调用。
@@ -51,7 +50,7 @@ func TestRun_TruncatedDraftThatPassesCheckStands(t *testing.T) {
 		{Content: final, FinishReason: "length", Usage: llm.Usage{OutTokens: 4096}},
 	}}}
 
-	result, err := NewReActRuntime().Run(context.Background(), structuredConfig(provider))
+	result, err := NewReActRuntime().Run(t.Context(), structuredConfig(provider))
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 1, "验收通过就不该重述")
 	assert.Equal(t, final, result.FinalAnswer)
@@ -66,7 +65,7 @@ func TestRun_TruncatedProseWithoutOutputFormatStands(t *testing.T) {
 	}}}
 	config := &ReActConfig{Objective: "评估", LLMProvider: provider, MaxIterations: 5}
 
-	result, err := NewReActRuntime().Run(context.Background(), config)
+	result, err := NewReActRuntime().Run(t.Context(), config)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 1)
 	assert.Equal(t, "本轮态势评估如下，无需", result.FinalAnswer)
@@ -81,14 +80,14 @@ func TestRun_TruncatedEmptyResponseGoesStraightToWrapUp(t *testing.T) {
 	}}}, limit: 65536}
 	config := structuredConfig(provider)
 
-	result, err := NewReActRuntime().Run(context.Background(), config)
+	result, err := NewReActRuntime().Run(t.Context(), config)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2, "被截断的空响应之后应当直接是一次收尾")
 	ask := lastUserMessage(provider.requests[1])
 	assert.True(t, strings.HasPrefix(ask, "上一版输出达到输出上限（65536 token）被截断，没有写完。"), ask)
 	assert.Equal(t, 65536, provider.requests[1].MaxTokens, "收尾按 provider 配置的上限请求")
-	assert.Equal(t, planJSON, result.FinalAnswer)
-	assert.Nil(t, result.InternalError)
+	assert.JSONEq(t, planJSON, result.FinalAnswer)
+	assert.NoError(t, result.InternalError)
 }
 
 // 收尾的输出预算跟随 provider 配置的单次最大输出：它调大之后，收尾若仍按固定的 16384 请求，
@@ -99,12 +98,12 @@ func TestRun_ForcedBudgetFollowsProviderOutputLimit(t *testing.T) {
 		{Content: planJSON},
 	}}}, limit: 65536}
 
-	result, err := NewReActRuntime().Run(context.Background(), structuredConfig(provider))
+	result, err := NewReActRuntime().Run(t.Context(), structuredConfig(provider))
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2)
 	assert.Equal(t, 0, provider.requests[0].MaxTokens, "常规调用走 provider 自己的上限")
 	assert.Equal(t, 65536, provider.requests[1].MaxTokens, "收尾按 provider 配置的上限请求，不被固定封顶压低")
-	assert.Equal(t, planJSON, result.FinalAnswer)
+	assert.JSONEq(t, planJSON, result.FinalAnswer)
 }
 
 // 调用方没给预算时，收尾从 provider 的上限起、不越过它：再高的值上游未必接受，重试只能靠
@@ -116,7 +115,7 @@ func TestRun_ForcedBudgetNeverExceedsProviderOutputLimit(t *testing.T) {
 		{Content: planJSON, Usage: llm.Usage{OutTokens: 900}},
 	}}}, limit: 8192}
 
-	result, err := NewReActRuntime().Run(context.Background(), structuredConfig(provider))
+	result, err := NewReActRuntime().Run(t.Context(), structuredConfig(provider))
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 3)
 	budgets := []int{}
@@ -125,5 +124,5 @@ func TestRun_ForcedBudgetNeverExceedsProviderOutputLimit(t *testing.T) {
 	}
 	assert.Equal(t, []int{8192, 8192}, budgets, "收尾始终按 provider 的上限请求")
 	assert.Contains(t, lastUserMessage(provider.requests[2]), "上一条输出达到输出上限被截断", "重试靠请模型精简")
-	assert.Equal(t, planJSON, result.FinalAnswer)
+	assert.JSONEq(t, planJSON, result.FinalAnswer)
 }

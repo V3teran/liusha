@@ -56,7 +56,7 @@ jobs:
       - name: terminology gate
         run: scripts/lint-terminology.sh
       - name: unit tests
-        run: go test -race -short ./...
+        run: go test -race -short -shuffle=on ./...
       - name: integration tests
         # 集成测试文件带 //go:build integration 约束：不加 tag 时根本不参与编译（此前
         # `-run Integration` 按名字过滤，实际一个集成用例都没跑过）。dbtest 经 testcontainers
@@ -77,7 +77,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: unit tests
-        run: go test -race -short ./...
+        run: go test -race -short -shuffle=on ./...
 
   windows:
     # Windows 原生运行：全部单测在真实 Windows 上跑（作业对象、Windows 服务、文件权限等平台实现，
@@ -112,7 +112,7 @@ jobs:
           architecture: ${{ matrix.python-arch }}
       - name: unit tests
         shell: bash
-        run: go test ${{ matrix.race }} -short ./...
+        run: go test ${{ matrix.race }} -short -shuffle=on ./...
       # 二进制部署在 Windows 上的依赖（PostgreSQL + pgvector、Redis），发版冒烟用的同一份
       - uses: ./.github/actions/windows-postgres-redis
       - name: binary smoke (shell, jobs, browser, service, serve)

@@ -3,7 +3,6 @@
 package llminvocation
 
 import (
-	"context"
 	"slices"
 	"testing"
 
@@ -15,7 +14,7 @@ import (
 // TestListAll_JoinConversationAndAssignment 验证 ListAll 正确 JOIN 了 conversation 和 task 表，
 // 返回 conversation_id 和 assignment_id。
 func TestListAll_JoinConversationAndAssignment(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	invStore := NewStore(pool)
 	taskStore := task.NewStore(pool)
@@ -84,7 +83,7 @@ func TestListAll_JoinConversationAndAssignment(t *testing.T) {
 // 这个对话（跳转回去），来源取对话所属任务的批次（代理批次的对话落代理标签页）；按对话
 // 搜索同时命中对话内调用与任务运行的调用。
 func TestConversationScopedInvocation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	invStore := NewStore(pool)
 	var assignmentID string
@@ -163,7 +162,7 @@ func TestConversationScopedInvocation(t *testing.T) {
 //
 // 列表、计数、合计、分面吃同一份范围。
 func TestListAll_ScopeFilters(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	invStore := NewStore(pool)
 	tasks, conversations := task.NewStore(pool), conversation.NewStore(pool)

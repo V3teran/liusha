@@ -1,6 +1,7 @@
 package corpus
 
 import (
+	"github.com/stretchr/testify/require"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,7 +18,7 @@ func TestParseCode(t *testing.T) {
 		n  int64
 	}{{"K12", 12}, {"k12", 12}, {" K12 ", 12}, {"K1", 1}} {
 		n, err := ParseCode(ok.in)
-		assert.NoError(t, err, ok.in)
+		require.NoError(t, err, ok.in)
 		assert.Equal(t, ok.n, n, ok.in)
 	}
 	// 审批规则、通用约束的编号与随手写的文字都不是知识的编号
@@ -31,7 +32,7 @@ func TestListQuery_Sort(t *testing.T) {
 	assert.NoError(t, ListQuery{}.Validate(), "不写排序 = 最近更新")
 	assert.NoError(t, ListQuery{Sort: SortUpdated}.Validate())
 	assert.NoError(t, ListQuery{Sort: SortFailed}.Validate())
-	assert.ErrorIs(t, ListQuery{Sort: "popular"}.Validate(), ErrInvalid)
+	require.ErrorIs(t, ListQuery{Sort: "popular"}.Validate(), ErrInvalid)
 
 	assert.Equal(t, "c.updated_at DESC, c.id", ListQuery{}.order())
 	assert.Equal(t, "c.updated_at DESC, c.id", ListQuery{Sort: SortUpdated}.order())

@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +12,7 @@ func chatGenAt(t *testing.T, handler http.HandlerFunc) Generator {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	gen, err := BuildGeneratorWithKey(context.Background(), ProviderSpec{
+	gen, err := BuildGeneratorWithKey(t.Context(), ProviderSpec{
 		Code: "p", Type: ProviderTypeOpenAIChatCompletions, BaseURL: srv.URL, Model: "m", APIKey: "k", MaxTokens: 4096,
 	}, NewClientPool())
 	if err != nil {
@@ -40,9 +39,9 @@ func TestChatCompletions_RateLimitCarriesRetryAfterHeader(t *testing.T) {
 			t.Fatalf("%s: 恢复时刻应取自 Retry-After（约 120 秒后），得 %v", name, he.RetryAt)
 		}
 	}
-	_, err := gen.Generate(context.Background(), userMessage(), nil)
+	_, err := gen.Generate(t.Context(), userMessage(), nil)
 	check("非流式", err)
-	_, err = gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
+	_, err = gen.(StreamChatGenerator).StreamChat(t.Context(), userMessage(), nil, GenerateOptions{})
 	check("流式", err)
 }
 
@@ -55,7 +54,7 @@ func TestChatCompletions_NonJSONErrorBodyKeepsStatus(t *testing.T) {
 			w.WriteHeader(code)
 			_, _ = w.Write([]byte(`<html><body>gateway error</body></html>`))
 		})
-		_, err := gen.Generate(context.Background(), userMessage(), nil)
+		_, err := gen.Generate(t.Context(), userMessage(), nil)
 		var he *HTTPError
 		if !errors.As(err, &he) || he.Code != code {
 			t.Fatalf("%d: 应带状态码交还 HTTPError，得 %v", code, err)
@@ -65,7 +64,7 @@ func TestChatCompletions_NonJSONErrorBodyKeepsStatus(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`<html>401</html>`))
 	})
-	if _, err := gen.Generate(context.Background(), userMessage(), nil); !IsConfigError(err) {
+	if _, err := gen.Generate(t.Context(), userMessage(), nil); !IsConfigError(err) {
 		t.Fatalf("非 JSON 的 401 应判为配置错误，得 %v", err)
 	}
 }

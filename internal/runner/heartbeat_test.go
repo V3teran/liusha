@@ -166,7 +166,7 @@ func TestHeartbeats_AttachLoopRenewsOnlyWhileThereIsWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := NewHeartbeats()
 		beats := &beatRecorder{}
-		stop := h.Attach(t.Context(), beats, "run-1", zerolog.Nop())
+		stop := h.Attach(context.Background(), beats, "run-1", zerolog.Nop()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		defer stop()
 		assert.Zero(t, beats.count(), "登记之后第一拍还没到")
 
@@ -267,7 +267,7 @@ func TestHeartbeats_TrackCalls(t *testing.T) {
 	h.register("run-1")
 	inner := &observingProvider{beats: h, run: "run-1"}
 	p := h.TrackCalls(inner)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	ctx = llm.WithCallMeta(ctx, llm.CallMeta{TaskID: "t", AgentRunID: "run-1", Role: "executor"})
 
@@ -301,7 +301,7 @@ func TestHeartbeats_TrackCalls(t *testing.T) {
 	}
 
 	// 不属于任何 run 的调用：不登记，也不出错。
-	if _, err := p.Complete(context.Background(), llm.Request{}); err != nil {
+	if _, err := p.Complete(t.Context(), llm.Request{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := inner.observed.Load(); got != 0 {
@@ -314,7 +314,7 @@ func TestHeartbeats_TrackCallsReleasesWhenStreamFailsToStart(t *testing.T) {
 	h := NewHeartbeats()
 	h.register("run-1")
 	p := h.TrackCalls(&failingStreamProvider{beats: h, run: "run-1"})
-	ctx := llm.WithCallMeta(context.Background(), llm.CallMeta{AgentRunID: "run-1"})
+	ctx := llm.WithCallMeta(t.Context(), llm.CallMeta{AgentRunID: "run-1"})
 
 	if _, err := p.Stream(ctx, llm.Request{}); err == nil {
 		t.Fatal("建流失败应原样交还错误")
@@ -347,7 +347,7 @@ func (p *failingStreamProvider) ProviderID() string { return "p" }
 func TestHeartbeats_NilIsInert(t *testing.T) {
 	var none *Heartbeats
 	none.Busy("run-1", time.Now().Add(time.Hour))()
-	none.Attach(context.Background(), nil, "run-1", zerolog.Nop())()
+	none.Attach(t.Context(), nil, "run-1", zerolog.Nop())()
 	inner := &observingProvider{}
 	if got := none.TrackCalls(inner); got != llm.Provider(inner) {
 		t.Fatal("nil 登记处不应包装调用链")
@@ -383,7 +383,7 @@ func TestModelCallChain_RegistersTheWatchdogDeadline(t *testing.T) {
 	h := NewHeartbeats()
 	h.register("run-1")
 	inner := &deadlineObserver{beats: h, run: "run-1"}
-	runCtx := llm.WithCallMeta(context.Background(), llm.CallMeta{AgentRunID: "run-1"})
+	runCtx := llm.WithCallMeta(t.Context(), llm.CallMeta{AgentRunID: "run-1"})
 	cases := []struct {
 		name     string
 		hot      time.Duration // 热配置给出的上限；0 = 读不到，回落部署值

@@ -122,6 +122,7 @@ func TestWorkgroupAnnouncement(t *testing.T) {
 // checkAnnouncementConcurrentPublish：同版本的两次并发发布只有一次成功；以新版本再写同样的内容
 // 不产生事件、版本不变。
 func checkAnnouncementConcurrentPublish(t *testing.T, s *conversation.Store, convID, secret string) {
+	t.Helper()
 	ctx := t.Context()
 	text := secret
 	results := make(chan error, 2)
@@ -146,6 +147,7 @@ func checkAnnouncementConcurrentPublish(t *testing.T, s *conversation.Store, con
 // checkAnnouncementRevise：在版本 1 上修订公告，得到版本 2 与一条事件，读回的是修订后的内容。
 // 返回修订后的公告正文。
 func checkAnnouncementRevise(t *testing.T, s *conversation.Store, convID, secret string) string {
+	t.Helper()
 	ctx := t.Context()
 	text := secret + "（修订）"
 	if v, event, err := s.ChangeAnnouncement(ctx, convID, 20, 1, &text); err != nil || v != 2 || event == nil {
@@ -161,6 +163,7 @@ func checkAnnouncementRevise(t *testing.T, s *conversation.Store, convID, secret
 // checkAnnouncementDelete：旧版本删不掉；按当前版本删除得到版本 3，删除后保留版本，旧版本也不能
 // 把公告写回来。
 func checkAnnouncementDelete(t *testing.T, s *conversation.Store, convID, revised string) {
+	t.Helper()
 	ctx := t.Context()
 	text := revised
 	if _, _, err := s.ChangeAnnouncement(ctx, convID, 20, 1, nil); !errors.Is(err, conversation.ErrAnnouncementConflict) {
@@ -181,6 +184,7 @@ func checkAnnouncementDelete(t *testing.T, s *conversation.Store, convID, revise
 // checkAnnouncementHistory：历史按新到旧排三条——删除（不留正文）、修订、首次发布。返回历史，
 // 时间线阶段逐条与事件对照。
 func checkAnnouncementHistory(t *testing.T, s *conversation.Store, convID, secret, revised string) []conversation.Announcement {
+	t.Helper()
 	history, err := s.AnnouncementHistory(t.Context(), convID)
 	if err != nil || len(history) != 3 || !history[0].Deleted || history[0].Content != "" || history[1].Content != revised || history[2].Content != secret {
 		t.Fatalf("历史: %+v, %v", history, err)
@@ -191,6 +195,7 @@ func checkAnnouncementHistory(t *testing.T, s *conversation.Store, convID, secre
 // checkAnnouncementTimeline：时间线上每个版本一条系统事件，与历史一一对应、不带公告正文；公告不得
 // 进入助手的会话记忆。
 func checkAnnouncementTimeline(t *testing.T, s *conversation.Store, convID, secret string, history []conversation.Announcement) {
+	t.Helper()
 	ctx := t.Context()
 	messages, err := s.ListMessages(ctx, convID, 0, 10)
 	if err != nil || len(messages) != 3 {

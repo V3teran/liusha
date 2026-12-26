@@ -85,7 +85,7 @@ func seedActionAs(t *testing.T, store *explorationgraph.Store, id string, user, 
 		ID: id, TaskID: "t1", Kind: core.KindAction, State: &open, SourceType: source, Urgent: urgent,
 		Content: []byte(`{"instruction":"` + id + `"}`), CreatedAt: time.Now(),
 	}
-	_, err := store.CreateNode(context.Background(), action)
+	_, err := store.CreateNode(t.Context(), action)
 	require.NoError(t, err)
 	time.Sleep(time.Millisecond) // 创建时刻严格递增
 	return action
@@ -94,7 +94,7 @@ func seedActionAs(t *testing.T, store *explorationgraph.Store, id string, user, 
 // seedLead 给动作 claimant 认领一条线索（pursues 边）。
 func seedLead(t *testing.T, store *explorationgraph.Store, claimant string) {
 	t.Helper()
-	require.NoError(t, store.CreateNodeWithEdges(context.Background(), explorationgraph.Node{
+	require.NoError(t, store.CreateNodeWithEdges(t.Context(), explorationgraph.Node{
 		ID: "lead-of-" + claimant, TaskID: "t1", Kind: core.KindObservation, SourceType: explorationgraph.SourceExecutor,
 		Lead:    &explorationgraph.LeadSpec{Next: "n", Question: "q", Potential: "p"},
 		Content: []byte(`{"category":"access","statement":"探通一条路"}`),
@@ -103,7 +103,7 @@ func seedLead(t *testing.T, store *explorationgraph.Store, claimant string) {
 
 func runAgent(t *testing.T, a *Agent) (stop func()) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
 		_ = a.Run(ctx)
@@ -129,7 +129,7 @@ func TestRun_DispatchesByFixedOrderThenAge(t *testing.T) {
 	exec := newGatedExecutor()
 	a := NewAgent(AgentConfig{
 		TaskID: "t1", AgentRunID: "run-1", Graph: store, Executor: exec,
-		EventBus: bus.New(context.Background()), Logger: zerolog.Nop(), MaxParallel: 1,
+		EventBus: bus.New(t.Context()), Logger: zerolog.Nop(), MaxParallel: 1,
 	})
 	stop := runAgent(t, a)
 	defer stop()
@@ -150,7 +150,7 @@ func TestRun_UserAssignedRunsBeforeUrgent(t *testing.T) {
 	exec := newGatedExecutor()
 	a := NewAgent(AgentConfig{
 		TaskID: "t1", AgentRunID: "run-1", Graph: store, Executor: exec,
-		EventBus: bus.New(context.Background()), Logger: zerolog.Nop(), MaxParallel: 1,
+		EventBus: bus.New(t.Context()), Logger: zerolog.Nop(), MaxParallel: 1,
 	})
 	stop := runAgent(t, a)
 	defer stop()
@@ -167,13 +167,13 @@ func TestLeadClaimantsAndOrder(t *testing.T) {
 	plain := seedActionAs(t, store, "plain", false, false)
 	follower := seedActionAs(t, store, "follower", false, false)
 	seedLead(t, store, follower.ID)
-	claimants, err := store.LeadClaimants(context.Background(), "t1")
+	claimants, err := store.LeadClaimants(t.Context(), "t1")
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"follower": true}, claimants, "只有带 pursues 边的动作认领了线索")
 	assert.Less(t, explorationgraph.DispatchRank(follower, claimants), explorationgraph.DispatchRank(plain, claimants), "认领先索的排在先")
 
 	// 认领按同一规则：后创建的、认领先索的先被认领
-	first, err := store.ClaimNextAction(context.Background(), "t1", "run-1", explorationgraph.ClaimLimits{Width: 2})
+	first, err := store.ClaimNextAction(t.Context(), "t1", "run-1", explorationgraph.ClaimLimits{Width: 2})
 	require.NoError(t, err)
 	require.NotNil(t, first)
 	assert.Equal(t, "follower", first.ID)
@@ -186,7 +186,7 @@ func TestRun_RefillsSlotsWithoutWaitingForSlowAction(t *testing.T) {
 	seedAction(t, store, "fast")
 
 	exec := newGatedExecutor("slow")
-	eventBus := bus.New(context.Background())
+	eventBus := bus.New(t.Context())
 	a := NewAgent(AgentConfig{
 		TaskID: "t1", AgentRunID: "run-1", Graph: store, Executor: exec,
 		EventBus: eventBus, Logger: zerolog.Nop(), MaxParallel: 2,
@@ -201,7 +201,7 @@ func TestRun_RefillsSlotsWithoutWaitingForSlowAction(t *testing.T) {
 	eventBus.PublishActionProposed("t1", "later")
 
 	exec.waitStarted(t, "later") // slow 仍在执行
-	n, err := store.GetNode(context.Background(), "slow")
+	n, err := store.GetNode(t.Context(), "slow")
 	require.NoError(t, err)
 	assert.Equal(t, explorationgraph.StateRunning, *n.State, "慢动作仍在执行，新动作已被认领")
 }
@@ -213,7 +213,7 @@ func TestRun_ActionBudgetCapsDispatch(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
 	// 上一轮 run 已经执行过一个
 	done := explorationgraph.StateCompleted
-	_, err := store.CreateNode(context.Background(), explorationgraph.Node{
+	_, err := store.CreateNode(t.Context(), explorationgraph.Node{
 		ID: "prev", TaskID: "t1", Kind: core.KindAction, State: &done, SourceType: explorationgraph.SourcePlanner,
 		Content: []byte(`{"instruction":"prev"}`), Metadata: []byte(`{"claimed_by":"run-0"}`),
 	})
@@ -224,7 +224,7 @@ func TestRun_ActionBudgetCapsDispatch(t *testing.T) {
 	exec := newGatedExecutor("a", "b", "c", "d")
 	a := NewAgent(AgentConfig{
 		TaskID: "t1", AgentRunID: "run-1", Graph: store, Executor: exec,
-		EventBus: bus.New(context.Background()), Logger: zerolog.Nop(), MaxParallel: 3, ActionBudget: 3,
+		EventBus: bus.New(t.Context()), Logger: zerolog.Nop(), MaxParallel: 3, ActionBudget: 3,
 	})
 	stop := runAgent(t, a)
 	defer stop()
@@ -236,9 +236,9 @@ func TestRun_ActionBudgetCapsDispatch(t *testing.T) {
 
 	exec.waitStarted(t, "a")
 	exec.waitStarted(t, "b")
-	require.NoError(t, a.dispatch(context.Background()))
+	require.NoError(t, a.dispatch(t.Context()))
 	// 认领在 dispatch 内同步发生：返回时图上只有两个在执行，就不会有第三个动作开跑
-	running, err := store.ListActionsByState(context.Background(), "t1", explorationgraph.StateRunning)
+	running, err := store.ListActionsByState(t.Context(), "t1", explorationgraph.StateRunning)
 	require.NoError(t, err)
 	assert.Len(t, running, 2, "并发还有空位，但预算不许再认领")
 	exec.mu.Lock()
@@ -252,7 +252,7 @@ func TestClaimNextAction_WidthCountsOtherRuns(t *testing.T) {
 	for _, id := range []string{"a", "b", "c"} {
 		seedAction(t, store, id)
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	lim := explorationgraph.ClaimLimits{Width: 2}
 	first, err := store.ClaimNextAction(ctx, "t1", "run-old", lim)
 	require.NoError(t, err)
@@ -268,7 +268,7 @@ func TestClaimNextAction_WidthCountsOtherRuns(t *testing.T) {
 // claimed 以 a 的 run 认领动作并返回认领后的节点：executeAction 执行的是已认领的动作（派发里认领）。
 func claimed(t *testing.T, a *Agent, store *explorationgraph.Store, id string) explorationgraph.Node {
 	t.Helper()
-	ok, err := store.ClaimAction(context.Background(), a.taskID, id, a.agentRunID)
+	ok, err := store.ClaimAction(context.Background(), a.taskID, id, a.agentRunID) //nolint:usetesting // 这个辅助会被假时钟气泡里的用例调用，气泡内不能派生 t.Context()
 	require.NoError(t, err)
 	require.True(t, ok, "动作 %s 应可认领", id)
 	return mustNode(t, store, id)

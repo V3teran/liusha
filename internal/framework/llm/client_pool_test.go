@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -47,7 +46,7 @@ func captureServer(t *testing.T, body string) (*httptest.Server, *http.Header) {
 func TestClientPool_SendsExactlyTheRecordedCredential(t *testing.T) {
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "AMBIENT_TOKEN")
 	t.Setenv("ANTHROPIC_API_KEY", "AMBIENT_KEY")
-	ctx := context.Background()
+	ctx := t.Context()
 	msgs := []Message{{Role: RoleUser, Content: "ping"}}
 
 	cases := []struct {

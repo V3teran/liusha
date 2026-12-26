@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -43,7 +42,7 @@ func runWithToolCall(t *testing.T, args string) (*ReActResult, json.RawMessage, 
 	cfg := defaultTestConfig()
 	cfg.Objective = "计算"
 	cfg.LLMProvider = provider
-	result, err := rt.Run(context.Background(), cfg)
+	result, err := rt.Run(t.Context(), cfg)
 	require.NoError(t, err)
 	return result, received, provider.requests
 }
@@ -77,6 +76,6 @@ func TestReActRuntime_MalformedToolArgs(t *testing.T) {
 	require.GreaterOrEqual(t, len(reqs), 2)
 	assertHistoryArgsValid(t, reqs)
 	require.Len(t, result.Trace[0].Observations, 1)
-	assert.True(t, strings.Contains(result.Trace[0].Observations[0], "不是合法 JSON"),
+	assert.Contains(t, result.Trace[0].Observations[0], "不是合法 JSON",
 		"应把参数错误回给模型重试，得 %q", result.Trace[0].Observations[0])
 }

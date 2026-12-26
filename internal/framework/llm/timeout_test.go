@@ -2,7 +2,6 @@ package llm
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -39,9 +38,9 @@ func TestTimeoutProvider_Expires(t *testing.T) {
 		p := WithDynamicCallTimeout(&slowProvider{delay: time.Hour}, budget, nil)
 
 		start := time.Now()
-		_, err := p.Complete(context.Background(), Request{})
+		_, err := p.Complete(context.Background(), Request{}) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		require.Error(t, err)
-		assert.True(t, errors.Is(err, context.DeadlineExceeded), "应为截止期超时，got %v", err)
+		require.ErrorIs(t, err, context.DeadlineExceeded, "应为截止期超时，got %v", err)
 		assert.Equal(t, budget, time.Since(start), "恰好在预算用尽时失败")
 	})
 }
@@ -52,7 +51,7 @@ func TestTimeoutProvider_WithinBudget(t *testing.T) {
 		const budget = 5 * time.Minute
 		p := WithDynamicCallTimeout(&slowProvider{delay: budget - time.Second}, budget, nil)
 
-		resp, err := p.Complete(context.Background(), Request{})
+		resp, err := p.Complete(context.Background(), Request{}) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		require.NoError(t, err)
 		assert.Equal(t, "done", resp.Content)
 	})
@@ -65,9 +64,9 @@ func TestTimeoutProvider_DynamicWins(t *testing.T) {
 			func(context.Context) time.Duration { return 30 * time.Second })
 
 		start := time.Now()
-		_, err := p.Complete(context.Background(), Request{})
+		_, err := p.Complete(context.Background(), Request{}) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 		require.Error(t, err)
-		assert.True(t, errors.Is(err, context.DeadlineExceeded), "应为动态预算的截止期超时，got %v", err)
+		require.ErrorIs(t, err, context.DeadlineExceeded, "应为动态预算的截止期超时，got %v", err)
 		assert.Equal(t, 30*time.Second, time.Since(start), "用的是现读到的预算，不是回退值")
 	})
 }

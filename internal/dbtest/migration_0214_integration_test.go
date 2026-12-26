@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0214 uint = 214
 // 迁移 0214：优先级只在节点层存一份。观察与结果内容里的 priority 归一后写进节点
 // metadata.priority（大小写、空白、未知值按 NormalizePriority 同口径），内容里删除。
 func TestMigration0214_PriorityOnNode(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0214)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

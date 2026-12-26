@@ -41,7 +41,7 @@ func newStore(t *testing.T) (*Store, context.Context) {
 	t.Helper()
 	pool := dbtest.NewPgPool(t)
 	mr := miniredis.RunT(t)
-	return New(pool, cachestore.New(redis.NewClient(&redis.Options{Addr: mr.Addr()}), 0), testDefaults(t)), context.Background()
+	return New(pool, cachestore.New(redis.NewClient(&redis.Options{Addr: mr.Addr()}), 0), testDefaults(t)), t.Context()
 }
 
 func TestPatchResetAndDefaults(t *testing.T) {
@@ -125,7 +125,7 @@ func TestProxyFilterListChanges(t *testing.T) {
 func TestCrossProcessInvalidation(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	mr := miniredis.RunT(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	newCache := func() *cachestore.Cache {
 		c := cachestore.New(redis.NewClient(&redis.Options{Addr: mr.Addr()}), 0)

@@ -3,7 +3,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -22,7 +21,7 @@ func seedHypothesis(t *testing.T, store *Store, taskID string) string {
 	t.Helper()
 	pending := VerificationPending
 	id := uuid.NewString()
-	_, err := store.CreateNode(context.Background(), Node{
+	_, err := store.CreateNode(t.Context(), Node{
 		ID: id, TaskID: taskID, Kind: core.KindObservation, SourceType: SourceExecutor,
 		Content: []byte(`{"category":"hypothesis","statement":"s"}`), VerificationStatus: &pending,
 	})
@@ -48,7 +47,7 @@ const claimingRun = "run-1"
 // 先认领再落定，落定以「仍由它认领」为前置。
 func claimHypothesis(t *testing.T, store *Store, taskID, hypID, run string) {
 	t.Helper()
-	ok, err := store.ClaimHypothesis(context.Background(), taskID, hypID, run)
+	ok, err := store.ClaimHypothesis(t.Context(), taskID, hypID, run)
 	require.NoError(t, err)
 	require.True(t, ok, "认领假设 %s", hypID)
 }
@@ -63,7 +62,7 @@ func keyedResult(taskID, key string) *Node {
 // 还在待验证的不属于任何一轮、由别的 run 认领的不归本轮、已落定的不能再落——都整体作废（不留审计、
 // 不建结果）；没写认领者是编程错误。
 func TestSettleHypothesis_AtomicAndGuardedByClaimant(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -116,7 +115,7 @@ func TestSettleHypothesis_AtomicAndGuardedByClaimant(t *testing.T) {
 
 // 两条假设并行坐实同一主张（同一唯一键）：只有一轮建出结果，另一轮得到既有结果的 ID。
 func TestSettleHypothesis_ConcurrentSameKeyYieldsOneResult(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -163,7 +162,7 @@ func TestSettleHypothesis_ConcurrentSameKeyYieldsOneResult(t *testing.T) {
 
 // 持有前提下的写入：动作仍由本 run 认领时落定；被收回并由别的 run 重新认领后整体落空。
 func TestCreateNodeWhileHeld_GuardedByClaim(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -200,7 +199,7 @@ func TestCreateNodeWhileHeld_GuardedByClaim(t *testing.T) {
 // 验证键随结论落在假设上：按键查得到已落定的那条（在途的同键假设不算），结果沿 generates 边找得到，
 // 最近一次同结论的审计取得到——评估者跨 run 沿用既有结论靠的就是这三样。
 func TestSettleHypothesis_ClaimHashLookup(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -240,7 +239,7 @@ func TestSettleHypothesis_ClaimHashLookup(t *testing.T) {
 // 被回收的旧 run 迟到的结论落空：新 run 开始时假设被交还、由它重新认领之后，旧 run 的落定与
 // 交还都以「仍由本 run 认领」为前置——后继 run 正在验证的假设不被盖掉，失败次数也不被别人改写。
 func TestSettleHypothesis_StaleRunLosesToSuccessor(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -279,7 +278,7 @@ func TestSettleHypothesis_StaleRunLosesToSuccessor(t *testing.T) {
 // 累计值。此前交还一律写次数、不计失败的按 0 写——一条已经失败过两次的假设，遇到一次模型服务
 // 限流就从头再数，上限形同虚设。
 func TestReleaseHypothesis_CountWrittenOnlyWhenRecordingFailure(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -335,7 +334,7 @@ func TestReleaseHypothesis_CountWrittenOnlyWhenRecordingFailure(t *testing.T) {
 // 认领之后没落定也没交还的假设按 run 列得出（评估者每轮轮询据此自愈）：交还之后不再列出，
 // 别的 run 认领的不在本 run 的清单里。
 func TestClaimedHypotheses_Postgres(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)

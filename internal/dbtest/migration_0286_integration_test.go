@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -13,7 +12,7 @@ const migration0286 uint = 286
 // 停止原因分规划收敛与动作预算用尽；终止节点按各写者的正文与说明分人停止、中断次数达上限与运行
 // 超时；停止原因一律去掉。同一批节点上的推理步数（steps）改称轮数（rounds），其余字段不动。
 func TestMigration0286_TaskStatusEnding(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0286)
 	var conv string
 	if err := pool.QueryRow(ctx, `INSERT INTO conversation (title) VALUES ('c') RETURNING id`).Scan(&conv); err != nil {

@@ -52,7 +52,7 @@ func fakeSandbox(t *testing.T, token string) *httptest.Server {
 func TestHTTPClient_CallsWithToken(t *testing.T) {
 	srv := fakeSandbox(t, "s3cret")
 	c := NewClient(srv.URL+"/", "s3cret") // 末尾斜杠不应产生 //exec
-	ctx := context.Background()
+	ctx := t.Context()
 
 	res, err := c.Exec(ctx, ExecRequest{Command: "echo hello", TimeoutSeconds: 5})
 	if err != nil || res.Stdout != "got: echo hello" || len(res.Files) != 1 {
@@ -74,7 +74,7 @@ func TestHTTPClient_ReleaseHandedOver(t *testing.T) {
 		_, _ = w.Write([]byte(`{"processes":0,"browsers":0,"handed_over_to":"run-2"}`))
 	}))
 	t.Cleanup(srv.Close)
-	rel, err := NewClient(srv.URL, "tok").Release(context.Background(), "task-1", ReleaseRequest{AssignmentID: "asg", AgentRunID: "run-1", RunSeq: 7})
+	rel, err := NewClient(srv.URL, "tok").Release(t.Context(), "task-1", ReleaseRequest{AssignmentID: "asg", AgentRunID: "run-1", RunSeq: 7})
 	if err != nil || rel.HandedOverTo != "run-2" {
 		t.Fatalf("Release: res=%+v err=%v", rel, err)
 	}
@@ -83,7 +83,7 @@ func TestHTTPClient_ReleaseHandedOver(t *testing.T) {
 // 非 200 响应包装为带状态码与正文的错误（令牌错误即在这里暴露）。
 func TestHTTPClient_ErrorStatus(t *testing.T) {
 	srv := fakeSandbox(t, "s3cret")
-	_, err := NewClient(srv.URL, "wrong").Inventory(context.Background())
+	_, err := NewClient(srv.URL, "wrong").Inventory(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("应报 401, got %v", err)
 	}
@@ -100,7 +100,7 @@ func TestHTTPClient_ExecCanceled(t *testing.T) {
 	}))
 	t.Cleanup(func() { close(block); srv.Close() })
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	_, err := NewClient(srv.URL, "t").Exec(ctx, ExecRequest{Command: "sleep 60", TimeoutSeconds: 60})
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -111,7 +111,7 @@ func TestHTTPClient_ExecCanceled(t *testing.T) {
 // 暂不可达（连不上、5xx）与拒绝请求（4xx）分开：前者随沙盒恢复而消失，后者是配置错误。
 func TestUnavailable(t *testing.T) {
 	srv := fakeSandbox(t, "s3cret")
-	_, err := NewClient(srv.URL, "wrong").Inventory(context.Background())
+	_, err := NewClient(srv.URL, "wrong").Inventory(t.Context())
 	if err == nil || Unavailable(err) {
 		t.Fatalf("令牌错误不是暂不可达: %v", err)
 	}
@@ -119,13 +119,13 @@ func TestUnavailable(t *testing.T) {
 		http.Error(w, "busy", http.StatusBadGateway)
 	}))
 	t.Cleanup(down.Close)
-	if _, err := NewClient(down.URL, "t").Inventory(context.Background()); !Unavailable(err) {
+	if _, err := NewClient(down.URL, "t").Inventory(t.Context()); !Unavailable(err) {
 		t.Fatalf("5xx 应视为暂不可达: %v", err)
 	}
 	gone := httptest.NewServer(http.NotFoundHandler())
 	url := gone.URL
 	gone.Close()
-	if _, err := NewClient(url, "t").Inventory(context.Background()); !Unavailable(err) {
+	if _, err := NewClient(url, "t").Inventory(t.Context()); !Unavailable(err) {
 		t.Fatalf("连不上应视为暂不可达: %v", err)
 	}
 	if Unavailable(nil) {
