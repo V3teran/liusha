@@ -45,6 +45,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			// 关停前兜最后一轮（不随被取消的 ctx 走）：关停瞬间到点而未被轮询赶上的模板
+			// 不因关停错过——认领（MarkFired）保证多副本与重试下至多一次。
+			s.fireDue(context.Background())
 			return
 		case <-ticker.C:
 			s.fireDue(ctx)
