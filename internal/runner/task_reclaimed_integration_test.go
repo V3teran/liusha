@@ -56,10 +56,14 @@ type recordingSandbox struct {
 	mu         sync.Mutex
 	releases   int
 	releasedAs []sandbox.ReleaseRequest // 每次释放带的 run
+	inv        sandbox.Inventory        // 盘点应答（未设置即当前协议版本、无监听段）
 }
 
 func (s *recordingSandbox) Inventory(context.Context) (sandbox.Inventory, error) {
-	return sandbox.Inventory{ProtocolVersion: sandbox.ProtocolVersion}, nil
+	if s.inv.ProtocolVersion == 0 {
+		return sandbox.Inventory{ProtocolVersion: sandbox.ProtocolVersion}, nil
+	}
+	return s.inv, nil
 }
 
 func (s *recordingSandbox) Exec(context.Context, sandbox.ExecRequest) (sandbox.ExecResult, error) {

@@ -64,6 +64,19 @@ func Run(t *testing.T, store core.GraphStore, opts ...Options) {
 	t.Run("一次性批注", s.onceAnnotation)
 	t.Run("唯一前置", s.uniqueConstraint)
 	t.Run("前置与批注的节点不存在", s.missingNodes)
+	t.Run("空编号与重复编号被拒", s.idGuards)
+	t.Run("不存在节点的更新与删除", s.missingNodeWrites)
+	t.Run("边清单筛选与截断", s.listEdgesFilters)
+	t.Run("边的端点与归属不齐被拒", s.edgeGuards)
+	t.Run("删除边的语义", s.deleteEdgeSemantics)
+	t.Run("变更集字段不齐即拒绝", s.changeSetFieldGuards)
+	t.Run("排他前置指向不存在的节点", s.touchMissingNode)
+	t.Run("普通批注指向不存在的节点", s.annotateMissingNode)
+	t.Run("变更集的节点编号护栏", s.changeSetNodeGuards)
+	t.Run("节点清单按倒序排列", s.listNodesDescending)
+	t.Run("没有状态的节点与空元数据", s.statelessNode)
+	t.Run("变更集的边指向不存在的节点", s.changeSetBadEdge)
+	t.Run("显式创建时间与升序清单", s.listEdgesOrdering)
 }
 
 // ─── 夹具 ──────────────────────────────────────────────────────────────────────
@@ -560,4 +573,272 @@ func (s *Suite) missingNodes(t *testing.T) {
 			Metadata: map[string]interface{}{"k": "v"}}},
 		Nodes: []*core.GraphNode{node(s.nextNode(), task, nil)}})
 	require.ErrorIs(t, err, core.ErrGraphNodeNotFound)
+}
+
+// ─── 补充语义：护栏与清单 ─────────────────────────────────────────────────────
+
+// rejectedLeavesNothing 是字段护栏用例的共同断言：变更集被拒、什么都不留。
+func (s *Suite) rejectedLeavesNothing(t *testing.T, task string, changes core.GraphChangeSet) {
+	t.Helper()
+	require.Error(t, s.store.ApplyChangeSet(t.Context(), changes), "字段不齐的变更集应被拒")
+	assert.Empty(t, s.edgesOf(task), "被拒的变更集不留边")
+}
+
+// idGuards：空编号与重复编号的节点都被拒（读、建两侧的输入护栏）。
+func (s *Suite) idGuards(t *testing.T) {
+	task := s.nextTask()
+	ctx := t.Context()
+
+	_, err := s.store.GetNode(ctx, "")
+	require.Error(t, err, "空编号读节点应被拒")
+
+	dup := s.nextNode()
+	require.NoError(t, s.store.CreateNode(ctx, node(dup, task, nil)))
+	require.Error(t, s.store.CreateNode(ctx, node(dup, task, nil)), "同编号的节点建两次应被拒")
+}
+
+// missingNodeWrites：更新与删除不存在的节点报 NotFound，带不带版本前置都一样。
+func (s *Suite) missingNodeWrites(t *testing.T) {
+	ghost := s.nextNode()
+	ctx := t.Context()
+
+	err := s.store.UpdateNode(ctx, ghost, core.GraphNodeUpdate{State: string(core.NodeStateRunning)})
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound)
+
+	stale := int64(1)
+	err = s.store.UpdateNode(ctx, ghost, core.GraphNodeUpdate{State: string(core.NodeStateRunning), ExpectedVersion: &stale})
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound, "带版本前置也先报节点不存在")
+
+	err = s.store.UpdateNode(ctx, "", core.GraphNodeUpdate{State: string(core.NodeStateRunning)})
+	require.Error(t, err, "空编号的更新应被拒")
+
+	err = s.store.DeleteNode(ctx, ghost)
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound)
+}
+
+// listEdgesFilters：边清单按起点、终点、关系筛选，按 Limit 截断。
+func (s *Suite) listEdgesFilters(t *testing.T) {
+	task := s.nextTask()
+	a, b, c, d := s.nextNode(), s.nextNode(), s.nextNode(), s.nextNode()
+	ctx := t.Context()
+	s.mustCreate(a, task, nil)
+	s.mustCreate(b, task, nil)
+	s.mustCreate(c, task, nil)
+	s.mustCreate(d, task, nil)
+	require.NoError(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, From: a, To: b, Relation: "generates"}))
+	require.NoError(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, From: a, To: c, Relation: "triggers"}))
+	require.NoError(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, From: d, To: a, Relation: "generates"}))
+
+	got, err := s.store.ListEdges(ctx, core.GraphEdgeQuery{TaskID: task, From: a})
+	require.NoError(t, err)
+	assert.Len(t, got, 2, "按起点筛出两条")
+
+	got, err = s.store.ListEdges(ctx, core.GraphEdgeQuery{TaskID: task, To: a})
+	require.NoError(t, err)
+	assert.Len(t, got, 1, "按终点筛出一条")
+
+	got, err = s.store.ListEdges(ctx, core.GraphEdgeQuery{TaskID: task, Relation: "triggers"})
+	require.NoError(t, err)
+	assert.Len(t, got, 1, "按关系筛出一条")
+
+	got, err = s.store.ListEdges(ctx, core.GraphEdgeQuery{TaskID: task, From: a, Relation: "generates"})
+	require.NoError(t, err)
+	assert.Len(t, got, 1, "起点与关系同时筛选")
+
+	got, err = s.store.ListEdges(ctx, core.GraphEdgeQuery{TaskID: task, Limit: 2})
+	require.NoError(t, err)
+	assert.Len(t, got, 2, "Limit 截断清单")
+}
+
+// edgeGuards：缺归属、缺端点或端点不存在的边都被拒。
+func (s *Suite) edgeGuards(t *testing.T) {
+	task := s.nextTask()
+	a, b := s.nextNode(), s.nextNode()
+	ctx := t.Context()
+	s.mustCreate(a, task, nil)
+	s.mustCreate(b, task, nil)
+
+	require.Error(t, s.store.CreateEdge(ctx, &core.GraphEdge{From: a, To: b, Relation: "generates"}), "缺 task_id 应被拒")
+	require.Error(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, To: b, Relation: "generates"}), "缺 from 应被拒")
+	require.Error(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, From: a, Relation: "generates"}), "缺 to 应被拒")
+	ghost := s.nextNode()
+	require.Error(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, From: ghost, To: b, Relation: "generates"}), "from 不存在应被拒")
+	require.Error(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, From: a, To: ghost, Relation: "generates"}), "to 不存在应被拒")
+	assert.Empty(t, s.edgesOf(task), "被拒的边不落库")
+}
+
+// deleteEdgeSemantics：删除不存在的边报 ErrGraphEdgeNotFound，参数不齐也被拒。
+func (s *Suite) deleteEdgeSemantics(t *testing.T) {
+	task := s.nextTask()
+	a, b := s.nextNode(), s.nextNode()
+	ctx := t.Context()
+	s.mustCreate(a, task, nil)
+	s.mustCreate(b, task, nil)
+
+	err := s.store.DeleteEdge(ctx, a, b, "generates")
+	require.ErrorIs(t, err, core.ErrGraphEdgeNotFound, "不存在的边报 ErrGraphEdgeNotFound")
+
+	require.NoError(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, From: a, To: b, Relation: "generates"}))
+	require.Error(t, s.store.DeleteEdge(ctx, "", "", ""), "参数不齐的删除应被拒")
+	require.NoError(t, s.store.DeleteEdge(ctx, a, b, "generates"))
+}
+
+// changeSetFieldGuards：变更集里任何一环字段不齐，整批被拒且什么都不留。
+func (s *Suite) changeSetFieldGuards(t *testing.T) {
+	task := s.nextTask()
+	seed := s.mustCreate(s.nextNode(), task, nil)
+
+	n := func() *core.GraphNode { return node(s.nextNode(), task, nil) }
+	cases := []struct {
+		name string
+		make func() core.GraphChangeSet
+	}{
+		{"版本前置缺归属", func() core.GraphChangeSet {
+			return core.GraphChangeSet{Preconditions: []core.GraphNodeVersion{{NodeID: seed.ID, Version: 1}}}
+		}},
+		{"排他前置缺归属", func() core.GraphChangeSet {
+			return core.GraphChangeSet{Touches: []core.GraphNodeVersion{{NodeID: seed.ID, Version: 1}}}
+		}},
+		{"状态前置缺状态", func() core.GraphChangeSet {
+			return core.GraphChangeSet{StatePreconditions: []core.GraphStatePrecondition{{TaskID: task, NodeID: seed.ID}}}
+		}},
+		{"唯一前置缺键", func() core.GraphChangeSet {
+			return core.GraphChangeSet{Unique: []core.GraphUniqueConstraint{{TaskID: task, Kind: string(core.KindAction), Value: "v"}}}
+		}},
+		{"迁移缺终点状态", func() core.GraphChangeSet {
+			return core.GraphChangeSet{Transitions: []core.GraphStateTransition{{
+				TaskID: task, NodeID: seed.ID, From: string(core.NodeStateOpen)}}}
+		}},
+		{"批注缺内容", func() core.GraphChangeSet {
+			return core.GraphChangeSet{Annotations: []core.GraphNodeAnnotation{{TaskID: task, NodeID: seed.ID}}}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			changes := tc.make()
+			changes.Nodes = []*core.GraphNode{n()}
+			s.rejectedLeavesNothing(t, task, changes)
+		})
+	}
+}
+
+// touchMissingNode：排他前置指向不存在的节点报 NotFound。
+func (s *Suite) touchMissingNode(t *testing.T) {
+	task := s.nextTask()
+	ghost := s.nextNode()
+	err := s.store.ApplyChangeSet(t.Context(), core.GraphChangeSet{
+		Touches: []core.GraphNodeVersion{{TaskID: task, NodeID: ghost, Version: 1}},
+		Nodes:   []*core.GraphNode{node(s.nextNode(), task, nil)},
+	})
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound)
+}
+
+// annotateMissingNode：不带一次性条件的普通批注指向不存在的节点也报 NotFound。
+func (s *Suite) annotateMissingNode(t *testing.T) {
+	task := s.nextTask()
+	ghost := s.nextNode()
+	err := s.store.ApplyChangeSet(t.Context(), core.GraphChangeSet{
+		Annotations: []core.GraphNodeAnnotation{{TaskID: task, NodeID: ghost, Metadata: map[string]interface{}{"k": "v"}}},
+		Nodes:       []*core.GraphNode{node(s.nextNode(), task, nil)},
+	})
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound)
+}
+
+// changeSetNodeGuards：变更集带空编号节点或批内重复编号，整批失败且不留半态。
+func (s *Suite) changeSetNodeGuards(t *testing.T) {
+	task := s.nextTask()
+	ctx := t.Context()
+
+	empty := node(s.nextNode(), task, nil)
+	empty.ID = ""
+	err := s.store.ApplyChangeSet(ctx, core.GraphChangeSet{Nodes: []*core.GraphNode{empty}})
+	require.Error(t, err, "空编号的新节点应被拒")
+
+	dup := s.nextNode()
+	err = s.store.ApplyChangeSet(ctx, core.GraphChangeSet{Nodes: []*core.GraphNode{
+		node(dup, task, nil), node(dup, task, nil),
+	}})
+	require.Error(t, err, "批内重复编号应被拒")
+	_, err = s.store.GetNode(ctx, dup)
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound, "失败的批次不留半创建的节点")
+
+	// 与图中既有节点撞编号：同样整批失败。
+	existing := s.mustCreate(s.nextNode(), task, nil)
+	err = s.store.ApplyChangeSet(ctx, core.GraphChangeSet{Nodes: []*core.GraphNode{node(existing.ID, task, nil)}})
+	require.Error(t, err, "与既有节点撞编号应被拒")
+}
+
+// listNodesDescending：OrderBy 带负号前缀时按该字段降序（最新的在前）。
+func (s *Suite) listNodesDescending(t *testing.T) {
+	task := s.nextTask()
+	ctx := t.Context()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ids := make([]string, 0, 3)
+	for i := range 3 {
+		id := s.nextNode()
+		ids = append(ids, id)
+		n := node(id, task, nil)
+		n.CreatedAt = base.Add(time.Duration(i) * time.Minute)
+		require.NoError(t, s.store.CreateNode(ctx, n))
+	}
+
+	got, err := s.store.ListNodes(ctx, core.GraphNodeQuery{
+		Filters: map[string]interface{}{"task_id": task}, OrderBy: "-created_at"})
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	assert.Equal(t, ids[len(ids)-1], got[0].ID, "倒序时最新的在前")
+}
+
+// statelessNode：节点可以没有状态（观察、结果无状态），存取往返后仍没有状态，元数据为空时
+// 读回来是空对象而不是 null。
+func (s *Suite) statelessNode(t *testing.T) {
+	task := s.nextTask()
+	ctx := t.Context()
+	id := s.nextNode()
+	n := node(id, task, nil)
+	n.Kind = string(core.KindObservation) // 只有观察 / 结果可以没有状态（ck_state_by_kind）
+	n.State = ""
+	n.Metadata = nil
+	require.NoError(t, s.store.CreateNode(ctx, n))
+
+	got := s.mustGet(task, id)
+	assert.Empty(t, got.State, "没有状态的节点读回来仍没有状态")
+	assert.NotNil(t, got.Metadata, "空元数据读回来是空对象")
+	assert.Empty(t, got.Metadata)
+}
+
+// changeSetBadEdge：变更集的边指向不存在的节点，整批失败且不留半态。
+func (s *Suite) changeSetBadEdge(t *testing.T) {
+	task := s.nextTask()
+	anchor := s.mustCreate(s.nextNode(), task, nil)
+	ghost := s.nextNode()
+	n := s.nextNode()
+	err := s.store.ApplyChangeSet(t.Context(), core.GraphChangeSet{
+		Nodes: []*core.GraphNode{node(n, task, nil)},
+		Edges: []*core.GraphEdge{{TaskID: task, From: n, To: ghost, Relation: "generates"}},
+	})
+	require.Error(t, err, "边指向不存在的节点应整批失败")
+	_, err = s.store.GetNode(t.Context(), n)
+	require.ErrorIs(t, err, core.ErrGraphNodeNotFound, "失败的批次不留下半创建的节点")
+	assert.Empty(t, s.edgesOf(task))
+	assert.NotNil(t, s.mustGet(task, anchor.ID), "既有的锚点节点不受影响")
+}
+
+// listEdgesOrdering：节点清单按升序排列时最早的在前（边的创建时间是落库方自记的，
+// 不在共享语义里断言）。
+func (s *Suite) listEdgesOrdering(t *testing.T) {
+	task := s.nextTask()
+	a, b := s.nextNode(), s.nextNode()
+	ctx := t.Context()
+	base := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	older := node(a, task, nil)
+	older.CreatedAt = base
+	require.NoError(t, s.store.CreateNode(ctx, older))
+	s.mustCreate(b, task, nil)
+
+	got, err := s.store.ListNodes(ctx, core.GraphNodeQuery{
+		Filters: map[string]interface{}{"task_id": task}, OrderBy: "created_at"})
+	require.NoError(t, err)
+	require.NotEmpty(t, got)
+	assert.Equal(t, a, got[0].ID, "升序时最早的在前")
 }

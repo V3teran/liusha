@@ -289,7 +289,7 @@ func (s *server) pool(t *testing.T, dsn *url.URL) *pgxpool.Pool {
 // 拿它连库必然立刻失败，用例库从未真正删过。
 func (s *server) drop(t *testing.T, name string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) //nolint:usetesting // t.Context() 在 Cleanup 执行前已被取消，拿它删库必然失败
 	defer cancel()
 	conn, err := pgx.Connect(ctx, s.dsn.String())
 	if err != nil {

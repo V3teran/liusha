@@ -16,3 +16,11 @@ func TestVerificationStatus_Settled(t *testing.T) {
 		}
 	}
 }
+
+// 唯一前置冲突的错误信息带上既有节点的编号：调用方据此在报错里指出撞到了哪一条。
+func TestGraphUniqueConflict_ErrorNamesTheExistingNode(t *testing.T) {
+	err := &GraphUniqueConflict{ExistingID: "n-1"}
+	if got, want := err.Error(), "unique constraint conflicts with node n-1"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
