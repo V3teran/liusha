@@ -42,6 +42,8 @@ export default defineConfig({
     setupFiles: ['./src/test-setup.ts'],
     coverage: {
       // vitest 4：设置 include 后默认即统计全部匹配文件（`all` 字段已移除，语义由 include 隐式接管）。
+      // v8 provider 的缺省 reporters 不含 json-summary，前端覆盖率棘轮（webratchet）读不到。
+      reporter: ['text', 'html', 'json-summary'],
       include: ['src/**/*.{ts,tsx}'],
       exclude: [
         'src/**/*.test.{ts,tsx}',

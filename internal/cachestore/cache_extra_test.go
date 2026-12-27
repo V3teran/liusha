@@ -12,10 +12,6 @@ import (
 // 回填与诊断的边界：不可序列化的值不回填（值照常返回）、本地代际推进后在途回填落空、
 // DropL1 只清本层（模拟本进程冷启但共享层仍热）、Redis 不可用时广播失败如实上抛。
 
-type fixed[T any] struct{ v T }
-
-func (f fixed[T]) load(context.Context) (T, error) { return f.v, nil }
-
 func TestFillGuarded_UnserializableValueStillReturned(t *testing.T) {
 	c := newTestCache(t)
 	ctx := t.Context()
@@ -67,6 +63,6 @@ func TestPublish_EmptyKeysNoop(t *testing.T) {
 func TestInvalidate_RedisDownReportsError(t *testing.T) {
 	c := newTestCache(t)
 	_ = c.rdb.Close() // 直接关闭连接：广播失败如实上抛（调用方写路径据此记日志）
-	err := c.Invalidate(context.Background(), "k")
+	err := c.Invalidate(t.Context(), "k")
 	require.Error(t, err)
 }
