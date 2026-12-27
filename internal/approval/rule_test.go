@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -195,4 +196,38 @@ func TestCheckRulesTotal(t *testing.T) {
 	assert.NoError(t, CheckRulesTotal(with(Rule{Name: "写操作", Description: strings.Repeat("约", MaxRuleDescriptionRunes)})), "停用的不占额度")
 	assert.NoError(t, CheckRulesTotal(with(deleted, Rule{Name: "甲", Description: strings.Repeat("约", rest-1), Enabled: true})),
 		"被删除的出厂规则不占额度")
+}
+
+// 上限的边界语义是「恰好等于放行，超过才拒」：贴线的输入逐项锁住——校验只测超限不测
+// 贴线时，边界漂移（> 漂成 >=）不会被任何用例发现。
+func TestRuleDraftNormalize_LimitsAdmitExactFit(t *testing.T) {
+	conds := make([]Condition, MaxConditions)
+	for i := range conds {
+		conds[i] = Condition{Field: "command", Match: MatchIs, Values: []string{strings.Repeat("值", MaxValueRunes)}}
+	}
+	vals := make([]string, MaxValues)
+	for i := range vals {
+		vals[i] = fmt.Sprintf("v%d", i)
+	}
+	_, err := RuleDraft{
+		Name:        strings.Repeat("名", MaxRuleNameRunes),
+		Description: strings.Repeat("述", MaxRuleDescriptionRunes),
+		Triggers: []Trigger{
+			{Tool: "command_run", Conditions: conds},
+			{Tool: "http_request", Conditions: []Condition{{Field: "url", Match: MatchIs, Values: vals}}},
+		},
+	}.Normalize(testCatalog)
+	require.NoError(t, err, "名称、说明、条件数、值长、值数全部恰好顶格应放行")
+}
+
+// 「是」的条件在参数缺席时不是「任意参数」：字段为 nil 走归一的另一路，不得解引用。
+func TestConditionNormalize_NilFieldWithNonIsMatch(t *testing.T) {
+	d, err := RuleDraft{
+		Name: "n", Description: "c",
+		Triggers: []Trigger{{Tool: "command_run", Conditions: []Condition{
+			{Match: MatchContains, Values: []string{"rm -rf"}},
+		}}},
+	}.Normalize(testCatalog)
+	require.NoError(t, err)
+	assert.Empty(t, d.Triggers[0].Conditions[0].Field, "「包含」不限参数：字段留空（任意参数）")
 }
