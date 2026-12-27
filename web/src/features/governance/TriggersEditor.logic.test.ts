@@ -3,7 +3,6 @@ import type { OperationSpec, RuleTrigger } from '@/api/governance'
 import {
   conditionValues,
   fromDrafts,
-  MAX_VALUE_RUNES,
   newTrigger,
   toDrafts,
   triggersProblem,
@@ -94,10 +93,8 @@ describe('triggersProblem 可提交性判定', () => {
 
   it('值超上限不可提交', () => {
     const values = Array.from({ length: 31 }, (_, i) => `v${i}`)
-    const text = values.join('\n')
     const drafts = toDrafts([{ tool: 'command_run', conditions: [{ field: 'command', match: 'contains', values }] }])
     expect(triggersProblem(drafts, catalog)).toContain(`至多 ${30} 个值`)
-    void MAX_VALUE_RUNES
   })
 
   it('合法的触发条件集没有问题', () => {

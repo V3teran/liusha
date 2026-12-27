@@ -28,7 +28,7 @@ describe('useTaskFilters 任务列表的 URL 状态', () => {
 
   it('setFilters 写回 URL 并清 page；setPage 保留筛选', () => {
     const { result } = render('/?status=active&page=2')
-    act(() => result.current.setFilters({ status: 'completed' }))
+    act(() => result.current.setFilters({ ...result.current.filters, status: 'completed' }))
     expect(result.current.filters.status).toBe('completed')
     expect(result.current.page).toBe(1) // 筛选写回自带回到第一页
 
@@ -38,7 +38,7 @@ describe('useTaskFilters 任务列表的 URL 状态', () => {
   })
 
   it('hasTaskFilter：任一字段非空即为真，全空为假', () => {
-    expect(hasTaskFilter({ task: '', conversation: '', source: '', status: '', search: '', since: '', until: '' })).toBe(false)
-    expect(hasTaskFilter({ task: '', conversation: '', source: '', status: 'active', search: '', since: '', until: '' })).toBe(true)
+    expect(hasTaskFilter({ task: '', conversation: '', source: '', status: '', search: '', since: '', until: '' } as TaskFilters)).toBe(false)
+    expect(hasTaskFilter({ task: '', conversation: '', source: '', status: 'active', search: '', since: '', until: '' } as TaskFilters)).toBe(true)
   })
 })
