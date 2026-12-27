@@ -160,7 +160,7 @@ jobs:
         # 下降即失败。基线更新是有意的动作：go run ./scripts/ci/coverage/webratchet -update。
         run: |
           pnpm test:coverage
-          go run ../scripts/ci/coverage/webratchet -baseline scripts/ci/coverage/web-baseline.json -summary web/coverage/coverage-summary.json
+          go run ../scripts/ci/coverage/webratchet -baseline ../scripts/ci/coverage/web-baseline.json -summary coverage/coverage-summary.json
 
   build:
     # 通过测试后再构建镜像，避免在失败的源码上浪费构建时间。
