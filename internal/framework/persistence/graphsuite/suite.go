@@ -68,6 +68,7 @@ func Run(t *testing.T, store core.GraphStore, opts ...Options) {
 	t.Run("不存在节点的更新与删除", s.missingNodeWrites)
 	t.Run("边清单筛选与截断", s.listEdgesFilters)
 	t.Run("边的端点与归属不齐被拒", s.edgeGuards)
+	t.Run("边的创建时间往返", s.edgeCreatedAtRoundTrip)
 	t.Run("删除边的语义", s.deleteEdgeSemantics)
 	t.Run("变更集字段不齐即拒绝", s.changeSetFieldGuards)
 	t.Run("排他前置指向不存在的节点", s.touchMissingNode)
@@ -600,6 +601,7 @@ func (s *Suite) idGuards(t *testing.T) {
 // missingNodeWrites：更新与删除不存在的节点报 NotFound，带不带版本前置都一样。
 func (s *Suite) missingNodeWrites(t *testing.T) {
 	ghost := s.nextNode()
+	task := s.nextTask()
 	ctx := t.Context()
 
 	err := s.store.UpdateNode(ctx, ghost, core.GraphNodeUpdate{State: string(core.NodeStateRunning)})
@@ -611,6 +613,16 @@ func (s *Suite) missingNodeWrites(t *testing.T) {
 
 	err = s.store.UpdateNode(ctx, "", core.GraphNodeUpdate{State: string(core.NodeStateRunning)})
 	require.Error(t, err, "空编号的更新应被拒")
+
+	// 没有任何字段可更新的更新被拒（推进版本而不改内容会让并发读者看到假变更）
+	live := s.nextNode()
+	s.mustCreate(live, task, nil)
+	before, err := s.store.GetNode(ctx, live)
+	require.NoError(t, err)
+	require.Error(t, s.store.UpdateNode(ctx, live, core.GraphNodeUpdate{}), "没有字段可更新应被拒")
+	after, err := s.store.GetNode(ctx, live)
+	require.NoError(t, err)
+	assert.Equal(t, before.Version, after.Version, "被拒的空更新不推进版本")
 
 	err = s.store.DeleteNode(ctx, ghost)
 	require.ErrorIs(t, err, core.ErrGraphNodeNotFound)
@@ -661,10 +673,30 @@ func (s *Suite) edgeGuards(t *testing.T) {
 	require.Error(t, s.store.CreateEdge(ctx, &core.GraphEdge{From: a, To: b, Relation: "generates"}), "缺 task_id 应被拒")
 	require.Error(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, To: b, Relation: "generates"}), "缺 from 应被拒")
 	require.Error(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, From: a, Relation: "generates"}), "缺 to 应被拒")
+	require.Error(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, From: a, To: b}), "缺关系应被拒")
+	require.Error(t, s.store.CreateEdge(ctx, nil), "nil 边应被拒")
 	ghost := s.nextNode()
 	require.Error(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, From: ghost, To: b, Relation: "generates"}), "from 不存在应被拒")
 	require.Error(t, s.store.CreateEdge(ctx, &core.GraphEdge{TaskID: task, From: a, To: ghost, Relation: "generates"}), "to 不存在应被拒")
 	assert.Empty(t, s.edgesOf(task), "被拒的边不落库")
+}
+
+// edgeCreatedAtRoundTrip：调用方给的创建时刻随边落库并原样读回（不丢时刻）。
+func (s *Suite) edgeCreatedAtRoundTrip(t *testing.T) {
+	task := s.nextTask()
+	a, b := s.nextNode(), s.nextNode()
+	ctx := t.Context()
+	s.mustCreate(a, task, nil)
+	s.mustCreate(b, task, nil)
+
+	at := time.Date(2026, 12, 27, 8, 30, 0, 0, time.UTC)
+	require.NoError(t, s.store.CreateEdge(ctx, &core.GraphEdge{
+		TaskID: task, From: a, To: b, Relation: "generates", CreatedAt: at,
+	}))
+	got, err := s.store.ListEdges(ctx, core.GraphEdgeQuery{TaskID: task, From: a})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.True(t, got[0].CreatedAt.Equal(at), "创建时刻应原样读回，got %v", got[0].CreatedAt)
 }
 
 // deleteEdgeSemantics：删除不存在的边报 ErrGraphEdgeNotFound，参数不齐也被拒。
