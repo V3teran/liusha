@@ -102,9 +102,13 @@ func (e *Engine) priorCallsNote(ctx context.Context, action explorationgraph.Nod
 		"它们的完整输出按这个编号读得到。\n", n, action.ID)
 }
 
-// prepareReActTools 准备并过滤 ReAct 工具列表
+// prepareReActTools 准备并过滤 ReAct 工具列表。未装配注册表的引擎（装配不全的测试替身）
+// 得到空列表而不是空指针解引用——后续按「本次运行没有提供工具」的路径如实走。
 func (e *Engine) prepareReActTools() []registry.Tool {
 	var tools []registry.Tool
+	if e.registry == nil {
+		return tools
+	}
 	for _, t := range e.registry.WrappedTools() {
 		if allowlist.Allows(e.functionTools, t.Name()) {
 			tools = append(tools, t)

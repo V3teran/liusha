@@ -605,3 +605,73 @@ func (commandRunStub) Timeout() time.Duration  { return 0 }
 func (commandRunStub) Execute(context.Context, json.RawMessage) (registry.ToolResult, error) {
 	return registry.ToolResult{}, nil
 }
+
+// ── 批准后的断点续跑（生产高频路径）：决定被 resume 取走，批准的调用不再过门 ──
+
+func TestExecute_ApprovedDecisionResumesFromCheckpoint(t *testing.T) {
+	graph := explorationgraph.NewMemoryStore()
+	const taskID = "t-approve"
+	// 1. 跑一次被挂起的执行（模型调 echo id=7 比中规则，运行停在调用上）
+	model := llmtest.New().ToolCalls(llm.ToolCall{ID: "c1", Name: "echo", Arguments: json.RawMessage(`{"id":7}`)})
+	echo := newGatedEcho(graph, taskID)
+	tap := reasontest.New()
+	reg := registry.New()
+	reg.Register(echo)
+	notified := &notifiedApprovals{}
+	e := NewEngine(EngineConfig{
+		Router: model.Router(t), Narrator: tap, Graph: graph, AgentRunID: testRunID, Charter: "章程", Logger: zerolog.Nop(),
+		Registry: NewRegistry(reg), FunctionTools: []string{"*"}, OnApproval: notified.record,
+		ApprovalRules: func(context.Context) ([]approval.Rule, error) { return testRules, nil },
+	})
+	action := heldAction(t, graph, taskID, "改数据")
+	outcome, err := e.Execute(t.Context(), *action)
+	require.NoError(t, err)
+	require.Equal(t, OutcomeSuspended, outcome)
+	require.Len(t, notified.got, 1)
+
+	// 2. 人批准（不带否决）：动作回到待执行，执行者重新认领后续跑
+	require.NoError(t, graph.DecideApprovalInMemory(t.Context(), notified.got[0].ID,
+		approval.Decision{Approve: true, Note: "已确认，执行"}))
+	claimed, err := graph.ClaimAction(t.Context(), taskID, action.ID, testRunID)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	// 动作的 metadata 在挂起时写上了审批编号：重新取节点（旧快照没有它，守卫会提前返回）
+	action, err = graph.GetNode(t.Context(), action.ID)
+	require.NoError(t, err)
+
+	// 3. 重新执行：resume 从检查点继续——批准的调用由系统原样执行、不再过门，
+	//    模型看到它的结果后收尾
+	model2 := llmtest.New().Reply(`{"status":"completed","summary":"批准的调用已由系统执行，结果已纳入","observations":[{"statement":"echo 执行了 {\"id\":7}"}]}`)
+	e2 := NewEngine(EngineConfig{
+		Router: model2.Router(t), Narrator: reasontest.New(), Graph: graph, AgentRunID: testRunID, Charter: "章程", Logger: zerolog.Nop(),
+		Registry: NewRegistry(reg), FunctionTools: []string{"*"},
+		ApprovalRules: func(context.Context) ([]approval.Rule, error) { return testRules, nil },
+	})
+	outcome2, err := e2.Execute(t.Context(), *action)
+	require.NoError(t, err)
+	assert.Equal(t, OutcomeDone, outcome2)
+	// 批准的调用被系统执行过（echo 的调用记录里有它），模型收尾没有再调工具
+	assert.Len(t, echo.calls, 1, "批准的调用由系统原样执行一次")
+}
+
+// 动作引用的审批编号读不到（审批已随场景清理）：这一步没有开始，交还待执行。
+func TestExecute_MissingApprovalEndsContextUnavailable(t *testing.T) {
+	graph := explorationgraph.NewMemoryStore()
+	e := NewEngine(EngineConfig{Graph: graph, AgentRunID: testRunID, Logger: zerolog.Nop(),
+		ApprovalRules: func(context.Context) ([]approval.Rule, error) { return testRules, nil }})
+	st := explorationgraph.StateOpen
+	_, err := graph.CreateNode(t.Context(), explorationgraph.Node{
+		ID: "act-ghost", TaskID: "t-ghost", Kind: core.KindAction, State: &st,
+		Content:  json.RawMessage(`{"instruction":"x"}`),
+		Metadata: json.RawMessage(`{"approval_id":"ap-lost"}`),
+	})
+	require.NoError(t, err)
+	ok, err := graph.ClaimAction(t.Context(), "t-ghost", "act-ghost", testRunID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	node, err := graph.GetNode(t.Context(), "act-ghost")
+	require.NoError(t, err)
+	_, err = e.Execute(t.Context(), *node)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrContextUnavailable, "审批读不到按约束缺失交还")
+}
