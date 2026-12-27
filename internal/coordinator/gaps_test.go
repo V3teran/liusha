@@ -150,3 +150,45 @@ func TestCompactionDistill_RunsThroughTheRouter(t *testing.T) {
 	assert.Contains(t, user, "较新的结论", "紧邻尾部的最新被裁段保留")
 	assert.Contains(t, user, "上一份纪要")
 }
+
+// 回应的依赖守卫是「任一缺失即拦」，不是「全部缺失才拦」：逐个置 nil 断言每一路都被
+// 拦下——只测全空与全就绪两端时，守卫组合的漂移（|| 漂成 &&）不会被发现。
+func TestRespond_GuardsEachDependency(t *testing.T) {
+	full := func() *Deps {
+		return &Deps{
+			Conversations:  &conversation.Store{},
+			EventPublisher: &convstream.Publisher{},
+			Router:         &llm.Router{},
+			CfgStore:       &configstore.Store{},
+			Graph:          explorationgraph.NewMemoryStore(),
+			BuildTools:     func(skill.Reader, []string) []registry.Tool { return nil },
+			Logger:         zerolog.Nop(),
+		}
+	}
+	for name, breakIt := range map[string]func(*Deps){
+		"没有会话存储": func(d *Deps) { d.Conversations = nil },
+		"没有事件发布": func(d *Deps) { d.EventPublisher = nil },
+		"没有模型路由": func(d *Deps) { d.Router = nil },
+		"没有配置存储": func(d *Deps) { d.CfgStore = nil },
+		"没有图":    func(d *Deps) { d.Graph = nil },
+		"没有工具装配": func(d *Deps) { d.BuildTools = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := full()
+			breakIt(d)
+			err := Respond(t.Context(), d, worker.RespondRequest{Member: "规划者"})
+			require.ErrorContains(t, err, "回应需要")
+		})
+	}
+}
+
+// 装配的归一：负数预算归到 0（0 = 不限，不是「立即用尽」）；调用方给的任务状态轮询间隔
+// 保留原值，只有没给（0）才用缺省。
+func TestNewRunCoordinator_ConfigNormalized(t *testing.T) {
+	c := newRunCoordinator(rulingConfig{TaskID: "t", MaxActions: -3, CheckInterval: 700 * time.Millisecond})
+	assert.Equal(t, 0, c.maxActions, "负预算归 0（不限）")
+	assert.Equal(t, 700*time.Millisecond, c.checkInterval, "调用方给的间隔保留")
+
+	c = newRunCoordinator(rulingConfig{TaskID: "t"})
+	assert.Equal(t, 5*time.Second, c.checkInterval, "没给间隔用缺省")
+}
