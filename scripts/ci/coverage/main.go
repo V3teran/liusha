@@ -12,6 +12,10 @@
 // 基线是 JSON：包导入路径 → 覆盖率百分数（一位小数；encoding/json 对 map 按键排序，
 // 重复生成时 diff 稳定）。豁免写在旁边的 go-exemptions.json：包前缀 → 理由；豁免的
 // 包不参与比较（装配、入口这类只能靠系统测试触达的代码）。
+//
+// 下限门（go-floors.json）：包前缀 → 覆盖率下限百分数。棘轮只防回退，下限是绝对线——
+// 没到线的包（按最长前缀取值）即使没下降也算失败。文件缺席时不开下限（分层的线要在
+// 各层补齐达标后才写数值）。
 package main
 
 import (
@@ -29,6 +33,7 @@ func main() {
 	baselinePath := flag.String("baseline", "", "基线 JSON（包路径 → 覆盖率百分数）")
 	profilePath := flag.String("profile", "", "go test -coverpkg 产出的覆盖率 profile（多份直接拼接）")
 	exemptionsPath := flag.String("exemptions", "scripts/ci/coverage/go-exemptions.json", "豁免清单 JSON（前缀 → 理由）")
+	floorsPath := flag.String("floors", "scripts/ci/coverage/go-floors.json", "下限清单 JSON（前缀 → 下限百分数）；文件缺席时不开下限")
 	update := flag.Bool("update", false, "不比较，把当前覆盖率写成新基线")
 	tolerance := flag.Float64("tolerance", 0.05, "允许的下降幅度（百分点），吸收浮点抖动")
 	flag.Parse()
@@ -55,6 +60,26 @@ func main() {
 		return reason, reason != ""
 	}
 
+	// 下限清单：前缀 → 下限。取最长前缀的值（同一包可能命中多个前缀，最具体的那条说了算）。
+	floors := map[string]float64{}
+	if raw, err := os.ReadFile(*floorsPath); err == nil { // #nosec G304 // 路径来自 CI/命令行参数
+		if err := json.Unmarshal(raw, &floors); err != nil {
+			fatal("下限清单 %s: %v", *floorsPath, err)
+		}
+	}
+	floor := func(pkg string) (float64, bool) {
+		best := ""
+		for prefix := range floors {
+			if strings.HasPrefix(pkg, prefix) && len(prefix) > len(best) {
+				best = prefix
+			}
+		}
+		if best == "" {
+			return 0, false
+		}
+		return floors[best], true
+	}
+
 	if *update {
 		out := map[string]float64{}
 		for pkg, pct := range perPkg {
@@ -76,15 +101,19 @@ func main() {
 		return
 	}
 
-	raw, err := os.ReadFile(*baselinePath) // #nosec G304 // 路径来自 CI/命令行参数
-	if err != nil {
-		fatal("读基线 %s: %v", *baselinePath, err)
-	}
-	var baseline map[string]float64
-	if err := json.Unmarshal(raw, &baseline); err != nil {
-		fatal("解析基线 %s: %v", *baselinePath, err)
-	}
+	os.Exit(runCompare(loadBaseline(*baselinePath), perPkg, exempt, floor, len(floors) > 0, *tolerance))
+}
 
+// runCompare 执行棘轮与下限检查，返回退出码（0 通过 / 1 失败）。输入是构造好的三份清单与
+// 两个判定闭包——main 从文件装配它们，工具自身的测试直接构造，同一个口径两种来源。
+func runCompare(
+	baseline map[string]float64,
+	perPkg map[string]float64,
+	exempt func(string) (string, bool),
+	floor func(string) (float64, bool),
+	floorsEnabled bool,
+	tolerance float64,
+) int {
 	var regressed, gone []string
 	for pkg, want := range baseline {
 		if _, why := exempt(pkg); why {
@@ -95,7 +124,7 @@ func main() {
 			gone = append(gone, pkg)
 			continue
 		}
-		if got < want-*tolerance {
+		if got < want-tolerance {
 			regressed = append(regressed, fmt.Sprintf("%s: %.1f → %.1f", pkg, want, got))
 		}
 	}
@@ -107,10 +136,41 @@ func main() {
 	for _, g := range gone {
 		fmt.Printf("消失  %s（包没了，或没有任何测试再碰到它）\n", g)
 	}
-	if len(regressed) > 0 || len(gone) > 0 {
-		os.Exit(1)
+	var under []string
+	for pkg, got := range perPkg {
+		if _, why := exempt(pkg); why {
+			continue
+		}
+		if limit, ok := floor(pkg); ok && got < limit {
+			under = append(under, fmt.Sprintf("%s: %.1f（下限 %.0f）", pkg, got, limit))
+		}
+	}
+	sort.Strings(under)
+	for _, u := range under {
+		fmt.Printf("未达标  %s\n", u)
+	}
+	if len(regressed) > 0 || len(gone) > 0 || len(under) > 0 {
+		return 1
+	}
+	if len(under) == 0 && len(regressed) == 0 && len(gone) == 0 && floorsEnabled {
+		fmt.Printf("覆盖率通过：%d 个包无一下降，且都不低于分层下限\n", len(baseline))
+		return 0
 	}
 	fmt.Printf("覆盖率棘轮通过：%d 个包无一下降\n", len(baseline))
+	return 0
+}
+
+// loadBaseline 读基线 JSON（包路径 → 覆盖率百分数）。
+func loadBaseline(path string) map[string]float64 {
+	raw, err := os.ReadFile(path) // #nosec G304 // 路径来自 CI/命令行参数
+	if err != nil {
+		fatal("读基线 %s: %v", path, err)
+	}
+	var baseline map[string]float64
+	if err := json.Unmarshal(raw, &baseline); err != nil {
+		fatal("解析基线 %s: %v", path, err)
+	}
+	return baseline
 }
 
 // parseProfile 解析 profile 并按包聚合覆盖率。同一块的行在拼接的 profile 里可能出现多次
