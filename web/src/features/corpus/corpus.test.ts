@@ -62,7 +62,7 @@ describe('adoptionOutcomeColor 与 scopeLabel', () => {
 
   it('corpusScopeLabel：null 通用、场景名优先、删除标注', () => {
     expect(corpusScopeLabel(null)).toBe('通用')
-    expect(corpusScopeLabel({ code: 'ctf', name: '夺旗', deleted: false })).toBe('夺旗')
+    expect(corpusScopeLabel({ code: 'ctf', name: 'CTF', deleted: false })).toBe('CTF')
     expect(corpusScopeLabel({ code: 'ctf', name: '', deleted: false })).toBe('ctf')
     expect(corpusScopeLabel({ code: 'old', name: '旧场景', deleted: true })).toBe('old（场景已删除）')
   })

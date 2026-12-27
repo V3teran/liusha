@@ -17,7 +17,7 @@ const mGet = getScenario as unknown as ReturnType<typeof vi.fn>
 
 function scenarioDetail(code: string): ScenarioDetail {
   return {
-    scenario: { code, name: '夺旗', description: '', body: '正文', enabled: true, is_builtin: true, is_default: false },
+    scenario: { code, name: 'CTF', description: '', body: '正文', enabled: true, is_builtin: true, is_default: false },
     defaults: null,
     overrides: {},
     shadows_builtin: false,
@@ -30,12 +30,12 @@ beforeEach(() => {
 
 describe('useScenarioQueries 场景的服务端数据', () => {
   it('useScenarioOptions 取全部场景（列表与选择框共用缓存）', async () => {
-    mList.mockResolvedValue([{ code: 'ctf', name: '夺旗' }])
+    mList.mockResolvedValue([{ code: 'ctf', name: 'CTF' }])
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const { result } = renderHook(() => useScenarioOptions(), {
       wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>,
     })
-    await waitFor(() => expect(result.current.data).toEqual([{ code: 'ctf', name: '夺旗' }]))
+    await waitFor(() => expect(result.current.data).toEqual([{ code: 'ctf', name: 'CTF' }]))
     expect(qc.getQueryState([...SCENARIOS_KEY, 'options'])).toBeTruthy()
   })
 

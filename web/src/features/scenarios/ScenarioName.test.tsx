@@ -17,9 +17,9 @@ describe('ScenarioName 场景名', () => {
   })
 
   it('按 code 显示当前名称', async () => {
-    mockOptions.mockReturnValue({ data: [{ code: 'ctf', name: '夺旗' }] })
+    mockOptions.mockReturnValue({ data: [{ code: 'ctf', name: 'CTF' }] })
     render(<ScenarioName code="ctf" />)
-    await waitFor(() => expect(screen.getByText('夺旗')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('CTF')).toBeTruthy())
   })
 
   it('清单里没有的 code 原样显示 code，不编一个名字', () => {

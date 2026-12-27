@@ -33,7 +33,7 @@ const mReset = resetScenario as unknown as ReturnType<typeof vi.fn>
 
 function detail(over: Partial<ScenarioDetail> = {}): ScenarioDetail {
   return {
-    scenario: { code: 'ctf', name: '夺旗', description: '说明', body: '正文', enabled: true, is_builtin: true, is_default: false },
+    scenario: { code: 'ctf', name: 'CTF', description: '说明', body: '正文', enabled: true, is_builtin: true, is_default: false },
     defaults: null,
     overrides: {},
     shadows_builtin: false,
@@ -65,13 +65,13 @@ describe('ScenarioEditor 新建场景', () => {
     const dialog = await screen.findByRole('dialog', { name: '新建场景' })
     const save = within(dialog).getByRole('button', { name: '保存' })
     expect(save).toBeDisabled()
-    await user.type(within(dialog).getByLabelText(/^名称/), '夺旗')
+    await user.type(within(dialog).getByLabelText(/^名称/), 'CTF')
     expect(save).toBeDisabled() // 还差正文
     await user.click(within(dialog).getByRole('tab', { name: '场景内容' }))
     await user.type(within(dialog).getByLabelText(/^场景正文/), '正文')
     expect(save).toBeEnabled()
     await user.click(save)
-    await waitFor(() => expect(mCreate).toHaveBeenCalledWith({ name: '夺旗', description: '', body: '正文' }))
+    await waitFor(() => expect(mCreate).toHaveBeenCalledWith({ name: 'CTF', description: '', body: '正文' }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
     expect(onClose).toHaveBeenCalledWith()
   })
@@ -85,7 +85,7 @@ describe('ScenarioEditor 新建场景', () => {
     await user.type(within(dialog).getByLabelText(/^场景正文/), '正文')
     expect(within(dialog).getByRole('button', { name: '保存' })).toBeDisabled()
     await user.click(within(dialog).getByRole('tab', { name: '基本信息' }))
-    await user.type(within(dialog).getByLabelText(/^名称/), '  夺旗  ')
+    await user.type(within(dialog).getByLabelText(/^名称/), '  CTF  ')
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '保存' })).toBeEnabled())
   })
 })
@@ -95,8 +95,8 @@ describe('ScenarioEditor 编辑已有场景', () => {
     const user = userEvent.setup()
     mPatch.mockResolvedValue(detail())
     const { onClose } = renderEditor('ctf')
-    const dialog = await screen.findByRole('dialog', { name: '夺旗' })
-    expect(await within(dialog).findByLabelText(/^名称/)).toHaveValue('夺旗')
+    const dialog = await screen.findByRole('dialog', { name: 'CTF' })
+    expect(await within(dialog).findByLabelText(/^名称/)).toHaveValue('CTF')
     // 正文在第二个分页里：切过去核对预填
     await user.click(within(dialog).getByRole('tab', { name: '场景内容' }))
     expect(within(dialog).getByLabelText(/^场景正文/)).toHaveValue('正文')
@@ -106,14 +106,14 @@ describe('ScenarioEditor 编辑已有场景', () => {
     await user.type(within(dialog).getByLabelText(/^名称/), '!')
     expect(save).toBeEnabled()
     await user.click(save)
-    await waitFor(() => expect(mPatch).toHaveBeenCalledWith('ctf', { name: '夺旗!' }))
+    await waitFor(() => expect(mPatch).toHaveBeenCalledWith('ctf', { name: 'CTF!' }))
     await waitFor(() => expect(onClose).toHaveBeenCalledWith())
     expect(mCreate).not.toHaveBeenCalled()
   })
 
   it('名称超过 64 字上限：提示并禁止保存', async () => {
     renderEditor('ctf')
-    const dialog = await screen.findByRole('dialog', { name: '夺旗' })
+    const dialog = await screen.findByRole('dialog', { name: 'CTF' })
     fireEvent.change(await within(dialog).findByLabelText(/^名称/), { target: { value: '夺'.repeat(65) } })
     expect(within(dialog).getByRole('alert')).toHaveTextContent('名称超过 64 字上限')
     expect(within(dialog).getByRole('button', { name: '保存' })).toBeDisabled()
@@ -121,7 +121,7 @@ describe('ScenarioEditor 编辑已有场景', () => {
 
   it('正文超过 8000 字上限：提示并禁止保存', async () => {
     renderEditor('ctf')
-    const dialog = await screen.findByRole('dialog', { name: '夺旗' })
+    const dialog = await screen.findByRole('dialog', { name: 'CTF' })
     await userEvent.click(within(dialog).getByRole('tab', { name: '场景内容' }))
     fireEvent.change(await within(dialog).findByLabelText(/^场景正文/), { target: { value: '正'.repeat(8001) } })
     expect(within(dialog).getByRole('alert')).toHaveTextContent('正文超过 8000 字上限')
@@ -132,7 +132,7 @@ describe('ScenarioEditor 编辑已有场景', () => {
     const user = userEvent.setup()
     mDelete.mockResolvedValue(undefined)
     const { onClose } = renderEditor('ctf')
-    const dialog = await screen.findByRole('dialog', { name: '夺旗' })
+    const dialog = await screen.findByRole('dialog', { name: 'CTF' })
     await user.click(await within(dialog).findByRole('button', { name: '删除' }))
     expect(mDelete).not.toHaveBeenCalled()
     const confirm = screen.getByRole('alertdialog', { name: '删除场景' })
@@ -145,7 +145,7 @@ describe('ScenarioEditor 编辑已有场景', () => {
     const user = userEvent.setup()
     mGet.mockResolvedValue(detail({ scenario: { ...detail().scenario, is_default: true } }))
     renderEditor('ctf')
-    const dialog = await screen.findByRole('dialog', { name: '夺旗' })
+    const dialog = await screen.findByRole('dialog', { name: 'CTF' })
     await user.click(await within(dialog).findByRole('checkbox'))
     expect(within(dialog).getByRole('note')).toHaveTextContent('这是缺省场景：停用后，不指定场景的下发即无场景')
     expect(within(dialog).getByText('已停用')).toBeTruthy()
@@ -166,7 +166,7 @@ describe('ScenarioEditor 编辑已有场景', () => {
     const fresh = detail({ scenario: { ...detail().scenario, body: '出厂正文' } })
     mReset.mockResolvedValue(fresh)
     renderEditor('ctf')
-    const dialog = await screen.findByRole('dialog', { name: '夺旗' })
+    const dialog = await screen.findByRole('dialog', { name: 'CTF' })
     expect(await within(dialog).findByText('已自定义 1 项')).toBeTruthy()
     await user.click(within(dialog).getByRole('button', { name: '全部恢复出厂' }))
     const confirm = await screen.findByRole('alertdialog', { name: '全部恢复出厂' })
