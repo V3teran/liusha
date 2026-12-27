@@ -35,7 +35,7 @@ func main() {
 	exemptionsPath := flag.String("exemptions", "scripts/ci/coverage/go-exemptions.json", "豁免清单 JSON（前缀 → 理由）")
 	floorsPath := flag.String("floors", "scripts/ci/coverage/go-floors.json", "下限清单 JSON（前缀 → 下限百分数）；文件缺席时不开下限")
 	update := flag.Bool("update", false, "不比较，把当前覆盖率写成新基线")
-	tolerance := flag.Float64("tolerance", 0.05, "允许的下降幅度（百分点），吸收浮点抖动")
+	tolerance := flag.Float64("tolerance", 0.5, "允许的下降幅度（百分点），吸收跨平台测量抖动（macOS 与 Linux 的集成覆盖贡献差 0.2–0.4 个点）")
 	flag.Parse()
 	if *baselinePath == "" || *profilePath == "" {
 		flag.Usage()
