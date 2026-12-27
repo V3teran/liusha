@@ -1,7 +1,6 @@
 package planner
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -16,7 +15,7 @@ import (
 // 规划提案转成动作草稿：优先级与复杂度只进节点层，所属方向与因果引用随草稿交给落图（分别
 // 落成 generates 边与 triggers 边），内容只留动作本身——类型、指令与规划理由。
 func TestConvertProposals_ContentHoldsOnlyTheAction(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := explorationgraph.NewMemoryStore()
 	resultID := "11111111-2222-4333-8444-555555555555"
 	_, err := store.CreateNode(ctx, explorationgraph.Node{ID: resultID, TaskID: "t1", Kind: core.KindResult,

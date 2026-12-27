@@ -225,7 +225,7 @@ func TestPromote_Confirmed(t *testing.T) {
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"poc":"x"}`), DurationMs: 42}}, fw).
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
 
-	node, err := v.Promote(context.Background(), baseClaim())
+	node, err := v.Promote(t.Context(), baseClaim())
 	if err != nil {
 		t.Fatalf("Promote 出错: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestPromote_Refuted(t *testing.T) {
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"reason":"no repro"}`)}}, fw).
 		WithJudge(stubJudge{verdict: VerdictRefuted})
 
-	node, err := v.Promote(context.Background(), baseClaim())
+	node, err := v.Promote(t.Context(), baseClaim())
 	if err != nil {
 		t.Fatalf("证伪不是错误, got err: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestPromote_JudgeRefuteReason(t *testing.T) {
 			w := &fakeGraphStore{}
 			v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t/x"}`)}}, &fakeClaimSink{}).
 				WithJudge(stubJudge{verdict: VerdictRefuted, reasoning: "x", refuteReason: tc.given})
-			if _, err := v.Promote(context.Background(), baseClaim()); err != nil {
+			if _, err := v.Promote(t.Context(), baseClaim()); err != nil {
 				t.Fatalf("Promote 出错: %v", err)
 			}
 			var mark struct {
@@ -317,10 +317,10 @@ func TestAgent_AdoptedRefutationCarriesDetail(t *testing.T) {
 	graph := explorationgraph.NewMemoryStore()
 	a := NewAgent(AgentConfig{
 		AgentRunID: "run-1",
-		TaskID:     "t-adopt", Gate: promoter, EventBus: bus.New(context.Background()), Graph: graph, Logger: zerolog.Nop(),
+		TaskID:     "t-adopt", Gate: promoter, EventBus: bus.New(t.Context()), Graph: graph, Logger: zerolog.Nop(),
 	})
 	for _, id := range []string{"obs-1", "obs-2"} {
-		if _, err := graph.CreateNode(context.Background(), explorationgraph.Node{
+		if _, err := graph.CreateNode(t.Context(), explorationgraph.Node{
 			ID: id, TaskID: "t-adopt", Kind: core.KindObservation, Content: json.RawMessage(`{"statement":"same hypothesis"}`),
 			VerificationStatus: pendingStatus(),
 		}); err != nil {
@@ -332,14 +332,14 @@ func TestAgent_AdoptedRefutationCarriesDetail(t *testing.T) {
 		t.Fatalf("首次验证应成功: %v", err)
 	}
 	if raw, ok := w.metadata["node-source"]; ok {
-		if err := graph.UpdateNodeMetadata(context.Background(), "obs-1", raw); err != nil {
+		if err := graph.UpdateNodeMetadata(t.Context(), "obs-1", raw); err != nil {
 			t.Fatalf("同步标记失败: %v", err)
 		}
 	}
 	if err := verifyClaimed(a, "obs-2", baseClaim()); err != nil {
 		t.Fatalf("重复配方应沿用判定: %v", err)
 	}
-	adopted, err := graph.GetNode(context.Background(), "obs-2")
+	adopted, err := graph.GetNode(t.Context(), "obs-2")
 	if err != nil {
 		t.Fatalf("读回沿用判定的节点失败: %v", err)
 	}
@@ -394,10 +394,10 @@ func TestAgent_NotReproducibleIsNotAdoptedForSameRecipe(t *testing.T) {
 	promoter := gateWith(gateGraph, replayer, &fakeClaimSink{}).WithJudge(stubJudge{verdict: VerdictConfirmed})
 	a := NewAgent(AgentConfig{
 		AgentRunID: "run-1",
-		TaskID:     "t-retry", Gate: promoter, EventBus: bus.New(context.Background()), Graph: graph, Logger: zerolog.Nop(),
+		TaskID:     "t-retry", Gate: promoter, EventBus: bus.New(t.Context()), Graph: graph, Logger: zerolog.Nop(),
 	})
 	for _, id := range []string{"obs-1", "obs-2"} {
-		if _, err := graph.CreateNode(context.Background(), explorationgraph.Node{
+		if _, err := graph.CreateNode(t.Context(), explorationgraph.Node{
 			ID: id, TaskID: "t-retry", Kind: core.KindObservation, Content: json.RawMessage(`{"statement":"X 参数存在可复现注入"}`),
 			VerificationStatus: pendingStatus(),
 		}); err != nil {
@@ -413,7 +413,7 @@ func TestAgent_NotReproducibleIsNotAdoptedForSameRecipe(t *testing.T) {
 	if err := verifyClaimed(a, "obs-1", claimFor("obs-1")); err != nil {
 		t.Fatalf("首次验证应成功: %v", err)
 	}
-	first, err := graph.GetNode(context.Background(), "obs-1")
+	first, err := graph.GetNode(t.Context(), "obs-1")
 	if err != nil {
 		t.Fatalf("读回首个假设失败: %v", err)
 	}
@@ -427,7 +427,7 @@ func TestAgent_NotReproducibleIsNotAdoptedForSameRecipe(t *testing.T) {
 	if replayer.calls != 2 {
 		t.Fatalf("同配方重报应重新复现，复现次数得 %d", replayer.calls)
 	}
-	second, err := graph.GetNode(context.Background(), "obs-2")
+	second, err := graph.GetNode(t.Context(), "obs-2")
 	if err != nil {
 		t.Fatalf("读回重报假设失败: %v", err)
 	}
@@ -442,7 +442,7 @@ func TestPromote_ReplayError(t *testing.T) {
 	fw := &fakeClaimSink{}
 	v := gateWith(w, fakeReplayer{err: errors.New("boom")}, fw)
 
-	if _, err := v.Promote(context.Background(), baseClaim()); err == nil {
+	if _, err := v.Promote(t.Context(), baseClaim()); err == nil {
 		t.Fatal("复现失败应报错")
 	}
 	// 注意：当前实现会记录 verification（即使 replay 失败），这是设计决策
@@ -462,7 +462,7 @@ func TestPromote_KindWithoutChannelGoesJudgeOnly(t *testing.T) {
 	c := baseClaim()
 	c.Repro = json.RawMessage(`{"kind":"steps","recipe":{"steps":"1. 执行 x"},"assert":{"description":"看到 y"}}`)
 
-	if _, err := v.Promote(context.Background(), c); err != nil {
+	if _, err := v.Promote(t.Context(), c); err != nil {
 		t.Fatalf("无通道形状应由评估者取证晋升: %v", err)
 	}
 	var echo map[string]json.RawMessage
@@ -479,7 +479,7 @@ func TestPromote_UnparseableEnvelopeIsInvalidRecipe(t *testing.T) {
 	v := gateWith(&fakeGraphStore{}, fakeReplayer{}, &fakeClaimSink{}).WithJudge(stubJudge{verdict: VerdictConfirmed})
 	c := baseClaim()
 	c.Repro = json.RawMessage(`[{"op":"http_request"}]`)
-	if _, err := v.Promote(context.Background(), c); !errors.Is(err, ErrInvalidRecipe) {
+	if _, err := v.Promote(t.Context(), c); !errors.Is(err, ErrInvalidRecipe) {
 		t.Fatalf("期望 ErrInvalidRecipe，得 %v", err)
 	}
 }
@@ -491,13 +491,13 @@ func TestPromote_Validation(t *testing.T) {
 
 	noScan := baseClaim()
 	noScan.TaskID = ""
-	if _, err := v.Promote(context.Background(), noScan); err == nil {
+	if _, err := v.Promote(t.Context(), noScan); err == nil {
 		t.Error("缺 TaskID 应报错")
 	}
 
 	noNode := baseClaim()
 	noNode.NodeID = ""
-	if _, err := v.Promote(context.Background(), noNode); err == nil {
+	if _, err := v.Promote(t.Context(), noNode); err == nil {
 		t.Error("缺 NodeID 应报错")
 	}
 }
@@ -510,7 +510,7 @@ func TestPromote_LLMJudgeConfirmedDeliversClaim(t *testing.T) {
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"status_code":200}`)}}, fw).
 		WithJudge(stubJudge{verdict: VerdictConfirmed, reasoning: "证据语义坐实"})
 
-	node, err := v.Promote(context.Background(), baseClaim())
+	node, err := v.Promote(t.Context(), baseClaim())
 	if err != nil {
 		t.Fatalf("Promote 出错: %v", err)
 	}
@@ -539,7 +539,7 @@ func TestPromote_LLMJudgeRefutesRubberStamp(t *testing.T) {
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"status_code":200}`)}}, fw).
 		WithJudge(stubJudge{verdict: VerdictRefuted, reasoning: "200 只证明页面活着"})
 
-	node, err := v.Promote(context.Background(), baseClaim())
+	node, err := v.Promote(t.Context(), baseClaim())
 	if err != nil {
 		t.Fatalf("Promote 出错: %v", err)
 	}
@@ -558,7 +558,7 @@ func TestPromote_JudgeErrorLeavesPending(t *testing.T) {
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{}`)}}, fw).
 		WithJudge(errJudge{})
 
-	_, err := v.Promote(context.Background(), baseClaim())
+	_, err := v.Promote(t.Context(), baseClaim())
 	if err == nil {
 		t.Fatal("judge 失败必须返回错误（不回退机器）")
 	}
@@ -573,7 +573,7 @@ func TestPromote_JudgeErrorLeavesPending(t *testing.T) {
 // 未装配 judge = 无晋升能力（机器不持判定权）。
 func TestPromote_NoJudgeNoPromotion(t *testing.T) {
 	v := gateWith(&fakeGraphStore{}, fakeReplayer{res: Result{Evidence: json.RawMessage(`{}`)}}, &fakeClaimSink{})
-	if _, err := v.Promote(context.Background(), baseClaim()); err == nil {
+	if _, err := v.Promote(t.Context(), baseClaim()); err == nil {
 		t.Fatal("无 judge 应报错")
 	}
 }
@@ -591,7 +591,7 @@ func TestPromote_MachineGuardRefutesWhenNothingHits(t *testing.T) {
 	failed := Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":false,"assert_hit":0,"assert_total":2,"assert_reasons":["status_code=404，期望 200 ✗","body 缺 \"<script>\" ✗"]}`)}
 	v := gateWith(w, fakeReplayer{res: failed}, fw).WithJudge(j)
 
-	node, err := v.Promote(context.Background(), baseClaim())
+	node, err := v.Promote(t.Context(), baseClaim())
 	if err != nil {
 		t.Fatalf("机器证伪不应报错: %v", err)
 	}
@@ -624,7 +624,7 @@ func TestPromote_MachineGuardLeavesPartialHitToJudge(t *testing.T) {
 			judgeSaw = string(in.Evidence)
 			return Verdict{Verdict: VerdictConfirmed}, nil
 		}))
-	node, err := v.Promote(context.Background(), baseClaim())
+	node, err := v.Promote(t.Context(), baseClaim())
 	if err != nil || node == nil {
 		t.Fatalf("部分命中的主张应由评估者判定: node=%v err=%v", node, err)
 	}
@@ -635,7 +635,7 @@ func TestPromote_MachineGuardLeavesPartialHitToJudge(t *testing.T) {
 	refuted := &fakeGraphStore{}
 	v = gateWith(refuted, fakeReplayer{res: partial}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictRefuted, refuteReason: explorationgraph.RefuteClaimInvalid, reasoning: "文件内容没有出现在响应里，命中的两条在正常响应里也有"})
-	node, err = v.Promote(context.Background(), baseClaim())
+	node, err = v.Promote(t.Context(), baseClaim())
 	if err != nil || node != nil {
 		t.Fatalf("评估者证伪: node=%v err=%v", node, err)
 	}
@@ -656,7 +656,7 @@ func TestPromote_MachineGuardPassesThrough(t *testing.T) {
 
 	passed := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true,"assert_hit":1,"assert_total":1}`)}}, fw).
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
-	if node, err := passed.Promote(context.Background(), baseClaim()); err != nil || node == nil {
+	if node, err := passed.Promote(t.Context(), baseClaim()); err != nil || node == nil {
 		t.Fatalf("断言命中应正常进 judge 并晋升: node=%v err=%v", node, err)
 	}
 
@@ -668,7 +668,7 @@ func TestPromote_MachineGuardPassesThrough(t *testing.T) {
 	} {
 		noVerdict := gateWith(&fakeGraphStore{}, fakeReplayer{res: Result{Evidence: json.RawMessage(evidence)}}, fw).
 			WithJudge(stubJudge{verdict: VerdictRefuted})
-		if node, err := noVerdict.Promote(context.Background(), baseClaim()); err != nil || node != nil {
+		if node, err := noVerdict.Promote(t.Context(), baseClaim()); err != nil || node != nil {
 			t.Fatalf("%s：不应被护栏拦截，应由评估者判定: node=%v err=%v", name, node, err)
 		}
 	}
@@ -709,7 +709,7 @@ func TestAgent_VerifyObservationDeduplicatesSameRecipe(t *testing.T) {
 			AgentRunID: "run-1",
 			TaskID:     "t-dedup",
 			Gate:       promoter,
-			EventBus:   bus.New(context.Background()),
+			EventBus:   bus.New(t.Context()),
 			Graph:      graph,
 			Logger:     zerolog.Nop(),
 		})
@@ -717,7 +717,7 @@ func TestAgent_VerifyObservationDeduplicatesSameRecipe(t *testing.T) {
 
 	// 前三个假设节点共用同一配方（第二、三个应命中去重），第四个换配方
 	for _, id := range []string{"obs-1", "obs-2", "obs-3", "obs-4"} {
-		_, err := graph.CreateNode(context.Background(), explorationgraph.Node{
+		_, err := graph.CreateNode(t.Context(), explorationgraph.Node{
 			ID:                 id,
 			TaskID:             "t-dedup",
 			Kind:               core.KindObservation,
@@ -741,7 +741,7 @@ func TestAgent_VerifyObservationDeduplicatesSameRecipe(t *testing.T) {
 	if err := verifyClaimed(newAgent(), "obs-3", claim("obs-3")); err != nil {
 		t.Fatalf("新评估者应沿用判定而非报错: %v", err)
 	}
-	results, err := graph.ListResults(context.Background(), "t-dedup")
+	results, err := graph.ListResults(t.Context(), "t-dedup")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -751,7 +751,7 @@ func TestAgent_VerifyObservationDeduplicatesSameRecipe(t *testing.T) {
 
 	// 沿用判定的假设节点：验证状态流转为 confirmed，轮询不再圈定
 	for _, id := range []string{"obs-2", "obs-3"} {
-		marked, err := graph.GetNode(context.Background(), id)
+		marked, err := graph.GetNode(t.Context(), id)
 		if err != nil {
 			t.Fatalf("读回沿用判定的假设节点失败: %v", err)
 		}
@@ -795,7 +795,7 @@ func TestPromote_JudgeReplaysAuditedNotGraphWritten(t *testing.T) {
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":true}`), DurationMs: 10}}, fw).
 		WithJudge(j)
 
-	node, err := v.Promote(context.Background(), baseClaim())
+	node, err := v.Promote(t.Context(), baseClaim())
 	if err != nil {
 		t.Fatalf("Promote 出错: %v", err)
 	}
@@ -840,7 +840,7 @@ func TestPromote_RefutedWritesNoNodes(t *testing.T) {
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t/x"}`)}}, fw).
 		WithJudge(j)
 
-	node, err := v.Promote(context.Background(), baseClaim())
+	node, err := v.Promote(t.Context(), baseClaim())
 	if err != nil {
 		t.Fatalf("Promote 出错: %v", err)
 	}
@@ -877,7 +877,7 @@ func TestAgent_VerifyConcurrencyDoesNotBlockEventLoop(t *testing.T) {
 	// 慢验证：复放 sleep 300ms，占住并发额度
 	promoter := gateWith(w, slowReplayer{d: 300 * time.Millisecond, res: Result{Evidence: json.RawMessage(`{"url":"http://t/x","assert_passed":true}`)}}, fw).
 		WithJudge(stubJudge{verdict: VerdictRefuted})
-	bus := bus.New(context.Background())
+	bus := bus.New(t.Context())
 	a := NewAgent(AgentConfig{
 		AgentRunID:    "run-1",
 		TaskID:        "t-conc",
@@ -929,7 +929,7 @@ func TestPromote_SemanticDedupFoldsDuplicateConfirmations(t *testing.T) {
 
 	first := gateWith(w, fakeReplayer{res: replayRes}, fw).
 		WithJudge(stubJudge{verdict: VerdictConfirmed, reasoning: "首次坐实", fingerprint: fp})
-	node1, err := first.Promote(context.Background(), baseClaim())
+	node1, err := first.Promote(t.Context(), baseClaim())
 	if err != nil || node1 == nil {
 		t.Fatalf("首次确认应晋升: node=%v err=%v", node1, err)
 	}
@@ -942,7 +942,7 @@ func TestPromote_SemanticDedupFoldsDuplicateConfirmations(t *testing.T) {
 	secondAttempt.NodeID = "node-source-2"
 	second := gateWith(w, fakeReplayer{res: replayRes}, fw).
 		WithJudge(stubJudge{verdict: VerdictConfirmed, reasoning: "换 payload 再证", fingerprint: fp})
-	node2, err := second.Promote(context.Background(), secondAttempt)
+	node2, err := second.Promote(t.Context(), secondAttempt)
 	if err != nil {
 		t.Fatalf("重复确认不应报错: %v", err)
 	}
@@ -1027,7 +1027,7 @@ func TestPromote_JudgeDeclaredDuplicateFoldsAcrossFingerprints(t *testing.T) {
 	}}
 
 	node, err := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, fw).
-		WithJudge(judge).Promote(context.Background(), baseClaim())
+		WithJudge(judge).Promote(t.Context(), baseClaim())
 	if err != nil {
 		t.Fatalf("再次确认不应报错: %v", err)
 	}
@@ -1097,7 +1097,7 @@ func TestPromote_UnresolvedDuplicateReferenceFallsBackToFingerprint(t *testing.T
 				DuplicateOf: "res-none",
 			}}
 			node, err := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
-				WithJudge(judge).Promote(context.Background(), baseClaim())
+				WithJudge(judge).Promote(t.Context(), baseClaim())
 			if err != nil || node == nil {
 				t.Fatalf("应正常晋升: node=%v err=%v", node, err)
 			}
@@ -1126,7 +1126,7 @@ func TestPromote_JudgeDeclaredDuplicateWithoutFingerprint(t *testing.T) {
 	judge := &recordingJudge{verdict: Verdict{Verdict: VerdictConfirmed, DuplicateOf: "res-1"}}
 
 	node, err := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
-		WithJudge(judge).Promote(context.Background(), baseClaim())
+		WithJudge(judge).Promote(t.Context(), baseClaim())
 	if err != nil || node == nil || node.ID != "res-1" || len(w.nodes) != 1 {
 		t.Fatalf("没有指纹的再次确认也应折叠: node=%v nodes=%d err=%v", node, len(w.nodes), err)
 	}
@@ -1153,7 +1153,7 @@ func TestPromote_FoldSeesResultsConfirmedDuringJudge(t *testing.T) {
 		return Verdict{Verdict: VerdictConfirmed, Fingerprint: fp}, nil
 	})
 	node, err := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
-		WithJudge(j).Promote(context.Background(), baseClaim())
+		WithJudge(j).Promote(t.Context(), baseClaim())
 	if err != nil || node == nil {
 		t.Fatalf("应正常晋升: node=%v err=%v", node, err)
 	}
@@ -1166,7 +1166,7 @@ func TestPromote_FoldSeesResultsConfirmedDuringJudge(t *testing.T) {
 func TestPromote_FailsWhenExistingResultsUnreadable(t *testing.T) {
 	gate := gateWith(&listFailingGraphStore{fakeGraphStore: &fakeGraphStore{}}, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
-	if _, err := gate.Promote(context.Background(), baseClaim()); err == nil {
+	if _, err := gate.Promote(t.Context(), baseClaim()); err == nil {
 		t.Fatal("既有结果读不到时应报错，留待重试")
 	}
 }
@@ -1194,7 +1194,7 @@ func TestPromote_ClaimClassRecordedAndDelivered(t *testing.T) {
 			fw := &fakeClaimSink{}
 			v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, fw).
 				WithJudge(stubJudge{verdict: VerdictConfirmed, reasoning: "坐实", fingerprint: json.RawMessage(tc.fp)})
-			node, err := v.Promote(context.Background(), baseClaim())
+			node, err := v.Promote(t.Context(), baseClaim())
 			if err != nil || node == nil {
 				t.Fatalf("应晋升: node=%v err=%v", node, err)
 			}
@@ -1219,7 +1219,7 @@ func TestPromote_MissingFingerprintPromotesNormally(t *testing.T) {
 	w := &fakeGraphStore{}
 	v := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictConfirmed, reasoning: "无指纹"})
-	node, err := v.Promote(context.Background(), baseClaim())
+	node, err := v.Promote(t.Context(), baseClaim())
 	if err != nil || node == nil {
 		t.Fatalf("缺指纹应照常晋升: node=%v err=%v", node, err)
 	}
@@ -1245,13 +1245,13 @@ func TestAgent_InvalidRecipeAuditSurvivesEmptyRepro(t *testing.T) {
 		AgentRunID: "run-1",
 		TaskID:     "t-empty",
 		Gate:       promoter,
-		EventBus:   bus.New(context.Background()),
+		EventBus:   bus.New(t.Context()),
 		Graph:      memGraph,
 		Logger:     zerolog.Nop(),
 	})
 	// 生产不变式：被验证的观察节点由 executor 先落图
 	pending := explorationgraph.VerificationPending
-	if _, err := memGraph.CreateNode(context.Background(), explorationgraph.Node{
+	if _, err := memGraph.CreateNode(t.Context(), explorationgraph.Node{
 		ID:                 "obs-empty",
 		TaskID:             "t-empty",
 		Kind:               core.KindObservation,
@@ -1266,10 +1266,10 @@ func TestAgent_InvalidRecipeAuditSurvivesEmptyRepro(t *testing.T) {
 	if err := verifyClaimed(a2, "obs-empty", empty); err == nil {
 		t.Fatal("空配方复现应失败")
 	} else {
-		a2.recordVerifyFailure(context.Background(), "obs-empty", empty, err)
+		a2.recordVerifyFailure(t.Context(), "obs-empty", empty, err)
 	}
 
-	obs, err := memGraph.GetNode(context.Background(), "obs-empty")
+	obs, err := memGraph.GetNode(t.Context(), "obs-empty")
 	if err != nil || obs == nil {
 		t.Fatalf("观察节点应存在: %v", err)
 	}
@@ -1291,7 +1291,7 @@ func TestPromote_JudgeReceivesHypothesisStatement(t *testing.T) {
 		return Verdict{Verdict: VerdictRefuted, Reasoning: "x"}, nil
 	})
 	v := gateWith(&fakeGraphStore{}, fakeReplayer{res: Result{Evidence: json.RawMessage(`{}`)}}, &fakeClaimSink{}).WithJudge(j)
-	if _, err := v.Promote(context.Background(), baseClaim()); err != nil {
+	if _, err := v.Promote(t.Context(), baseClaim()); err != nil {
 		t.Fatalf("Promote: %v", err)
 	}
 	if got != "X 参数存在可复现注入" {
@@ -1324,7 +1324,7 @@ func TestPromote_DeliveryFailureDoesNotBlockConfirmation(t *testing.T) {
 	gate := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"url":"http://t.local/q?id=1"}`)}}, sink).
 		WithJudge(stubJudge{verdict: VerdictConfirmed, reasoning: "坐实", fingerprint: fp})
 
-	node, err := gate.Promote(context.Background(), baseClaim())
+	node, err := gate.Promote(t.Context(), baseClaim())
 	if err != nil || node == nil {
 		t.Fatalf("交付失败不应拖垮晋升: node=%v err=%v", node, err)
 	}
@@ -1344,7 +1344,7 @@ func TestPromote_DeliveryFailureDoesNotBlockConfirmation(t *testing.T) {
 	// 同指纹的第二条假设坐实：经语义去重命中既有结果并补齐交付（补交付的验证内形态）。
 	second := baseClaim()
 	second.NodeID = "obs-2"
-	if node2, err := gate.Promote(context.Background(), second); err != nil || node2 == nil || node2.ID != node.ID {
+	if node2, err := gate.Promote(t.Context(), second); err != nil || node2 == nil || node2.ID != node.ID {
 		t.Fatalf("同指纹再确认应折叠进既有结果: node=%v err=%v", node2, err)
 	}
 	if len(sink.claims) != 1 || sink.claims[0].ResultNodeID != node.ID {
@@ -1378,7 +1378,7 @@ func TestRedeliver_CarriesClaimClass(t *testing.T) {
 		ver: explorationgraph.Verification{ID: "ver-1", Evidence: json.RawMessage(`{"verification_tier":"full_gate"}`)},
 	}
 	sink := &fakeClaimSink{}
-	if err := Redeliver(context.Background(), reader, sink, "res-1"); err != nil {
+	if err := Redeliver(t.Context(), reader, sink, "res-1"); err != nil {
 		t.Fatalf("补交付: %v", err)
 	}
 	if len(sink.claims) != 1 || sink.claims[0].Class != "sql_injection" {
@@ -1424,7 +1424,7 @@ func TestPromote_LateReplayAfterVerdictIsNotRaced(t *testing.T) {
 
 	// 迟到的复放与审计序列化交错：判定返回后放行复放
 	go func() { close(r.release) }()
-	if _, err := v.Promote(context.Background(), baseClaim()); err != nil {
+	if _, err := v.Promote(t.Context(), baseClaim()); err != nil {
 		t.Fatalf("Promote 出错: %v", err)
 	}
 	<-j.done

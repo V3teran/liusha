@@ -28,7 +28,7 @@ func (r *replanRecorder) RequestReplan(reason string, seen *explorationgraph.Sur
 // observedCtx 模拟一轮评估：带上本轮的所见记录，并先看一次全局态势。
 func observedCtx(t *testing.T, graph *explorationgraph.Store, taskID string) context.Context {
 	t.Helper()
-	ctx := withSeenSurface(context.Background())
+	ctx := withSeenSurface(t.Context())
 	tool := NewTaskSurveyTool(graph, taskID, metrics.NewCollector(graph, taskID))
 	out, err := tool.Execute(ctx, json.RawMessage(`{}`))
 	require.NoError(t, err)
@@ -63,7 +63,7 @@ func TestDecisionPublish_RequestReplanReachesPlannerWithSeenSurface(t *testing.T
 	require.NotNil(t, planner.seen[0], "请求带上所见图面")
 	assert.Equal(t, 3, planner.seen[0].Actions)
 
-	node, err := graph.GetNode(context.Background(), "obj-1")
+	node, err := graph.GetNode(t.Context(), "obj-1")
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"description":"测试目标"}`, string(node.Content), "重规划请求不写进图")
 }
@@ -74,7 +74,7 @@ func TestDecisionPublish_RequiresObservedState(t *testing.T) {
 	planner := &replanRecorder{}
 	tool := NewDecisionPublishTool(graph, planner, "t1", nil)
 
-	out, err := tool.Execute(withSeenSurface(context.Background()), decisionArgs(t, Decision{
+	out, err := tool.Execute(withSeenSurface(t.Context()), decisionArgs(t, Decision{
 		Type: DecisionRequestReplan, Problem: ProblemStalled, EvidenceIDs: []string{"a-done"}, Reason: "停滞",
 	}))
 	require.NoError(t, err)
@@ -87,7 +87,7 @@ func TestDecisionPublish_RequiresObservedState(t *testing.T) {
 func TestDecisionPublish_RequiresProblemAndEvidence(t *testing.T) {
 	graph := newGraphWithActions(t)
 	ctx := observedCtx(t, graph, "t1")
-	_, err := graph.CreateNode(context.Background(), explorationgraph.Node{
+	_, err := graph.CreateNode(t.Context(), explorationgraph.Node{
 		ID: "foreign", TaskID: "t2", Kind: core.KindResult, Content: []byte(`{}`),
 	})
 	require.NoError(t, err)
@@ -123,7 +123,7 @@ func TestDecisionPublish_RejectActionRefusesForeignOrNonAction(t *testing.T) {
 	stateOpen := explorationgraph.StateOpen
 	mk := func(task string, kind core.NodeKind) string {
 		id := "n-" + uuid.New().String()
-		_, err := graph.CreateNode(context.Background(), explorationgraph.Node{ID: id, TaskID: task, Kind: kind, State: &stateOpen, Content: []byte(`{}`)})
+		_, err := graph.CreateNode(t.Context(), explorationgraph.Node{ID: id, TaskID: task, Kind: kind, State: &stateOpen, Content: []byte(`{}`)})
 		require.NoError(t, err)
 		return id
 	}
@@ -137,7 +137,7 @@ func TestDecisionPublish_RejectActionRefusesForeignOrNonAction(t *testing.T) {
 		}))
 		require.NoError(t, err)
 		assert.NotEmpty(t, res.Error, "应拒绝 %s", id)
-		node, err := graph.GetNode(context.Background(), id)
+		node, err := graph.GetNode(t.Context(), id)
 		require.NoError(t, err)
 		assert.Equal(t, explorationgraph.StateOpen, *node.State, "被拒节点状态不得改变")
 	}
@@ -147,7 +147,7 @@ func TestDecisionPublish_RejectActionRefusesForeignOrNonAction(t *testing.T) {
 // 否决理由与回执的是完整编号；不是节点编号的（如审批规则的编号）说明怎么改写。
 func TestDecisionPublish_ResolvesAbbreviatedNodeRefs(t *testing.T) {
 	graph := newGraphWithActions(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	open := explorationgraph.StateOpen
 	action := "abcdef12-0000-4000-8000-000000000001"
 	fact := "12345678-0000-4000-8000-000000000002"

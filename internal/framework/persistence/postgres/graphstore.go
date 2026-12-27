@@ -86,7 +86,13 @@ func (s *GraphStore) insertNode(ctx context.Context, db execer, node *core.Graph
 		return errors.New("node task_id is required")
 	}
 
-	metadataJSON, err := json.Marshal(node.Metadata)
+	// nil 按空对象落库：json.Marshal(nil map) 是 null，而元数据的读者按对象解析——
+	// 同一个空值在两个实现里要长一个样（内存实现给 nil 兜底成空 map）。
+	metadata := node.Metadata
+	if metadata == nil {
+		metadata = map[string]interface{}{}
+	}
+	metadataJSON, err := json.Marshal(metadata)
 	if err != nil {
 		return fmt.Errorf("marshal metadata: %w", err)
 	}

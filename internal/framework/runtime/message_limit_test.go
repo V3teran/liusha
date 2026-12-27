@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -14,11 +13,11 @@ import (
 func TestValidateModifier_TooLongMessageIsASentinel(t *testing.T) {
 	m := NewValidateModifier(0)
 	atLimit := llm.Message{Role: llm.RoleUser, Content: strings.Repeat("a", MaxMessageBytes)}
-	if _, err := m.Modify(context.Background(), []llm.Message{atLimit}); err != nil {
+	if _, err := m.Modify(t.Context(), []llm.Message{atLimit}); err != nil {
 		t.Fatalf("恰好到上限应通过: %v", err)
 	}
 	over := llm.Message{Role: llm.RoleUser, Content: strings.Repeat("字", MaxMessageBytes/3+1)}
-	_, err := m.Modify(context.Background(), []llm.Message{over})
+	_, err := m.Modify(t.Context(), []llm.Message{over})
 	if !errors.Is(err, ErrMessageTooLong) {
 		t.Fatalf("超长应以 ErrMessageTooLong 失败，得 %v", err)
 	}
@@ -30,7 +29,7 @@ func TestValidateModifier_TooLongMessageIsASentinel(t *testing.T) {
 // 预设的压缩链用的是同一个上限：规划摘要的预算以它为准。
 func TestCompactionChain_UsesMaxMessageBytes(t *testing.T) {
 	chain := NewCompactionChain(1<<20, "planner", nil, CompactionTimeouts{Distill: 10, Chain: 15})
-	_, err := chain.Apply(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: strings.Repeat("a", MaxMessageBytes+1)}})
+	_, err := chain.Apply(t.Context(), []llm.Message{{Role: llm.RoleUser, Content: strings.Repeat("a", MaxMessageBytes+1)}})
 	if !errors.Is(err, ErrMessageTooLong) {
 		t.Fatalf("压缩链末尾的校验应以 ErrMessageTooLong 拒绝超长消息，得 %v", err)
 	}

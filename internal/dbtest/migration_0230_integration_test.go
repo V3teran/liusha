@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -18,7 +17,7 @@ const migration0230 uint = 230
 // 存量：result_node_id 从 evaluation.node_id 回填（结果节点须存在）；同一结果的重复记录合并为
 // 一条——优先保留人工处置过的，否则保留最早的；回填不到的历史记录保留、不关联。
 func TestMigration0230_FindingResultNode(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0230)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

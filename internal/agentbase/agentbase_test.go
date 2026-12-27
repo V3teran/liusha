@@ -31,7 +31,7 @@ func TestBuild_FixedOrder(t *testing.T) {
 			Operations: []registry.Operation{{Tool: "command_run", Fields: map[string]string{"command": "x"}}}}},
 		Resources: "资源目录",
 	}
-	got, err := sp.Build(context.Background())
+	got, err := sp.Build(t.Context())
 	require.NoError(t, err)
 	order := []string{"章程", "契约", "<scenario", "<constraints>", "<announcement>", "<approval_rules>", "<rejected_operations>", "资源目录"}
 	last := -1
@@ -46,11 +46,11 @@ func TestBuild_FixedOrder(t *testing.T) {
 
 // 章程为空返回空串（运行时会拒绝空的系统提示词）；没有的部分不留空段。
 func TestBuild_EmptyCharterAndMissingParts(t *testing.T) {
-	got, err := SystemPrompt{Charter: "  ", Contract: "契约"}.Build(context.Background())
+	got, err := SystemPrompt{Charter: "  ", Contract: "契约"}.Build(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, got)
 
-	got, err = SystemPrompt{Charter: "章程"}.Build(context.Background())
+	got, err = SystemPrompt{Charter: "章程"}.Build(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, "章程", got)
 }
@@ -64,27 +64,27 @@ func TestBuild_Announcement(t *testing.T) {
 		return "  所有报告使用中文。\n先说结论。  ", nil
 	})
 	for i := 0; i < 2; i++ {
-		got, err := SystemPrompt{Charter: "章程", Announcement: source}.Build(context.Background())
+		got, err := SystemPrompt{Charter: "章程", Announcement: source}.Build(t.Context())
 		require.NoError(t, err)
 		assert.Equal(t, "章程\n\n<announcement>\n所有报告使用中文。\n先说结论。\n</announcement>", got)
 	}
 	assert.Equal(t, 2, calls, "每次组装都现取")
 
 	empty := AnnouncementSource(func(context.Context) (string, error) { return "", nil })
-	got, err := SystemPrompt{Charter: "章程", Announcement: empty}.Build(context.Background())
+	got, err := SystemPrompt{Charter: "章程", Announcement: empty}.Build(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, "章程", got)
 	assert.Empty(t, RenderAnnouncement("  \n"))
 
 	cause := errors.New("库读失败")
-	_, err = SystemPrompt{Charter: "章程", Announcement: func(context.Context) (string, error) { return "", cause }}.Build(context.Background())
+	_, err = SystemPrompt{Charter: "章程", Announcement: func(context.Context) (string, error) { return "", cause }}.Build(t.Context())
 	require.ErrorIs(t, err, cause)
 }
 
 // 读不到约束时带着错误返回，不在不知道约束的情况下开始。
 func TestBuild_ConstraintFailurePropagates(t *testing.T) {
 	cause := errors.New("库读失败")
-	_, err := SystemPrompt{Charter: "章程", Constraints: func(context.Context) (string, error) { return "", cause }}.Build(context.Background())
+	_, err := SystemPrompt{Charter: "章程", Constraints: func(context.Context) (string, error) { return "", cause }}.Build(t.Context())
 	require.ErrorIs(t, err, cause)
 }
 
@@ -92,13 +92,13 @@ func TestBuild_ConstraintFailurePropagates(t *testing.T) {
 func TestBuild_ByteBudget(t *testing.T) {
 	charter := strings.Repeat("章", (MaxSystemPromptBytes-1000)/3)
 	resources := strings.Repeat("目", 2000)
-	got, err := SystemPrompt{Charter: charter, Resources: resources}.Build(context.Background())
+	got, err := SystemPrompt{Charter: charter, Resources: resources}.Build(t.Context())
 	require.NoError(t, err)
 	assert.LessOrEqual(t, len(got), MaxSystemPromptBytes)
 	assert.True(t, utf8.ValidString(got), "在字符边界上截断")
 	assert.Contains(t, got, "未列出")
 
-	_, err = SystemPrompt{Charter: strings.Repeat("a", MaxSystemPromptBytes+1)}.Build(context.Background())
+	_, err = SystemPrompt{Charter: strings.Repeat("a", MaxSystemPromptBytes+1)}.Build(t.Context())
 	require.ErrorIs(t, err, ErrSystemPromptTooLong)
 }
 

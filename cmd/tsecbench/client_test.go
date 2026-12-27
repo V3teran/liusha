@@ -188,6 +188,7 @@ func TestReleaseLeftovers(t *testing.T) {
 // TestLoadConfig 验证必填项校验、缺省值与并发上限钳制。
 func TestLoadConfig(t *testing.T) {
 	set := func(t *testing.T, kv map[string]string) {
+		t.Helper()
 		for _, k := range []string{"BENCHMARK_BASE_URL", "BENCHMARK_TOKEN", "LIUSHA_TSB_PASS",
 			"LIUSHA_ADMIN_INITIAL_PASSWORD", "LIUSHA_TSB_CONCURRENCY", "LIUSHA_TSB_POLL_SECONDS"} {
 			t.Setenv(k, kv[k])

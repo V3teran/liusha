@@ -47,7 +47,7 @@ func closeD2() PlanOutcome {
 
 func closureOf(t *testing.T, store *explorationgraph.Store, id string) *explorationgraph.DirectionClosure {
 	t.Helper()
-	n, err := store.GetNode(context.Background(), id)
+	n, err := store.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	return n.DirectionClosed
 }
@@ -61,7 +61,7 @@ func TestClosingReview_FirstObjectionBlocksTheWrapUp(t *testing.T) {
 	converged := 0
 	a.onIdle = convergesWith(store, &converged)
 
-	require.NoError(t, a.applyOutcome(context.Background(), basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
+	require.NoError(t, a.applyOutcome(t.Context(), basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
 
 	assert.Equal(t, explorationgraph.StateOpen, stateIn(t, store, "d1"), "被挡下时什么都不落")
 	assert.Equal(t, explorationgraph.StateOpen, stateIn(t, store, "d2"))
@@ -85,7 +85,7 @@ func TestClosingReview_ApprovedWrapUpLands(t *testing.T) {
 	converged := 0
 	a.onIdle = convergesWith(store, &converged)
 
-	require.NoError(t, a.applyOutcome(context.Background(), basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
+	require.NoError(t, a.applyOutcome(t.Context(), basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
 
 	assert.Equal(t, explorationgraph.StateAborted, stateIn(t, store, "d1"))
 	assert.Equal(t, 1, converged)
@@ -99,7 +99,7 @@ func TestClosingReview_PersuadedByTheResponse(t *testing.T) {
 	reviewer := &scriptedReviewer{verdicts: []map[string]string{{"d2": "名下还没有动作"}, {}}}
 	a.reviewer = reviewer
 	a.onIdle = func(Idle) {}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
@@ -120,7 +120,7 @@ func TestClosingReview_UnpersuadedClosingCarriesTheObjection(t *testing.T) {
 	a.reviewer = reviewer
 	converged := 0
 	a.onIdle = convergesWith(store, &converged)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
@@ -139,7 +139,7 @@ func TestClosingReview_ResponseVerdictSurvivesABlockedWrapUp(t *testing.T) {
 	reviewer := &scriptedReviewer{verdicts: []map[string]string{{"d1": "目标没有答案", "d2": "仍不同意"}, {}}}
 	a.reviewer = reviewer
 	a.onIdle = func(Idle) {}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
 	assert.Equal(t, explorationgraph.StateOpen, stateIn(t, store, "d2"), "d1 的第一次异议挡下了收尾")
@@ -160,7 +160,7 @@ func TestClosingReview_AdvancingAnswersTheObjection(t *testing.T) {
 	a.onIdle = func(Idle) {}
 	a.reviews.observe(basisOf(t, store))
 	a.reviews.record("d2", verdict{objection: "名下还没有动作"})
-	ctx := context.Background()
+	ctx := t.Context()
 
 	probe := planAction("p1", "沿 d2 做一次探测")
 	probe.ObjectiveID = "d2"
@@ -170,7 +170,7 @@ func TestClosingReview_AdvancingAnswersTheObjection(t *testing.T) {
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning"))
 	require.Len(t, reviewer.reviews, 1)
-	assert.Equal(t, "", reviewer.reviews[0].Directions[1].Objection, "推进过的条目再关闭时从头审")
+	assert.Empty(t, reviewer.reviews[0].Directions[1].Objection, "推进过的条目再关闭时从头审")
 }
 
 // 常规规划里关闭被异议的条目也是回应：交审一次（不挡落图），结论随关闭落定；常规规划里没被
@@ -179,7 +179,7 @@ func TestClosingReview_ResponseInAPlainRound(t *testing.T) {
 	a, store := revisionAgent(t)
 	reviewer := &scriptedReviewer{verdicts: []map[string]string{{"d2": "仍不同意"}}}
 	a.reviewer = reviewer
-	ctx := context.Background()
+	ctx := t.Context()
 
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), closeD2(), "planning"))
 	assert.Empty(t, reviewer.reviews, "没被异议过的关闭不交审")
@@ -203,7 +203,7 @@ func TestClosingReview_WrapUpItselfCanBeObjected(t *testing.T) {
 	a.reviewer = reviewer
 	converged := 0
 	a.onIdle = convergesWith(store, &converged)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	bare := PlanOutcome{WrapUp: true, Reasoning: "找到了产品名"}
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), bare, "planning"))
@@ -227,7 +227,7 @@ func TestClosingReview_ConvergenceNoteCarriesTheReasoning(t *testing.T) {
 		require.NotNil(t, r.WrapUpObjection)
 		objections = append(objections, *r.WrapUpObjection)
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	outcome := wrapUpOutcome()
 	require.NoError(t, a.applyOutcome(ctx, basisOf(t, store), mustSurface(t, a), outcome, "planning"))
@@ -277,7 +277,7 @@ func TestWrapUp_ReviewErrorIsAPlanningFailure(t *testing.T) {
 	a.reviewer = &scriptedReviewer{err: errors.New("复核调用失败")}
 	a.logger = zerolog.Nop()
 
-	err := a.applyOutcome(context.Background(), basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning")
+	err := a.applyOutcome(t.Context(), basisOf(t, store), mustSurface(t, a), wrapUpOutcome(), "planning")
 	require.Error(t, err)
 	assert.Equal(t, explorationgraph.StateOpen, stateIn(t, store, "d1"))
 }

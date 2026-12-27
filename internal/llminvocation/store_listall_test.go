@@ -4,13 +4,12 @@
 package llminvocation
 
 import (
-	"context"
 	"testing"
 )
 
 // TestListAll_EmptySearch 验证：空搜索能返回所有数据
 func TestListAll_EmptySearch(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	// 插入测试数据

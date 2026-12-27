@@ -3,7 +3,6 @@
 package agentrun
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -17,7 +16,7 @@ func setup(t *testing.T) (*Store, string) {
 	t.Helper()
 	pool := dbtest.NewPgPool(t)
 	ts := task.NewStore(pool)
-	tk, err := ts.Create(context.Background(), task.NewParams{
+	tk, err := ts.Create(t.Context(), task.NewParams{
 		Sandbox:      "main",
 		AssignmentID: dbtest.SeedAssignment(t, pool),
 		Goal:         "test agent run",
@@ -30,7 +29,7 @@ func setup(t *testing.T) (*Store, string) {
 
 // TestStore_CreateThenComplete 验证：pending → running → completed 完整生命周期。
 func TestStore_CreateThenComplete(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	id, err := s.Create(ctx, NewParams{TaskID: taskID})
@@ -74,7 +73,7 @@ func TestStore_CreateThenComplete(t *testing.T) {
 
 // TestStore_SetError 验证：error 终态可达（运行恢复器按它计重投次数）。
 func TestStore_SetError(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 	id, err := s.Create(ctx, NewParams{TaskID: taskID})
 	if err != nil {
@@ -94,7 +93,7 @@ func TestStore_SetError(t *testing.T) {
 
 // TestStore_SetAborted 验证：aborted 终态可达。
 func TestStore_SetAborted(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 	id, err := s.Create(ctx, NewParams{TaskID: taskID})
 	if err != nil {
@@ -111,7 +110,7 @@ func TestStore_SetAborted(t *testing.T) {
 
 // TestStore_TerminalIsSticky 验证：done/error/aborted 终态后再 SetRunning 应该报错。
 func TestStore_TerminalIsSticky(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 	id, err := s.Create(ctx, NewParams{TaskID: taskID})
 	if err != nil {
@@ -129,7 +128,7 @@ func TestStore_TerminalIsSticky(t *testing.T) {
 // 同任务可有任意多个 run，但同时至多一个存活（部分唯一索引）——顺序创建、
 // 每个先落终态再建下一个。
 func TestStore_ListByTask(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	for i := 0; i < 3; i++ {
@@ -162,7 +161,7 @@ func TestStore_ListByTask(t *testing.T) {
 // 挡不住跨进程竞态——双存活 run 即双认知循环并发（双倍 LLM 账单 + 探索图
 // 双写），违例写入由数据库直接拒绝、以哨兵 ErrLiveRunExists 上抛。
 func TestCreate_OneLiveRunPerTask(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 
 	runID, err := s.Create(ctx, NewParams{TaskID: taskID})
@@ -195,7 +194,7 @@ func TestCreate_OneLiveRunPerTask(t *testing.T) {
 // 存活心跳从开跑起算（排队可能排了很久，建行时刻不代表存活），续约只认 running：与 run 收尾
 // 并发时不把已经结束的 run 写成刚活过。
 func TestStore_Heartbeat(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	ts := task.NewStore(pool)
 	tk, err := ts.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "test agent run"})
@@ -255,7 +254,7 @@ func TestStore_Heartbeat(t *testing.T) {
 // （长操作结束、新调用开始），回收必须落空——否则一个活着的 run 会被判停摆、任务被重投，
 // 新旧两轮同时在一个任务上跑。
 func TestStore_ReclaimStale(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, taskID := setup(t)
 	id, err := s.Create(ctx, NewParams{TaskID: taskID})
 	if err != nil {
@@ -290,5 +289,99 @@ func TestStore_ReclaimStale(t *testing.T) {
 	ok, err = s.ReclaimStale(ctx, id, StatusAborted, time.Minute)
 	if err != nil || ok {
 		t.Fatalf("已落定的 run 不应再被回收，得 ok=%v err=%v", ok, err)
+	}
+}
+
+// AbortPending 只认 pending（与 handler 领取互斥）：pending → aborted 返回 true；已被领取
+// （running）或已是终态的不动、返回 false。每个任务至多一个存活 run，两个 run 分属两个任务。
+func TestStore_AbortPending(t *testing.T) {
+	ctx := t.Context()
+	s, taskID := setup(t)
+	pool := s.pool
+	tk2 := task.NewStore(pool)
+	otherTaskRow, err := tk2.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "另一个任务"})
+	if err != nil {
+		t.Fatalf("create task2: %v", err)
+	}
+
+	pending, err := s.Create(ctx, NewParams{TaskID: taskID})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	running, err := s.Create(ctx, NewParams{TaskID: otherTaskRow.ID})
+	if err != nil {
+		t.Fatalf("create 2: %v", err)
+	}
+	if err := s.SetRunning(ctx, running, "runner-test"); err != nil {
+		t.Fatalf("set running: %v", err)
+	}
+
+	// pending 被回收为 aborted。
+	moved, err := s.AbortPending(ctx, pending)
+	if err != nil {
+		t.Fatalf("abort pending: %v", err)
+	}
+	if !moved {
+		t.Fatal("pending 应被置为 aborted")
+	}
+	if got, _ := s.GetByID(ctx, pending); got.Status != StatusAborted {
+		t.Fatalf("状态应落 aborted, got %s", got.Status)
+	}
+
+	// 已被领取的运行不受影响（CAS 只认 pending）。
+	moved, err = s.AbortPending(ctx, running)
+	if err != nil {
+		t.Fatalf("abort running: %v", err)
+	}
+	if moved {
+		t.Fatal("running 不应被 AbortPending 动")
+	}
+	if got, _ := s.GetByID(ctx, running); got.Status != StatusRunning {
+		t.Fatalf("running 应保持, got %s", got.Status)
+	}
+
+	// 已是终态的不动。
+	moved, err = s.AbortPending(ctx, pending)
+	if err != nil {
+		t.Fatalf("abort aborted: %v", err)
+	}
+	if moved {
+		t.Fatal("已 aborted 的不应再迁移")
+	}
+}
+
+// LatestByTask 取任务最近一条 run（按 created_at 倒序）；从未跑过的任务返回 ErrNoRun，
+// 与查询失败区分开。
+func TestStore_LatestByTask(t *testing.T) {
+	ctx := t.Context()
+	s, taskID := setup(t)
+
+	if _, err := s.LatestByTask(ctx, taskID); !errors.Is(err, ErrNoRun) {
+		t.Fatalf("从未跑过应返回 ErrNoRun, got %v", err)
+	}
+
+	first, err := s.Create(ctx, NewParams{TaskID: taskID})
+	if err != nil {
+		t.Fatalf("create 1: %v", err)
+	}
+	// 每任务至多一个存活 run：第一条落终态后才建第二条。
+	if err := s.SetAborted(ctx, first); err != nil {
+		t.Fatalf("abort first: %v", err)
+	}
+	second, err := s.Create(ctx, NewParams{TaskID: taskID})
+	if err != nil {
+		t.Fatalf("create 2: %v", err)
+	}
+	// 同毫秒创建时 created_at 可能相同：把第二条往后拨，保证「最近」有明确指向。
+	if _, err := s.pool.Exec(ctx, `UPDATE agent_run SET created_at = created_at + INTERVAL '1 second' WHERE id=$1`, second); err != nil {
+		t.Fatalf("bump created_at: %v", err)
+	}
+
+	latest, err := s.LatestByTask(ctx, taskID)
+	if err != nil {
+		t.Fatalf("latest: %v", err)
+	}
+	if latest.ID != second || latest.ID == first {
+		t.Fatalf("应取最近一条 %s, got %s", second, latest.ID)
 	}
 }

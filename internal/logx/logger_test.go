@@ -19,6 +19,7 @@ import (
 func configureFile(t *testing.T, dir string) {
 	t.Helper()
 	saved := loadConfig()
+	savedGlobal := zerolog.GlobalLevel() // 快照必须在 Configure 之前：它自己就会把全局改成配置里的级别
 	Configure(Options{Level: "info", Format: "json", ToFile: true, Dir: dir, MaxSizeBytes: 1 << 20})
 	t.Cleanup(func() {
 		closeFiles()
@@ -26,6 +27,8 @@ func configureFile(t *testing.T, dir string) {
 		current = saved
 		configMu.Unlock()
 		output.reset()
+		// 级别是包级全局（zerolog 的全局门），不还原会卡掉后面用例的 debug/warn 事件
+		zerolog.SetGlobalLevel(savedGlobal)
 	})
 }
 
@@ -284,9 +287,9 @@ func TestSlotName(t *testing.T) {
 	}
 }
 
-// newWith 仅供本包单测注入 writer 与显式形态使用，不经 Configure。
+// newWith 仅供本包单测注入 writer 与显式形态使用，不经 Configure；也不碰全局级别——
+// 那是进程级的门，测试里顺手设置会泄漏给后面跑的用例。
 func newWith(w io.Writer, env string) zerolog.Logger {
-	applyGlobals(loadConfig())
 	if env == "development" {
 		return zerolog.New(newConsoleWriter(w, true)).With().Timestamp().Logger()
 	}
@@ -340,7 +343,9 @@ func TestOutput_ConcurrentBuildIsRaceFree(t *testing.T) {
 func TestConfigure_LevelAndRotation(t *testing.T) {
 	dir := t.TempDir()
 	configureFile(t, dir)
+	savedLevel := zerolog.GlobalLevel()
 	Configure(Options{Level: "warn", Format: "json", ToFile: true, Dir: dir, MaxSizeBytes: 3 << 20, MaxBackups: 2, MaxAgeDays: 5, Compress: true})
+	t.Cleanup(func() { zerolog.SetGlobalLevel(savedLevel) })
 	SetProcess("lvl")
 	t.Cleanup(func() { SetProcess("") })
 	if c := loadConfig(); c.maxSizeMB != 3 || c.maxBackups != 2 || c.maxAgeDays != 5 || !c.compress {

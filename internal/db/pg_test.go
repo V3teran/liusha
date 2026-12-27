@@ -19,7 +19,7 @@ func TestPgxLoggerNormalizesReservedKeys(t *testing.T) {
 	bridge := pgxLogger{log: logger}
 
 	dialErr := errors.New("dial tcp: network is unreachable")
-	bridge.Log(context.Background(), tracelog.LogLevelError, "Connect", map[string]any{
+	bridge.Log(t.Context(), tracelog.LogLevelError, "Connect", map[string]any{
 		"err":      dialErr,
 		"time":     2389.66,
 		"database": "liusha",
@@ -55,7 +55,7 @@ func TestPgxLoggerWarnLevelKeepsMessage(t *testing.T) {
 	logger := zerolog.New(&buf)
 	bridge := pgxLogger{log: logger}
 
-	bridge.Log(context.Background(), tracelog.LogLevelWarn, "Prepare", map[string]any{"pid": 7})
+	bridge.Log(t.Context(), tracelog.LogLevelWarn, "Prepare", map[string]any{"pid": 7})
 
 	var entry map[string]any
 	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
@@ -75,7 +75,7 @@ func TestPgxLoggerCanceledIsDebug(t *testing.T) {
 	var buf bytes.Buffer
 	bridge := pgxLogger{log: zerolog.New(&buf).Level(zerolog.DebugLevel)}
 
-	bridge.Log(context.Background(), tracelog.LogLevelError, "Acquire", map[string]any{"err": context.Canceled})
+	bridge.Log(t.Context(), tracelog.LogLevelError, "Acquire", map[string]any{"err": context.Canceled})
 
 	var entry map[string]any
 	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {

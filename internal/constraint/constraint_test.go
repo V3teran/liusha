@@ -16,7 +16,7 @@ func TestRender(t *testing.T) {
 		{Code: "C1", Body: "不得删除目标数据", Enabled: true},
 		{Code: "C2", Body: "停用的约束", Enabled: false},
 	}
-	assert.Equal(t, "", Render(nil, "  "))
+	assert.Empty(t, Render(nil, "  "))
 	assert.Equal(t, "<constraints>\n通用约束：\n- C1：不得删除目标数据\n</constraints>", Render(standing, ""))
 	assert.Equal(t, "<constraints>\n批次约束：\n只测 a.example\n</constraints>", Render(nil, " 只测 a.example "))
 	both := Render(standing, "只测 a.example")
@@ -34,20 +34,20 @@ func TestNormalize(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "不得删除数据", body)
 	_, err = NormalizeStanding(" ")
-	assert.ErrorIs(t, err, ErrInvalid)
+	require.ErrorIs(t, err, ErrInvalid)
 	_, err = NormalizeStanding(strings.Repeat("约", MaxStandingRunes+1))
-	assert.ErrorIs(t, err, ErrInvalid)
+	require.ErrorIs(t, err, ErrInvalid)
 
 	batch, err := NormalizeBatch("")
 	require.NoError(t, err)
-	assert.Equal(t, "", batch, "批次约束可空")
+	assert.Empty(t, batch, "批次约束可空")
 	_, err = NormalizeBatch(strings.Repeat("约", MaxBatchRunes+1))
 	assert.ErrorIs(t, err, ErrInvalid)
 }
 
 // 约束块拼在提示词末尾；读不到约束时不组装提示词（宁可这一步不做）。
 func TestAppend(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	got, err := Append(ctx, "章程", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "章程", got)
@@ -69,8 +69,8 @@ func TestCheckStandingTotal(t *testing.T) {
 		{ID: "c1", Body: half, Enabled: true},
 		{ID: "c2", Body: strings.Repeat("长", MaxStandingRunes), Enabled: false},
 	}
-	assert.NoError(t, CheckStandingTotal(others, half, true), "正好到上限")
-	assert.ErrorIs(t, CheckStandingTotal(others, half+"多", true), ErrInvalid)
-	assert.NoError(t, CheckStandingTotal(others, strings.Repeat("长", MaxStandingRunes), false), "停用的不占额度")
+	require.NoError(t, CheckStandingTotal(others, half, true), "正好到上限")
+	require.ErrorIs(t, CheckStandingTotal(others, half+"多", true), ErrInvalid)
+	require.NoError(t, CheckStandingTotal(others, strings.Repeat("长", MaxStandingRunes), false), "停用的不占额度")
 	assert.ErrorIs(t, CheckStandingTotal(nil, strings.Repeat("长", MaxStandingTotalRunes+1), true), ErrInvalid, "停用的那条不计入，只有这一条也超了")
 }

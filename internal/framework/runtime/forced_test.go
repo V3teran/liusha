@@ -1,9 +1,11 @@
 package runtime
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/V3teran/liusha/internal/framework/llm"
 )
@@ -26,7 +28,7 @@ func TestRun_ForcedOutputUsageAccumulates(t *testing.T) {
 		},
 	}}}
 
-	result, err := NewReActRuntime().Run(context.Background(), &ReActConfig{
+	result, err := NewReActRuntime().Run(t.Context(), &ReActConfig{
 		LLMProvider:        provider,
 		MaxIterations:      3,
 		Objective:          "hi",
@@ -73,7 +75,7 @@ func TestRun_MixedIterationsAndForcedUsage(t *testing.T) {
 		t.Fatalf("注册工具: %v", err)
 	}
 
-	result, err := rt.Run(context.Background(), &ReActConfig{
+	result, err := rt.Run(t.Context(), &ReActConfig{
 		LLMProvider:        provider,
 		MaxIterations:      5,
 		Objective:          "hi",
@@ -104,7 +106,7 @@ func TestRun_ForcedExhaustedKeepsLastDraft(t *testing.T) {
 		truncated(`{"should_continue":true,"act`),
 		truncated(`{"should_continue":true,"actions":[{"in`),
 	}}}
-	result, err := NewReActRuntime().Run(context.Background(), &ReActConfig{
+	result, err := NewReActRuntime().Run(t.Context(), &ReActConfig{
 		LLMProvider: provider, MaxIterations: 3, Objective: "hi",
 		OutputFormatPrompt: "规划者", OutputCheck: planCheck,
 	})
@@ -120,4 +122,35 @@ func TestRun_ForcedExhaustedKeepsLastDraft(t *testing.T) {
 	if result.InternalError == nil {
 		t.Fatal("收尾失败的原因应记在 InternalError")
 	}
+}
+
+// 空响应的止损语义：第一次空响应注入纠偏指令继续循环，连续第二次判绝症报错交调用方的
+// 重试阶梯——计数在出现非空响应时清零，中间隔了一个有效响应的空响应不算「连续」。
+func TestRun_ConsecutiveEmptyResponses(t *testing.T) {
+	rt := NewReActRuntime()
+	require.NoError(t, rt.RegisterTool(&mockTool{name: "probe", description: "探测",
+		handler: func(json.RawMessage) (any, error) { return "ok", nil }}))
+	provider := &recordingProvider{mockLLMProvider: mockLLMProvider{responses: []llm.Response{
+		{Content: "   "}, // 第一次空响应：注入纠偏继续
+		{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "probe", Arguments: json.RawMessage(`{}`)}}}, // 有效响应（调工具）清零计数
+		{Content: "  \n "}, // 又一次空响应：仍只纠偏，不报错
+		{Content: "结论正文"},  // 有效终稿
+	}}}
+	result, err := rt.Run(t.Context(), &ReActConfig{
+		LLMProvider: provider, MaxIterations: 6, Objective: "hi",
+		OutputFormatPrompt: "规划者", OutputCheck: planCheck,
+	})
+	require.NoError(t, err, "不连续的空响应各自被纠偏，最终有效终稿收场")
+	assert.Equal(t, "结论正文", result.FinalAnswer)
+
+	// 连续两次空响应：判绝症报错（不进收尾、不重试第三次）
+	provider2 := &recordingProvider{mockLLMProvider: mockLLMProvider{responses: []llm.Response{
+		{Content: ""}, {Content: ""}, {Content: "永远走不到"},
+	}}}
+	_, err = NewReActRuntime().Run(t.Context(), &ReActConfig{
+		LLMProvider: provider2, MaxIterations: 6, Objective: "hi",
+		OutputFormatPrompt: "规划者", OutputCheck: planCheck,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "连续 2 次空响应")
 }

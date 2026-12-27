@@ -11,7 +11,7 @@ import (
 // 经验沉淀入独立队列，按任务幂等：同一任务的沉淀还在队列里时再投递不报错、也不重复入队。
 func TestClient_EnqueueDistill_IdempotentPerTask(t *testing.T) {
 	c, mr := newTestClient(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if err := c.EnqueueDistill(ctx, "task-1", time.Minute); err != nil {
 		t.Fatalf("first enqueue err = %v", err)
@@ -42,7 +42,7 @@ func TestMux_DistillRoutesTaskID(t *testing.T) {
 		return nil
 	})
 	task := asynq.NewTask(TaskTypeDistill, []byte(`{"task_id":"task-9"}`))
-	if err := mux.AsynqMux().ProcessTask(context.Background(), task); err != nil {
+	if err := mux.AsynqMux().ProcessTask(t.Context(), task); err != nil {
 		t.Fatalf("ProcessTask err = %v", err)
 	}
 	if id := <-got; id != "task-9" {
@@ -55,7 +55,7 @@ func TestMux_DistillRoutesTaskID(t *testing.T) {
 // 让位给新投递。
 func TestClient_EnqueueDistill_ReplacesArchived(t *testing.T) {
 	c, mr := newTestClient(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := c.EnqueueDistill(ctx, "task-2", time.Minute); err != nil {
 		t.Fatal(err)
 	}

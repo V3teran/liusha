@@ -43,7 +43,7 @@ func TestInstrumentProvider_CallMetaReachesSink(t *testing.T) {
 		Usage:   Usage{InTokens: 3, OutTokens: 5},
 	}}, sink)
 
-	ctx := WithCallMeta(context.Background(), CallMeta{
+	ctx := WithCallMeta(t.Context(), CallMeta{
 		TaskID:     "task-1",
 		AgentRunID: "run-9",
 		Role:       "executor",
@@ -68,7 +68,7 @@ func TestInstrumentProvider_NilMetaLeavesAttributionEmpty(t *testing.T) {
 	sink := &captureSink{}
 	p := InstrumentProvider(&metaStubProvider{Response: Response{Content: "ok"}}, sink)
 
-	if _, err := p.Complete(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}}); err != nil {
+	if _, err := p.Complete(t.Context(), Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}}); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	rec := sink.recs[0]
@@ -127,7 +127,7 @@ func TestInstrumentProvider_StreamRecordsAssembledResult(t *testing.T) {
 		{Kind: StreamDone, Usage: &Usage{InTokens: 7, OutTokens: 9}, Signature: "sig-1"},
 	}}, sink)
 
-	ch, err := p.Stream(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}})
+	ch, err := p.Stream(t.Context(), Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}})
 	if err != nil {
 		t.Fatalf("Stream: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestInstrumentProvider_StreamRecordsAssembledResult(t *testing.T) {
 // 不得记成流截断——截断意味着 provider 掉流，排障口径不同。
 func TestInstrumentProvider_CanceledStreamRecordsAbandonedNotTruncated(t *testing.T) {
 	sink := &captureSink{}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	// 受控 provider：先吐一个事件，等消费方取消后再关通道（无收尾事件）——保证
 	// 审计收尾时 ctx 已取消，排除「通道先关、取消后到」的竞态。
 	gated := make(chan StreamEvent)
@@ -194,7 +194,7 @@ func TestInstrumentProvider_StreamErrorOmitsResult(t *testing.T) {
 		{Kind: StreamError, Err: errors.New("boom")},
 	}}, sink)
 
-	ch, _ := p.Stream(context.Background(), Request{})
+	ch, _ := p.Stream(t.Context(), Request{})
 	for range ch { //nolint:revive // 排空通道（审计在关闭后落库）
 	}
 
@@ -239,7 +239,7 @@ func TestInstrumentProvider_RecordsErrorClassOfRealError(t *testing.T) {
 				p := InstrumentProvider(providerFuncs{complete: func() (Response, error) {
 					return Response{}, tc.err
 				}}, sink)
-				_, _ = p.Complete(context.Background(), Request{})
+				_, _ = p.Complete(t.Context(), Request{})
 				if got := sink.recs[0].ErrClass; got != tc.want {
 					t.Fatalf("分类应为 %v，实际 %v（错误文本 %q）", tc.want, got, sink.recs[0].Err)
 				}
@@ -252,7 +252,7 @@ func TestInstrumentProvider_RecordsErrorClassOfRealError(t *testing.T) {
 		p := InstrumentProvider(providerFuncs{stream: func() (<-chan StreamEvent, error) {
 			return nil, busy
 		}}, sink)
-		drainStream(p, context.Background())
+		drainStream(p, t.Context())
 		if got := sink.recs[0].ErrClass; got != ClassBusy {
 			t.Fatalf("分类应为 %v，实际 %v", ClassBusy, got)
 		}
@@ -263,7 +263,7 @@ func TestInstrumentProvider_RecordsErrorClassOfRealError(t *testing.T) {
 		p := InstrumentProvider(&streamStubProvider{events: []StreamEvent{
 			{Kind: StreamError, Err: &HTTPError{Code: 529}},
 		}}, sink)
-		drainStream(p, context.Background())
+		drainStream(p, t.Context())
 		if got := sink.recs[0].ErrClass; got != Class529 {
 			t.Fatalf("分类应为 %v，实际 %v", Class529, got)
 		}
@@ -273,7 +273,7 @@ func TestInstrumentProvider_RecordsErrorClassOfRealError(t *testing.T) {
 		sink := &captureSink{}
 		p := InstrumentProvider(&streamStubProvider{events: []StreamEvent{{Kind: StreamText, Content: "部分"}}}, sink)
 		// 截止时间已过的 ctx：放弃的原因是超时（瞬时故障），分类须与之一致，而不是「其它错误」。
-		ctx, cancel := context.WithTimeout(context.Background(), -time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), -time.Second)
 		defer cancel()
 		drainStream(p, ctx)
 		rec := sink.recs[0]
@@ -296,7 +296,7 @@ func TestInstrumentProvider_AuditsMalformedToolArgs(t *testing.T) {
 		{Role: RoleUser, Content: "计算"},
 		{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "call_1", Name: "calculator", Arguments: json.RawMessage(broken)}}},
 	}}
-	if _, err := p.Complete(context.Background(), req); err != nil {
+	if _, err := p.Complete(t.Context(), req); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	rec := sink.recs[0]

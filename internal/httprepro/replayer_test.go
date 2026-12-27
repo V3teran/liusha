@@ -47,13 +47,13 @@ func TestReplay_ClassifiesFailuresWithSentinels(t *testing.T) {
 	r := NewReplayer(http.DefaultClient)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := r.Replay(context.Background(), tc.in); !errors.Is(err, tc.wantErr) {
+			if _, err := r.Replay(t.Context(), tc.in); !errors.Is(err, tc.wantErr) {
 				t.Fatalf("期望 %v，得 %v", tc.wantErr, err)
 			}
 		})
 	}
 
-	res, err := r.Replay(context.Background(), envelope(srv.URL, `{"body_contains":["leaked-secret"]}`))
+	res, err := r.Replay(t.Context(), envelope(srv.URL, `{"body_contains":["leaked-secret"]}`))
 	if err != nil {
 		t.Fatalf("可达目标的合法配方应重放成功: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestReplay_EvidenceCarriesAssertCounts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := r.Replay(context.Background(), envelope(tc.assert))
+			res, err := r.Replay(t.Context(), envelope(tc.assert))
 			if err != nil {
 				t.Fatalf("重放应成功: %v", err)
 			}
@@ -145,16 +145,16 @@ func TestReplay_GateDecidesOnTheCountsTheChannelWrites(t *testing.T) {
 		t.Helper()
 		hypID := uuid.NewString()
 		pending := explorationgraph.VerificationPending
-		if _, err := store.CreateNode(context.Background(), explorationgraph.Node{
+		if _, err := store.CreateNode(t.Context(), explorationgraph.Node{
 			ID: hypID, TaskID: taskID, Kind: core.KindObservation, SourceType: explorationgraph.SourceExecutor,
 			Content: []byte(`{"statement":"s"}`), VerificationStatus: &pending,
 		}); err != nil {
 			t.Fatalf("预建假设失败: %v", err)
 		}
-		if ok, err := store.ClaimHypothesis(context.Background(), taskID, hypID, "run-1"); err != nil || !ok {
+		if ok, err := store.ClaimHypothesis(t.Context(), taskID, hypID, "run-1"); err != nil || !ok {
 			t.Fatalf("认领假设失败: ok=%v err=%v", ok, err)
 		}
-		node, err := gate.Promote(context.Background(), evaluator.Claim{
+		node, err := gate.Promote(t.Context(), evaluator.Claim{
 			TaskID: taskID, NodeID: hypID, ClaimedBy: "run-1",
 			Repro:   json.RawMessage(`{"kind":"http","recipe":{"request":{"method":"GET","url":"` + srv.URL + `","headers":{},"body":""}},"assert":` + assert + `}`),
 			Content: json.RawMessage(`{"statement":"s"}`),
@@ -162,7 +162,7 @@ func TestReplay_GateDecidesOnTheCountsTheChannelWrites(t *testing.T) {
 		if err != nil || node != nil {
 			t.Fatalf("两条都证伪，不建结果: node=%v err=%v", node, err)
 		}
-		got, err := store.GetNode(context.Background(), hypID)
+		got, err := store.GetNode(t.Context(), hypID)
 		if err != nil {
 			t.Fatalf("读回假设失败: %v", err)
 		}

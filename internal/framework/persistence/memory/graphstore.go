@@ -4,6 +4,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -94,8 +95,16 @@ func (s *GraphStore) GetNode(_ context.Context, id string) (*core.GraphNode, err
 	return copyGraphNode(node), nil
 }
 
-// UpdateNode 更新节点
+// UpdateNode 更新节点。空编号与没有字段的更新是输入错误（对齐 postgres），先于存在性检查。
 func (s *GraphStore) UpdateNode(_ context.Context, id string, update core.GraphNodeUpdate) error {
+	if id == "" {
+		return errors.New("node ID cannot be empty")
+	}
+	hasFields := update.Content != nil || update.State != "" || update.Metadata != nil
+	if !hasFields {
+		return errors.New("no fields to update")
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -541,13 +550,23 @@ func (s *GraphStore) hasEdge(edge *core.GraphEdge) bool {
 	return false
 }
 
-// CreateEdge 创建边
+// CreateEdge 创建边。nil 边与缺任务、端点、关系的输入护栏对齐 postgres；
+// CreatedAt 随边落库并回读（不丢调用方给的时刻）。
 func (s *GraphStore) CreateEdge(_ context.Context, edge *core.GraphEdge) error {
+	if edge == nil {
+		return errors.New("edge cannot be nil")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if edge.TaskID == "" {
 		return fmt.Errorf("edge task_id cannot be empty")
+	}
+	if edge.From == "" || edge.To == "" {
+		return fmt.Errorf("edge from/to cannot be empty")
+	}
+	if edge.Relation == "" {
+		return fmt.Errorf("edge relation cannot be empty")
 	}
 
 	// 检查节点是否存在
@@ -561,11 +580,12 @@ func (s *GraphStore) CreateEdge(_ context.Context, edge *core.GraphEdge) error {
 
 	// 深拷贝
 	edgeCopy := &core.GraphEdge{
-		TaskID:   edge.TaskID,
-		From:     edge.From,
-		To:       edge.To,
-		Relation: edge.Relation,
-		Metadata: make(map[string]interface{}),
+		TaskID:    edge.TaskID,
+		From:      edge.From,
+		To:        edge.To,
+		Relation:  edge.Relation,
+		Metadata:  make(map[string]interface{}),
+		CreatedAt: edge.CreatedAt,
 	}
 
 	for k, v := range edge.Metadata {
@@ -614,11 +634,12 @@ func (s *GraphStore) ListEdges(_ context.Context, query core.GraphEdgeQuery) ([]
 
 		// 深拷贝
 		edgeCopy := &core.GraphEdge{
-			TaskID:   edge.TaskID,
-			From:     edge.From,
-			To:       edge.To,
-			Relation: edge.Relation,
-			Metadata: make(map[string]interface{}),
+			TaskID:    edge.TaskID,
+			From:      edge.From,
+			To:        edge.To,
+			Relation:  edge.Relation,
+			Metadata:  make(map[string]interface{}),
+			CreatedAt: edge.CreatedAt,
 		}
 
 		for k, v := range edge.Metadata {

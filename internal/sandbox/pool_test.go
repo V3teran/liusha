@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -34,7 +33,7 @@ func TestPool_UnknownName(t *testing.T) {
 	if _, err := p.Files("ghost"); !errors.Is(err, ErrNotInPool) {
 		t.Fatalf("Files 同样报 ErrNotInPool，得 %v", err)
 	}
-	if _, err := p.WorkspaceDir(context.Background(), "ghost"); !errors.Is(err, ErrNotInPool) {
+	if _, err := p.WorkspaceDir(t.Context(), "ghost"); !errors.Is(err, ErrNotInPool) {
 		t.Fatalf("WorkspaceDir 同样报 ErrNotInPool，得 %v", err)
 	}
 }
@@ -65,7 +64,7 @@ func TestPool_InventoryIsIntersection(t *testing.T) {
 		Browser:         BrowserStatus{Installed: true},
 	})
 	p := NewPool(map[string]string{"a": a.URL, "b": b.URL}, "")
-	got, err := p.Inventory(context.Background())
+	got, err := p.Inventory(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +87,7 @@ func TestPool_InventoryVersionMismatch(t *testing.T) {
 	a := inventoryServer(t, Inventory{ProtocolVersion: ProtocolVersion, Tools: map[string]bool{}})
 	b := inventoryServer(t, Inventory{ProtocolVersion: ProtocolVersion - 1, Tools: map[string]bool{}})
 	p := NewPool(map[string]string{"a": a.URL, "b": b.URL}, "")
-	got, err := p.Inventory(context.Background())
+	got, err := p.Inventory(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +101,7 @@ func TestPool_InventoryBrowserMissingOnOne(t *testing.T) {
 	a := inventoryServer(t, Inventory{ProtocolVersion: ProtocolVersion, Tools: map[string]bool{}, Browser: BrowserStatus{Installed: true}})
 	b := inventoryServer(t, Inventory{ProtocolVersion: ProtocolVersion, Tools: map[string]bool{}, Browser: BrowserStatus{Detail: "未安装 chromium"}})
 	p := NewPool(map[string]string{"a": a.URL, "b": b.URL}, "")
-	got, err := p.Inventory(context.Background())
+	got, err := p.Inventory(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +117,7 @@ func TestPool_InventoryBrowserMissingOnOne(t *testing.T) {
 func TestPool_InventoryUnreachable(t *testing.T) {
 	ok := inventoryServer(t, Inventory{ProtocolVersion: ProtocolVersion, Tools: map[string]bool{"nmap": true}})
 	p := NewPool(map[string]string{"ok": ok.URL, "dead": "http://127.0.0.1:1"}, "")
-	if _, err := p.Inventory(context.Background()); err == nil {
+	if _, err := p.Inventory(t.Context()); err == nil {
 		t.Fatal("有一台读不到应报错")
 	}
 }
@@ -128,14 +127,14 @@ func TestPool_InventoryUnreachable(t *testing.T) {
 func TestPool_WorkspaceDir(t *testing.T) {
 	with := inventoryServer(t, Inventory{ProtocolVersion: ProtocolVersion, WorkspaceDir: "/home/liusha/workspace"})
 	p := NewPool(map[string]string{"a": with.URL}, "")
-	got, err := p.WorkspaceDir(context.Background(), "a")
+	got, err := p.WorkspaceDir(t.Context(), "a")
 	if err != nil || got != "/home/liusha/workspace" {
 		t.Fatalf("WorkspaceDir = %q, %v", got, err)
 	}
 
 	without := inventoryServer(t, Inventory{ProtocolVersion: ProtocolVersion})
 	p = NewPool(map[string]string{"a": without.URL}, "")
-	if _, err := p.WorkspaceDir(context.Background(), "a"); err == nil {
+	if _, err := p.WorkspaceDir(t.Context(), "a"); err == nil {
 		t.Fatal("沙盒没报告工作区根应报错")
 	}
 }

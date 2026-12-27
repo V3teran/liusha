@@ -9,6 +9,10 @@ regexes = [
   '''changeme-[a-z0-9-]+''',
   '''scenario/hunter''',
   '''a1b2c3d4e5f6a7b8''',
+  '''sandboxtest-token''',
+  '''e2e-sandbox-token''',
+  '''e2e-admin-pass''',
+  '''0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''',
 ]
 
 # d329bd75 的沙盒 CI 用固定占位令牌 ci-token 调本地临时容器（非真实密钥）；此后改为每次运行随机生成。

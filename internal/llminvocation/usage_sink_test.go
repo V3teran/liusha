@@ -35,7 +35,7 @@ func TestRecordUsage_TakesErrorKindFromRecord(t *testing.T) {
 	s := &Store{ch: make(chan Invocation, 1), log: zerolog.Nop()}
 	err := fmt.Errorf("%w（上限 4）：排队未果，没有请求发出", llm.ErrInflightBusy)
 
-	UsageSink{Store: s}.RecordUsage(context.Background(), llm.UsageRecord{
+	UsageSink{Store: s}.RecordUsage(t.Context(), llm.UsageRecord{
 		Provider: "p", Model: "m", Role: "planner",
 		Err: err.Error(), ErrClass: llm.Classify(err),
 	})
@@ -53,7 +53,7 @@ func TestRecordUsage_TakesErrorKindFromRecord(t *testing.T) {
 // 结束——入队若随它一起放弃，丢掉的偏偏是失败现场（实测约一半的超时与取消记录无声丢失）。
 func TestRecordUsage_SurvivesEndedContext(t *testing.T) {
 	s := &Store{ch: make(chan Invocation, bufferSize), log: zerolog.Nop()}
-	ctx, cancel := context.WithTimeout(context.Background(), -1)
+	ctx, cancel := context.WithTimeout(t.Context(), -1)
 	defer cancel()
 
 	for i := 0; i < 32; i++ {

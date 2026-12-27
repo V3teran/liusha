@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -28,13 +27,13 @@ func TestAnthropicStreamSetupErrorReturnedSynchronously(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen, err := NewAnthropicMessages(context.Background(), "p", AnthropicMessagesConfig{
+	gen, err := NewAnthropicMessages(t.Context(), "p", AnthropicMessagesConfig{
 		Model: "m", Limit: pool.OutputLimitFor(srv.URL, "test", "m", 4096),
 	}, client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := gen.(StreamChatGenerator).StreamChat(context.Background(), userMessage(), nil, GenerateOptions{})
+	ch, err := gen.(StreamChatGenerator).StreamChat(t.Context(), userMessage(), nil, GenerateOptions{})
 	var he *HTTPError
 	if !errors.As(err, &he) || he.Code != http.StatusTooManyRequests {
 		t.Fatalf("建流的 429 应在 StreamChat 返回时以 HTTPError 交还，得 ch=%v err=%v", ch != nil, err)

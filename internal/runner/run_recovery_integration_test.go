@@ -42,7 +42,7 @@ func (p *recordingPublisher) PublishMessage(_ context.Context, conversationID st
 // 自动恢复连续中断达上限、任务落 aborted 时，对话时间线要有终态节点（与用户停止、
 // 运行出错同一口径）：否则对话里任务停在「工作中」的最后一条消息，看不出它已被终止及原因。
 func TestRunRecovery_AbortAfterRetriesWritesTimeline(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -114,7 +114,7 @@ func TestRunRecovery_AbortAfterRetriesWritesTimeline(t *testing.T) {
 // 中断次数从续接那一刻数起：因中断达上限被中止的任务续接之后，旧的次数不再算——此前续接后第一次
 // 中断就又被中止。续接之后的中断照常计数，再达上限照样中止。
 func TestRunRecovery_RetriesCountFromReopen(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -191,7 +191,7 @@ func TestRunRecovery_RetriesCountFromReopen(t *testing.T) {
 // 停在 pending，搁浅规则又把它算作存活 run——任务卡在进行中。运行恢复器按队列实况收掉它（从未执行，
 // 不计入重投上限）并在同一轮重投；队列里还在排的、刚建不久的、队列查不了的都不动。
 func TestRunRecovery_OrphanPendingRunIsRedispatched(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -279,7 +279,7 @@ func TestRunRecovery_OrphanPendingRunIsRedispatched(t *testing.T) {
 // 记录都没有：一个有超时的长操作在途时正是这样（此前按调用记录判定，一个要跑十分钟的命令
 // 会在第 6 分钟被回收重投）。暂停中、已终态的任务只收行、不重投。
 func TestRunRecovery_ZombieIsRunWithoutHeartbeat(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	tasks := task.NewStore(pool)
 	runs := agentrun.NewStore(pool)
@@ -385,7 +385,7 @@ func TestRunRecovery_ZombieIsRunWithoutHeartbeat(t *testing.T) {
 // 停驻的任务（图上只剩等人批准的事）不重投：新 run 只会立刻再停驻，人的决定会投递新 run。
 // 图上还有可做的事（待执行的动作）的照常重投。
 func TestRunRecovery_ParkedTaskIsNotRedispatched(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	mr := miniredis.RunT(t)
 	wc := worker.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
@@ -422,4 +422,60 @@ func TestRunRecovery_ParkedTaskIsNotRedispatched(t *testing.T) {
 	if latest, err := runs.LatestByTask(ctx, stranded); err != nil || latest.Status != agentrun.StatusPending {
 		t.Fatalf("有可做的事的搁浅任务应重投，得 %+v %v", latest, err)
 	}
+}
+
+// StartRunRecovery 的循环本体：到点即巡检——僵尸 run 不等手工调用 recoverOnce 就被回收重投；
+// ctx 取消即退出。
+func TestStartRunRecovery_LoopRecoversZombie(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pool := dbtest.NewPgPool(t)
+	tasks := task.NewStore(pool)
+	runs := agentrun.NewStore(pool)
+	mr := miniredis.RunT(t)
+	wc := worker.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = wc.Close() })
+
+	tk, err := tasks.Create(ctx, task.NewParams{Sandbox: "main", AssignmentID: dbtest.SeedAssignment(t, pool), Goal: "扫描 http://loop.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.SetRunning(ctx, runID, "runner-test"); err != nil {
+		t.Fatal(err)
+	}
+	// 心跳停在 10 分钟前：回收阈值（1s）内即判僵尸。
+	if _, err := pool.Exec(ctx, `UPDATE agent_run SET heartbeat_at = now() - interval '10 minutes' WHERE id = $1`, runID); err != nil {
+		t.Fatal(err)
+	}
+
+	StartRunRecovery(ctx, pool, wc, runs, tasks, nil, nil, nil, zerolog.New(io.Discard), 30*time.Millisecond, time.Second, 4)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := runs.GetByID(ctx, runID)
+		if err == nil && got.Status == agentrun.StatusError {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	got, err := runs.GetByID(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != agentrun.StatusError {
+		t.Fatalf("循环应回收僵尸 run（标 error 并重投），得 %s", got.Status)
+	}
+	if n := func() int {
+		var n int
+		_ = pool.QueryRow(ctx, `SELECT count(*) FROM agent_run WHERE task_id = $1 AND status IN ('pending','running')`, tk.ID).Scan(&n)
+		return n
+	}(); n != 1 {
+		t.Fatalf("应已重投一条存活 run，得 %d", n)
+	}
+
+	cancel()
 }

@@ -11,7 +11,7 @@ import (
 
 // TestObjectiveCreation 测试 Objective 节点创建
 func TestObjectiveCreation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Mock graph store
 	store := &mockGraphStore{

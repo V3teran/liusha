@@ -84,7 +84,7 @@ func callThroughAs(t *testing.T, gate approval.Gate, agent, who string, tool reg
 		}
 		return tl.Execute(ctx, a)
 	})
-	ctx := WithAgent(context.Background(), agent)
+	ctx := WithAgent(t.Context(), agent)
 	if who != "" {
 		ctx = WithApprovalNoWait(ctx, who)
 	}
@@ -271,7 +271,7 @@ func TestApprovalGate_ChainWithTimeline(t *testing.T) {
 	var runs atomic.Int32
 	tool := reg.WrapTool(actingEcho{runs: &runs})
 
-	res, err := tool.Execute(WithAgent(context.Background(), constants.AgentCodeExecutor), json.RawMessage(`{"command":"rm -f a"}`))
+	res, err := tool.Execute(WithAgent(t.Context(), constants.AgentCodeExecutor), json.RawMessage(`{"command":"rm -f a"}`))
 	require.NoError(t, err)
 	require.NotEmpty(t, res.Suspend)
 	assert.Zero(t, runs.Load())
@@ -284,7 +284,7 @@ func TestApprovalGate_ChainWithTimeline(t *testing.T) {
 	assert.Equal(t, "tool_result", result.Kind)
 	assert.True(t, result.Suspended)
 
-	res, err = tool.Execute(WithAgent(context.Background(), constants.AgentCodeExecutor), json.RawMessage(`{"command":"ls"}`))
+	res, err = tool.Execute(WithAgent(t.Context(), constants.AgentCodeExecutor), json.RawMessage(`{"command":"ls"}`))
 	require.NoError(t, err)
 	assert.Empty(t, res.Suspend)
 	assert.EqualValues(t, 1, runs.Load())

@@ -1,7 +1,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -24,7 +23,7 @@ func seedNode(t *testing.T, store *Store, n Node) {
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = time.Now()
 	}
-	_, err := store.CreateNode(context.Background(), n)
+	_, err := store.CreateNode(t.Context(), n)
 	require.NoError(t, err, "建节点 %s", n.ID)
 }
 
@@ -69,7 +68,7 @@ func revisionFixture(t *testing.T) *Store {
 
 func nodeState(t *testing.T, store *Store, id string) State {
 	t.Helper()
-	n, err := store.GetNode(context.Background(), id)
+	n, err := store.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	require.NotNil(t, n.State)
 	return *n.State
@@ -77,7 +76,7 @@ func nodeState(t *testing.T, store *Store, id string) State {
 
 func edgesOf(t *testing.T, store *Store, rel Relation) map[[2]string]bool {
 	t.Helper()
-	edges, err := store.ListEdgesByTask(context.Background(), revTask)
+	edges, err := store.ListEdgesByTask(t.Context(), revTask)
 	require.NoError(t, err)
 	set := map[[2]string]bool{}
 	for _, e := range edges {
@@ -93,7 +92,7 @@ func edgesOf(t *testing.T, store *Store, rel Relation) map[[2]string]bool {
 func TestRevisePlan_NewDirectionHangsOnItsResults(t *testing.T) {
 	store := revisionFixture(t)
 
-	report, err := store.RevisePlan(context.Background(), revTask, PlanRevision{Basis: basisOf(t, store),
+	report, err := store.RevisePlan(t.Context(), revTask, PlanRevision{Basis: basisOf(t, store),
 		AddedObjectives: []ObjectiveDraft{draft("n1", "r1", "ghost-result")},
 	})
 	require.NoError(t, err)
@@ -110,7 +109,7 @@ func TestRevisePlan_NewDirectionHangsOnItsResults(t *testing.T) {
 
 func TestRevisePlan_RejectsMalformedDrafts(t *testing.T) {
 	store := revisionFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	foreign := draft("n1")
 	foreign.Node.TaskID = "other-task"
@@ -121,7 +120,7 @@ func TestRevisePlan_RejectsMalformedDrafts(t *testing.T) {
 
 	for name, d := range map[string]ObjectiveDraft{"跨任务": foreign, "非派生": notDerived, "非 open": notOpen} {
 		_, err := store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store), AddedObjectives: []ObjectiveDraft{d}})
-		assert.Error(t, err, name)
+		require.Error(t, err, name)
 	}
 	_, err := store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store),
 		AddedObjectives: []ObjectiveDraft{draft("dup"), draft("dup")},
@@ -147,7 +146,7 @@ func actionDraft(id string, triggeredBy []string) ActionDraft {
 func TestRevisePlan_ActionsHangOnRootAndShareTheTransaction(t *testing.T) {
 	store := revisionFixture(t)
 
-	report, err := store.RevisePlan(context.Background(), revTask, PlanRevision{Basis: basisOf(t, store),
+	report, err := store.RevisePlan(t.Context(), revTask, PlanRevision{Basis: basisOf(t, store),
 		AddedObjectives: []ObjectiveDraft{draft("n1")},
 		AddedActions:    []ActionDraft{actionDraft("a1", []string{"r1", "ghost-result"})},
 	})
@@ -171,7 +170,7 @@ func TestRevisePlan_ActionHangsOnItsDeclaredDirection(t *testing.T) {
 		return d
 	}
 
-	report, err := store.RevisePlan(context.Background(), revTask, PlanRevision{Basis: basisOf(t, store),
+	report, err := store.RevisePlan(t.Context(), revTask, PlanRevision{Basis: basisOf(t, store),
 		AddedActions: []ActionDraft{
 			action("a-under-d1", "d1"),
 			action("a-plain", ""),
@@ -201,7 +200,7 @@ func TestRevisePlan_ActionHangsOnItsDeclaredDirection(t *testing.T) {
 func TestRevisePlan_ActionHangsOnADirectionAddedByTheSameRevision(t *testing.T) {
 	store := revisionFixture(t)
 
-	report, err := store.RevisePlan(context.Background(), revTask, PlanRevision{Basis: basisOf(t, store),
+	report, err := store.RevisePlan(t.Context(), revTask, PlanRevision{Basis: basisOf(t, store),
 		AddedObjectives: []ObjectiveDraft{draft("fresh")},
 		AddedActions:    []ActionDraft{{Node: actionDraft("a-fresh", nil).Node, ObjectiveID: "fresh"}},
 	})
@@ -213,7 +212,7 @@ func TestRevisePlan_ActionHangsOnADirectionAddedByTheSameRevision(t *testing.T) 
 
 func TestRevisePlan_FailureLeavesNothingBehind(t *testing.T) {
 	store := revisionFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	clash := actionDraft("n1", nil) // 与新目标同 ID：编程错误，整体拒绝
 
 	_, err := store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store),
@@ -222,7 +221,7 @@ func TestRevisePlan_FailureLeavesNothingBehind(t *testing.T) {
 	})
 	require.Error(t, err)
 	_, getErr := store.GetNode(ctx, "n1")
-	assert.Error(t, getErr)
+	require.Error(t, getErr)
 	assert.Equal(t, StateOpen, nodeState(t, store, "d1"))
 }
 
@@ -230,18 +229,18 @@ func TestRevisePlan_ActionsNeedARootObjective(t *testing.T) {
 	store := NewMemoryStore()
 	seedNode(t, store, derivedObjective("d1", StateOpen))
 
-	_, err := store.RevisePlan(context.Background(), revTask, PlanRevision{Basis: GoalBasis{ObjectiveID: "d1", Version: 1},
+	_, err := store.RevisePlan(t.Context(), revTask, PlanRevision{Basis: GoalBasis{ObjectiveID: "d1", Version: 1},
 		AddedActions: []ActionDraft{actionDraft("a1", nil)},
 	})
-	assert.Error(t, err)
-	_, getErr := store.GetNode(context.Background(), "a1")
+	require.Error(t, err)
+	_, getErr := store.GetNode(t.Context(), "a1")
 	assert.Error(t, getErr)
 }
 
 // 否决只合并 state_reason / rejected_by，节点身份字段（来源/加急）不丢。
 func TestRejectAction_KeepsNodeIdentity(t *testing.T) {
 	store := revisionFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	seedNode(t, store, Node{ID: "a1", Kind: core.KindAction, State: stateOf(StateOpen),
 		SourceType: SourcePlanner, Urgent: true})
 
@@ -270,13 +269,13 @@ func TestRootObjective_IsEarliestNonDerived(t *testing.T) {
 // rewriteGoal 改写 fixture 根目标的描述（生产路径经 task.Store.SetGoal 与任务行同事务写入）。
 func rewriteGoal(t *testing.T, store *Store, goal string) {
 	t.Helper()
-	require.NoError(t, store.UpdateNodeContent(context.Background(), "root", MustJSON(map[string]string{"description": goal})))
+	require.NoError(t, store.UpdateNodeContent(t.Context(), "root", MustJSON(map[string]string{"description": goal})))
 }
 
 // basisOf 读取任务当前的目标依据。
 func basisOf(t *testing.T, store *Store) GoalBasis {
 	t.Helper()
-	basis, err := store.GoalBasis(context.Background(), revTask)
+	basis, err := store.GoalBasis(t.Context(), revTask)
 	require.NoError(t, err)
 	return basis
 }
@@ -284,7 +283,7 @@ func basisOf(t *testing.T, store *Store) GoalBasis {
 // 规划修订以「规划所依据的目标」为前置：规划期间目标被改写，整批作废、什么都不落。
 func TestRevisePlan_DiscardedWhenGoalChangedSinceBasis(t *testing.T) {
 	store := revisionFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	basis := basisOf(t, store)
 
 	rewriteGoal(t, store, "新目标")
@@ -294,7 +293,7 @@ func TestRevisePlan_DiscardedWhenGoalChangedSinceBasis(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrGoalChanged)
 	_, getErr := store.GetNode(ctx, "a1")
-	assert.Error(t, getErr, "按旧目标做出的动作不落图")
+	require.Error(t, getErr, "按旧目标做出的动作不落图")
 
 	_, err = store.RevisePlan(ctx, revTask, PlanRevision{
 		Basis: basisOf(t, store), AddedActions: []ActionDraft{actionDraft("a1", nil)},
@@ -305,18 +304,18 @@ func TestRevisePlan_DiscardedWhenGoalChangedSinceBasis(t *testing.T) {
 // 修订必须声明依据：没有依据的规划结论无从判断是否仍然成立。
 func TestRevisePlan_RequiresBasis(t *testing.T) {
 	store := revisionFixture(t)
-	_, err := store.RevisePlan(context.Background(), revTask, PlanRevision{
+	_, err := store.RevisePlan(t.Context(), revTask, PlanRevision{
 		AddedActions: []ActionDraft{actionDraft("a1", nil)},
 	})
 	require.Error(t, err)
-	_, getErr := store.GetNode(context.Background(), "a1")
+	_, getErr := store.GetNode(t.Context(), "a1")
 	assert.Error(t, getErr)
 }
 
 // 目标依据随目标改写与任务状态迁移变化，其余图写入（动作、批注）不影响它。
 func TestGoalBasis_TracksGoalOnly(t *testing.T) {
 	store := revisionFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	before := basisOf(t, store)
 	assert.Equal(t, "root", before.ObjectiveID)
 
@@ -329,4 +328,38 @@ func TestGoalBasis_TracksGoalOnly(t *testing.T) {
 
 	_, err = NewMemoryStore().GoalBasis(ctx, revTask)
 	assert.Error(t, err, "没有根目标就没有依据")
+}
+
+// 动作草稿的每一道护栏都要真的拦：用错 kind 的节点（observation 冒充 action）与
+// 收尾说明的写入与否都锁住——收尾说明随修订同事务写进根目标，重启后不退回通用措辞。
+func TestRevisePlan_ActionDraftKindIsChecked(t *testing.T) {
+	store := revisionFixture(t)
+	d := actionDraft("a-kind", nil)
+	d.Node.Kind = core.KindObservation
+	_, err := store.RevisePlan(t.Context(), revTask, PlanRevision{
+		Basis: basisOf(t, store), AddedActions: []ActionDraft{d},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "必须是 planner 创建的")
+}
+
+func TestRevisePlan_WrapUpNoteLandsOnRoot(t *testing.T) {
+	store := revisionFixture(t)
+	_, err := store.RevisePlan(t.Context(), revTask, PlanRevision{
+		Basis: basisOf(t, store), WrapUp: true, WrapUpNote: "目标已覆盖，收工",
+	})
+	require.NoError(t, err)
+	root, err := store.GetNode(t.Context(), "root")
+	require.NoError(t, err)
+	assert.Equal(t, "目标已覆盖，收工", root.WrapUpNote, "收尾说明落根目标（读回专用字段）")
+
+	// 没写说明就不写这条批注（空串不落一个空值占位）
+	store2 := revisionFixture(t)
+	_, err = store2.RevisePlan(t.Context(), revTask, PlanRevision{
+		Basis: basisOf(t, store2), WrapUp: true,
+	})
+	require.NoError(t, err)
+	root2, err := store2.GetNode(t.Context(), "root")
+	require.NoError(t, err)
+	assert.Empty(t, root2.WrapUpNote, "空说明不落批注")
 }

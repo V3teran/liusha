@@ -17,7 +17,7 @@ import (
 // 之后另一个立刻抢得到。这是多副本部署里「单实例循环只跑一份」的全部依据。
 func TestRun_OneLeaderAcrossReplicas(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	lease := make(chan string, 8)

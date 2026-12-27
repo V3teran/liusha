@@ -27,12 +27,12 @@ func TestEngineAdmitActions_FiltersRepeatsAndBlanks(t *testing.T) {
 	}{{&done, "探测登录接口"}, {&aborted, "重试被撤回的"}, {&rejected, "爆破后台口令"}} {
 		node := revisionNode(fmt.Sprintf("a%d", i), core.KindAction, explorationgraph.SourcePlanner, n.state, time.Second)
 		node.Content = []byte(`{"instruction":"` + n.instruction + `"}`)
-		_, err := store.CreateNode(context.Background(), node)
+		_, err := store.CreateNode(t.Context(), node)
 		require.NoError(t, err)
 	}
-	_, err := store.CreateNode(context.Background(), revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0))
+	_, err := store.CreateNode(t.Context(), revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0))
 	require.NoError(t, err)
-	planCtx, err := (&Engine{}).gatherContext(context.Background(), store, revisionTask)
+	planCtx, err := (&Engine{}).gatherContext(t.Context(), store, revisionTask)
 	require.NoError(t, err)
 
 	resp := &PlanningResponse{ShouldContinue: true, Actions: []ActionProposal{
@@ -54,21 +54,22 @@ func TestApplyOutcome_NothingToLandGoesToConvergence(t *testing.T) {
 	converged := 0
 	a := &Agent{taskID: revisionTask, graph: store, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
 		onIdle: convergesWith(store, &converged)}
-	require.NoError(t, a.applyOutcome(context.Background(), basisOf(t, store), mustSurface(t, a), PlanOutcome{}, "planning"))
+	require.NoError(t, a.applyOutcome(t.Context(), basisOf(t, store), mustSurface(t, a), PlanOutcome{}, "planning"))
 	assert.Equal(t, 1, converged)
 }
 
 // leadGraph 建一个带根目标与两条待深挖线索（lead-1、lead-2）的图。
 func leadGraph(t *testing.T) (*explorationgraph.Store, context.Context) {
+	t.Helper()
 	store := explorationgraph.NewMemoryStore()
 	for _, n := range []explorationgraph.Node{
 		revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0),
 		planFactLead("lead-1", 1), planFactLead("lead-2", 2),
 	} {
-		_, err := store.CreateNode(context.Background(), n)
+		_, err := store.CreateNode(t.Context(), n)
 		require.NoError(t, err)
 	}
-	return store, context.Background()
+	return store, t.Context()
 }
 
 // planFactLead 建一条带线索的事实观察。
@@ -79,6 +80,7 @@ func planFactLead(id string, offset time.Duration) explorationgraph.Node {
 }
 
 func openLeadIDs(t *testing.T, store *explorationgraph.Store, ctx context.Context) []string {
+	t.Helper()
 	leads, err := store.OpenLeads(ctx, revisionTask)
 	require.NoError(t, err)
 	ids := make([]string, 0, len(leads))
@@ -180,7 +182,7 @@ func (p *goalShiftingPlanner) shiftGoal(ctx context.Context, taskID string) erro
 func rootOnlyStore(t *testing.T) *explorationgraph.Store {
 	t.Helper()
 	store := explorationgraph.NewMemoryStore()
-	_, err := store.CreateNode(context.Background(), revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0))
+	_, err := store.CreateNode(t.Context(), revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0))
 	require.NoError(t, err)
 	return store
 }
@@ -194,7 +196,7 @@ func TestPlanActions_GoalChangedDuringPlanningDiscardsTheBatch(t *testing.T) {
 	}}
 	a := &Agent{taskID: revisionTask, graph: store, planner: planner, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
 		onIdle: func(Idle) { t.Fatal("有新动作时不应收敛") }}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	require.NoError(t, a.planActions(ctx))
 
@@ -213,7 +215,7 @@ func TestPlanActions_GoalChangedBeforeConvergenceReplans(t *testing.T) {
 	var converged []explorationgraph.GoalBasis
 	a := &Agent{taskID: revisionTask, graph: store, planner: planner, eventBus: &fakeEventBus{}, logger: zerolog.Nop(),
 		onIdle: func(r Idle) { converged = append(converged, r.Basis) }}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	require.NoError(t, a.planActions(ctx))
 
@@ -226,7 +228,7 @@ func TestPlanActions_GoalChangedBeforeConvergenceReplans(t *testing.T) {
 // basisOf 读取任务当前的目标依据。
 func basisOf(t *testing.T, store *explorationgraph.Store) explorationgraph.GoalBasis {
 	t.Helper()
-	basis, err := store.GoalBasis(context.Background(), revisionTask)
+	basis, err := store.GoalBasis(t.Context(), revisionTask)
 	require.NoError(t, err)
 	return basis
 }
@@ -237,7 +239,7 @@ func basisOf(t *testing.T, store *explorationgraph.Store) explorationgraph.GoalB
 // 那正是请求要纠正的局面。不带图面的请求（目标调整）无条件有效。
 func TestLiveReplanReasons_DropsRequestsWhosePremiseChanged(t *testing.T) {
 	a, store := revisionAgent(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	basis := basisOf(t, store)
 	seen, err := store.Surface(ctx, revisionTask, basis)
 	require.NoError(t, err)

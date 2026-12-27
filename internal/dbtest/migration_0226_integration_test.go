@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0226 uint = 226
 // 迁移 0226：一个任务至多一个对话，由部分唯一索引保证。存量里同一任务若关联了多个对话，
 // 保留最近更新的那个（与此前按任务反查对话的取法一致），其余解除关联（对话本身保留）。
 func TestMigration0226_OneConversationPerTask(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0226)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

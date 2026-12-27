@@ -1,7 +1,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -40,7 +39,7 @@ func wrapUpFixture(t *testing.T) *Store {
 // 交代关闭；已结束的、用户指派的与经人审过的动作不动——人介入过的工作不由规划者单方面丢掉。
 func TestRevisePlan_WrapUpWithdrawsAndSettlesTogether(t *testing.T) {
 	store := wrapUpFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	report, err := store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store), WrapUp: true, WrapUpReason: "规划者收尾",
 		ClosedDirections: []DirectionClosing{closing("d1", DirectionMoot, "目标已有答案")},
@@ -69,7 +68,7 @@ func TestRevisePlan_WrapUpDiscardedWhenGoalChanged(t *testing.T) {
 	basis := basisOf(t, store)
 	rewriteGoal(t, store, "新目标")
 
-	_, err := store.RevisePlan(context.Background(), revTask, PlanRevision{Basis: basis, WrapUp: true, WrapUpReason: "收尾"})
+	_, err := store.RevisePlan(t.Context(), revTask, PlanRevision{Basis: basis, WrapUp: true, WrapUpReason: "收尾"})
 	require.ErrorIs(t, err, ErrGoalChanged)
 	assert.Equal(t, StateOpen, nodeState(t, store, "p-open"))
 }
@@ -77,7 +76,7 @@ func TestRevisePlan_WrapUpDiscardedWhenGoalChanged(t *testing.T) {
 // 收尾不能再立方向、排动作：那是继续探索。
 func TestRevisePlan_WrapUpCannotAddWork(t *testing.T) {
 	store := wrapUpFixture(t)
-	_, err := store.RevisePlan(context.Background(), revTask, PlanRevision{Basis: basisOf(t, store), WrapUp: true,
+	_, err := store.RevisePlan(t.Context(), revTask, PlanRevision{Basis: basisOf(t, store), WrapUp: true,
 		AddedActions: []ActionDraft{actionDraft("a1", nil)}})
 	require.Error(t, err)
 }
@@ -85,7 +84,7 @@ func TestRevisePlan_WrapUpCannotAddWork(t *testing.T) {
 // 已无必要的线索关闭只在收尾时成立。
 func TestRevisePlan_MootLeadIsWrapUpOnly(t *testing.T) {
 	store := wrapUpFixture(t)
-	report, err := store.RevisePlan(context.Background(), revTask, PlanRevision{Basis: basisOf(t, store),
+	report, err := store.RevisePlan(t.Context(), revTask, PlanRevision{Basis: basisOf(t, store),
 		ClosedLeads: []LeadClosing{{LeadID: "lead", Kind: ClosureMoot, Reason: "目标已有答案"}}})
 	require.NoError(t, err)
 	assert.Empty(t, report.ClosedLeads)
@@ -101,7 +100,7 @@ func TestStats_OutstandingCoversLeadsAndDirections(t *testing.T) {
 		Content: []byte(`{"statement":"还有一条路","category":"access"}`),
 		Lead:    &LeadSpec{Next: "走", Question: "通不通", Potential: "多一条主张"}})
 
-	st, err := store.Stats(context.Background(), revTask)
+	st, err := store.Stats(t.Context(), revTask)
 	require.NoError(t, err)
 	assert.Equal(t, 1, st.PendingLeads)
 	assert.Equal(t, 1, st.IdleDirections)
@@ -110,7 +109,7 @@ func TestStats_OutstandingCoversLeadsAndDirections(t *testing.T) {
 
 	awaiting := actionNode("waiting", SourcePlanner, StateAwaitingApproval)
 	seedNode(t, store, awaiting)
-	st, err = store.Stats(context.Background(), revTask)
+	st, err = store.Stats(t.Context(), revTask)
 	require.NoError(t, err)
 	assert.False(t, st.OnlyAwaitingApproval(), "还有线索与方向没交代时不停驻：那是规划者现在就能做的事")
 	assert.True(t, st.AwaitsPlanner())
@@ -127,7 +126,7 @@ func TestSettlement_CountsOutcomesAndListsOutstanding(t *testing.T) {
 	seedNode(t, store, Node{ID: "h2", Kind: core.KindObservation, SourceType: SourceExecutor, VerificationStatus: &verifying,
 		Content: []byte(`{"statement":"判定中","category":"hypothesis"}`)})
 
-	st, err := store.Settlement(context.Background(), revTask)
+	st, err := store.Settlement(t.Context(), revTask)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int{"exhausted": 1, "moot": 1}, st.ClosedDirections)
 	assert.Equal(t, []SettlementItem{{ID: "d-moot", Statement: "派生", Kind: "moot", Reason: "目标已有答案", Objection: "目标要查全"}}, st.Disputed,
@@ -138,4 +137,40 @@ func TestSettlement_CountsOutcomesAndListsOutstanding(t *testing.T) {
 	assert.Equal(t, []SettlementItem{{ID: "lead", Statement: "还有一条路"}}, st.Outstanding.Leads)
 	assert.Len(t, st.Outstanding.Actions, 4, "待执行、执行中与经人审过、用户指派的执行中动作")
 	assert.Equal(t, 7, st.Outstanding.Count())
+}
+
+// 结局判定的四个方法（Outstanding/Advancing/AwaitsPlanner/OnlyAwaitingApproval）是运行协调器
+// 裁定收敛与停驻的依据：表驱动钉住每个方法的正反两态与边界（等人批准的不算推进、还有线索或
+// 方向没交代时不停驻）。
+func TestStats_RulingPredicates(t *testing.T) {
+	base := TaskStats{}
+	cases := []struct {
+		name          string
+		st            TaskStats
+		adv           bool
+		awaitsPlanner bool
+		onlyApproval  bool
+		outstanding   string
+	}{
+		{"空图：无在途、不推进、不等人", base, false, false, false, ""},
+		{"有待执行动作：在推进，结算写动作", TaskStats{OpenActions: 1}, true, false, false, "在途、待执行或待批准的动作"},
+		{"执行中的动作：在推进", TaskStats{RunningActions: 2}, true, false, false, "在途、待执行或待批准的动作"},
+		{"待验证假设：在推进", TaskStats{PendingHypotheses: 1}, true, false, false, "待验证或待批准的假设"},
+		{"只有待批准的动作：不推进，停驻，结算写动作", TaskStats{AwaitingActions: 1}, false, false, true, "在途、待执行或待批准的动作"},
+		{"待批准动作 + 待验证假设：不停驻（假设还在复现门里推进）", TaskStats{AwaitingActions: 1, PendingHypotheses: 1}, true, false, false, "在途、待执行或待批准的动作"},
+		{"只有待批准的假设：停驻", TaskStats{AwaitingHypotheses: 3}, false, false, true, "待验证或待批准的假设"},
+		{"有待深挖线索且没人推进：等规划者", TaskStats{PendingLeads: 1}, false, true, false, "待深挖的线索"},
+		{"有线索但动作在推进：不等规划者", TaskStats{PendingLeads: 1, OpenActions: 1}, true, false, false, "在途、待执行或待批准的动作"},
+		{"只有空闲方向：等规划者", TaskStats{IdleDirections: 1}, false, true, false, "没有交代的方向"},
+		{"待批准 + 线索没交代：不停驻（那是规划者现在就能做的事）", TaskStats{AwaitingActions: 1, PendingLeads: 1}, false, true, false, "在途、待执行或待批准的动作"},
+		{"待批准 + 空闲方向没交代：不停驻", TaskStats{AwaitingHypotheses: 1, IdleDirections: 1}, false, true, false, "待验证或待批准的假设"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.adv, tc.st.Advancing())
+			assert.Equal(t, tc.awaitsPlanner, tc.st.AwaitsPlanner())
+			assert.Equal(t, tc.onlyApproval, tc.st.OnlyAwaitingApproval())
+			assert.Equal(t, tc.outstanding, tc.st.Outstanding())
+		})
+	}
 }

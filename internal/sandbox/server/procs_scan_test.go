@@ -57,3 +57,32 @@ func TestRelease_ReclaimsProcessesOfPreviousInstance(t *testing.T) {
 		t.Fatalf("新实例释放任务应结束上一实例启动的进程, got %+v", res)
 	}
 }
+
+// killLeftover 结束上一实例留下的残留服务进程组：先核验任务标识再动手——组号已被复用
+// （进程不属于这个任务）或 pid 非正时不动它。
+func TestKillLeftover_VerifiesTaskMarkerBeforeKill(t *testing.T) {
+	h := newHarness(t)
+	tp := newTaskProcesses()
+	owned := spawnEscaped(t, h, "task-a")
+	other := spawnEscaped(t, h, "task-b")
+
+	if tp.killLeftover("task-b", owned) {
+		t.Fatal("任务标识不符不应动手")
+	}
+	if !processAlive(owned) {
+		t.Fatal("标识不符的进程不应被结束")
+	}
+	if tp.killLeftover("task-a", 0) || tp.killLeftover("task-a", -1) {
+		t.Fatal("pid 非正不应动手")
+	}
+
+	if !tp.killLeftover("task-a", owned) {
+		t.Fatal("标识相符应结束残留进程组")
+	}
+	if !waitGone(t, owned) {
+		t.Fatal("残留进程应已结束")
+	}
+	if !processAlive(other) {
+		t.Fatal("别的任务的进程不应受影响")
+	}
+}

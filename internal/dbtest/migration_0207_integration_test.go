@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0207 uint = 207
 // 迁移 0207：浏览器流量的身份戳由「<任务ID>-<身份名>」改为身份名，与 agent 在工具里使用、
 // 按身份过滤流量时给出的名字一致。只改写带本任务前缀的浏览器流量；其余原样保留。
 func TestMigration0207_BrowserTrafficIdentityBecomesName(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0207)
 	assignment := SeedAssignment(t, pool)
 	var taskID, otherTask string

@@ -15,7 +15,7 @@ func TestReadThrough_L2IsScopedBySchemaVersion(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
-	ctx := context.Background()
+	ctx := t.Context()
 	read := func(c *Cache, src string) string {
 		t.Helper()
 		v, err := ReadThrough(ctx, c, "settingstore:override:g",

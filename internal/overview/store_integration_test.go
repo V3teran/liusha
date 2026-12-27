@@ -3,7 +3,6 @@
 package overview_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -19,7 +18,7 @@ import (
 func seedTask(t *testing.T, pool *pgxpool.Pool, host, status string, paused bool, createdAt time.Time, endedAt *time.Time) string {
 	t.Helper()
 	var id string
-	err := pool.QueryRow(context.Background(), `
+	err := pool.QueryRow(t.Context(), `
 		WITH a AS (INSERT INTO assignment (id, source, title) VALUES (gen_random_uuid(), 'direct', 'itest') RETURNING id)
 		INSERT INTO task (id, assignment_id, goal, target_host, sandbox, status, paused, created_at, ended_at, ending)
 		SELECT gen_random_uuid(), a.id, 'itest', $1, 'main', $2, $3, $4, $5,
@@ -31,7 +30,7 @@ func seedTask(t *testing.T, pool *pgxpool.Pool, host, status string, paused bool
 
 func seedFinding(t *testing.T, pool *pgxpool.Pool, taskID, class, severity, status string, createdAt time.Time) {
 	t.Helper()
-	_, err := pool.Exec(context.Background(),
+	_, err := pool.Exec(t.Context(),
 		`INSERT INTO finding (task_id, class, severity, status, host, summary, created_at) VALUES ($1, $2, $3, $4, 'h', 's', $5)`,
 		taskID, class, severity, status, createdAt)
 	require.NoError(t, err)
@@ -39,7 +38,7 @@ func seedFinding(t *testing.T, pool *pgxpool.Pool, taskID, class, severity, stat
 
 func seedCall(t *testing.T, pool *pgxpool.Pool, in, out, cached int, errMsg string, createdAt time.Time) {
 	t.Helper()
-	_, err := pool.Exec(context.Background(), `
+	_, err := pool.Exec(t.Context(), `
 		INSERT INTO llm_invocation (provider, model, in_tokens, out_tokens, cached_tokens, error_message, created_at)
 		VALUES ('p', 'm', $1, $2, $3, $4, $5)`, in, out, cached, errMsg, createdAt)
 	require.NoError(t, err)
@@ -48,7 +47,7 @@ func seedCall(t *testing.T, pool *pgxpool.Pool, in, out, cached int, errMsg stri
 // TestSnapshot_CountsWindowAndTimezone 锁定快照口径：进行中分运行 / 暂停（结束的任务不计）；
 // 待处理只计 open；按天序列按查看者时区切分并补齐空日；类型统计覆盖全部发现；24 小时消耗与错误数；目标按待处理由重到轻排。
 func TestSnapshot_CountsWindowAndTimezone(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	store := overview.NewStore(pool)
 
@@ -120,7 +119,7 @@ func TestSnapshot_CountsWindowAndTimezone(t *testing.T) {
 // TestSnapshot_Empty 锁定空库：计数为零、按天序列补齐、目标为空数组（不是 null）。
 func TestSnapshot_Empty(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
-	snap, err := overview.NewStore(pool).Snapshot(context.Background(), overview.Query{Days: overview.DefaultWindowDays, Now: time.Now(), Location: time.UTC})
+	snap, err := overview.NewStore(pool).Snapshot(t.Context(), overview.Query{Days: overview.DefaultWindowDays, Now: time.Now(), Location: time.UTC})
 	require.NoError(t, err)
 	assert.Equal(t, overview.Tasks{}, snap.Tasks)
 	assert.Len(t, snap.Findings.Daily, overview.DefaultWindowDays)
@@ -134,9 +133,6 @@ func TestSnapshot_Empty(t *testing.T) {
 // TestSnapshot_WindowDays 锁定时间窗参数化：7 天与 30 天窗口的序列长度、起点与起点日期
 // 都随天数走（界面在 7 / 14 / 30 天间切换的数据面）。
 func TestSnapshot_WindowDays(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 	pool := dbtest.NewPgPool(t)
 	store := overview.NewStore(pool)
 	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
@@ -146,7 +142,7 @@ func TestSnapshot_WindowDays(t *testing.T) {
 	}
 
 	for _, days := range []int{7, 14, 30} {
-		snap, err := store.Snapshot(context.Background(), overview.Query{Days: days, Now: now, Location: shanghai})
+		snap, err := store.Snapshot(t.Context(), overview.Query{Days: days, Now: now, Location: shanghai})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/stretchr/testify/require"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -90,7 +91,7 @@ func (f *fakeDeps) Publish(_ context.Context, _ string, _ []byte) error {
 // 随消息记下。
 func TestAnswerCarriesConversationAndRecordsModel(t *testing.T) {
 	d := &fakeDeps{genReply: "好。", provider: "row-1", model: "m-1"}
-	if err := New(d, Scene{}).Answer(context.Background(), "conv9", 3, "在吗"); err != nil {
+	if err := New(d, Scene{}).Answer(t.Context(), "conv9", 3, "在吗"); err != nil {
 		t.Fatal(err)
 	}
 	if d.sawStreamConv != "conv9" {
@@ -105,7 +106,7 @@ func TestAnswer(t *testing.T) {
 	d := &fakeDeps{genReply: "你好，想测哪个目标？直接描述即可开始。"}
 	svc := New(d, Scene{})
 
-	err := svc.Answer(context.Background(), "conv1", 7, "在吗")
+	err := svc.Answer(t.Context(), "conv1", 7, "在吗")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestAnswer_OversizedMessageClamped(t *testing.T) {
 	huge := strings.Repeat("贴", 40000) // 40k runes > 32k 上限
 	d := &fakeDeps{genReply: "收到"}
 	svc := New(d, Scene{})
-	if err := svc.Answer(context.Background(), "conv1", 3, huge); err != nil {
+	if err := svc.Answer(t.Context(), "conv1", 3, huge); err != nil {
 		t.Fatal(err)
 	}
 	last := d.sawMsgs[len(d.sawMsgs)-1]
@@ -158,7 +159,7 @@ func TestAnswer_HistoryInjected(t *testing.T) {
 		},
 	}
 	svc := New(d, Scene{})
-	if err := svc.Answer(context.Background(), "conv1", 9, "换 8443 再试"); err != nil {
+	if err := svc.Answer(t.Context(), "conv1", 9, "换 8443 再试"); err != nil {
 		t.Fatal(err)
 	}
 	// system + 4 条上文 + 当前消息
@@ -176,7 +177,7 @@ func TestAnswer_HistoryInjected(t *testing.T) {
 func TestAnswer_HistoryCutAtCurrentSeq(t *testing.T) {
 	d := &fakeDeps{genReply: "看过了"}
 	svc := New(d, Scene{})
-	if err := svc.Answer(context.Background(), "conv1", 42, "看看附件\n\n【附件 a.txt】\n内容"); err != nil {
+	if err := svc.Answer(t.Context(), "conv1", 42, "看看附件\n\n【附件 a.txt】\n内容"); err != nil {
 		t.Fatal(err)
 	}
 	if d.sawBefore != 42 {
@@ -281,7 +282,7 @@ func TestNoRecordNoBlock(t *testing.T) {
 func TestRecordReadFailureFailsAnswer(t *testing.T) {
 	d := &fakeDeps{genReply: "不该到这里", recordErr: errors.New("库不可用")}
 	err := New(d, Scene{}).Answer(t.Context(), "c1", 5, "总结一下")
-	assert.ErrorContains(t, err, "读公开记录")
+	require.ErrorContains(t, err, "读公开记录")
 	assert.Empty(t, d.sawMsgs, "读不到记录就不该发起生成")
 }
 
@@ -314,7 +315,7 @@ func TestAnswerTask(t *testing.T) {
 		genReply: "那个 SQLi 在登录框，参数 user 未过滤。",
 	}
 	svc := New(d, Scene{})
-	err := svc.AnswerTask(context.Background(), "conv1", "scan1", 12, "解释下那个 SQLi")
+	err := svc.AnswerTask(t.Context(), "conv1", "scan1", 12, "解释下那个 SQLi")
 	if err != nil {
 		t.Fatal(err)
 	}

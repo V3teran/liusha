@@ -39,7 +39,7 @@ func TestSubmitInternal_Backpressure(t *testing.T) {
 // （handler 回 503，沙盒知道没收下）。
 func TestSubmitInternal_RejectedAfterDrainStops(t *testing.T) {
 	tr := &Traffic{internalCh: make(chan *proxy.TrafficSnapshot, 4)}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { tr.drainInternal(ctx); close(done) }()
 	cancel()

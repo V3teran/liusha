@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -51,7 +50,7 @@ func fakeAPI(t *testing.T, run *fakeRun) taskAPI {
 func TestTaskAPI_ObservesTaskThroughPublicAPI(t *testing.T) {
 	beat := time.Now().Truncate(time.Second)
 	api := fakeAPI(t, &fakeRun{live: true, beat: beat})
-	ctx := context.Background()
+	ctx := t.Context()
 
 	status, err := api.Status(ctx, "t1")
 	if err != nil || status != "aborted" {
@@ -74,7 +73,7 @@ func TestTaskAPI_ObservesTaskThroughPublicAPI(t *testing.T) {
 // 停滞只认当前 run 的存活心跳：心跳超过窗口没有续约才算停摆；没有存活的 run、读取失败都不判
 // （宁可多等，不误判停滞）。
 func TestRunIdle_OnlyWhenHeartbeatStops(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	logger := zerolog.Nop()
 	run := &fakeRun{live: true, beat: time.Now()}
 	api := fakeAPI(t, run)
@@ -99,7 +98,7 @@ func TestRunIdle_OnlyWhenHeartbeatStops(t *testing.T) {
 // 停止接口同步写任务终态，runner 之后才察觉、退出这轮 run：只看任务状态，停机链路卡住
 // （run 一直在跑）也会被当成「收得住」。验收要等到任务落终态且没有存活的 run。
 func TestAwaitStopped_RequiresRunToExit(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	logger := zerolog.Nop()
 	run := &fakeRun{live: true, beat: time.Now()}
 	api := fakeAPI(t, run)

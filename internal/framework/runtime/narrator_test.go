@@ -77,7 +77,7 @@ func TestRun_NarratesEachStepBeforeItsTools(t *testing.T) {
 	cfg.LLMProvider = provider
 	cfg.Narrator = narrator
 
-	result, err := rt.Run(context.Background(), cfg)
+	result, err := rt.Run(t.Context(), cfg)
 	require.NoError(t, err)
 	assert.Equal(t, "结论", result.FinalAnswer)
 
@@ -91,5 +91,5 @@ func TestRun_NarratesEachStepBeforeItsTools(t *testing.T) {
 
 // 不在任何一步里时没有步标识。
 func TestStepID_EmptyOutsideAStep(t *testing.T) {
-	assert.Empty(t, StepID(context.Background()))
+	assert.Empty(t, StepID(t.Context()))
 }

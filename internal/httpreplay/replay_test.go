@@ -1,7 +1,6 @@
 package httpreplay
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -34,7 +33,7 @@ func TestReplay_TransportFailureIsMarked(t *testing.T) {
 
 	for name, u := range map[string]string{"EOF": hang.URL + "/search?q=x", "refused": refused} {
 		t.Run(name, func(t *testing.T) {
-			_, err := Replay(context.Background(), directClient, Source{Method: "GET", URL: u, Headers: json.RawMessage(`{}`)})
+			_, err := Replay(t.Context(), directClient, Source{Method: "GET", URL: u, Headers: json.RawMessage(`{}`)})
 			if !errors.Is(err, ErrTransport) {
 				t.Fatalf("传输失败应带 ErrTransport，得 %v", err)
 			}
@@ -44,7 +43,7 @@ func TestReplay_TransportFailureIsMarked(t *testing.T) {
 
 // TestReplay_MalformedSourceIsNotTransport：请求本身构造不出来是确定性缺陷，不是传输失败。
 func TestReplay_MalformedSourceIsNotTransport(t *testing.T) {
-	_, err := Replay(context.Background(), directClient, Source{Method: "GET", URL: "http://127.0.0.1/", Headers: json.RawMessage(`[1,2]`)})
+	_, err := Replay(t.Context(), directClient, Source{Method: "GET", URL: "http://127.0.0.1/", Headers: json.RawMessage(`[1,2]`)})
 	if err == nil || errors.Is(err, ErrTransport) {
 		t.Fatalf("headers 非法应报错且不标传输失败，得 %v", err)
 	}
@@ -64,7 +63,7 @@ func TestReplay_DoesNotFollowRedirects(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	res, err := Replay(context.Background(), directClient, Source{Method: "GET", URL: srv.URL + "/start"})
+	res, err := Replay(t.Context(), directClient, Source{Method: "GET", URL: srv.URL + "/start"})
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
@@ -89,7 +88,7 @@ func TestReplay_BodyReadFailureIsTransport(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := Replay(context.Background(), directClient, Source{Method: "GET", URL: srv.URL + "/"})
+	_, err := Replay(t.Context(), directClient, Source{Method: "GET", URL: srv.URL + "/"})
 	if !errors.Is(err, ErrTransport) {
 		t.Fatalf("响应体读取失败应带 ErrTransport，得 %v", err)
 	}
@@ -106,7 +105,7 @@ func TestReplay_MarksTruncatedBody(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	res, err := Replay(context.Background(), directClient, Source{Method: "GET", URL: srv.URL + "/"})
+	res, err := Replay(t.Context(), directClient, Source{Method: "GET", URL: srv.URL + "/"})
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
@@ -117,7 +116,7 @@ func TestReplay_MarksTruncatedBody(t *testing.T) {
 
 // TestReplay_NoClientIsAnError：没给客户端是装配错误，不发请求。
 func TestReplay_NoClientIsAnError(t *testing.T) {
-	if _, err := Replay(context.Background(), nil, Source{Method: "GET", URL: "http://127.0.0.1/"}); err == nil {
+	if _, err := Replay(t.Context(), nil, Source{Method: "GET", URL: "http://127.0.0.1/"}); err == nil {
 		t.Fatal("没有客户端应报错")
 	}
 }

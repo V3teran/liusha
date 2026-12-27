@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -32,7 +31,7 @@ func TestRun_UsageAccumulatesAcrossIterations(t *testing.T) {
 		t.Fatalf("注册工具: %v", err)
 	}
 
-	result, err := rt.Run(context.Background(), &ReActConfig{
+	result, err := rt.Run(t.Context(), &ReActConfig{
 		LLMProvider:   provider,
 		MaxIterations: 5,
 		Objective:     "hi",

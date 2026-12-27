@@ -132,7 +132,7 @@ func diagnose(t *testing.T, spec httpapi.ProviderProbeSpec) httpapi.Diagnosis {
 	if spec.APIKey == "" && spec.Code == "" {
 		spec.APIKey = key
 	}
-	res, err := New(nil, nil).Diagnose(context.Background(), spec)
+	res, err := New(nil, nil).Diagnose(t.Context(), spec)
 	if err != nil {
 		t.Fatalf("diagnose: %v", err)
 	}
@@ -144,7 +144,7 @@ func listModels(t *testing.T, spec httpapi.ProviderProbeSpec) httpapi.ModelList 
 	if spec.APIKey == "" && spec.Code == "" {
 		spec.APIKey = key
 	}
-	res, err := New(nil, nil).ListModels(context.Background(), spec)
+	res, err := New(nil, nil).ListModels(t.Context(), spec)
 	if err != nil {
 		t.Fatalf("list models: %v", err)
 	}
@@ -298,13 +298,13 @@ func TestDiagnose_ModelFailure(t *testing.T) {
 func TestResolveKey_ClassifiesMissingSources(t *testing.T) {
 	const base = "https://api.example.com/v1"
 	p := New(fakeStore{"no-key": {Code: "no-key", BaseURL: base}}, nil)
-	if _, err := p.resolveKey(context.Background(), httpapi.ProviderProbeSpec{Code: "ghost", BaseURL: base}); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := p.resolveKey(t.Context(), httpapi.ProviderProbeSpec{Code: "ghost", BaseURL: base}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("已存 provider 不存在应透传 ErrNoRows（HTTP 404），got %v", err)
 	}
-	if _, err := p.resolveKey(context.Background(), httpapi.ProviderProbeSpec{Code: "no-key", BaseURL: base}); !errors.Is(err, fwllm.ErrNotConfigured) {
+	if _, err := p.resolveKey(t.Context(), httpapi.ProviderProbeSpec{Code: "no-key", BaseURL: base}); !errors.Is(err, fwllm.ErrNotConfigured) {
 		t.Fatalf("取不到密钥应是 ErrNotConfigured（HTTP 400），got %v", err)
 	}
-	if _, err := p.ListModels(context.Background(), httpapi.ProviderProbeSpec{Type: llmconfig.ProviderTypeOpenAIChatCompletions, BaseURL: base, Code: "ghost"}); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := p.ListModels(t.Context(), httpapi.ProviderProbeSpec{Type: llmconfig.ProviderTypeOpenAIChatCompletions, BaseURL: base, Code: "ghost"}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("拉取模型列表同样按密钥来源报错，got %v", err)
 	}
 }
@@ -328,7 +328,7 @@ func TestResolveKey_StoredKeyStaysWithStoredOrigin(t *testing.T) {
 	p := New(fakeStore{"p": {
 		Code: "p", Type: llmconfig.ProviderTypeOpenAIChatCompletions, BaseURL: homeBase + "/v1", EncryptedAPIKey: []byte("sealed"),
 	}}, dec)
-	ctx := context.Background()
+	ctx := t.Context()
 	spec := func(base, apiKey string) httpapi.ProviderProbeSpec {
 		return httpapi.ProviderProbeSpec{
 			Code: "p", Type: llmconfig.ProviderTypeOpenAIChatCompletions, BaseURL: base, DefaultModel: "m", APIKey: apiKey,

@@ -17,7 +17,7 @@ func TestStart(t *testing.T) {
 
 	t.Run("回收容器尚未运行时重试", func(t *testing.T) {
 		calls := 0
-		_, err := Start(context.Background(), func(context.Context) (testcontainers.Container, error) {
+		_, err := Start(t.Context(), func(context.Context) (testcontainers.Container, error) {
 			calls++
 			if calls < 3 {
 				return nil, reaperRace
@@ -32,7 +32,7 @@ func TestStart(t *testing.T) {
 	t.Run("其它错误不重试", func(t *testing.T) {
 		calls := 0
 		other := errors.New("pull image: no space left on device")
-		_, err := Start(context.Background(), func(context.Context) (testcontainers.Container, error) {
+		_, err := Start(t.Context(), func(context.Context) (testcontainers.Container, error) {
 			calls++
 			return nil, other
 		})
@@ -43,7 +43,7 @@ func TestStart(t *testing.T) {
 
 	t.Run("重试有上限", func(t *testing.T) {
 		calls := 0
-		_, err := Start(context.Background(), func(context.Context) (testcontainers.Container, error) {
+		_, err := Start(t.Context(), func(context.Context) (testcontainers.Container, error) {
 			calls++
 			return nil, reaperRace
 		})

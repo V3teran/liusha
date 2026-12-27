@@ -23,7 +23,7 @@ import (
 // 一个坐实结果一条漏洞、交付按结果节点幂等、处置流转、按 task/host 读取。
 
 func TestFinding_SaveIdempotentPerResult(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	pool := dbtest.NewPgPool(t)
 	store := finding.NewStore(pool)
 	const taskID = "11111111-2222-3333-4444-555555555555"
@@ -106,7 +106,7 @@ func TestFinding_SaveIdempotentPerResult(t *testing.T) {
 // TestListAll_CountAll 锁定全局台账的列表 / 计数 / 过滤路径（SQL 引用不存在的列时
 // GET /findings 会 100% 运行时报错）。
 func TestListAll_CountAll(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	pool := dbtest.NewPgPool(t)
 	store := finding.NewStore(pool)
 	assignmentID := dbtest.SeedAssignment(t, pool)
@@ -166,7 +166,7 @@ func mapKeys(m map[string]bool) []string {
 func seedTask(t *testing.T, pool *pgxpool.Pool, assignmentID string) string {
 	t.Helper()
 	var id string
-	err := pool.QueryRow(context.Background(),
+	err := pool.QueryRow(t.Context(),
 		`INSERT INTO task (assignment_id, goal, sandbox) VALUES ($1, 'test', 'main') RETURNING id`,
 		assignmentID).Scan(&id)
 	require.NoError(t, err)
@@ -175,7 +175,7 @@ func seedTask(t *testing.T, pool *pgxpool.Pool, assignmentID string) string {
 
 // 按任务筛选：任务详情与对话跳到「这个任务的漏洞」，列表、计数、统计同一口径。
 func TestLedger_FilterByTask(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	pool := dbtest.NewPgPool(t)
 	store := finding.NewStore(pool)
 	assignmentID := dbtest.SeedAssignment(t, pool)
@@ -203,7 +203,7 @@ func TestLedger_FilterByTask(t *testing.T) {
 // 按对话筛选：从对话跳到「这个对话的漏洞」——服务端直接按对话过滤（一个任务至多一个对话），
 // 列表、计数、统计同一口径；任务分面不受它限制（选别的任务时仍可选）。
 func TestLedger_FilterByConversation(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	pool := dbtest.NewPgPool(t)
 	store := finding.NewStore(pool)
 	assignmentID := dbtest.SeedAssignment(t, pool)
@@ -236,7 +236,7 @@ func TestLedger_FilterByConversation(t *testing.T) {
 // 单条台账行：漏洞详情按 ID 打开（不在当前页、刷新、后退回来时用），与列表行同形状；
 // 不存在包裹 pgx.ErrNoRows。
 func TestLedger_GetRow(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	pool := dbtest.NewPgPool(t)
 	store := finding.NewStore(pool)
 	taskID := seedTask(t, pool, dbtest.SeedAssignment(t, pool))
@@ -258,7 +258,7 @@ func TestLedger_GetRow(t *testing.T) {
 // 任务分面：只列有漏洞的任务（带目标与漏洞数），按最近一次发现倒序；其它筛选照常生效，
 // 任务筛选不作用于自身（选中一个任务时仍能看到其余可选任务）。
 func TestLedger_TaskFacets(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	pool := dbtest.NewPgPool(t)
 	store := finding.NewStore(pool)
 	assignmentID := dbtest.SeedAssignment(t, pool)
@@ -292,7 +292,7 @@ func TestLedger_TaskFacets(t *testing.T) {
 // 台账关键词搜索在后端执行，覆盖全部页：匹配漏洞摘要、主机、路径与所属任务的目标；
 // 搜索词按字面匹配。任务选项可按目标搜索并限量，超出时报告还有更多。
 func TestLedger_SearchAndFacetSearch(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	pool := dbtest.NewPgPool(t)
 	store := finding.NewStore(pool)
 	assignmentID := dbtest.SeedAssignment(t, pool)
@@ -337,7 +337,7 @@ func TestLedger_SearchAndFacetSearch(t *testing.T) {
 // 同一接口上坐实的不同主张各是一条漏洞：此前去重键退化成「主机 + 路径 + 方法」，先交付的
 // 低危主张（缺少 CSP 响应头）吞掉了之后坐实的高危主张（反射型 XSS），后者从台账里消失。
 func TestFinding_DistinctResultsOnSameEndpointAreKept(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	pool := dbtest.NewPgPool(t)
 	store := finding.NewStore(pool)
 	taskID := seedTask(t, pool, dbtest.SeedAssignment(t, pool))
@@ -359,7 +359,7 @@ func TestFinding_DistinctResultsOnSameEndpointAreKept(t *testing.T) {
 func seedResult(t *testing.T, pool *pgxpool.Pool, taskID string) string {
 	t.Helper()
 	var id string
-	err := pool.QueryRow(context.Background(),
+	err := pool.QueryRow(t.Context(),
 		`INSERT INTO exploration_node (id, task_id, kind, content) VALUES (gen_random_uuid(), $1, 'result', '{}') RETURNING id::text`,
 		taskID).Scan(&id)
 	require.NoError(t, err)
@@ -371,7 +371,7 @@ func TestFinding_CheckConstraintsMatchVocabulary(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	listed := func(name string) []string {
 		var def string
-		require.NoError(t, pool.QueryRow(context.Background(),
+		require.NoError(t, pool.QueryRow(t.Context(),
 			`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = $1`, name).Scan(&def))
 		var out []string
 		for _, m := range regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(def, -1) {
@@ -394,7 +394,7 @@ func TestFinding_CheckConstraintsMatchVocabulary(t *testing.T) {
 // 坐实了的主张必须存得下：主机定位不到时如实留空，陈述不限长度与换行、一字不差地读回。
 // 此前「不超过 500 字」「主机必填」让这样的坐实结果永远交付不进台账。
 func TestFinding_HostOptionalAndSummaryVerbatim(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	pool := dbtest.NewPgPool(t)
 	store := finding.NewStore(pool)
 	const taskID = "22222222-2222-3333-4444-555555555555"
@@ -434,7 +434,7 @@ func TestFinding_HostOptionalAndSummaryVerbatim(t *testing.T) {
 // 台账统计按严重度词表的五档计数，各档之和等于同筛选口径的总数——漏掉「信息」档时，列表里有
 // 信息档的记录，页首的分档统计却是零。
 func TestLedger_StatCoversEverySeverity(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	pool := dbtest.NewPgPool(t)
 	store := finding.NewStore(pool)
 	tk := seedTask(t, pool, dbtest.SeedAssignment(t, pool))

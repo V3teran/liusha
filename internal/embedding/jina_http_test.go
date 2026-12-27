@@ -1,7 +1,6 @@
 package embedding
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -39,7 +38,7 @@ func item(index int, v float32) string {
 // 数量与维度都对得上，语义召回却已失真。
 func TestEmbedPassage_OrdersByIndex(t *testing.T) {
 	c := embedServer(t, "["+item(1, 11)+","+item(0, 10)+"]")
-	got, err := c.EmbedPassage(context.Background(), []string{"a", "b"})
+	got, err := c.EmbedPassage(t.Context(), []string{"a", "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +54,7 @@ func TestEmbedPassage_RejectsBadIndexes(t *testing.T) {
 		"越界": "[" + item(0, 10) + "," + item(2, 11) + "]",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := embedServer(t, data).EmbedPassage(context.Background(), []string{"a", "b"}); err == nil {
+			if _, err := embedServer(t, data).EmbedPassage(t.Context(), []string{"a", "b"}); err == nil {
 				t.Fatal("应报错")
 			}
 		})
@@ -65,7 +64,7 @@ func TestEmbedPassage_RejectsBadIndexes(t *testing.T) {
 // 没给 index 的实现按响应顺序（唯一可用的对应关系）。
 func TestEmbedPassage_NoIndexKeepsOrder(t *testing.T) {
 	data := fmt.Sprintf(`[{"embedding":%s},{"embedding":%s}]`, mustJSON(vec(10)), mustJSON(vec(11)))
-	got, err := embedServer(t, data).EmbedPassage(context.Background(), []string{"a", "b"})
+	got, err := embedServer(t, data).EmbedPassage(t.Context(), []string{"a", "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +96,7 @@ func TestPost_DoesNotFollowCrossOriginRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.EmbedQuery(context.Background(), "知识正文")
+	_, err = c.EmbedQuery(t.Context(), "知识正文")
 	if reached {
 		t.Fatal("跨源跳转不应跟随")
 	}

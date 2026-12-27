@@ -84,7 +84,7 @@ func TestPlanTools_NoSnapshotWithoutSuccessfulHits(t *testing.T) {
 			e := NewEngine(nil, zerolog.Nop()).WithExtraTools([]registry.Tool{stub})
 			out, err := e.planTools(nil, []string{"corpus_search"}, 0)[0].Execute(t.Context(), json.RawMessage(`{"query":"年报"}`))
 			assert.Equal(t, tc.result, out)
-			assert.ErrorIs(t, err, tc.err)
+			require.ErrorIs(t, err, tc.err)
 			assert.Empty(t, e.knowledgeSnapshots)
 		})
 	}
@@ -153,7 +153,7 @@ func TestRecordAdoptions_OnlyForLandedActions(t *testing.T) {
 		return nil
 	}}
 
-	a.recordAdoptions(context.Background(), []string{"a1", "a2"}, []Adoption{
+	a.recordAdoptions(t.Context(), []string{"a1", "a2"}, []Adoption{
 		{ActionID: "a1", EntryCode: "K12", Snapshot: version},
 		{ActionID: "a2", EntryCode: "K3"},
 		{ActionID: "a3", EntryCode: "K12"},
@@ -166,12 +166,12 @@ func TestRecordAdoptions_OnlyForLandedActions(t *testing.T) {
 	// 一条记不上，其余照记
 	recorded = nil
 	failing = true
-	a.recordAdoptions(context.Background(), []string{"a1", "a2"}, []Adoption{{ActionID: "a1", EntryCode: "K12"}, {ActionID: "a2", EntryCode: "K3"}})
+	a.recordAdoptions(t.Context(), []string{"a1", "a2"}, []Adoption{{ActionID: "a1", EntryCode: "K12"}, {ActionID: "a2", EntryCode: "K3"}})
 	assert.Len(t, recorded, 2)
 
 	// 没有装配知识库：不记
 	recorded = nil
-	(&Agent{taskID: "task-1", logger: zerolog.Nop()}).recordAdoptions(context.Background(), []string{"a1"}, []Adoption{{ActionID: "a1", EntryCode: "K12"}})
+	(&Agent{taskID: "task-1", logger: zerolog.Nop()}).recordAdoptions(t.Context(), []string{"a1"}, []Adoption{{ActionID: "a1", EntryCode: "K12"}})
 	assert.Empty(t, recorded)
 }
 

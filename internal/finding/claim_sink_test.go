@@ -33,7 +33,7 @@ func TestClaimSink_ObserverReceivesSavedFinding(t *testing.T) {
 		got = f
 	})
 
-	err := sink.Record(context.Background(), evaluator.ConfirmedClaim{
+	err := sink.Record(t.Context(), evaluator.ConfirmedClaim{
 		TaskID:       "t-1",
 		Statement:    "反射型 XSS：search 参数未过滤",
 		Priority:     "high",
@@ -62,7 +62,7 @@ func TestClaimSink_ObserverReceivesSavedFinding(t *testing.T) {
 func TestClaimSink_NoObserver(t *testing.T) {
 	store := &fakeFindingStore{}
 	sink := NewClaimSink(store, "run-1")
-	if err := sink.Record(context.Background(), evaluator.ConfirmedClaim{TaskID: "t-1", Statement: "s"}); err != nil {
+	if err := sink.Record(t.Context(), evaluator.ConfirmedClaim{TaskID: "t-1", Statement: "s"}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	if len(store.saved) != 1 {
@@ -83,7 +83,7 @@ func TestClaimSink_TaskHostFallback(t *testing.T) {
 		},
 	)
 	claim := evaluator.ConfirmedClaim{TaskID: "task-1", ResultNodeID: "n-1", Statement: "坐实"}
-	if err := sink.Record(context.Background(), claim); err != nil {
+	if err := sink.Record(t.Context(), claim); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	if len(store.saved) != 1 || store.saved[0].Host != "203.0.113.40:34280" {
@@ -99,7 +99,7 @@ func TestClaimSink_TaskHostLookupFailureDefersDelivery(t *testing.T) {
 		func(_ context.Context, _ string) (string, error) { return "", errLookup },
 	)
 	claim := evaluator.ConfirmedClaim{TaskID: "task-1", ResultNodeID: "n-1", Statement: "坐实"}
-	err := sink.Record(context.Background(), claim)
+	err := sink.Record(t.Context(), claim)
 	if err == nil || !strings.Contains(err.Error(), "读取任务目标主机") || !errors.Is(err, errLookup) {
 		t.Fatalf("应交还读取失败的原因, got %v", err)
 	}
@@ -122,7 +122,7 @@ func TestClaimSink_DeliversWhenNoHostIsKnown(t *testing.T) {
 			if fallback != nil {
 				sink = sink.WithTaskHostFallback(fallback)
 			}
-			if err := sink.Record(context.Background(), evaluator.ConfirmedClaim{
+			if err := sink.Record(t.Context(), evaluator.ConfirmedClaim{
 				TaskID: "task-1", ResultNodeID: "n-1", Statement: "SSH 可用弱口令登录",
 			}); err != nil {
 				t.Fatalf("Record: %v", err)
@@ -145,7 +145,7 @@ func TestClaimSink_HostFromEvidenceBeforeFallback(t *testing.T) {
 		TaskID: "task-1", ResultNodeID: "n-1", Statement: "坐实",
 		Evidence: json.RawMessage(`{"url":"http://10.0.0.5:8080/login"}`),
 	}
-	if err := sink.Record(context.Background(), claim); err != nil {
+	if err := sink.Record(t.Context(), claim); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	if called || store.saved[0].Host != "10.0.0.5:8080" {
@@ -161,7 +161,7 @@ func TestClaimSink_StatementDeliveredVerbatim(t *testing.T) {
 	if len([]rune(long)) <= 500 {
 		t.Fatalf("测试陈述应超过 500 字, got %d", len([]rune(long)))
 	}
-	if err := NewClaimSink(store, "run-1").Record(context.Background(), evaluator.ConfirmedClaim{
+	if err := NewClaimSink(store, "run-1").Record(t.Context(), evaluator.ConfirmedClaim{
 		TaskID: "task-1", ResultNodeID: "n-1", Statement: long,
 	}); err != nil {
 		t.Fatalf("Record: %v", err)
@@ -176,7 +176,7 @@ func TestClaimSink_StatementDeliveredVerbatim(t *testing.T) {
 func TestClaimSink_SeverityNormalized(t *testing.T) {
 	for in, want := range map[string]string{"critical": "critical", " HIGH ": "high", "info": "info", "": "medium", "P1": "medium"} {
 		store := &fakeFindingStore{}
-		if err := NewClaimSink(store, "run-1").Record(context.Background(), evaluator.ConfirmedClaim{
+		if err := NewClaimSink(store, "run-1").Record(t.Context(), evaluator.ConfirmedClaim{
 			TaskID: "task-1", ResultNodeID: "n-1", Statement: "坐实", Priority: in,
 		}); err != nil {
 			t.Fatalf("Record(%q): %v", in, err)

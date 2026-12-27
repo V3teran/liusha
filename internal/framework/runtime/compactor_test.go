@@ -89,7 +89,7 @@ func TestContextCompactor_UnderBudgetPassthrough(t *testing.T) {
 	comp := NewContextCompactor(1<<20, "planner", nil, testDistillTimeout)
 	msgs := toolPairHistory(3)
 
-	out, err := comp.Modify(context.Background(), msgs)
+	out, err := comp.Modify(t.Context(), msgs)
 	require.NoError(t, err)
 	assert.Len(t, out, len(msgs))
 }
@@ -100,7 +100,7 @@ func TestContextCompactor_NeverSplitsToolGroup(t *testing.T) {
 	summaryCache = newSummaryLRU(128)
 	comp := NewContextCompactor(24, "planner", nil, testDistillTimeout) // 尾部预算 12：朴素回退切点会落在组内
 
-	out, err := comp.Modify(context.Background(), toolPairHistory(4))
+	out, err := comp.Modify(t.Context(), toolPairHistory(4))
 	require.NoError(t, err)
 
 	assert.Equal(t, llm.RoleSystem, out[0].Role, "system 消息必须保留在最前")
@@ -119,7 +119,7 @@ func TestContextCompactor_DistillsEvictedPrefix(t *testing.T) {
 	}{{out: "进展：完成了 3 组工具调用", err: nil}}}
 	comp := NewContextCompactor(24, "executor", d, testDistillTimeout)
 
-	out, err := comp.Modify(context.Background(), toolPairHistory(4))
+	out, err := comp.Modify(t.Context(), toolPairHistory(4))
 	require.NoError(t, err)
 
 	require.Equal(t, 1, d.calls)
@@ -139,7 +139,7 @@ func TestContextCompactor_DistillFailureFallsBack(t *testing.T) {
 	}{{out: "", err: errors.New("provider 不可用")}}}
 	comp := NewContextCompactor(24, "executor", d, testDistillTimeout)
 
-	out, err := comp.Modify(context.Background(), toolPairHistory(4))
+	out, err := comp.Modify(t.Context(), toolPairHistory(4))
 	require.NoError(t, err, "蒸馏失败绝不能弄死压缩")
 	assert.Equal(t, truncationNotice, out[1].Content)
 }
@@ -159,7 +159,7 @@ func TestContextCompactor_FoldsPriorSummary(t *testing.T) {
 		mkMsg(llm.RoleUser, SummaryPrefix+"\n上一轮的旧纪要"),
 	}, toolPairHistory(4)[1:]...)
 
-	out, err := comp.Modify(context.Background(), msgs)
+	out, err := comp.Modify(t.Context(), msgs)
 	require.NoError(t, err)
 	require.Equal(t, 1, d.calls)
 	assert.Equal(t, "上一轮的旧纪要", d.priores[0], "旧纪要必须折叠传给蒸馏器")
@@ -176,9 +176,9 @@ func TestContextCompactor_CachesSummary(t *testing.T) {
 	msgs := toolPairHistory(4)
 
 	comp := NewContextCompactor(24, "executor", d, testDistillTimeout)
-	_, err := comp.Modify(context.Background(), msgs)
+	_, err := comp.Modify(t.Context(), msgs)
 	require.NoError(t, err)
-	_, err = comp.Modify(context.Background(), msgs) // 重试同一历史
+	_, err = comp.Modify(t.Context(), msgs) // 重试同一历史
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, d.calls, "同前缀第二次压缩必须命中缓存")
@@ -190,11 +190,11 @@ func TestContextCompactor_TailGroupFallback(t *testing.T) {
 	summaryCache = newSummaryLRU(128)
 	comp := NewContextCompactor(6, "planner", nil, testDistillTimeout) // 尾部预算 3：装不下任何一条
 
-	out, err := comp.Modify(context.Background(), toolPairHistory(3))
+	out, err := comp.Modify(t.Context(), toolPairHistory(3))
 	require.NoError(t, err)
 	assertNoOrphanTool(t, out)
 	// 尾部至少保住了最后一个完整组（assistant + tool）
-	require.True(t, len(out) >= 4, "必须保住尾组而非吐空窗口")
+	require.GreaterOrEqual(t, len(out), 4, "必须保住尾组而非吐空窗口")
 }
 
 // 单条工具结果的窗口：没超过原样进入上下文；超过时留开头与结尾、中间换成说明省掉多少字节的
@@ -214,8 +214,8 @@ func TestWindowToolOutput(t *testing.T) {
 	omitted, err := strconv.Atoi(digits)
 	require.NoError(t, err)
 	assert.Equal(t, 1000-len(head)-len(tail), omitted, "说明里的省略量对得上头尾之外的部分")
-	assert.Equal(t, 84, len(head), "头尾各半")
-	assert.Equal(t, 84, len(tail))
+	assert.Len(t, head, 84, "头尾各半")
+	assert.Len(t, tail, 84)
 
 	// 窗口小到连说明都放不下（只有测试才会这样）：只留结尾，长度不超过窗口。
 	got = windowToolOutput(out, 10)
@@ -229,7 +229,7 @@ func TestWindowToolOutput_FitsTheLengthSentinel(t *testing.T) {
 	sentinel := NewValidateModifier(0)
 	for _, window := range []int{MaxMessageBytes, 0, MaxMessageBytes * 2} {
 		got := windowToolOutput(out, outputWindow(&ReActConfig{ToolOutputWindowBytes: window}))
-		_, err := sentinel.Modify(context.Background(), []llm.Message{{Role: llm.RoleTool, Content: got}})
+		_, err := sentinel.Modify(t.Context(), []llm.Message{{Role: llm.RoleTool, Content: got}})
 		require.NoErrorf(t, err, "窗口 %d", window)
 	}
 }
@@ -292,7 +292,7 @@ func TestReActRuntime_ToolOutputsFitOneStep(t *testing.T) {
 	cfg.Objective = "取一批数据"
 	cfg.LLMProvider = provider
 	cfg.ToolOutputWindowBytes = 1000
-	result, err := rt.Run(context.Background(), cfg)
+	result, err := rt.Run(t.Context(), cfg)
 	require.NoError(t, err)
 	assert.Equal(t, ReActStatusSuccess, result.Status)
 

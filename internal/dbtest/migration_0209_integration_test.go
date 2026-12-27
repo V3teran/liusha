@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0209 uint = 209
 // 迁移 0209：动作之间不再有执行依赖，存量动作 metadata 与 content 里的 depends_on
 // 一并删除，其余键原样保留。
 func TestMigration0209_DropActionDependsOn(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0209)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

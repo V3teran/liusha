@@ -1,7 +1,6 @@
 package graphtools
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -19,7 +18,7 @@ import (
 // 同一份，此前事实的更正要在两份实现里各改一遍。
 func TestGraphReadTool_MarksCorrectedFacts(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	ctx := WithTaskID(context.Background(), "t-corrected")
+	ctx := WithTaskID(t.Context(), "t-corrected")
 	seed := func(n explorationgraph.Node) {
 		t.Helper()
 		n.TaskID = "t-corrected"
@@ -74,7 +73,7 @@ func TestRenderFindings_ShowsResultStatement(t *testing.T) {
 // 以为图上没有在验的主张、转身去重取。
 func TestGraphReadTool_OverviewCountsVerifyingAsPending(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	ctx := WithTaskID(context.Background(), "t-verifying")
+	ctx := WithTaskID(t.Context(), "t-verifying")
 	for id, status := range map[string]explorationgraph.VerificationStatus{
 		"h1": explorationgraph.VerificationPending,
 		"h2": explorationgraph.VerificationVerifying,
@@ -97,7 +96,7 @@ func TestGraphReadTool_OverviewCountsVerifyingAsPending(t *testing.T) {
 // 较早事实、按方向筛选、查单节点详情与上下游边、查看线索与假设证伪说明。
 func TestGraphReadTool_OnDemandDeepInspection(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	ctx := WithTaskID(context.Background(), "t-read")
+	ctx := WithTaskID(t.Context(), "t-read")
 	open, done := explorationgraph.StateOpen, explorationgraph.StateCompleted
 	refuted := explorationgraph.VerificationRefuted
 	now := time.Now()
@@ -174,7 +173,7 @@ func TestGraphReadTool_OnDemandDeepInspection(t *testing.T) {
 // 不把数据库的报错交给模型。
 func TestGraphReadTool_NodeByPrefix(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	ctx := WithTaskID(context.Background(), "t-prefix")
+	ctx := WithTaskID(t.Context(), "t-prefix")
 	done, open := explorationgraph.StateCompleted, explorationgraph.StateOpen
 	now := time.Now()
 	dir := "11111111-aaaa-4000-8000-000000000001"
@@ -216,4 +215,57 @@ func TestGraphReadTool_NodeByPrefix(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.want, res.Error, tc.args)
 	}
+}
+
+// 目标与方向清单：根目标与派生方向分别标注，已关闭的方向带关闭类别与理由（含监察者异议）；
+// 已坐实结果清单按 renderFindings 呈现。
+func TestGraphReadTool_ObjectivesResultsAndClosureLabels(t *testing.T) {
+	store := explorationgraph.NewMemoryStore()
+	ctx := WithTaskID(t.Context(), "t-obj")
+	seed := func(n explorationgraph.Node) {
+		t.Helper()
+		n.TaskID = "t-obj"
+		_, err := store.CreateNode(ctx, n)
+		require.NoError(t, err)
+	}
+	open, completed := core.NodeStateOpen, core.NodeStateCompleted
+	seed(explorationgraph.Node{ID: "root", Kind: core.KindObjective, SourceType: explorationgraph.SourceUser,
+		State: &open, Content: []byte(`{"goal":"拿下内网"}`)})
+	reached := explorationgraph.DirectionReached
+	reason := "目标要查全，这个方向一个动作都没有"
+	seed(explorationgraph.Node{ID: "dir-1", Kind: core.KindObjective, SourceType: explorationgraph.SourcePlanner,
+		State: &completed, Content: []byte(`{"description":"从管理入口横向"}`),
+		DirectionClosed: &explorationgraph.DirectionClosure{Kind: reached, Reason: reason}})
+	seed(explorationgraph.Node{ID: "res-1", Kind: core.KindResult, SourceType: explorationgraph.SourceExecutor,
+		Content: []byte(`{"statement":"admin 弱口令可登录"}`)})
+
+	tool := NewGraphReadTool(store)
+	res, err := tool.Execute(ctx, json.RawMessage(`{"kind":"objective"}`))
+	require.NoError(t, err)
+	require.Empty(t, res.Error)
+	assert.Contains(t, res.Output, "[root] [根目标·")
+	assert.Contains(t, res.Output, "[dir-1] [方向·")
+	assert.Contains(t, res.Output, "（达成："+reason+"）", "已关闭的方向带关闭类别与理由")
+	assert.NotContains(t, res.Output, "监察者的异议")
+
+	res, err = tool.Execute(ctx, json.RawMessage(`{"kind":"result"}`))
+	require.NoError(t, err)
+	require.Empty(t, res.Error)
+	assert.Contains(t, res.Output, "## 已坐实结果")
+	assert.Contains(t, res.Output, "admin 弱口令可登录")
+
+	// 关闭类别与理由的文案映射（rationale 用于时间线与规划摘要）。
+	assert.Equal(t, "达成", directionClosureLabel(explorationgraph.DirectionReached))
+	assert.Equal(t, "已走到头", directionClosureLabel(explorationgraph.DirectionExhausted))
+	assert.Equal(t, "放弃", directionClosureLabel(explorationgraph.DirectionAbandoned))
+	assert.Equal(t, "价值够不上一个动作", closureLabel(explorationgraph.ClosureNotWorth))
+	assert.Equal(t, "超出任务目标", closureLabel(explorationgraph.ClosureOutOfScope))
+	assert.Equal(t, "前提已证伪", closureLabel(explorationgraph.ClosurePremiseRefuted))
+	assert.Equal(t, "已走到头", closureLabel(explorationgraph.ClosureExhausted))
+	assert.Equal(t, "受阻", closureLabel(explorationgraph.ClosureBlocked))
+	assert.Equal(t, "已无必要", closureLabel(explorationgraph.ClosureMoot))
+	assert.Equal(t, "已有结论", closureLabel(explorationgraph.ClosureConcluded))
+	assert.Equal(t, "干涸", closureLabel(explorationgraph.ClosureDry))
+	assert.Equal(t, "被否决关闭", closureLabel(explorationgraph.ClosureVetoed))
+	assert.Equal(t, "自定义类别", closureLabel("自定义类别"), "未知的类别原样透出")
 }

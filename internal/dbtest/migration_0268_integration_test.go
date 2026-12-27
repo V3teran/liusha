@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 
 	fwllm "github.com/V3teran/liusha/internal/framework/llm"
@@ -14,7 +13,7 @@ const migration0268 uint = 268
 // 迁移 0268：扩展思考预算（按 token）换成思考深度（档位）。旧列删除、新列缺省「没设置」，取值
 // 受约束；库列缺省与约束里的取值同 framework/llm 的档位表对照。
 func TestMigration0268_ReasoningEffort(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0268)
 	exec := func(sql string, args ...any) {
 		t.Helper()

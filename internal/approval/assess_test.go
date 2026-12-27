@@ -126,7 +126,7 @@ func TestDecisionValidate(t *testing.T) {
 	evaluatorReq := Request{RequestedBy: RequestedByEvaluator}
 	assert.NoError(t, Decision{VetoAction: true}.Validate(executorReq))
 	assert.NoError(t, Decision{Approve: true}.Validate(evaluatorReq), "不带它的决定用在哪种审批上都成立")
-	assert.ErrorIs(t, Decision{Approve: true, VetoAction: true}.Validate(executorReq), ErrVetoNotAllowed, "批准没有连动作一起否决")
+	require.ErrorIs(t, Decision{Approve: true, VetoAction: true}.Validate(executorReq), ErrVetoNotAllowed, "批准没有连动作一起否决")
 	assert.ErrorIs(t, Decision{VetoAction: true}.Validate(evaluatorReq), ErrVetoNotAllowed, "假设的申请驳回后本来就落为无定论")
 }
 
@@ -181,7 +181,7 @@ func TestRejectedBlock_FoldsOlder(t *testing.T) {
 
 // 门：没有比中规则时不读人的决定；比中了才读。读不到规则或决定时返回错误（不知道该不该问人，就不做）。
 func TestGateAssess(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	rules := func(context.Context) ([]Rule, error) { return assessRules, nil }
 	reads := 0
@@ -215,10 +215,10 @@ func TestGateAssess(t *testing.T) {
 
 	boom := errors.New("boom")
 	_, err = Gate{Rules: func(context.Context) ([]Rule, error) { return nil, boom }}.Assess(ctx, []registry.Operation{cmdOp("ls")})
-	assert.ErrorIs(t, err, boom)
+	require.ErrorIs(t, err, boom)
 	_, err = Gate{Rules: rules, Approvals: func(context.Context) ([]Request, error) { return nil, boom }}.
 		Assess(ctx, []registry.Operation{cmdOp("rm a")})
-	assert.ErrorIs(t, err, boom)
+	require.ErrorIs(t, err, boom)
 	_, err = Gate{Rules: rules, Approvals: func(context.Context) ([]Request, error) { return nil, boom }}.
 		Assess(ctx, []registry.Operation{cmdOp("ls")})
 	assert.NoError(t, err, "没有比中规则时读不到决定也无妨：根本不读")

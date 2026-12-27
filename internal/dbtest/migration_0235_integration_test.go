@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -21,7 +20,7 @@ const migration0235 uint = 235
 // 迁移 SQL 的哈希与 builtinsync.Hash 必须同一算式，否则只停用过的技能会被误判为改过。
 // 迁移前的定时模板沿用渗透测试场景，存量任务写入渗透测试场景的快照（它们原本就按渗透测试运行）。
 func TestMigration0235_SkillSingleTableAndScenario(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0235)
 	exec := func(sql string, args ...any) {
 		t.Helper()
@@ -96,7 +95,7 @@ func TestMigration0235_SkillSingleTableAndScenario(t *testing.T) {
 // 0235 回退：自建技能回 custom_skill；改过、停用或删除过的内置技能回 skill_override（旧结构没有
 // 删除，删除过的按停用保留）；没改过的内置技能不需要行；场景相关的表与列全部撤掉。
 func TestMigration0235_Down(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0235)
 	MigrateTo(t, pool, migration0235)
 	h := builtinsync.Hash("浏览器", "", "出厂正文")

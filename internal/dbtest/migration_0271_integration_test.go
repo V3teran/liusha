@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"strings"
 	"testing"
 )
@@ -14,7 +13,7 @@ const migration0271 uint = 271
 // （前 40 字；纯附件消息取「[附件] 文件名、…」）不同的记人工；有任务的对话、没有标题的对话一律
 // 按自动记。
 func TestMigration0271_ConversationTitleManual(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0271)
 
 	assignment := SeedAssignment(t, pool)

@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ const migration0220 uint = 220
 
 // 迁移 0220：结果的陈述与假设同名（statement），存量结果内容的 summary 改名。
 func TestMigration0220_ResultStatement(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0220)
 	assignment := SeedAssignment(t, pool)
 	var taskID, nodeID string

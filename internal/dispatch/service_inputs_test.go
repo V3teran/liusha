@@ -1,7 +1,6 @@
 package dispatch
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +32,7 @@ func TestRenderFindingsSummary_SeverityOrderAndCap(t *testing.T) {
 	got := renderFindingsSummary(fs)
 
 	// 严重度降序：critical 先于 medium，medium 先于 low/info（low/info 被截）
-	assert.True(t, strings.Contains(got, "1. [critical] 严重"))
+	assert.Contains(t, got, "1. [critical] 严重")
 	assert.Less(t, strings.Index(got, "[critical]"), strings.Index(got, "[medium]"),
 		"critical 必须排在 medium 之前")
 	assert.NotContains(t, got, "[low]", "低危应被 top-k 截断")
@@ -41,7 +40,7 @@ func TestRenderFindingsSummary_SeverityOrderAndCap(t *testing.T) {
 	assert.Contains(t, got, "另有 5 条较低严重度的 finding", "溢出必须计数留痕")
 
 	lines := strings.Split(strings.TrimSpace(got), "\n")
-	require.Equal(t, findingsTopN+1, len(lines), "top-20 + 溢出行")
+	require.Len(t, lines, findingsTopN+1, "top-20 + 溢出行")
 }
 
 // TestRenderFindingsSummary_EmptyAndSmall 无 finding 与少量 finding 不截断。
@@ -114,12 +113,12 @@ func TestBatchTitle(t *testing.T) {
 
 // 对话内调用的审计归属：入口记下所在对话，生成器只补角色标签，不覆盖已有归属。
 func TestAuditContext_KeepsConversation(t *testing.T) {
-	ctx := withConversation(context.Background(), "c-1")
+	ctx := withConversation(t.Context(), "c-1")
 	meta := fwllm.CallMetaFromContext(auditContext(ctx, "assistant"))
 	if meta.ConversationID != "c-1" || meta.Role != "assistant" {
 		t.Errorf("应保留对话并补上角色，得 %+v", meta)
 	}
-	if got := fwllm.CallMetaFromContext(auditContext(context.Background(), "assistant")); got.ConversationID != "" || got.Role != "assistant" {
+	if got := fwllm.CallMetaFromContext(auditContext(t.Context(), "assistant")); got.ConversationID != "" || got.Role != "assistant" {
 		t.Errorf("没有对话时只有角色，得 %+v", got)
 	}
 }

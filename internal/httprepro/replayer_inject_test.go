@@ -30,7 +30,7 @@ func TestInjectSessionContext_PrefersDurableIdentity(t *testing.T) {
 	}}, "t.local:8080")
 
 	recipe := json.RawMessage(`{"request":{"method":"GET","url":"http://t.local:8080/xss_r/?name=p"},"baseline":null}`)
-	out := r.injectSessionContext(context.Background(), recipe)
+	out := r.injectSessionContext(t.Context(), recipe)
 
 	var rc struct {
 		Request struct {
@@ -55,7 +55,7 @@ func TestInjectSessionContext_FallbackAndExplicitWin(t *testing.T) {
 	}}, "t.local:8080")
 
 	// 无自带 cookie：快照兜底
-	out := r.injectSessionContext(context.Background(), json.RawMessage(`{"request":{"method":"GET","url":"http://t.local:8080/x"}}`))
+	out := r.injectSessionContext(t.Context(), json.RawMessage(`{"request":{"method":"GET","url":"http://t.local:8080/x"}}`))
 	var rc struct {
 		Request struct {
 			Headers map[string]string `json:"headers"`
@@ -66,7 +66,7 @@ func TestInjectSessionContext_FallbackAndExplicitWin(t *testing.T) {
 	}
 
 	// 配方自带 cookie：不覆盖
-	out2 := r.injectSessionContext(context.Background(), json.RawMessage(`{"request":{"method":"GET","url":"http://t.local:8080/x","headers":{"cookie":"PHPSESSID=mine; security=low"}}}`))
+	out2 := r.injectSessionContext(t.Context(), json.RawMessage(`{"request":{"method":"GET","url":"http://t.local:8080/x","headers":{"cookie":"PHPSESSID=mine; security=low"}}}`))
 	var rc2 struct {
 		Request struct {
 			Headers map[string]string `json:"headers"`
@@ -106,7 +106,7 @@ func TestInjectSessionContext_OnlyTargetHost(t *testing.T) {
 
 	recipe := json.RawMessage(`{"request":{"method":"GET","url":"http://other.example:8080/x"},` +
 		`"baseline":{"method":"GET","url":"http://T.local:8080/y"}}`)
-	out := r.injectSessionContext(context.Background(), recipe)
+	out := r.injectSessionContext(t.Context(), recipe)
 
 	var rc struct {
 		Request  struct{ Headers map[string]string } `json:"request"`
@@ -122,7 +122,7 @@ func TestInjectSessionContext_OnlyTargetHost(t *testing.T) {
 		t.Fatalf("目标主机（大小写不同）应注入，得 %q", rc.Baseline.Headers["cookie"])
 	}
 	// 端口不同即不同主机（与凭证库的键同一口径）
-	out = r.injectSessionContext(context.Background(), json.RawMessage(`{"request":{"method":"GET","url":"http://t.local:9090/x"}}`))
+	out = r.injectSessionContext(t.Context(), json.RawMessage(`{"request":{"method":"GET","url":"http://t.local:9090/x"}}`))
 	if err := json.Unmarshal(out, &rc); err != nil || rc.Request.Headers["cookie"] != "" {
 		t.Fatalf("端口不同不应注入: %v %q", err, rc.Request.Headers["cookie"])
 	}
@@ -144,7 +144,7 @@ func TestInjectSessionContext_ExplicitHeaderWinsRegardlessOfCase(t *testing.T) {
 		Credentials: []credential.Credential{{Type: credential.TypeHeaders, Key: "Cookie", Value: "PHPSESSID=durable"}},
 	}}}, "t.local:8080")
 
-	out := r.injectSessionContext(context.Background(), json.RawMessage(
+	out := r.injectSessionContext(t.Context(), json.RawMessage(
 		`{"request":{"method":"GET","url":"http://t.local:8080/admin","headers":{"Cookie":"PHPSESSID=low-privilege","Authorization":"Bearer mine"}}}`))
 
 	var rc struct {

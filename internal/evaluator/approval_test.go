@@ -17,7 +17,8 @@ import (
 	"github.com/V3teran/liusha/internal/bus"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 	"github.com/V3teran/liusha/internal/framework/core"
-	"github.com/V3teran/liusha/internal/framework/llm/llmtest"
+	"github.com/V3teran/liusha/internal/llmtest"
+	"github.com/V3teran/liusha/internal/reasontest"
 	"github.com/V3teran/liusha/internal/registry"
 )
 
@@ -87,7 +88,7 @@ func newApprovalFixture(t *testing.T, rules []approval.Rule, judgeErrs ...error)
 	gate := gateWith(f.graph, f.replayer, &fakeClaimSink{}).WithJudge(f.judge)
 	f.agent = NewAgent(AgentConfig{
 
-		TaskID: approvalTask, AgentRunID: "run-1", Gate: gate, EventBus: bus.New(context.Background()), Graph: f.graph,
+		TaskID: approvalTask, AgentRunID: "run-1", Gate: gate, EventBus: bus.New(t.Context()), Graph: f.graph,
 		Logger: zerolog.Nop(),
 		Approvals: approval.Gate{
 			Rules:     func(context.Context) ([]approval.Rule, error) { return rules, f.rulesErr },
@@ -102,7 +103,7 @@ func newApprovalFixture(t *testing.T, rules []approval.Rule, judgeErrs ...error)
 func (f *approvalFixture) hypothesis(t *testing.T, id, statement string) string {
 	t.Helper()
 	pending := explorationgraph.VerificationPending
-	_, err := f.graph.CreateNode(context.Background(), explorationgraph.Node{
+	_, err := f.graph.CreateNode(t.Context(), explorationgraph.Node{
 		ID: id, TaskID: approvalTask, Kind: core.KindObservation, SourceType: explorationgraph.SourceExecutor,
 		VerificationStatus: &pending, CreatedAt: time.Now(),
 		Content: json.RawMessage(`{"category":"hypothesis","statement":"` + statement +
@@ -115,7 +116,7 @@ func (f *approvalFixture) hypothesis(t *testing.T, id, statement string) string 
 // verify 按轮询入口的做法从图上读出假设、验证一次。
 func (f *approvalFixture) verify(t *testing.T, id string) {
 	t.Helper()
-	node, err := f.graph.GetNode(context.Background(), id)
+	node, err := f.graph.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	claim, err := f.agent.claimFromHypothesis(*node)
 	require.NoError(t, err)
@@ -124,7 +125,7 @@ func (f *approvalFixture) verify(t *testing.T, id string) {
 
 func (f *approvalFixture) node(t *testing.T, id string) *explorationgraph.Node {
 	t.Helper()
-	n, err := f.graph.GetNode(context.Background(), id)
+	n, err := f.graph.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	return n
 }
@@ -150,7 +151,7 @@ func TestScreenPrerun_AskThenApproved(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ops, req.Operations)
 
-	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), req.ID, approval.Decision{Approve: true}))
+	require.NoError(t, f.graph.DecideApprovalInMemory(t.Context(), req.ID, approval.Decision{Approve: true}))
 	require.True(t, f.node(t, id).HasVerificationStatus(explorationgraph.VerificationPending))
 
 	f.verify(t, id)
@@ -160,7 +161,7 @@ func TestScreenPrerun_AskThenApproved(t *testing.T) {
 	assert.Equal(t, ops, f.judge.inputs[0].ReplayOps, "判定拿到一次重放会做的操作（重放工具据它过门）")
 	assert.True(t, f.node(t, id).HasVerificationStatus(explorationgraph.VerificationConfirmed))
 	assert.Len(t, f.notified, 1, "批准过的不再问")
-	all, err := f.graph.TaskApprovals(context.Background(), approvalTask)
+	all, err := f.graph.TaskApprovals(t.Context(), approvalTask)
 	require.NoError(t, err)
 	require.Len(t, all, 1)
 	assert.NotNil(t, all[0].ResumedAt, "决定已取走")
@@ -172,7 +173,7 @@ func TestScreenPrerun_DeniedSettlesInconclusive(t *testing.T) {
 	first := f.hypothesis(t, "h-1", "改名接口越权")
 	f.verify(t, first)
 	require.Len(t, f.notified, 1)
-	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), f.notified[0].ID,
+	require.NoError(t, f.graph.DecideApprovalInMemory(t.Context(), f.notified[0].ID,
 		approval.Decision{Note: "不允许改数据"}))
 	assert.True(t, f.node(t, first).HasVerificationStatus(explorationgraph.VerificationInconclusive))
 
@@ -221,7 +222,7 @@ func TestJudgeSuspension_ResumesFromCheckpoint(t *testing.T) {
 	assert.Equal(t, "command_run", req.Call.Tool)
 	assert.Equal(t, ops, req.Operations)
 
-	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), req.ID, approval.Decision{Approve: true, Note: "只删测试数据"}))
+	require.NoError(t, f.graph.DecideApprovalInMemory(t.Context(), req.ID, approval.Decision{Approve: true, Note: "只删测试数据"}))
 	f.verify(t, id)
 	require.Len(t, f.judge.inputs, 2)
 	resume := f.judge.resumes[1]
@@ -249,16 +250,16 @@ func TestJudgeSuspension_DecisionSurvivesUnreadableRules(t *testing.T) {
 	f.verify(t, id)
 	require.Len(t, f.notified, 1)
 	req := f.notified[0]
-	require.NoError(t, f.graph.DecideApprovalInMemory(context.Background(), req.ID, approval.Decision{Approve: true}))
+	require.NoError(t, f.graph.DecideApprovalInMemory(t.Context(), req.ID, approval.Decision{Approve: true}))
 
 	f.rulesErr = errors.New("配置库不可达")
-	node, err := f.graph.GetNode(context.Background(), id)
+	node, err := f.graph.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	claim, err := f.agent.claimFromHypothesis(*node)
 	require.NoError(t, err)
 	err = verifyClaimed(f.agent, id, claim)
 	require.ErrorIs(t, err, ErrContextUnavailable, "读不到规则：这一轮不开始，不计失败")
-	all, err := f.graph.TaskApprovals(context.Background(), approvalTask)
+	all, err := f.graph.TaskApprovals(t.Context(), approvalTask)
 	require.NoError(t, err)
 	require.Len(t, all, 1)
 	assert.Nil(t, all[0].ResumedAt, "决定还挂在原处，没有被这一轮取走")
@@ -286,11 +287,13 @@ func TestRouterJudge_SuspendsAndResumes(t *testing.T) {
 	in := JudgeInput{Hypothesis: "删除接口未鉴权", Recipe: json.RawMessage(`{"kind":"stub"}`), Evidence: json.RawMessage(`{}`),
 		Replay: replay, ReplayOps: ops}
 
-	srv := llmtest.New(t, llmtest.Calls(llmtest.Call{Name: "repro_replay", Arguments: `{}`}))
-	_, err := NewRouterJudge(srv.Router(), zerolog.Nop()).WithCharter("章程").WithFunctionTools([]string{"repro_replay"}).
-		WithToolWrapper(gateLike).Judge(context.Background(), in)
+	model := llmtest.New().ToolCall("repro_replay", `{}`)
+	// 配上记录型讲述者：模型调用走生产的流式路径
+	_, err := NewRouterJudge(model.Router(t), zerolog.Nop()).WithNarrator(reasontest.New()).
+		WithCharter("章程").WithFunctionTools([]string{"repro_replay"}).
+		WithToolWrapper(gateLike).Judge(t.Context(), in)
 	var suspended *SuspendedError
-	require.True(t, errors.As(err, &suspended), "判定停在被拦下的重放上：%v", err)
+	require.ErrorAs(t, err, &suspended, "判定停在被拦下的重放上：%v", err)
 	assert.Zero(t, replays.Load(), "被拦下的重放没有做")
 	assert.Equal(t, "repro_replay", suspended.Suspension.Call.Tool)
 	assert.Equal(t, ops, suspended.Suspension.Operations)
@@ -305,15 +308,18 @@ func TestRouterJudge_SuspendsAndResumes(t *testing.T) {
 			Checkpoint: suspended.Checkpoint,
 		}, nil
 	}
-	srv2 := llmtest.New(t, llmtest.Text(`{"verdict":"confirmed","confidence":0.9,"reasoning":"重放坐实"}`))
-	v, err := NewRouterJudge(srv2.Router(), zerolog.Nop()).WithCharter("章程").WithFunctionTools([]string{"repro_replay"}).
-		WithToolWrapper(gateLike).Judge(context.Background(), in)
+	resumed := llmtest.New().Reply(`{"verdict":"confirmed","confidence":0.9,"reasoning":"重放坐实"}`)
+	tap := reasontest.New()
+	v, err := NewRouterJudge(resumed.Router(t), zerolog.Nop()).WithNarrator(tap).
+		WithCharter("章程").WithFunctionTools([]string{"repro_replay"}).
+		WithToolWrapper(gateLike).Judge(t.Context(), in)
 	require.NoError(t, err)
 	assert.Equal(t, VerdictConfirmed, v.Verdict)
 	assert.EqualValues(t, 1, replays.Load(), "被批准的重放执行一次")
-	reqs := srv2.Requests()
-	require.Len(t, reqs, 1)
-	last := reqs[0].Messages[len(reqs[0].Messages)-1]
+	assert.JSONEq(t, `{"verdict":"confirmed","confidence":0.9,"reasoning":"重放坐实"}`, tap.Text(), "判定逐片交给讲述者，聚合成终稿")
+	calls := resumed.Calls()
+	require.Len(t, calls, 1)
+	last := calls[0].Messages[len(calls[0].Messages)-1]
 	assert.Contains(t, last.Content, "人批准了这一调用（H1「改数据」）", "人的决定作为被拦下的那次重放的结果交回")
 	assert.Contains(t, last.Content, "assert_passed")
 }

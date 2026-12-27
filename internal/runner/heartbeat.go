@@ -25,7 +25,6 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/V3teran/liusha/internal/agentrun"
 	"github.com/V3teran/liusha/internal/framework/llm"
 )
 
@@ -62,14 +61,17 @@ func NewHeartbeats() *Heartbeats {
 	return &Heartbeats{runs: make(map[string]*pulse)}
 }
 
+// RunHeartbeater 给一轮 run 续约存活心跳（*agentrun.Store 满足）。
+type RunHeartbeater interface {
+	Heartbeat(ctx context.Context, id string) error
+}
+
 // Attach 登记一轮开始执行的 run 并启动它的续约循环，返回停止函数（run 收尾时调用）。
-func (h *Heartbeats) Attach(ctx context.Context, runs *agentrun.Store, runID string, logger zerolog.Logger) (stop func()) {
+func (h *Heartbeats) Attach(ctx context.Context, runs RunHeartbeater, runID string, logger zerolog.Logger) (stop func()) {
 	if h == nil {
 		return func() {}
 	}
-	h.mu.Lock()
-	h.runs[runID] = &pulse{inFlight: make(map[uint64]time.Time), grace: time.Now().Add(startupGrace)}
-	h.mu.Unlock()
+	h.register(runID)
 
 	loopCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -103,6 +105,13 @@ func (h *Heartbeats) Attach(ctx context.Context, runs *agentrun.Store, runID str
 		h.mu.Unlock()
 		<-done
 	}
+}
+
+// register 登记一轮开始执行的 run：此刻还没有任何操作登记，处在开跑宽限期内。
+func (h *Heartbeats) register(runID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.runs[runID] = &pulse{inFlight: make(map[uint64]time.Time), grace: time.Now().Add(startupGrace)}
 }
 
 // renew 判断这一拍要不要续约：有未到期的在途操作，或自上一拍以来有操作开始，才续约。

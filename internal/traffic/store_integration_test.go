@@ -4,7 +4,6 @@ package traffic
 
 import (
 	"bytes"
-	"context"
 	"testing"
 	"time"
 
@@ -18,7 +17,7 @@ import (
 func newProxyTask(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	pool := dbtest.NewPgPool(t)
-	tk, err := task.NewStore(pool).Create(context.Background(), task.NewParams{
+	tk, err := task.NewStore(pool).Create(t.Context(), task.NewParams{
 		Sandbox:      "main",
 		AssignmentID: dbtest.SeedAssignment(t, pool),
 		Goal:         "test traffic ingest",
@@ -34,7 +33,7 @@ func newProxyTask(t *testing.T) (*pgxpool.Pool, string) {
 // TestProxyStore_Append_RawRoundtrip 验证：raw 报文（请求/响应）作为唯一存储原样写入并取回，
 // body 截断在 ingest 组装 raw 前完成，store 不再二次截断。
 func TestProxyStore_Append_RawRoundtrip(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, _ := newProxyTask(t)
 	s := NewProxyStore(pool)
 
@@ -81,7 +80,7 @@ func TestProxyStore_Append_RawRoundtrip(t *testing.T) {
 // task（M:N traffic_task），之后 ListByTask 按 captured_at 升序取回这批（含 raw）；GetByID 的
 // ConsumedBy 列出该消费者。
 func TestProxyStore_ClaimThenListByTask(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, taskID := newProxyTask(t)
 	s := NewProxyStore(pool)
 
@@ -181,7 +180,7 @@ func consumedByTaskID(consumers []ConsumerTask, taskID string) bool {
 // TestProxyStore_ListByTaskFiltered_Pagination 验证：limit/offset 在 task 消费范围内起作用
 // （captured_at DESC，最新优先）。
 func TestProxyStore_ListByTaskFiltered_Pagination(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, taskID := newProxyTask(t)
 	s := NewProxyStore(pool)
 
@@ -219,7 +218,7 @@ func TestProxyStore_ListByTaskFiltered_Pagination(t *testing.T) {
 
 // TestAgentStore_Append_TruncatesLargeBody 验证：agent_traffic 大 body 同样截断到 32 KiB。
 func TestAgentStore_Append_TruncatesLargeBody(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, taskID := newProxyTask(t)
 	s := NewAgentStore(pool)
 
@@ -263,7 +262,7 @@ func TestAgentStore_Append_TruncatesLargeBody(t *testing.T) {
 // TestAgentStore_ListByTaskFiltered 验证：Append 多条后 ListByTaskFiltered 按 task 取回摘要，
 // created_at DESC（最新优先），并可按 host 过滤。
 func TestAgentStore_ListByTaskFiltered(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, taskID := newProxyTask(t)
 	s := NewAgentStore(pool)
 
@@ -313,7 +312,7 @@ func TestAgentStore_ListByTaskFiltered(t *testing.T) {
 
 // TestProxyStore_CountSince 验证：按捕获时间统计时间窗内的代理流量（概览的近期流量）。
 func TestProxyStore_CountSince(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, _ := newProxyTask(t)
 	s := NewProxyStore(pool)
 	for range 3 {
@@ -339,10 +338,7 @@ func TestProxyStore_CountSince(t *testing.T) {
 //   - agent_traffic：created_at 过期的行删除，新鲜行保留；
 //   - 两者都循环批删到返回 0。
 func TestRetention_DeleteOlderThan(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, taskID := newProxyTask(t)
 	proxy := NewProxyStore(pool)
 	agent := NewAgentStore(pool)
@@ -448,7 +444,7 @@ func TestRetention_DeleteOlderThan(t *testing.T) {
 // 被活跃或已完成的 task 认领过的不算，只被 aborted task 认领过的算（可回收重分析），别的 host
 // 不算；计数至多数到 limit。
 func TestProxyStore_CountUnconsumedByHost(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool, activeTask := newProxyTask(t)
 	s := NewProxyStore(pool)
 	tasks := task.NewStore(pool)
@@ -516,5 +512,136 @@ func TestProxyStore_CountUnconsumedByHost(t *testing.T) {
 	}
 	if got := count(100); got != 3 {
 		t.Fatalf("已完成 task 认领的不算剩余，应剩 3，得 %d", got)
+	}
+}
+
+// TestProxyStore_ListPagedGlobal_Filters 验证全局浏览（不限 task 归属）：跨 host 汇总、
+// captured_at DESC 与各筛选条件（host 等值、method 自动 upper、path 通配、content_type、
+// 搜索跨 host 与 url、状态区间、时间窗）。
+func TestProxyStore_ListPagedGlobal_Filters(t *testing.T) {
+	ctx := t.Context()
+	pool, _ := newProxyTask(t)
+	s := NewProxyStore(pool)
+
+	seed := func(host, method, path, ct string, status int) {
+		t.Helper()
+		if _, err := s.Append(ctx, ProxyTraffic{
+			Host: host, Method: method, URL: "http://" + host + path, Path: path,
+			StatusCode: status, ContentType: ct,
+		}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	seed("a.example.com", "GET", "/api/login", "application/json", 200)
+	seed("a.example.com", "POST", "/page", "text/html", 403)
+	seed("b.example.com", "GET", "/api/other", "", 500)
+
+	// 跨 host 汇总，captured_at DESC（最新在前），limit 兜底（<=0 → 50）。
+	all, err := s.ListPagedGlobal(ctx, ProxyListFilter{})
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	if len(all) != 3 || all[0].Path != "/api/other" {
+		t.Fatalf("应 3 条且最新在前，得 %d 条首条 %+v", len(all), all[0])
+	}
+
+	// host 等值 + method 自动 upper（用户可能传小写）。
+	got, err := s.ListPagedGlobal(ctx, ProxyListFilter{Host: "a.example.com", Method: "post"})
+	if err != nil {
+		t.Fatalf("host+method: %v", err)
+	}
+	if len(got) != 1 || got[0].Path != "/page" {
+		t.Fatalf("host 等值 + method 大小写不敏感应命中 /page，得 %+v", got)
+	}
+
+	// path 通配：'*' → '%'。
+	got, err = s.ListPagedGlobal(ctx, ProxyListFilter{Path: "/api/*"})
+	if err != nil {
+		t.Fatalf("path glob: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("path 通配应命中两条 /api，得 %+v", got)
+	}
+
+	// 状态区间。
+	got, err = s.ListPagedGlobal(ctx, ProxyListFilter{StatusMin: 400, StatusMax: 499})
+	if err != nil {
+		t.Fatalf("status range: %v", err)
+	}
+	if len(got) != 1 || got[0].StatusCode != 403 {
+		t.Fatalf("状态区间应只命中 403，得 %+v", got)
+	}
+
+	// 搜索跨 host 与 url 两列（未含 '*' 退化为子串包含）。
+	got, err = s.ListPagedGlobal(ctx, ProxyListFilter{Search: "b.example"})
+	if err != nil {
+		t.Fatalf("search host: %v", err)
+	}
+	if len(got) != 1 || got[0].Host != "b.example.com" {
+		t.Fatalf("搜索应命中 host，得 %+v", got)
+	}
+	got, err = s.ListPagedGlobal(ctx, ProxyListFilter{Search: "/api/login"})
+	if err != nil {
+		t.Fatalf("search url: %v", err)
+	}
+	if len(got) != 1 || got[0].Path != "/api/login" {
+		t.Fatalf("搜索应命中 url，得 %+v", got)
+	}
+
+	// 时间窗：一小时前以来全部命中；截至一小时前为空。
+	got, err = s.ListPagedGlobal(ctx, ProxyListFilter{Since: time.Now().Add(-time.Hour)})
+	if err != nil {
+		t.Fatalf("since: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("since 一小时前应全命中，得 %d", len(got))
+	}
+	got, err = s.ListPagedGlobal(ctx, ProxyListFilter{Until: time.Now().Add(-time.Hour)})
+	if err != nil {
+		t.Fatalf("until: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("until 一小时前应为空，得 %d", len(got))
+	}
+
+	// content_type 等值筛选。
+	got, err = s.ListPagedGlobal(ctx, ProxyListFilter{ContentType: "text/html"})
+	if err != nil {
+		t.Fatalf("content_type: %v", err)
+	}
+	if len(got) != 1 || got[0].Path != "/page" {
+		t.Fatalf("content_type 筛选应命中 /page，得 %+v", got)
+	}
+}
+
+// TestProxyStore_CountGlobal_SameCaliber 验证 Count 与 List 同一筛选口径；content_type 候选
+// 取全表 distinct、排除空串、按名排序——不吃筛选（否则筛完下拉自锁死）。
+func TestProxyStore_CountGlobal_SameCaliber(t *testing.T) {
+	ctx := t.Context()
+	pool, _ := newProxyTask(t)
+	s := NewProxyStore(pool)
+
+	for _, ct := range []string{"application/json", "text/html", ""} {
+		if _, err := s.Append(ctx, ProxyTraffic{
+			Host: "a.example.com", Method: "GET",
+			URL: "http://a.example.com/x", Path: "/x", StatusCode: 200, ContentType: ct,
+		}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+
+	if n, err := s.CountGlobal(ctx, ProxyListFilter{Path: "/x"}); err != nil || n != 3 {
+		t.Fatalf("count 应与 list 同口径（3），得 %d %v", n, err)
+	}
+	if n, err := s.CountGlobal(ctx, ProxyListFilter{ContentType: "text/html"}); err != nil || n != 1 {
+		t.Fatalf("count 按筛选口径应 1，得 %d %v", n, err)
+	}
+
+	cts, err := s.DistinctContentTypes(ctx)
+	if err != nil {
+		t.Fatalf("distinct: %v", err)
+	}
+	if len(cts) != 2 || cts[0] != "application/json" || cts[1] != "text/html" {
+		t.Fatalf("候选应排除空串并按名排序，得 %v", cts)
 	}
 }

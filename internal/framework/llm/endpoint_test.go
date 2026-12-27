@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -27,13 +26,13 @@ func TestOperationURL_MatchesSDKRequests(t *testing.T) {
 			_, _ = w.Write([]byte(tc.body))
 		}))
 		base := srv.URL + tc.path
-		gen, err := BuildGeneratorWithKey(context.Background(), ProviderSpec{
+		gen, err := BuildGeneratorWithKey(t.Context(), ProviderSpec{
 			Code: "p", Type: tc.protocol, BaseURL: base, Model: "m", APIKey: "k", MaxTokens: 8,
 		}, NewClientPool())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := gen.Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil); err != nil {
+		if _, err := gen.Generate(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil); err != nil {
 			t.Fatalf("%s: %v", tc.protocol, err)
 		}
 		if want := OperationURL(tc.protocol, base+"/", OpChat); srv.URL+gotPath != want {
@@ -53,13 +52,13 @@ func TestAnthropic_UnexpectedResponseOnlyWhenNotAMessageStream(t *testing.T) {
 	}
 	for body, unexpected := range cases {
 		srv, _ := captureServer(t, body)
-		gen, err := BuildGeneratorWithKey(context.Background(), ProviderSpec{
+		gen, err := BuildGeneratorWithKey(t.Context(), ProviderSpec{
 			Code: "p", Type: ProviderTypeAnthropicMessages, BaseURL: srv.URL, Model: "m", APIKey: "k", MaxTokens: 8,
 		}, NewClientPool())
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = gen.Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil)
+		_, err = gen.Generate(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil)
 		if got := errors.Is(err, ErrUnexpectedResponse); got != unexpected {
 			t.Fatalf("%s: 不符合协议判定 want %v, got err=%v", body[:min(60, len(body))], unexpected, err)
 		}
@@ -74,14 +73,14 @@ func TestResponses_OperationURLMatchesRequests(t *testing.T) {
 		_, _ = w.Write([]byte(responsesOK))
 	}))
 	defer srv.Close()
-	gen, err := BuildGeneratorWithKey(context.Background(), ProviderSpec{
+	gen, err := BuildGeneratorWithKey(t.Context(), ProviderSpec{
 		Code: "p", Type: ProviderTypeOpenAIResponses, BaseURL: srv.URL + "/v1", Model: "m", APIKey: "k",
 		MaxTokens: 8, OutputLimitParam: OutputLimitMaxOutputTokens,
 	}, NewClientPool())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gen.Generate(context.Background(), []Message{{Role: RoleUser, Content: "ping"}}, nil); err != nil {
+	if _, err := gen.Generate(t.Context(), []Message{{Role: RoleUser, Content: "ping"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := OperationURL(ProviderTypeOpenAIResponses, srv.URL+"/v1", OpChat)

@@ -1,7 +1,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -38,7 +37,7 @@ func hypothesisNode(id string) Node {
 // 决定至多取走一次——用内存后端的测试据此也测得出「决定被别的 run 取走」这类错。
 func TestTakeDecision_MemoryRequiresHoldingTheAction(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	seedNode(t, store, actionNode("a1", SourcePlanner, StateOpen))
 
 	ok, err := store.ClaimAction(ctx, revTask, "a1", "run-1")
@@ -54,7 +53,7 @@ func TestTakeDecision_MemoryRequiresHoldingTheAction(t *testing.T) {
 	assert.Equal(t, req.ID, n.ApprovalID())
 
 	_, err = store.SuspendAction(ctx, revTask, "a1", "run-1", testDraft(`{"id":7}`, nil))
-	assert.ErrorIs(t, err, ErrActionNotHeld, "已不由本 run 持有的动作不能再挂起")
+	require.ErrorIs(t, err, ErrActionNotHeld, "已不由本 run 持有的动作不能再挂起")
 
 	require.NoError(t, store.DecideApprovalInMemory(ctx, req.ID, approval.Decision{Approve: true, By: "user:admin", Note: "只改这一条"}))
 
@@ -89,7 +88,7 @@ func TestTakeDecision_MemoryRequiresHoldingTheAction(t *testing.T) {
 // 审批须带比中规则的操作：人决定的就是它们，没有操作的审批无从作数。
 func TestSuspendAction_RequiresOperations(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	seedNode(t, store, actionNode("a1", SourcePlanner, StateOpen))
 	ok, err := store.ClaimAction(ctx, revTask, "a1", "run-1")
 	require.NoError(t, err)
@@ -106,18 +105,18 @@ func TestSuspendAction_RequiresOperations(t *testing.T) {
 // 评估者的验证被拦下：假设转为待批准；批准回到待验证，评估者取走决定（不看 run）；驳回落为无定论。
 func TestSuspendVerification_Memory(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	seedNode(t, store, hypothesisNode("h1"))
 	seedNode(t, store, hypothesisNode("h2"))
 
 	// 挂起以「仍由本轮认领」为前提：还在待验证的不属于任何一轮，由别的 run 认领的也不归本轮——都不写
 	_, err := store.SuspendVerification(ctx, revTask, "h1", "run-1", testDraft(`{"id":1}`, json.RawMessage(`{"v":2}`)))
-	assert.ErrorIs(t, err, ErrHypothesisSettled, "还没被认领的假设不能挂起")
+	require.ErrorIs(t, err, ErrHypothesisSettled, "还没被认领的假设不能挂起")
 	ok, err := store.ClaimHypothesis(ctx, revTask, "h1", "run-1")
 	require.NoError(t, err)
 	require.True(t, ok)
 	_, err = store.SuspendVerification(ctx, revTask, "h1", "run-2", testDraft(`{"id":1}`, json.RawMessage(`{"v":2}`)))
-	assert.ErrorIs(t, err, ErrHypothesisSettled, "不由本轮认领：挂不起")
+	require.ErrorIs(t, err, ErrHypothesisSettled, "不由本轮认领：挂不起")
 	n, err := store.GetNode(ctx, "h1")
 	require.NoError(t, err)
 	assert.True(t, n.HasVerificationStatus(VerificationVerifying), "别的 run 挂起失败，什么都不写")
@@ -131,7 +130,7 @@ func TestSuspendVerification_Memory(t *testing.T) {
 	assert.Equal(t, req.ID, n.ApprovalID())
 
 	_, err = store.SuspendVerification(ctx, revTask, "h1", "run-1", testDraft(`{"id":1}`, nil))
-	assert.ErrorIs(t, err, ErrHypothesisSettled, "已挂起的假设不能再挂起")
+	require.ErrorIs(t, err, ErrHypothesisSettled, "已挂起的假设不能再挂起")
 
 	res, err := store.TakeDecision(ctx, revTask, "h1", "")
 	require.NoError(t, err)
@@ -177,7 +176,7 @@ func TestSuspendVerification_Memory(t *testing.T) {
 // 生产路径正是这个顺序——批准把假设放回 pending，评估者认领成 verifying 后从断点续跑。
 func TestTakeDecision_AcceptsVerifyingHypothesis(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	seedNode(t, store, hypothesisNode("h3"))
 
 	ok, err := store.ClaimHypothesis(ctx, revTask, "h3", "run-1")
@@ -214,7 +213,7 @@ func TestTaskApprovals_MemoryKeepsCreationOrderWhenClockTies(t *testing.T) {
 	}
 	l.put(approval.Request{ID: "other", TaskID: "another-task", NodeID: "node", CreatedAt: at}, nil)
 
-	got, err := store.TaskApprovals(context.Background(), "task")
+	got, err := store.TaskApprovals(t.Context(), "task")
 	require.NoError(t, err)
 	require.Len(t, got, n)
 	for i, r := range got {
@@ -269,7 +268,7 @@ func TestSettledTogether(t *testing.T) {
 // 节点不动。不这样的话，用内存后端的测试能批准一条生产里早已收回的审批，测的是走不到的状态。
 func TestDecideApprovalInMemory_GuardsLikePostgres(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	seedNode(t, store, actionNode("a1", SourcePlanner, StateOpen))
 	ok, err := store.ClaimAction(ctx, revTask, "a1", "run-1")
 	require.NoError(t, err)
@@ -301,4 +300,41 @@ func TestDecideApprovalInMemory_GuardsLikePostgres(t *testing.T) {
 	n, err := store.GetNode(ctx, "a1")
 	require.NoError(t, err)
 	assert.Equal(t, StateAborted, *n.State, "被拒的决定不动节点")
+}
+
+// 待批准的动作不得被规划者单方面收回（收尾与关闭方向都走这个判定）：审批在等人的决定，
+// 规划者收尾把它收回等于悄悄取消一次「要先问人」的操作。人已决定过的（Reviewed）同样收不得；
+// 只有规划者排出、与审批无牵连的动作才收得回。
+func TestWithdrawableByPlanner(t *testing.T) {
+	awaiting := StateAwaitingApproval
+	running := StateRunning
+	open := StateOpen
+
+	plannerNode := func(state *State, approvalID string) Node {
+		n := Node{ID: "a1", Kind: core.KindAction, SourceType: SourcePlanner, State: state,
+			Content: []byte(`{"instruction":"echo"}`)}
+		if approvalID != "" {
+			n.Metadata = []byte(`{"` + metaApprovalID + `":"` + approvalID + `"}`)
+		}
+		return n
+	}
+
+	// 待批准：人已介入（审批在等决定），收不得。
+	awaitingNode := plannerNode(&awaiting, "ap-1")
+	assert.False(t, awaitingNode.WithdrawableByPlanner())
+	// 人已决定过（批准后回到运行中/待执行）：收不得。
+	decided1 := plannerNode(&running, "ap-1")
+	assert.False(t, decided1.WithdrawableByPlanner())
+	decided2 := plannerNode(&open, "ap-1")
+	assert.False(t, decided2.WithdrawableByPlanner())
+	// 终态不进收回的范围（收尾只迭代未做完的状态），谓词不在此赘判。
+	// 规划者排出、与审批无牵连：收得回。
+	free1 := plannerNode(&running, "")
+	assert.True(t, free1.WithdrawableByPlanner())
+	free2 := plannerNode(&open, "")
+	assert.True(t, free2.WithdrawableByPlanner())
+	// 用户指派的收不得。
+	userNode := plannerNode(&running, "")
+	userNode.SourceType = SourceUser
+	assert.False(t, userNode.WithdrawableByPlanner())
 }

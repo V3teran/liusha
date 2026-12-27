@@ -65,7 +65,7 @@ func TestFindOutput_LookAlikeInTheProseLosesOnTheFields(t *testing.T) {
 	assert.Equal(t, output{Status: "completed", Summary: "读到了数据", Observations: []string{"列表无需登录"}}, v)
 
 	before := v
-	assert.EqualError(t, FindOutput(draft, &v, nil, "status"), "带齐 status 的 JSON 对象有 2 个，认不出哪个是输出")
+	require.EqualError(t, FindOutput(draft, &v, nil, "status"), "带齐 status 的 JSON 对象有 2 个，认不出哪个是输出")
 	assert.Equal(t, before, v, "认不出时不动 v")
 }
 

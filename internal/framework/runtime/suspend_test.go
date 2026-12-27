@@ -119,7 +119,7 @@ func TestRun_ToolSuspendsTheRun(t *testing.T) {
 	require.NoError(t, react.RegisterTool(asker))
 	require.NoError(t, react.RegisterTool(&fixedTool{name: "probe", output: "ok"}))
 
-	result, err := react.Run(context.Background(), structuredConfig(provider))
+	result, err := react.Run(t.Context(), structuredConfig(provider))
 	require.NoError(t, err)
 	assert.Equal(t, ReActStatusSuspended, result.Status)
 	require.NotNil(t, result.Suspension)
@@ -150,7 +150,7 @@ func TestRun_AbortWinsOverSuspension(t *testing.T) {
 	checks := 0
 	config.AbortCheck = func() bool { checks++; return checks > 1 }
 
-	result, err := react.Run(context.Background(), config)
+	result, err := react.Run(t.Context(), config)
 	require.NoError(t, err)
 	assert.NotEqual(t, ReActStatusSuspended, result.Status)
 	assert.Nil(t, result.Suspension)
@@ -162,7 +162,7 @@ func TestSuspension_CheckpointRoundTrips(t *testing.T) {
 	require.NoError(t, react.RegisterTool(&suspendingTool{}))
 	require.NoError(t, react.RegisterTool(&fixedTool{name: "probe", output: "ok"}))
 
-	result, err := react.Run(context.Background(), structuredConfig(stepThenFinal(stepCalls("ask", "c2"))))
+	result, err := react.Run(t.Context(), structuredConfig(stepThenFinal(stepCalls("ask", "c2"))))
 	require.NoError(t, err)
 	require.NotNil(t, result.Suspension)
 
@@ -213,7 +213,7 @@ func TestRun_ResumeMatchesUninterruptedRun(t *testing.T) {
 			first := structuredConfig(stepThenFinal(tc.step))
 			first.SystemPrompt = "旧章程"
 			first.ToolOutputWindowBytes = tc.window
-			susp, err := gated.Run(context.Background(), first)
+			susp, err := gated.Run(t.Context(), first)
 			require.NoError(t, err)
 			require.Equal(t, ReActStatusSuspended, susp.Status)
 
@@ -223,7 +223,7 @@ func TestRun_ResumeMatchesUninterruptedRun(t *testing.T) {
 			second.ToolOutputWindowBytes = tc.window
 			second.Objective = ""
 			second.Resume = &Resume{Checkpoint: susp.Suspension.Checkpoint, Result: tc.answer}
-			again, err := gated.Run(context.Background(), second)
+			again, err := gated.Run(t.Context(), second)
 			require.NoError(t, err)
 			assert.Equal(t, ReActStatusSuccess, again.Status)
 
@@ -234,7 +234,7 @@ func TestRun_ResumeMatchesUninterruptedRun(t *testing.T) {
 			third := structuredConfig(stepThenFinal(tc.step))
 			third.SystemPrompt = "新章程"
 			third.ToolOutputWindowBytes = tc.window
-			whole, err := plain.Run(context.Background(), third)
+			whole, err := plain.Run(t.Context(), third)
 			require.NoError(t, err)
 
 			require.Equal(t, whole.MessageHistory, again.MessageHistory, "接着跑的历史与没挂起过的一步不差")
@@ -266,14 +266,14 @@ func TestRun_ResumePlacesResultInCallOrder(t *testing.T) {
 	react := NewReActRuntime()
 	require.NoError(t, react.RegisterTool(&suspendingTool{}))
 	require.NoError(t, react.RegisterTool(&fixedTool{name: "probe", output: "ok"}))
-	susp, err := react.Run(context.Background(), structuredConfig(stepThenFinal(stepCalls("c1", "ask", "c3"))))
+	susp, err := react.Run(t.Context(), structuredConfig(stepThenFinal(stepCalls("c1", "ask", "c3"))))
 	require.NoError(t, err)
 
 	resumed := finalOnly()
 	config := structuredConfig(resumed)
 	config.Objective = ""
 	config.Resume = &Resume{Checkpoint: susp.Suspension.Checkpoint, Result: "外部输入"}
-	_, err = react.Run(context.Background(), config)
+	_, err = react.Run(t.Context(), config)
 	require.NoError(t, err)
 
 	sent := resumed.requests[0].Messages
@@ -291,7 +291,7 @@ func TestRun_ResumePlacesResultInCallOrder(t *testing.T) {
 func TestRun_ResumeRejectsBadInput(t *testing.T) {
 	react := NewReActRuntime()
 	require.NoError(t, react.RegisterTool(&suspendingTool{}))
-	susp, err := react.Run(context.Background(), structuredConfig(stepThenFinal(stepCalls("ask"))))
+	susp, err := react.Run(t.Context(), structuredConfig(stepThenFinal(stepCalls("ask"))))
 	require.NoError(t, err)
 	good := susp.Suspension.Checkpoint
 
@@ -323,7 +323,7 @@ func TestRun_ResumeRejectsBadInput(t *testing.T) {
 		config.Objective = ""
 		config.Resume = &Resume{Checkpoint: good, Result: "外部输入"}
 		tc.mutate(config)
-		result, err := react.Run(context.Background(), config)
+		result, err := react.Run(t.Context(), config)
 		require.Errorf(t, err, name)
 		assert.Containsf(t, err.Error(), tc.contains, name)
 		if result != nil { // 配置就不对时没有结果可交；检查点读不出时交回出错的运行
@@ -343,34 +343,34 @@ func TestReActRuntime_ExecuteTool(t *testing.T) {
 	require.NoError(t, react.RegisterTool(&failingTool{name: "broken"}))
 	require.NoError(t, react.RegisterTool(&slowTool{name: "slow"}))
 
-	out, err := react.ExecuteTool(context.Background(), llm.ToolCall{Name: "probe", Arguments: json.RawMessage(`{}`)})
+	out, err := react.ExecuteTool(t.Context(), llm.ToolCall{Name: "probe", Arguments: json.RawMessage(`{}`)})
 	require.NoError(t, err)
 	assert.Equal(t, "原样输出", out)
 
-	out, err = react.ExecuteTool(context.Background(), llm.ToolCall{Name: "refused"})
+	out, err = react.ExecuteTool(t.Context(), llm.ToolCall{Name: "refused"})
 	require.NoError(t, err)
 	assert.Equal(t, "目标不可达", out, "工具报的错原样交回，与循环内相同")
 
-	out, err = react.ExecuteTool(context.Background(), llm.ToolCall{Name: "broken"})
+	out, err = react.ExecuteTool(t.Context(), llm.ToolCall{Name: "broken"})
 	require.NoError(t, err)
 	assert.Equal(t, "工具执行失败: 连接被拒", out)
 
-	out, err = react.ExecuteTool(context.Background(), llm.ToolCall{Name: "slow"})
+	out, err = react.ExecuteTool(t.Context(), llm.ToolCall{Name: "slow"})
 	require.NoError(t, err)
 	assert.Equal(t, "工具执行失败: 工具 slow 执行超时（20ms）", out)
 
-	_, err = react.ExecuteTool(context.Background(), llm.ToolCall{Name: "nope"})
-	assert.ErrorContains(t, err, "未注册")
+	_, err = react.ExecuteTool(t.Context(), llm.ToolCall{Name: "nope"})
+	require.ErrorContains(t, err, "未注册")
 
-	_, err = react.ExecuteTool(context.Background(), llm.ToolCall{Name: "ask_human", Arguments: json.RawMessage(`{"q":1}`)})
-	assert.ErrorContains(t, err, "挂起")
+	_, err = react.ExecuteTool(t.Context(), llm.ToolCall{Name: "ask_human", Arguments: json.RawMessage(`{"q":1}`)})
+	require.ErrorContains(t, err, "挂起")
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	counting := &sequenceTool{name: "counting", outputs: []string{"x"}}
 	require.NoError(t, react.RegisterTool(counting))
 	_, err = react.ExecuteTool(ctx, llm.ToolCall{Name: "counting"})
-	assert.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, context.Canceled)
 	assert.Zero(t, counting.calls, "运行已被叫停，工具不启动")
 }
 
@@ -386,7 +386,7 @@ func TestRun_InitialHistoryFollowsSystemPrompt(t *testing.T) {
 	}
 	config.Objective = "追问"
 
-	_, err := NewReActRuntime().Run(context.Background(), config)
+	_, err := NewReActRuntime().Run(t.Context(), config)
 	require.NoError(t, err)
 	sent := provider.requests[0].Messages
 	require.Len(t, sent, 4)

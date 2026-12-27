@@ -15,7 +15,6 @@ import (
 
 	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/conversation"
-	"github.com/V3teran/liusha/internal/convstream"
 	"github.com/V3teran/liusha/internal/framework/runtime"
 	"github.com/V3teran/liusha/internal/reasoning"
 	"github.com/V3teran/liusha/internal/registry"
@@ -165,16 +164,9 @@ func (e *toolTimelineEvents) Emit(ctx context.Context, conversationID string, me
 
 // EmitTimelineEvent 向会话时间线发射一条过程事件（供外部交付管道的观察者复用，与工具过程
 // 事件走同一落库时限与实时广播通道）。conversationID 为空或依赖缺位时 no-op。
-func EmitTimelineEvent(ctx context.Context, w *conversation.Store, p *convstream.Publisher, logger zerolog.Logger, conversationID string, meta map[string]any) {
-	var writer timelineWriter
-	if w != nil {
-		writer = w
-	}
-	var pub timelinePublisher
-	if p != nil {
-		pub = p
-	}
-	newToolTimelineEvents(writer, pub, logger).Emit(ctx, conversationID, meta)
+// 依赖收窄为小接口（*conversation.Store / *convstream.Publisher 满足），测试用替身。
+func EmitTimelineEvent(ctx context.Context, w timelineWriter, p timelinePublisher, logger zerolog.Logger, conversationID string, meta map[string]any) {
+	newToolTimelineEvents(w, p, logger).Emit(ctx, conversationID, meta)
 }
 
 // approvalCard 返回系统发起审批之后在时间线上放审批卡片的通知（无会话时 nil）：卡片引用审批
@@ -183,7 +175,11 @@ func (d *Deps) approvalCard(conversationID string) func(context.Context, approva
 	if conversationID == "" || d.Conversations == nil || d.EventPublisher == nil {
 		return nil
 	}
-	events := d.toolTimelineEvents()
+	return approvalCardWith(d.toolTimelineEvents(), conversationID)
+}
+
+// approvalCardWith 是审批卡片的内芯（依赖已就位），测试用替身直接打这里。
+func approvalCardWith(events *toolTimelineEvents, conversationID string) func(context.Context, approval.Request) {
 	return func(ctx context.Context, req approval.Request) {
 		events.Emit(ctx, conversationID, approvalEvent(req))
 	}

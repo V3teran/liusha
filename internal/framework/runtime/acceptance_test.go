@@ -48,12 +48,12 @@ func TestRun_AcceptedFinalAnswerIsNotRestated(t *testing.T) {
 	config := structuredConfig(provider)
 	config.OutputCheck = planCheck
 
-	result, err := NewReActRuntime().Run(context.Background(), config)
+	result, err := NewReActRuntime().Run(t.Context(), config)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 1, "验收通过就不该重述")
 	assert.Equal(t, final, result.FinalAnswer)
 	assert.Equal(t, OutputPassed, result.OutputCheck)
-	assert.Nil(t, result.InternalError)
+	assert.NoError(t, result.InternalError)
 }
 
 // 验收不通过：带着原因请模型重述一次，重述的终稿成为终稿；原因写在收尾请求的开头，前面
@@ -66,17 +66,17 @@ func TestRun_RejectedFinalAnswerIsRestatedWithReason(t *testing.T) {
 	config := structuredConfig(provider)
 	config.OutputCheck = planCheck
 
-	result, err := NewReActRuntime().Run(context.Background(), config)
+	result, err := NewReActRuntime().Run(t.Context(), config)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 2)
 	ask := lastUserMessage(provider.requests[2-1])
 	assert.True(t, strings.HasPrefix(ask, "上一版终稿没通过验收（输出里没有带齐 should_continue 的 JSON 对象）。\n\n你是规划者。"), ask)
 	assert.Contains(t, ask, "契约", "收尾请求重申输出契约")
 	messages := provider.requests[1].Messages
-	assert.Equal(t, `{"reasoning":"还没想好"}`, messages[len(messages)-2].Content, "模型看得到自己没通过验收的那一版")
-	assert.Equal(t, planJSON, result.FinalAnswer)
+	assert.JSONEq(t, `{"reasoning":"还没想好"}`, messages[len(messages)-2].Content, "模型看得到自己没通过验收的那一版")
+	assert.JSONEq(t, planJSON, result.FinalAnswer)
 	assert.Empty(t, result.OutputCheck, "重述稿未单独检查，不能带上上一稿的失败")
-	assert.Nil(t, result.InternalError)
+	assert.NoError(t, result.InternalError)
 }
 
 // 配了输出格式却没有验收方：运行时无从判断终稿合不合格，配置错误在开跑前报出来——
@@ -85,7 +85,7 @@ func TestValidate_OutputFormatRequiresCheck(t *testing.T) {
 	config := structuredConfig(&mockLLMProvider{})
 	require.NoError(t, config.Validate())
 	config.OutputCheck = nil
-	assert.EqualError(t, config.Validate(), "配了输出格式（OutputFormatPrompt / OutputFormatSchema）就必须给出终稿验收（OutputCheck）")
+	require.EqualError(t, config.Validate(), "配了输出格式（OutputFormatPrompt / OutputFormatSchema）就必须给出终稿验收（OutputCheck）")
 	assert.NoError(t, (&ReActConfig{Objective: "评估", LLMProvider: &mockLLMProvider{}}).Validate(), "没有输出契约的运行不需要验收")
 }
 
@@ -96,14 +96,14 @@ func TestRun_WithoutOutputFormatProseFinalStands(t *testing.T) {
 	provider := &recordingProvider{mockLLMProvider: mockLLMProvider{responses: []llm.Response{{Content: final}}}}
 	config := &ReActConfig{Objective: "评估", SystemPrompt: "章程", LLMProvider: provider, MaxIterations: 5}
 
-	result, err := NewReActRuntime().Run(context.Background(), config)
+	result, err := NewReActRuntime().Run(t.Context(), config)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 1, "没有输出契约的运行不该强求总结")
 	assert.Equal(t, final, result.FinalAnswer)
 
 	// 空响应由循环自己纠偏（注入一句提示继续），也不走强制总结。
 	provider = &recordingProvider{mockLLMProvider: mockLLMProvider{responses: []llm.Response{{Content: "   "}, {Content: final}}}}
-	result, err = NewReActRuntime().Run(context.Background(), &ReActConfig{Objective: "评估", SystemPrompt: "章程", LLMProvider: provider, MaxIterations: 5})
+	result, err = NewReActRuntime().Run(t.Context(), &ReActConfig{Objective: "评估", SystemPrompt: "章程", LLMProvider: provider, MaxIterations: 5})
 	require.NoError(t, err)
 	for _, req := range provider.requests {
 		assert.NotContains(t, lastUserMessage(req), "输出一个最终总结")
@@ -126,7 +126,7 @@ func TestRun_IterationLimitAsksForTheConfiguredFormat(t *testing.T) {
 			react := NewReActRuntime()
 			require.NoError(t, react.RegisterTool(&mockTool{name: "probe", description: "探测", handler: func(json.RawMessage) (any, error) { return "ok", nil }}))
 
-			result, err := react.Run(context.Background(), config)
+			result, err := react.Run(t.Context(), config)
 			require.NoError(t, err)
 			assert.Equal(t, ReActStatusMaxIterations, result.Status)
 			require.Len(t, provider.requests, 3)
@@ -139,7 +139,7 @@ func TestRun_IterationLimitAsksForTheConfiguredFormat(t *testing.T) {
 			} else {
 				assert.Contains(t, ask, "输出一个最终总结")
 			}
-			assert.Equal(t, planJSON, result.FinalAnswer)
+			assert.JSONEq(t, planJSON, result.FinalAnswer)
 		})
 	}
 }
@@ -148,9 +148,9 @@ func TestRun_IterationLimitAsksForTheConfiguredFormat(t *testing.T) {
 func TestCheckFinalAnswer(t *testing.T) {
 	accept := func(string) error { return nil }
 	reject := func(string) error { return errors.New("缺 should_continue") }
-	assert.Equal(t, "", (&ReActConfig{OutputCheck: accept}).checkFinalAnswer("说明 + JSON"))
+	assert.Empty(t, (&ReActConfig{OutputCheck: accept}).checkFinalAnswer("说明 + JSON"))
 	assert.Equal(t, "上一版终稿没通过验收（缺 should_continue）。", (&ReActConfig{OutputCheck: reject}).checkFinalAnswer("{}"))
-	assert.Equal(t, "", (&ReActConfig{}).checkFinalAnswer("评估完毕。"))
+	assert.Empty(t, (&ReActConfig{}).checkFinalAnswer("评估完毕。"))
 }
 
 // stopBeforeIteration 在第 at 次迭代开始前终止循环（止损中间件的替身）。
@@ -187,7 +187,7 @@ func TestRun_StoppedBeforeFinalAnswerAsksForWrapUp(t *testing.T) {
 			react := NewReActRuntime()
 			require.NoError(t, react.RegisterTool(&mockTool{name: "probe", description: "探测", handler: func(json.RawMessage) (any, error) { return "ok", nil }}))
 
-			result, err := react.Run(context.Background(), config)
+			result, err := react.Run(t.Context(), config)
 			require.NoError(t, err)
 			require.Len(t, provider.requests, 3, "两次工具迭代之后应当是一次收尾")
 			messages := provider.requests[2].Messages
@@ -199,8 +199,8 @@ func TestRun_StoppedBeforeFinalAnswerAsksForWrapUp(t *testing.T) {
 			} else {
 				assert.Contains(t, ask, "输出一个最终总结")
 			}
-			assert.Equal(t, planJSON, result.FinalAnswer)
-			assert.Nil(t, result.InternalError)
+			assert.JSONEq(t, planJSON, result.FinalAnswer)
+			assert.NoError(t, result.InternalError)
 		})
 	}
 }

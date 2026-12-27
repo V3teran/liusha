@@ -1,7 +1,6 @@
 package planner
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -60,11 +59,11 @@ func TestGatherContext_RefutedHypothesesCarryEveryReason(t *testing.T) {
 	inconclusive.Metadata, _ = json.Marshal(map[string]string{"inconclusive_reason": explorationgraph.InconclusiveNotApproved, "inconclusive_detail": "不允许"})
 	nodes = append(nodes, inconclusive)
 	for _, n := range nodes {
-		_, err := store.CreateNode(context.Background(), n)
+		_, err := store.CreateNode(t.Context(), n)
 		require.NoError(t, err)
 	}
 
-	planCtx, err := (&Engine{}).gatherContext(context.Background(), store, revisionTask)
+	planCtx, err := (&Engine{}).gatherContext(t.Context(), store, revisionTask)
 	require.NoError(t, err)
 
 	got := map[string]string{}
@@ -87,11 +86,11 @@ func TestGatherContext_RefutedHypothesisCarriesDetail(t *testing.T) {
 	h := contextObservation("h", "hypothesis", "接口可读取任意记录", verification(explorationgraph.VerificationRefuted), "", time.Second)
 	h.Metadata, _ = json.Marshal(map[string]string{"refute_reason": explorationgraph.RefuteNotReproducible, "refute_detail": "只读到本人记录"})
 	for _, n := range []explorationgraph.Node{revisionNode("root", core.KindObjective, explorationgraph.SourceUser, openState(), 0), h} {
-		_, err := store.CreateNode(context.Background(), n)
+		_, err := store.CreateNode(t.Context(), n)
 		require.NoError(t, err)
 	}
 
-	planCtx, err := (&Engine{}).gatherContext(context.Background(), store, revisionTask)
+	planCtx, err := (&Engine{}).gatherContext(t.Context(), store, revisionTask)
 	require.NoError(t, err)
 	require.Len(t, planCtx.RefutedHypotheses, 1)
 	assert.Equal(t, "只读到本人记录", planCtx.RefutedHypotheses[0].Detail)
@@ -111,11 +110,11 @@ func TestGatherContext_PendingHypothesesVisible(t *testing.T) {
 		contextObservation("refuted", "hypothesis", "已证伪", verification(explorationgraph.VerificationRefuted), explorationgraph.RefuteClaimInvalid, 5*time.Second),
 	}
 	for _, n := range nodes {
-		_, err := store.CreateNode(context.Background(), n)
+		_, err := store.CreateNode(t.Context(), n)
 		require.NoError(t, err)
 	}
 
-	planCtx, err := (&Engine{}).gatherContext(context.Background(), store, revisionTask)
+	planCtx, err := (&Engine{}).gatherContext(t.Context(), store, revisionTask)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"接口泄露配置", "（验证中）接口回显输入", "（等人批准后验证）接口可删数据"}, planCtx.PendingHypotheses)
 }
@@ -132,11 +131,11 @@ func TestGatherContext_FactsGroupedByCategory(t *testing.T) {
 		contextObservation("f4", "access", "登录接口 /login 用表单认证", nil, "", 4*time.Second),
 		contextObservation("f5", "entity", "存在 /admin 页面", nil, "", 5*time.Second),
 	} {
-		_, err := store.CreateNode(context.Background(), n)
+		_, err := store.CreateNode(t.Context(), n)
 		require.NoError(t, err)
 	}
 
-	planCtx, err := (&Engine{}).gatherContext(context.Background(), store, revisionTask)
+	planCtx, err := (&Engine{}).gatherContext(t.Context(), store, revisionTask)
 	require.NoError(t, err)
 	section := buildFactsSection(planCtx)
 
@@ -158,7 +157,7 @@ func TestGatherContext_FactsGroupedByCategory(t *testing.T) {
 // 单列。线索仍是事实，照常进 Facts。
 func TestGatherContext_Leads(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	spec := explorationgraph.LeadSpec{Next: "用 admin 会话测其余模块", Question: "low 下是否同样可利用", Potential: "每多一个模块多一条主张"}
 	openLead := contextObservation("lead-open", "access", "管理入口未鉴权可达", nil, "", 1*time.Second)
 	openLead.Lead = &spec
@@ -203,7 +202,7 @@ func TestGatherContext_Leads(t *testing.T) {
 // 哪些动作在跟进线索由 pursues 边记下。
 func TestGatherContext_LeadStanding(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	chained := planFactLead("chained", time.Second)
 	cut := planFactLead("cut", 2*time.Second)
 	for _, n := range []explorationgraph.Node{

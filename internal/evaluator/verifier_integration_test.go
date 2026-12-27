@@ -43,7 +43,7 @@ func (j verdictJudge) Judge(context.Context, evaluator.JudgeInput) (evaluator.Ve
 //   - 坐实 → exploration_verification 落 confirmed + Result 节点晋升；
 //   - 证伪 → exploration_verification 落 refuted 留档，exploration_node 不新增。
 func TestEvaluator_PromoteAgainstRealStore(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	store := explorationgraph.NewStore(pool)
 
@@ -137,7 +137,7 @@ func (j replayJudgeITest) Judge(_ context.Context, in evaluator.JudgeInput) (eva
 // evaluator 对图的唯一写入是晋升 result 节点——confirmed 恰 1 个 result、零 observation；
 // refuted 零节点。复放审计全在 exploration_verification.evidence.replays。
 func TestEvaluator_WritesOnlyResultNodes(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	store := explorationgraph.NewStore(pool)
 

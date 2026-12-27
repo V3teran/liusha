@@ -2,6 +2,8 @@ package llmstore
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -53,8 +55,15 @@ func (f *fakeLLM) SetPool(_ context.Context, role string, members []llmconfig.Po
 	}
 	return out, nil
 }
-func (f *fakeLLM) ClearPool(_ context.Context, _ string) ([]llmconfig.PoolMember, error) {
-	return nil, nil
+func (f *fakeLLM) ClearPool(_ context.Context, role string) ([]llmconfig.PoolMember, error) {
+	var out []llmconfig.PoolMember
+	for _, m := range f.poolMembers {
+		if m.Role == role {
+			out = append(out, m)
+		}
+	}
+	f.poolMembers = nil
+	return out, nil
 }
 func (f *fakeLLM) ListPoolMembers(_ context.Context) ([]llmconfig.PoolMember, error) {
 	atomic.AddInt64(&f.poolHit, 1)
@@ -90,7 +99,7 @@ func newLLMTestStore(t *testing.T, f *fakeLLM) *Store {
 
 // TestListProviders_CachedAndInvalidated 验证：ListProviders 走缓存（二读不打底层），provider 写后失效。
 func TestListProviders_CachedAndInvalidated(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := &fakeLLM{providers: []llmconfig.Provider{{Code: "glm", Enabled: true}}}
 	s := newLLMTestStore(t, f)
 
@@ -123,7 +132,7 @@ func TestListProviders_CachedAndInvalidated(t *testing.T) {
 
 // TestListProviders_EnabledFlagSeparateKeys 验证：onlyEnabled 分两键，互不串味。
 func TestListProviders_EnabledFlagSeparateKeys(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := &fakeLLM{providers: []llmconfig.Provider{{Code: "glm", Enabled: true}}}
 	s := newLLMTestStore(t, f)
 
@@ -144,7 +153,7 @@ func TestListProviders_EnabledFlagSeparateKeys(t *testing.T) {
 
 // TestListPoolMembers_CachedAndInvalidated 验证：池成员读走缓存，池写后失效（含池快照哨兵）。
 func TestListPoolMembers_CachedAndInvalidated(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := &fakeLLM{poolMembers: []llmconfig.PoolMember{{Role: "planner", ProviderCode: "glm", Tier: 1}}}
 	s := newLLMTestStore(t, f)
 
@@ -178,7 +187,7 @@ func TestListPoolMembers_CachedAndInvalidated(t *testing.T) {
 // TestPools_SnapshotFromMembersAndProviders 验证池快照：成员带上 provider 行的事实
 // （启用、有无密钥、上下文窗口、并发上限），这是「选成员不解密密钥」的前提。
 func TestPools_SnapshotFromMembersAndProviders(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := &fakeLLM{
 		providers: []llmconfig.Provider{
 			{Code: "a", Enabled: true, EncryptedAPIKey: []byte{1}, ContextWindow: 128000, Concurrency: 4},
@@ -221,7 +230,7 @@ func TestPools_SnapshotFromMembersAndProviders(t *testing.T) {
 func TestRetrievalModel_CachedAndInvalidated(t *testing.T) {
 	f := &fakeLLM{}
 	st := newLLMTestStore(t, f)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if _, err := st.RetrievalModel(ctx); err != nil {
 		t.Fatal(err)
@@ -263,5 +272,112 @@ func TestRetrievalModel_CachedAndInvalidated(t *testing.T) {
 	}
 	if row.BaseURL != "https://gw.example.com" {
 		t.Fatalf("清密钥应保留地址自定义: %+v", row)
+	}
+}
+
+// DeleteProvider 返回被删的那一行（审计要记下删的是哪一个）并失效 provider 相关键。
+func TestDeleteProvider_InvalidatesAndReturns(t *testing.T) {
+	ctx := t.Context()
+	f := &fakeLLM{providers: []llmconfig.Provider{{Code: "glm", Enabled: true}}}
+	s := newLLMTestStore(t, f)
+
+	if _, err := s.ListProviders(ctx, false); err != nil {
+		t.Fatalf("prime list: %v", err)
+	}
+	pr, err := s.DeleteProvider(ctx, "glm")
+	if err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if pr.Code != "glm" {
+		t.Fatalf("应返回被删的行，得 %s", pr.Code)
+	}
+	if s.cache.L1Has(keyProvidersList(false)) {
+		t.Fatal("删除后 providers 列表键应失效")
+	}
+}
+
+// ClearPool 清空角色的模型池，返回被清掉的成员（审计用）并失效池键。
+func TestClearPool_InvalidatesAndReturns(t *testing.T) {
+	ctx := t.Context()
+	f := &fakeLLM{poolMembers: []llmconfig.PoolMember{{Role: "executor", ProviderCode: "glm", Tier: 1}}}
+	s := newLLMTestStore(t, f)
+
+	if _, err := s.Pools(ctx); err != nil {
+		t.Fatalf("prime pools: %v", err)
+	}
+	cleared, err := s.ClearPool(ctx, "executor")
+	if err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if len(cleared) != 1 || cleared[0].ProviderCode != "glm" {
+		t.Fatalf("应返回被清掉的成员，得 %+v", cleared)
+	}
+	if s.cache.L1Has(keyPools) {
+		t.Fatal("清空后池快照键应失效")
+	}
+}
+
+// stubDecrypter 是密钥解密的桩，按需要返回明文或错误。
+type stubDecrypter struct{ err error }
+
+func (d stubDecrypter) Decrypt([]byte) (string, error) {
+	if d.err != nil {
+		return "", d.err
+	}
+	return "sk-live", nil
+}
+
+// failingRetrieval 底层只让「读检索模型行」失败，其余行为同 fakeLLM。
+type failingRetrieval struct {
+	*fakeLLM
+	err error
+}
+
+func (f *failingRetrieval) GetRetrievalModel(context.Context) (llmconfig.RetrievalModel, error) {
+	return llmconfig.RetrievalModel{}, f.err
+}
+
+// RetrievalModels 是知识库运行期的模型来源：任何不可用都只是退化（零值 + 原因），不阻塞；
+// 未配密钥安静退化（无原因）；解不开与读失败带原因；正常时按配置装配向量与重排。
+func TestRetrievalModels(t *testing.T) {
+	ctx := t.Context()
+
+	// 未配密钥：零值、无原因（页面提示去配置，不算故障）。
+	f := &fakeLLM{}
+	s := newLLMTestStore(t, f)
+	models, reason := s.RetrievalModels(stubDecrypter{})(ctx)
+	if models.Embedder != nil || reason != "" {
+		t.Fatalf("未配密钥应零值且无原因，得 (%+v, %q)", models, reason)
+	}
+
+	// 密文解不开：零值 + 原因。
+	f = &fakeLLM{retrievalRow: llmconfig.RetrievalModel{EncryptedAPIKey: []byte("sealed")}}
+	s = newLLMTestStore(t, f)
+	models, reason = s.RetrievalModels(stubDecrypter{err: errors.New("key 换了")})(ctx)
+	if models.Embedder != nil || !strings.Contains(reason, "无法解密") {
+		t.Fatalf("解不开应零值并带原因，得 (%+v, %q)", models, reason)
+	}
+
+	// 读取故障：零值 + 原因。
+	{
+		mr := miniredis.RunT(t)
+		rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+		t.Cleanup(func() { _ = rdb.Close() })
+		s = newWithStore(&failingRetrieval{fakeLLM: &fakeLLM{}, err: errors.New("库炸了")}, cachestore.New(rdb, 0))
+	}
+	models, reason = s.RetrievalModels(stubDecrypter{})(ctx)
+	if models.Embedder != nil || !strings.Contains(reason, "读取") {
+		t.Fatalf("读取故障应零值并带原因，得 (%+v, %q)", models, reason)
+	}
+
+	// 正常：按配置的模型名装配（构造不发网络请求）。
+	f = &fakeLLM{retrievalRow: llmconfig.RetrievalModel{
+		BaseURL: "https://svc.example.com", EmbeddingModel: "embed-1", RerankModel: "rerank-1",
+		EncryptedAPIKey: []byte("sealed"),
+	}}
+	s = newLLMTestStore(t, f)
+	models, reason = s.RetrievalModels(stubDecrypter{})(ctx)
+	if reason != "" || models.EmbeddingModel != "embed-1" || models.RerankModel != "rerank-1" {
+		t.Fatalf("应按配置装配且无原因，得 (%+v, %q)", models, reason)
 	}
 }

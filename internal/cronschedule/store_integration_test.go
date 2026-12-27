@@ -3,7 +3,6 @@
 package cronschedule
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -18,7 +17,7 @@ import (
 func TestStore_CreateThenGetByID(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	s := NewStore(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	c, err := s.Create(ctx, NewParams{
 		CronExpr: "0 4 * * *",
@@ -51,7 +50,7 @@ func TestStore_CreateThenGetByID(t *testing.T) {
 func TestStore_Create_RejectsMissingBriefOrInvalidCron(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	s := NewStore(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if _, err := s.Create(ctx, NewParams{}); err == nil {
 		t.Fatal("缺 cron_expr 应报错")
@@ -68,7 +67,7 @@ func TestStore_Create_RejectsMissingBriefOrInvalidCron(t *testing.T) {
 func TestStore_SetEnabled(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	s := NewStore(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	c, err := s.Create(ctx, NewParams{CronExpr: "* * * * *", Items: []Item{{Brief: "b"}}, Title: "b"})
 	if err != nil {
@@ -99,7 +98,7 @@ func TestStore_SetEnabled(t *testing.T) {
 func TestStore_SetEnabled_ReenableDoesNotCatchUp(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	s := NewStore(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	c, err := s.Create(ctx, NewParams{CronExpr: "0 4 * * *", Items: []Item{{Brief: "b"}}, Title: "b"})
 	if err != nil {
@@ -134,7 +133,7 @@ func TestStore_SetEnabled_ReenableDoesNotCatchUp(t *testing.T) {
 func TestStore_List(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	s := NewStore(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	older, err := s.Create(ctx, NewParams{CronExpr: "0 4 * * *", Items: []Item{{Brief: "a"}}, Title: "older"})
 	if err != nil {
@@ -168,7 +167,7 @@ func TestStore_List(t *testing.T) {
 func TestStore_Delete(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	s := NewStore(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	c, err := s.Create(ctx, NewParams{CronExpr: "0 4 * * *", Items: []Item{{Brief: "b"}}, Title: "b"})
 	if err != nil {
@@ -208,7 +207,7 @@ func TestStore_Delete(t *testing.T) {
 func TestStore_ListDue(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	s := NewStore(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 	now := time.Now()
 
 	// 到点且启用：应出现
@@ -251,7 +250,7 @@ func TestStore_ListDue(t *testing.T) {
 func TestStore_MarkFired(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	s := NewStore(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	c, err := s.Create(ctx, NewParams{CronExpr: "0 4 * * *", Items: []Item{{Brief: "b"}}, Title: "b"})
 	if err != nil {

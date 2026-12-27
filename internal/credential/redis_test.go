@@ -18,7 +18,7 @@ import (
 // newProvider 启动一次性 Redis 容器并返回 RedisProvider，t.Cleanup 自动回收。
 func newProvider(t *testing.T) *RedisProvider {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	t.Cleanup(cancel)
 
 	c, err := containertest.Start(ctx, func(ctx context.Context) (*tcredis.RedisContainer, error) { return tcredis.Run(ctx, "redis:8") })
@@ -66,7 +66,7 @@ func equalSlices(a, b []string) bool {
 // TestRedis_BatchSaveAndGet 验证：存 1 个 host 的 2 个 identity，按 host 取回；
 // host 自动注入 anonymous（共 3 个 identity）。
 func TestRedis_BatchSaveAndGet(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	p := newProvider(t)
 
 	in := map[string][]Identity{
@@ -93,7 +93,7 @@ func TestRedis_BatchSaveAndGet(t *testing.T) {
 // TestRedis_PermanentStorage 验证永久存储约定：任何时长后凭证仍在——
 // 本库零过期机制，生命周期由任务终态清理/清扫器/人工删除驱动。
 func TestRedis_PermanentStorage(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	p := newProvider(t)
 
 	if err := p.SaveIdentities(ctx, "h", []Identity{{Username: "u", Role: "user"}}); err != nil {
@@ -113,7 +113,7 @@ func TestRedis_PermanentStorage(t *testing.T) {
 // TestRedis_NoExpiryKey 验证键上无任何 TTL（PTTL=-1）——零过期是本库的
 // 硬约定，存储层不得偷偷挂 EXPIRE。
 func TestRedis_NoExpiryKey(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	p := newProvider(t)
 
 	if err := p.SaveIdentities(ctx, "perm", []Identity{{Username: "alice", Role: "admin"}}); err != nil {
@@ -132,7 +132,7 @@ func TestRedis_NoExpiryKey(t *testing.T) {
 
 // TestRedis_SaveIdentities_OverwriteExisting 验证：重复保存同 host 同 name 覆盖旧值。
 func TestRedis_SaveIdentities_OverwriteExisting(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	p := newProvider(t)
 
 	if err := p.SaveIdentities(ctx, "h", []Identity{{Username: "u", Role: "user", Credentials: []Credential{{Type: TypeHeaders, Key: "X-Token", Value: "v1"}}}}); err != nil {
@@ -166,7 +166,7 @@ func TestRedis_SaveIdentities_OverwriteExisting(t *testing.T) {
 
 // TestRedis_SaveIdentities_SkipsAnonymous 验证：调用方传入 anonymous 时不持久化（避免污染存储）。
 func TestRedis_SaveIdentities_SkipsAnonymous(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.Background() //nolint:usetesting // Cleanup 跑在 t.Context() 取消之后，这里必须是独立的 Background
 	p := newProvider(t)
 
 	if err := p.SaveIdentities(ctx, "h", []Identity{

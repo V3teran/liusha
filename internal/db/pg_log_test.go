@@ -2,7 +2,6 @@ package db
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"testing"
 
@@ -16,7 +15,7 @@ func TestPgxLogger_OmitsArgValues(t *testing.T) {
 	var buf bytes.Buffer
 	l := pgxLogger{log: zerolog.New(&buf)}
 
-	l.Log(context.Background(), tracelog.LogLevelError, "Query", map[string]any{
+	l.Log(t.Context(), tracelog.LogLevelError, "Query", map[string]any{
 		"sql":  "SELECT 1 WHERE x = $1",
 		"args": []any{"secret-token", []float32{0.1, 0.2}},
 		"err":  errors.New("boom"),

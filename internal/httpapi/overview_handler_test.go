@@ -186,7 +186,7 @@ func (slowDataStores) RedisStatus(ctx context.Context) (db.RedisStatus, error) {
 
 // 用完的是本页的检查预算，不等于对方不可达：一律 unknown；真连不上才是 down。
 func TestHealthChecks_BudgetExhaustedIsUnknownNotDown(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
 	if got := checkSandbox(ctx, slowInventory{}); got.State != healthUnknown {
 		t.Fatalf("沙盒检查超时应为 unknown，得到 %q", got.State)
@@ -197,7 +197,7 @@ func TestHealthChecks_BudgetExhaustedIsUnknownNotDown(t *testing.T) {
 	if got := checkRedis(ctx, slowDataStores{}); got.State != healthUnknown {
 		t.Fatalf("Redis 检查超时应为 unknown，得到 %q", got.State)
 	}
-	if got := checkSandbox(context.Background(), fakeInventory{err: errors.New("dial tcp: connection refused")}); got.State != healthDown {
+	if got := checkSandbox(t.Context(), fakeInventory{err: errors.New("dial tcp: connection refused")}); got.State != healthDown {
 		t.Fatalf("连不上应为 down，得到 %q", got.State)
 	}
 }
@@ -247,7 +247,7 @@ func TestCheckSandbox_Pool(t *testing.T) {
 		Browser: sandbox.BrowserStatus{Installed: true}}
 
 	// 三台都可达、能力齐全：ok
-	got := checkSandbox(context.Background(), fakeProbe{up: map[string]sandbox.Inventory{"a": full, "b": full, "c": full}})
+	got := checkSandbox(t.Context(), fakeProbe{up: map[string]sandbox.Inventory{"a": full, "b": full, "c": full}})
 	assert.Equal(t, healthOK, got.State)
 	assert.Equal(t, 3, got.Total)
 	assert.Equal(t, 3, got.Reachable)
@@ -257,7 +257,7 @@ func TestCheckSandbox_Pool(t *testing.T) {
 	assert.True(t, got.Browser)
 
 	// 一台连不上：warn，点名是它
-	got = checkSandbox(context.Background(), fakeProbe{
+	got = checkSandbox(t.Context(), fakeProbe{
 		up:   map[string]sandbox.Inventory{"a": full, "b": full},
 		down: map[string]error{"edge-2": refused},
 	})
@@ -269,20 +269,20 @@ func TestCheckSandbox_Pool(t *testing.T) {
 	// 一台缺工具、一台没浏览器：池的公共能力里都算没有
 	partial := sandbox.Inventory{ProtocolVersion: sandbox.ProtocolVersion,
 		Tools: map[string]bool{"nmap": true, "sqlmap": false}, Browser: sandbox.BrowserStatus{Detail: "未安装 chromium"}}
-	got = checkSandbox(context.Background(), fakeProbe{up: map[string]sandbox.Inventory{"a": full, "b": partial}})
+	got = checkSandbox(t.Context(), fakeProbe{up: map[string]sandbox.Inventory{"a": full, "b": partial}})
 	assert.Equal(t, healthWarn, got.State)
 	assert.Equal(t, 2, got.ToolsTotal, "工具清单取并集")
 	assert.Equal(t, 1, got.ToolsInstalled, "只有两台都装了的才算装上")
 	assert.False(t, got.Browser)
 
 	// 一台都读不到：down
-	got = checkSandbox(context.Background(), fakeProbe{down: map[string]error{"a": refused, "b": refused}})
+	got = checkSandbox(t.Context(), fakeProbe{down: map[string]error{"a": refused, "b": refused}})
 	assert.Equal(t, healthDown, got.State)
 	assert.Equal(t, 2, got.Total)
 	assert.Equal(t, 0, got.Reachable)
 
 	// 池里一台都没配：warn（不是故障，是没配——任务建不出来）
-	got = checkSandbox(context.Background(), fakeProbe{})
+	got = checkSandbox(t.Context(), fakeProbe{})
 	assert.Equal(t, healthWarn, got.State)
 	assert.Equal(t, 0, got.Total)
 	assert.NotNil(t, got.Down, "没有连不上的台时是空数组，不是 null")
@@ -290,7 +290,7 @@ func TestCheckSandbox_Pool(t *testing.T) {
 
 // 只注入单台盘点（没走沙盒池）时照旧：一台可达、能力齐全即 ok。
 func TestCheckSandbox_Single(t *testing.T) {
-	got := checkSandbox(context.Background(), fakeInventory{inv: sandbox.Inventory{
+	got := checkSandbox(t.Context(), fakeInventory{inv: sandbox.Inventory{
 		Tools: map[string]bool{"nmap": true}, Browser: sandbox.BrowserStatus{Installed: true},
 	}})
 	assert.Equal(t, healthOK, got.State)

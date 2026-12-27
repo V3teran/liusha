@@ -4,7 +4,6 @@ package conversation_test
 
 import (
 	"encoding/json"
-	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -42,9 +41,9 @@ func TestSpeechAndAsks(t *testing.T) {
 	assert.Equal(t, map[string]any{"kind": "discussion", "agent_name": "monitor"}, meta, "没有点名就不出现这个键")
 
 	_, err = store.PostSpeech(ctx, conv.ID, conversation.Speech{AgentName: "executor"})
-	assert.ErrorContains(t, err, "作者与正文不能为空")
+	require.ErrorContains(t, err, "作者与正文不能为空")
 	_, err = store.PostSpeech(ctx, conv.ID, conversation.Speech{Content: "没有作者"})
-	assert.ErrorContains(t, err, "作者与正文不能为空")
+	require.ErrorContains(t, err, "作者与正文不能为空")
 
 	// 求答：落下时在等回应
 	ask, err := store.PostSpeech(ctx, conv.ID, conversation.Speech{
@@ -125,5 +124,5 @@ func TestSpeechAndAsks(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, closed.Metadata, got.Metadata)
 	_, err = store.GetMessage(ctx, conv.ID, ask.Seq+100)
-	assert.True(t, errors.Is(err, pgx.ErrNoRows))
+	assert.ErrorIs(t, err, pgx.ErrNoRows)
 }

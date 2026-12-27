@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ const migration0215 uint = 215
 
 // 迁移 0215：观察不再内嵌执行轨迹，存量 content.execution_trace 删除，其余字段保留。
 func TestMigration0215_DropExecutionTrace(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0215)
 	assignment := SeedAssignment(t, pool)
 	var taskID, nodeID string

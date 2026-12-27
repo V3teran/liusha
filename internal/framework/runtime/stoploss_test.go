@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -26,7 +25,7 @@ func TestRun_ConsecutiveToolFailureStopLoss(t *testing.T) {
 		t.Fatalf("注册工具: %v", err)
 	}
 
-	result, err := rt.Run(context.Background(), &ReActConfig{
+	result, err := rt.Run(t.Context(), &ReActConfig{
 		LLMProvider:                provider,
 		MaxIterations:              20,
 		MaxConsecutiveToolFailures: 2, // 第 2 次连续失败即止损

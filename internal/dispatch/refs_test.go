@@ -37,7 +37,7 @@ func TestResolveRefs(t *testing.T) {
 	}
 	graph := &fakeGraph{items: items}
 	s := &Service{Graph: graph}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	got, err := s.resolveRefs(ctx, "", nil)
 	if err != nil || got != nil {
@@ -108,13 +108,13 @@ func TestHumanMessageMetaRefs(t *testing.T) {
 	var meta struct {
 		Refs []workgroup.Ref `json:"refs"`
 	}
-	if err := json.Unmarshal(humanMessageMeta(context.Background(), []workgroup.Ref{ref}, nil, false, nil), &meta); err != nil {
+	if err := json.Unmarshal(humanMessageMeta(t.Context(), []workgroup.Ref{ref}, nil, false, nil), &meta); err != nil {
 		t.Fatal(err)
 	}
 	if len(meta.Refs) != 1 || meta.Refs[0] != ref {
 		t.Fatalf("refs = %+v", meta.Refs)
 	}
-	if raw := humanMessageMeta(context.Background(), nil, nil, false, nil); raw != nil {
+	if raw := humanMessageMeta(t.Context(), nil, nil, false, nil); raw != nil {
 		t.Fatalf("没有引用、没有附件时不写 metadata，得 %s", raw)
 	}
 }
@@ -129,7 +129,7 @@ func TestHumanMessageMetaAskOnly(t *testing.T) {
 	read := func(mentions []string, askOnly bool) {
 		t.Helper()
 		meta.Mentions, meta.AskOnly = nil, false
-		if err := json.Unmarshal(humanMessageMeta(context.Background(), nil, nil, askOnly, mentions), &meta); err != nil {
+		if err := json.Unmarshal(humanMessageMeta(t.Context(), nil, nil, askOnly, mentions), &meta); err != nil {
 			t.Fatal(err)
 		}
 	}

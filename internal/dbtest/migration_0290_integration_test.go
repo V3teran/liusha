@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 
 	"github.com/V3teran/liusha/internal/approval"
@@ -15,7 +14,7 @@ const migration0290 uint = 290
 // 约束 ck_approval_veto_action 把它钉在「执行者的已驳回审批」上。读审批的列清单（approval.Columns）
 // 与迁移后的表对得上。
 func TestMigration0290_ApprovalVetoAction(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0290)
 	const (
 		taskID = "e5f1c2a3-0290-4290-8290-000000000001"

@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -13,7 +12,7 @@ const migration0210 uint = 210
 // 动作改正：任务仍 active 的退回 open 等下一个 run 重做，已结束任务的落 aborted；
 // 停摆判死（retryable 标记）仍是失败，只去掉废弃的标记键。
 func TestMigration0210_InterruptedActionsAreNotFailures(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0210)
 	assignment := SeedAssignment(t, pool)
 

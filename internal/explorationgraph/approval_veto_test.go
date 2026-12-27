@@ -1,7 +1,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -15,7 +14,7 @@ import (
 // 已经查明的事实之后落图，见 RejectHeldAction）；批准带它、或用在假设的申请上，都被拒且什么都不改。
 func TestDecideApprovalInMemory_VetoAction(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	seedNode(t, store, actionNode("a1", SourcePlanner, StateOpen))
 	ok, err := store.ClaimAction(ctx, revTask, "a1", "run-1")
 	require.NoError(t, err)
@@ -60,7 +59,7 @@ func TestDecideApprovalInMemory_VetoAction(t *testing.T) {
 // 按只否决这一步。已不由本 run 持有（已结束、被别的 run 认领）时落空，不覆盖外部决定。
 func TestRejectHeldAction(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	seedNode(t, store, actionNode("a1", SourcePlanner, StateOpen))
 	seedNode(t, store, actionNode("a2", SourcePlanner, StateOpen))
 	for _, id := range []string{"a1", "a2"} {

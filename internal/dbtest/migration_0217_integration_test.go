@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -13,7 +12,7 @@ const migration0217 uint = 217
 // 因果在 triggers 边，规划理由统一叫 reasoning（原 reason），无读者的 metadata 与
 // origin 删除。
 func TestMigration0217_ActionContent(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0217)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

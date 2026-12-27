@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0305 uint = 305
 // 迁移 0305：会话记下它选定的场景。升级前建立的会话没有选过，升级后是从没选过（NULL，跟随缺省场景）；
 // 明确选了无场景存空串，与从没选过分得开。回退只去掉这一列，再升级时旧会话仍是从没选过。
 func TestMigration0305_ConversationScenario(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0305)
 	var legacy string
 	if err := pool.QueryRow(ctx, `INSERT INTO conversation (title) VALUES ('升级前的会话') RETURNING id`).Scan(&legacy); err != nil {

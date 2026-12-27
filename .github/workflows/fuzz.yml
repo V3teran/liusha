@@ -1,0 +1,57 @@
+# 夜间模糊测试：仓库里每个原生 Fuzz 目标跑 60 秒，探索种子之外的输入空间
+# （PR CI 里种子随单测跑，时间只有毫秒级）。反例留在 testdata/fuzz 并经 artifact 上传，
+# 修完把最小反例收进种子（F.Add），目标从此有回归用例。
+# 新增 Fuzz 目标不用登记这里：作业启动时按 `func Fuzz*` 动态枚举。
+name: fuzz
+
+on:
+  schedule:
+    - cron: '30 22 * * *' # 每日 22:30 UTC（北京 6:30），错开 e2e 的 21:00
+  workflow_dispatch:
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
+      - name: 枚举模糊目标
+        run: |
+          grep -rnE 'func Fuzz[A-Za-z0-9_]+\(' --include="*_test.go" internal/ \
+            | sed -E -e 's|^(internal/.*)/[a-zA-Z0-9_]+_test\.go:[0-9]+:.*func (Fuzz[A-Za-z0-9_]+)\(.*|\1 \2|' -e 't' -e 'd' \
+            | sort -u > /tmp/targets.txt
+          echo "目标数：$(wc -l < /tmp/targets.txt)"
+          cat /tmp/targets.txt
+          test -s /tmp/targets.txt || { echo "::error::一个模糊目标都没找到"; exit 1; }
+
+      - name: 逐个模糊（每个 60 秒）
+        run: |
+          failed=0
+          while read -r pkg target; do
+            echo "::group::$pkg $target"
+            if ! go test -run '^$' -fuzz "^${target}$" -fuzztime 60s "./$pkg"; then
+              echo "::error::$pkg/$target 模糊出反例（testdata/fuzz 已留最小复现）"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done < /tmp/targets.txt
+          exit $failed
+
+      - name: 收集反例
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-corpus
+          path: |
+            internal/**/testdata/fuzz
+          if-no-files-found: ignore
+          retention-days: 14

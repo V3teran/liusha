@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 
 	fwllm "github.com/V3teran/liusha/internal/framework/llm"
@@ -15,7 +14,7 @@ const migration0269 uint = 269
 // 落定（Responses 只有 max_output_tokens，Anthropic Messages 只有 max_tokens，Chat Completions
 // 两个都可能）。约束与 framework/llm 的取值表对照。
 func TestMigration0269_ResponsesProtocol(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0269)
 	// 显示名称不区分大小写唯一：每个用例一个名字
 	insert := func(code, protocol, field string) error {

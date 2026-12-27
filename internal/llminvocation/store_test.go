@@ -23,7 +23,7 @@ func TestFlush_NoDataReturnsImmediately(t *testing.T) {
 	s := newTestStore(t)
 
 	start := time.Now()
-	if err := s.Flush(context.Background()); err != nil {
+	if err := s.Flush(t.Context()); err != nil {
 		t.Fatalf("Flush 返回错误: %v", err)
 	}
 	elapsed := time.Since(start)
@@ -43,7 +43,7 @@ func TestFlush_MultipleCallsAllFast(t *testing.T) {
 	const rounds = 3
 	start := time.Now()
 	for i := 0; i < rounds; i++ {
-		if err := s.Flush(context.Background()); err != nil {
+		if err := s.Flush(t.Context()); err != nil {
 			t.Fatalf("第 %d 次 Flush 返回错误: %v", i+1, err)
 		}
 	}
@@ -61,11 +61,11 @@ func TestFlush_MultipleCallsAllFast(t *testing.T) {
 // 两个分支同时就绪，select 随机选择——曾在 CI 上偶发返回 nil。循环多次让竞态必现。
 func TestFlush_ContextCanceled(t *testing.T) {
 	s := newTestStore(t)
-	if err := s.Flush(context.Background()); err != nil {
+	if err := s.Flush(t.Context()); err != nil {
 		t.Fatalf("预热 Flush 失败: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	for i := 0; i < 200; i++ {
@@ -83,7 +83,7 @@ func TestFlush_AfterClose(t *testing.T) {
 	}
 
 	done := make(chan error, 1)
-	go func() { done <- s.Flush(context.Background()) }()
+	go func() { done <- s.Flush(t.Context()) }()
 
 	select {
 	case err := <-done:

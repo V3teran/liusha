@@ -3,7 +3,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"github.com/V3teran/liusha/internal/dbtest"
 	"testing"
 	"time"
@@ -16,10 +15,7 @@ import (
 
 // 运行中引导在调用方事务内写图：撤回未开始的规划动作、指派动作、否决动作。
 func TestSteeringPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -92,9 +88,9 @@ func TestSteeringPostgres(t *testing.T) {
 		assert.Equal(t, SourceUser, node.RejectedBy())
 		assert.Equal(t, "范围外", *node.StateReason)
 
-		assert.ErrorIs(t, RejectActionTx(ctx, pool, taskID, done, SourceUser, RejectStep, "x"), ErrActionSettled)
-		assert.ErrorIs(t, RejectActionTx(ctx, pool, taskID, running, SourceUser, RejectStep, "x"), ErrActionSettled, "已否决即已结束")
-		assert.ErrorIs(t, RejectActionTx(ctx, pool, other, mine, SourceUser, RejectStep, "x"), ErrActionNotFound, "别的任务的动作")
+		require.ErrorIs(t, RejectActionTx(ctx, pool, taskID, done, SourceUser, RejectStep, "x"), ErrActionSettled)
+		require.ErrorIs(t, RejectActionTx(ctx, pool, taskID, running, SourceUser, RejectStep, "x"), ErrActionSettled, "已否决即已结束")
+		require.ErrorIs(t, RejectActionTx(ctx, pool, other, mine, SourceUser, RejectStep, "x"), ErrActionNotFound, "别的任务的动作")
 		assert.ErrorIs(t, RejectActionTx(ctx, pool, taskID, "5c2f6a9e-1111-4111-8111-0000000000ff", SourceUser, RejectStep, "x"), ErrActionNotFound)
 	})
 }

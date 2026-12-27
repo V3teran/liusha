@@ -3,7 +3,6 @@
 package audit
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -14,10 +13,7 @@ import (
 // TestListPostgres 锁定审计列表的 SQL 语义：筛选组合、操作者按字面包含（LIKE 元字符转义）、
 // 时间窗口、倒序与分页，total 恒为筛选全集行数。
 func TestListPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)

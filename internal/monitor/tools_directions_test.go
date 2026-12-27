@@ -1,7 +1,6 @@
 package monitor
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -19,7 +18,7 @@ import (
 func directionGraph(t *testing.T) *explorationgraph.Store {
 	t.Helper()
 	store := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	open := explorationgraph.StateOpen
 	seed := func(n explorationgraph.Node, edges ...explorationgraph.Edge) {
 		t.Helper()
@@ -56,7 +55,7 @@ func directionGraph(t *testing.T) *explorationgraph.Store {
 func TestTaskSurveyTool_ListsDirectionsAndBreadth(t *testing.T) {
 	graph := directionGraph(t)
 	tool := NewTaskSurveyTool(graph, "t1", metrics.NewCollector(graph, "t1"))
-	out, err := tool.Execute(context.Background(), json.RawMessage(`{}`))
+	out, err := tool.Execute(t.Context(), json.RawMessage(`{}`))
 	require.NoError(t, err)
 	require.Empty(t, out.Error)
 
@@ -85,7 +84,7 @@ func TestTaskSurveyTool_ListsDirectionsAndBreadth(t *testing.T) {
 // 倾倒撑爆输出窗口、切掉方向与线索。
 func TestTaskSurveyTool_BoundsLargeActionHistory(t *testing.T) {
 	store := explorationgraph.NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	open, done, running := explorationgraph.StateOpen, explorationgraph.StateCompleted, explorationgraph.StateRunning
 	_, err := store.CreateNode(ctx, explorationgraph.Node{ID: "root", TaskID: "t1", Kind: core.KindObjective, State: &open,
 		SourceType: explorationgraph.SourceUser, Content: []byte(`{"description":"长任务"}`)})

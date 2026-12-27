@@ -3,7 +3,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -17,11 +16,8 @@ import (
 
 // TestTaskIsolation 测试 task 级别的探索图隔离
 func TestTaskIsolation(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 
@@ -77,11 +73,8 @@ func TestTaskIsolation(t *testing.T) {
 
 // TestCompleteDataFlow 测试完整数据流：action → observation → result
 func TestCompleteDataFlow(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 
@@ -167,11 +160,8 @@ func TestCompleteDataFlow(t *testing.T) {
 
 // TestListOpenActions_ExcludesSettled 已结束的动作不再出现在待执行列表里。
 func TestListOpenActions_ExcludesSettled(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 
@@ -241,9 +231,9 @@ func setupTestDB(t *testing.T) *pgxpool.Pool {
 	pool := dbtest.NewPgPool(t)
 
 	// 清理测试数据（按依赖顺序）
-	_, err := pool.Exec(context.Background(), "TRUNCATE TABLE exploration_edge CASCADE")
+	_, err := pool.Exec(t.Context(), "TRUNCATE TABLE exploration_edge CASCADE")
 	require.NoError(t, err)
-	_, err = pool.Exec(context.Background(), "TRUNCATE TABLE exploration_node CASCADE")
+	_, err = pool.Exec(t.Context(), "TRUNCATE TABLE exploration_node CASCADE")
 	require.NoError(t, err)
 
 	return pool
@@ -252,11 +242,8 @@ func setupTestDB(t *testing.T) *pgxpool.Pool {
 // TestCreateNodeWithEdgesAtomicity 验证 Postgres 事务复合写的全有或全无：
 // 边引用不存在的节点时整体回滚，不留孤立节点。
 func TestCreateNodeWithEdgesAtomicity(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 

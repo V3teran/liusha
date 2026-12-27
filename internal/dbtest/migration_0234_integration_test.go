@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -13,7 +12,7 @@ const migration0234 uint = 234
 // 与 baseline_* 对称的 status_code / duration_ms，结果节点上旧形状的指纹键作废。
 // 证据嵌在多层，全部改写；JSON 字符串内容里出现的同名文字不动。
 func TestMigration0234_ReproKind(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0234)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

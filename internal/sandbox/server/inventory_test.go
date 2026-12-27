@@ -45,7 +45,7 @@ func TestInventoryCache_AbandonedRequestDoesNotPoisonCache(t *testing.T) {
 	p := newBlockingProbe()
 	c := newInventoryCache(p.probe)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	errc := make(chan error, 1)
 	go func() {
 		_, err := c.get(ctx)
@@ -58,7 +58,7 @@ func TestInventoryCache_AbandonedRequestDoesNotPoisonCache(t *testing.T) {
 	}
 
 	p.release <- installed("nmap")
-	got, err := c.get(context.Background())
+	got, err := c.get(t.Context())
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestInventoryCache_ServesStaleWhileRefreshing(t *testing.T) {
 	c := newInventoryCache(p.probe)
 
 	go func() { <-p.started; p.release <- installed("nmap") }()
-	if _, err := c.get(context.Background()); err != nil {
+	if _, err := c.get(t.Context()); err != nil {
 		t.Fatalf("首次 get: %v", err)
 	}
 
@@ -86,7 +86,7 @@ func TestInventoryCache_ServesStaleWhileRefreshing(t *testing.T) {
 	c.expires = time.Now().Add(-time.Second) // 过期
 	c.mu.Unlock()
 
-	got, err := c.get(context.Background()) // 不等后台刷新
+	got, err := c.get(t.Context()) // 不等后台刷新
 	if err != nil || !got.Tools["nmap"] {
 		t.Fatalf("过期后应立即返回旧值，得到 %+v, %v", got, err)
 	}
@@ -95,7 +95,7 @@ func TestInventoryCache_ServesStaleWhileRefreshing(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		got, _ = c.get(context.Background())
+		got, _ = c.get(t.Context())
 		if got.Tools["sqlmap"] {
 			break
 		}
@@ -120,7 +120,7 @@ func TestInventoryCache_ConcurrentRequestsShareOneProbe(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			inv, err := c.get(context.Background())
+			inv, err := c.get(t.Context())
 			if err != nil {
 				t.Errorf("get: %v", err)
 			}

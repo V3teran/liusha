@@ -31,7 +31,7 @@ func TestClient_Enqueue_RoutesQueue(t *testing.T) {
 	c, _ := newTestClient(t)
 
 	id, q, err := c.Enqueue(
-		context.Background(),
+		t.Context(),
 		RoleAgent,
 		Payload{AgentRunID: "task-1", TaskID: "task-1", TaskRole: RoleAgent},
 	)
@@ -49,7 +49,7 @@ func TestClient_Enqueue_RoutesQueue(t *testing.T) {
 // 同 AgentRunID 第二次 Enqueue 必须报错（asynq 默认行为：ErrTaskIDConflict）。
 func TestClient_Enqueue_Idempotent(t *testing.T) {
 	c, _ := newTestClient(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	p := Payload{AgentRunID: "dup-1", TaskID: "task-1", TaskRole: RoleAgent}
 
 	if _, _, err := c.Enqueue(ctx, RoleAgent, p); err != nil {
@@ -83,7 +83,7 @@ func TestMux_Register_AndAsynqMux(t *testing.T) {
 		t.Fatalf("marshal payload: %v", err)
 	}
 	task := asynq.NewTask(TaskTypeRun, payloadBytes)
-	if err := mux.ProcessTask(context.Background(), task); err != nil {
+	if err := mux.ProcessTask(t.Context(), task); err != nil {
 		t.Fatalf("ProcessTask err = %v", err)
 	}
 	if !called {
@@ -99,7 +99,7 @@ func TestMux_UnknownRole_SkipsRetry(t *testing.T) {
 	payloadBytes, _ := json.Marshal(Payload{AgentRunID: "t1", TaskRole: TaskRole("nonexistent")})
 	task := asynq.NewTask(TaskTypeRun, payloadBytes)
 
-	err := mux.ProcessTask(context.Background(), task)
+	err := mux.ProcessTask(t.Context(), task)
 	if err == nil {
 		t.Fatalf("expected SkipRetry error, got nil")
 	}
@@ -111,7 +111,7 @@ func TestMux_UnknownRole_SkipsRetry(t *testing.T) {
 // 端到端：Enqueue → asynq.Server 处理 → handler 收到 Payload。
 func TestEndToEnd_EnqueueAndProcess(t *testing.T) {
 	c, mr := newTestClient(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	var (
 		mu       sync.Mutex
@@ -175,7 +175,7 @@ func (discardLogger) Fatal(_ ...interface{}) {}
 // 设了时限）。run 的墙钟上限只由处理函数按 runner.agent_run_timeout_seconds 执行。
 func TestClient_Enqueue_RunHasNoRetryAndNoQueueDeadline(t *testing.T) {
 	c, mr := newTestClient(t)
-	id, q, err := c.Enqueue(context.Background(), RoleAgent, Payload{AgentRunID: "run-x", TaskID: "task-x"})
+	id, q, err := c.Enqueue(t.Context(), RoleAgent, Payload{AgentRunID: "run-x", TaskID: "task-x"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,10 +197,10 @@ func TestClient_Enqueue_RunHasNoRetryAndNoQueueDeadline(t *testing.T) {
 // 入队后 Redis 数据丢失、或处理中进程被硬杀后任务被归档（不重试），run 行会永远停在 pending。
 func TestClient_RunQueued(t *testing.T) {
 	c, mr := newTestClient(t)
-	if _, _, err := c.Enqueue(context.Background(), RoleAgent, Payload{AgentRunID: "run-q", TaskID: "task-q"}); err != nil {
+	if _, _, err := c.Enqueue(t.Context(), RoleAgent, Payload{AgentRunID: "run-q", TaskID: "task-q"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := c.Enqueue(context.Background(), RoleAgent, Payload{AgentRunID: "run-archived", TaskID: "task-q"}); err != nil {
+	if _, _, err := c.Enqueue(t.Context(), RoleAgent, Payload{AgentRunID: "run-archived", TaskID: "task-q"}); err != nil {
 		t.Fatal(err)
 	}
 	insp := asynq.NewInspector(asynq.RedisClientOpt{Addr: mr.Addr()})

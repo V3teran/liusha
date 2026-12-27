@@ -3,7 +3,6 @@
 package runner
 
 import (
-	"context"
 	"path/filepath"
 	"testing"
 
@@ -21,7 +20,7 @@ import (
 // （库故障）时回落到出厂值——与没有任何自定义时同一个取值，不留零值。出厂值取自配置文件的
 // runtime / compaction 段，代码里没有另一套数。
 func TestRunLimits_FallBackToFactoryWhenStoreIsUnreadable(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, err := config.Load(filepath.Join("..", "config", "config.yaml"))
 	if err != nil {
 		t.Fatal(err)

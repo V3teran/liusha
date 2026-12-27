@@ -3,7 +3,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -17,10 +16,7 @@ import (
 
 // 库版：从观察找到产出它的动作，完整编号与编号前缀都认；别的任务的节点、不存在的前缀读不到。
 func TestProducingActionPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -45,10 +41,10 @@ func TestProducingActionPostgres(t *testing.T) {
 	}
 	for _, ref := range []string{factID, factID[:MinNodeRefLen]} {
 		_, err := store.ProducingAction(ctx, otherTask, ref)
-		assert.ErrorIs(t, err, ErrNodeNotInTask, "别的任务读不到："+ref)
+		require.ErrorIs(t, err, ErrNodeNotInTask, "别的任务读不到："+ref)
 	}
 	_, err = store.ProducingAction(ctx, taskID, uuid.NewString())
-	assert.ErrorIs(t, err, ErrNodeNotInTask, "不存在的完整编号")
+	require.ErrorIs(t, err, ErrNodeNotInTask, "不存在的完整编号")
 
 	// NodeByRef：本任务里唯一的前缀解析得出节点；不是节点编号的代号（实测里模型填过 L1、审批规则的
 	// 编号 H33）、太短的前缀、别的任务的前缀解析不了，也不拿它去查库——数据库对这样的编号报

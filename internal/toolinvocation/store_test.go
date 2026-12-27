@@ -15,7 +15,7 @@ func TestTruncateUTF8_KeepsRuneBoundary(t *testing.T) {
 		got := truncateUTF8(s, limit)
 		assert.True(t, utf8.ValidString(got), "limit=%d", limit)
 		assert.LessOrEqual(t, len(got), limit, "limit=%d", limit)
-		assert.Equal(t, min(limit, len(s))/3*3, len(got), "limit=%d 应保留全部完整字符", limit)
+		assert.Len(t, got, min(limit, len(s))/3*3, "limit=%d 应保留全部完整字符", limit)
 	}
 }
 

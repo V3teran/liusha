@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0263 uint = 263
 // 迁移 0263：规划者排出的动作、方向与根目标上的 priority 清掉；假设、结果与用户指派的动作上的
 // 优先级有含义（严重度、派发先后），原样保留。
 func TestMigration0263_PriorityOnlyWhereItMeansSomething(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0263)
 	const task = "33333333-3333-4444-8333-333333333335"
 	SeedTask(t, pool, task)

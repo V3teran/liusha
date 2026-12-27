@@ -62,10 +62,11 @@ func (l *agentLifecycle) runAgent(agentCtx context.Context, ag agentSpec) {
 	l.wg.Add(1)
 	logx.Go(l.logger, ag.code+"-agent", func() {
 		defer l.wg.Done()
+		ctx := agentCtx
 		if ag.noApprovalWait != "" {
-			agentCtx = WithApprovalNoWait(agentCtx, ag.noApprovalWait)
+			ctx = WithApprovalNoWait(ctx, ag.noApprovalWait)
 		}
-		if err := ag.start(WithAgent(agentCtx, ag.code)); err != nil && agentCtx.Err() == nil {
+		if err := ag.start(WithAgent(ctx, ag.code)); err != nil && ctx.Err() == nil {
 			l.logger.Error().Err(err).Msg(ag.code + " agent 异常退出")
 			if l.onFatal != nil {
 				l.onFatal(ag.code, err)

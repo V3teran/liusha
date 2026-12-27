@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -16,7 +15,7 @@ const (
 // 任务时间线上记过动作预算用尽的是 budget，其余完成的是 converged；终止的按原因文字推断，推断
 // 不出的算 failed。进行中的为空；库约束保证状态与结束原因一致。
 func TestMigration0283_TaskEnding(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0283)
 	assignment := SeedAssignment(t, pool)
 	seed := func(status, reason string) string {
@@ -64,7 +63,7 @@ func TestMigration0283_TaskEnding(t *testing.T) {
 // 迁移 0284：规划者关闭过的方向补上关闭批注（类别按终态读回，理由取 state_reason）；任务结束时
 // 被系统改写的方向（终态而没有理由）回到 open——那不是谁交代过的结论。
 func TestMigration0284_DirectionClosure(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0284)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

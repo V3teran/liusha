@@ -3,7 +3,6 @@
 package corpus
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -18,7 +17,7 @@ import (
 func seedAction(t *testing.T, s *Store, taskID, instruction string) string {
 	t.Helper()
 	var id string
-	require.NoError(t, s.pool.QueryRow(context.Background(), `
+	require.NoError(t, s.pool.QueryRow(t.Context(), `
 		INSERT INTO exploration_node (id, task_id, kind, state, content)
 		VALUES (gen_random_uuid(), $1, 'action', 'running', jsonb_build_object('instruction', $2::text)) RETURNING id::text`,
 		taskID, instruction).Scan(&id))
@@ -28,13 +27,13 @@ func seedAction(t *testing.T, s *Store, taskID, instruction string) string {
 func adoptionCount(t *testing.T, s *Store) int {
 	t.Helper()
 	var n int
-	require.NoError(t, s.pool.QueryRow(context.Background(), `SELECT count(*) FROM corpus_adoption`).Scan(&n))
+	require.NoError(t, s.pool.QueryRow(t.Context(), `SELECT count(*) FROM corpus_adoption`).Scan(&n))
 	return n
 }
 
 func TestAdoption_RecordSettleAndRead(t *testing.T) {
 	s, store := newService(t, Models{})
-	ctx := context.Background()
+	ctx := t.Context()
 	task := seedTask(t, store)
 	e := mustCreate(t, s, Draft{Title: "甲", Content: "乙"})
 	assert.NotEqual(t, "K0", e.Code(), "条目建立时就有永久编号")
@@ -50,8 +49,8 @@ func TestAdoption_RecordSettleAndRead(t *testing.T) {
 	var unknown int
 	require.NoError(t, store.pool.QueryRow(ctx, `SELECT count(*) FROM corpus_citation WHERE snapshot IS NULL AND original_seq = $1`, e.Seq).Scan(&unknown))
 	assert.Equal(t, 2, unknown, "没有命中版本时应为 SQL NULL，不能从当前条目补写")
-	assert.ErrorIs(t, s.Adopt(ctx, task, a1, "H1", nil), ErrInvalid, "不是知识的编号")
-	assert.ErrorIs(t, s.Adopt(ctx, task, a1, "K999999", nil), ErrNotFound, "知识不存在")
+	require.ErrorIs(t, s.Adopt(ctx, task, a1, "H1", nil), ErrInvalid, "不是知识的编号")
+	require.ErrorIs(t, s.Adopt(ctx, task, a1, "K999999", nil), ErrNotFound, "知识不存在")
 
 	got, _, err := s.Get(ctx, e.ID)
 	require.NoError(t, err)
@@ -127,7 +126,7 @@ func TestAdoption_RecordSettleAndRead(t *testing.T) {
 
 func TestList_SortsByFailedAdoptions(t *testing.T) {
 	s, store := newService(t, Models{})
-	ctx := context.Background()
+	ctx := t.Context()
 	// 先建的最旧：缺省按更新时间倒序是 丙、乙、甲
 	a := mustCreate(t, s, Draft{Title: "甲", Content: "一次没做成"})
 	b := mustCreate(t, s, Draft{Title: "乙", Content: "两次没做成"})
@@ -176,7 +175,7 @@ func TestList_SortsByFailedAdoptions(t *testing.T) {
 
 func TestMerge_MovesAdoptions(t *testing.T) {
 	s, store := newService(t, Models{})
-	ctx := context.Background()
+	ctx := t.Context()
 	t1 := seedTask(t, store)
 	keep := mustCreate(t, s, Draft{Title: "甲", Content: "甲正文"})
 	b := mustCreate(t, s, Draft{Title: "乙", Content: "乙正文"})

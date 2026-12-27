@@ -46,14 +46,14 @@ func (f fakeFilterSource) ProxyFilter(context.Context) (settingstore.ProxyFilter
 // 换回默认会让此前排除的主机流量进入采集。
 func TestReloadFilter_ReadFailureKeepsCurrentChain(t *testing.T) {
 	swapped := false
-	reloadFilter(context.Background(), fakeFilterSource{err: errors.New("db down")}, config.ProxyConfig{},
+	reloadFilter(t.Context(), fakeFilterSource{err: errors.New("db down")}, config.ProxyConfig{},
 		func(config.ProxyConfig) { swapped = true }, zerolog.Nop())
 	if swapped {
 		t.Fatal("重读失败不应换链")
 	}
 
 	var got config.ProxyConfig
-	reloadFilter(context.Background(), fakeFilterSource{settings: settingstore.ProxyFilterSettings{AllowHosts: []string{"a.test"}}},
+	reloadFilter(t.Context(), fakeFilterSource{settings: settingstore.ProxyFilterSettings{AllowHosts: []string{"a.test"}}},
 		config.ProxyConfig{ListenAddr: ":8588"}, func(c config.ProxyConfig) { got = c }, zerolog.Nop())
 	if len(got.AllowHosts) != 1 || got.AllowHosts[0] != "a.test" || got.ListenAddr != ":8588" {
 		t.Fatalf("重读成功应以生效值换链并保留基础设施字段，得 %+v", got)

@@ -33,7 +33,7 @@ func (f *fakeSandboxClient) Exec(_ context.Context, req sandbox.ExecRequest) (sa
 func runBrowserTool(t *testing.T, client CommandRunner, args string) string {
 	t.Helper()
 	tool := newBrowserDriveTool(Deps{Sandbox: client}, 5*time.Second)
-	res, err := tool.Execute(context.Background(), json.RawMessage(args))
+	res, err := tool.Execute(t.Context(), json.RawMessage(args))
 	if err != nil {
 		t.Fatalf("执行失败: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestBrowserDrive_AgentIDTabIsolation(t *testing.T) {
 		{Stdout: "url: http://t/\n[exit_code: 0]"},
 	}}
 	tool := newBrowserDriveTool(Deps{Sandbox: fake}, 5*time.Second)
-	ctx := registry.WithActionID(context.Background(), "act-123")
+	ctx := registry.WithActionID(t.Context(), "act-123")
 	res, err := tool.Execute(ctx, json.RawMessage(`{"action":"open","url":"http://t/"}`))
 	if err != nil || res.Error != "" {
 		t.Fatalf("执行失败: %v %s", err, res.Error)
@@ -148,7 +148,7 @@ func TestBrowserDrive_AgentIDTabIsolation(t *testing.T) {
 	// 无 action 上下文（如 judge 复核侧）：不带 AGENT_ID（CLI 默认 default tab）
 	fake2 := &fakeSandboxClient{responses: []sandbox.ExecResult{{Stdout: "ok"}}}
 	tool2 := newBrowserDriveTool(Deps{Sandbox: fake2}, 5*time.Second)
-	_, _ = tool2.Execute(context.Background(), json.RawMessage(`{"action":"state"}`))
+	_, _ = tool2.Execute(t.Context(), json.RawMessage(`{"action":"state"}`))
 	if strings.Contains(fake2.commands[0], "AGENT_ID") {
 		t.Fatalf("无 action 上下文不应带 AGENT_ID, got %s", fake2.commands[0])
 	}
@@ -165,7 +165,7 @@ func TestBrowserDrive_IdentityName(t *testing.T) {
 	} {
 		fake := &fakeSandboxClient{responses: []sandbox.ExecResult{{Stdout: "ok"}}}
 		tool := newBrowserDriveTool(Deps{Sandbox: fake, TaskID: "t-42"}, 5*time.Second)
-		_, _ = tool.Execute(context.Background(), json.RawMessage(c.args))
+		_, _ = tool.Execute(t.Context(), json.RawMessage(c.args))
 		if !strings.Contains(fake.commands[0], c.want) || strings.Contains(fake.commands[0], "t-42") {
 			t.Errorf("%s: 应传身份名 %s（不带任务前缀）, got %s", c.args, c.want, fake.commands[0])
 		}
@@ -178,7 +178,7 @@ func TestBrowserDrive_HealRequestsCarryAssignmentAndFailWhenUnrecovered(t *testi
 	degraded := sandbox.ExecResult{Stdout: "watchdog timeout"}
 	client := &fakeSandboxClient{responses: []sandbox.ExecResult{degraded, {}, degraded, {}, degraded}}
 	tool := newBrowserDriveTool(Deps{Sandbox: client, AssignmentID: "asg-1", TaskID: "task-1"}, 5*time.Second)
-	res, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"state"}`))
+	res, err := tool.Execute(t.Context(), json.RawMessage(`{"action":"state"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestBrowserDrive_SelfHealScopedToIdentity(t *testing.T) {
 	degraded := sandbox.ExecResult{Stdout: "Error: ...watchdog_base... timed out", ExitCode: 1}
 	fake := &fakeSandboxClient{responses: []sandbox.ExecResult{degraded, {Stdout: "ok"}, degraded, {Stdout: "ok"}, degraded}}
 	tool := newBrowserDriveTool(Deps{Sandbox: fake, TaskID: "t-42"}, 5*time.Second)
-	_, _ = tool.Execute(context.Background(), json.RawMessage(`{"action":"state","identity":"admin"}`))
+	_, _ = tool.Execute(t.Context(), json.RawMessage(`{"action":"state","identity":"admin"}`))
 	if len(fake.commands) != 5 {
 		t.Fatalf("应执行 原命令+L1两步+L2两步, got %v", fake.commands)
 	}
@@ -220,7 +220,7 @@ func TestBrowserDrive_SelfHealScopedToIdentity(t *testing.T) {
 func TestBrowserDrive_CarriesRunIdentity(t *testing.T) {
 	fake := &fakeSandboxClient{responses: []sandbox.ExecResult{{Stdout: "viewport: 1920x1080\n[exit_code: 0]"}}}
 	tool := newBrowserDriveTool(Deps{Sandbox: fake, AgentRunID: "run-1", RunSeq: 7}, 5*time.Second)
-	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"state"}`)); err != nil {
+	if _, err := tool.Execute(t.Context(), json.RawMessage(`{"action":"state"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if len(fake.reqs) == 0 || fake.reqs[0].AgentRunID != "run-1" || fake.reqs[0].RunSeq != 7 {

@@ -1,7 +1,6 @@
 package search
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +22,7 @@ func serve(t *testing.T, status int, body string, headers map[string]string) (*h
 	got := &http.Request{}
 	var reqBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*got = *r.Clone(context.Background())
+		*got = *r.Clone(t.Context())
 		reqBody, _ = io.ReadAll(r.Body)
 		for k, v := range headers {
 			w.Header().Set(k, v)
@@ -52,7 +51,7 @@ func TestTavily(t *testing.T) {
 			{"title":"二","url":"https://a.test/2","content":"摘要二","published_date":null}
 		],"answer":null,"images":[],"response_time":0.5}`, nil)
 		s := Service{Protocol: ProtocolTavily, Endpoint: srv.URL + "/search", APIKey: key}
-		b, err := s.Search(context.Background(), " log4j 影响版本 ")
+		b, err := s.Search(t.Context(), " log4j 影响版本 ")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -81,7 +80,7 @@ func TestTavily(t *testing.T) {
 		t.Run(fmt.Sprintf("HTTP %d", code), func(t *testing.T) {
 			// 401 的响应体是实测的原文
 			srv, _, _ := serve(t, code, `{"detail":{"error":"Unauthorized: missing or invalid API key."}}`, map[string]string{"Retry-After": "7"})
-			_, err := Service{Protocol: ProtocolTavily, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q")
+			_, err := Service{Protocol: ProtocolTavily, Endpoint: srv.URL, APIKey: key}.Search(t.Context(), "q")
 			f := failureOf(t, err)
 			if f.Kind != want {
 				t.Fatalf("类别 = %v，期望 %v（%s）", f.Kind, want, f.Reason)
@@ -97,7 +96,7 @@ func TestTavily(t *testing.T) {
 			`{"detail":[{"type":"string_type","loc":["body","query"],"msg":"Input should be a valid string"}]}`: "Input should be a valid string",
 		} {
 			srv, _, _ := serve(t, 422, body, nil)
-			_, err := Service{Protocol: ProtocolTavily, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q")
+			_, err := Service{Protocol: ProtocolTavily, Endpoint: srv.URL, APIKey: key}.Search(t.Context(), "q")
 			if f := failureOf(t, err); f.Kind != QueryRefused || !strings.Contains(f.Reason, want) {
 				t.Errorf("得 %+v，期望原因含 %q", f, want)
 			}
@@ -105,7 +104,7 @@ func TestTavily(t *testing.T) {
 	})
 	t.Run("响应不是约定格式：接入有误", func(t *testing.T) {
 		srv, _, _ := serve(t, 200, `<html>login</html>`, nil)
-		_, err := Service{Protocol: ProtocolTavily, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q")
+		_, err := Service{Protocol: ProtocolTavily, Endpoint: srv.URL, APIKey: key}.Search(t.Context(), "q")
 		if f := failureOf(t, err); f.Kind != Misconfigured {
 			t.Fatalf("得 %+v", f)
 		}
@@ -129,7 +128,7 @@ func TestBocha(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, got, sent := serve(t, 200, body, nil)
-			b, err := Service{Protocol: ProtocolBocha, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q")
+			b, err := Service{Protocol: ProtocolBocha, Endpoint: srv.URL, APIKey: key}.Search(t.Context(), "q")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -148,7 +147,7 @@ func TestBocha(t *testing.T) {
 	}
 	t.Run("HTTP 200 但外层 code 报错：按 code 归类", func(t *testing.T) {
 		srv, _, _ := serve(t, 200, `{"code":403,"msg":"余额不足","data":null}`, nil)
-		_, err := Service{Protocol: ProtocolBocha, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q")
+		_, err := Service{Protocol: ProtocolBocha, Endpoint: srv.URL, APIKey: key}.Search(t.Context(), "q")
 		if f := failureOf(t, err); f.Kind != Misconfigured {
 			t.Fatalf("得 %+v", f)
 		}
@@ -156,7 +155,7 @@ func TestBocha(t *testing.T) {
 	t.Run("错误响应（实测原文：code 是字符串）", func(t *testing.T) {
 		for code, want := range map[int]FailureKind{401: Misconfigured, 403: Misconfigured, 429: Unavailable, 400: QueryRefused} {
 			srv, _, _ := serve(t, code, `{"message":"Invalid API KEY","log_id":"40e2c2e2891cfcef","code":"`+fmt.Sprint(code)+`"}`, nil)
-			_, err := Service{Protocol: ProtocolBocha, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q")
+			_, err := Service{Protocol: ProtocolBocha, Endpoint: srv.URL, APIKey: key}.Search(t.Context(), "q")
 			if f := failureOf(t, err); f.Kind != want {
 				t.Errorf("HTTP %d：得 %+v，期望 %v", code, f, want)
 			}
@@ -164,7 +163,7 @@ func TestBocha(t *testing.T) {
 	})
 	t.Run("没有网页结果是空列表，不是故障", func(t *testing.T) {
 		srv, _, _ := serve(t, 200, `{"code":200,"data":{"_type":"SearchResponse"}}`, nil)
-		b, err := Service{Protocol: ProtocolBocha, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q")
+		b, err := Service{Protocol: ProtocolBocha, Endpoint: srv.URL, APIKey: key}.Search(t.Context(), "q")
 		if err != nil || len(b.Results) != 0 {
 			t.Fatalf("b=%v err=%v", b, err)
 		}
@@ -174,7 +173,7 @@ func TestBocha(t *testing.T) {
 func TestSearXNG(t *testing.T) {
 	t.Run("GET 带 q 与 format=json，地址里的固定参数保留；没配密钥不带鉴权头", func(t *testing.T) {
 		srv, got, _ := serve(t, 200, `{"results":[{"title":"t","url":"https://c.test/1","content":"c","publishedDate":"2024-05-06T00:00:00"}],"unresponsive_engines":[]}`, nil)
-		b, err := Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL + "/search?language=zh-CN&format=html"}.Search(context.Background(), "apache 2.4.49")
+		b, err := Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL + "/search?language=zh-CN&format=html"}.Search(t.Context(), "apache 2.4.49")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,7 +190,7 @@ func TestSearXNG(t *testing.T) {
 	})
 	t.Run("没有结果而上游引擎都报了故障：暂时不可用，不是没有内容", func(t *testing.T) {
 		srv, _, _ := serve(t, 200, `{"results":[],"unresponsive_engines":[["duckduckgo","CAPTCHA"],["google","timeout"]]}`, nil)
-		_, err := Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL}.Search(context.Background(), "q")
+		_, err := Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL}.Search(t.Context(), "q")
 		f := failureOf(t, err)
 		if f.Kind != Unavailable || !strings.Contains(f.Reason, "duckduckgo：CAPTCHA") {
 			t.Fatalf("得 %+v", f)
@@ -199,14 +198,14 @@ func TestSearXNG(t *testing.T) {
 	})
 	t.Run("有结果时部分引擎故障不影响", func(t *testing.T) {
 		srv, _, _ := serve(t, 200, `{"results":[{"url":"https://c.test/1"}],"unresponsive_engines":[["google","timeout"]]}`, nil)
-		b, err := Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL}.Search(context.Background(), "q")
+		b, err := Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL}.Search(t.Context(), "q")
 		if err != nil || len(b.Results) != 1 {
 			t.Fatalf("b=%v err=%v", b, err)
 		}
 	})
 	t.Run("403：实例没开 JSON 输出，说明怎么改", func(t *testing.T) {
 		srv, _, _ := serve(t, 403, `Forbidden`, nil)
-		_, err := Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL}.Search(context.Background(), "q")
+		_, err := Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL}.Search(t.Context(), "q")
 		if f := failureOf(t, err); f.Kind != Misconfigured || !strings.Contains(f.Reason, "search.formats") {
 			t.Fatalf("得 %+v", f)
 		}
@@ -214,7 +213,7 @@ func TestSearXNG(t *testing.T) {
 	t.Run("配了密钥就带上（实例前面加了鉴权）", func(t *testing.T) {
 		key := fakeKey("proxy")
 		srv, got, _ := serve(t, 200, `{"results":[]}`, nil)
-		_, _ = Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "q")
+		_, _ = Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL, APIKey: key}.Search(t.Context(), "q")
 		if got.Header.Get("Authorization") != "Bearer "+key {
 			t.Fatalf("Authorization = %q", got.Header.Get("Authorization"))
 		}
@@ -233,7 +232,7 @@ func TestGitHubCode(t *testing.T) {
 	t.Run("GET 带查询与一批的条数、要命中片段、Bearer 令牌；片段保留换行、至多两段，带原文地址", func(t *testing.T) {
 		srv, got, _ := serve(t, 200, found, nil)
 		b, err := Service{Protocol: ProtocolGitHubCode, Endpoint: srv.URL + "/search/code", APIKey: key}.
-			Search(context.Background(), `getRuntime().exec language:java`)
+			Search(t.Context(), `getRuntime().exec language:java`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -256,18 +255,18 @@ func TestGitHubCode(t *testing.T) {
 	})
 	t.Run("401 接入有误；422 查询没被接受（带平台给的说明）；限流按重置时刻冷却", func(t *testing.T) {
 		srv, _, _ := serve(t, 401, `{"message":"Bad credentials","status":"401"}`, nil)
-		_, err := Service{Protocol: ProtocolGitHubCode, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "x")
+		_, err := Service{Protocol: ProtocolGitHubCode, Endpoint: srv.URL, APIKey: key}.Search(t.Context(), "x")
 		if f := failureOf(t, err); f.Kind != Misconfigured {
 			t.Fatalf("401 得 %+v", f)
 		}
 		srv, _, _ = serve(t, 422, `{"message":"Validation Failed","errors":[{"message":"..."}]}`, nil)
-		_, err = Service{Protocol: ProtocolGitHubCode, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "language:go")
+		_, err = Service{Protocol: ProtocolGitHubCode, Endpoint: srv.URL, APIKey: key}.Search(t.Context(), "language:go")
 		if f := failureOf(t, err); f.Kind != QueryRefused || !strings.Contains(f.Reason, "Validation Failed") {
 			t.Fatalf("422 得 %+v", f)
 		}
 		reset := strconv.FormatInt(time.Now().Add(40*time.Second).Unix(), 10)
 		srv, _, _ = serve(t, 403, `{"message":"API rate limit exceeded"}`, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset})
-		_, err = Service{Protocol: ProtocolGitHubCode, Endpoint: srv.URL, APIKey: key}.Search(context.Background(), "x")
+		_, err = Service{Protocol: ProtocolGitHubCode, Endpoint: srv.URL, APIKey: key}.Search(t.Context(), "x")
 		if f := failureOf(t, err); f.Kind != Unavailable || f.RetryAfter < 30*time.Second {
 			t.Fatalf("限流得 %+v", f)
 		}
@@ -296,7 +295,7 @@ func TestServiceProxy(t *testing.T) {
 		_, _ = w.Write([]byte(`{"results":[{"url":"https://via.proxy/1"}]}`))
 	}))
 	defer proxy.Close()
-	b, err := Service{Protocol: ProtocolSearXNG, Endpoint: "http://search.invalid/search", Proxy: proxy.URL}.Search(context.Background(), "q")
+	b, err := Service{Protocol: ProtocolSearXNG, Endpoint: "http://search.invalid/search", Proxy: proxy.URL}.Search(t.Context(), "q")
 	if err != nil || len(b.Results) != 1 || !strings.HasPrefix(proxied, "http://search.invalid/search?") {
 		t.Fatalf("应经代理发出：b=%+v err=%v 代理收到 %q", b, err, proxied)
 	}
@@ -332,7 +331,7 @@ func TestCollect(t *testing.T) {
 // 故障原因里不带服务地址：地址里可能写着密钥，而原因会进模型调用与日志。
 func TestFailureReasonHasNoEndpoint(t *testing.T) {
 	marker := fakeKey("in-endpoint")
-	_, err := Service{Protocol: ProtocolSearXNG, Endpoint: "http://127.0.0.1:1/search?token=" + marker}.Search(context.Background(), "q")
+	_, err := Service{Protocol: ProtocolSearXNG, Endpoint: "http://127.0.0.1:1/search?token=" + marker}.Search(t.Context(), "q")
 	f := failureOf(t, err)
 	if f.Kind != Unavailable || strings.Contains(f.Reason, marker) || strings.Contains(f.Reason, "127.0.0.1:1/search") {
 		t.Fatalf("得 %+v", f)
@@ -363,7 +362,7 @@ func TestRedirectKeepsSecretsHome(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL + "/search?token=" + key, APIKey: key}.Search(context.Background(), "q")
+	_, err := Service{Protocol: ProtocolSearXNG, Endpoint: srv.URL + "/search?token=" + key, APIKey: key}.Search(t.Context(), "q")
 	if !sameHost {
 		t.Fatal("同一处的重定向应照常跟随并带着密钥")
 	}

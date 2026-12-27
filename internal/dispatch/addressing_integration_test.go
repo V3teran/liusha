@@ -338,10 +338,11 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "点到执行者、要执行：指派给它一个动作", replies: []string{"action"},
 			mentions: []string{"executor"}, content: "去看一下登录页有没有验证码",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Equal(t, []string{"去看一下登录页有没有验证码"}, c.userActions(t))
 				receipts := c.receipts(t)
 				assert.Equal(t, []string{conversation.SteeringActionAssigned}, receiptOps(t, receipts))
-				assert.Equal(t, float64(seq), metaOf(t, receipts[0])["message_seq"])
+				assert.EqualValues(t, seq, metaOf(t, receipts[0])["message_seq"])
 				assert.Len(t, c.auditEvents(t, audit.ActionTaskAssignAction), 1)
 				ev := c.nextWake(t)
 				assert.Equal(t, taskwake.KindActionAssigned, ev.Kind)
@@ -356,6 +357,7 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "手敲的点名也算，标记不进指令", replies: []string{"action"},
 			content: "@执行者 去看一下登录页有没有验证码",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Equal(t, []string{"去看一下登录页有没有验证码"}, c.userActions(t))
 				assert.Equal(t, taskwake.KindActionAssigned, c.nextWake(t).Kind)
 			},
@@ -364,6 +366,7 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "点到执行者与规划者：指派给执行者", replies: []string{"action"},
 			mentions: []string{"planner", "executor"}, content: "跑一下目录字典",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Equal(t, []string{"跑一下目录字典"}, c.userActions(t))
 				c.nextWake(t)
 			},
@@ -372,9 +375,10 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "只点到监察者、有在跑的一轮与在途动作：请它在运行里复核", replies: []string{"action"},
 			mentions: []string{"monitor"}, content: "现在的动作还合目标吗", live: true, inFlight: true,
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				receipts := c.receipts(t)
 				assert.Equal(t, []string{conversation.SteeringReviewRequested}, receiptOps(t, receipts))
-				assert.Equal(t, float64(seq), metaOf(t, receipts[0])["message_seq"])
+				assert.EqualValues(t, seq, metaOf(t, receipts[0])["message_seq"])
 				ev := c.nextWake(t)
 				assert.Equal(t, taskwake.KindReviewRequested, ev.Kind)
 				assert.Equal(t, "现在的动作还合目标吗", ev.Reason)
@@ -389,6 +393,7 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "只点到监察者、有在跑的一轮但图上没有在途动作：复核没有对象，它以回应轮给意见", replies: []string{"action"},
 			mentions: []string{"monitor"}, content: "到现在为止做得对不对", live: true,
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Equal(t, []worker.RespondRequest{{ConversationID: c.convID, TaskID: c.taskID, Member: "monitor", ReplyTo: seq}},
 					c.pendingResponds(t))
 				assert.Empty(t, c.receipts(t), "没有请它在运行里复核，就不落复核回执")
@@ -399,6 +404,7 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "只点到监察者、没有在跑的一轮：它以回应轮给意见", replies: []string{"action"},
 			mentions: []string{"monitor"}, content: "按新目标看下方向对不对",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Equal(t, []worker.RespondRequest{{ConversationID: c.convID, TaskID: c.taskID, Member: "monitor", ReplyTo: seq}},
 					c.pendingResponds(t))
 				assert.Empty(t, c.receipts(t))
@@ -409,12 +415,13 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "点到规划者、要执行：补充要求", replies: []string{"action"},
 			mentions: []string{"planner"}, content: "再看一下找回密码页",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				goal := c.goal(t)
 				assert.Contains(t, goal, "再看一下找回密码页")
 				assert.NotContains(t, goal, "@规划者")
 				assert.Equal(t, []string{conversation.SteeringGoalAppended}, receiptOps(t, c.receipts(t)))
 				receipt := c.receipts(t)[0]
-				assert.Equal(t, float64(seq), metaOf(t, receipt)["message_seq"], "回执记下它来自群里的哪条消息")
+				assert.EqualValues(t, seq, metaOf(t, receipt)["message_seq"], "回执记下它来自群里的哪条消息")
 				assert.Equal(t, taskwake.KindGoalChanged, c.nextWake(t).Kind)
 				assert.Len(t, c.auditEvents(t, audit.ActionTaskGoalAppend), 1)
 				assert.Empty(t, c.userActions(t))
@@ -425,6 +432,7 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "所有人、要执行：对团队的要求", replies: []string{"action"},
 			mentions: []string{"all"}, content: "都留意一下有没有弱口令",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Contains(t, c.goal(t), "都留意一下有没有弱口令")
 				assert.NotContains(t, c.goal(t), "所有人")
 				assert.Equal(t, taskwake.KindGoalChanged, c.nextWake(t).Kind)
@@ -435,6 +443,7 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "没有点名、要执行：补充要求", replies: []string{"action"},
 			content: "再看一下找回密码页",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Contains(t, c.goal(t), "再看一下找回密码页")
 				assert.Equal(t, taskwake.KindGoalChanged, c.nextWake(t).Kind)
 			},
@@ -443,6 +452,7 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "提问、点到规划者：规划者回应，助手不答", replies: []string{"ask"},
 			mentions: []string{"planner"}, content: "为什么先测登录页",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Equal(t, []worker.RespondRequest{{ConversationID: c.convID, TaskID: c.taskID, Member: "planner", ReplyTo: seq}},
 					c.pendingResponds(t))
 				assert.Len(t, c.model.Calls(), 1, "助手没有回答")
@@ -455,16 +465,18 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "提问、没有点名：助手回答", replies: []string{"ask", "执行者正在认领第一个动作"},
 			content: "现在进度如何",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Equal(t, []string{"执行者正在认领第一个动作"}, c.assistantAnswers(t))
 				assert.Len(t, c.model.Calls(), 2, "意图分类一次、回答一次")
 				assert.Empty(t, c.pendingResponds(t))
-				assert.Equal(t, float64(seq), metaOf(t, c.stored(t, c.lastAssistantAnswer(t)))["reply_to"], "回答挂回那条消息")
+				assert.EqualValues(t, seq, metaOf(t, c.stored(t, c.lastAssistantAnswer(t)))["reply_to"], "回答挂回那条消息")
 			},
 		},
 		{
 			name: "自动识别判不出来：消息照实记为未处理，落提示，既不执行也不回答", replies: []string{"不好说", "还是不好说"},
 			mentions: []string{"monitor"}, content: "那个弄一下",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Equal(t, "undetermined", metaOf(t, c.stored(t, seq))["intent"], "没有结论的消息不标成指令")
 				// 交代是系统落下的提示，不挂在助手名下
 				assert.Equal(t, []string{"（没能判断这条消息是要执行还是提问，请重试）"}, contentsOf(c.notices(t)))
@@ -479,6 +491,7 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "问助手、点到执行者：执行者回应，助手不答", askOnly: true,
 			mentions: []string{"executor"}, content: "这条请求为什么重放",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Equal(t, []worker.RespondRequest{{ConversationID: c.convID, TaskID: c.taskID, Member: "executor", ReplyTo: seq}},
 					c.pendingResponds(t))
 				assert.Empty(t, c.model.Calls(), "问助手不分类，助手也没被点到")
@@ -489,6 +502,7 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "问助手、点到所有人：助手汇总", replies: []string{"都看过了，目前没有坐实的发现"}, askOnly: true,
 			mentions: []string{"all"}, content: "大家都说说进展",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Equal(t, []string{"都看过了，目前没有坐实的发现"}, c.assistantAnswers(t))
 				assert.Len(t, c.model.Calls(), 1)
 				assert.Empty(t, c.pendingResponds(t), "通知全体不等于逐个回应")
@@ -498,6 +512,7 @@ func TestFollowUpRouting(t *testing.T) {
 			name: "提问、点到评估者也点到助手：评估者回应，助手也答", replies: []string{"ask", "按记录，还在验证"},
 			mentions: []string{"assistant", "evaluator"}, content: "那条假设验到哪了",
 			check: func(t *testing.T, c addressingCase, seq int64) {
+				t.Helper()
 				assert.Equal(t, []worker.RespondRequest{{ConversationID: c.convID, TaskID: c.taskID, Member: "evaluator", ReplyTo: seq}},
 					c.pendingResponds(t))
 				assert.Equal(t, []string{"按记录，还在验证"}, c.assistantAnswers(t))
@@ -565,7 +580,7 @@ func TestAssignFromMessageYieldsToLaterStop(t *testing.T) {
 	require.NoError(t, err)
 
 	err = tc.svc.assignFromMessage(t.Context(), tc.taskID, "再看一下找回密码页", nil, msg.Seq, msg.CreatedAt)
-	assert.ErrorIs(t, err, errStoppedAfterMessage)
+	require.ErrorIs(t, err, errStoppedAfterMessage)
 	assert.Empty(t, tc.userActions(t))
 	tk, err := tc.tasks.GetByID(t.Context(), tc.taskID)
 	require.NoError(t, err)
@@ -612,7 +627,7 @@ func TestDiscussionPosted(t *testing.T) {
 		require.NoError(t, err)
 		for _, m := range msgs {
 			if m.Role == conversation.RoleAssistant && m.Kind == conversation.KindMessage {
-				assert.Equal(t, float64(msg.Seq), metaOf(t, m)["reply_to"])
+				assert.EqualValues(t, msg.Seq, metaOf(t, m)["reply_to"])
 			}
 		}
 		assert.Empty(t, tc.pendingResponds(t))

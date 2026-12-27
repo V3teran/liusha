@@ -1,7 +1,6 @@
 package httprepro
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -137,7 +136,7 @@ func TestReplay_SessionRefreshHandsBackTheBestAttempt(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			res, err := r.Replay(context.Background(), envelope(c.assert))
+			res, err := r.Replay(t.Context(), envelope(c.assert))
 			if err != nil {
 				t.Fatalf("重放应成功: %v", err)
 			}

@@ -6,7 +6,6 @@ package runner
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"net/http/httptest"
 	"os"
@@ -43,7 +42,7 @@ func newSandbox(t *testing.T) sandbox.Client {
 // spawnBackground 以 run 的名义在沙盒里起一个后台进程，返回它的 pid；沙盒拒绝时返回错误。
 func spawnBackground(t *testing.T, client sandbox.Client, run sandbox.ReleaseRequest) (int, error) {
 	t.Helper()
-	res, err := client.Exec(context.Background(), sandbox.ExecRequest{
+	res, err := client.Exec(t.Context(), sandbox.ExecRequest{
 		AssignmentID: run.AssignmentID, TaskID: "task-1", AgentRunID: run.AgentRunID, RunSeq: run.RunSeq,
 		Command: `sleep 300 >/dev/null 2>&1 & echo $!`, TimeoutSeconds: 10,
 	})

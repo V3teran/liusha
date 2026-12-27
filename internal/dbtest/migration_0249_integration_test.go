@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ const migration0249 uint = 249
 
 // 迁移 0249：消息角色只留 user / assistant，存量的 system / tool 归入 assistant。
 func TestMigration0249_MessageRole(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0249)
 	var convID string
 	if err := pool.QueryRow(ctx, `INSERT INTO conversation (title) VALUES ('c') RETURNING id::text`).Scan(&convID); err != nil {

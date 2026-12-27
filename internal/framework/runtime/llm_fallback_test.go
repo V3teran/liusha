@@ -38,7 +38,7 @@ func TestCallLLMStreaming_TransientMidStreamFallsBackToComplete(t *testing.T) {
 		completeResp: llm.Response{Content: "降级后的响应"},
 	}
 	cfg := &ReActConfig{LLMProvider: provider, Narrator: &recordingNarrator{}}
-	resp, err := (&reactRuntime{}).callLLMStreaming(context.Background(), cfg, llm.Request{})
+	resp, err := (&reactRuntime{}).callLLMStreaming(t.Context(), cfg, llm.Request{})
 	if err != nil {
 		t.Fatalf("瞬时中途故障应降级重试、不报错，得 %v", err)
 	}
@@ -57,7 +57,7 @@ func TestCallLLMStreaming_NonTransientMidStreamPropagates(t *testing.T) {
 		completeResp: llm.Response{Content: "不应被调用"},
 	}
 	cfg := &ReActConfig{LLMProvider: provider, Narrator: &recordingNarrator{}}
-	_, err := (&reactRuntime{}).callLLMStreaming(context.Background(), cfg, llm.Request{})
+	_, err := (&reactRuntime{}).callLLMStreaming(t.Context(), cfg, llm.Request{})
 	if err == nil {
 		t.Fatal("非瞬时中途错误应上抛，got nil")
 	}

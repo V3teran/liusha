@@ -1,7 +1,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,7 +12,7 @@ import (
 // 认领之后既没落定也没交还的假设，按认领它的 run 列得出：评估者每轮轮询据此交还写图失败留下的那些。
 // 别的 run 认领的、还在待验证的都不在本 run 的清单里；交还之后不再列出。
 func TestClaimedHypotheses_ListsOnlyThoseStillHeldByTheRun(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	pending := VerificationPending
 	seed := func(id string) {

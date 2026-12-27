@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0287 uint = 287
 // 迁移 0287：超时结束的任务，结束说明里的机器码（0.20 的「context_cancelled」、此前的「任务运行
 // 超时（context_cancelled）」）改写成人话；别的结束原因与已经是人话的说明不动。
 func TestMigration0287_TaskTimeoutNote(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0287)
 	assignment := SeedAssignment(t, pool)
 	seed := func(status, ending, note string) string {

@@ -24,7 +24,7 @@ func TestOperationEqual(t *testing.T) {
 	assert.True(t, a.Equal(Operation{Tool: "t", Fields: map[string]string{"x": "1"}}))
 	assert.False(t, a.Equal(Operation{Tool: "u", Fields: map[string]string{"x": "1"}}))
 	assert.False(t, a.Equal(Operation{Tool: "t", Fields: map[string]string{"x": "1", "y": ""}}))
-	assert.Equal(t, "", a.Field("y"))
+	assert.Empty(t, a.Field("y"))
 }
 
 func TestParamSpec(t *testing.T) {

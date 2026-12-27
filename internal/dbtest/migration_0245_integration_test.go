@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ const migration0245 uint = 245
 
 // 迁移 0245：严重度收进五档（大小写规整，词表外的归 medium）后加约束；first_seen_at 删除。
 func TestMigration0245_FindingSeverity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0245)
 	var taskID string
 	if err := pool.QueryRow(ctx, `INSERT INTO task (assignment_id, goal) VALUES ($1, 'x') RETURNING id::text`,

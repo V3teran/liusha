@@ -26,7 +26,7 @@ import (
 func newTestStore(t *testing.T) (*Store, context.Context) {
 	t.Helper()
 	s, _ := newTestStoreWithPool(t)
-	return s, context.Background()
+	return s, t.Context()
 }
 
 func newTestStoreWithPool(t *testing.T) (*Store, *pgxpool.Pool) {
@@ -45,7 +45,7 @@ func newTestStoreWithPool(t *testing.T) (*Store, *pgxpool.Pool) {
 // execSQL 直接改表（模拟升级前的数据形态）。
 func execSQL(t *testing.T, s *Store, sql string, args ...any) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	tx, err := s.agents.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +62,7 @@ func execSQL(t *testing.T, s *Store, sql string, args ...any) {
 // syncBuiltins 执行出厂同步（生产形态由 liusha migrate 在迁移后执行）。
 func syncBuiltins(t *testing.T, s *Store) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, err := s.skills.SyncBuiltins(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestDeleteSkill_ReferencesCleanedEvenIfCacheInvalidationFails(t *testing.T)
 	pool := dbtest.NewPgPool(t)
 	mr := miniredis.RunT(t)
 	s := New(pool, cachestore.New(redis.NewClient(&redis.Options{Addr: mr.Addr()}), 0), ToolCatalogFrom(nil))
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, err := s.CreateSkill(ctx, skillstore.Skill{Code: "mine", Category: "vuln", Name: "我的", Body: "正文", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}

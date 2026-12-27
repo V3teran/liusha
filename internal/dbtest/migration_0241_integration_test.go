@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0241 uint = 241
 // 迁移 0241：发现类型收敛为封闭词表——词表之外的类型与空值归入 other，词表内的不动；
 // 此后列的默认值是 other。
 func TestMigration0241_FindingClassVocabulary(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0241)
 	assignment := SeedAssignment(t, pool)
 	var taskID string

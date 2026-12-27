@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -13,7 +12,7 @@ const migration0301 uint = 301
 // 单管理员的，账号表里恰好只有一行时这些会话归它（否则升级后它们都停在「群主待确认」，谁都没法在
 // 这些工作群里发公告）；账号不是恰好一个的没有可靠的归属，留空。同一条迁移在三种账号情形下各跑一遍。
 func TestMigration0301_ConversationOwner(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0301)
 	conversations := make([]string, 0, 2)
 	for _, title := range []string{"升级前的普通会话", "升级前的工作群"} {

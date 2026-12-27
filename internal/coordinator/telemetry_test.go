@@ -44,7 +44,7 @@ func TestPriorCallCounter(t *testing.T) {
 	}
 	calls := &recordingToolCalls{rows: []toolinvocation.Invocation{{TaskID: "t", ActionID: "a"}, {TaskID: "t", ActionID: "a"}, {TaskID: "t"}}}
 	counter := (&Deps{ToolCalls: calls}).priorCallCounter()
-	if n, err := counter.CountByAction(context.Background(), "t", "a"); err != nil || n != 2 {
+	if n, err := counter.CountByAction(t.Context(), "t", "a"); err != nil || n != 2 {
 		t.Fatalf("应数出动作 a 名下的 2 次调用，得 %d err=%v", n, err)
 	}
 }
@@ -59,7 +59,7 @@ func returnsTool(res registry.ToolResult) registry.ExecuteFunc {
 func TestToolRecordInterceptor_RecordsFullOutputAndAction(t *testing.T) {
 	calls := &recordingToolCalls{}
 	d := &Deps{Logger: zerolog.Nop(), ToolCalls: calls}
-	ctx := registry.WithActionID(WithAgent(context.Background(), "executor"), "action-1")
+	ctx := registry.WithActionID(WithAgent(t.Context(), "executor"), "action-1")
 
 	res, err := d.toolRecordInterceptor("run-1", "task-1", nil)(ctx, echoTool{}, []byte(`{"url":"https://a.test/x"}`),
 		returnsTool(registry.ToolResult{Output: "模型看到的一段", Full: "取回的全篇"}))
@@ -79,7 +79,7 @@ func TestToolRecordInterceptor_RecordsFullOutputAndAction(t *testing.T) {
 	}
 
 	// 没有 Full：记的就是交给模型的那一份。不在动作里的调用（评估者、规划者）没有动作归属。
-	ctx = WithAgent(context.Background(), "evaluator")
+	ctx = WithAgent(t.Context(), "evaluator")
 	res, err = d.toolRecordInterceptor("run-1", "task-1", nil)(ctx, echoTool{}, nil, returnsTool(registry.ToolResult{Output: "全部就这些"}))
 	if err != nil || res.Output != "全部就这些" || len(calls.rows) != 2 {
 		t.Fatalf("没有 Full 时结果应原样交回：res=%+v err=%v", res, err)
@@ -155,7 +155,7 @@ func TestToolRecordInterceptor_RegistersToolTimeoutWithRunHeartbeat(t *testing.T
 	}
 
 	deadline := time.Now().Add(10 * time.Minute)
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
 	defer cancel()
 	if _, err := d.toolRecordInterceptor("run-1", "task-1", nil)(ctx, tool, nil, next); err != nil {
 		t.Fatal(err)

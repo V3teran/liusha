@@ -2,7 +2,6 @@ package browser
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -110,7 +109,7 @@ func TestReleaseTask_OnlyOwnTask(t *testing.T) {
 	reused := fakeService(t, dir, "task1", "reused", ok)
 	writeEndpoint(t, dir, "task1", "reused", portOf(t, dir, "task1", "reused"), "旧服务的口令")
 
-	n, err := ReleaseTask(context.Background(), dir, "task1")
+	n, err := ReleaseTask(t.Context(), dir, "task1")
 	if err != nil || n != 1 {
 		t.Fatalf("应关闭 1 个会话: n=%d err=%v", n, err)
 	}
@@ -330,8 +329,65 @@ func TestProbeImports_MatchService(t *testing.T) {
 }
 
 func TestProbe_MissingInterpreter(t *testing.T) {
-	st := Probe(context.Background(), "no-such-python")
+	st := Probe(t.Context(), "no-such-python")
 	if st.Installed || !strings.Contains(st.Detail, "no-such-python") {
 		t.Fatalf("got %+v", st)
+	}
+}
+
+// EndpointPID 从端点文件读残留服务的进程号（内存登记丢失后的清理依据）：文件缺失、
+// JSON 坏、PID 非正都算读不到。
+func TestEndpointPID(t *testing.T) {
+	dir := t.TempDir()
+	writeEndpointPID(t, dir, "task1", "default", 4321)
+	pid, ok := EndpointPID(dir, "task1", "default")
+	if !ok || pid != 4321 {
+		t.Fatalf("应读到 4321，得 (%d, %v)", pid, ok)
+	}
+
+	for _, tc := range []struct {
+		name             string
+		taskID, identity string
+		content          string
+	}{
+		{"文件缺失", "task1", "ghost", ""},
+		{"JSON坏", "task1", "bad", "{不是JSON"},
+		{"PID非正", "task1", "zero", `{"port":1,"key":"k","pid":0}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.content != "" {
+				if err := os.MkdirAll(TaskDir(dir, tc.taskID), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(TaskDir(dir, tc.taskID), tc.identity+".json"), []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if pid, ok := EndpointPID(dir, tc.taskID, tc.identity); ok {
+				t.Fatalf("应读不到，得 (%d, true)", pid)
+			}
+		})
+	}
+}
+
+// lastLine 取命令输出的最后一行（依赖探测的报错摘录）；输出为空退回错误本身。
+func TestLastLine(t *testing.T) {
+	if got := lastLine([]byte("第一行\n第二行\n"), nil); got != "第二行" {
+		t.Fatalf("应取最后一行，得 %q", got)
+	}
+	if got := lastLine([]byte("\n  \n"), errors.New("boom")); got != "boom" {
+		t.Fatalf("空白输出应退回错误，得 %q", got)
+	}
+}
+
+// writeEndpointPID 写一份带进程号的端点文件（残留清理路径用）。
+func writeEndpointPID(t *testing.T, dir, taskID, identity string, pid int) {
+	t.Helper()
+	b, _ := json.Marshal(map[string]any{"port": freePort(t), "key": "k", "pid": pid})
+	if err := os.MkdirAll(TaskDir(dir, taskID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(TaskDir(dir, taskID), identity+".json"), b, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

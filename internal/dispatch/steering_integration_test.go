@@ -3,7 +3,6 @@
 package dispatch
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -43,7 +42,7 @@ func newSteeringFixture(t *testing.T) steeringFixture {
 	t.Cleanup(func() { _ = rdb.Close() })
 	tasks := task.NewStore(pool)
 	conversations := conversation.NewStore(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "测试 http://a.test 的登录页"})
 	require.NoError(t, err)
@@ -64,7 +63,7 @@ func newSteeringFixture(t *testing.T) steeringFixture {
 
 func (f steeringFixture) action(t *testing.T, state explorationgraph.State, source explorationgraph.SourceType) string {
 	t.Helper()
-	id, err := f.graph.CreateNode(context.Background(), explorationgraph.Node{
+	id, err := f.graph.CreateNode(t.Context(), explorationgraph.Node{
 		ID: uuid.NewString(), TaskID: f.taskID, Kind: core.KindAction, State: &state, SourceType: source,
 		Content: []byte(`{"instruction":"x"}`), CreatedAt: time.Now(),
 	})
@@ -74,7 +73,7 @@ func (f steeringFixture) action(t *testing.T, state explorationgraph.State, sour
 
 func (f steeringFixture) state(t *testing.T, id string) explorationgraph.State {
 	t.Helper()
-	n, err := f.graph.GetNode(context.Background(), id)
+	n, err := f.graph.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	return *n.State
 }
@@ -82,7 +81,7 @@ func (f steeringFixture) state(t *testing.T, id string) explorationgraph.State {
 // receipts 返回会话里的引导回执（op → 消息）。
 func (f steeringFixture) receipts(t *testing.T) []conversation.Message {
 	t.Helper()
-	msgs, err := f.svc.Conversations.ListMessages(context.Background(), f.convID, 0, 100)
+	msgs, err := f.svc.Conversations.ListMessages(t.Context(), f.convID, 0, 100)
 	require.NoError(t, err)
 	var out []conversation.Message
 	for _, m := range msgs {
@@ -107,7 +106,7 @@ func metaOf(t *testing.T, m conversation.Message) map[string]any {
 // 回执与变更同事务落库。内容不变什么都不做；已结束的任务拒绝。
 func TestAdjustGoal(t *testing.T) {
 	f := newSteeringFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	planned := f.action(t, explorationgraph.StateOpen, explorationgraph.SourcePlanner)
 	assigned := f.action(t, explorationgraph.StateOpen, explorationgraph.SourceUser)
 	running := f.action(t, explorationgraph.StateRunning, explorationgraph.SourcePlanner)
@@ -141,14 +140,14 @@ func TestAdjustGoal(t *testing.T) {
 	_, err = f.svc.Tasks.Abort(ctx, f.taskID, task.EndingStopped, "停止")
 	require.NoError(t, err)
 	_, err = f.svc.AdjustGoal(ctx, f.taskID, "迟到的调整")
-	assert.ErrorIs(t, err, task.ErrNotActive)
+	require.ErrorIs(t, err, task.ErrNotActive)
 	assert.Len(t, f.receipts(t), 1)
 }
 
 // 指派动作：根目标下新建 open 的用户动作，暂停中也可以（保持暂停）；回执带动作 ID。
 func TestAssignAction(t *testing.T) {
 	f := newSteeringFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	_, err := f.svc.Tasks.MarkPaused(ctx, f.taskID)
 	require.NoError(t, err)
 
@@ -177,7 +176,7 @@ func TestAssignAction(t *testing.T) {
 // 否决动作：待执行或执行中的动作落 rejected（否决方 user）；已结束 409、不存在 404。
 func TestRejectAction(t *testing.T) {
 	f := newSteeringFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	running := f.action(t, explorationgraph.StateRunning, explorationgraph.SourcePlanner)
 	done := f.action(t, explorationgraph.StateCompleted, explorationgraph.SourcePlanner)
 
@@ -190,8 +189,8 @@ func TestRejectAction(t *testing.T) {
 	require.Len(t, receipts, 1)
 	assert.Equal(t, "超出授权范围", receipts[0].Content)
 
-	assert.ErrorIs(t, f.svc.RejectAction(ctx, f.taskID, done, "x"), explorationgraph.ErrActionSettled)
-	assert.ErrorIs(t, f.svc.RejectAction(ctx, f.taskID, uuid.NewString(), "x"), explorationgraph.ErrActionNotFound)
+	require.ErrorIs(t, f.svc.RejectAction(ctx, f.taskID, done, "x"), explorationgraph.ErrActionSettled)
+	require.ErrorIs(t, f.svc.RejectAction(ctx, f.taskID, uuid.NewString(), "x"), explorationgraph.ErrActionNotFound)
 	assert.Len(t, f.receipts(t), 1, "被拒的操作不写回执")
 
 	pending := f.action(t, explorationgraph.StateOpen, explorationgraph.SourcePlanner)
@@ -203,7 +202,7 @@ func TestRejectAction(t *testing.T) {
 func (f steeringFixture) liveRuns(t *testing.T) int {
 	t.Helper()
 	var n int
-	require.NoError(t, f.svc.DB.QueryRow(context.Background(),
+	require.NoError(t, f.svc.DB.QueryRow(t.Context(),
 		`SELECT count(*) FROM agent_run WHERE task_id = $1 AND status IN ('pending', 'running')`, f.taskID).Scan(&n))
 	return n
 }
@@ -212,7 +211,7 @@ func (f steeringFixture) liveRuns(t *testing.T) int {
 // 已结束的任务在同一事务里重开并追加，再起新一轮 run（续接的指令不再丢失）；
 // 人在消息之后才停止的任务不追加、不重开。
 func TestAppendRequirement(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 
 	t.Run("进行中原地追加", func(t *testing.T) {
 		f := newSteeringFixture(t)
@@ -327,7 +326,7 @@ type appendAudit struct {
 // taskAudits 返回这个任务上的操作审计（新的在前）。
 func (f steeringFixture) taskAudits(t *testing.T) []audit.Event {
 	t.Helper()
-	page, err := f.svc.Audit.List(context.Background(), audit.Filter{TargetKind: "task", TargetID: f.taskID})
+	page, err := f.svc.Audit.List(t.Context(), audit.Filter{TargetKind: "task", TargetID: f.taskID})
 	require.NoError(t, err)
 	return page.Items
 }
@@ -344,7 +343,7 @@ func appendAuditOf(t *testing.T, e audit.Event) appendAudit {
 // 操作者取自上下文（对话消息的异步分发把它带进来），没有操作者记 system。没追加成的不落。
 func TestAppendRequirement_Audited(t *testing.T) {
 	f := newSteeringFixture(t)
-	ctx := audit.WithActor(context.Background(), "user:admin")
+	ctx := audit.WithActor(t.Context(), "user:admin")
 
 	require.NoError(t, f.svc.appendRequirement(ctx, f.taskID, "再测一下注册页", nil, 0, time.Now()))
 	rows := f.taskAudits(t)
@@ -371,7 +370,7 @@ func TestAppendRequirement_Audited(t *testing.T) {
 	require.NoError(t, finishErr)
 	ended, err := f.svc.Tasks.GetByID(ctx, f.taskID)
 	require.NoError(t, err)
-	require.NoError(t, f.svc.appendRequirement(context.Background(), f.taskID, "继续测越权", nil, 0, ended.EndedAt.Add(-time.Second)))
+	require.NoError(t, f.svc.appendRequirement(t.Context(), f.taskID, "继续测越权", nil, 0, ended.EndedAt.Add(-time.Second)))
 	rows = f.taskAudits(t)
 	require.Len(t, rows, 4)
 	assert.Equal(t, audit.ActorSystem, rows[0].Actor)
@@ -390,7 +389,7 @@ func TestAppendRequirement_Audited(t *testing.T) {
 // 重复停止（连点、或与运行恢复器判死竞争）幂等，时间线只落一个「已停止」节点。
 func TestStopTask_RecordsStopOnce(t *testing.T) {
 	f := newSteeringFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	endingID, err := f.svc.StopTask(ctx, f.taskID)
 	require.NoError(t, err)
 	require.NotEmpty(t, endingID)
@@ -416,8 +415,8 @@ func TestStopTask_RecordsStopOnce(t *testing.T) {
 			assert.Equal(t, endingID, fields["ending_id"])
 			assert.Equal(t, f.taskID, fields["task_id"])
 			assert.Equal(t, "stopped", fields["ending"])
-			assert.Equal(t, float64(0), fields["outstanding"])
-			assert.Equal(t, float64(0), fields["disputed_count"])
+			assert.EqualValues(t, 0, fields["outstanding"])
+			assert.EqualValues(t, 0, fields["disputed_count"])
 			assert.NotContains(t, fields, "wrap_up_objection")
 			stops++
 		}

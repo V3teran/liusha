@@ -1,7 +1,6 @@
 package ingestor
 
 import (
-	"context"
 	"strconv"
 	"testing"
 	"time"
@@ -23,7 +22,7 @@ func newTestAggregator(t *testing.T, batchSize int, window time.Duration) (*aggr
 // 阈值触发：攒够 batchSize 条即 Triggered，不足则否。
 func TestAggregator_ThresholdTrigger(t *testing.T) {
 	agg, _ := newTestAggregator(t, 3, 10*time.Second)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	for i := 1; i <= 2; i++ {
 		w, err := agg.observe(ctx, "example.com")
@@ -48,7 +47,7 @@ func TestAggregator_ThresholdTrigger(t *testing.T) {
 func TestAggregator_SweepExpired(t *testing.T) {
 	window := 10 * time.Second
 	agg, mr := newTestAggregator(t, 100, window) // 阈值取高，逼走超时路径
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 打 2 条（远不足 100），窗口开启。
 	for i := 0; i < 2; i++ {
@@ -84,7 +83,7 @@ func TestAggregator_SweepExpired(t *testing.T) {
 // 抢锁幂等：claimAndReset 首次成功清窗口，二次失败（锁 TTL 内挡住并发重复建）。
 func TestAggregator_ClaimAndResetIdempotent(t *testing.T) {
 	agg, _ := newTestAggregator(t, 3, 10*time.Second)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if _, err := agg.observe(ctx, "h.com"); err != nil {
 		t.Fatalf("observe: %v", err)
@@ -110,7 +109,7 @@ func TestAggregator_ClaimAndResetIdempotent(t *testing.T) {
 // sweepExpired 清孤儿：host 在活跃集但 firstKey 已不存在 → 从集里剔除。
 func TestAggregator_SweepCleansOrphan(t *testing.T) {
 	agg, mr := newTestAggregator(t, 100, 10*time.Second)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	if _, err := agg.observe(ctx, "orphan.com"); err != nil {
 		t.Fatalf("observe: %v", err)
@@ -137,7 +136,7 @@ func TestAggregator_SweepCleansOrphan(t *testing.T) {
 func TestAggregator_ReopenWindowForBacklog(t *testing.T) {
 	window := 10 * time.Second
 	agg, mr := newTestAggregator(t, 3, window)
-	ctx := context.Background()
+	ctx := t.Context()
 	const host = "backlog.com"
 
 	before := time.Now().UnixMilli()

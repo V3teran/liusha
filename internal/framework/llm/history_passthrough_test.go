@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -68,11 +67,11 @@ func TestChatCompletions_ErrorCarriesShape(t *testing.T) {
 	tools := []ToolSchema{{Name: "probe", Description: "探测", Parameters: json.RawMessage(`{"type":"object"}`)}}
 	calls := map[string]func() error{
 		"非流式": func() error {
-			_, err := gen.(OptionsGenerator).GenerateWithOptions(context.Background(), msgs, tools, GenerateOptions{})
+			_, err := gen.(OptionsGenerator).GenerateWithOptions(t.Context(), msgs, tools, GenerateOptions{})
 			return err
 		},
 		"流式": func() error {
-			_, err := gen.(StreamChatGenerator).StreamChat(context.Background(), msgs, tools, GenerateOptions{})
+			_, err := gen.(StreamChatGenerator).StreamChat(t.Context(), msgs, tools, GenerateOptions{})
 			return err
 		},
 	}

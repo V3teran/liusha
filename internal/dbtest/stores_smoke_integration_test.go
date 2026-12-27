@@ -5,7 +5,6 @@
 package dbtest
 
 import (
-	"context"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -36,7 +35,7 @@ import (
 
 func TestStoresSchemaSmoke(t *testing.T) {
 	pool := NewPgPool(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// agent 自定义层（agent_override）：写入一个字段并回读生效值
 	cfgStore := configstore.New(pool, smokeCache(t), configstore.ToolCatalogFrom(nil))

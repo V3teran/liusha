@@ -1,7 +1,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,20 +11,20 @@ import (
 
 func seedOpenAction(t *testing.T, store *Store, id, taskID string) {
 	t.Helper()
-	_, err := store.CreateNode(context.Background(), mkActionNode(id, taskID, StateOpen))
+	_, err := store.CreateNode(t.Context(), mkActionNode(id, taskID, StateOpen))
 	require.NoError(t, err)
 }
 
 func claimedBy(t *testing.T, store *Store, id string) string {
 	t.Helper()
-	n, err := store.GetNode(context.Background(), id)
+	n, err := store.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	return n.ClaimedBy()
 }
 
 // 认领记下 run 归属；同一动作只能被认领一次。
 func TestClaimAction_RecordsOwnerOnce(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	seedOpenAction(t, store, "a1", "t1")
 
@@ -41,7 +40,7 @@ func TestClaimAction_RecordsOwnerOnce(t *testing.T) {
 
 // 交还：中断的动作回到 open，可被重新认领。
 func TestReleaseAction_ReturnsToOpen(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	seedOpenAction(t, store, "a1", "t1")
 	_, err := store.ClaimAction(ctx, "t1", "a1", "run-1")
@@ -57,7 +56,7 @@ func TestReleaseAction_ReturnsToOpen(t *testing.T) {
 
 // 归属校验：新 run 回收并重新认领后，旧 run 迟到的结束与交还都不得生效。
 func TestFinishAction_RejectsStaleOwner(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	seedOpenAction(t, store, "a1", "t1")
 	_, err := store.ClaimAction(ctx, "t1", "a1", "run-old")
@@ -94,7 +93,7 @@ func TestFinishAction_RejectsStaleOwner(t *testing.T) {
 
 // 外部改写（monitor 中止）后，执行方的结束不得覆盖外部决定。
 func TestFinishAction_RespectsExternalAbort(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	seedOpenAction(t, store, "a1", "t1")
 	_, err := store.ClaimAction(ctx, "t1", "a1", "run-1")
@@ -110,7 +109,7 @@ func TestFinishAction_RespectsExternalAbort(t *testing.T) {
 
 // 否决：待执行与执行中的动作都可否决，记下否决方与原因；已结束的动作不受影响。
 func TestRejectAction_OpenOrRunningOnly(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	seedOpenAction(t, store, "open", "t1")
 	seedOpenAction(t, store, "running", "t1")
@@ -141,7 +140,7 @@ func TestRejectAction_OpenOrRunningOnly(t *testing.T) {
 
 // 否决只作用于本任务的动作节点：别的任务的节点、非动作节点一律拒绝。
 func TestRejectAction_ScopedToTaskActions(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	seedOpenAction(t, store, "a1", "t1")
 	open := StateOpen
@@ -150,14 +149,14 @@ func TestRejectAction_ScopedToTaskActions(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = store.RejectAction(ctx, "t2", "a1", SourceUser, RejectStep, "r")
-	assert.ErrorIs(t, err, ErrActionNotFound)
+	require.ErrorIs(t, err, ErrActionNotFound)
 	_, err = store.RejectAction(ctx, "t1", "o1", SourceUser, RejectStep, "r")
 	assert.ErrorIs(t, err, ErrActionNotFound)
 }
 
 // 回收只作用于本任务的 running 动作。
 func TestReclaimRunningActions_ScopedToTask(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	seedOpenAction(t, store, "a1", "t1")
 	seedOpenAction(t, store, "b1", "t2")
@@ -179,7 +178,7 @@ func TestReclaimRunningActions_ScopedToTask(t *testing.T) {
 // 交还验证中假设时不看认领者：被硬杀的 run 留下的假设（verify_claimed_by 属于旧 run）
 // 也必须被新 run 交还，否则这些假设永远停在验证中。
 func TestReleaseVerifyingHypotheses_IgnoresClaimedBy(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 
 	// 两条假设分属两个 run

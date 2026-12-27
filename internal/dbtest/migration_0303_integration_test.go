@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0303 uint = 303
 // 迁移 0303：模型池的角色与调用记录的调用方标签 chat 改名 assistant（会话里回答问题的成员统一叫
 // 助手），词表约束按新名字重建——旧名不再写得进去，其余角色原样。
 func TestMigration0303_AssistantRole(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0303)
 	exec := func(sql string, args ...any) {
 		t.Helper()

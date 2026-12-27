@@ -3,7 +3,6 @@
 package auth
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -22,14 +21,14 @@ func mustAccount(t *testing.T, s *Store) Account {
 	t.Helper()
 	hash, err := HashPassword("s3cret-password")
 	require.NoError(t, err)
-	a, err := s.CreateAccountIfAbsent(context.Background(), "admin", hash)
+	a, err := s.CreateAccountIfAbsent(t.Context(), "admin", hash)
 	require.NoError(t, err)
 	return a
 }
 
 // TestStore_CreateAccountIfAbsent 验证：账号表为空才可建号，第二次返回 ErrAlreadyInitialized（原子防并发首启）。
 func TestStore_CreateAccountIfAbsent(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := newStore(t)
 
 	n, err := s.CountAccounts(ctx)
@@ -39,7 +38,7 @@ func TestStore_CreateAccountIfAbsent(t *testing.T) {
 	a := mustAccount(t, s)
 
 	_, err = s.CreateAccountIfAbsent(ctx, "other", "hash-would-be-invalid")
-	assert.ErrorIs(t, err, ErrAlreadyInitialized)
+	require.ErrorIs(t, err, ErrAlreadyInitialized)
 
 	got, err := s.AccountByUsername(ctx, a.Username)
 	require.NoError(t, err)
@@ -51,14 +50,14 @@ func TestStore_CreateAccountIfAbsent(t *testing.T) {
 
 // TestStore_SessionLifecycle 验证：签发 → 校验通过 → 登出删除 → 再校验失败；库中不落明文 token。
 func TestStore_SessionLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := newStore(t)
 	a := mustAccount(t, s)
 
 	token, exp, err := s.CreateSession(ctx, a)
 	require.NoError(t, err)
 	assert.NotEmpty(t, token)
-	assert.True(t, time.Until(exp) > SessionTTL-time.Minute)
+	assert.Greater(t, time.Until(exp), SessionTTL-time.Minute)
 
 	ss, err := s.SessionByToken(ctx, token)
 	require.NoError(t, err)
@@ -73,7 +72,7 @@ func TestStore_SessionLifecycle(t *testing.T) {
 
 // TestStore_SessionExpiry 验证：过期与超绝对上限的会话都被谓词拒绝。
 func TestStore_SessionExpiry(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := newStore(t)
 	a := mustAccount(t, s)
 
@@ -86,7 +85,7 @@ func TestStore_SessionExpiry(t *testing.T) {
 	_, err = s.pool.Exec(ctx, `UPDATE account_session SET expires_at = now() - interval '1 min' WHERE token_hash = $1`, ss.TokenHash)
 	require.NoError(t, err)
 	_, err = s.SessionByToken(ctx, token)
-	assert.ErrorIs(t, err, ErrSessionInvalid)
+	require.ErrorIs(t, err, ErrSessionInvalid)
 
 	// 手工把 created_at 拨回 31 天前 → 绝对上限拒绝（expires_at 仍有效）。
 	_, err = s.pool.Exec(ctx, `UPDATE account_session SET created_at = now() - interval '31 days', expires_at = now() + interval '1 hour' WHERE token_hash = $1`, ss.TokenHash)
@@ -97,7 +96,7 @@ func TestStore_SessionExpiry(t *testing.T) {
 
 // TestStore_SlideSession 验证：续期写 expires_at=now+TTL 且不越过绝对上限。
 func TestStore_SlideSession(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := newStore(t)
 	a := mustAccount(t, s)
 
@@ -107,7 +106,7 @@ func TestStore_SlideSession(t *testing.T) {
 
 	exp, err := s.SlideSession(ctx, ss.TokenHash)
 	require.NoError(t, err)
-	assert.True(t, time.Until(exp) > SessionTTL-time.Minute, "常规续期应得满 TTL")
+	assert.Greater(t, time.Until(exp), SessionTTL-time.Minute, "常规续期应得满 TTL")
 
 	// 把 created_at 拨回 29 天前：续期只能到 created_at+30d，不足满 TTL。
 	_, err = s.pool.Exec(ctx, `UPDATE account_session SET created_at = now() - interval '29 days' WHERE token_hash = $1`, ss.TokenHash)
@@ -119,7 +118,7 @@ func TestStore_SlideSession(t *testing.T) {
 
 // TestStore_ReplacePassword 验证：单事务改哈希 + 吊销全部会话（改密全员下线路径）。
 func TestStore_ReplacePassword(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := newStore(t)
 	a := mustAccount(t, s)
 
@@ -133,9 +132,9 @@ func TestStore_ReplacePassword(t *testing.T) {
 	require.NoError(t, s.ReplacePassword(ctx, a.ID, newHash))
 
 	_, err = s.SessionByToken(ctx, t1)
-	assert.ErrorIs(t, err, ErrSessionInvalid, "改密后全部会话应被吊销")
+	require.ErrorIs(t, err, ErrSessionInvalid, "改密后全部会话应被吊销")
 	_, err = s.SessionByToken(ctx, t2)
-	assert.ErrorIs(t, err, ErrSessionInvalid)
+	require.ErrorIs(t, err, ErrSessionInvalid)
 
 	got, err := s.AccountByUsername(ctx, a.Username)
 	require.NoError(t, err)
@@ -147,7 +146,7 @@ func TestStore_ReplacePassword(t *testing.T) {
 // 比对密码，改密若在比对之后、签发之前提交，签发必须落空——否则旧密码换来的会话躲过了改密的吊销
 // （改密往往正是因为旧密码泄露，持旧密码的一方反复登录就能撞上这个窗口）。
 func TestStore_CreateSessionRejectsChangedCredentials(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := newStore(t)
 	verified := mustAccount(t, s) // 登录方比对通过时读到的账号（旧哈希）
 
@@ -156,7 +155,7 @@ func TestStore_CreateSessionRejectsChangedCredentials(t *testing.T) {
 	require.NoError(t, s.ReplacePassword(ctx, verified.ID, newHash))
 
 	_, _, err = s.CreateSession(ctx, verified)
-	assert.ErrorIs(t, err, ErrCredentialsChanged)
+	require.ErrorIs(t, err, ErrCredentialsChanged)
 	var n int
 	require.NoError(t, s.pool.QueryRow(ctx, `SELECT count(*) FROM account_session`).Scan(&n))
 	assert.Zero(t, n, "凭据已变更时不得留下会话")

@@ -1,7 +1,6 @@
 package httprepro
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -83,7 +82,7 @@ func TestNormalizeAndReplayAgreeOnWhatTheMachineCanRun(t *testing.T) {
 					t.Fatalf("归一化应通过: %v", err)
 				}
 				// 复现门读到的永远是归一化之后落图的信封
-				if _, err := r.Replay(context.Background(), out); err != nil {
+				if _, err := r.Replay(t.Context(), out); err != nil {
 					t.Fatalf("归一化通过的配方，复现门必须跑得起来: %v", err)
 				}
 				if sent.Load() == before {
@@ -100,7 +99,7 @@ func TestNormalizeAndReplayAgreeOnWhatTheMachineCanRun(t *testing.T) {
 				}
 			}
 			// 归一化拒绝的配方以原始形状落图（收割保留原样），复现门同样判死，且一个请求都不发
-			_, gateErr := r.Replay(context.Background(), mustJSON(t, tc.repro))
+			_, gateErr := r.Replay(t.Context(), mustJSON(t, tc.repro))
 			if gateErr == nil {
 				t.Fatal("归一化拒绝的配方，复现门不应放行")
 			}
@@ -179,7 +178,7 @@ func TestParseRecipe_QualityRejectionCarriesTheSentinel(t *testing.T) {
 	}
 
 	// 经复现门原样带出：复现门据它把主张落成证伪（不是配方缺陷），且一个请求都不发。
-	_, err = NewReplayer(http.DefaultClient).Replay(context.Background(), mustJSON(t,
+	_, err = NewReplayer(http.DefaultClient).Replay(t.Context(), mustJSON(t,
 		`{"kind":"http","recipe":{"request":{"method":"GET","url":"http://h/items","headers":{},"body":""}},"assert":{"body_contains":["ok","uid"]}}`))
 	if !errors.Is(err, evaluator.ErrAssertNotDiscriminative) {
 		t.Fatalf("复现门的拒绝应带断言无鉴别力的哨兵: %v", err)

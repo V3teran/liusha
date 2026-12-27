@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/V3teran/liusha/internal/auth"
 )
 
@@ -24,7 +26,9 @@ type fakeAuthStore struct {
 	slides   int // SlideSession 调用计数（中间件续期断言用）
 }
 
-// 测试账号与预置会话：bcrypt 哈希进程内只算一次（cost 12 约百毫秒级）。
+// 测试账号与预置会话。账号的哈希按 bcrypt 的最低强度生成（进程内只算一次）：这里验的是登录、
+// 改密、会话的行为，不是哈希强度——出厂强度 12 的一次校验在带竞态检测的进程里要一两秒，限流
+// 用例连做几次失败登录就是十几秒。校验按哈希串里记的强度进行，登录链路与生产完全一致。
 const (
 	testAccountName  = "tester"
 	testAccountPass  = "test-pass-123"
@@ -36,11 +40,11 @@ var testPasswordHashValue string
 
 func testPasswordHash() string {
 	testPasswordHashOnce.Do(func() {
-		h, err := auth.HashPassword(testAccountPass)
+		h, err := bcrypt.GenerateFromPassword([]byte(testAccountPass), bcrypt.MinCost)
 		if err != nil {
 			panic(err)
 		}
-		testPasswordHashValue = h
+		testPasswordHashValue = string(h)
 	})
 	return testPasswordHashValue
 }

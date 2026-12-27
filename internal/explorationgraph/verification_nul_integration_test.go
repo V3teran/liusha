@@ -3,7 +3,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"github.com/V3teran/liusha/internal/dbtest"
 	"testing"
 
@@ -14,10 +13,7 @@ import (
 // 配方都是 jsonb 写入）不得因此整条被数据库拒绝——实测发生过 SQLSTATE 22P05，
 // 一次坐实判定整条丢失。
 func TestRecordVerification_NULEvidenceAccepted(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := setupTestDB(t)
 	defer pool.Close()
 	store := NewStore(pool)

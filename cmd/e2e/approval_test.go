@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +22,7 @@ func TestWaitFor_ToleratesTransientFailures(t *testing.T) {
 	defer func() { approvalPollEvery = every }()
 
 	calls := 0
-	got, err := waitFor(context.Background(), time.Second, &log, func() (*int, error) {
+	got, err := waitFor(t.Context(), time.Second, &log, func() (*int, error) {
 		calls++
 		switch calls {
 		case 1:
@@ -48,7 +47,7 @@ func TestWaitFor_ReportsLastFailureOnTimeout(t *testing.T) {
 	approvalPollEvery = 5 * time.Millisecond
 	defer func() { approvalPollEvery = every }()
 
-	_, err := waitFor(context.Background(), 30*time.Millisecond, &log, func() (*int, error) {
+	_, err := waitFor(t.Context(), 30*time.Millisecond, &log, func() (*int, error) {
 		return nil, &apiError{status: http.StatusServiceUnavailable, msg: "GET /x: HTTP 503"}
 	})
 	var ae *apiError
@@ -63,7 +62,7 @@ func TestWaitFor_FailsFastOnClientError(t *testing.T) {
 	defer func() { approvalPollEvery = every }()
 
 	calls := 0
-	_, err := waitFor(context.Background(), time.Second, &log, func() (*int, error) {
+	_, err := waitFor(t.Context(), time.Second, &log, func() (*int, error) {
 		calls++
 		return nil, fmt.Errorf("决定审批 ap-1: %w", &apiError{status: http.StatusConflict, msg: "HTTP 409"})
 	})
@@ -145,7 +144,7 @@ func TestToolCalls(t *testing.T) {
 	defer srv.Close()
 
 	api := taskAPI{base: srv.URL, session: &http.Cookie{Name: "liusha_session", Value: "t"}}
-	ran, heldAt, err := api.toolCalls(context.Background(), "conv-1")
+	ran, heldAt, err := api.toolCalls(t.Context(), "conv-1")
 	if err != nil {
 		t.Fatal(err)
 	}

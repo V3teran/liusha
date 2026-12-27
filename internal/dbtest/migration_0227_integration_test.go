@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"strings"
 	"testing"
 )
@@ -13,7 +12,7 @@ const migration0227 uint = 227
 // 迁移 0227：批次与定时模板的名称在写入时确定。存量里没写名称的，按下发时的规则补齐——
 // 首个目标的前 40 个字（代理捕获批次取主机）；之后名称不得为空。
 func TestMigration0227_BatchTitle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0227)
 	long := strings.Repeat("长", 45)
 	insertAssignment := func(source, payload, title string) string {

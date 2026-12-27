@@ -8,7 +8,7 @@ import (
 // 监察的系统提示词即章程；场景块拼在后面，约束块在场景块之后，都没有时就是章程本身。复核收尾时
 // 输出契约紧跟章程（与其它角色同一顺序）。
 func TestBuildSystemPrompt_AppendsScenarioAndConstraints(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	prompt := func(a *Agent) string {
 		t.Helper()
 		got, err := a.buildSystemPrompt(ctx, "")

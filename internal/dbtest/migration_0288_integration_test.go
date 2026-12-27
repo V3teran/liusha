@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0288 uint = 288
 // 迁移 0288：人停止任务的审计动作 task.abort 改称 task.stop（与控制接口的 stop、结束原因 stopped
 // 同名），存量记录同迁移改写；别的动作不动。
 func TestMigration0288_AuditTaskStop(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0288)
 	seed := func(action string) int64 {
 		var id int64

@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -13,7 +12,7 @@ const migration0213 uint = 213
 // attempts 改为 results / hypotheses；agent_run.result 的 Steps / Promoted / Attempts
 // 改为 actions / results / hypotheses。数值原样保留，其余字段不动。
 func TestMigration0213_ReportFieldNames(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0213)
 	assignment := SeedAssignment(t, pool)
 	var taskID, convID, msgID, runID string

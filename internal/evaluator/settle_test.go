@@ -44,7 +44,7 @@ func TestPromote_ConcurrentSameClaimFoldsIntoWinner(t *testing.T) {
 	judge := stubJudge{verdict: VerdictConfirmed}
 	judge.fingerprint = json.RawMessage(`{"class":"sqli","target":"GET http://t/items","point":"id"}`)
 	node, err := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, sink).
-		WithJudge(judge).Promote(context.Background(), baseClaim())
+		WithJudge(judge).Promote(t.Context(), baseClaim())
 	if err != nil {
 		t.Fatalf("Promote: %v", err)
 	}
@@ -69,10 +69,10 @@ func TestAgent_SettledByAnotherRoundIsNoop(t *testing.T) {
 	w := &fakeGraphStore{settleErr: explorationgraph.ErrHypothesisSettled}
 	gate := gateWith(w, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
-	b := bus.New(context.Background())
+	b := bus.New(t.Context())
 	sub := b.SubscribeTask("asg-1")
 	graph := explorationgraph.NewMemoryStore()
-	if _, err := graph.CreateNode(context.Background(), explorationgraph.Node{
+	if _, err := graph.CreateNode(t.Context(), explorationgraph.Node{
 		ID: "node-source", TaskID: "asg-1", Kind: core.KindObservation, Content: json.RawMessage(`{"statement":"s"}`),
 		VerificationStatus: pendingStatus(),
 	}); err != nil {
@@ -92,18 +92,18 @@ func TestAgent_SettledByAnotherRoundIsNoop(t *testing.T) {
 // 出圈与另一轮的结论赛跑：假设已被坐实时，出圈不改写它、不发证伪事件。
 func TestRecordVerifyFailure_ExhaustionDoesNotOverrideSettled(t *testing.T) {
 	g := explorationgraph.NewMemoryStore()
-	b := bus.New(context.Background())
+	b := bus.New(t.Context())
 	sub := b.SubscribeTask("t1")
 	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t1", EventBus: b, Graph: g, Logger: zerolog.New(io.Discard)})
 	confirmed := explorationgraph.VerificationConfirmed
-	if _, err := g.CreateNode(context.Background(), explorationgraph.Node{ID: "obs-s", TaskID: "t1", Kind: core.KindObservation,
+	if _, err := g.CreateNode(t.Context(), explorationgraph.Node{ID: "obs-s", TaskID: "t1", Kind: core.KindObservation,
 		Content: json.RawMessage(`{"statement":"S"}`), VerificationStatus: &confirmed}); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < maxVerifyAttempts; i++ {
-		a.recordVerifyFailure(context.Background(), "obs-s", Claim{TaskID: "t1", NodeID: "obs-s"}, errors.New("复放失败"))
+		a.recordVerifyFailure(t.Context(), "obs-s", Claim{TaskID: "t1", NodeID: "obs-s"}, errors.New("复放失败"))
 	}
-	n, err := g.GetNode(context.Background(), "obs-s")
+	n, err := g.GetNode(t.Context(), "obs-s")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,10 +122,10 @@ func TestAgent_AdoptedVerdictIsTraceable(t *testing.T) {
 	g := explorationgraph.NewMemoryStore()
 	gate := gateWith(g, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictConfirmed})
-	b := bus.New(context.Background())
+	b := bus.New(t.Context())
 	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t-tr", Gate: gate, EventBus: b, Graph: g, Logger: zerolog.New(io.Discard)})
 	for _, id := range []string{"obs-1", "obs-2"} {
-		if _, err := g.CreateNode(context.Background(), explorationgraph.Node{ID: id, TaskID: "t-tr", Kind: core.KindObservation,
+		if _, err := g.CreateNode(t.Context(), explorationgraph.Node{ID: id, TaskID: "t-tr", Kind: core.KindObservation,
 			Content: json.RawMessage(`{"statement":"same"}`), VerificationStatus: pendingStatus()}); err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +134,7 @@ func TestAgent_AdoptedVerdictIsTraceable(t *testing.T) {
 	if err := verifyClaimed(a, "obs-1", claim("obs-1")); err != nil {
 		t.Fatal(err)
 	}
-	results, err := g.ListResults(context.Background(), "t-tr")
+	results, err := g.ListResults(t.Context(), "t-tr")
 	if err != nil || len(results) != 1 {
 		t.Fatalf("首次坐实应建一条结果: %v %+v", err, results)
 	}
@@ -143,7 +143,7 @@ func TestAgent_AdoptedVerdictIsTraceable(t *testing.T) {
 	if err := verifyClaimed(a, "obs-2", claim("obs-2")); err != nil {
 		t.Fatal(err)
 	}
-	v, ok, err := g.LatestVerificationOf(context.Background(), "t-tr", "obs-2", explorationgraph.VerificationConfirmed)
+	v, ok, err := g.LatestVerificationOf(t.Context(), "t-tr", "obs-2", explorationgraph.VerificationConfirmed)
 	if err != nil || !ok {
 		t.Fatalf("沿用应留一条审计: %v %v", ok, err)
 	}
@@ -172,9 +172,9 @@ func TestAgent_NotReproducibleIsNotAdopted(t *testing.T) {
 			judged++
 			return Verdict{Verdict: VerdictRefuted, RefuteReason: explorationgraph.RefuteNotReproducible, Reasoning: "目标限流"}, nil
 		}))
-	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t-nr", Gate: gate, EventBus: bus.New(context.Background()), Graph: g, Logger: zerolog.New(io.Discard)})
+	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t-nr", Gate: gate, EventBus: bus.New(t.Context()), Graph: g, Logger: zerolog.New(io.Discard)})
 	for _, id := range []string{"obs-1", "obs-2"} {
-		if _, err := g.CreateNode(context.Background(), explorationgraph.Node{ID: id, TaskID: "t-nr", Kind: core.KindObservation,
+		if _, err := g.CreateNode(t.Context(), explorationgraph.Node{ID: id, TaskID: "t-nr", Kind: core.KindObservation,
 			Content: json.RawMessage(`{"statement":"same"}`), VerificationStatus: pendingStatus()}); err != nil {
 			t.Fatal(err)
 		}
@@ -188,7 +188,7 @@ func TestAgent_NotReproducibleIsNotAdopted(t *testing.T) {
 	if judged != 2 {
 		t.Fatalf("证据没拿到的证伪不得沿用，应重新判定: judged=%d", judged)
 	}
-	n, err := g.GetNode(context.Background(), "obs-1")
+	n, err := g.GetNode(t.Context(), "obs-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,11 +204,11 @@ func TestAgent_AdoptFromFoldedHypothesisPointsToExistingResult(t *testing.T) {
 	fp := json.RawMessage(`{"class":"weak_config","target":"GET http://t.local:8080/admin/","point":"name"}`)
 	gate := gateWith(g, fakeReplayer{res: Result{Evidence: json.RawMessage(`{"assert_passed":true}`)}}, &fakeClaimSink{}).
 		WithJudge(stubJudge{verdict: VerdictConfirmed, fingerprint: fp})
-	b := bus.New(context.Background())
+	b := bus.New(t.Context())
 	a := NewAgent(AgentConfig{AgentRunID: "run-1", TaskID: "t-fold", Gate: gate, EventBus: b, Graph: g, Logger: zerolog.New(io.Discard)})
 	statements := map[string]string{"obs-a": "首次的说法", "obs-b": "换个说法", "obs-c": "换个说法"}
 	for _, id := range []string{"obs-a", "obs-b", "obs-c"} {
-		if _, err := g.CreateNode(context.Background(), explorationgraph.Node{ID: id, TaskID: "t-fold", Kind: core.KindObservation,
+		if _, err := g.CreateNode(t.Context(), explorationgraph.Node{ID: id, TaskID: "t-fold", Kind: core.KindObservation,
 			Content: json.RawMessage(`{"statement":"` + statements[id] + `"}`), VerificationStatus: pendingStatus()}); err != nil {
 			t.Fatal(err)
 		}
@@ -224,7 +224,7 @@ func TestAgent_AdoptFromFoldedHypothesisPointsToExistingResult(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	results, err := g.ListResults(context.Background(), "t-fold")
+	results, err := g.ListResults(t.Context(), "t-fold")
 	if err != nil || len(results) != 1 {
 		t.Fatalf("同指纹只应有一条结果: %v %+v", err, results)
 	}
@@ -232,7 +232,7 @@ func TestAgent_AdoptFromFoldedHypothesisPointsToExistingResult(t *testing.T) {
 	if err := verifyClaimed(a, "obs-c", claim("obs-c")); err != nil {
 		t.Fatal(err)
 	}
-	v, ok, err := g.LatestVerificationOf(context.Background(), "t-fold", "obs-c", explorationgraph.VerificationConfirmed)
+	v, ok, err := g.LatestVerificationOf(t.Context(), "t-fold", "obs-c", explorationgraph.VerificationConfirmed)
 	if err != nil || !ok {
 		t.Fatalf("obs-c 应沿用并留审计: %v %v", ok, err)
 	}

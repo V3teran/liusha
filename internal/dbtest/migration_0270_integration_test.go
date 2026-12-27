@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -15,7 +14,7 @@ const migration0270 uint = 270
 // 迁移 0270：知识条目记下向量是哪个模型算的。存量向量归给迁移时生效的向量模型（配置空 = 出厂
 // 默认，与 embedding 的出厂默认同名）；没有向量的条目不记模型；此后向量与模型名同空同有。
 func TestMigration0270_CorpusEmbeddingModel(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	vec := "[" + strings.TrimSuffix(strings.Repeat("0.1,", 1024), ",") + "]"
 	for _, tc := range []struct {
 		name       string

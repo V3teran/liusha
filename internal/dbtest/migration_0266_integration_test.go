@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 
 	"github.com/V3teran/liusha/internal/llmconfig"
@@ -14,7 +13,7 @@ const migration0266 uint = 266
 // 迁移 0266：上下文窗口与单次最大输出的缺省取当前旗舰模型的官方上限（1M / 128K）。库列缺省与
 // 代码里唯一的出处同值（全局一致由这里守住）；存量为 0（未设置）的行落成缺省，已填的不动。
 func TestMigration0266_LimitDefaults(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0266)
 	exec := func(sql string, args ...any) {
 		t.Helper()

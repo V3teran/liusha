@@ -106,7 +106,7 @@ func invocationReadToolFor(f *fakeInvocations) *invocationReadTool {
 // 读得到哪些调用随读的一方能用的工具走：名单里有通配是全部，否则就是名单里的那几个。读记录不扩大一个
 // 角色看得到的东西——它自己调不了的工具，别人调用时交回的内容它也读不到。
 func TestInvocationRead_ScopeFollowsReadersTools(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, tc := range []struct {
 		names []string
 		want  []string
@@ -136,7 +136,7 @@ func TestInvocationRead_ScopeFollowsReadersTools(t *testing.T) {
 
 // 不带编号是列清单：按工具筛、按调用方标出、带着参数与输出字数——凭它找编号。清单为空时照实说。
 func TestInvocationRead_List(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := &fakeInvocations{calls: []toolinvocation.Summary{
 		{ID: 12, Role: "executor", Tool: "web_fetch", ArgsBrief: "https://a.example/x", OutputChars: 3200},
 		{ID: 9, Role: "executor", Tool: "command_run", ArgsBrief: "echo hi"},
@@ -174,7 +174,7 @@ func TestInvocationRead_List(t *testing.T) {
 // 按节点列出：动作列它自己做过的调用；观察或结果列产出它的那个动作做过的——出处由系统记在动作名下，
 // 不靠模型在观察里写。清单开头写明是哪个动作（指令的开头）。
 func TestInvocationRead_ListByNode(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	action := &explorationgraph.Node{ID: actionNode, Kind: core.KindAction,
 		Content: json.RawMessage(`{"instruction":"读通告页，列出受影响的版本区间"}`)}
 	graph := fakeGraph{producers: map[string]*explorationgraph.Node{actionNode: action, factNode: action, goalNode: nil}}
@@ -236,7 +236,7 @@ func TestInvocationRead_ShortOutputIsWhole(t *testing.T) {
 	f := &fakeInvocations{slice: toolinvocation.OutputSlice{
 		Tool: "web_fetch", ArgsBrief: "https://a.example/x", Text: "网页正文", Offset: 0, End: 4, Total: 4,
 	}}
-	res, err := invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":12}`))
+	res, err := invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":12}`))
 	if err != nil || res.Error != "" {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
@@ -251,14 +251,14 @@ func TestInvocationRead_ShortOutputIsWhole(t *testing.T) {
 	// 比预览长、但一次读得完的：说了读多少就整份给。
 	body := strings.Repeat("字", 5000)
 	f.slice = toolinvocation.OutputSlice{Tool: "web_fetch", ArgsBrief: "https://a.example/x", Text: body, End: 5000, Total: 5000}
-	res, _ = invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":12,"limit":20000}`))
+	res, _ = invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":12,"limit":20000}`))
 	if f.readLimit != 20000 || !strings.Contains(res.Output, "全文 5000 字：\n\n"+body) || strings.Contains(res.Output, "本段") {
 		t.Errorf("一次读得完的应整份给（limit=%d）：\n%.120s", f.readLimit, res.Output)
 	}
 
 	// 留存时被上限截掉的写明不完整；没有参数摘要的调用标识里只有工具。
 	f.slice = toolinvocation.OutputSlice{Tool: "web_fetch", Text: "网页正文", End: 4, Total: 4, Truncated: true}
-	res, _ = invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":12}`))
+	res, _ = invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":12}`))
 	if !strings.HasPrefix(res.Output, "第 12 次调用（web_fetch）的输出，全文 4 字（超出留存上限，末尾一部分没有留下）：\n\n网页正文") {
 		t.Errorf("截断的写法不符：\n%s", res.Output)
 	}
@@ -270,7 +270,7 @@ func TestInvocationRead_LongOutputGivesPreview(t *testing.T) {
 	f := &fakeInvocations{slice: toolinvocation.OutputSlice{
 		Tool: "web_fetch", ArgsBrief: "https://a.example/x", Text: head, Offset: 0, End: invocationPreviewChars, Total: 137000,
 	}}
-	res, err := invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":12}`))
+	res, err := invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":12}`))
 	if err != nil || res.Error != "" {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
@@ -290,7 +290,7 @@ func TestInvocationRead_SliceIsCutByBytes(t *testing.T) {
 	budget := chunkBudget(65536)
 	cjk := strings.Repeat("字", 40000) // 120000 字节
 	f := &fakeInvocations{text: cjk, slice: toolinvocation.OutputSlice{Tool: "web_fetch", ArgsBrief: "https://a.example/x"}}
-	res, _ := invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":12,"offset":0,"limit":40000}`))
+	res, _ := invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":12,"offset":0,"limit":40000}`))
 	kept := budget / 3 // 截在字符边界上：21162 个字，63486 字节
 	for _, want := range []string{fmt.Sprintf("全文 40000 字，本段 0–%d：\n\n", kept), strings.Repeat("字", kept) + "\n\n（未读完：续读传 offset=" + fmt.Sprint(kept) + "）"} {
 		if !strings.Contains(res.Output, want) {
@@ -298,27 +298,27 @@ func TestInvocationRead_SliceIsCutByBytes(t *testing.T) {
 		}
 	}
 	// 照着提示续读，读到末尾：不再提续读
-	res, _ = invocationReadToolFor(f).Execute(context.Background(), []byte(fmt.Sprintf(`{"id":12,"offset":%d}`, kept)))
+	res, _ = invocationReadToolFor(f).Execute(t.Context(), []byte(fmt.Sprintf(`{"id":12,"offset":%d}`, kept)))
 	if !strings.Contains(res.Output, fmt.Sprintf("本段 %d–40000：\n\n", kept)) || strings.Contains(res.Output, "未读完") {
 		t.Errorf("读到末尾的写法不符：\n%.120s", res.Output)
 	}
 
 	ascii := strings.Repeat("a", 60000) // 60000 字节，一段装得下：整份给，不分段
 	f.text, f.slice = ascii, toolinvocation.OutputSlice{Tool: "command_run"}
-	res, _ = invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":13,"limit":60000}`))
+	res, _ = invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":13,"limit":60000}`))
 	if f.readLimit != 60000 || !strings.HasSuffix(res.Output, "全文 60000 字：\n\n"+ascii) || strings.Contains(res.Output, "本段") || strings.Contains(res.Output, "未读完") {
 		t.Errorf("60000 字节的英文整份给，不该分段（limit=%d）：\n%.80s", f.readLimit, res.Output)
 	}
 
 	// 给了的 limit 比字节预算小：按它读。
-	res, _ = invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":13,"limit":2000}`))
+	res, _ = invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":13,"limit":2000}`))
 	if f.readLimit != 2000 || !strings.Contains(res.Output, "本段 0–2000：\n\n"+ascii[:2000]+"\n\n（未读完：续读传 offset=2000）") {
 		t.Errorf("给了更小的 limit 应按它读：limit=%d\n%.80s", f.readLimit, res.Output)
 	}
 
 	// 窗口配得很小时也有下限，读得动；下限按字节算，不会因为取回的多就越过它。
 	narrow := newInvocationReadTool(Deps{TaskID: "task-1", Invocations: f, OutputWindowBytes: 1024}, []string{"*"}, 0)
-	res, _ = narrow.Execute(context.Background(), []byte(`{"id":13,"offset":0,"limit":60000}`))
+	res, _ = narrow.Execute(t.Context(), []byte(`{"id":13,"offset":0,"limit":60000}`))
 	if f.readLimit != minOutputChunkBytes || len(res.Output) > minOutputChunkBytes+1024 {
 		t.Errorf("窗口 1024 时一次读下限 %d 字节，得 limit=%d、结果 %d 字节", minOutputChunkBytes, f.readLimit, len(res.Output))
 	}
@@ -330,7 +330,7 @@ func TestInvocationRead_LongOutputSlice(t *testing.T) {
 	f := &fakeInvocations{slice: toolinvocation.OutputSlice{
 		Tool: "web_fetch", ArgsBrief: "https://a.example/x", Text: part, Offset: 2000, End: 4000, Total: 137000,
 	}}
-	res, err := invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":12,"offset":2000}`))
+	res, err := invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":12,"offset":2000}`))
 	if err != nil || res.Error != "" {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
@@ -344,13 +344,13 @@ func TestInvocationRead_LongOutputSlice(t *testing.T) {
 	}
 
 	// offset=0 配 limit 也算说了从哪读起：读开头一段，不是预览。
-	res, _ = invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":12,"offset":0,"limit":2000}`))
+	res, _ = invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":12,"offset":0,"limit":2000}`))
 	if f.readOffset != 0 || f.readLimit != 2000 || strings.Contains(res.Output, "传 query") {
 		t.Errorf("offset=0 带 limit 应读一段而不是预览：offset=%d limit=%d\n%.200s", f.readOffset, f.readLimit, res.Output)
 	}
 
 	f.slice = toolinvocation.OutputSlice{Tool: "web_fetch", Text: "结尾", Offset: 136998, End: 137000, Total: 137000}
-	res, _ = invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":12,"offset":136998}`))
+	res, _ = invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":12,"offset":136998}`))
 	if !strings.Contains(res.Output, "本段 136998–137000") || strings.Contains(res.Output, "续读") {
 		t.Errorf("读到末尾的写法不符：\n%s", res.Output)
 	}
@@ -366,7 +366,7 @@ func TestInvocationRead_Search(t *testing.T) {
 			{Offset: 15000, Before: "也\n是", Match: "受影响", After: "。\n下一行"},
 		},
 	}}
-	res, err := invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":12,"query":"  受影响 ","offset":999}`))
+	res, err := invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":12,"query":"  受影响 ","offset":999}`))
 	if err != nil || res.Error != "" {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
@@ -388,14 +388,14 @@ func TestInvocationRead_Search(t *testing.T) {
 
 	// 命中处多于列出的上限：说清只列了前几处。
 	f.search.More = true
-	res, _ = invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":12,"query":"受影响"}`))
+	res, _ = invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":12,"query":"受影响"}`))
 	if !strings.Contains(res.Output, "出现在 3 处以上，这里只列出前 3 处——要更准，换更具体的词。各处的位置") {
 		t.Errorf("超出上限的写法不符：\n%.200s", res.Output)
 	}
 
 	// 找不到：照实说，给出下一步。
 	f.search = toolinvocation.OutputSearch{Tool: "web_fetch", ArgsBrief: "https://a.example/x", Total: 137000, Truncated: true}
-	res, _ = invocationReadToolFor(f).Execute(context.Background(), []byte(`{"id":12,"query":"没有的词"}`))
+	res, _ = invocationReadToolFor(f).Execute(t.Context(), []byte(`{"id":12,"query":"没有的词"}`))
 	if res.Output != "第 12 次调用（web_fetch，https://a.example/x）的输出共 137000 字（超出留存上限，末尾一部分没有留下），其中找不到「没有的词」——换个词再找，或不带 query 先读开头。\n" {
 		t.Errorf("找不到的写法不符：\n%s", res.Output)
 	}
@@ -403,7 +403,7 @@ func TestInvocationRead_Search(t *testing.T) {
 
 // 参数不合法、记录读不到、没有留下输出：各自的交回。
 func TestInvocationRead_Errors(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for name, tc := range map[string]struct {
 		f    *fakeInvocations
 		args string

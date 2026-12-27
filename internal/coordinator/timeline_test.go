@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/require"
 
 	"github.com/V3teran/liusha/internal/approval"
 	"github.com/V3teran/liusha/internal/conversation"
@@ -88,7 +89,7 @@ func (t *expireTool) Execute(ctx context.Context, _ json.RawMessage) (registry.T
 func TestToolTimelineInterceptor_ResultEventOutlivesToolDeadline(t *testing.T) {
 	w, pub := &deadlineAwareWriter{}, &fakeTimelinePub{}
 	e := newToolTimelineEvents(w, pub, zerolog.Nop())
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	tool := &expireTool{cancel: cancel}
 
@@ -129,7 +130,7 @@ func TestApprovalEvent_FollowsRequester(t *testing.T) {
 func TestToolTimelineInterceptor_MarksSuspended(t *testing.T) {
 	w, pub := &fakeTimelineWriter{}, &fakeTimelinePub{}
 	interceptor := newToolTimelineEvents(w, pub, zerolog.Nop()).interceptor("conv-1")
-	ctx := WithAgent(context.Background(), "executor")
+	ctx := WithAgent(t.Context(), "executor")
 
 	suspend := registry.ExecuteFunc(func(_ context.Context, _ registry.Tool, _ []byte) (registry.ToolResult, error) {
 		return registry.ToolResult{Output: "等人决定", Suspend: json.RawMessage(`{"rule":{}}`)}, nil
@@ -167,7 +168,7 @@ func TestToolTimelineInterceptor_EmitsCallAndResult(t *testing.T) {
 	next := registry.ExecuteFunc(func(_ context.Context, _ registry.Tool, _ []byte) (registry.ToolResult, error) {
 		return registry.ToolResult{Output: "观测原文"}, nil
 	})
-	ctx := WithAgent(context.Background(), "executor")
+	ctx := WithAgent(t.Context(), "executor")
 	res, err := interceptor(ctx, echoTool{}, []byte(`{"url":"http://example.com"}`), next)
 	if err != nil || res.Output != "观测原文" {
 		t.Fatalf("拦截器应透传执行结果: res=%+v err=%v", res, err)
@@ -222,7 +223,7 @@ func TestToolTimelineInterceptor_ErrorInlined(t *testing.T) {
 	next := registry.ExecuteFunc(func(_ context.Context, _ registry.Tool, _ []byte) (registry.ToolResult, error) {
 		return registry.ToolResult{Output: "", Error: "连接超时"}, nil
 	})
-	if _, err := interceptor(context.Background(), echoTool{}, []byte(`{}`), next); err != nil {
+	if _, err := interceptor(t.Context(), echoTool{}, []byte(`{}`), next); err != nil {
 		t.Fatalf("错误经 ToolResult.Error 表达, err=%v", err)
 	}
 
@@ -246,7 +247,7 @@ func TestToolTimelineInterceptor_PassThroughWithoutConversation(t *testing.T) {
 
 	// 空 conversationID：直通。
 	ic := newToolTimelineEvents(w, pub, zerolog.Nop()).interceptor("")
-	if _, err := ic(context.Background(), echoTool{}, []byte(`{}`), next); err != nil {
+	if _, err := ic(t.Context(), echoTool{}, []byte(`{}`), next); err != nil {
 		t.Fatalf("直通失败: %v", err)
 	}
 	if len(w.metas) != 0 {
@@ -254,7 +255,7 @@ func TestToolTimelineInterceptor_PassThroughWithoutConversation(t *testing.T) {
 	}
 
 	// 依赖缺位（无落库通道）：同样直通。
-	if _, err := newToolTimelineEvents(nil, pub, zerolog.Nop()).interceptor("conv-1")(context.Background(), echoTool{}, []byte(`{}`), next); err != nil {
+	if _, err := newToolTimelineEvents(nil, pub, zerolog.Nop()).interceptor("conv-1")(t.Context(), echoTool{}, []byte(`{}`), next); err != nil {
 		t.Fatalf("依赖缺位直通失败: %v", err)
 	}
 	if pub.payloads != 0 {
@@ -290,11 +291,11 @@ func TestToolTimelineInterceptor_CarriesRoundID(t *testing.T) {
 		return registry.ToolResult{Output: "观测原文"}, nil
 	})
 
-	ctx := reasoning.BeginRound(WithAgent(context.Background(), "executor"))
+	ctx := reasoning.BeginRound(WithAgent(t.Context(), "executor"))
 	if _, err := interceptor(ctx, echoTool{}, []byte(`{}`), next); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := interceptor(context.Background(), echoTool{}, []byte(`{}`), next); err != nil {
+	if _, err := interceptor(t.Context(), echoTool{}, []byte(`{}`), next); err != nil {
 		t.Fatal(err)
 	}
 
@@ -330,7 +331,7 @@ func TestToolTimelineInterceptor_CarriesStepID(t *testing.T) {
 	next := registry.ExecuteFunc(func(_ context.Context, _ registry.Tool, _ []byte) (registry.ToolResult, error) {
 		return registry.ToolResult{Output: "观测原文"}, nil
 	})
-	round := reasoning.BeginRound(WithAgent(context.Background(), "executor"))
+	round := reasoning.BeginRound(WithAgent(t.Context(), "executor"))
 	if _, err := interceptor(runtime.WithStepID(round, "step-1"), echoTool{}, []byte(`{}`), next); err != nil {
 		t.Fatal(err)
 	}
@@ -349,5 +350,89 @@ func TestToolTimelineInterceptor_CarriesStepID(t *testing.T) {
 		case want != "" && got != want:
 			t.Fatalf("事件 %d 应带步标识 %q, got %v", i, want, got)
 		}
+	}
+}
+
+// Emit 是对外的事件出口：发现卡等非工具事件与工具事件共用同一落库与广播通道；
+// 会话为空或依赖缺位时 no-op。
+func TestTimelineEvents_Emit(t *testing.T) {
+	w, pub := &fakeTimelineWriter{}, &fakeTimelinePub{}
+	e := newToolTimelineEvents(w, pub, zerolog.Nop())
+
+	e.Emit(t.Context(), "conv-1", map[string]any{"kind": "finding_card", "title": "SQL 注入"})
+	if got := len(w.metas); got != 1 {
+		t.Fatalf("应落库 1 条事件，实际 %d", got)
+	}
+	if pub.payloads != 1 {
+		t.Fatalf("应广播 1 次，实际 %d", pub.payloads)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(w.metas[0], &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta["kind"] != "finding_card" || meta["title"] != "SQL 注入" {
+		t.Fatalf("元数据不符: %v", meta)
+	}
+
+	// 没有会话：不发。
+	before := len(w.metas)
+	e.Emit(t.Context(), "", map[string]any{"kind": "finding_card"})
+	if len(w.metas) != before {
+		t.Fatal("空会话不应产生事件")
+	}
+
+	// 依赖缺位：整体 no-op，不 panic。
+	empty := newToolTimelineEvents(nil, nil, zerolog.Nop())
+	empty.Emit(t.Context(), "conv-1", map[string]any{"kind": "x"})
+}
+
+// EmitTimelineEvent 是给外部交付管道的包级出口：同一个落库时限与广播通道。
+func TestEmitTimelineEvent(t *testing.T) {
+	w, pub := &fakeTimelineWriter{}, &fakeTimelinePub{}
+
+	EmitTimelineEvent(t.Context(), nil, nil, zerolog.Nop(), "conv-1", map[string]any{"kind": "x"})
+	if len(w.metas) != 0 || pub.payloads != 0 {
+		t.Fatal("依赖为 nil 时 no-op")
+	}
+
+	EmitTimelineEvent(t.Context(), nil, nil, zerolog.Nop(), "", map[string]any{"kind": "x"})
+	EmitTimelineEvent(t.Context(), w, pub, zerolog.Nop(), "", map[string]any{"kind": "x"})
+	if len(w.metas) != 0 {
+		t.Fatal("空会话 no-op")
+	}
+
+	EmitTimelineEvent(t.Context(), w, pub, zerolog.Nop(), "conv-1", map[string]any{"kind": "observation_card"})
+	if len(w.metas) != 1 || pub.payloads != 1 {
+		t.Fatalf("应落库并广播各 1 次，实际 %d/%d", len(w.metas), pub.payloads)
+	}
+}
+
+// approvalCard 在系统发起审批之后往时间线放审批卡片：卡片记在申请方名下；无会话或依赖
+// 缺位时没有卡片出口（nil，调用方照常继续）。
+func TestApprovalCard(t *testing.T) {
+	req := approval.Request{ID: "apr-1", RequestedBy: "executor", NodeID: "act-1", RuleCode: "H1", RuleName: "高危操作"}
+
+	// 无会话 / 依赖缺位：nil。
+	var empty Deps
+	if empty.approvalCard("") != nil {
+		t.Fatal("空会话不应有卡片出口")
+	}
+	if empty.approvalCard("conv-1") != nil {
+		t.Fatal("依赖缺位不应有卡片出口")
+	}
+
+	w, pub := &fakeTimelineWriter{}, &fakeTimelinePub{}
+	card := approvalCardWith(newToolTimelineEvents(w, pub, zerolog.Nop()), "conv-1")
+	require.NotNil(t, card)
+	card(t.Context(), req)
+
+	require.Len(t, w.metas, 1, "审批卡片应落库")
+	var meta map[string]any
+	require.NoError(t, json.Unmarshal(w.metas[0], &meta))
+	if meta["agent_name"] != "executor" {
+		t.Fatalf("卡片应记在申请方名下: %v", meta)
+	}
+	if pub.payloads != 1 {
+		t.Fatalf("卡片应广播，实际 %d 次", pub.payloads)
 	}
 }

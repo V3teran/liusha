@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -11,7 +10,9 @@ import (
 
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/framework/runtime"
+	"github.com/V3teran/liusha/internal/llmtest"
 	"github.com/V3teran/liusha/internal/reasoning"
+	"github.com/V3teran/liusha/internal/reasontest"
 )
 
 const outputJSON = `{"status":"completed","summary":"登录成功并建立了会话","observations":[{"category":"access","statement":"admin/password 可登录"}]}`
@@ -34,7 +35,7 @@ func TestFinalAnswerCheck_OutputJSON(t *testing.T) {
 		"字符串里有裸反斜杠":         "```json\n" + strings.Replace(outputJSON, "登录成功并建立了会话", "读了 C:\\www\\config", 1) + "\n```",
 		"说明里引用带 status 的响应": "健康检查返回 {\"status\":\"ok\",\"db\":\"up\"}。\n" + outputJSON,
 	} {
-		assert.NoError(t, e.finalAnswerCheck(answer), name)
+		require.NoError(t, e.finalAnswerCheck(answer), name)
 	}
 	for name, answer := range map[string]string{
 		"纯散文":            "验证完成，四个路径都是 404。",
@@ -70,41 +71,14 @@ func TestParseOutput_WhereTheOutputComesFrom(t *testing.T) {
 	assert.Equal(t, Output{Status: "completed", Summary: "执行完成，无观察结果", Observations: []Observation{}}, *empty)
 }
 
-// scriptedProvider 按调用次序返回预设响应，记下每一次请求。
-type scriptedProvider struct {
-	responses []llm.Response
-	requests  []llm.Request
-}
-
-func (p *scriptedProvider) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
-	p.requests = append(p.requests, req)
-	i := len(p.requests) - 1
-	if i >= len(p.responses) {
-		return llm.Response{}, assert.AnError
-	}
-	return p.responses[i], nil
-}
-
-func (p *scriptedProvider) Stream(context.Context, llm.Request) (<-chan llm.StreamEvent, error) {
-	return nil, llm.ErrStreamingUnsupported
-}
-
-func (p *scriptedProvider) ModelID() string    { return "scripted" }
-func (p *scriptedProvider) ProviderID() string { return "test" }
-
-// roundTap 记下结束那一轮时的终态帧。
-type roundTap struct{ rounds []reasoning.Round }
-
-func (t *roundTap) TextDelta(context.Context, string)         {}
-func (t *roundTap) ThinkingDelta(context.Context, string)     {}
-func (t *roundTap) Step(context.Context, runtime.Step)        {}
-func (t *roundTap) Done(_ context.Context, r reasoning.Round) { t.rounds = append(t.rounds, r) }
-
-func finalAnswerConfig(provider llm.Provider) *runtime.ReActConfig {
+// finalAnswerConfig 是一次带讲述者的收尾运行：模型调用因此走生产的流式路径（重述那一次是收尾
+// 调用，运行时不走流式）。
+func finalAnswerConfig(provider llm.Provider, tap *reasontest.Tap) *runtime.ReActConfig {
 	return &runtime.ReActConfig{
 		Objective:          "做一件事",
 		SystemPrompt:       "章程与契约",
 		LLMProvider:        provider,
+		Narrator:           tap,
 		MaxIterations:      5,
 		OutputCheck:        stepsEngine().finalAnswerCheck,
 		OutputFormatPrompt: "你刚才完成了动作的执行，现在需要按输出契约输出终稿。",
@@ -115,38 +89,40 @@ func finalAnswerConfig(provider llm.Provider) *runtime.ReActConfig {
 // 模型在输出 JSON 前写了说明：这一版终稿直接交付，不再多花一次调用；时间线上按协议叙述
 // （模型写的说明留在原文里）。
 func TestExecute_SummaryBeforeJSONIsAcceptedInOneCall(t *testing.T) {
-	provider := &scriptedProvider{responses: []llm.Response{{Content: "验证完成——匿名 POST 成功触发数据库重置。\n\n```json\n" + outputJSON + "\n```"}}}
-	tap := &roundTap{}
+	model := llmtest.New().Reply("验证完成——匿名 POST 成功触发数据库重置。\n\n```json\n" + outputJSON + "\n```")
+	tap := reasontest.New()
 	e := &Engine{narrator: tap, logger: zerolog.Nop()}
 
-	_, err := e.executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), &reasoning.Subject{Kind: "action", ID: "a1"}, false)
+	_, err := e.executeReActRuntime(t.Context(), runtime.NewReActRuntime(),
+		finalAnswerConfig(model.Provider(llm.CallExecutor), tap), &reasoning.Subject{Kind: "action", ID: "a1"}, false)
 	require.NoError(t, err)
-	require.Len(t, provider.requests, 1, "说明文字 + JSON 的终稿不该被重述")
-	require.Len(t, tap.rounds, 1)
-	assert.Equal(t, "执行完成 · 1 条观察\n\n登录成功并建立了会话", tap.rounds[0].Summary)
+	require.Len(t, model.Calls(), 1, "说明文字 + JSON 的终稿不该被重述")
+	require.Len(t, tap.Rounds(), 1)
+	assert.Equal(t, "执行完成 · 1 条观察\n\n登录成功并建立了会话", tap.Rounds()[0].Summary)
+	assert.Equal(t, "验证完成——匿名 POST 成功触发数据库重置。\n\n```json\n"+outputJSON+"\n```", tap.Text(), "终稿逐片交给讲述者")
 }
 
 // 终稿是纯散文、没有输出 JSON：带着原因请模型重述一次，重述的 JSON 成为终稿；重述也没交出
 // JSON 时终稿原样留着，不被兜底摘要覆盖。
 func TestExecute_ProseFinalIsRestatedOnce(t *testing.T) {
-	provider := &scriptedProvider{responses: []llm.Response{
-		{Content: "都做完了，没有发现。"},
-		{Content: outputJSON},
-	}}
-	tap := &roundTap{}
+	model := llmtest.New().Reply("都做完了，没有发现。").Reply(outputJSON)
+	tap := reasontest.New()
 	e := &Engine{narrator: tap, logger: zerolog.Nop()}
 
-	result, err := e.executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), &reasoning.Subject{Kind: "action", ID: "a1"}, false)
+	result, err := e.executeReActRuntime(t.Context(), runtime.NewReActRuntime(),
+		finalAnswerConfig(model.Provider(llm.CallExecutor), tap), &reasoning.Subject{Kind: "action", ID: "a1"}, false)
 	require.NoError(t, err)
-	require.Len(t, provider.requests, 2)
-	assert.Contains(t, provider.requests[1].Messages[len(provider.requests[1].Messages)-1].Content, "上一版终稿没通过验收（输出里没有 JSON 对象）")
-	assert.Equal(t, outputJSON, result.FinalAnswer, "重述的 JSON 成为终稿")
-	assert.Equal(t, "执行完成 · 1 条观察\n\n登录成功并建立了会话", tap.rounds[0].Summary)
+	calls := model.Calls()
+	require.Len(t, calls, 2)
+	assert.Contains(t, calls[1].LastUser(), "上一版终稿没通过验收（输出里没有 JSON 对象）")
+	assert.JSONEq(t, outputJSON, result.FinalAnswer, "重述的 JSON 成为终稿")
+	assert.Equal(t, "执行完成 · 1 条观察\n\n登录成功并建立了会话", tap.Rounds()[0].Summary)
 
-	provider = &scriptedProvider{responses: []llm.Response{{Content: "都做完了，没有发现。"}, {Content: "还是没有 JSON。"}}}
-	tap = &roundTap{}
-	result, err = (&Engine{narrator: tap, logger: zerolog.Nop()}).executeReActRuntime(context.Background(), runtime.NewReActRuntime(), finalAnswerConfig(provider), &reasoning.Subject{Kind: "action", ID: "a1"}, false)
+	model = llmtest.New().Reply("都做完了，没有发现。").Reply("还是没有 JSON。")
+	tap = reasontest.New()
+	result, err = (&Engine{narrator: tap, logger: zerolog.Nop()}).executeReActRuntime(t.Context(),
+		runtime.NewReActRuntime(), finalAnswerConfig(model.Provider(llm.CallExecutor), tap), &reasoning.Subject{Kind: "action", ID: "a1"}, false)
 	require.NoError(t, err)
 	assert.Equal(t, "还是没有 JSON。", result.FinalAnswer)
-	assert.Equal(t, "还是没有 JSON。", tap.rounds[0].Summary, "散文终稿原样留着")
+	assert.Equal(t, "还是没有 JSON。", tap.Rounds()[0].Summary, "散文终稿原样留着")
 }

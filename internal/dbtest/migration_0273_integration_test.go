@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"strings"
 	"testing"
 )
@@ -13,7 +12,7 @@ const migration0273 uint = 273
 // 迁移 0273：结果的分析水位退役。结果节点上的 analyzed 键清掉，其余元数据（来源、指纹）
 // 原样保留；列注释不再列它。
 func TestMigration0273_RetireResultAnalysis(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0273)
 	const task = "33333333-3333-4444-8333-333333333373"
 	SeedTask(t, pool, task)

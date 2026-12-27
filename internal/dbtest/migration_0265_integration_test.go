@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0265 uint = 265
 // 迁移 0265：动作不再带优先级（存量清掉）；此后优先级只属于主张，加急只属于规划者排出的
 // 动作、值是 true。
 func TestMigration0265_ActionsCarryNoPriority(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0265)
 	exec := func(sql string, args ...any) {
 		t.Helper()

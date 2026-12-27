@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/stretchr/testify/require"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -69,10 +70,10 @@ func TestGenerateNewActions_NonRetriableError(t *testing.T) {
 		functionTools: []string{},
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	outcome, err := agent.generateNewActions(ctx)
 
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Nil(t, outcome.Actions)
 	assert.Contains(t, err.Error(), "invalid JSON response")
 	assert.Equal(t, int32(1), fake.callCount) // 只调用 1 次
@@ -95,12 +96,12 @@ func TestGenerateNewActions_RespectContextCancellation(t *testing.T) {
 		functionTools: []string{},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 
 	outcome, err := agent.generateNewActions(ctx)
 
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Nil(t, outcome.Actions)
 	assert.Equal(t, int32(1), fake.callCount) // 只调用 1 次，不重试
 }
@@ -125,7 +126,7 @@ func TestPlanFailure_ConfigErrorIsFatal(t *testing.T) {
 func TestGenerateNewActions_ConfigErrorNotRetried(t *testing.T) {
 	fake := &fakePlanner{errors: []error{&llm.HTTPError{Code: 401}, &llm.HTTPError{Code: 401}}}
 	a := &Agent{taskID: "t1", planner: fake, eventBus: &fakeEventBus{}, logger: zerolog.Nop(), functionTools: []string{}}
-	if _, err := a.generateNewActions(context.Background()); err == nil {
+	if _, err := a.generateNewActions(t.Context()); err == nil {
 		t.Fatal("应返回错误")
 	}
 	assert.Equal(t, int32(1), fake.callCount) // 只调用一次
@@ -142,7 +143,7 @@ func TestGenerateNewActions_CancelledRoundIsNeitherRetriedNorAnError(t *testing.
 		graph:    nil,
 		eventBus: &fakeEventBus{},
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	fake.errors = []error{fmt.Errorf("ReAct 规划失败: %w", ctx.Err())}
 

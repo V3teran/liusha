@@ -1,7 +1,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -111,7 +110,7 @@ func TestResolveCorrections_RulesAndExpansion(t *testing.T) {
 // 修订落更正：批注落在被更正的事实与同陈述的更早事实上，旧值不删不改；它上面的线索按「前提已
 // 证伪」关闭，同一修订里对它的认领被剔除；再更正一次不成立。
 func TestRevisePlan_CorrectsFactsAndClosesLeads(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := revisionFixture(t)
 	lead := factAt("stale", "admin 可以登录", time.Second)
 	lead.Lead = &LeadSpec{Next: "用它登录后台", Question: "后台有哪些模块", Potential: "一条主张"}
@@ -220,7 +219,7 @@ func TestDeriveLeads_CorrectionSettlesByTiming(t *testing.T) {
 
 // 批注经存储往返：落库再读出仍是同一个更正；执行者报告的前提文字与清单里的说法各取各的。
 func TestFactCorrection_PersistsAndReads(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := NewMemoryStore()
 	n := factAt("f", "管理会话已失效", time.Second)
 	n.Content, _ = json.Marshal(map[string]string{"category": "access", "statement": "管理会话已失效",
@@ -250,7 +249,7 @@ func TestFactCorrection_PersistsAndReads(t *testing.T) {
 // 图面计被更正的事实。
 func TestSurface_CountsCorrectedFacts(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 	seedNode(t, store, rootObjective("root"))
 	seedNode(t, store, factAt("f1", "旧事实", time.Second))
 	seedNode(t, store, withCorrection(factAt("f2", "更早的旧事实", 0), "f1", "x", leadBase))

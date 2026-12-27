@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0292 uint = 292
 // 迁移 0292：两个流量表各加两列截断处。存量行为 0（此前的截断已无从知道），之后的写入按实际
 // 截断处记。
 func TestMigration0292_TrafficBodyTruncatedAt(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0292)
 	taskID := "02920000-0292-4292-8292-000000000001"
 	SeedTask(t, pool, taskID)

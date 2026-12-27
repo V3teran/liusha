@@ -26,7 +26,7 @@ func seedWithEdges(t *testing.T, store *Store, n Node, edges ...Edge) {
 			edges[i].CreatedAt = time.Now()
 		}
 	}
-	require.NoError(t, store.CreateNodeWithEdges(context.Background(), n, edges), "建节点 %s", n.ID)
+	require.NoError(t, store.CreateNodeWithEdges(t.Context(), n, edges), "建节点 %s", n.ID)
 }
 
 func generates(src, dst string) Edge { return Edge{SrcID: src, Rel: RelGenerates, DstID: dst} }
@@ -49,7 +49,7 @@ func directionIDs(dirs []Direction) []string {
 // 方向）、坐实的结果、最近一次进展；已关闭的带着类别与理由。
 func TestDirections_SituationIsDerivedFromTheGraph(t *testing.T) {
 	store := revisionFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	settled := time.Now().Add(-30 * time.Minute)
 
 	seedWithEdges(t, store, endedAction("a1", StateCompleted, settled), generates("d1", "a1"))
@@ -100,7 +100,7 @@ func TestDirections_NoneWithoutDerivedObjectives(t *testing.T) {
 	store := NewMemoryStore()
 	seedNode(t, store, rootObjective("root"))
 
-	dirs, err := store.Directions(context.Background(), revTask)
+	dirs, err := store.Directions(t.Context(), revTask)
 	require.NoError(t, err)
 	assert.Empty(t, dirs)
 }
@@ -127,10 +127,10 @@ func TestDirections_OpenUnlessThePlannerClosedIt(t *testing.T) {
 	seedNode(t, store, derivedObjective("legacy-state-only", StateExhausted))
 	seedNode(t, store, closedDirection("closed", DirectionClosure{Kind: DirectionMoot, Reason: "目标已有答案"}))
 
-	open, err := store.OpenDirections(context.Background(), revTask)
+	open, err := store.OpenDirections(t.Context(), revTask)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"legacy-state-only"}, directionIDs(open), "没有关闭批注的方向仍开着")
-	closed, err := store.ClosedDirections(context.Background(), revTask)
+	closed, err := store.ClosedDirections(t.Context(), revTask)
 	require.NoError(t, err)
 	require.Len(t, closed, 1)
 	assert.Equal(t, DirectionMoot, closed[0].Closure.Kind)
@@ -147,7 +147,7 @@ func TestBreadth_CountsLinesByExecutedActions(t *testing.T) {
 	seedWithEdges(t, store, endedAction("a4", StateCompleted, t0.Add(40*time.Minute)), generates("d1", "a4"))
 	seedWithEdges(t, store, endedAction("a5", StateRunning, t0.Add(45*time.Minute)), generates("d1", "a5"))
 
-	b, err := store.Breadth(context.Background(), revTask, t0.Add(50*time.Minute))
+	b, err := store.Breadth(t.Context(), revTask, t0.Add(50*time.Minute))
 	require.NoError(t, err)
 	assert.Equal(t, 1, b.Lines, "只有 d1 下有在办动作")
 	assert.Equal(t, 2, b.RecentLines, "最近了结的动作分属 d1 与根目标")
@@ -155,7 +155,7 @@ func TestBreadth_CountsLinesByExecutedActions(t *testing.T) {
 
 	// 最近 10 个已了结动作分属 3 条路线时，RecentLines 必须如实算出 3（不能在遇到第一条不同路线时提前 break 封顶为 2）。
 	seedWithEdges(t, store, endedAction("a6", StateCompleted, t0.Add(15*time.Minute)), generates("d2", "a6"))
-	b, err = store.Breadth(context.Background(), revTask, t0.Add(50*time.Minute))
+	b, err = store.Breadth(t.Context(), revTask, t0.Add(50*time.Minute))
 	require.NoError(t, err)
 	assert.Equal(t, 3, b.RecentLines, "最近了结的动作分属 d1、d2 与根目标三条路线")
 	assert.Equal(t, 25*time.Minute, b.SingleLineFor.Truncate(time.Minute), "单线时长仍自最近一次别的路线（a3）收尾算起")
@@ -166,7 +166,7 @@ func TestBreadth_SingleLineSinceTheFirstAction(t *testing.T) {
 	store := revisionFixture(t)
 	t0 := time.Now().Add(-2 * time.Hour)
 
-	b, err := store.Breadth(context.Background(), revTask, t0.Add(time.Hour))
+	b, err := store.Breadth(t.Context(), revTask, t0.Add(time.Hour))
 	require.NoError(t, err)
 	assert.Equal(t, Breadth{}, b)
 
@@ -174,7 +174,7 @@ func TestBreadth_SingleLineSinceTheFirstAction(t *testing.T) {
 	seedWithEdges(t, store, endedAction("a2", StateFailed, t0.Add(30*time.Minute)), generates("d1", "a2"))
 	seedWithEdges(t, store, endedAction("a3", StateAborted, t0.Add(40*time.Minute)), generates("root", "a3"))
 
-	b, err = store.Breadth(context.Background(), revTask, t0.Add(50*time.Minute))
+	b, err = store.Breadth(t.Context(), revTask, t0.Add(50*time.Minute))
 	require.NoError(t, err)
 	assert.Equal(t, 1, b.RecentLines, "被收回的动作不占了结的名额")
 	assert.Equal(t, 40*time.Minute, b.SingleLineFor.Truncate(time.Minute))
@@ -187,7 +187,7 @@ func closing(id string, kind DirectionClosureKind, reason string) DirectionClosi
 // 关闭方向落成类别投影的终态，类别与理由批注在方向上，报告里列出；其余字段不动。
 func TestRevisePlan_ClosesDirectionWithKindAndReason(t *testing.T) {
 	store := revisionFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	report, err := store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store), ClosedDirections: []DirectionClosing{
 		closing("d1", DirectionExhausted, " 名下能做的都做了 "),
@@ -208,7 +208,7 @@ func TestRevisePlan_ClosesDirectionWithKindAndReason(t *testing.T) {
 // 达成要有坐实的结果作证：引用存在的结果才成立，结果随关闭记下；不引用或只引用不存在的被剔除。
 func TestRevisePlan_ReachedDirectionCitesConfirmedResults(t *testing.T) {
 	store := revisionFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	report, err := store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store), ClosedDirections: []DirectionClosing{
 		{DirectionID: "d1", Kind: DirectionReached, Reason: "已回答", Results: []string{"r1", "ghost"}},
@@ -228,7 +228,7 @@ func TestRevisePlan_ReachedDirectionCitesConfirmedResults(t *testing.T) {
 // 已无必要是对整个任务的结论：只有收尾的修订能判，继续探索时被剔除。
 func TestRevisePlan_MootIsWrapUpOnly(t *testing.T) {
 	store := revisionFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	report, err := store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store),
 		ClosedDirections: []DirectionClosing{closing("d1", DirectionMoot, "目标已有答案")},
@@ -250,7 +250,7 @@ func TestRevisePlan_MootIsWrapUpOnly(t *testing.T) {
 // （根目标、别的类型的节点、不存在的、已关闭的）、类别不对、没写理由。
 func TestRevisePlan_RejectsInvalidDirectionClosings(t *testing.T) {
 	store := revisionFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	report, err := store.RevisePlan(ctx, revTask, PlanRevision{Basis: basisOf(t, store),
 		ClosedDirections: []DirectionClosing{
@@ -288,7 +288,7 @@ func TestRevisePlan_RejectsInvalidDirectionClosings(t *testing.T) {
 // 经人审过的与别的方向下的不动。
 func TestRevisePlan_ClosingADirectionWithdrawsItsUnfinishedActions(t *testing.T) {
 	store := revisionFixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	now := time.Now()
 	seedWithEdges(t, store, endedAction("queued", StateOpen, now), generates("d1", "queued"))
 	seedWithEdges(t, store, endedAction("running", StateRunning, now), generates("d1", "running"))
@@ -324,7 +324,7 @@ func TestRevisePlan_ActionCannotHangOnADirectionClosedByTheSameRevision(t *testi
 	action := actionDraft("a1", nil)
 	action.ObjectiveID = "d1"
 
-	report, err := store.RevisePlan(context.Background(), revTask, PlanRevision{Basis: basisOf(t, store),
+	report, err := store.RevisePlan(t.Context(), revTask, PlanRevision{Basis: basisOf(t, store),
 		ClosedDirections: []DirectionClosing{closing("d1", DirectionAbandoned, "超出任务目标")},
 		AddedActions:     []ActionDraft{action},
 	})
@@ -356,7 +356,7 @@ func TestRevisePlan_RacedClosingIsRedoneOnTheFreshSnapshot(t *testing.T) {
 	store := revisionFixture(t)
 	inner := &racingStore{GraphStore: store.graphStore}
 	inner.hook = func() {
-		require.NoError(t, inner.ApplyChangeSet(context.Background(), core.GraphChangeSet{
+		require.NoError(t, inner.ApplyChangeSet(t.Context(), core.GraphChangeSet{
 			Transitions: []core.GraphStateTransition{{TaskID: revTask, NodeID: "d1", From: "open", To: "exhausted"}},
 			Annotations: []core.GraphNodeAnnotation{{TaskID: revTask, NodeID: "d1", Once: true,
 				Metadata: map[string]interface{}{metaDirectionClosed: map[string]interface{}{"kind": "exhausted", "reason": "先到"}}}},
@@ -364,7 +364,7 @@ func TestRevisePlan_RacedClosingIsRedoneOnTheFreshSnapshot(t *testing.T) {
 	}
 	store.graphStore = inner
 
-	report, err := store.RevisePlan(context.Background(), revTask, PlanRevision{Basis: basisOf(t, store),
+	report, err := store.RevisePlan(t.Context(), revTask, PlanRevision{Basis: basisOf(t, store),
 		ClosedDirections: []DirectionClosing{closing("d1", DirectionAbandoned, "按旧快照要关")},
 		AddedActions:     []ActionDraft{actionDraft("a1", nil)},
 	})
@@ -375,7 +375,7 @@ func TestRevisePlan_RacedClosingIsRedoneOnTheFreshSnapshot(t *testing.T) {
 	assert.Empty(t, report.ClosedDirections)
 	require.Len(t, report.Rejected, 1)
 	assert.Equal(t, "不是本任务进行中的方向", report.Rejected[0].Reason)
-	d1, err := store.GetNode(context.Background(), "d1")
+	d1, err := store.GetNode(t.Context(), "d1")
 	require.NoError(t, err)
 	assert.Equal(t, StateExhausted, *d1.State, "先到的那次关闭为准")
 }

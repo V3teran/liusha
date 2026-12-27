@@ -3,7 +3,6 @@
 package dbtest
 
 import (
-	"context"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ const migration0264 uint = 264
 // 迁移 0264：线索从布尔信号 opens_deeper 变成结构化字段 lead。存量的信号转成不带三样的线索，
 // 关闭批注原样保留；此后线索只属于事实观察、是个对象，关闭批注只落在线索上。
 func TestMigration0264_LeadBecomesAStructuredField(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := NewPgPoolBefore(t, migration0264)
 	exec := func(sql string, args ...any) {
 		t.Helper()

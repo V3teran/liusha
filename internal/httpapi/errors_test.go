@@ -22,7 +22,7 @@ func newCanceledContext(t *testing.T) (*gin.Context, *httptest.ResponseRecorder)
 	t.Helper()
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/model-calls/facets", nil).WithContext(ctx)
 	return c, w

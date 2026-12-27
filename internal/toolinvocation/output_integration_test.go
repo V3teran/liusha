@@ -3,7 +3,6 @@
 package toolinvocation
 
 import (
-	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +18,7 @@ import (
 func countOutputs(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	var n int
-	if err := pool.QueryRow(context.Background(), "SELECT count(*) FROM tool_output").Scan(&n); err != nil {
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM tool_output").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -28,10 +27,7 @@ func countOutputs(t *testing.T, pool *pgxpool.Pool) int {
 // 同样的输出只存一份：一个长网页读了几段，每次调用留下的整页是同一份内容；别的任务取回同一页也指向
 // 它。每次调用照旧读得到完整输出，清单里的字数照旧。
 func TestAppendStoresIdenticalOutputOncePostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -83,10 +79,7 @@ func TestAppendStoresIdenticalOutputOncePostgres(t *testing.T) {
 // 清理只删没人引用的输出：调用记录到期删掉之后，只属于它们的输出跟着清掉；还被别的调用引用的留着、
 // 照样读得到。
 func TestDeleteOrphanOutputsPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -136,10 +129,7 @@ func TestDeleteOrphanOutputsPostgres(t *testing.T) {
 // 写入与清理并发：一份没人引用的输出，清理正要删它时恰好有一次调用要引用同样的内容。谁先谁后都
 // 不能让写入失败，写进来的调用都读得到完整输出，清理也不出错。
 func TestAppendRacesOrphanCleanupPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -192,10 +182,7 @@ func TestAppendRacesOrphanCleanupPostgres(t *testing.T) {
 // 迁移：已有的输出搬进 tool_output，同样的内容合成一份；每条调用读回的仍是它自己的输出，截断标记与
 // 字数照旧。
 func TestMigrationMovesOutputsIntoToolOutputPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPoolBefore(t, 282)
 	taskID := uuid.NewString()
 	dbtest.SeedTask(t, pool, taskID)

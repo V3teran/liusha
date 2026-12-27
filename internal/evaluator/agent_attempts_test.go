@@ -23,12 +23,12 @@ func attemptsAgent(t *testing.T) (*Agent, *explorationgraph.Store, string) {
 	t.Helper()
 	graph := explorationgraph.NewMemoryStore()
 	a := NewAgent(AgentConfig{
-		AgentRunID: "run-1", TaskID: "t1", EventBus: bus.New(context.Background()), Graph: graph,
+		AgentRunID: "run-1", TaskID: "t1", EventBus: bus.New(t.Context()), Graph: graph,
 		Logger: zerolog.New(io.Discard),
 	})
 	pending := explorationgraph.VerificationPending
 	const id = "obs-a"
-	_, err := graph.CreateNode(context.Background(), explorationgraph.Node{
+	_, err := graph.CreateNode(t.Context(), explorationgraph.Node{
 		ID: id, TaskID: "t1", Kind: core.KindObservation, Content: json.RawMessage(`{"statement":"S"}`), VerificationStatus: &pending,
 	})
 	require.NoError(t, err)
@@ -38,10 +38,10 @@ func attemptsAgent(t *testing.T) (*Agent, *explorationgraph.Store, string) {
 // claimAndFail 按生产路径走一遍：认领，再记一次失败。
 func claimAndFail(t *testing.T, a *Agent, graph *explorationgraph.Store, id string, cause error) {
 	t.Helper()
-	ok, err := graph.ClaimHypothesis(context.Background(), "t1", id, "run-1")
+	ok, err := graph.ClaimHypothesis(t.Context(), "t1", id, "run-1")
 	require.NoError(t, err)
 	require.True(t, ok, "假设应已交还待验证，才轮得到下一次认领")
-	a.recordVerifyFailure(context.Background(), id, Claim{TaskID: "t1", NodeID: id}, cause)
+	a.recordVerifyFailure(t.Context(), id, Claim{TaskID: "t1", NodeID: id}, cause)
 }
 
 // 不计入上限的失败只交还、不动已累计的次数。此前交还一律把次数写成 0：一条已经失败过两次的
@@ -66,10 +66,10 @@ func TestRecordVerifyFailure_UncountedFailuresKeepAttempts(t *testing.T) {
 
 	// 数满才出圈：之前那几次不计入的失败没有替它出圈，也没有替它清零
 	claimAndFail(t, a, graph, id, counted)
-	node, err := graph.GetNode(context.Background(), id)
+	node, err := graph.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	assert.True(t, node.HasVerificationStatus(explorationgraph.VerificationRefuted), "第三次计入的失败出圈")
-	vers, err := graph.ListVerificationsByTask(context.Background(), "t1", 10)
+	vers, err := graph.ListVerificationsByTask(t.Context(), "t1", 10)
 	require.NoError(t, err)
 	require.Len(t, vers, 1)
 	assert.Contains(t, string(vers[0].Evidence), fmt.Sprintf(`"verify_attempts":%d`, maxVerifyAttempts), "出圈审计记的是数满的那一次")
@@ -83,7 +83,7 @@ func TestRecordVerifyFailure_CanceledJudgeNeverExhausts(t *testing.T) {
 	for i := 0; i < maxVerifyAttempts+2; i++ {
 		claimAndFail(t, a, graph, id, cause)
 	}
-	node, err := graph.GetNode(context.Background(), id)
+	node, err := graph.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	assert.True(t, node.HasVerificationStatus(explorationgraph.VerificationPending))
 	assert.Equal(t, 0, node.VerifyAttempts)
@@ -93,16 +93,16 @@ func TestRecordVerifyFailure_CanceledJudgeNeverExhausts(t *testing.T) {
 // 已经结束就是被取消，不看错误长什么样。
 func TestRecordVerifyFailure_CanceledContextNotCountedEvenIfErrorHidesIt(t *testing.T) {
 	a, graph, id := attemptsAgent(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	ok, err := graph.ClaimHypothesis(context.Background(), "t1", id, "run-1")
+	ok, err := graph.ClaimHypothesis(t.Context(), "t1", id, "run-1")
 	require.NoError(t, err)
 	require.True(t, ok)
 
 	a.recordVerifyFailure(ctx, id, Claim{TaskID: "t1", NodeID: id},
 		fmt.Errorf("promote: %w: verifier: LLM 判定失败: judge: 解析判定失败: unexpected end of JSON input", ErrJudgeUnavailable))
 
-	node, err := graph.GetNode(context.Background(), id)
+	node, err := graph.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	assert.True(t, node.HasVerificationStatus(explorationgraph.VerificationPending))
 	assert.Equal(t, 0, node.VerifyAttempts)
@@ -110,7 +110,7 @@ func TestRecordVerifyFailure_CanceledContextNotCountedEvenIfErrorHidesIt(t *test
 
 func attemptsOf(t *testing.T, graph *explorationgraph.Store, id string) int {
 	t.Helper()
-	node, err := graph.GetNode(context.Background(), id)
+	node, err := graph.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	require.NotNil(t, node.VerificationStatus)
 	return node.VerifyAttempts
@@ -137,18 +137,18 @@ func TestRecordVerifyFailure_UnreadableNodeReleasesWithoutCounting(t *testing.T)
 	a.graph = &unreadableGraph{store}
 	claimAndFail(t, a, store, id, counted)
 
-	node, err := store.GetNode(context.Background(), id)
+	node, err := store.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	assert.True(t, node.HasVerificationStatus(explorationgraph.VerificationPending), "读不到次数不等于出圈，假设交还待验证")
 	assert.Equal(t, maxVerifyAttempts-1, node.VerifyAttempts, "已累计的次数原样留着")
 
 	// 确定性配方缺陷不依赖已有的次数：读不到也照常出圈
-	ok, err := store.ClaimHypothesis(context.Background(), "t1", id, "run-1")
+	ok, err := store.ClaimHypothesis(t.Context(), "t1", id, "run-1")
 	require.NoError(t, err)
 	require.True(t, ok)
-	a.recordVerifyFailure(context.Background(), id, Claim{TaskID: "t1", NodeID: id},
+	a.recordVerifyFailure(t.Context(), id, Claim{TaskID: "t1", NodeID: id},
 		fmt.Errorf("%w: 解析配方信封失败", ErrInvalidRecipe))
-	node, err = store.GetNode(context.Background(), id)
+	node, err = store.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	assert.True(t, node.HasVerificationStatus(explorationgraph.VerificationRefuted), "配方缺陷立即出圈")
 }
@@ -173,11 +173,11 @@ func TestExhaustHypothesis_SettleFailureReleasesHypothesis(t *testing.T) {
 	a.graph = &unsettledGraph{store}
 	claimAndFail(t, a, store, id, counted)
 
-	node, err := store.GetNode(context.Background(), id)
+	node, err := store.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	assert.True(t, node.HasVerificationStatus(explorationgraph.VerificationPending), "没落定就交还，下轮轮询重新派发")
 	assert.Equal(t, maxVerifyAttempts-1, node.VerifyAttempts, "次数不动：下一次失败会再走到出圈")
-	vers, err := store.ListVerificationsByTask(context.Background(), "t1", 10)
+	vers, err := store.ListVerificationsByTask(t.Context(), "t1", 10)
 	require.NoError(t, err)
 	assert.Empty(t, vers)
 }
@@ -200,7 +200,7 @@ func (g *flakyReleaseGraph) ReleaseHypothesis(ctx context.Context, taskID, nodeI
 // 要等到运行超时。每轮轮询先把「本 run 认领、却没人在验的」交还，库恢复之后下一轮就好：这里
 // 它被重新认领，因配方残缺按配方缺陷出了圈，不再卡着。
 func TestAgent_HypothesisStuckVerifyingAfterFailedReleaseIsHealedOnNextPoll(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store := explorationgraph.NewMemoryStore()
 	graph := &flakyReleaseGraph{Store: store, failures: 1}
 	a := NewAgent(AgentConfig{
@@ -239,7 +239,7 @@ func TestAgent_HypothesisStuckVerifyingAfterFailedReleaseIsHealedOnNextPoll(t *t
 // 在途的假设不算「没人在验的」：交还的写图还在途时它仍在进程内的在途集合里，自愈不会抢着
 // 不计次数地交还它（那会把这次要记的失败次数冲掉）。
 func TestAgent_OrphanScanLeavesInFlightHypothesesAlone(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	a, store, id := attemptsAgent(t)
 	counted := errors.New("promote: verifier: 复现执行失败: 目标返回了登录页")
 	claimAndFail(t, a, store, id, counted)

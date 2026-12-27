@@ -3,7 +3,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -18,10 +17,7 @@ import (
 // 库版：更正批注经规划修订落在事实观察上、读得回来，线索随之关闭；列约束只容完整的批注落在
 // 事实观察上——假设、动作上写不进去，缺更正者、理由或时刻的也写不进去。
 func TestFactCorrectionPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("跳过集成测试")
-	}
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
 	defer pool.Close()
 	store := NewStore(pool)
@@ -100,7 +96,7 @@ func TestFactCorrectionPostgres(t *testing.T) {
 
 func mustGet(t *testing.T, store *Store, id string) Node {
 	t.Helper()
-	n, err := store.GetNode(context.Background(), id)
+	n, err := store.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	return *n
 }

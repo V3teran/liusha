@@ -26,7 +26,7 @@ func (e fixedErrExecutor) Execute(context.Context, explorationgraph.Node) (Outco
 func newOpenAction(t *testing.T, store *explorationgraph.Store, id string) {
 	t.Helper()
 	open := explorationgraph.StateOpen
-	_, err := store.CreateNode(context.Background(), explorationgraph.Node{
+	_, err := store.CreateNode(t.Context(), explorationgraph.Node{
 		ID: id, TaskID: "t1", Kind: core.KindAction, State: &open,
 		SourceType: explorationgraph.SourcePlanner, Content: []byte(`{"instruction":"探测认证面"}`),
 	})
@@ -38,9 +38,9 @@ func runExecuteAction(t *testing.T, store *explorationgraph.Store, execErr error
 	a := NewAgent(AgentConfig{
 		TaskID: "t1", AgentRunID: "run-1", Graph: store,
 		Executor: fixedErrExecutor{err: execErr},
-		EventBus: bus.New(context.Background()), Logger: zerolog.Nop(),
+		EventBus: bus.New(t.Context()), Logger: zerolog.Nop(),
 	})
-	_ = a.executeAction(context.Background(), claimed(t, a, store, "a1"))
+	_ = a.executeAction(t.Context(), claimed(t, a, store, "a1"))
 	return mustNode(t, store, "a1")
 }
 
@@ -109,9 +109,9 @@ func TestExecuteAction_DeclaredFailureEndsFailed(t *testing.T) {
 	a := NewAgent(AgentConfig{
 		TaskID: "t1", AgentRunID: "run-1", Graph: store,
 		Executor: fixedOutcomeExecutor{outcome: OutcomeFailed},
-		EventBus: bus.New(context.Background()), Logger: zerolog.Nop(),
+		EventBus: bus.New(t.Context()), Logger: zerolog.Nop(),
 	})
-	_ = a.executeAction(context.Background(), claimed(t, a, store, "a1"))
+	_ = a.executeAction(t.Context(), claimed(t, a, store, "a1"))
 	got := mustNode(t, store, "a1")
 	require.NotNil(t, got.State)
 	assert.Equal(t, explorationgraph.StateFailed, *got.State)

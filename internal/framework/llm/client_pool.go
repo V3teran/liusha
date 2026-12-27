@@ -33,8 +33,19 @@ func llmHTTPClient() *http.Client {
 			IdleConnTimeout:     90 * time.Second,
 			MaxIdleConns:        100,
 			MaxIdleConnsPerHost: 10,
+			// 跟随全局开关：测试把 DefaultTransport 的 keep-alive 关掉时，这里的池子
+			// 一样不留空闲连接（goroutine 泄漏检查看到的就是它们）。生产上恒为 false。
+			DisableKeepAlives: defaultTransport().DisableKeepAlives,
 		},
 	}
+}
+
+// defaultTransport 是标准库的默认 Transport（类型恒定）；有人换成自定义 RoundTripper 时退回零值。
+func defaultTransport() *http.Transport {
+	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+		return t
+	}
+	return &http.Transport{}
 }
 
 // credentialTransport 是出站凭据的唯一出口：清掉请求上所有凭据头（SDK 自带的、

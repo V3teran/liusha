@@ -1,7 +1,6 @@
 package explorationgraph
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -30,7 +29,7 @@ func statusOf(s VerificationStatus) *VerificationStatus { return &s }
 // 验证状态经存储往返不丢；只有假设带验证状态：事实与 result 都没有。
 func TestStore_VerificationStatusRoundTrip(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := store.CreateNode(ctx, mkObservation("obs-hyp", "task-1", statusOf(VerificationPending)))
 	require.NoError(t, err)
@@ -63,7 +62,7 @@ func TestStore_VerificationStatusRoundTrip(t *testing.T) {
 // evaluator 以浅合并回写验证结论：验证状态读回到类型化字段，证伪原因读回到 Metadata。
 func TestStore_VerificationMarkReadable(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := store.CreateNode(ctx, mkObservation("obs-1", "task-1", statusOf(VerificationPending)))
 	require.NoError(t, err)
@@ -84,7 +83,7 @@ func TestStore_VerificationMarkReadable(t *testing.T) {
 // 按验证状态圈定待验证假设：只返回本任务 pending 的假设。
 func TestStore_ListHypotheses(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	for _, n := range []Node{
 		mkObservation("obs-pending-1", "task-1", statusOf(VerificationPending)),
@@ -109,7 +108,7 @@ func TestStore_ListHypotheses(t *testing.T) {
 // TestStore_ListActionStates 验证状态投影：只取 id → state，不拉载荷。
 func TestStore_ListActionStates(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := store.CreateNode(ctx, mkActionNode("a-open", "task-1", StateOpen))
 	require.NoError(t, err)
@@ -130,7 +129,7 @@ func TestStore_ListActionStates(t *testing.T) {
 // 在途动作只有待执行与执行中两种：监察者评估与群主请它复核选路，按的是同一个判定。
 func TestActionsInFlight(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	for _, n := range []Node{
 		mkActionNode("a-open", "task-open", StateOpen),
@@ -165,7 +164,7 @@ func TestActionsInFlight(t *testing.T) {
 // 边引用不存在的节点时整体失败。
 func TestStore_CreateNodeWithEdges(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := store.CreateNode(ctx, mkActionNode("a-1", "task-1", StateOpen))
 	require.NoError(t, err)
@@ -195,7 +194,7 @@ func TestStore_CreateNodeWithEdges(t *testing.T) {
 // TestStore_ListEdgesTaskScoped 验证边查询按 task 隔离。
 func TestStore_ListEdgesTaskScoped(t *testing.T) {
 	store := NewMemoryStore()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	for _, task := range []string{"task-1", "task-2"} {
 		// 溯源边随复合写落地（生产唯一边写入口）；动作节点前置创建供边引用。

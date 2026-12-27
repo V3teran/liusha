@@ -3,7 +3,6 @@
 package configstore
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -94,7 +93,7 @@ func TestScenarios_EditAndResetBuiltin(t *testing.T) {
 // 被定时模板（含停用中的）引用的场景不可删除、停用；模板只能引用存在且启用的场景。
 func TestScenarios_ScheduleReferenceGuards(t *testing.T) {
 	s, pool := newTestStoreWithPool(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	schedules := cronschedule.NewStore(pool)
 	if _, err := s.CreateScenario(ctx, scenariostore.Scenario{Code: "audit", Name: "代码审计", Body: "审计要点", Enabled: true}); err != nil {
 		t.Fatal(err)
@@ -136,7 +135,7 @@ func TestScenarios_ScheduleReferenceGuards(t *testing.T) {
 func TestScenarios_DisableRacesScheduleCreate(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		s, pool := newTestStoreWithPool(t)
-		ctx := context.Background()
+		ctx := t.Context()
 		schedules := cronschedule.NewStore(pool)
 		if _, err := s.CreateScenario(ctx, scenariostore.Scenario{Code: "audit", Name: "审计", Body: "b", Enabled: true}); err != nil {
 			t.Fatal(err)
@@ -162,7 +161,7 @@ func TestScenarios_DisableRacesScheduleCreate(t *testing.T) {
 // 任务读自身快照：场景之后被改、删都不影响已建任务。
 func TestScenarios_TaskSnapshotSurvivesEditAndDelete(t *testing.T) {
 	s, pool := newTestStoreWithPool(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, err := s.CreateScenario(ctx, scenariostore.Scenario{Code: "audit", Name: "审计", Body: "原正文", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +205,7 @@ func mustJSON2(v bool) []byte {
 // 没被引用 → 删除。
 func TestScenarios_RetiredBuiltinKeptWhileReferenced(t *testing.T) {
 	s, pool := newTestStoreWithPool(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	h := builtinsync.Hash("下线", "", "正文")
 	execSQL(t, s, `INSERT INTO scenario (code, name, body, is_builtin, seed_hash) VALUES
 		('gone-used', '下线', '正文', true, $1), ('gone-free', '下线', '正文', true, $1)`, h)

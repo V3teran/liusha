@@ -18,8 +18,17 @@ linters:
     - bodyclose # HTTP 响应体未关闭会泄漏连接（本项目大量出站 HTTP：LLM / 沙箱 / 重放 / 探测）
     - errorlint # 包装错误必须用 errors.Is/As 判定，== / 类型断言在 %w 包装后失效
     - nilerr # 拿到 err 却返回 nil，静默吞错
+    - thelper # 测试辅助函数的第一条语句应是 t.Helper()；TB 参数名用 tb
+    - usetesting # 测试里用 t.Context()，不手工造 context.Background()
+    - testifylint # testify 的断言用对：错误断言用 require、JSON 比较用 JSONEq……
+    - fatcontext # 别在闭包里层层包 ctx
 
   settings:
+    usetesting:
+      context-background: true # 缺省是关的：必须显式打开才检查
+      context-todo: true
+    testifylint:
+      enable-all: true
     gocyclo:
       # 30：圈复杂度把 || 链与顺序早返回逐一计数，21–30 区间多为错误分类、参数分派这类
       # 线性结构，拆分收益低于回归风险。超过 30 才视为必须拆分的结构性复杂度。

@@ -79,18 +79,18 @@ func TestRegistry_InterceptorChain(t *testing.T) {
 
 	r.AddInterceptor(func(_ context.Context, tool Tool, args []byte, next ExecuteFunc) (ToolResult, error) {
 		record("first-in")
-		res, err := next(context.Background(), tool, args)
+		res, err := next(t.Context(), tool, args)
 		record("first-out")
 		res.Output += "|wrapped"
 		return res, err
 	})
 	r.AddInterceptor(func(_ context.Context, tool Tool, args []byte, next ExecuteFunc) (ToolResult, error) {
 		record("second-in")
-		return next(context.Background(), tool, args)
+		return next(t.Context(), tool, args)
 	})
 	inner := &fakeTool{name: "x", output: "core"}
 
-	res, err := r.WrapTool(inner).Execute(context.Background(), nil)
+	res, err := r.WrapTool(inner).Execute(t.Context(), nil)
 	if err != nil {
 		t.Fatalf("执行不应报错: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestRegistry_WrapToolMasksError(t *testing.T) {
 	r := New()
 	boom := &fakeTool{name: "boom", err: errors.New("disk on fire")}
 
-	res, err := r.WrapTool(boom).Execute(context.Background(), nil)
+	res, err := r.WrapTool(boom).Execute(t.Context(), nil)
 	if err != nil {
 		t.Fatalf("WrapTool 应吞 err 转 res.Error, got %v", err)
 	}
@@ -133,7 +133,7 @@ func TestRegistry_TimeoutInterceptor(t *testing.T) {
 
 	// 链的 TimeoutInterceptor 取工具声明的 Timeout（未声明用默认 120s）。
 	// deadline 触发时 ErrorMask 刻意上抛 Go error（中断 ReAct）而非转 res.Error。
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	_, err := r.WrapTool(slow).Execute(ctx, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -153,7 +153,7 @@ func TestRegistry_TimeoutInterceptorContextReachesTool(t *testing.T) {
 	r.Register(slow)
 
 	start := time.Now()
-	_, err := r.WrapTool(slow).Execute(context.Background(), nil) // 外层无截止期
+	_, err := r.WrapTool(slow).Execute(t.Context(), nil) // 外层无截止期
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("工具声明的超时应生效并上抛 DeadlineExceeded，得 %v", err)
 	}
@@ -184,7 +184,7 @@ func TestRegistry_AddInterceptorConcurrentWithExecute(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 50 {
-				if res, err := tool.Execute(context.Background(), json.RawMessage(`{}`)); err != nil || res.Output != "ok" {
+				if res, err := tool.Execute(t.Context(), json.RawMessage(`{}`)); err != nil || res.Output != "ok" {
 					t.Errorf("执行结果异常: %+v %v", res, err)
 					return
 				}

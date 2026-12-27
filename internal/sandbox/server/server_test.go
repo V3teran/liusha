@@ -98,8 +98,14 @@ func (h *harness) exec(t *testing.T, command string) sandbox.ExecResult {
 // 除 /healthz 外都要令牌：缺失或错误一律 401。
 func TestAuth_RequiresToken(t *testing.T) {
 	h := newHarness(t)
-	if resp, err := http.Get(h.ts.URL + "/healthz"); err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("healthz 无需令牌: %v %v", resp, err)
+	resp, err := http.Get(h.ts.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("healthz: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz 无需令牌: status %d", resp.StatusCode)
 	}
 	for _, auth := range []string{"", "Bearer wrong", "Bearer " + testToken + "x", testToken} {
 		for _, ep := range []struct{ method, path string }{

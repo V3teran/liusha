@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -252,6 +253,10 @@ func TestCooldownAdmit(t *testing.T) {
 }
 
 // ── 重试装饰器与额度窗口 ───────────────────────────────────────────────────
+//
+// 这一组用例跑在假时钟里（testing/synctest）：时长照生产的登记——窗口分界一分钟、探测间隔五
+// 分钟、额度窗口几十分钟——时钟在等待时瞬间走到点。断言因此比的是准确的时长，不是「不少于
+// 多少毫秒」，也不必再为调度留余量。
 
 // scriptedProvider 按脚本依次返回每次调用的结果，并记录实际发出的请求数。
 type scriptedProvider struct {
@@ -305,23 +310,6 @@ func retryFor(inner Provider, cd *cooldown) Provider {
 	return WithRetry(inner, retryOptsForTest(), testGovernor(cd), testAccount, 0)
 }
 
-// fastCooldown 把窗口分界缩小到毫秒级，让测试在真实时间里走完同样的状态迁移。探测间隔不缩：
-// 它一缩到百毫秒级，两次调用之间只隔一次等待，机器一卡就隔过了它，窗口内本该被挡下的调用
-// 就成了「放行的探测」，真的发往上游（负载很重时实测）。要测探测的用例用 probingCooldown。
-func fastCooldown() *cooldown {
-	c := newCooldown()
-	c.window = 60 * time.Millisecond
-	return c
-}
-
-// probingCooldown 是测探测的用例的夹具：探测间隔缩到一秒，放行探测不必等五分钟；「紧随其后
-// 的调用方继续等待」那一侧留有近一秒的余量，经得起机器卡顿。
-func probingCooldown() *cooldown {
-	c := fastCooldown()
-	c.probeEvery = time.Second
-	return c
-}
-
 func retryOptsForTest() RetryOptions {
 	return RetryOptions{
 		MaxRetries429: 3, MaxRetries5xx: 2, MaxRetriesNet: 2, MaxRetries529: 1,
@@ -331,17 +319,21 @@ func retryOptsForTest() RetryOptions {
 	}
 }
 
+// quotaError 是上游告知恢复时刻的一次限流（时刻从现在起算）。
 func quotaError(after time.Duration) error {
 	return &HTTPError{Code: 429, RetryAt: time.Now().Add(after)}
 }
 
+// quotaWindow 是一个额度窗口：上游告知的恢复时刻远在瞬时限流之外。
+const quotaWindow = 36 * time.Minute
+
+// withBudget 给本次调用一个预算。
 func withBudget(d time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), d)
 }
 
 // assertQuotaWindow 断言 err 是一次因额度窗口交还的调用：属于限流（瞬时故障，审计记
 // rate_limited），并说明上游处于额度窗口。
-// 并说明上游处于额度窗口。
 func assertQuotaWindow(t *testing.T, err error) {
 	t.Helper()
 	if !IsTransient(err) || Classify(err) != Class429 {
@@ -361,313 +353,336 @@ func assertNeverSent(t *testing.T, err error) {
 	}
 }
 
-// 额度型限流不按退避表盲目重试：登记窗口、静默等待一个周期后把限流交还，只发过那一次请求。
-func TestQuotaWindowHoldsInsteadOfBlindRetrying(t *testing.T) {
-	inner := &scriptedProvider{outcomes: []error{quotaError(10 * time.Second)}}
-	p := retryFor(inner, fastCooldown())
-	ctx, cancel := withBudget(time.Second)
-	defer cancel()
-
+// timed 跑一次调用，交回它花了多久、交回什么。
+func timed(call func() error) (waited time.Duration, err error) {
 	start := time.Now()
-	_, err := p.Complete(ctx, Request{})
-	assertQuotaWindow(t, err)
-	if isHeld(err) {
-		t.Fatal("真的发往上游并被拒绝的调用不带「被挡下」标记——它是该保留的失败现场")
-	}
-	if waited := time.Since(start); waited < 40*time.Millisecond {
-		t.Fatalf("应静默等待一个周期（约 60ms）再交还，实际只等了 %v", waited)
-	}
-	if inner.sent() != 1 {
-		t.Fatalf("额度窗口内不应再发请求，实际发出 %d 次", inner.sent())
-	}
+	err = call()
+	return time.Since(start), err
+}
+
+// 额度型限流不按退避表盲目重试：登记窗口、静默等待一个窗口分界时长后把限流交还，只发过那一次请求。
+func TestQuotaWindowHoldsInsteadOfBlindRetrying(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := &scriptedProvider{outcomes: []error{quotaError(quotaWindow)}}
+		ctx, cancel := withBudget(10 * time.Minute)
+		defer cancel()
+
+		waited, err := timed(func() error { _, err := retryFor(inner, newCooldown()).Complete(ctx, Request{}); return err })
+		assertQuotaWindow(t, err)
+		if isHeld(err) {
+			t.Fatal("真的发往上游并被拒绝的调用不带「被挡下」标记——它是该保留的失败现场")
+		}
+		if waited != defaultQuotaWindow {
+			t.Fatalf("应静默等待一个窗口分界时长（%v）再交还，实际等了 %v", defaultQuotaWindow, waited)
+		}
+		if inner.sent() != 1 {
+			t.Fatalf("额度窗口内不应再发请求，实际发出 %d 次", inner.sent())
+		}
+	})
 }
 
 // 额度是账户级的状态：一个调用方撞上之后，同一账户的其余调用方（哪怕是通过另一个
 // Provider 实例——Router 每 30 秒重建一次）照着登记等待，不再各发一次去发现它。
 func TestQuotaWindowSharedAcrossCallers(t *testing.T) {
-	cd := fastCooldown()
-	first := &scriptedProvider{outcomes: []error{quotaError(10 * time.Second)}}
-	ctx, cancel := withBudget(time.Second)
-	defer cancel()
-	if _, err := retryFor(first, cd).Complete(ctx, Request{}); err == nil {
-		t.Fatal("首次调用应撞上额度窗口")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		cd := newCooldown()
+		ctx, cancel := withBudget(10 * time.Minute)
+		defer cancel()
+		first := &scriptedProvider{outcomes: []error{quotaError(quotaWindow)}}
+		if _, err := retryFor(first, cd).Complete(ctx, Request{}); err == nil {
+			t.Fatal("首次调用应撞上额度窗口")
+		}
 
-	// 另一个实例、同一个账户：不发请求，照着登记等待。
-	second := &scriptedProvider{outcomes: []error{nil}}
-	start := time.Now()
-	_, err := retryFor(second, cd).Complete(ctx, Request{})
-	assertNeverSent(t, err)
-	if time.Since(start) < 40*time.Millisecond {
-		t.Fatal("后来者应照着登记静默等待，而不是即刻返回")
-	}
-	if second.sent() != 0 {
-		t.Fatalf("后来者不应再发请求去发现同一个窗口，实际发出 %d 次", second.sent())
-	}
+		// 另一个实例、同一个账户：不发请求，照着登记等待。
+		second := &scriptedProvider{outcomes: []error{nil}}
+		waited, err := timed(func() error { _, err := retryFor(second, cd).Complete(ctx, Request{}); return err })
+		assertNeverSent(t, err)
+		if waited != defaultQuotaWindow {
+			t.Fatalf("后来者应照着登记静默等待一个窗口分界时长，实际等了 %v", waited)
+		}
+		if second.sent() != 0 {
+			t.Fatalf("后来者不应再发请求去发现同一个窗口，实际发出 %d 次", second.sent())
+		}
 
-	// 另一个账户：不受约束。
-	other := &scriptedProvider{outcomes: []error{nil}}
-	if _, err := WithRetry(other, retryOptsForTest(), testGovernor(cd), "another-account", 0).Complete(ctx, Request{}); err != nil {
-		t.Fatalf("别的账户的额度窗口不应约束这个账户：%v", err)
-	}
-	if other.sent() != 1 {
-		t.Fatalf("别的账户应照常发请求，实际发出 %d 次", other.sent())
-	}
+		// 另一个账户：不受约束。
+		other := &scriptedProvider{outcomes: []error{nil}}
+		if _, err := WithRetry(other, retryOptsForTest(), testGovernor(cd), "another-account", 0).Complete(ctx, Request{}); err != nil {
+			t.Fatalf("别的账户的额度窗口不应约束这个账户：%v", err)
+		}
+		if other.sent() != 1 {
+			t.Fatalf("别的账户应照常发请求，实际发出 %d 次", other.sent())
+		}
+	})
 }
 
-// 窗口内的后来者不会因为时间流逝被当成探测：它晚到了一小会儿，仍在探测间隔之内，照旧被
-// 挡下。夹具曾把探测间隔缩到 200ms——两次调用之间只隔一次 60ms 的等待，机器一卡就隔过了
-// 它，本该被挡下的调用成了「放行的探测」，真的发往上游（负载很重时实测）。
+// 窗口内的后来者不会因为时间流逝被当成探测：探测间隔（五分钟）没到，它晚来一小会儿照旧被挡下。
 func TestQuotaWindowLateArriverIsStillHeld(t *testing.T) {
-	cd := fastCooldown()
-	first := &scriptedProvider{outcomes: []error{quotaError(10 * time.Second)}}
-	ctx, cancel := withBudget(5 * time.Second)
-	defer cancel()
-	if _, err := retryFor(first, cd).Complete(ctx, Request{}); err == nil {
-		t.Fatal("首次调用应撞上额度窗口")
-	}
-	time.Sleep(250 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		cd := newCooldown()
+		ctx, cancel := withBudget(time.Hour)
+		defer cancel()
+		first := &scriptedProvider{outcomes: []error{quotaError(quotaWindow)}}
+		if _, err := retryFor(first, cd).Complete(ctx, Request{}); err == nil {
+			t.Fatal("首次调用应撞上额度窗口")
+		}
+		synctest.Sleep(30 * time.Second)
 
-	second := &scriptedProvider{outcomes: []error{nil}}
-	_, err := retryFor(second, cd).Complete(ctx, Request{})
-	assertNeverSent(t, err)
-	if second.sent() != 0 {
-		t.Fatalf("窗口内的后来者应被挡下，实际发出 %d 次请求", second.sent())
-	}
+		second := &scriptedProvider{outcomes: []error{nil}}
+		_, err := retryFor(second, cd).Complete(ctx, Request{})
+		assertNeverSent(t, err)
+		if second.sent() != 0 {
+			t.Fatalf("窗口内的后来者应被挡下，实际发出 %d 次请求", second.sent())
+		}
+	})
 }
 
 // 上游告知的恢复时刻只是它的说法（额度可能提前到账）：间隔一到放行一次探测，
 // 探测成功就解除窗口，之后的调用照常发出。
 func TestQuotaWindowLiftedByProbe(t *testing.T) {
-	cd := probingCooldown() // probeEvery = 1s
-	inner := &scriptedProvider{outcomes: []error{quotaError(10 * time.Second), nil, nil}}
-	p := retryFor(inner, cd)
-	ctx, cancel := withBudget(5 * time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		inner := &scriptedProvider{outcomes: []error{quotaError(quotaWindow), nil, nil}}
+		p := retryFor(inner, newCooldown())
+		ctx, cancel := withBudget(time.Hour)
+		defer cancel()
 
-	if _, err := p.Complete(ctx, Request{}); err == nil {
-		t.Fatal("首次调用应撞上额度窗口")
-	}
-	time.Sleep(1100 * time.Millisecond)
+		if _, err := p.Complete(ctx, Request{}); err == nil {
+			t.Fatal("首次调用应撞上额度窗口")
+		}
+		synctest.Sleep(defaultQuotaProbeEvery)
 
-	if _, err := p.Complete(ctx, Request{}); err != nil { // 放行的探测
-		t.Fatalf("探测应成功并解除窗口，实际 %v", err)
-	}
-	if _, err := p.Complete(ctx, Request{}); err != nil { // 窗口已解除：照常
-		t.Fatalf("窗口解除后应照常调用，实际 %v", err)
-	}
-	if inner.sent() != 3 {
-		t.Fatalf("应发出 3 次请求（首次、探测、解除后的常规调用），实际 %d 次", inner.sent())
-	}
+		if _, err := p.Complete(ctx, Request{}); err != nil { // 放行的探测
+			t.Fatalf("探测应成功并解除窗口，实际 %v", err)
+		}
+		if _, err := p.Complete(ctx, Request{}); err != nil { // 窗口已解除：照常
+			t.Fatalf("窗口解除后应照常调用，实际 %v", err)
+		}
+		if inner.sent() != 3 {
+			t.Fatalf("应发出 3 次请求（首次、探测、解除后的常规调用），实际 %d 次", inner.sent())
+		}
+	})
 }
 
 // 探测每个间隔只放行一次：同一瞬间到来的其余调用方继续等待，不会齐声去探。
 func TestQuotaWindowProbeAdmitsOnePerInterval(t *testing.T) {
-	cd := probingCooldown() // probeEvery = 1s
-	inner := &scriptedProvider{outcomes: []error{quotaError(10 * time.Second)}}
-	p := retryFor(inner, cd)
-	ctx, cancel := withBudget(5 * time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		inner := &scriptedProvider{outcomes: []error{quotaError(quotaWindow)}}
+		p := retryFor(inner, newCooldown())
+		ctx, cancel := withBudget(time.Hour)
+		defer cancel()
 
-	if _, err := p.Complete(ctx, Request{}); err == nil {
-		t.Fatal("首次调用应撞上额度窗口")
-	}
-	time.Sleep(1100 * time.Millisecond)
+		if _, err := p.Complete(ctx, Request{}); err == nil {
+			t.Fatal("首次调用应撞上额度窗口")
+		}
+		synctest.Sleep(defaultQuotaProbeEvery)
 
-	// 探测被限流，上游又告知了一个窗口；紧随其后的调用方必须等待。
-	_, err := p.Complete(ctx, Request{})
-	assertQuotaWindow(t, err)
-	if isHeld(err) {
-		t.Fatal("真的发往上游并被拒绝的调用不带「被挡下」标记——它是该保留的失败现场")
-	}
-	_, err = p.Complete(ctx, Request{})
-	assertNeverSent(t, err)
-	if inner.sent() != 2 {
-		t.Fatalf("每个间隔只应放行一次探测，应发出 2 次请求（首次、探测），实际 %d 次", inner.sent())
-	}
+		// 探测被限流，上游又告知了一个窗口；紧随其后的调用方必须等待。
+		_, err := p.Complete(ctx, Request{})
+		assertQuotaWindow(t, err)
+		if isHeld(err) {
+			t.Fatal("真的发往上游并被拒绝的调用不带「被挡下」标记——它是该保留的失败现场")
+		}
+		_, err = p.Complete(ctx, Request{})
+		assertNeverSent(t, err)
+		if inner.sent() != 2 {
+			t.Fatalf("每个间隔只应放行一次探测，应发出 2 次请求（首次、探测），实际 %d 次", inner.sent())
+		}
+	})
 }
 
 // 窗口只剩最后一段时不必交还外层绕一圈：等到恢复时刻直接发。
 func TestQuotaWindowTailWaitsThenSends(t *testing.T) {
-	// 分界 1s、恢复时刻在 1.5s 之后：首次调用在窗口里等满一个分界时长，剩下的约 0.5s 落在
-	// 尾声之内。恢复时刻比分界多出的 0.5s 是留给调度的余量——夹具构造到被测代码读到它之间
-	// 隔着调度，慢的运行环境上余量太小就会读掉到分界以下（见 TestQuotaWindowWithoutHoldReturnsImmediately）。
-	cd := newCooldown()
-	cd.window, cd.probeEvery = time.Second, time.Hour
-	inner := &scriptedProvider{outcomes: []error{quotaError(1500 * time.Millisecond), nil}}
-	p := retryFor(inner, cd)
-	ctx, cancel := withBudget(5 * time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		// 恢复时刻在 90 秒之后：首次调用等满一个分界时长（一分钟），剩下的 30 秒落在尾声之内。
+		inner := &scriptedProvider{outcomes: []error{quotaError(defaultQuotaWindow + 30*time.Second), nil}}
+		p := retryFor(inner, newCooldown())
+		ctx, cancel := withBudget(time.Hour)
+		defer cancel()
 
-	if _, err := p.Complete(ctx, Request{}); err == nil {
-		t.Fatal("首次调用应撞上额度窗口（1.5s 超出 1s 的分界）")
-	}
-	if _, err := p.Complete(ctx, Request{}); err != nil {
-		t.Fatalf("窗口尾声应等到恢复时刻后发出并成功，实际 %v", err)
-	}
-	if inner.sent() != 2 {
-		t.Fatalf("应发出 2 次请求，实际 %d 次", inner.sent())
-	}
+		if _, err := p.Complete(ctx, Request{}); err == nil {
+			t.Fatal("首次调用应撞上额度窗口")
+		}
+		waited, err := timed(func() error { _, err := p.Complete(ctx, Request{}); return err })
+		if err != nil {
+			t.Fatalf("窗口尾声应等到恢复时刻后发出并成功，实际 %v", err)
+		}
+		// 恢复时刻再加错峰：落在 [30s, 45s) 之间
+		if waited < 30*time.Second || waited >= 45*time.Second {
+			t.Fatalf("尾声应等到恢复时刻（30s，再加错峰），实际等了 %v", waited)
+		}
+		if inner.sent() != 2 {
+			t.Fatalf("应发出 2 次请求，实际 %d 次", inner.sent())
+		}
+	})
 }
 
 // 尾声的等待被调用预算打断：没有发出的调用同样如实说明是在等上游恢复，不记成超时。
 func TestQuotaTailInterruptedByBudgetReportsRateLimit(t *testing.T) {
-	// 分界 1s、恢复时刻在 1.5s 之后：首次调用等满一个分界时长后，窗口只剩约 0.5s，落在尾声之内。
-	cd := newCooldown()
-	cd.window, cd.probeEvery = time.Second, time.Hour
-	inner := &scriptedProvider{outcomes: []error{quotaError(1500 * time.Millisecond)}}
-	p := retryFor(inner, cd)
-	ctx, cancel := withBudget(4 * time.Second)
-	if _, err := p.Complete(ctx, Request{}); err == nil {
-		t.Fatal("首次调用应撞上额度窗口")
-	}
-	cancel() // 此刻窗口只剩约 0.5s，落在尾声之内
+	synctest.Test(t, func(t *testing.T) {
+		inner := &scriptedProvider{outcomes: []error{quotaError(defaultQuotaWindow + 30*time.Second)}}
+		p := retryFor(inner, newCooldown())
+		ctx, cancel := withBudget(time.Hour)
+		defer cancel()
+		if _, err := p.Complete(ctx, Request{}); err == nil {
+			t.Fatal("首次调用应撞上额度窗口")
+		}
 
-	narrow, cancelNarrow := withBudget(5 * time.Millisecond)
-	defer cancelNarrow()
-	_, err := p.Complete(narrow, Request{})
-	assertNeverSent(t, err)
-	if inner.sent() != 1 {
-		t.Fatalf("被打断的尾声等待不应发出请求，实际发出 %d 次", inner.sent())
-	}
+		// 此刻窗口只剩半小时，落在尾声之内；预算比它短
+		narrow, cancelNarrow := withBudget(10 * time.Second)
+		defer cancelNarrow()
+		waited, err := timed(func() error { _, err := p.Complete(narrow, Request{}); return err })
+		assertNeverSent(t, err)
+		if waited != 10*time.Second {
+			t.Fatalf("等待应受预算约束，在预算用尽时交还，实际等了 %v", waited)
+		}
+		if inner.sent() != 1 {
+			t.Fatalf("被打断的尾声等待不应发出请求，实际发出 %d 次", inner.sent())
+		}
+	})
 }
 
 // 静默等待不超过本次调用的剩余预算；预算在等待中用尽时如实交还限流，不记成超时。
 func TestQuotaHoldBoundedByCallBudget(t *testing.T) {
-	cd := newCooldown()
-	cd.window, cd.probeEvery = 300*time.Millisecond, time.Hour
-	inner := &scriptedProvider{outcomes: []error{quotaError(10 * time.Second)}}
-	p := retryFor(inner, cd)
-	ctx, cancel := withBudget(40 * time.Millisecond)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		inner := &scriptedProvider{outcomes: []error{quotaError(quotaWindow)}}
+		p := retryFor(inner, newCooldown())
+		const budget = 20 * time.Second
+		ctx, cancel := withBudget(budget)
+		defer cancel()
 
-	start := time.Now()
-	_, err := p.Complete(ctx, Request{})
-	assertQuotaWindow(t, err)
-	if isHeld(err) {
-		t.Fatal("真的发往上游并被拒绝的调用不带「被挡下」标记——它是该保留的失败现场")
-	}
-	if waited := time.Since(start); waited >= 200*time.Millisecond {
-		t.Fatalf("等待应受本次调用的剩余预算（40ms）约束，实际等了 %v", waited)
-	}
+		waited, err := timed(func() error { _, err := p.Complete(ctx, Request{}); return err })
+		assertQuotaWindow(t, err)
+		if isHeld(err) {
+			t.Fatal("真的发往上游并被拒绝的调用不带「被挡下」标记——它是该保留的失败现场")
+		}
+		if waited != budget {
+			t.Fatalf("等待应恰好受本次调用的剩余预算（%v）约束，实际等了 %v", budget, waited)
+		}
+		if inner.sent() != 1 {
+			t.Fatalf("窗口内不应再发请求，实际发出 %d 次", inner.sent())
+		}
+	})
 }
 
 // 调用方在等待中取消：立即返回取消，不再发出请求。
 func TestQuotaHoldHonorsCancel(t *testing.T) {
-	cd := newCooldown()
-	cd.window, cd.probeEvery = time.Hour, time.Hour
-	inner := &scriptedProvider{outcomes: []error{quotaError(10 * time.Second)}}
-	p := retryFor(inner, cd)
-	ctx, cancel := context.WithCancel(context.Background())
+	synctest.Test(t, func(t *testing.T) {
+		inner := &scriptedProvider{outcomes: []error{quotaError(quotaWindow)}}
+		p := retryFor(inner, newCooldown())
+		ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 
-	done := make(chan error, 1)
-	go func() { _, err := p.Complete(ctx, Request{}); done <- err }()
-	time.Sleep(20 * time.Millisecond)
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
+		done := make(chan error, 1)
+		go func() { _, err := p.Complete(ctx, Request{}); done <- err }()
+		synctest.Wait() // 首次请求已发出并被拒，调用方正等在窗口里
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
 			t.Fatalf("取消后应以取消错误返回，实际 %v", err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("取消未能打断额度窗口内的等待")
-	}
-	if inner.sent() != 1 {
-		t.Fatalf("取消后不应再发请求，实际发出 %d 次", inner.sent())
-	}
+		if inner.sent() != 1 {
+			t.Fatalf("取消后不应再发请求，实际发出 %d 次", inner.sent())
+		}
+	})
 }
 
 // 上游明确要求的短时等待（一分钟以内）按它给的时长等，等完在本次调用内接着发；
 // 这是瞬时限流，不登记为额度窗口。
 func TestShortAnnouncedWaitIsHonoredInCall(t *testing.T) {
-	// 分界 1s、恢复时刻在 300ms 之后：留给调度的余量上百毫秒（夹具构造到被测代码读到恢复
-	// 时刻之间，见 TestQuotaWindowWithoutHoldReturnsImmediately）。
-	cd := newCooldown()
-	cd.window, cd.probeEvery = time.Second, time.Hour
-	inner := &scriptedProvider{outcomes: []error{quotaError(300 * time.Millisecond), nil}}
-	p := retryFor(inner, cd)
-	ctx, cancel := withBudget(2 * time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		const announced = 30 * time.Second
+		cd := newCooldown()
+		inner := &scriptedProvider{outcomes: []error{quotaError(announced), nil}}
+		p := retryFor(inner, cd)
+		ctx, cancel := withBudget(10 * time.Minute)
+		defer cancel()
 
-	start := time.Now()
-	if _, err := p.Complete(ctx, Request{}); err != nil {
-		t.Fatalf("瞬时限流等完应重试成功，实际 %v", err)
-	}
-	if waited := time.Since(start); waited < 200*time.Millisecond {
-		t.Fatalf("应按上游要求的时长（300ms）等待，实际只等了 %v", waited)
-	}
-	if inner.sent() != 2 {
-		t.Fatalf("应发出 2 次请求，实际 %d 次", inner.sent())
-	}
-	if d, _ := cd.admit(testAccount, time.Now()); d != admitFree {
-		t.Fatalf("瞬时限流不应登记为额度窗口，实际准入结果 %v", d)
-	}
+		waited, err := timed(func() error { _, err := p.Complete(ctx, Request{}); return err })
+		if err != nil {
+			t.Fatalf("瞬时限流等完应重试成功，实际 %v", err)
+		}
+		// 上游要求的时长再加错峰：落在 [announced, 1.5×announced) 之间
+		if waited < announced || waited >= announced+announced/2 {
+			t.Fatalf("应按上游要求的时长（%v）等待再重试，实际等了 %v", announced, waited)
+		}
+		if inner.sent() != 2 {
+			t.Fatalf("应发出 2 次请求，实际 %d 次", inner.sent())
+		}
+		if d, _ := cd.admit(testAccount, time.Now()); d != admitFree {
+			t.Fatalf("瞬时限流不应登记为额度窗口，实际准入结果 %v", d)
+		}
+	})
 }
 
 // 上游反复要求短时等待时，次数上限依然管用：不会无限循环。
 func TestRepeatedShortAnnouncedWaitsAreBounded(t *testing.T) {
-	inner := &scriptedProvider{outcomes: []error{quotaError(5 * time.Millisecond)}}
-	p := retryFor(inner, fastCooldown()) // MaxRetries429 = 3
-	ctx, cancel := withBudget(5 * time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		inner := &scriptedProvider{outcomes: []error{quotaError(5 * time.Second)}}
+		p := retryFor(inner, newCooldown()) // MaxRetries429 = 3
+		ctx, cancel := withBudget(10 * time.Minute)
+		defer cancel()
 
-	if _, err := p.Complete(ctx, Request{}); err == nil {
-		t.Fatal("限流未缓解，应以限流错误结束")
-	}
-	if inner.sent() != 4 {
-		t.Fatalf("应发出 4 次请求（首发 + 3 次重试），实际 %d 次", inner.sent())
-	}
+		if _, err := p.Complete(ctx, Request{}); err == nil {
+			t.Fatal("限流未缓解，应以限流错误结束")
+		}
+		if inner.sent() != 4 {
+			t.Fatalf("应发出 4 次请求（首发 + 3 次重试），实际 %d 次", inner.sent())
+		}
+	})
 }
 
 // 速率型限流（上游未告知恢复时刻）行为不变：按退避表重试，耗尽即失败。
 func TestUnannouncedRateLimitUsesSchedule(t *testing.T) {
-	inner := &scriptedProvider{outcomes: []error{&HTTPError{Code: 429}}}
-	p := retryFor(inner, newCooldown())
-	ctx, cancel := withBudget(5 * time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		inner := &scriptedProvider{outcomes: []error{&HTTPError{Code: 429}}}
+		p := retryFor(inner, newCooldown())
+		ctx, cancel := withBudget(10 * time.Minute)
+		defer cancel()
 
-	if _, err := p.Complete(ctx, Request{}); err == nil {
-		t.Fatal("限流未缓解，应以限流错误结束")
-	}
-	if inner.sent() != 4 {
-		t.Fatalf("应发出 4 次请求（首发 + 3 次重试），实际 %d 次", inner.sent())
-	}
+		if _, err := p.Complete(ctx, Request{}); err == nil {
+			t.Fatal("限流未缓解，应以限流错误结束")
+		}
+		if inner.sent() != 4 {
+			t.Fatalf("应发出 4 次请求（首发 + 3 次重试），实际 %d 次", inner.sent())
+		}
+	})
 }
 
 // 重试途中撞上额度窗口（首发是别的瞬时错误）：同样转入等待，不继续盲试。
 func TestQuotaWindowHitMidRetry(t *testing.T) {
-	inner := &scriptedProvider{outcomes: []error{&HTTPError{Code: 503}, quotaError(10 * time.Second), nil}}
-	p := retryFor(inner, fastCooldown())
-	ctx, cancel := withBudget(time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		inner := &scriptedProvider{outcomes: []error{&HTTPError{Code: 503}, quotaError(quotaWindow), nil}}
+		p := retryFor(inner, newCooldown())
+		ctx, cancel := withBudget(10 * time.Minute)
+		defer cancel()
 
-	_, err := p.Complete(ctx, Request{})
-	assertQuotaWindow(t, err)
-	if isHeld(err) {
-		t.Fatal("真的发往上游并被拒绝的调用不带「被挡下」标记——它是该保留的失败现场")
-	}
-	if inner.sent() != 2 {
-		t.Fatalf("撞上额度窗口后不应再发请求，应发出 2 次，实际 %d 次", inner.sent())
-	}
+		_, err := p.Complete(ctx, Request{})
+		assertQuotaWindow(t, err)
+		if isHeld(err) {
+			t.Fatal("真的发往上游并被拒绝的调用不带「被挡下」标记——它是该保留的失败现场")
+		}
+		if inner.sent() != 2 {
+			t.Fatalf("撞上额度窗口后不应再发请求，应发出 2 次，实际 %d 次", inner.sent())
+		}
+	})
 }
 
 // 流式路径与 Complete 同口径：额度窗口内同样等待、同样不发请求。
 func TestQuotaWindowOnStreamPath(t *testing.T) {
-	inner := &scriptedProvider{outcomes: []error{quotaError(10 * time.Second)}}
-	p := retryFor(inner, fastCooldown())
-	ctx, cancel := withBudget(time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		inner := &scriptedProvider{outcomes: []error{quotaError(quotaWindow)}}
+		p := retryFor(inner, newCooldown())
+		ctx, cancel := withBudget(10 * time.Minute)
+		defer cancel()
 
-	_, err := p.Stream(ctx, Request{})
-	assertQuotaWindow(t, err)
-	if isHeld(err) {
-		t.Fatal("真的发往上游并被拒绝的调用不带「被挡下」标记——它是该保留的失败现场")
-	}
-	_, err = p.Stream(ctx, Request{})
-	assertNeverSent(t, err)
-	if inner.sent() != 1 {
-		t.Fatalf("流式路径同样只应发出 1 次请求，实际 %d 次", inner.sent())
-	}
+		_, err := p.Stream(ctx, Request{})
+		assertQuotaWindow(t, err)
+		if isHeld(err) {
+			t.Fatal("真的发往上游并被拒绝的调用不带「被挡下」标记——它是该保留的失败现场")
+		}
+		_, err = p.Stream(ctx, Request{})
+		assertNeverSent(t, err)
+		if inner.sent() != 1 {
+			t.Fatalf("流式路径同样只应发出 1 次请求，实际 %d 次", inner.sent())
+		}
+	})
 }
 
 // ── 审计：被挡下的调用不留提示词 ───────────────────────────────────────────
@@ -691,34 +706,36 @@ func TestInstrumentProviderHeldCallKeepsNoMessages(t *testing.T) {
 		sink := &recordingSink{}
 		inner := &scriptedProvider{outcomes: []error{&HTTPError{Code: 400}}}
 		p := InstrumentProvider(retryFor(inner, newCooldown()), sink)
-		_, _ = p.Complete(context.Background(), req)
+		_, _ = p.Complete(t.Context(), req)
 		if len(sink.recs) != 1 || len(sink.recs[0].Messages) == 0 {
 			t.Fatalf("发往上游的失败调用应留存提示词，实际 %+v", sink.recs)
 		}
 	})
 
 	t.Run("额度窗口内被挡下的调用记一行但不留提示词", func(t *testing.T) {
-		sink := &recordingSink{}
-		cd := newCooldown()
-		cd.window, cd.probeEvery = time.Millisecond, time.Hour
-		inner := &scriptedProvider{outcomes: []error{quotaError(10 * time.Second)}}
-		p := InstrumentProvider(retryFor(inner, cd), sink)
-		// 首次调用真的发出了（被拒）；随后同一账户的第二次调用是被挡下的。
-		_, _ = p.Complete(context.Background(), req)
-		_, _ = p.Complete(context.Background(), req)
-		if len(sink.recs) != 2 {
-			t.Fatalf("两次调用应各记一行，实际 %d 行", len(sink.recs))
-		}
-		if len(sink.recs[0].Messages) == 0 {
-			t.Fatal("真的被上游拒绝的那次应留存提示词")
-		}
-		held := sink.recs[1]
-		if len(held.Messages) != 0 {
-			t.Fatalf("没有发往上游的调用不应留存提示词，实际留存 %d 字节", len(held.Messages))
-		}
-		if !strings.Contains(held.Err, "额度窗口") {
-			t.Fatalf("审计行应说明上游处于额度窗口，实际 %q", held.Err)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			sink := &recordingSink{}
+			inner := &scriptedProvider{outcomes: []error{quotaError(quotaWindow)}}
+			p := InstrumentProvider(retryFor(inner, newCooldown()), sink)
+			ctx, cancel := withBudget(10 * time.Minute)
+			defer cancel()
+			// 首次调用真的发出了（被拒）；随后同一账户的第二次调用是被挡下的。
+			_, _ = p.Complete(ctx, req)
+			_, _ = p.Complete(ctx, req)
+			if len(sink.recs) != 2 {
+				t.Fatalf("两次调用应各记一行，实际 %d 行", len(sink.recs))
+			}
+			if len(sink.recs[0].Messages) == 0 {
+				t.Fatal("真的被上游拒绝的那次应留存提示词")
+			}
+			held := sink.recs[1]
+			if len(held.Messages) != 0 {
+				t.Fatalf("没有发往上游的调用不应留存提示词，实际留存 %d 字节", len(held.Messages))
+			}
+			if !strings.Contains(held.Err, "额度窗口") {
+				t.Fatalf("审计行应说明上游处于额度窗口，实际 %q", held.Err)
+			}
+		})
 	})
 }
 
@@ -740,48 +757,38 @@ func TestStaggerNeverShortensWait(t *testing.T) {
 
 // 关闭调用内等待（对话侧）：额度窗口内的调用立即交还限流——既不盲目重试，也不在窗口中段
 // 或尾声里等。
-//
-// 这里的时间余量都在几百毫秒以上。夹具在构造时写死恢复时刻，读到它的是被测代码：两者之间
-// 隔着调度，慢的运行环境上几十毫秒就过去了。恢复时刻曾只比分界多 30ms，读到时已掉到分界
-// 以下，这次限流被当成瞬时的，断言落空。尾声那一步不经首次调用去等，直接把窗口登记成
-// 「离恢复不到一个分界时长」。
 func TestQuotaWindowWithoutHoldReturnsImmediately(t *testing.T) {
-	const window = 5 * time.Second
-	cd := newCooldown()
-	cd.window, cd.probeEvery = window, time.Hour
-	cd.holdInWindow = false
-	inner := &scriptedProvider{outcomes: []error{quotaError(time.Hour)}}
-	p := retryFor(inner, cd)
-	ctx, cancel := withBudget(time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		cd := newCooldown()
+		cd.holdInWindow = false
+		inner := &scriptedProvider{outcomes: []error{quotaError(time.Hour)}}
+		p := retryFor(inner, cd)
+		ctx, cancel := withBudget(time.Hour)
+		defer cancel()
 
-	// 发现窗口的调用：真的发出过，立即交还。
-	_, err := p.Complete(ctx, Request{})
-	assertQuotaWindow(t, err)
-	if isHeld(err) {
-		t.Fatal("发现窗口的调用真的发往了上游，不应带「被挡下」标记")
-	}
-	// 开着等待时，窗口中段的调用会静默等到预算用尽（1s），尾声的调用会等到恢复时刻：
-	// 两者在这里都应当立即交还。500ms 远小于任何一种等待，又容得下慢环境上的调度。
-	const immediate = 500 * time.Millisecond
+		// 发现窗口的调用：真的发出过，立即交还。
+		_, err := p.Complete(ctx, Request{})
+		assertQuotaWindow(t, err)
+		if isHeld(err) {
+			t.Fatal("发现窗口的调用真的发往了上游，不应带「被挡下」标记")
+		}
 
-	// 窗口中段（离恢复还有一个小时）：立即交还，没有发出请求。
-	start := time.Now()
-	_, err = p.Complete(ctx, Request{})
-	assertNeverSent(t, err)
-	if waited := time.Since(start); waited >= immediate {
-		t.Fatalf("关闭等待后窗口中段的调用不应等候，实际等了 %v", waited)
-	}
+		// 窗口中段（离恢复还有近一小时）：开着等待时会静默等到预算用尽，这里立即交还，没有发出请求。
+		waited, err := timed(func() error { _, err := p.Complete(ctx, Request{}); return err })
+		assertNeverSent(t, err)
+		if waited != 0 {
+			t.Fatalf("关闭等待后窗口中段的调用不应等候，实际等了 %v", waited)
+		}
 
-	// 窗口尾声（离恢复 4s，不到一个分界时长）：同样立即交还。
-	cd.open(testAccount, time.Now().Add(4*time.Second), err, time.Now())
-	start = time.Now()
-	_, err = p.Complete(ctx, Request{})
-	assertNeverSent(t, err)
-	if waited := time.Since(start); waited >= immediate {
-		t.Fatalf("关闭等待后尾声的调用不应等候，实际等了 %v", waited)
-	}
-	if inner.sent() != 1 {
-		t.Fatalf("只应发出发现窗口的那 1 次请求，实际 %d 次", inner.sent())
-	}
+		// 窗口尾声（离恢复不到一个分界时长）：开着等待时会等到恢复时刻，这里同样立即交还。
+		cd.open(testAccount, time.Now().Add(30*time.Second), err, time.Now())
+		waited, err = timed(func() error { _, err := p.Complete(ctx, Request{}); return err })
+		assertNeverSent(t, err)
+		if waited != 0 {
+			t.Fatalf("关闭等待后尾声的调用不应等候，实际等了 %v", waited)
+		}
+		if inner.sent() != 1 {
+			t.Fatalf("只应发出发现窗口的那 1 次请求，实际 %d 次", inner.sent())
+		}
+	})
 }

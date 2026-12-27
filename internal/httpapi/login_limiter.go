@@ -19,15 +19,16 @@ import (
 // （锁定 DoS）；高阈值下攻击者每窗口仅获得约 usernameLockFails 次猜测（配合 bcrypt
 // cost 12 与最短 8 字节密码，这不构成现实爆破面），而管理员自身误输几乎不可能触顶，
 // 多账号/共享出口的正常失败也不会误伤。成功登录清零三个维度。
-// api 单进程部署，内存态即全量状态；map 增长由 prune 兜底（键空间含攻击者可控的
-// 用户名/IP，不能无界增长）。
+// api 单进程部署，内存态即全量状态。条目随每次放行的尝试增长（键空间含攻击者可控的用户名/IP），
+// 由 prune 兜底：窗口之外、不在锁定期内的条目清掉。窗口内的条目数上限因此是「一个锁定窗口里
+// 放行过的尝试数」——每次放行都先付一次 bcrypt，条目跟着服务端已经付出的算力走。
 
 const (
 	comboLockFails    = 5
 	usernameLockFails = 20
 	ipLockFails       = 30
 	loginLockoutTTL   = 15 * time.Minute
-	// pruneThreshold 触发清理的条目数上限（远超正常规模，仅防内存滥用）。
+	// pruneThreshold 是开始清理的条目数（远超正常规模）：超过它之后每次放行都清一遍。
 	pruneThreshold = 1024
 )
 
@@ -113,12 +114,13 @@ func (l *loginLimiter) bump(key string, threshold int) {
 	}
 }
 
-// pruneLocked 清理无记忆价值的条目：既不在锁定期、最近一次失败也已超出锁定窗口。
+// pruneLocked 清掉没有记忆价值的条目：不在锁定期内、最近一次失败也已超出锁定窗口。从未锁定过
+// 的条目同样是记忆——它记的是窗口内累计了几次尝试，清掉它，正在被试探的账号或来源就从头再数。
 func (l *loginLimiter) pruneLocked() {
 	now := time.Now()
 	cutoff := now.Add(-loginLockoutTTL)
 	for k, st := range l.fails {
-		if st.blockedTill.IsZero() || (st.blockedTill.Before(now) && st.lastFail.Before(cutoff)) {
+		if !st.blockedTill.After(now) && st.lastFail.Before(cutoff) {
 			delete(l.fails, k)
 		}
 	}
