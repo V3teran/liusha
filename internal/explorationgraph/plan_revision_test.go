@@ -329,3 +329,37 @@ func TestGoalBasis_TracksGoalOnly(t *testing.T) {
 	_, err = NewMemoryStore().GoalBasis(ctx, revTask)
 	assert.Error(t, err, "没有根目标就没有依据")
 }
+
+// 动作草稿的每一道护栏都要真的拦：用错 kind 的节点（observation 冒充 action）与
+// 收尾说明的写入与否都锁住——收尾说明随修订同事务写进根目标，重启后不退回通用措辞。
+func TestRevisePlan_ActionDraftKindIsChecked(t *testing.T) {
+	store := revisionFixture(t)
+	d := actionDraft("a-kind", nil)
+	d.Node.Kind = core.KindObservation
+	_, err := store.RevisePlan(t.Context(), revTask, PlanRevision{
+		Basis: basisOf(t, store), AddedActions: []ActionDraft{d},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "必须是 planner 创建的")
+}
+
+func TestRevisePlan_WrapUpNoteLandsOnRoot(t *testing.T) {
+	store := revisionFixture(t)
+	_, err := store.RevisePlan(t.Context(), revTask, PlanRevision{
+		Basis: basisOf(t, store), WrapUp: true, WrapUpNote: "目标已覆盖，收工",
+	})
+	require.NoError(t, err)
+	root, err := store.GetNode(t.Context(), "root")
+	require.NoError(t, err)
+	assert.Equal(t, "目标已覆盖，收工", root.WrapUpNote, "收尾说明落根目标（读回专用字段）")
+
+	// 没写说明就不写这条批注（空串不落一个空值占位）
+	store2 := revisionFixture(t)
+	_, err = store2.RevisePlan(t.Context(), revTask, PlanRevision{
+		Basis: basisOf(t, store2), WrapUp: true,
+	})
+	require.NoError(t, err)
+	root2, err := store2.GetNode(t.Context(), "root")
+	require.NoError(t, err)
+	assert.Empty(t, root2.WrapUpNote, "空说明不落批注")
+}
