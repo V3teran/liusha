@@ -285,9 +285,11 @@ func (s *server) pool(t *testing.T, dsn *url.URL) *pgxpool.Pool {
 }
 
 // drop 删掉用例的库。删不掉只是多占一点盘（容器随进程回收），不叫用例失败。
+// 上下文不能取 t.Context()：它在测试函数返回时（Cleanup 执行之前）就已取消，
+// 拿它连库必然立刻失败，用例库从未真正删过。
 func (s *server) drop(t *testing.T, name string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	conn, err := pgx.Connect(ctx, s.dsn.String())
 	if err != nil {
