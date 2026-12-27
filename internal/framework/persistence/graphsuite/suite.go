@@ -332,22 +332,40 @@ func (s *Suite) createNodeWithEdgesAtomicForReaders(t *testing.T) {
 	wg.Add(1)
 	go func() { // 读者：节点与边必须同时出现或同时不出现
 		defer wg.Done()
+		// 节点数与边数是两次独立查询，中间可能恰好插进一次原子变更——把「之前的世界」
+		// 的节点数和「之后的世界」的边数拼在一起，误报半态。双读一致（两次读数相同）
+		// 才说明横跨了一个稳定的点，此时的组合才是实现真实呈现的世界。
+		readWorld := func() (int, int) {
+			nodes, err := s.store.ListNodes(ctx, core.GraphNodeQuery{Filters: map[string]interface{}{"task_id": task},
+				Kind: string(core.KindAction)})
+			if err != nil {
+				t.Errorf("读者查询失败: %v", err)
+				return -1, -1
+			}
+			return len(nodes), len(s.edgesOf(task))
+		}
+		unstable := 0
 		for {
 			select {
 			case <-stop:
 				return
 			default:
 			}
-			nodes, err := s.store.ListNodes(ctx, core.GraphNodeQuery{Filters: map[string]interface{}{"task_id": task},
-				Kind: string(core.KindAction)})
-			if err != nil {
-				t.Errorf("读者查询失败: %v", err)
+			n1, e1 := readWorld()
+			if n1 < 0 {
 				return
 			}
-			edges := s.edgesOf(task)
-			withNode := len(nodes) > 1 // anchor 之外还有别的节点
-			if withNode != (len(edges) > 0) {
-				t.Errorf("读者看到了半态：节点 %d 个、边 %d 条", len(nodes), len(edges))
+			n2, e2 := readWorld()
+			if n1 != n2 || e1 != e2 {
+				unstable++
+				if unstable > 500 { // 写入太密拿不到一致快照：窗口关闭后的终态断言兜底
+					return
+				}
+				continue
+			}
+			unstable = 0
+			if (n1 > 1) != (e1 > 0) { // anchor 之外有节点时必须带着它的边
+				t.Errorf("读者看到了半态：节点 %d 个、边 %d 条", n1, e1)
 				return
 			}
 		}
