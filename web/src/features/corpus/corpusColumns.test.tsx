@@ -84,7 +84,11 @@ describe('corpusColumns 知识列表的单元格', () => {
 
   it('更新格：显示月日时分，完整时间在悬停 title 里', () => {
     render(byId(corpusColumns, 'updated_at')!.cell!(cellCtx(entry(), entry().updated_at)) as React.ReactElement)
-    const cell = screen.getByTitle('2026-11-20 19:00:00')
+    // 期望值按渲染端的时区构造（CI 是 UTC，本机是东八区），断言才与时区无关
+    const want = new Date('2026-11-20T11:00:00Z')
+      .toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+      .replace(/\//g, '-')
+    const cell = screen.getByTitle(want)
     expect(cell.textContent).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/)
   })
 

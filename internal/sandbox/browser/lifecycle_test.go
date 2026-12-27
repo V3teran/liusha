@@ -156,7 +156,8 @@ func TestReleaseTask_ReportsUnresponsiveService(t *testing.T) {
 	n, err := ReleaseTask(t.Context(), dir, "task1")
 	require.Error(t, err, "关不掉的会话应报错")
 	assert.Contains(t, err.Error(), "broken.json", "错误应指明是哪个身份")
-	assert.Contains(t, err.Error(), "reset")
+	// 对端强断连接的错误文案按平台不同：类 Unix 报 reset，Windows 报 forcibly closed
+	assert.Regexp(t, `reset|forcibly closed`, err.Error())
 	assert.Equal(t, 1, n, "只有照常关闭的那个会话计入")
 	assert.Equal(t, "reset", (<-ok)["sub"], "其余会话照常收到 reset")
 	_, statErr := os.Stat(filepath.Join(TaskDir(dir, "task1"), "broken.json"))
