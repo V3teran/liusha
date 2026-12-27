@@ -334,8 +334,9 @@ export function ConversationDetail({ convId, source, onStarted, onRunningChanged
       )}
 
       {!loadError && context && (
-        <button type="button" onClick={() => setPanel('members')} aria-label="查看群成员"
+        <button type="button" onClick={() => setPanel('members')}
           className="flex w-full shrink-0 items-center gap-3 overflow-hidden border-b border-border px-4 py-2 text-left text-xs text-text-secondary hover:bg-surface-2">
+          <span className="sr-only">查看群成员：</span>
           <span className="min-w-0 truncate font-medium text-text">{convQuery.data?.title || '工作群'}</span>
           <span className="min-w-0 flex-1 truncate">
             {[context.group.can_manage ? '你 · 群主' : context.group.owner ? `${context.group.owner} · 群主` : '群主待确认',

@@ -253,7 +253,12 @@ func (h *Handler) executeTask(
 
 // finishConvergedTask 处理自然收敛（或动作预算用尽）的任务终态、时间线与经验沉淀的投递。
 func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string, report coordinator.Ruling) {
-	ending, err := h.completeTask(doneCtx, taskID, report)
+	params := task.FinishParams{Ending: task.EndingBudget}
+	if report.RulingKind == coordinator.RulingConverged {
+		params.Ending, params.GoalBasis = task.EndingConverged, report.GoalBasis
+		params.Note, params.WrapUpObjection = report.Note, report.WrapUpObjection
+	}
+	record, err := h.Tasks.Finish(doneCtx, taskID, params)
 	switch {
 	case errors.Is(err, task.ErrStaleConvergence):
 		// 收敛之后任务被暂停、目标被调整或又有了待执行动作：本 run 按它的依据收敛了，任务
@@ -263,8 +268,10 @@ func (h *Handler) finishConvergedTask(doneCtx context.Context, taskLogger zerolo
 	case err != nil:
 		taskLogger.Warn().Err(err).Msg("task 完成迁移被拒（保持既有终态）")
 	default:
-		h.appendTaskStatus(doneCtx, taskLogger, p.ConversationID,
-			conversation.TaskStatusCompleted, "任务完成", h.completionFields(doneCtx, taskLogger, p.ConversationID, taskID, ending))
+		if record != nil {
+			h.appendTaskStatus(doneCtx, taskLogger, p.ConversationID,
+				conversation.TaskStatusCompleted, "任务完成", h.completionFields(doneCtx, taskLogger, p.ConversationID, record))
+		}
 
 		// 经验沉淀（仅自然收敛触发；被终止任务的过程性结论可能误导后续任务）：投递为持久化的队列
 		// 任务，停机或失败都会重试；投递失败只告警，不影响任务交付。
@@ -300,17 +307,6 @@ func (h *Handler) handOver(ctx context.Context, taskLogger zerolog.Logger, taskI
 	default:
 		taskLogger.Info().Str("new_agent_run_id", newID).Msg("收敛作废，已交接下一轮")
 	}
-}
-
-// completeTask 按停止原因落 completed（只有收敛与动作预算用尽走到这里，见 classifyRunExit），
-// 返回记下的结束原因：规划收敛以收敛依据为前置（依据失效返回 task.ErrStaleConvergence），规划者的
-// 说明记为结束说明；动作预算用尽则无条件完成——预算是硬上限，结束原因记为 budget，账上剩下的
-// 如实留在结算里。
-func (h *Handler) completeTask(ctx context.Context, taskID string, report coordinator.Ruling) (task.Ending, error) {
-	if report.RulingKind == coordinator.RulingConverged {
-		return task.EndingConverged, h.Tasks.CompleteConverged(ctx, taskID, report.GoalBasis, report.Note)
-	}
-	return task.EndingBudget, h.Tasks.CompleteOnBudget(ctx, taskID)
 }
 
 // sandboxHandedOver 报告 run 退出时，任务在沙盒里的进程与浏览器会话是否已归后继 run：任务
@@ -357,22 +353,22 @@ const distillTimeout = 5 * time.Minute
 // 写明到了哪个上限、改哪个配置，不写认知循环内部的停止原因（超时时它只看到 ctx 被取消）。
 func (h *Handler) finishTimedOutTask(ctx context.Context, taskLogger zerolog.Logger, p worker.Payload, taskID string) {
 	note := fmt.Sprintf("运行时长达到上限（%d 秒，配置项 runner.agent_run_timeout_seconds）", h.RunnerCfg.AgentRunTimeoutSeconds)
-	applied, err := h.Tasks.Abort(ctx, taskID, task.EndingTimeout, note)
+	record, err := h.Tasks.Finish(ctx, taskID, task.FinishParams{Ending: task.EndingTimeout, Note: note})
 	if err != nil {
 		taskLogger.Warn().Err(err).Msg("task 终止迁移被拒（保持既有终态）")
 		return
 	}
-	if !applied {
+	if record == nil {
 		return // 停止方或运行恢复器已先行写了终态及其时间线节点
 	}
 	h.appendTaskStatus(ctx, taskLogger, p.ConversationID,
 		conversation.TaskStatusAborted, "任务已中止",
-		h.completionFields(ctx, taskLogger, p.ConversationID, taskID, task.EndingTimeout))
+		h.completionFields(ctx, taskLogger, p.ConversationID, record))
 }
 
 // completionFields 汇总终态时间线节点的报告字段（completed/aborted 共用口径）。结束原因是任务行
 // 记下的那一个（task.ending），不是认知循环的停止原因：超时终止时循环看到的只是 ctx 被取消。
-func (h *Handler) completionFields(ctx context.Context, taskLogger zerolog.Logger, conversationID, taskID string, ending task.Ending) map[string]any {
+func (h *Handler) completionFields(ctx context.Context, taskLogger zerolog.Logger, conversationID string, record *task.EndingRecord) map[string]any {
 	// 轮数 = 一个智能体的一次运行一轮（dispatched 后的 reasoning 终态数），与时间线卡片同口径。
 	rounds := 0
 	if conversationID != "" {
@@ -382,19 +378,9 @@ func (h *Handler) completionFields(ctx context.Context, taskLogger zerolog.Logge
 			rounds = n
 		}
 	}
-	fields := map[string]any{
-		"rounds":   rounds,
-		"ending":   string(ending),
-		"findings": h.findingsCount(ctx, taskID),
-	}
-	// 结束时账上还剩几件没交代的事（完整清单见任务的结算）：停下来不等于做完了，时间线上要看得见。
-	if h.Graph != nil {
-		if st, err := h.Graph.Settlement(ctx, taskID); err != nil {
-			taskLogger.Warn().Err(err).Msg("结算失败（终态节点不带遗留数）")
-		} else {
-			fields["outstanding"] = st.Outstanding.Count()
-		}
-	}
+	fields := record.StatusFields()
+	fields["rounds"] = rounds
+	fields["findings"] = h.findingsCount(ctx, record.TaskID)
 	return fields
 }
 

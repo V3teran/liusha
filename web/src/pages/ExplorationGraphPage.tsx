@@ -121,6 +121,11 @@ export function ExplorationGraphPage() {
     () => (graph && selectedNodeId ? sourceHypothesisOf(graph, selectedNodeId) : undefined),
     [graph, selectedNodeId],
   )
+  // 反查只认直接引用，不沿推导边或多次更正的链条继续追溯。
+  const correctedFacts = useMemo(
+    () => selectedNodeId ? graph?.nodes.filter((n) => n.fact_corrected?.by_observation === selectedNodeId) : undefined,
+    [graph, selectedNodeId],
+  )
   // 被更正的事实：详情里给出更正它的那条
   const selectedCorrector = useMemo(
     () => (graph && selectedNodeId ? correctorOf(graph, selectedNodeId) : undefined),
@@ -183,6 +188,7 @@ export function ExplorationGraphPage() {
             corroborationCount={corroborationCounts.get(selectedNode.id) ?? 0}
             sourceHypothesis={selectedSourceHypothesis}
             corrector={selectedCorrector}
+            correctedFacts={correctedFacts}
             direction={selectedDirection}
             leadStatus={selectedLeadStatus}
             onSelectNode={selectNode}

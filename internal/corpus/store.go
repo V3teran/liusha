@@ -462,11 +462,17 @@ func (s *Store) merge(ctx context.Context, keep Entry, absorbed []Entry, f field
 	// 两条都采用过时，已了结的结局盖过还没了结的。
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO corpus_adoption (entry_id, action_id, task_id, outcome, created_at, settled_at)
-		SELECT $1, action_id, task_id, outcome, min(created_at), max(settled_at) FROM corpus_adoption
-		WHERE entry_id::text = ANY($2) GROUP BY action_id, task_id, outcome
+		SELECT DISTINCT ON (action_id) $1, action_id, task_id, outcome,
+			min(created_at) OVER (PARTITION BY action_id), settled_at
+		FROM corpus_adoption WHERE entry_id::text = ANY($2)
+		ORDER BY action_id, settled_at DESC NULLS LAST, entry_id
 		ON CONFLICT (entry_id, action_id) DO UPDATE SET outcome = EXCLUDED.outcome, settled_at = EXCLUDED.settled_at
 		WHERE corpus_adoption.outcome = 'unresolved' AND EXCLUDED.outcome <> 'unresolved'`, keep.ID, absorbedIDs); err != nil {
 		return fmt.Errorf("转移采用回执: %w", err)
+	}
+	// 先有目标回执再转移引用。只换归属，原编号、引用时间和原文都不随合并改写。
+	if _, err := tx.Exec(ctx, `UPDATE corpus_citation SET entry_id = $1 WHERE entry_id = ANY($2::uuid[])`, keep.ID, absorbedIDs); err != nil {
+		return fmt.Errorf("转移原始引用: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM corpus WHERE id::text = ANY($1)`, absorbedIDs); err != nil {
 		return fmt.Errorf("删除被合并的条目: %w", err)

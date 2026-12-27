@@ -3,7 +3,6 @@ package planner
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/V3teran/liusha/internal/closingreview"
 	"github.com/V3teran/liusha/internal/explorationgraph"
@@ -99,12 +98,12 @@ func (l *reviewLedger) attach(outcome *PlanOutcome) {
 	}
 }
 
-// wrapUpObjection 是复核方看过回应仍不同意收尾的异议（没有时为空）。
-func (l *reviewLedger) wrapUpObjection() string {
+// wrapUpObjection 是收尾本身的复核结论。未复核返回 nil，明确同意才是空串。
+func (l *reviewLedger) wrapUpObjection() *string {
 	if v := l.verdicts[l.basis.ObjectiveID]; v.final {
-		return v.objection
+		return &v.objection
 	}
-	return ""
+	return nil
 }
 
 // settle 按一次落了图的修订结清结论：关闭了的（结论已随关闭落图）、被推进了的（认领了线索、方向
@@ -241,14 +240,4 @@ func (a *Agent) reviewStatements(ctx context.Context) (map[string]string, error)
 		statements[d.ID] = d.Goal()
 	}
 	return statements, nil
-}
-
-// convergenceNote 是规划者对一次收敛的说明，成为任务的结束说明：收尾的理由，复核方看过回应仍
-// 不同意时连同它的异议。
-func convergenceNote(reasoning, objection string) string {
-	note := strings.TrimSpace(reasoning)
-	if objection != "" {
-		note += "（监察者不同意收尾：" + objection + "）"
-	}
-	return note
 }

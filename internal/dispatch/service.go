@@ -565,22 +565,21 @@ func (s *Service) ResumeTask(ctx context.Context, taskID string) error {
 }
 
 // StopTask 按 taskID 停止（任务页与对话页的「停止」同此入口），两件事一体：
-//  1. task 置 aborted（DB 终态，幂等/守卫见 task.Store.Abort）；
+//  1. task 置 aborted（DB 终态，幂等/守卫见 task.Store.Finish）；
 //  2. 真正完成迁移时，关联会话时间线落 aborted 节点（用户可见的停止边界；重复停止不重复落）。
 //
 // 运行中的循环由任务行观察停摆（≤一个控制轮询周期）——行状态与 API 响应同事务生效，
 // 没有事件投递失败的停摆缺口。
-func (s *Service) StopTask(ctx context.Context, taskID string) error {
-	applied, err := s.Tasks.Abort(ctx, taskID, task.EndingStopped, "")
-	if err != nil || !applied {
-		return err
+func (s *Service) StopTask(ctx context.Context, taskID string) (string, error) {
+	record, err := s.Tasks.Finish(ctx, taskID, task.FinishParams{Ending: task.EndingStopped})
+	if err != nil || record == nil {
+		return "", err
 	}
 	if convID, err := s.Conversations.ResolveConversationByTask(ctx, taskID); err == nil && convID != "" {
-		s.appendTaskStatus(ctx, convID, conversation.TaskStatusAborted, "任务已停止",
-			map[string]any{"ending": string(task.EndingStopped)})
+		s.appendTaskStatus(ctx, convID, conversation.TaskStatusAborted, "任务已停止", record.StatusFields())
 	}
 	s.notify(ctx, taskID, taskwake.Event{Kind: taskwake.KindControl})
-	return nil
+	return record.ID, nil
 }
 
 // DeleteConversation 满足 httpapi.ConversationDeleter：删会话+消息，但关联 task 仍在跑时拒删。

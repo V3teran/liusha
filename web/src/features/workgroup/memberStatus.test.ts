@@ -39,6 +39,10 @@ describe('agentsAtWork', () => {
   const result = (seq: number, agent: string, round: string, call_id: string): Message =>
     ({ ...base, seq, role: 'assistant', kind: 'event', metadata: { kind: 'tool_result', agent_name: agent, round_id: round, tool_name: 'graph_read', call_id } }) as Message
 
+  it('有终稿后，缺失的调用结果或迟到的调用通知都不能让成员重新变成工作中', () => {
+    expect([...agentsAtWork([call(1, 'planner', 'r1'), done(2, 'planner', 'r1'), call(3, 'planner', 'r1')], [])]).toEqual([])
+  })
+
   it('在途工作 = 没出终稿的轮 + 执行中的工具调用 + 正在输出的那一道；出了终稿的不算', () => {
     const messages = [
       step(1, 'planner', 'r1'), done(2, 'planner', 'r1'), // 这一轮已经出终稿

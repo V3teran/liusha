@@ -12,12 +12,11 @@ import {
   authorOf,
   buildThreadRows,
   filterByAgent,
-  inFlightToolCalls,
   pairToolResults,
-  placeRounds,
+  isSuspended,
   type ThreadView,
 } from './threadRows'
-import { classifyMessage, isRespondRound } from './messageKind'
+import { classifyMessage, isRespondRound, messageCategory } from './messageKind'
 import { anchorSeq, authorLabel, isMessageAnchor, linkCitations } from './citations'
 import { useTypewriter } from '@/hooks/useTypewriter'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
@@ -113,8 +112,7 @@ export function TimelineThread({
 
   // 派生值 memo 化：每来一条消息（运行中的任务一步一条）本组件都会重渲染——
   // 全量消息推导（行整理/在途工具/结果配对）不缓存的话每次 O(N) 重算。
-  const rows = useMemo(() => buildThreadRows(messages, ROW_DEPS), [messages])
-  const runningTools = useMemo(() => (active ? inFlightToolCalls(messages) : undefined), [active, messages])
+  const rows = useMemo(() => buildThreadRows(messages, ROW_DEPS, !!active), [messages, active])
   const toolPairs = useMemo(() => pairToolResults(messages), [messages])
   const activity = useMemo(() => {
     const items = agentActivity(rows, liveOrder.map(laneAuthor))
@@ -128,10 +126,13 @@ export function TimelineThread({
   }, [rows, liveOrder, agents, names])
   const bySeq = useMemo(() => new Map(messages.map((msg) => [msg.seq, msg])), [messages])
   // 助手标注的出处只认本会话里还找得到的消息；找不到的标注原样留着，不编一个出处
-  const citationAuthor = useCallback(
-    (seq: number) => (bySeq.has(seq) ? authorLabel(bySeq.get(seq)!, names, username) : undefined),
-    [bySeq, names, username],
-  )
+  const citationLabel = useCallback((seq: number) => {
+    const msg = bySeq.get(seq)
+    if (!msg) return undefined
+    const name = authorLabel(msg, names, username)
+    const tag = classifyMessage(msg)
+    return tag === 'reasoning' || tag === 'finding' ? `${name} · ${messageCategory(msg)}` : name
+  }, [bySeq, names, username])
 
   const topics = useMemo(() => topicIndex(messages), [messages])
   const [topicSeq, setTopicSeq] = useState<number | null>(null)
@@ -152,20 +153,14 @@ export function TimelineThread({
     return agents.filter((name) => present.has(name))
   }, [agents, activity])
 
-  // 按消息流排的行。任务在跑时，终稿还没到的轮是正在做的事，排在最后（见 pending）；任务结束后
-  // 它们再也等不到终稿，回到自己发生的位置
-  const settled = useMemo(() => {
-    const visible = filterByAgent(rows, selected, view)
-    return active ? visible.filter((r) => r.kind !== 'round') : placeRounds(visible)
-  }, [rows, selected, active, view])
-  // 在途的轮一轮一张卡，按首个过程事件的先后；流式思考道跟在它们后面
+  // 只把当前仍在途的轮放到播报区外，历史轮留在原来的位置。两者共用同一份筛选结果。
+  const visible = useMemo(() => filterByAgent(rows, selected, view), [rows, selected, view])
+  const settled = useMemo(() => visible.filter((r) => r.kind !== 'round'), [visible])
   const pending = useMemo(() => {
     const cards: PendingCard[] = []
-    if (view === 'conclusions') return cards
-    for (const r of active && view !== 'discussion' ? rows : []) {
-      if (r.kind === 'round' && (selected.length === 0 || selected.includes(r.agent))) {
-        cards.push({ kind: 'round', key: r.key, agent: r.agent, process: r.process })
-      }
+    if (view === 'results') return cards
+    for (const r of visible) {
+      if (r.kind === 'round') cards.push(r)
     }
     for (const lane of liveOrder) {
       const agent = laneAuthor(lane)
@@ -174,7 +169,7 @@ export function TimelineThread({
       if (selected.length === 0 || selected.includes(agent)) cards.push({ kind: 'stream', agent, lane })
     }
     return cards
-  }, [rows, liveOrder, selected, active, view])
+  }, [visible, liveOrder, selected, view])
   const activityCount = settled.filter((r) => r.kind !== 'divider').length + pending.length
 
   const showAwaiting = awaitingReply && (view === 'all' || view === 'discussion')
@@ -253,11 +248,11 @@ export function TimelineThread({
     if (nearBottom()) stickToBottom()
   }, [nearBottom, stickToBottom])
 
-  // 没有终稿的一轮：在途（任务在跑）或没等到结论就结束了（任务已结束）。身份行写明它走到哪了
-  const renderRound = (key: string, agent: string, process: Message[]) => (
+  const renderRound = (key: string, agent: string, process: Message[], live: boolean) => (
     <AgentCard key={key} agentName={agent}>
-      <RoundHeader agentName={agent} displayName={names.get(agent)} phase={active ? 'live' : 'unconcluded'} />
-      <RoundSteps process={process} expansion={expansion} runningSeqs={runningTools} pairs={toolPairs} ended={!active} />
+      <RoundHeader agentName={agent} displayName={names.get(agent)} phase={live ? 'live' : 'unconcluded'}
+        suspended={isSuspended(process)} />
+      <RoundSteps process={process} expansion={expansion} runningSeqs={live ? toolPairs.running : undefined} pairs={toolPairs} />
     </AgentCard>
   )
 
@@ -282,7 +277,7 @@ export function TimelineThread({
             <p className="py-4 text-center text-sm text-text-secondary">当前视图暂无消息</p>
           )}
           {settled.map((r) => {
-            if (r.kind === 'round') return renderRound(r.key, r.agent, r.process)
+            if (r.kind === 'history') return renderRound(r.key, r.agent, r.process, false)
             if (r.kind === 'divider') {
               return (
                 <div key={r.key} className="ml-10 my-2 flex items-center gap-3 text-xs text-text-secondary">
@@ -405,7 +400,7 @@ export function TimelineThread({
                           />
                         )}
                         <Markdown
-                          content={linkCitations(r.msg.content, citationAuthor)}
+                          content={linkCitations(r.msg.content, citationLabel)}
                           className="text-text"
                           onFollow={(href) => { if (isMessageAnchor(href)) jumpTo(anchorSeq(href)) }}
                         />
@@ -426,20 +421,22 @@ export function TimelineThread({
                           {topicButton(r.msg.seq)}<ReplyButton msg={r.msg} />
                         </>}
                         round={r.round}
+                        outputCheck={r.msg.metadata?.output_check}
+                        suspended={r.msg.metadata?.suspended}
                         inTokens={r.msg.metadata?.in_tokens}
                         outTokens={r.msg.metadata?.out_tokens}
                         latencyMs={r.msg.metadata?.latency_ms}
                       />
                       <RoundSteps
-                        process={view === 'conclusions' ? [] : r.process ?? []}
+                        process={r.process ?? []}
+                        compact={view === 'work'}
                         expansion={expansion}
-                        runningSeqs={runningTools}
                         pairs={toolPairs}
-                        ended={!active}
                         conclusion={
                           <RoundConclusion
                             text={r.msg.metadata?.text || r.msg.content}
-                            thinking={view === 'conclusions' ? undefined : r.msg.metadata?.thinking}
+                            thinking={r.msg.metadata?.thinking}
+                            suspended={r.msg.metadata?.suspended}
                             foldKey={`msg-${r.msg.seq}`}
                             expansion={expansion}
                           />
@@ -472,7 +469,7 @@ export function TimelineThread({
             它们在播报区之外，逐字增量不会被播报，读屏按需浏览即可。 */}
         {pending.map((c) =>
           c.kind === 'round' ? (
-            renderRound(c.key, c.agent, c.process)
+            renderRound(c.key, c.agent, c.process, true)
           ) : (
             <div key={`live-${c.lane}`} data-live-node>
               <LiveLaneCard lane={c.lane} agentName={c.agent} displayName={names.get(c.agent)} onGrow={followLive} />

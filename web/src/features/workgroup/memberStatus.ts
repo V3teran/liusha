@@ -1,7 +1,7 @@
 import type { Message } from '@/api/types'
 import { laneAuthor } from '@/stores/conversation'
 import { dayKey, dayLabel } from '@/lib/format'
-import { buildThreadRows, inFlightToolCalls } from '@/features/conversation/threadRows'
+import { buildThreadRows } from '@/features/conversation/threadRows'
 
 /**
  * 成员状态是软件状态，不是在线状态：不说「在线 / 离线」，也不凭最后一条消息里写着「正在工作」
@@ -53,10 +53,6 @@ export function agentsAtWork(messages: Message[], live: readonly string[]): Set<
   const atWork = new Set<string>()
   for (const row of buildThreadRows(messages, { dayKey, dayLabel })) {
     if (row.kind === 'round') atWork.add(row.agent)
-  }
-  const running = inFlightToolCalls(messages)
-  for (const m of messages) {
-    if (running.has(m.seq)) atWork.add(m.metadata?.agent_name ?? '')
   }
   for (const key of live) atWork.add(laneAuthor(key))
   return atWork

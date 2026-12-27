@@ -152,23 +152,8 @@ func getTaskSettlementHandler(tasks TaskReader, graph ExplorationGraphAPI) gin.H
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		c.JSON(http.StatusOK, settlementJSON(st))
+		c.JSON(http.StatusOK, st.WithEmptyLists())
 	}
-}
-
-// settlementJSON 把结算序列化成 wire 形状：空清单给空数组而不是 null，前端不必判空。
-func settlementJSON(st explorationgraph.Settlement) explorationgraph.Settlement {
-	for _, list := range []*[]explorationgraph.SettlementItem{
-		&st.Outstanding.Leads, &st.Outstanding.Directions, &st.Outstanding.Hypotheses, &st.Outstanding.Actions,
-	} {
-		if *list == nil {
-			*list = []explorationgraph.SettlementItem{}
-		}
-	}
-	if st.Disputed == nil {
-		st.Disputed = []explorationgraph.SettlementItem{}
-	}
-	return st
 }
 
 // getTaskVerificationsHandler 处理 GET /tasks/:id/exploration/verifications?limit=：任务的验证

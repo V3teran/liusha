@@ -1,5 +1,6 @@
 import { CheckCircle2, XCircle, Rocket, Square, PauseCircle, PlayCircle, type LucideIcon } from 'lucide-react'
 import type { TimelineEventMeta } from '@/api/types'
+import { EndingHistory } from '@/features/tasks/EndingHistory'
 import { endingLabel } from '@/lib/taskEnding'
 
 interface TaskStatusCardProps {
@@ -43,13 +44,28 @@ const ENDINGS_WITHOUT_LABEL = new Set(['stopped', 'failed', 'retries'])
 
 // 报告字段行：completed/aborted 携轮数、发现数、结束原因与遗留数，failed 携 reason。
 // 不认识的结束原因原样展示，宁多一字不瞒一况。遗留是结束时还没交代的事——
-// 停下来不等于做完了，「任务完成」后面要看得见还剩几件（清单在任务详情的结算里）。
+// 停下来不等于做完了，「任务完成」后面要看得见还剩几件（清单见当次结束记录）。
 function reportFields(md: TimelineEventMeta): string[] {
   const parts: string[] = []
   if (md.rounds && md.rounds > 0) parts.push(`${md.rounds} 轮`)
   if (md.findings !== undefined && md.findings > 0) parts.push(`${md.findings} 个发现`)
   if (md.ending && !ENDINGS_WITHOUT_LABEL.has(md.ending)) parts.push(endingLabel(md.ending))
-  if (md.outstanding && md.outstanding > 0) parts.push(`遗留 ${md.outstanding} 件`)
+  if (['completed', 'aborted', 'failed'].includes(md.status)) {
+    const remaining = md.outstanding
+    parts.push(remaining == null || !Number.isInteger(remaining) || remaining < 0
+      ? '未结事项未记录' : remaining === 0 ? '无未结事项' : `遗留 ${remaining} 件`)
+    const count = md.disputed_count
+    const hasCount = count != null && Number.isInteger(count) && count >= 0
+    if (hasCount) {
+      parts.push(count ? `${count} 项关闭有异议` : '无关闭异议')
+    } else {
+      parts.push(md.wrap_up_objection == null ? '异议情况未记录' : '关闭异议未记录')
+    }
+    if (md.ending === 'converged') {
+      if (md.wrap_up_objection) parts.push('监察者不同意收尾')
+      else if (hasCount && md.wrap_up_objection == null) parts.push('收尾意见未记录')
+    }
+  }
   if (md.reason) parts.push(md.reason)
   return parts
 }
@@ -73,14 +89,17 @@ export function TaskStatusCard({ md }: TaskStatusCardProps) {
           {shape.label}
         </span>
         {fields.length > 0 && (
-          <span className="text-text-secondary">
+          <span className="inline-flex min-w-0 flex-wrap wrap-anywhere text-text-secondary">
             {fields.map((p, i) => (
               <span key={i}>
                 {i > 0 && ' · '}
-                {p}
+                <span>{p}</span>
               </span>
             ))}
           </span>
+        )}
+        {md.task_id && md.ending_id && (
+          <EndingHistory key={md.ending_id} taskId={md.task_id} endingId={md.ending_id} />
         )}
       </div>
     </div>

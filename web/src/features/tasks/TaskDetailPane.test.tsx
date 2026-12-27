@@ -6,6 +6,8 @@ import { TaskDetailPane } from './TaskDetailPane'
 import type { TaskSummary, TaskUsage } from '@/api/types'
 import { adjustTaskGoal, assignTaskAction, getTaskRun, getTaskUsage } from '@/api/tasks'
 import { listLogProcesses } from '@/api/logs'
+import { getTaskGraph, type GraphNode } from '@/api/explorationgraph'
+import { fullTime } from '@/lib/format'
 
 vi.mock('@/api/tasks', () => ({
   controlTask: vi.fn(),
@@ -18,6 +20,7 @@ vi.mock('@/api/tasks', () => ({
 vi.mock('@/api/logs', () => ({ listLogProcesses: vi.fn() }))
 
 vi.mock('@/api/explorationgraph', () => ({
+  getTaskGraph: vi.fn(),
   getTaskSettlement: vi.fn(async () => ({
     results: 1,
     closed_leads: { moot: 2 },
@@ -86,6 +89,7 @@ function makeTask(overrides: Partial<TaskSummary> = {}): TaskSummary {
 
 describe('TaskDetailPane', () => {
   beforeEach(() => {
+    vi.mocked(getTaskGraph).mockReset()
     vi.mocked(getTaskUsage).mockResolvedValue(usageOf())
     vi.mocked(getTaskRun).mockReset().mockResolvedValue(null)
     vi.mocked(listLogProcesses).mockResolvedValue({ processes: [] })
@@ -179,6 +183,45 @@ describe('TaskDetailPane', () => {
     vi.mocked(getTaskUsage).mockResolvedValue(usageOf({ elapsed_ms: 65000 }))
     renderPane(makeTask())
     expect(await screen.findByText('1分05秒')).toBeTruthy()
+  })
+
+  it('展开才取图：只列明确更正，按更正时刻倒序列原文、理由与直接依据', async () => {
+    const fact = (id: string, statement: string, by: string, at: string): GraphNode => ({
+      id, task_id: 't-1', kind: 'observation', source_type: 'executor', content: { statement },
+      created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+      fact_corrected: { by_observation: by, reason: `${id} 的理由`, at },
+    })
+    const first = fact('a', '第一版', 'b', '2026-01-02T08:00:00+08:00')
+    const last = fact('b', '第二版', 'missing', '2026-01-02T01:00:00Z')
+    const other = { ...first, id: 'c', fact_corrected: undefined, content: { premise_overturned: '第一版' } }
+    vi.mocked(getTaskGraph).mockResolvedValueOnce({ nodes: [first, last, other], edges: [] })
+    renderPane(makeTask({ conversation_id: '' }))
+    const section = within(screen.getByRole('region', { name: '事实更正' }))
+    expect(getTaskGraph).not.toHaveBeenCalled()
+    fireEvent.click(section.getByRole('button', { name: '查看事实更正' }))
+    expect(section.getByRole('status')).toHaveTextContent('加载中')
+    const rows = await section.findAllByRole('listitem')
+    expect(getTaskGraph).toHaveBeenCalledWith('t-1')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent('原文：第二版')
+    expect(rows[0]).toHaveTextContent(`更正记录时间：${fullTime('2026-01-02T01:00:00Z')}`)
+    expect(rows[0]).toHaveTextContent('b 的理由')
+    expect(rows[0]).toHaveTextContent('更正依据：missing（当前不可用）')
+    expect(within(rows[0]).getAllByRole('link')).toHaveLength(1)
+    expect(within(rows[1]).getByRole('link', { name: '原文：第一版' })).toHaveAttribute('href', '/exploration-graph?task=t-1&selected=a')
+    expect(within(rows[1]).getByRole('link', { name: '更正依据：第二版' })).toHaveAttribute('href', '/exploration-graph?task=t-1&selected=b')
+    fireEvent.click(section.getByRole('button', { name: '收起事实更正' }))
+    expect(section.queryByRole('list')).toBeNull()
+  })
+
+  it('更正清单读取失败可单独重试，没有更正时明确显示空态', async () => {
+    vi.mocked(getTaskGraph).mockRejectedValueOnce(new Error('读取图失败')).mockResolvedValueOnce({ nodes: [], edges: [] })
+    renderPane(makeTask({ status: 'completed' }))
+    fireEvent.click(screen.getByRole('button', { name: '查看事实更正' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('读取图失败')
+    expect(screen.queryByText('暂无事实更正')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('暂无事实更正')).toBeTruthy()
   })
 
   it('对话已删除的任务仍可看探索图，只是没有对话入口', () => {

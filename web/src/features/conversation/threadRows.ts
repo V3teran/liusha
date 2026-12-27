@@ -5,14 +5,15 @@ import { classifyMessage, isRespondRound, isRoundProcess } from './messageKind'
 // threadRows：把有序消息流整理成可渲染的「行」——TimelineThread（活动时间轴）消费这份整理结果，
 // 整理逻辑与渲染解耦，便于独立测试。
 //
-// 行有三种：
+// 行有四种：
 //   - divider：按天插入的日期分隔；
 //   - msg：user / assistant / reasoning / task_status 各自一行。reasoning 是一个 agent 一轮的终稿，
 //     这一轮的过程（每一步的思考 step 与它调起的工具 tool-call / tool-result）归在它名下（process）：
 //     一张卡里一步一步往下——想了什么、为此调了哪些工具——最后才是结论（按步分组见 groupSteps）；
 //     被点名之后的回应轮（带 reply_to）也是 reasoning，只是不编入轮号——轮号数的是任务自指令以来
 //     的工作，回应是群里的答问；
-//   - round：终稿还没到的轮，只有过程——在途，或被中断后再没有终稿。排在全部 msg 行之后。
+//   - round：还在等终稿的轮，排在全部 msg 行之后；
+//   - history：已被中断或挂起、只有过程的历史轮，留在首个过程事件的位置。
 //
 // 过程事件怎样找到自己那一轮：
 //   - 带轮次标识（round_id）：与终稿的标识相同，精确归组。同一 agent 会并行跑多轮（执行者的几个
@@ -22,11 +23,13 @@ import { classifyMessage, isRespondRound, isRoundProcess } from './messageKind'
 // reasoning 行带 round（本次用户指令内的推理轮号，公开讨论和明确的只读问答都不打断轮次——一次指令=一个计数周期）。
 
 export type RoundRow = { kind: 'round'; key: string; agent: string; process: Message[] }
+type HistoricalRound = Omit<RoundRow, 'kind'> & { kind: 'history' }
 
 export type ThreadRow =
   | { kind: 'divider'; key: string; label: string }
   | { kind: 'msg'; key: number; msg: Message; round?: number; process?: Message[] }
   | RoundRow
+  | HistoricalRound
 
 // dayKey/dayLabel 由调用方注入（避免 lib 循环依赖 format 的时间格式细节耦合到此纯逻辑）。
 export interface ThreadRowDeps {
@@ -34,13 +37,28 @@ export interface ThreadRowDeps {
   dayLabel: (iso: string) => string
 }
 
-export function buildThreadRows(messages: Message[], deps: ThreadRowDeps): ThreadRow[] {
-  const out: ThreadRow[] = []
-  let lastDay = ''
+const TERMINAL = new Set(['completed', 'aborted', 'failed'])
+
+// 暂停、结束之前的工作不能因为任务继续而重新变成在途。带标识的迟到终稿仍能领走自己的过程；
+// 旧记录没有标识，只能在同一段工作内按成员配对。
+function endsWork(m: Message): boolean {
+  const md = m.metadata
+  return md?.kind === 'task_status' && (md.status === 'paused' || TERMINAL.has(md.status))
+}
+
+export function buildThreadRows(messages: Message[], deps: ThreadRowDeps, active = true): ThreadRow[] {
+  const settled = new Map<number, ThreadRow>()
   let round = 0
+  let boundary = 0
+  const legacyKey = (m: Message) => `agent:${boundary}:${m.metadata?.agent_name ?? ''}`
   // 等终稿来领的过程事件
   const waiting = new Map<string, Message[]>()
-  const collect = (key: string, m: Message) => waiting.set(key, [...(waiting.get(key) ?? []), m])
+  const finished = new Map<string, Extract<ThreadRow, { kind: 'msg' }>>()
+  const collect = (key: string, m: Message) => {
+    const process = waiting.get(key)
+    if (process) process.push(m)
+    else waiting.set(key, [m])
+  }
   const take = (key: string): Message[] => {
     const got = waiting.get(key) ?? []
     waiting.delete(key)
@@ -50,19 +68,19 @@ export function buildThreadRows(messages: Message[], deps: ThreadRowDeps): Threa
   for (const m of messages) {
     const tag = classifyMessage(m)
     if (isRoundProcess(tag)) {
-      collect(m.metadata?.round_id || 'agent:' + (m.metadata?.agent_name ?? ''), m)
+      // 显式轮号优先于到达顺序：终稿之后才补写的过程仍属于那张卡。
+      const roundId = m.metadata?.round_id
+      const owner = roundId && finished.get(roundId)
+      if (owner) (owner.process ??= []).push(m)
+      else collect(roundId || legacyKey(m), m)
       continue
     }
+    if (endsWork(m)) boundary = m.seq
     // 重置轮号的只有正式指令。自动识别的消息照判出来的结论算：被判成提问的不打断工作记录的轮次
     // （与卡片上标的「提问」一致）；没有结论的旧消息按用途算，问助手的不算。
     if (tag === 'user' && (m.metadata?.intent
       ? m.metadata.intent === 'action'
       : !m.metadata?.ask_only && !m.metadata?.mentions?.includes('assistant'))) round = 0
-    const day = deps.dayKey(m.created_at)
-    if (day && day !== lastDay) {
-      out.push({ kind: 'divider', key: 'day-' + day, label: deps.dayLabel(m.created_at) })
-      lastDay = day
-    }
     let roundNo: number | undefined
     let process: Message[] | undefined
     if (tag === 'reasoning') {
@@ -71,36 +89,39 @@ export function buildThreadRows(messages: Message[], deps: ThreadRowDeps): Threa
         roundNo = round
       }
       // 终稿先领走不带标识、一直等它的那些，再领走与自己同一轮的
-      const own = [...take('agent:' + (m.metadata?.agent_name ?? '')), ...take(m.metadata?.round_id ?? '')]
+      const own = [...take(legacyKey(m)), ...take(m.metadata?.round_id ?? '')]
       if (own.length) process = own.sort((a, b) => a.seq - b.seq)
     }
-    out.push(process ? { kind: 'msg', key: m.seq, msg: m, round: roundNo, process } : { kind: 'msg', key: m.seq, msg: m, round: roundNo })
+    const row = { kind: 'msg' as const, key: m.seq, msg: m, round: roundNo, process }
+    settled.set(m.seq, row)
+    if (tag === 'reasoning' && m.metadata?.round_id) finished.set(m.metadata.round_id, row)
   }
 
-  // 没有终稿来领的轮：按首个事件的出现顺序排在最后
-  const open = [...waiting.values()].sort((a, b) => a[0].seq - b[0].seq)
-  for (const process of open) {
-    out.push({ kind: 'round', key: roundKey(process), agent: process[0].metadata?.agent_name ?? '', process })
+  // 按首个过程事件归位，再插日期分隔，避免跨天的历史轮挂到次日。Map 的插入顺序就是各轮首现顺序。
+  const pending: RoundRow[] = []
+  for (const process of waiting.values()) {
+    const first = process[0]
+    const row = { key: roundKey(process), agent: first.metadata?.agent_name ?? '', process }
+    if (active && first.seq > boundary && !isSuspended(process)) pending.push({ kind: 'round', ...row })
+    else settled.set(first.seq, { kind: 'history', ...row })
   }
-  return out
+  const out: ThreadRow[] = []
+  let lastDay = ''
+  for (const m of messages) {
+    const row = settled.get(m.seq)
+    if (!row) continue
+    const day = deps.dayKey(m.created_at)
+    if (day && day !== lastDay) {
+      out.push({ kind: 'divider', key: 'day-' + day, label: deps.dayLabel(m.created_at) })
+      lastDay = day
+    }
+    out.push(row)
+  }
+  return out.concat(pending)
 }
 
-/**
- * 把终稿没到的轮（buildThreadRows 排在最后）挪回它们发生的位置：排在首个过程事件之后出现的第一条
- * 行之前。任务结束之后用——那时它们再也等不到终稿，不是「正在做的事」，排在最后会落到「任务完成」
- * 之后。
- */
-export function placeRounds(rows: ThreadRow[]): ThreadRow[] {
-  const rounds = rows.filter((r): r is RoundRow => r.kind === 'round')
-  if (rounds.length === 0) return rows
-  const out: ThreadRow[] = rows.filter((r) => r.kind !== 'round')
-  for (const round of rounds) {
-    const first = round.process[0]?.seq ?? 0
-    const at = out.findIndex((r) => r.kind === 'msg' && r.msg.seq > first)
-    if (at < 0) out.push(round)
-    else out.splice(at, 0, round)
-  }
-  return out
+export function isSuspended(process: Message[]): boolean {
+  return process.some((m) => m.metadata?.kind === 'tool_result' && m.metadata.suspended === true)
 }
 
 /** 一轮的标识：取自这一轮的过程事件本身，这一轮从「在途」变成「已出终稿」时不变——卡与展开状态跟着它走。 */
@@ -162,25 +183,22 @@ export function isSkeleton(row: ThreadRow): boolean {
     tag === 'task-status' || tag === 'steering' || tag === 'approval'
 }
 
-export type ThreadView = 'all' | 'discussion' | 'work' | 'conclusions'
+export type ThreadView = 'all' | 'discussion' | 'work' | 'results'
 
-// 先归轮、再筛选，切换视图不影响步骤归属或轮号。结论视图只呈现终稿、发现与任务结局。
-// 被点名之后的回应轮是群里的答问：归讨论视图，不算工作、不算结论。
+// 先归轮、再筛选，切换视图不影响步骤归属或轮号。工作轮记录过程和产出，不冒充正式结果。
+// 被点名之后的回应轮是群里的答问，只归讨论。
 // 系统的提示哪个视图都留着：它是程序对某件事的交代（没能回答、没能写入、没人回应），切到哪个视图都该看得到。
 function inView(row: Exclude<ThreadRow, { kind: 'divider' }>, view: ThreadView): boolean {
   if (view === 'all') return true
-  if (row.kind === 'round') return view === 'work'
+  if (row.kind !== 'msg') return view === 'work'
   const tag = classifyMessage(row.msg)
   if (tag === 'notice') return true
+  if (view === 'results') return tag === 'finding' || (tag === 'task-status' && TERMINAL.has(row.msg.metadata!.status))
   const respond = isRespondRound(row.msg)
-  if (view === 'conclusions') {
-    return (tag === 'reasoning' && !respond) || tag === 'finding' ||
-      (tag === 'task-status' && ['completed', 'failed', 'aborted'].includes(row.msg.metadata?.status ?? ''))
-  }
   if (view === 'discussion') {
     return tag === 'discussion' || tag === 'speech' || respond || tag === 'user' || tag === 'assistant' || tag === 'announcement'
   }
-  return (tag === 'reasoning' && !respond) || tag === 'finding' || tag === 'approval' || tag === 'task-status' || tag === 'steering'
+  return (tag === 'reasoning' && !respond) || tag === 'approval' || tag === 'task-status' || tag === 'steering'
 }
 
 /** 在当前视图内按智能体多选（保留骨架），移除后面再没有可见内容的日期分隔。 */
@@ -190,7 +208,7 @@ export function filterByAgent(rows: ThreadRow[], agents: readonly string[], view
   const visible = rows.map((r) => {
     if (r.kind === 'divider') return true
     if (!inView(r, view)) return false
-    return !selected.size || isSkeleton(r) || selected.has(r.kind === 'round' ? r.agent : authorOf(r.msg))
+    return !selected.size || isSkeleton(r) || selected.has(r.kind === 'msg' ? authorOf(r.msg) : r.agent)
   })
   let contentFollows = false
   for (let i = rows.length - 1; i >= 0; i--) {
@@ -229,7 +247,7 @@ export function agentActivity(rows: ThreadRow[], live: readonly string[] = []): 
   }
   for (const r of rows) {
     if (r.kind === 'divider') continue
-    const name = r.kind === 'round' ? r.agent : authorOf(r.msg)
+    const name = r.kind === 'msg' ? authorOf(r.msg) : r.agent
     if (!name) continue
     const a = activityOf(name)
     a.count += 1
@@ -246,24 +264,24 @@ function knownRank(name: string): number {
   return i === -1 ? KNOWN_AGENTS.length : i
 }
 
-// 配对核心（单一事实源，inFlightToolCalls 与 pairToolResults 共用——两套
-// 配对实现会漂移，后端的双路径分裂就是这么来的）：
-//   - call_id 配对：同一 (call_id) 的 call/result 精确匹配——并发同名工具
+// 调用与结果只配对一次，剩余调用只在其所属轮仍在途时显示为执行中。
+//   - call_id 配对：按成员、轮、工具和调用编号精确匹配——并发同名工具
 //     乱序完成（call1 call2 result2 result1）时 FIFO 会把 result2 配给 call1；
-//   - FIFO 兜底：无 call_id 的历史事件按同 (agent, tool) 队列消耗；
+//   - FIFO 兜底：无调用编号的历史事件只在同一轮或工作段内按成员和工具配对；
 //   - 带 call_id 但对不上号的 result 视为孤儿（其 call 事件已丢，FIFO 会
 //     错拿别人的 call）。
-interface PairingState {
+export interface ToolPairs {
   matched: Map<number, Message> // call Seq → result 消息
   matchedResultSeqs: Set<number> // 已配对的 result Seq
   orphanResults: Message[] // 配不上 call 的孤立结果
   running: Set<number> // 已见 call 未见 result（执行中/悬挂）
 }
 
-function pairCallsAndResults(messages: Message[]): PairingState {
+export function pairToolResults(messages: Message[]): ToolPairs {
   const fifo = new Map<string, number[]>()
   const byCallId = new Map<string, number>()
-  const state: PairingState = {
+  let boundary = 0
+  const state: ToolPairs = {
     matched: new Map(),
     matchedResultSeqs: new Set(),
     orphanResults: [],
@@ -271,10 +289,16 @@ function pairCallsAndResults(messages: Message[]): PairingState {
   }
   for (const m of messages) {
     const ev = m.metadata
+    if (endsWork(m)) {
+      state.running.clear()
+      fifo.clear()
+      boundary = m.seq
+    }
     if (!ev?.tool_name) continue
-    const k = `${ev.agent_name}\u0000${ev.tool_name}`
+    const k = `${ev.agent_name}\u0000${ev.tool_name}\u0000${ev.round_id || `segment:${boundary}`}`
+    const callKey = `${k}\u0000${ev.call_id}`
     if (ev.kind === 'tool_call') {
-      if (ev.call_id) byCallId.set(ev.call_id, m.seq)
+      if (ev.call_id) byCallId.set(callKey, m.seq)
       else {
         const q = fifo.get(k) ?? []
         q.push(m.seq)
@@ -284,8 +308,8 @@ function pairCallsAndResults(messages: Message[]): PairingState {
     } else if (ev.kind === 'tool_result') {
       let callSeq: number | undefined
       if (ev.call_id) {
-        callSeq = byCallId.get(ev.call_id)
-        if (callSeq !== undefined) byCallId.delete(ev.call_id)
+        callSeq = byCallId.get(callKey)
+        if (callSeq !== undefined) byCallId.delete(callKey)
       } else {
         const q = fifo.get(k)
         if (q && q.length > 0) {
@@ -303,28 +327,4 @@ function pairCallsAndResults(messages: Message[]): PairingState {
     }
   }
   return state
-}
-
-// inFlightToolCalls 计算执行中的工具调用：队列残留（已见 call 未见 result）
-// 即执行中。任务终态后不再有新 result——呈现层须以任务活跃门控，避免死任务
-// 的悬挂 call 永转。
-export function inFlightToolCalls(messages: Message[]): Set<number> {
-  return pairCallsAndResults(messages).running
-}
-
-// ToolPairs 是调用→结果的配对结果：matched 为 call Seq → result 消息；
-// orphanResults 是配不上 call 的孤立结果（call 丢失时的展示兜底）；
-// matchedResultSeqs 是已配对的 result Seq 集——各折叠组按它把孤儿结果限定在
-// 自己的消息区间内渲染（全局列表会让每个折叠组重复渲染同一批孤儿）。
-export interface ToolPairs {
-  matched: Map<number, Message>
-  orphanResults: Message[]
-  matchedResultSeqs: Set<number>
-}
-
-// pairToolResults 把 tool_call 与 tool_result 配成「一动作一卡」（配对口径
-// 见 pairCallsAndResults）。
-export function pairToolResults(messages: Message[]): ToolPairs {
-  const { matched, matchedResultSeqs, orphanResults } = pairCallsAndResults(messages)
-  return { matched, matchedResultSeqs, orphanResults }
 }

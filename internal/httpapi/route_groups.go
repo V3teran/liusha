@@ -122,6 +122,7 @@ func registerTasksRoutes(r gin.IRouter, d Deps) {
 	if d.Tasks != nil {
 		r.GET("/tasks", listTasksHandler(d.Tasks))
 		r.GET("/tasks/:id", uuidID, getTaskHandler(d.Tasks))
+		r.GET("/tasks/:id/endings", uuidID, getTaskEndingsHandler(d.Tasks))
 	}
 	if d.TaskDispatch != nil {
 		r.POST("/tasks", createTasksHandler(d.TaskDispatch, d.OpAudit))

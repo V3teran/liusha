@@ -17,6 +17,7 @@ import (
 // TestStoreSemanticsPostgres 锁定 llm_provider / llm_pool_member 写路径的错误语义：
 // 重复新建 → ErrConflict；更新/删除/清密钥的「不存在」→ 包装 pgx.ErrNoRows；
 // 无环境变量可回落时清除已存密钥 → ErrConflict；非法角色、负顺位 → ErrInvalid。
+// 各阶段依次作用在同一份库上：池成员阶段引用的是新建阶段留下的 keyed。
 func TestStoreSemanticsPostgres(t *testing.T) {
 	if testing.Short() {
 		t.Skip("跳过集成测试")
@@ -31,6 +32,18 @@ func TestStoreSemanticsPostgres(t *testing.T) {
 	}
 	s := NewStore(pool)
 
+	keyed := checkProviderCreateAndNames(ctx, t, s)
+	checkProviderUpdate(ctx, t, s, keyed)
+	checkPoolMembers(ctx, t, s)
+
+	if _, err := s.CreateProvider(ctx, ProviderParams{Code: "bad", Type: ProviderTypeOpenAIChatCompletions, BaseURL: "u", DefaultModel: "m", ContextWindow: 1}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("落库前同样校验，got %v", err)
+	}
+}
+
+// checkProviderCreateAndNames：新建按协议补缺省的请求画像；重复新建、显示名称撞车（新建或改名）
+// 都是 ErrConflict；删除返回被删的那一行。返回留在库里的 keyed（后续阶段在它上面改）。
+func checkProviderCreateAndNames(ctx context.Context, t *testing.T, s *Store) ProviderParams {
 	keyed := ProviderParams{
 		Code: "keyed", DisplayName: "主力", Type: ProviderTypeAnthropicMessages, BaseURL: "https://api.example.com",
 		DefaultModel: "m", ContextWindow: 1000, MaxTokens: 8192, ReasoningEffort: "high",
@@ -66,7 +79,12 @@ func TestStoreSemanticsPostgres(t *testing.T) {
 	if deleted, err := s.DeleteProvider(ctx, "other"); err != nil || deleted.Code != "other" || deleted.DisplayName != "备用" {
 		t.Fatalf("删除应返回被删的那一行（操作审计据此说清删的是谁）: %+v, %v", deleted, err)
 	}
+	return keyed
+}
 
+// checkProviderUpdate：更新落下协商出的鉴权方式、归一 Base URL、改思考深度并保留已存密钥；
+// 更新、删除不存在的都包装 pgx.ErrNoRows。
+func checkProviderUpdate(ctx context.Context, t *testing.T, s *Store, keyed ProviderParams) {
 	update := keyed
 	update.KeepExistingKey, update.EncryptedAPIKey, update.APIKeyLast4 = true, nil, ""
 	update.ReasoningEffort = "max"
@@ -91,7 +109,11 @@ func TestStoreSemanticsPostgres(t *testing.T) {
 	if _, err := s.DeleteProvider(ctx, "ghost"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("删除不存在应包装 ErrNoRows，got %v", err)
 	}
+}
 
+// checkPoolMembers：模型池的角色与顺位校验（非法角色、同一 provider 重复、顺位不从 1 起或留空档
+// 都是 ErrInvalid）；合法写入可读回；清空返回被清掉的成员，池已空时再清返回空。
+func checkPoolMembers(ctx context.Context, t *testing.T, s *Store) {
 	if _, err := s.SetPool(ctx, "whatever", []PoolMemberParams{{ProviderCode: "keyed", Tier: 1}}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("非法角色应 ErrInvalid，got %v", err)
 	}
@@ -120,10 +142,6 @@ func TestStoreSemanticsPostgres(t *testing.T) {
 	}
 	if removed, err = s.ClearPool(ctx, "planner"); err != nil || len(removed) != 0 {
 		t.Fatalf("池已空时再清应返回空（什么都没清掉）: %+v, %v", removed, err)
-	}
-
-	if _, err := s.CreateProvider(ctx, ProviderParams{Code: "bad", Type: ProviderTypeOpenAIChatCompletions, BaseURL: "u", DefaultModel: "m", ContextWindow: 1}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("落库前同样校验，got %v", err)
 	}
 }
 

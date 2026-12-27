@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // GraphStore 是基于 PostgreSQL 的 core.GraphStore 实现。
@@ -37,7 +36,7 @@ import (
 // 假设观察的验证状态（pending/awaiting_approval/confirmed/refuted/inconclusive）以枚举原文存
 // metadata["verification_status"]，由复现门独占写权流转（人对复现配方的决定经审批落定）。
 type GraphStore struct {
-	pool      *pgxpool.Pool
+	pool      graphDB
 	nodeTable string // 节点表名（默认 exploration_node）
 	edgeTable string // 边表名（默认 exploration_edge）
 }
@@ -49,8 +48,16 @@ const (
 )
 
 // NewGraphStore 创建新的 PostgreSQL core.GraphStore（默认探索图表名）。
-func NewGraphStore(pool *pgxpool.Pool) *GraphStore {
+func NewGraphStore(pool graphDB) *GraphStore {
 	return &GraphStore{pool: pool, nodeTable: defaultNodeTable, edgeTable: defaultEdgeTable}
+}
+
+// graphDB 由 pgxpool.Pool 与 pgx.Tx 共同满足，允许按调用方的事务视图读取图。
+type graphDB interface {
+	execer
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
 // execer 抽象 pool 与 tx 共有的 Exec 能力，让节点/边 INSERT 可在事务内外复用。

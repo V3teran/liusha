@@ -5,6 +5,7 @@
  */
 
 import { API_BASE, apiFetch, get, patch, post } from './client'
+import type { Settlement, SettlementItem } from './explorationgraph'
 import type {
   TaskCreateRequest,
   TaskCreateResponse,
@@ -14,6 +15,23 @@ import type {
   TaskSummary,
   TaskUsage,
 } from './types'
+
+export interface TaskEndingRecord {
+  ending_id: string
+  task_id: string
+  status: 'completed' | 'aborted'
+  ending: Exclude<TaskSummary['ending'], ''>
+  ending_note: string
+  ended_at: string
+  outstanding: Settlement['outstanding'] | null
+  disputed: SettlementItem[] | null
+  wrap_up_objection: string | null
+}
+
+export async function getTaskEndings(id: string): Promise<TaskEndingRecord[]> {
+  const { items } = await get<{ items: TaskEndingRecord[] }>(`/tasks/${encodeURIComponent(id)}/endings`)
+  return items
+}
 
 /** 任务列表（筛选 + 分页），对齐 listTraffic 形态。 */
 export async function listTasks(

@@ -31,7 +31,7 @@ func TestGuard_CompleteThenAbortRejected(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 
-	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
+	if _, err := s.Finish(context.Background(), id, FinishParams{Ending: EndingBudget}); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 	if _, err := s.Abort(context.Background(), id, EndingStopped, "迟到的停止"); err == nil {
@@ -52,7 +52,7 @@ func TestGuard_AbortThenCompleteRejected(t *testing.T) {
 	if _, err := s.Abort(context.Background(), id, EndingStopped, "用户停止"); err != nil {
 		t.Fatalf("abort: %v", err)
 	}
-	if err := s.CompleteOnBudget(context.Background(), id); err == nil {
+	if _, err := s.Finish(context.Background(), id, FinishParams{Ending: EndingBudget}); err == nil {
 		t.Fatal("aborted 后 Complete 应被拒（不得覆盖停止终态）")
 	}
 	tk, _ := s.GetByID(context.Background(), id)
@@ -67,13 +67,13 @@ func TestGuard_IdempotentSameTerminal(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 
-	if applied, err := s.Abort(context.Background(), id, EndingStopped, "用户停止"); err != nil || !applied {
+	if applied, err := s.Abort(context.Background(), id, EndingStopped, "用户停止"); err != nil || applied == nil || applied.ID == "" {
 		t.Fatalf("abort 1: applied=%v err=%v", applied, err)
 	}
-	if applied, err := s.Abort(context.Background(), id, EndingStopped, "运行恢复器判死"); err != nil || applied {
+	if applied, err := s.Abort(context.Background(), id, EndingStopped, "运行恢复器判死"); err != nil || applied != nil {
 		t.Fatalf("abort 2 应幂等且不算迁移: applied=%v err=%v", applied, err)
 	}
-	if err := s.CompleteOnBudget(context.Background(), id); err == nil {
+	if _, err := s.Finish(context.Background(), id, FinishParams{Ending: EndingBudget}); err == nil {
 		t.Fatal("aborted 后 Complete 仍应被拒")
 	}
 }
@@ -89,7 +89,7 @@ func TestGuard_ReopenReenablesTransitions(t *testing.T) {
 	if err := reopen(s, context.Background(), id); err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
+	if _, err := s.Finish(context.Background(), id, FinishParams{Ending: EndingBudget}); err != nil {
 		t.Fatalf("reopen 后 complete 应放行: %v", err)
 	}
 }

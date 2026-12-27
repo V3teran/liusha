@@ -100,7 +100,7 @@ func TestStatusTransitions(t *testing.T) {
 	}
 
 	// active → completed
-	if err := tasks.CompleteOnBudget(ctx, tk.ID); err != nil {
+	if _, err := tasks.Finish(ctx, tk.ID, FinishParams{Ending: EndingBudget}); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 	got, _ := tasks.GetByID(ctx, tk.ID)
@@ -253,7 +253,7 @@ func TestListFilteredScope(t *testing.T) {
 	if err := tasks.pool.QueryRow(ctx, `INSERT INTO conversation (title, task_id) VALUES ('b', $1) RETURNING id`, second.ID).Scan(&conv); err != nil {
 		t.Fatal(err)
 	}
-	if err := tasks.CompleteOnBudget(ctx, first.ID); err != nil {
+	if _, err := tasks.Finish(ctx, first.ID, FinishParams{Ending: EndingBudget}); err != nil {
 		t.Fatal(err)
 	}
 

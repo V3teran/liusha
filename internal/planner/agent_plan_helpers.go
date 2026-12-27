@@ -41,10 +41,11 @@ func (a *Agent) generateNewActions(ctx context.Context) (PlanOutcome, error) {
 // （规划者只说明自己这一侧的事实，不下结局）。
 type Idle struct {
 	// Basis 是「不再排动作」所针对的目标：收敛时任务落 completed 以它为前置，期间目标被改写
-	// 则不结束任务（见 task.Store.CompleteConverged）。
+	// 则不结束任务（见 task.Store.Finish）。
 	Basis explorationgraph.GoalBasis
 	// Note 是最近一次落定的收尾的说明（空 = 没有经过收尾）：裁定为收敛时成为任务的结束说明。
-	Note string
+	Note            string
+	WrapUpObjection *string
 }
 
 // handleNoActions 处理 planner 未生成新 Action 的情况（常规规划与 monitor
@@ -75,7 +76,11 @@ func (a *Agent) handleNoActions(ctx context.Context, basis explorationgraph.Goal
 	if current != basis {
 		return explorationgraph.ErrGoalChanged
 	}
-	a.logger.Info().Str("trigger", trigger).Bool("wrapped_up", a.wrapUpNote != "").Msg("Planner 不再排动作，报告运行协调器裁定")
-	a.onIdle(Idle{Basis: basis, Note: a.wrapUpNote})
+	report := a.wrapUpReport
+	if report.Basis != basis {
+		report = Idle{Basis: basis}
+	}
+	a.logger.Info().Str("trigger", trigger).Bool("wrapped_up", report.Note != "").Msg("Planner 不再排动作，报告运行协调器裁定")
+	a.onIdle(report)
 	return nil
 }

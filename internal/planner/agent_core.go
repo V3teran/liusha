@@ -11,6 +11,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/bus"
 	"github.com/V3teran/liusha/internal/constants"
+	"github.com/V3teran/liusha/internal/corpus"
 	"github.com/V3teran/liusha/internal/explorationgraph"
 )
 
@@ -35,11 +36,10 @@ type Agent struct {
 	onIdle func(Idle)
 
 	// reviewer 复核收尾与关闭（见 closing_review.go）；nil = 不复核，直接落定。reviews 记着复核方
-	// 对每一项的结论，仍不同意的随规划输入交给模型。wrapUpNote 是最近一次落定的收尾的说明，收敛时
-	// 成为任务的结束说明；此后又排了动作或立了方向即作废。只在 Run 的事件循环内读写。
-	reviewer   ClosingReviewer
-	reviews    reviewLedger
-	wrapUpNote string
+	// 对每一项的结论。wrapUpReport 只供结束记录：目标改写、又排动作或立方向后不再沿用。
+	reviewer     ClosingReviewer
+	reviews      reviewLedger
+	wrapUpReport Idle
 
 	// conclusion 是上一次规划「本轮不再新增动作」的结论（收尾或等待），图面不变时
 	// 复用（见 conclusion）。只在 Run 的事件循环内读写；进程内状态，新 run 从零开始，
@@ -86,7 +86,7 @@ type Agent struct {
 
 // RecordAdoption 记下 taskID 的动作 actionID 用到了编号 entryCode 的知识（装配处注入知识库）。
 // 不与动作落图同一个事务：记不上只记日志，不影响动作——采用回执是尽力而为的记录。
-type RecordAdoption func(ctx context.Context, taskID, actionID, entryCode string) error
+type RecordAdoption func(ctx context.Context, taskID, actionID, entryCode string, snapshot *corpus.CitationSnapshot) error
 
 // AgentConfig 配置
 type AgentConfig struct {

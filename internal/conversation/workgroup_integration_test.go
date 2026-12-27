@@ -86,6 +86,8 @@ func TestWorkgroupOwnership(t *testing.T) {
 	dbtest.MigrateTo(t, pool, 300)
 }
 
+// 群公告的一生：并发发布只成一次、未变化不出事件、修改、删除保留版本，历史与时间线事件一一对应，
+// 公告不进助手的会话记忆，会话删除后历史随之没了。各阶段依次作用在同一份会话上。
 func TestWorkgroupAnnouncement(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.NewPgPool(t)
@@ -104,11 +106,28 @@ func TestWorkgroupAnnouncement(t *testing.T) {
 		t.Fatalf("初始群信息: %+v, %v", group, err)
 	}
 	const secret = "仅在公告中可见"
+	checkAnnouncementConcurrentPublish(t, s, c.ID, secret)
+	revised := checkAnnouncementRevise(t, s, c.ID, secret)
+	checkAnnouncementDelete(t, s, c.ID, revised)
+	history := checkAnnouncementHistory(t, s, c.ID, secret, revised)
+	checkAnnouncementTimeline(t, s, c.ID, secret, history)
+	if _, err := pool.Exec(ctx, `DELETE FROM conversation WHERE id=$1`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AnnouncementHistory(ctx, c.ID); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("会话已删除: %v", err)
+	}
+}
+
+// checkAnnouncementConcurrentPublish：同版本的两次并发发布只有一次成功；以新版本再写同样的内容
+// 不产生事件、版本不变。
+func checkAnnouncementConcurrentPublish(t *testing.T, s *conversation.Store, convID, secret string) {
+	ctx := t.Context()
 	text := secret
 	results := make(chan error, 2)
 	for range 2 {
 		go func() {
-			_, _, e := s.ChangeAnnouncement(ctx, c.ID, 20, 0, &text)
+			_, _, e := s.ChangeAnnouncement(ctx, convID, 20, 0, &text)
 			results <- e
 		}()
 	}
@@ -119,35 +138,61 @@ func TestWorkgroupAnnouncement(t *testing.T) {
 	if first != nil || !errors.Is(second, conversation.ErrAnnouncementConflict) {
 		t.Fatalf("同版本并发写入必须只有一次成功: %v, %v", first, second)
 	}
-	if version, event, err := s.ChangeAnnouncement(ctx, c.ID, 20, 1, &text); err != nil || event != nil || version != 1 {
+	if version, event, err := s.ChangeAnnouncement(ctx, convID, 20, 1, &text); err != nil || event != nil || version != 1 {
 		t.Fatalf("未变化应无事件: %d, %v, %v", version, event, err)
 	}
-	text += "（修订）"
-	if v, event, err := s.ChangeAnnouncement(ctx, c.ID, 20, 1, &text); err != nil || v != 2 || event == nil {
+}
+
+// checkAnnouncementRevise：在版本 1 上修订公告，得到版本 2 与一条事件，读回的是修订后的内容。
+// 返回修订后的公告正文。
+func checkAnnouncementRevise(t *testing.T, s *conversation.Store, convID, secret string) string {
+	ctx := t.Context()
+	text := secret + "（修订）"
+	if v, event, err := s.ChangeAnnouncement(ctx, convID, 20, 1, &text); err != nil || v != 2 || event == nil {
 		t.Fatalf("修改: %d, %v, %v", v, event, err)
 	}
-	group, err = s.Workgroup(ctx, c.ID, 20)
+	group, err := s.Workgroup(ctx, convID, 20)
 	if err != nil || group.Announcement == nil || group.Announcement.Content != text || group.Version != 2 {
 		t.Fatalf("修改后的公告: %+v, %v", group, err)
 	}
-	if _, _, err := s.ChangeAnnouncement(ctx, c.ID, 20, 1, nil); !errors.Is(err, conversation.ErrAnnouncementConflict) {
+	return text
+}
+
+// checkAnnouncementDelete：旧版本删不掉；按当前版本删除得到版本 3，删除后保留版本，旧版本也不能
+// 把公告写回来。
+func checkAnnouncementDelete(t *testing.T, s *conversation.Store, convID, revised string) {
+	ctx := t.Context()
+	text := revised
+	if _, _, err := s.ChangeAnnouncement(ctx, convID, 20, 1, nil); !errors.Is(err, conversation.ErrAnnouncementConflict) {
 		t.Fatalf("不能用旧版本删除: %v", err)
 	}
-	if v, event, err := s.ChangeAnnouncement(ctx, c.ID, 20, 2, nil); err != nil || v != 3 || event == nil {
+	if v, event, err := s.ChangeAnnouncement(ctx, convID, 20, 2, nil); err != nil || v != 3 || event == nil {
 		t.Fatalf("删除: %d, %v, %v", v, event, err)
 	}
-	group, err = s.Workgroup(ctx, c.ID, 20)
+	group, err := s.Workgroup(ctx, convID, 20)
 	if err != nil || group.Version != 3 || group.Announcement != nil {
 		t.Fatalf("删除后应保留版本: %+v, %v", group, err)
 	}
-	if _, _, err := s.ChangeAnnouncement(ctx, c.ID, 20, 0, &text); !errors.Is(err, conversation.ErrAnnouncementConflict) {
+	if _, _, err := s.ChangeAnnouncement(ctx, convID, 20, 0, &text); !errors.Is(err, conversation.ErrAnnouncementConflict) {
 		t.Fatalf("删除后旧版本不能复活: %v", err)
 	}
-	history, err := s.AnnouncementHistory(ctx, c.ID)
-	if err != nil || len(history) != 3 || !history[0].Deleted || history[0].Content != "" || history[1].Content != text || history[2].Content != secret {
+}
+
+// checkAnnouncementHistory：历史按新到旧排三条——删除（不留正文）、修订、首次发布。返回历史，
+// 时间线阶段逐条与事件对照。
+func checkAnnouncementHistory(t *testing.T, s *conversation.Store, convID, secret, revised string) []conversation.Announcement {
+	history, err := s.AnnouncementHistory(t.Context(), convID)
+	if err != nil || len(history) != 3 || !history[0].Deleted || history[0].Content != "" || history[1].Content != revised || history[2].Content != secret {
 		t.Fatalf("历史: %+v, %v", history, err)
 	}
-	messages, err := s.ListMessages(ctx, c.ID, 0, 10)
+	return history
+}
+
+// checkAnnouncementTimeline：时间线上每个版本一条系统事件，与历史一一对应、不带公告正文；公告不得
+// 进入助手的会话记忆。
+func checkAnnouncementTimeline(t *testing.T, s *conversation.Store, convID, secret string, history []conversation.Announcement) {
+	ctx := t.Context()
+	messages, err := s.ListMessages(ctx, convID, 0, 10)
 	if err != nil || len(messages) != 3 {
 		t.Fatalf("时间线: %+v, %v", messages, err)
 	}
@@ -163,14 +208,8 @@ func TestWorkgroupAnnouncement(t *testing.T) {
 			t.Fatalf("历史与事件不符: %+v, %+v", a, msg)
 		}
 	}
-	if msgs, err := s.LatestMessages(ctx, c.ID, math.MaxInt64, 10); err != nil || len(msgs) != 0 {
+	if msgs, err := s.LatestMessages(ctx, convID, math.MaxInt64, 10); err != nil || len(msgs) != 0 {
 		t.Fatalf("公告不得进入助手的会话记忆: %+v, %v", msgs, err)
-	}
-	if _, err := pool.Exec(ctx, `DELETE FROM conversation WHERE id=$1`, c.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.AnnouncementHistory(ctx, c.ID); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("会话已删除: %v", err)
 	}
 }
 

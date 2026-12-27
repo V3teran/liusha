@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/V3teran/liusha/internal/framework/core"
+	"github.com/V3teran/liusha/internal/framework/persistence/postgres"
 )
 
-// Settlement 是任务的结算：图上每一件进过账的事各自落到了哪里，以及还有哪些没有交代。它由图
-// 现算、不另存——任务结束后图不再变化，结算随之固定；任务重开后接着算。
+// Settlement 是任务的结算：图上每一件进过账的事各自落到了哪里，以及还有哪些没有交代。当前结算由图
+// 现算；每次任务结束另存当时的遗留与异议，任务重开后不随图改变。
 //
 // 「停下来」与「做完了」是两件事：任务因为什么停下来记在任务行上，停下来的时候账上还剩什么由
 // 结算说清。剩下的（Outstanding）就是没有交代的——没有哪个角色替它们下过结论。
@@ -51,6 +54,31 @@ type SettlementItem struct {
 // Count 是没有交代的事的总数。
 func (o Outstanding) Count() int {
 	return len(o.Leads) + len(o.Directions) + len(o.Hypotheses) + len(o.Actions)
+}
+
+// WrapUpNote 是图和任务行上的收尾说明。结束记录分别保存理由和异议，不从文案反推。
+func WrapUpNote(reason string, objection *string) string {
+	if objection != nil && *objection != "" {
+		return reason + "（监察者不同意收尾：" + *objection + "）"
+	}
+	return reason
+}
+
+// SettlementTx 在调用方的事务中结算，读得到同一事务刚收口的图。
+func SettlementTx(ctx context.Context, tx pgx.Tx, taskID string) (Settlement, error) {
+	return newStore(postgres.NewGraphStore(tx)).Settlement(ctx, taskID)
+}
+
+// WithEmptyLists 让已知的空清单在结算响应和结束快照里都写作 []，与未采集的 null 区分。
+func (st Settlement) WithEmptyLists() Settlement {
+	for _, list := range []*[]SettlementItem{
+		&st.Outstanding.Leads, &st.Outstanding.Directions, &st.Outstanding.Hypotheses, &st.Outstanding.Actions, &st.Disputed,
+	} {
+		if *list == nil {
+			*list = []SettlementItem{}
+		}
+	}
+	return st
 }
 
 // Settlement 结算任务（见 Settlement）。

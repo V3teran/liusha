@@ -55,6 +55,7 @@ func TestRun_TruncatedDraftThatPassesCheckStands(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 1, "验收通过就不该重述")
 	assert.Equal(t, final, result.FinalAnswer)
+	assert.Equal(t, OutputPassed, result.OutputCheck)
 }
 
 // 没有输出契约的运行终稿只是叙述（结论经工具发出）：被截断的非空叙述照样交付，与「写下

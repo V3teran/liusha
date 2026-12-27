@@ -72,7 +72,42 @@ describe('TimelineThread', () => {
     expect(screen.getByText('58.9s')).toBeTruthy()
   })
 
-  it('任务活跃时悬挂 tool_call 组头显示「执行中」；非活跃不显示', () => {
+  it('只展示明确的输出检查与挂起，不能把通过检查的轮当成正式结果', async () => {
+    const s = useConversationStore.getState()
+    const round = (seq: number, extra: Partial<TimelineEventMeta>) => {
+      const msg = reasoningMsg(seq, 'planner', `工作摘要 ${seq}`)
+      s.ingest({ ...msg, metadata: { ...msg.metadata!, ...extra } })
+    }
+    round(1, {})
+    round(2, { output_check: 'passed' })
+    round(3, { output_check: 'failed' })
+    round(4, { suspended: true })
+    s.appendLiveDelta('流式工作', 'planner')
+    render(<TimelineThread {...unfiltered} active />)
+    expect(screen.getAllByText(/输出检查/)).toHaveLength(2)
+    expect(screen.getByText('输出检查通过')).toBeTruthy()
+    expect(screen.getByText('输出检查未通过')).toBeTruthy()
+    expect(screen.getByText('已挂起')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: '结果与结局' }))
+    expect(screen.getByText('当前视图暂无消息')).toBeTruthy()
+    expect(screen.queryByText(/工作摘要/)).toBeNull()
+    expect(document.querySelector('[data-live-node]')).toBeNull()
+  })
+
+  it('工具明确挂起但还没有轮终稿时，不显示正在推理，也不把挂起当执行成功', async () => {
+    const s = useConversationStore.getState()
+    s.ingest(toolCallMsg(1, 'executor'))
+    const result = toolResultMsg(2, 'executor')
+    s.ingest({ ...result, metadata: { ...result.metadata!, suspended: true, result: '' } })
+    render(<TimelineThread {...unfiltered} active />)
+    expect(screen.getByText('已挂起')).toBeTruthy()
+    expect(screen.queryByText('推理中')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: /1 次工具调用/ }))
+    expect(screen.getByText('已挂起，未执行')).toBeTruthy()
+    expect(screen.queryByLabelText('执行成功')).toBeNull()
+  })
+
+  it('任务活跃时悬挂调用显示执行中，暂停或状态未加载时不推断为中断', async () => {
     const s = useConversationStore.getState()
     s.ingest(userMsg(1, '扫这个目标'))
     s.ingest(toolCallMsg(2, 'executor'))
@@ -82,8 +117,12 @@ describe('TimelineThread', () => {
     const { rerender } = render(<TimelineThread {...unfiltered} active />)
     expect(screen.getByText('执行中…')).toBeTruthy()
 
-    rerender(<TimelineThread {...unfiltered} />) // 任务终态：门控关闭，悬挂 call 不转
+    rerender(<TimelineThread {...unfiltered} />)
     expect(screen.queryByText('执行中…')).toBeNull()
+    expect(screen.getByText('未见终稿')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: /2 次工具调用/ }))
+    expect(screen.getByText('未收到结果')).toBeTruthy()
+    expect(screen.queryByLabelText('已中断')).toBeNull()
   })
 
   it('工具调用折叠成一组，放在它所属智能体的卡里（还没出终稿的轮也在卡里，卡带可读的身份）', () => {
@@ -95,7 +134,7 @@ describe('TimelineThread', () => {
     // 身份不只靠颜色与图标：还没出结论的卡同样有文字身份行，写明它走到哪了
     const log = screen.getByRole('log')
     expect(within(log).getByText('规划')).toBeTruthy()
-    expect(within(log).getByText('未产出结论')).toBeTruthy()
+    expect(within(log).getByText('未见终稿')).toBeTruthy()
   })
 
   // 四 agent 平级平铺：认知循环是平级协作（bus 广播、互相制衡），不存在主从调度——
@@ -385,12 +424,10 @@ describe('一轮一张卡：工具调用归在它那一轮的结论名下', () =
     s.ingest(toolCallMsg(1, 'executor'))
     s.ingest(toolResultMsg(2, 'executor'))
     render(<TimelineThread {...unfiltered} />)
-    expect(screen.getByText('未产出结论')).toBeTruthy()
+    expect(screen.getByText('未见终稿')).toBeTruthy()
   })
 
-  // 任务结束后没有终稿的轮再也等不到结论：回到它发生的位置，不落到「任务完成」之后；
-  // 任务在跑时它是正在做的事，排在最后
-  it('任务结束后没有终稿的轮回到它发生的位置，任务在跑时排在最后', () => {
+  it('任务续接后旧轮仍留在任务完成之前，只有新轮显示为在途', () => {
     const s = useConversationStore.getState()
     s.ingest(toolCallMsg(1, 'executor'))
     s.ingest({
@@ -402,9 +439,14 @@ describe('一轮一张卡：工具调用归在它那一轮的结论名下', () =
     } as Message)
     const before = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
     const { rerender } = render(<TimelineThread {...unfiltered} />)
-    expect(before(screen.getByText('未产出结论'), screen.getByText('任务完成'))).toBe(true)
+    expect(before(screen.getByText('未见终稿'), screen.getByText('任务完成'))).toBe(true)
     rerender(<TimelineThread {...unfiltered} active />)
+    expect(screen.queryByText('推理中')).toBeNull()
+    expect(screen.queryByText('执行中…')).toBeNull()
+    act(() => s.ingest(toolCallMsg(3, 'executor')))
+    expect(before(screen.getByText('未见终稿'), screen.getByText('任务完成'))).toBe(true)
     expect(before(screen.getByText('任务完成'), screen.getByText('推理中'))).toBe(true)
+    expect(screen.getAllByText('执行中…')).toHaveLength(1)
   })
 })
 
@@ -638,7 +680,7 @@ describe('群消息与工作记录', () => {
     expect(document.activeElement?.getAttribute('data-message-seq')).toBe('1')
   })
 
-  it('讨论不重置工作轮次，结论隐藏过程，工作记录保留工具和展开状态', async () => {
+  it('工作可简读摘要并展开原过程，讨论不重置轮次，结果与结局不混入工作轮', async () => {
     const user = userEvent.setup()
     show(reasoningMsg(1, 'planner', '第一份'), discussion(2, 'bob', '群内意见'), toolCallMsg(3, 'planner'),
       reasoningMsg(4, 'planner', '第二份'))
@@ -648,11 +690,14 @@ describe('群消息与工作记录', () => {
     expect(screen.getByText('群内意见')).toBeTruthy()
     expect(screen.getByText('@小林')).toBeTruthy()
     expect(screen.queryByText('第二份')).toBeNull()
-    await user.click(screen.getByRole('button', { name: '结论' }))
-    expect(screen.getByText('第二份')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '结果与结局' }))
+    expect(screen.queryByText('第二份')).toBeNull()
+    expect(screen.getByText('当前视图暂无消息')).toBeTruthy()
     expect(screen.queryByText('群内意见')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '工作' }))
+    expect(screen.getByText('第二份')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /1 次工具调用/ })).toBeNull()
-    await user.click(screen.getByRole('button', { name: '工作记录' }))
+    await user.click(screen.getByRole('button', { name: /工作过程/ }))
     expect(screen.getByRole('button', { name: /1 次工具调用/ }).getAttribute('aria-expanded')).toBe('true')
     expect(screen.queryByText('群内意见')).toBeNull()
   })
@@ -662,7 +707,7 @@ describe('群消息与工作记录', () => {
     show(userMsg(1, '问题'), reasoningMsg(2, 'planner', '周报'), discussion(3, 'alice', '收到', 2),
       { ...userMsg(4, '答复内容'), role: 'assistant' })
     await user.click(screen.getByRole('button', { name: '讨论' }))
-    await user.click(screen.getByRole('button', { name: /跳到原消息：小林 · 周报/ }))
+    await user.click(screen.getByRole('button', { name: /跳到原消息：小林 · 工作记录 · 周报/ }))
     expect(document.activeElement?.getAttribute('data-message-seq')).toBe('2')
     const details: unknown[] = []
     const onReply = (e: Event) => details.push((e as CustomEvent).detail)
@@ -725,7 +770,7 @@ describe('助手回答的出处', () => {
     s.ingest({ ...base, seq: 3, role: 'assistant', kind: 'message', content: '执行者报告导出 126 条，比页面统计少 2 条。〔#2〕另有一处出处已不在。〔#999〕', metadata: null })
     render(<TimelineThread {...unfiltered} />)
 
-    const link = screen.getByRole('link', { name: '［执行］' })
+    const link = screen.getByRole('link', { name: '［执行 · 工作记录］' })
     expect(link.getAttribute('href')).toBe('#msg-2')
     expect(screen.getByText(/〔#999〕/)).toBeTruthy()
     expect(screen.queryByRole('link', { name: /999/ })).toBeNull()
@@ -810,7 +855,10 @@ describe('消息与工作项的关联', () => {
     const findingCard = screen.getByText('导出接口未校验权限').closest('[data-message-seq="2"]') as HTMLElement
     expect(within(findingCard).getByRole('button', { name: '回复' })).toBeTruthy()
 
-    await user.click(screen.getAllByRole('button', { name: '查看话题 · 1 条回复' })[0])
+    expect(screen.getByRole('button', { name: /跳到原消息：.*正式结果 · 导出接口未校验权限/ })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '结果与结局' }))
+    expect(screen.queryByText('要复现一下吗')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '查看话题 · 1 条回复' }))
     const panel = within(screen.getByRole('dialog'))
     expect(panel.getByText('导出接口未校验权限')).toBeTruthy()
     expect(panel.getByText('原消息')).toBeTruthy()

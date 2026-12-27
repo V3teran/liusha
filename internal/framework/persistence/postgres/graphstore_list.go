@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // buildWhereClause 构建 WHERE 子句
@@ -146,7 +145,7 @@ func scanGraphNode(rows pgx.Rows) (*core.GraphNode, error) {
 }
 
 // executeListNodesQuery 执行查询并扫描结果
-func executeListNodesQuery(ctx context.Context, pool *pgxpool.Pool, sqlQuery string, args []interface{}) ([]*core.GraphNode, error) {
+func executeListNodesQuery(ctx context.Context, pool graphDB, sqlQuery string, args []interface{}) ([]*core.GraphNode, error) {
 	rows, err := pool.Query(ctx, sqlQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query nodes: %w", err)

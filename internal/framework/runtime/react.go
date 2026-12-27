@@ -132,10 +132,20 @@ func (c *ReActConfig) checkFinalAnswer(answer string) string {
 	return ""
 }
 
+// OutputCheckResult 只记对这一版输出实际做过的检查，零值表示没有检查记录。
+// 不表示调用方已经采纳或保存了其中的判断。
+type OutputCheckResult string
+
+const (
+	OutputPassed OutputCheckResult = "passed"
+	OutputFailed OutputCheckResult = "failed"
+)
+
 // ReActResult 是 ReAct 循环的执行结果
 type ReActResult struct {
 	// 最终答案
 	FinalAnswer string
+	OutputCheck OutputCheckResult
 
 	// FinalThinking 是最终轮的扩展思考原文（模型内部 CoT；供会话时间线落库，
 	// 与 FinalAnswer 一道构成该轮的完整产出一一正文是结论、思考是过程）。

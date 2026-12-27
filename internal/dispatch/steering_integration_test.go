@@ -250,7 +250,8 @@ func TestAppendRequirement(t *testing.T) {
 
 	t.Run("已结束则重开并起新 run", func(t *testing.T) {
 		f := newSteeringFixture(t)
-		require.NoError(t, f.svc.Tasks.CompleteOnBudget(ctx, f.taskID))
+		_, finishErr := f.svc.Tasks.Finish(ctx, f.taskID, task.FinishParams{Ending: task.EndingBudget})
+		require.NoError(t, finishErr)
 		ended, err := f.svc.Tasks.GetByID(ctx, f.taskID)
 		require.NoError(t, err)
 		// 消息发出时任务还在跑，判定完它已自然结束：不是人停的，照常续接
@@ -306,7 +307,8 @@ func TestAppendRequirement(t *testing.T) {
 
 	t.Run("超长被拒且什么都不改", func(t *testing.T) {
 		f := newSteeringFixture(t)
-		require.NoError(t, f.svc.Tasks.CompleteOnBudget(ctx, f.taskID))
+		_, finishErr := f.svc.Tasks.Finish(ctx, f.taskID, task.FinishParams{Ending: task.EndingBudget})
+		require.NoError(t, finishErr)
 		err := f.svc.appendRequirement(ctx, f.taskID, strings.Repeat("测", task.MaxGoalRunes), nil, 0, time.Time{})
 		require.ErrorIs(t, err, errGoalTooLong)
 		tk, err := f.svc.Tasks.GetByID(ctx, f.taskID)
@@ -365,7 +367,8 @@ func TestAppendRequirement_Audited(t *testing.T) {
 	assert.Len(t, f.taskAudits(t), 3)
 
 	// 已结束的任务被这条要求重新打开：审计里记下 reopened；上下文里没有操作者记 system
-	require.NoError(t, f.svc.Tasks.CompleteOnBudget(ctx, f.taskID))
+	_, finishErr := f.svc.Tasks.Finish(ctx, f.taskID, task.FinishParams{Ending: task.EndingBudget})
+	require.NoError(t, finishErr)
 	ended, err := f.svc.Tasks.GetByID(ctx, f.taskID)
 	require.NoError(t, err)
 	require.NoError(t, f.svc.appendRequirement(context.Background(), f.taskID, "继续测越权", nil, 0, ended.EndedAt.Add(-time.Second)))
@@ -388,8 +391,16 @@ func TestAppendRequirement_Audited(t *testing.T) {
 func TestStopTask_RecordsStopOnce(t *testing.T) {
 	f := newSteeringFixture(t)
 	ctx := context.Background()
-	require.NoError(t, f.svc.StopTask(ctx, f.taskID))
-	require.NoError(t, f.svc.StopTask(ctx, f.taskID))
+	endingID, err := f.svc.StopTask(ctx, f.taskID)
+	require.NoError(t, err)
+	require.NotEmpty(t, endingID)
+	duplicate, err := f.svc.StopTask(ctx, f.taskID)
+	require.NoError(t, err)
+	require.Empty(t, duplicate)
+	history, err := f.svc.Tasks.ListEndings(ctx, f.taskID)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	assert.Equal(t, endingID, history[0].ID)
 
 	msgs, err := f.svc.Conversations.ListMessages(ctx, f.convID, 0, 100)
 	require.NoError(t, err)
@@ -400,6 +411,14 @@ func TestStopTask_RecordsStopOnce(t *testing.T) {
 			Status string `json:"status"`
 		}
 		if json.Unmarshal(m.Metadata, &md) == nil && md.Kind == "task_status" && md.Status == conversation.TaskStatusAborted {
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(m.Metadata, &fields))
+			assert.Equal(t, endingID, fields["ending_id"])
+			assert.Equal(t, f.taskID, fields["task_id"])
+			assert.Equal(t, "stopped", fields["ending"])
+			assert.Equal(t, float64(0), fields["outstanding"])
+			assert.Equal(t, float64(0), fields["disputed_count"])
+			assert.NotContains(t, fields, "wrap_up_objection")
 			stops++
 		}
 	}

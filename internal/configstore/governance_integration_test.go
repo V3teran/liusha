@@ -3,6 +3,7 @@
 package configstore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -137,57 +138,101 @@ func TestApprovalRules_TriggersValidatedAgainstCatalog(t *testing.T) {
 
 // 出厂规则同步进表：全部写入、都停用（由部署方自行启用）；再同步不重复写、不改回用户的启停。改过的
 // 标为改过、同步不覆盖；删除的留标记（不生效、同步不补回），可恢复成出厂内容。自建规则没有
-// 标识（code 为空），同步不碰它。
+// 标识（code 为空），同步不碰它。各阶段依次作用在同一份库上，后一阶段以前一阶段留下的状态为前提。
 func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	s, ctx := newTestStore(t)
 	custom, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "自建", Description: "自己写的", Triggers: cmdTrigger, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	seeds := BuiltinApprovalRules()
-	resync := func() {
-		t.Helper()
-		if _, err := s.rules.SyncBuiltins(ctx, seeds); err != nil {
-			t.Fatalf("同步出厂规则: %v", err)
-		}
-		if err := s.cache.Invalidate(ctx, keyApprovalRules); err != nil {
-			t.Fatal(err)
-		}
-	}
-	bySeed := func() map[string]approval.Rule {
-		t.Helper()
-		rules, err := s.ApprovalRules(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out := map[string]approval.Rule{}
-		for _, r := range rules {
-			key := "custom"
-			if r.SeedCode != nil {
-				key = *r.SeedCode
-			}
-			out[key] = r
-		}
-		return out
-	}
+	f := &builtinRulesFixture{t: t, s: s, ctx: ctx, seeds: BuiltinApprovalRules(), custom: custom}
 
-	resync()
-	got := bySeed()
-	if len(got) != len(seeds)+1 {
+	got, seedDescription := checkBuiltinRulesInitialSync(f)
+	flood := checkBuiltinRulesUserEditsSurviveSync(f, got)
+	checkBuiltinRuleDeleteAndRestore(f, flood, seedDescription)
+	builtinIDs := checkBuiltinRulesBatchToggle(f)
+	fillers, long := checkBatchEnableOverTotalLimit(f)
+	checkApprovalRulesBatchDelete(f, fillers, long, builtinIDs)
+	checkCustomRuleDelete(f)
+}
+
+// builtinRulesFixture 是出厂规则同步测试各阶段共用的现场：存储、出厂种子与那一条自建规则。
+type builtinRulesFixture struct {
+	t      *testing.T
+	s      *Store
+	ctx    context.Context
+	seeds  []approval.RuleSeed
+	custom approval.Rule
+}
+
+// resync 再同步一次出厂规则，并让规则缓存失效（下一次读到的是库里的）。
+func (f *builtinRulesFixture) resync() {
+	f.t.Helper()
+	if _, err := f.s.rules.SyncBuiltins(f.ctx, f.seeds); err != nil {
+		f.t.Fatalf("同步出厂规则: %v", err)
+	}
+	if err := f.s.cache.Invalidate(f.ctx, keyApprovalRules); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// bySeed 按种子标识索引当前的规则，自建规则记在 "custom" 下。
+func (f *builtinRulesFixture) bySeed() map[string]approval.Rule {
+	f.t.Helper()
+	rules, err := f.s.ApprovalRules(f.ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	out := map[string]approval.Rule{}
+	for _, r := range rules {
+		key := "custom"
+		if r.SeedCode != nil {
+			key = *r.SeedCode
+		}
+		out[key] = r
+	}
+	return out
+}
+
+// rulesNow 直接读规则列表。规则经缓存读回时不带种子标识（SeedCode 不进 JSON），批量操作的
+// 各阶段按 Builtin 认出厂规则、读的是它。
+func (f *builtinRulesFixture) rulesNow() []approval.Rule {
+	f.t.Helper()
+	rules, err := f.s.ApprovalRules(f.ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return rules
+}
+
+// checkBuiltinRulesInitialSync：首次同步把出厂规则全部写入、都停用，自建规则不受影响。返回
+// 按种子标识索引的规则与各出厂规则的出厂说明（恢复阶段据此核对恢复成了出厂内容）。
+func checkBuiltinRulesInitialSync(f *builtinRulesFixture) (got map[string]approval.Rule, seedDescription map[string]string) {
+	t := f.t
+	f.resync()
+	got = f.bySeed()
+	if len(got) != len(f.seeds)+1 {
 		t.Fatalf("出厂规则应全部写入（另有一条自建）: %d 条", len(got))
 	}
-	seedDescription := map[string]string{}
-	for _, seed := range seeds {
+	seedDescription = map[string]string{}
+	for _, seed := range f.seeds {
 		seedDescription[seed.Code] = seed.Description
 		r, ok := got[seed.Code]
 		if !ok || !r.Builtin || r.Modified || r.Deleted || r.Name != seed.Name || r.Enabled {
 			t.Fatalf("出厂规则 %s 写入不符: %+v", seed.Code, r)
 		}
 	}
-	if c := got["custom"]; c.ID != custom.ID || c.Builtin || c.Name != "自建" {
+	if c := got["custom"]; c.ID != f.custom.ID || c.Builtin || c.Name != "自建" {
 		t.Fatalf("自建规则不受同步影响: %+v", c)
 	}
+	return got, seedDescription
+}
 
+// checkBuiltinRulesUserEditsSurviveSync：用户启用一条出厂规则（内容没改，不算改过）、改过另一条
+// 的说明（标为改过），再同步既不重复写入、也不改回用户的启停、不覆盖改过的。返回改过说明的那条
+// （flood，删除与恢复阶段用它）。
+func checkBuiltinRulesUserEditsSurviveSync(f *builtinRulesFixture, got map[string]approval.Rule) approval.Rule {
+	t, s, ctx := f.t, f.s, f.ctx
 	// 用户启用一条出厂规则：内容没改，不算改过；再同步不改回停用、不重复写入
 	pw := got["power-off"]
 	if _, err := s.UpdateApprovalRule(ctx, pw.ID, approval.RuleDraft{Name: pw.Name, Description: pw.Description, Triggers: pw.Triggers, Enabled: true}); err != nil {
@@ -198,9 +243,9 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	if _, err := s.UpdateApprovalRule(ctx, flood.ID, approval.RuleDraft{Name: flood.Name, Description: "改过的说明", Triggers: flood.Triggers, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	resync()
-	got = bySeed()
-	if len(got) != len(seeds)+1 {
+	f.resync()
+	got = f.bySeed()
+	if len(got) != len(f.seeds)+1 {
 		t.Fatalf("再同步不重复写入: %d 条", len(got))
 	}
 	if r := got["power-off"]; !r.Enabled || r.Modified {
@@ -209,8 +254,13 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	if r := got["flood"]; !r.Modified || r.Description != "改过的说明" {
 		t.Fatalf("改过的出厂规则标为改过、同步不覆盖: %+v", r)
 	}
+	return flood
+}
 
-	// 删除出厂规则：留标记、不生效；同步不补回；恢复成出厂内容
+// checkBuiltinRuleDeleteAndRestore：删除出厂规则留标记、不生效；同步不补回；已删除的不能再删、
+// 不能修改；恢复成出厂内容。
+func checkBuiltinRuleDeleteAndRestore(f *builtinRulesFixture, flood approval.Rule, seedDescription map[string]string) {
+	t, s, ctx := f.t, f.s, f.ctx
 	if _, err := s.RestoreApprovalRule(ctx, flood.ID); !errors.Is(err, approval.ErrRuleNotFound) {
 		t.Fatalf("没被删除的规则不能恢复: %v", err)
 	}
@@ -222,8 +272,8 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	if deletedRule.ID != flood.ID || deletedRule.Code != flood.Code || deletedRule.Description != "改过的说明" || !deletedRule.Builtin || !deletedRule.Deleted {
 		t.Fatalf("删除应返回被删的规则（用户改过的说明也在）: %+v", deletedRule)
 	}
-	resync()
-	if r := bySeed()["flood"]; !r.Deleted || r.AppliesTo(nil) {
+	f.resync()
+	if r := f.bySeed()["flood"]; !r.Deleted || r.AppliesTo(nil) {
 		t.Fatalf("删除的出厂规则留标记、不生效、同步不补回: %+v", r)
 	}
 	if _, err := s.DeleteApprovalRule(ctx, flood.ID); !errors.Is(err, approval.ErrRuleNotFound) {
@@ -240,28 +290,23 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	if restoredRule.ID != flood.ID || restoredRule.Code != flood.Code || restoredRule.Name == "" {
 		t.Fatalf("恢复应返回被恢复的规则: %+v", restoredRule)
 	}
-	if r := bySeed()["flood"]; r.Deleted || r.Enabled || r.Modified || r.Description != seedDescription["flood"] || r.ID != flood.ID {
+	if r := f.bySeed()["flood"]; r.Deleted || r.Enabled || r.Modified || r.Description != seedDescription["flood"] || r.ID != flood.ID {
 		t.Fatalf("恢复成出厂内容（与出厂写入时一样停用、没改过、编号不变）: %+v", r)
 	}
+}
 
-	// 批量：全部出厂规则一次启用（合计不超上限），再一次停用；被删除的不改
-	// 规则经缓存读回时不带种子标识（SeedCode 不进 JSON），这里按 Builtin 认出厂规则、直接读列表
-	rulesNow := func() []approval.Rule {
-		t.Helper()
-		rules, err := s.ApprovalRules(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return rules
-	}
+// checkBuiltinRulesBatchToggle：全部出厂规则一次启用（合计不超上限），再一次停用；被删除的不改。
+// 返回参与批量的出厂规则编号（批量删除阶段从中取一条）。
+func checkBuiltinRulesBatchToggle(f *builtinRulesFixture) []string {
+	t, s, ctx := f.t, f.s, f.ctx
 	var builtinIDs []string
-	for _, r := range rulesNow() {
+	for _, r := range f.rulesNow() {
 		if r.Builtin && !r.Deleted {
 			builtinIDs = append(builtinIDs, r.ID)
 		}
 	}
 	changed, err := s.SetApprovalRulesEnabled(ctx, builtinIDs, true)
-	if err != nil || len(changed) != len(seeds)-1 {
+	if err != nil || len(changed) != len(f.seeds)-1 {
 		t.Fatalf("批量启用（power-off 已经启用，不计）: %d %v", len(changed), err)
 	}
 	for _, r := range changed { // 返回的是改完之后的各行（审计据此记下改的是哪一条）
@@ -269,12 +314,12 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 			t.Fatalf("批量启用返回的规则应带着改完之后的启停与编号: %+v", r)
 		}
 	}
-	for _, r := range rulesNow() {
+	for _, r := range f.rulesNow() {
 		if r.Builtin && !r.Enabled {
 			t.Fatalf("批量启用之后 %s 仍停用", r.Code)
 		}
 	}
-	if changed, err = s.SetApprovalRulesEnabled(ctx, builtinIDs, false); err != nil || len(changed) != len(seeds) {
+	if changed, err = s.SetApprovalRulesEnabled(ctx, builtinIDs, false); err != nil || len(changed) != len(f.seeds) {
 		t.Fatalf("批量停用: %d %v", len(changed), err)
 	}
 	for _, r := range changed {
@@ -282,18 +327,23 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 			t.Fatalf("批量停用返回的规则应是停用: %+v", r)
 		}
 	}
-	// 启用后超出合计上限：一条都不改
+	return builtinIDs
+}
+
+// checkBatchEnableOverTotalLimit：启用后超出合计上限的批量启用一条都不改。返回为此建的填充规则
+// 与那条长规则（都是停用的自建规则，批量删除阶段删掉它们）。
+func checkBatchEnableOverTotalLimit(f *builtinRulesFixture) (fillers []string, long approval.Rule) {
+	t, s, ctx := f.t, f.s, f.ctx
 	long, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "长", Description: strings.Repeat("长", approval.MaxRuleDescriptionRunes), Triggers: cmdTrigger})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var fillers []string
 	for i := 0; i < approval.MaxRulesTotalRunes/approval.MaxRuleDescriptionRunes; i++ {
-		f, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "填", Description: strings.Repeat("填", approval.MaxRuleDescriptionRunes), Triggers: cmdTrigger})
+		filler, err := s.CreateApprovalRule(ctx, approval.RuleDraft{Name: "填", Description: strings.Repeat("填", approval.MaxRuleDescriptionRunes), Triggers: cmdTrigger})
 		if err != nil {
 			t.Fatal(err)
 		}
-		fillers = append(fillers, f.ID)
+		fillers = append(fillers, filler.ID)
 	}
 	if _, err := s.SetApprovalRulesEnabled(ctx, append(fillers, long.ID), true); !errors.Is(err, approval.ErrInvalid) {
 		t.Fatalf("批量启用超出合计上限应拒绝: %v", err)
@@ -302,12 +352,18 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	for _, id := range fillers {
 		batch[id] = true
 	}
-	for _, r := range rulesNow() {
+	for _, r := range f.rulesNow() {
 		if batch[r.ID] && r.Enabled {
 			t.Fatalf("超出上限的批量启用不改任何一条: %+v", r)
 		}
 	}
-	// 批量删除：出厂的留标记，自建的直接删；返回被删的各条（按编号排，出厂的带着删除标记）
+	return fillers, long
+}
+
+// checkApprovalRulesBatchDelete：批量删除时出厂的留标记，自建的直接删；返回被删的各条（按编号排，
+// 出厂的带着删除标记）。
+func checkApprovalRulesBatchDelete(f *builtinRulesFixture, fillers []string, long approval.Rule, builtinIDs []string) {
+	t, s, ctx := f.t, f.s, f.ctx
 	gone, err := s.DeleteApprovalRules(ctx, append(fillers, long.ID, builtinIDs[0]))
 	if err != nil || len(gone) != len(fillers)+2 {
 		t.Fatalf("批量删除: %d %v", len(gone), err)
@@ -326,22 +382,25 @@ func TestApprovalRules_BuiltinSyncEditDeleteRestore(t *testing.T) {
 	if marked != 1 || customs != len(fillers)+1 {
 		t.Fatalf("批量删除应返回一条出厂规则与全部自建规则: 出厂 %d、自建 %d", marked, customs)
 	}
-	if r := rulesNow(); len(r) != len(seeds)+1 {
+	if r := f.rulesNow(); len(r) != len(f.seeds)+1 {
 		t.Fatalf("批量删除后自建的没了、出厂的留标记（另有一条自建）: %d 条", len(r))
 	}
+}
 
-	// 自建规则直接删除，返回被删的那一条
-	goneCustom, err := s.DeleteApprovalRule(ctx, custom.ID)
+// checkCustomRuleDelete：自建规则直接删除，返回被删的那一条；删掉的自建规则无从恢复。
+func checkCustomRuleDelete(f *builtinRulesFixture) {
+	t, s, ctx := f.t, f.s, f.ctx
+	goneCustom, err := s.DeleteApprovalRule(ctx, f.custom.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if goneCustom.ID != custom.ID || goneCustom.Builtin || goneCustom.Name == "" {
+	if goneCustom.ID != f.custom.ID || goneCustom.Builtin || goneCustom.Name == "" {
 		t.Fatalf("删除应返回被删的自建规则: %+v", goneCustom)
 	}
-	if _, ok := bySeed()["custom"]; ok {
+	if _, ok := f.bySeed()["custom"]; ok {
 		t.Fatal("自建规则直接删除")
 	}
-	if _, err := s.RestoreApprovalRule(ctx, custom.ID); !errors.Is(err, approval.ErrRuleNotFound) {
+	if _, err := s.RestoreApprovalRule(ctx, f.custom.ID); !errors.Is(err, approval.ErrRuleNotFound) {
 		t.Fatalf("删掉的自建规则无从恢复: %v", err)
 	}
 }

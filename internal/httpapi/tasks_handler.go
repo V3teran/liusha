@@ -31,6 +31,7 @@ type TasksAPI interface {
 	ListFiltered(ctx context.Context, f task.ListFilter) ([]task.Summary, error)
 	CountFiltered(ctx context.Context, f task.ListFilter) (int, error)
 	GetSummary(ctx context.Context, id string) (task.Summary, error)
+	ListEndings(ctx context.Context, id string) ([]task.EndingRecord, error)
 }
 
 // DispatchedTask 是批量下发单个 item 的落库结果（task + 绑定对话）。
@@ -160,6 +161,21 @@ func getTaskHandler(api TasksAPI) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, taskSummaryJSON(sm))
+	}
+}
+
+// getTaskEndingsHandler 只读每次结束时的快照，不能用任务当前的图代替历史。
+func getTaskEndingsHandler(api TasksAPI) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		items, err := api.ListEndings(c.Request.Context(), c.Param("id"))
+		if err != nil {
+			respondErr(c, http.StatusInternalServerError, err)
+			return
+		}
+		if items == nil {
+			items = []task.EndingRecord{}
+		}
+		c.JSON(http.StatusOK, gin.H{"items": items})
 	}
 }
 
@@ -316,7 +332,7 @@ func isNoRows(err error) bool {
 type TaskControlAPI interface {
 	PauseTask(ctx context.Context, taskID string) error
 	ResumeTask(ctx context.Context, taskID string) error
-	StopTask(ctx context.Context, taskID string) error
+	StopTask(ctx context.Context, taskID string) (string, error)
 }
 
 // taskControlHandler 处理 POST /tasks/:id/control {"action":"pause|resume|stop"}。
@@ -335,13 +351,14 @@ func taskControlHandler(api TaskControlAPI, aud OpAudit) gin.HandlerFunc {
 			return
 		}
 		var err error
+		var endingID string
 		switch req.Action {
 		case "pause":
 			err = api.PauseTask(c.Request.Context(), id)
 		case "resume":
 			err = api.ResumeTask(c.Request.Context(), id)
 		case "stop":
-			err = api.StopTask(c.Request.Context(), id)
+			endingID, err = api.StopTask(c.Request.Context(), id)
 		default:
 			c.JSON(http.StatusBadRequest, gin.H{"error": "未知 action: " + req.Action})
 			return
@@ -361,6 +378,10 @@ func taskControlHandler(api TaskControlAPI, aud OpAudit) gin.HandlerFunc {
 			"resume": audit.ActionTaskResume,
 			"stop":   audit.ActionTaskStop,
 		}[req.Action], "task", id, nil)
-		c.JSON(http.StatusOK, gin.H{"ok": true, "action": req.Action})
+		result := gin.H{"ok": true, "action": req.Action}
+		if endingID != "" {
+			result["ending_id"] = endingID
+		}
+		c.JSON(http.StatusOK, result)
 	}
 }

@@ -15,15 +15,13 @@ interface StepToolsProps {
   /** 执行中的调用：已发 tool_call 未见配对 tool_result（任务活跃时才有） */
   runningSeqs?: Set<number>
   pairs?: Pick<ToolPairs, 'matched' | 'matchedResultSeqs'>
-  /** 任务已终态：悬挂 call（有 call 无 result）按「已中断」呈现而非脉冲点 */
-  ended?: boolean
 }
 
 /**
  * 一步里的工具调用：折叠成一行组头（次数 + 工具名预览），展开后一次调用一张卡（调用与结果同卡，配不上调用的结果也是一张）。
  * 它排在这一步的思考之后——先想了什么，再为此做了什么（见 RoundSteps）。
  */
-export function StepTools({ tools, foldKey, expansion, runningSeqs, pairs, ended }: StepToolsProps) {
+export function StepTools({ tools, foldKey, expansion, runningSeqs, pairs }: StepToolsProps) {
   const accent = agentProfile(tools[0]?.metadata?.agent_name).accent
   const expanded = expansion.isFoldOpen(foldKey)
 
@@ -74,6 +72,7 @@ export function StepTools({ tools, foldKey, expansion, runningSeqs, pairs, ended
                   text: paired.metadata?.result || '',
                   durationMs: paired.metadata?.duration_ms || 0,
                   err: paired.metadata?.err || '',
+                  suspended: paired.metadata?.suspended,
                 }
               : undefined
             return (
@@ -83,7 +82,6 @@ export function StepTools({ tools, foldKey, expansion, runningSeqs, pairs, ended
                 args={t.metadata?.args || ''}
                 accent={accent}
                 running={runningSeqs?.has(t.seq)}
-                ended={ended}
                 result={result}
                 open={expansion.isCallOpen(t.seq)}
                 onToggle={() => expansion.toggleCall(t.seq)}
@@ -100,6 +98,7 @@ export function StepTools({ tools, foldKey, expansion, runningSeqs, pairs, ended
                 text: t.metadata?.result || '',
                 durationMs: t.metadata?.duration_ms || 0,
                 err: t.metadata?.err || '',
+                suspended: t.metadata?.suspended,
               }}
               open={expansion.isCallOpen(t.seq)}
               onToggle={() => expansion.toggleCall(t.seq)}

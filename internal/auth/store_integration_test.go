@@ -114,7 +114,7 @@ func TestStore_SlideSession(t *testing.T) {
 	require.NoError(t, err)
 	exp, err = s.SlideSession(ctx, ss.TokenHash)
 	require.NoError(t, err)
-	assert.Less(t, time.Until(exp), time.Duration(24*time.Hour), "绝对上限邻近时不得续满 TTL")
+	assert.Less(t, time.Until(exp), 24*time.Hour, "绝对上限邻近时不得续满 TTL")
 }
 
 // TestStore_ReplacePassword 验证：单事务改哈希 + 吊销全部会话（改密全员下线路径）。

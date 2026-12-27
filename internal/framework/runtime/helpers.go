@@ -71,6 +71,12 @@ func (r *reactRuntime) handleNormalCompletion(
 	why := whyNoFinalAnswer
 	if last := result.MessageHistory[len(result.MessageHistory)-1]; last.Role == llm.RoleAssistant {
 		why = r.finalDraftProblem(config, last.Content)
+		if config.OutputCheck != nil && last.Content != "" && len(last.ToolCalls) == 0 {
+			result.OutputCheck = OutputPassed
+			if why != "" {
+				result.OutputCheck = OutputFailed
+			}
+		}
 	}
 	if why == "" {
 		return

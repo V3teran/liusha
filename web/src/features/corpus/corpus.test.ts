@@ -13,34 +13,35 @@ function adoption(over: Partial<CorpusAdoption>): CorpusAdoption {
     outcome: 'unresolved',
     adopted_at: '',
     settled_at: null,
+    citations: [],
     ...over,
   }
 }
 
 describe('adoptionOutcomeLabel', () => {
-  it('做成与没做成照结局写', () => {
-    expect(adoptionOutcomeLabel(adoption({ outcome: 'succeeded', action_status: 'completed' }))).toBe('做成')
-    expect(adoptionOutcomeLabel(adoption({ outcome: 'failed', action_status: 'failed' }))).toBe('没做成')
+  it('有产出与失败或无产出照结局写', () => {
+    expect(adoptionOutcomeLabel(adoption({ outcome: 'succeeded', action_status: 'completed' }))).toBe('有产出')
+    expect(adoptionOutcomeLabel(adoption({ outcome: 'failed', action_status: 'failed' }))).toBe('失败或无产出')
   })
 
-  it('没有可判的结局：任务还在进行、动作还没了的是未了结', () => {
+  it('没有可判的结局：任务还在进行、动作还没了的是尚未结算', () => {
     for (const state of ['open', 'running', 'awaiting_approval']) {
-      expect(adoptionOutcomeLabel(adoption({ action_status: state }))).toBe('未了结')
+      expect(adoptionOutcomeLabel(adoption({ action_status: state }))).toBe('尚未结算')
     }
   })
 
-  it('动作已了结（被人否决）或任务已结束的没检验到这条知识', () => {
-    expect(adoptionOutcomeLabel(adoption({ action_status: 'rejected' }))).toBe('没检验')
-    expect(adoptionOutcomeLabel(adoption({ action_status: 'completed' }))).toBe('没检验')
-    expect(adoptionOutcomeLabel(adoption({ action_status: 'running', task_status: 'completed' }))).toBe('没检验')
-    expect(adoptionOutcomeLabel(adoption({ action_status: 'open', task_status: 'aborted' }))).toBe('没检验')
-    // 动作已被删除：同样没有可判的结局
-    expect(adoptionOutcomeLabel(adoption({ action_status: '', task_status: '' }))).toBe('没检验')
+  it('动作完成到落定回执之间不提前认定未检验；缺少状态不猜原因', () => {
+    expect(adoptionOutcomeLabel(adoption({ action_status: 'completed' }))).toBe('尚未结算')
+    expect(adoptionOutcomeLabel(adoption({ action_status: 'failed' }))).toBe('尚未结算')
+    expect(adoptionOutcomeLabel(adoption({ action_status: 'rejected', task_status: 'completed' }))).toBe('未检验')
+    expect(adoptionOutcomeLabel(adoption({ action_status: 'aborted', task_status: 'aborted' }))).toBe('未检验')
+    expect(adoptionOutcomeLabel(adoption({ action_status: 'completed', task_status: 'completed' }))).toBe('状态未知')
+    expect(adoptionOutcomeLabel(adoption({ action_status: '', task_status: '' }))).toBe('状态未知')
   })
 })
 
 describe('adoptionOutcomeColor', () => {
-  it('做成绿、没做成红，没有可判的结局用说明文字的色', () => {
+  it('有产出绿、失败或无产出红，没有可判的结局用说明文字的色', () => {
     expect(adoptionOutcomeColor('succeeded')).toBe('text-status-success')
     expect(adoptionOutcomeColor('failed')).toBe('text-status-error')
     expect(adoptionOutcomeColor('unresolved')).toBeUndefined()

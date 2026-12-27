@@ -118,7 +118,7 @@ type Deps struct {
 
 	// RecordAdoption 记下新排的动作用到了哪条知识（由调用方接到知识库；nil = 不记）：规划者在
 	// 动作上写下做法出自哪条知识，动作了结后知识库据此落定这条知识被采用得做没做成。
-	RecordAdoption func(ctx context.Context, taskID, actionID, entryCode string) error
+	RecordAdoption planner.RecordAdoption
 
 	// ContextRatios 是各角色的上下文历史预算占比（DB compaction 组在任务开始时
 	// 的快照，装配层现读传入；预算 = 比例 × 本角色路由 provider 的 context_window，
@@ -168,10 +168,11 @@ type ToolLimits struct {
 type Ruling struct {
 	RulingKind RulingKind // 停止原因
 	// GoalBasis 是收敛所依据的目标（仅自然收敛时有值）：任务以它为前置落 completed，
-	// 收敛之后目标被调整或又有了待执行动作则不结束（见 task.Store.CompleteConverged）。
+	// 收敛之后目标被调整或又有了待执行动作则不结束（见 task.Store.Finish）。
 	GoalBasis explorationgraph.GoalBasis
 	// Note 是规划者对这次收敛的说明（仅自然收敛时有值）：任务的结束说明。
-	Note string
+	Note            string
+	WrapUpObjection *string
 }
 
 // Run 驱动一次任务的认知循环：四个领域 agent（planner/executor/evaluator/monitor）
@@ -284,9 +285,10 @@ func (d *Deps) run(ctx context.Context, taskID, conversationID string) (Ruling, 
 		Msg("认知循环完成")
 
 	report := Ruling{
-		RulingKind: result.RulingKind,
-		GoalBasis:  result.GoalBasis,
-		Note:       result.Note,
+		RulingKind:      result.RulingKind,
+		GoalBasis:       result.GoalBasis,
+		Note:            result.Note,
+		WrapUpObjection: result.WrapUpObjection,
 	}
 	// 致命失败上抛：调用方按出错终结任务。
 	return report, result.Err

@@ -166,12 +166,12 @@ func (h *Handler) failTask(ctx context.Context, taskLogger zerolog.Logger, agent
 	}
 	// task 终态：失败即 aborted。守卫幂等：已终态（如用户抢先停止）不覆盖，也不重复落节点。
 	if taskID != "" {
-		if applied, abortErr := h.Tasks.Abort(writeCtx, taskID, task.EndingFailed, err.Error()); abortErr != nil {
+		if record, abortErr := h.Tasks.Finish(writeCtx, taskID, task.FinishParams{Ending: task.EndingFailed, Note: err.Error()}); abortErr != nil {
 			taskLogger.Warn().Err(abortErr).Msg("task 失败终态迁移被拒（保持既有终态）")
-		} else if applied {
+		} else if record != nil {
 			h.appendTaskStatus(writeCtx, taskLogger, conversationID,
 				conversation.TaskStatusFailed, "任务执行失败",
-				map[string]any{"reason": err.Error()})
+				record.StatusFields())
 		}
 	}
 	return err

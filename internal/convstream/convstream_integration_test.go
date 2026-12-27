@@ -34,11 +34,19 @@ func TestPubSub_RoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	rdb := redis.NewClient(opts)
-	defer rdb.Close()
+	t.Cleanup(func() {
+		if err := rdb.Close(); err != nil {
+			t.Errorf("关闭 Redis 连接: %v", err)
+		}
+	})
 
 	const conversationID = "test-conv-roundtrip"
 	sub := convstream.Subscribe(ctx, rdb, conversationID)
-	defer sub.Close()
+	defer func() {
+		if err := sub.Close(); err != nil {
+			t.Errorf("关闭订阅: %v", err)
+		}
+	}()
 	// 等订阅就绪（go-redis 异步建立订阅，过早 publish 会丢）。
 	time.Sleep(200 * time.Millisecond)
 

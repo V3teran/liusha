@@ -9,7 +9,7 @@ import { API_BASE, apiFetch, del, get, patch, post, raise } from './client'
 
 export type CorpusSource = 'agent' | 'expert'
 export type CorpusMode = 'semantic' | 'lexical'
-/** 列表排序：最近更新在前 / 被采用而没做成的次数多的在前 */
+/** 列表排序：最近更新在前 / 引用动作失败或无产出的次数多的在前 */
 export type CorpusSort = 'updated' | 'failed'
 
 export interface CorpusScenarioRef {
@@ -29,7 +29,7 @@ export interface CorpusEntry {
   /** 已有向量（语义召回可见）；向量化失败的条目由后台补齐 */
   indexed: boolean
   confirmations: number
-  /** 被任务的动作采用的次数，按结局分（没做成的不含被人否决、没排上的那些：它们没检验这条知识） */
+  /** 已结算的引用动作数，不代表知识的有效性 */
   adoptions: { succeeded: number; failed: number }
   created_at: string
   updated_at: string
@@ -41,11 +41,13 @@ export interface CorpusConfirmation {
   confirmed_at: string
 }
 
-/**
- * 一次采用：哪个任务的哪个动作用到了这条知识，后来做没做成。outcome 是 unresolved 的没有可判的
- * 结局——任务还在进行、动作未了的是「未了结」（以后会落定），动作已了结或任务已结束的是「没检验」
- * （被人否决、被收回后没再排上），靠 task_status 与 action_status 分辨。
- */
+/** 同一动作的多个原始引用可能在知识合并后归到同一条目。 */
+export interface CorpusCitation {
+  code: string | null
+  adopted_at: string
+  snapshot: { title: string; content: string; source: CorpusSource; updated_at: string } | null
+}
+
 export interface CorpusAdoption {
   task_id: string
   task_goal: string
@@ -53,6 +55,7 @@ export interface CorpusAdoption {
   action_id: string
   action_status: string
   instruction: string
+  citations: CorpusCitation[]
   outcome: 'succeeded' | 'failed' | 'unresolved'
   adopted_at: string
   /** 结局落定的时刻；没有可判的结局时为 null */

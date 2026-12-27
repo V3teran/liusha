@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
 
 	"github.com/V3teran/liusha/internal/configstore"
 	"github.com/V3teran/liusha/internal/explorationgraph"
@@ -72,8 +73,10 @@ func TestRespondErr_GenuineFailureStays500(t *testing.T) {
 }
 
 type fakeTasksList struct {
-	called bool
-	got    task.ListFilter
+	called    bool
+	got       task.ListFilter
+	endings   []task.EndingRecord
+	endingErr error
 }
 
 func (f *fakeTasksList) ListFiltered(_ context.Context, lf task.ListFilter) ([]task.Summary, error) {
@@ -81,6 +84,10 @@ func (f *fakeTasksList) ListFiltered(_ context.Context, lf task.ListFilter) ([]t
 	return nil, nil
 }
 func (f *fakeTasksList) CountFiltered(context.Context, task.ListFilter) (int, error) { return 0, nil }
+func (f *fakeTasksList) ListEndings(_ context.Context, id string) ([]task.EndingRecord, error) {
+	f.got.TaskID = id
+	return f.endings, f.endingErr
+}
 func (f *fakeTasksList) GetSummary(context.Context, string) (task.Summary, error) {
 	return task.Summary{}, nil
 }
@@ -189,4 +196,33 @@ func TestRespondErr_ConfigClientErrors(t *testing.T) {
 			t.Errorf("%v → %d，应为 %d", tc.err, w.Code, tc.want)
 		}
 	}
+}
+
+func TestGetTaskEndings(t *testing.T) {
+	api := &fakeTasksList{}
+	h := NewServer(Deps{Auth: newFakeAuthStore(), Tasks: api})
+	path := "/api/tasks/" + runTaskID + "/endings"
+	require.Equal(t, http.StatusBadRequest, getAuthed(t, h, "/api/tasks/bad/endings").Code)
+	w := getAuthed(t, h, path)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.JSONEq(t, `{"items":[]}`, w.Body.String())
+	require.Equal(t, runTaskID, api.got.TaskID)
+	ok := ""
+	st := explorationgraph.Settlement{}.WithEmptyLists()
+	api.endings = []task.EndingRecord{{ID: "one", TaskID: runTaskID, Status: task.StatusCompleted, Ending: task.EndingConverged,
+		Outstanding: &st.Outstanding, Disputed: st.Disputed, WrapUpObjection: &ok},
+		{ID: "old", TaskID: runTaskID, Status: task.StatusAborted, Ending: task.EndingStopped}}
+	w = getAuthed(t, h, path)
+	require.JSONEq(t, `{"items":[{"ending_id":"one","task_id":"`+runTaskID+`","status":"completed","ending":"converged","ending_note":"","ended_at":"0001-01-01T00:00:00Z","outstanding":{"leads":[],"actions":[],"directions":[],"hypotheses":[]},"disputed":[],"wrap_up_objection":""},
+		{"ending_id":"old","task_id":"`+runTaskID+`","status":"aborted","ending":"stopped","ending_note":"","ended_at":"0001-01-01T00:00:00Z","outstanding":null,"disputed":null,"wrap_up_objection":null}]}`, w.Body.String())
+	api.endingErr = pgx.ErrNoRows
+	require.Equal(t, http.StatusNotFound, getAuthed(t, h, path).Code)
+}
+
+func TestStopTaskReturnsEndingID(t *testing.T) {
+	r := gin.New()
+	r.POST("/tasks/:id/control", taskControlHandler(&fakeTaskControl{}, nil))
+	w := serve(r, http.MethodPost, "/tasks/"+runTaskID+"/control", `{"action":"stop"}`)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.JSONEq(t, `{"ok":true,"action":"stop","ending_id":"ending-id"}`, w.Body.String())
 }

@@ -44,17 +44,16 @@ function ConfirmationsCell({ entry }: { entry: CorpusEntry }) {
   )
 }
 
-/** 采用：做成几次、没做成几次（悬停看口径）；没做成的次数标红，是这条知识要人看一眼的信号。 */
 function AdoptionsCell({ entry }: { entry: CorpusEntry }) {
   const { succeeded, failed } = entry.adoptions
   if (succeeded === 0 && failed === 0) return <span className="block text-xs text-text-tertiary">—</span>
   return (
     <span
-      className="block truncate text-xs tabular-nums text-text-secondary"
-      title="照这条知识做的动作：做完且有产出算做成，失败或做完没有产出算没做成；被人否决、没排上的不计入"
+      className="flex flex-col text-xs tabular-nums text-text-secondary"
+      title="按动作去重，只统计有明确结局的引用动作，不评价知识是否正确。"
     >
-      做成 {succeeded} /{' '}
-      {failed > 0 ? <span className="text-status-error">没做成 {failed}</span> : `没做成 ${failed}`}
+      <span>有产出 {succeeded}</span>
+      <span className={failed > 0 ? 'text-status-error' : undefined}>失败或无产出 {failed}</span>
     </span>
   )
 }
@@ -97,7 +96,7 @@ export const corpusColumns = [
   }),
   entryColumn.display({
     id: 'adoptions',
-    header: '采用',
+    header: '引用动作',
     size: 128,
     cell: (c) => <AdoptionsCell entry={c.row.original} />,
   }),
@@ -149,7 +148,7 @@ export const corpusHitColumns = [
   }),
   hitColumn.display({
     id: 'adoptions',
-    header: '采用',
+    header: '引用动作',
     size: 128,
     cell: (c) => <AdoptionsCell entry={c.row.original.entry} />,
   }),

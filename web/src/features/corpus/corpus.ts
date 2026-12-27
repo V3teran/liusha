@@ -24,28 +24,23 @@ export const CORPUS_SOURCE_OPTIONS: ReadonlyArray<{ value: CorpusSource; label: 
 
 export const CORPUS_SORT_OPTIONS: ReadonlyArray<{ value: CorpusSort; label: string }> = [
   { value: 'updated', label: '最近更新' },
-  { value: 'failed', label: '没做成最多' },
+  { value: 'failed', label: '失败或无产出的动作最多' },
 ]
 
-/** 还在做的动作（没有结局）：其余状态都已了结。 */
-const ADOPTION_IN_FLIGHT = new Set(['open', 'running', 'awaiting_approval'])
-
-/**
- * 一次采用的结局文案。做成 / 没做成是对知识的检验；unresolved 没有可判的结局——任务还在进行、
- * 动作还没了的是「未了结」（以后会落定），动作已了结或任务已结束的是「没检验」（被人否决、
- * 被收回后没再排上）。
- */
+/** 这里只描述动作，不能把产出归功于某一条知识。 */
 export function adoptionOutcomeLabel(a: Pick<CorpusAdoption, 'outcome' | 'task_status' | 'action_status'>): string {
   switch (a.outcome) {
     case 'succeeded':
-      return '做成'
+      return '有产出'
     case 'failed':
-      return '没做成'
+      return '失败或无产出'
   }
-  return a.task_status === 'active' && ADOPTION_IN_FLIGHT.has(a.action_status) ? '未了结' : '没检验'
+  if (!a.task_status || !a.action_status) return '状态未知'
+  // 回执晚于动作落定。动作刚完成但尚未结算时，不能说它没有检验过。
+  if (a.task_status === 'active') return '尚未结算'
+  return a.action_status === 'rejected' || a.action_status === 'aborted' ? '未检验' : '状态未知'
 }
 
-/** 结局的色：做成绿、没做成红，没有可判的结局是说明文字（列表与详情同一种写法）。 */
 export function adoptionOutcomeColor(outcome: CorpusAdoption['outcome']): string | undefined {
   if (outcome === 'succeeded') return 'text-status-success'
   if (outcome === 'failed') return 'text-status-error'

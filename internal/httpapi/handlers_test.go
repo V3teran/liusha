@@ -180,9 +180,9 @@ func (f *fakeTaskControl) ResumeTask(_ context.Context, _ string) error {
 	return f.err
 }
 
-func (f *fakeTaskControl) StopTask(_ context.Context, _ string) error {
+func (f *fakeTaskControl) StopTask(_ context.Context, _ string) (string, error) {
 	f.called = append(f.called, "stop")
-	return f.err
+	return "ending-id", f.err
 }
 
 func TestTaskControl_StateConflictMaps409(t *testing.T) {

@@ -7,6 +7,7 @@ export interface ToolResultInfo {
   text: string
   durationMs: number
   err: string
+  suspended?: boolean
 }
 
 interface ToolCallCardProps {
@@ -15,7 +16,6 @@ interface ToolCallCardProps {
   /** 左侧色条的颜色：取所属智能体的身份色。它所在的卡已经表明是谁调的，卡内不再重复身份标签 */
   accent?: string
   running?: boolean // 执行中：已发 tool_call 未见配对 tool_result（任务活跃时）
-  ended?: boolean // 任务已终态：无结果的悬挂 call 是被中断，不是执行中
   result?: ToolResultInfo // 已配对的结果；与 running 互斥
   /** 展开状态由时间线持有：这一轮从在途变成已出终稿时卡片会换位置重挂，本地状态会丢 */
   open: boolean
@@ -46,12 +46,13 @@ const previewNote = (text: string) => (TRUNCATED.test(text) ? ' · 已截断预�
  * 一次工具调用：调用与它的结果同一张卡，收起时一行（状态、工具名、耗时、结果预览），展开看参数与
  * 输出。配不上调用的结果（调用事件没落库）也用这张卡，只是没有参数。
  */
-export function ToolCallCard({ tool, args, accent, running, ended, result, open, onToggle }: ToolCallCardProps) {
+export function ToolCallCard({ tool, args, accent, running, result, open, onToggle }: ToolCallCardProps) {
   const prettyArgs = pretty(args)
   const hasArgs = !!prettyArgs && prettyArgs !== '{}'
-  const failed = !!result?.err
-  const success = result && !failed
-  const interrupted = !running && !result && !!ended
+  const suspended = result?.suspended === true
+  const failed = !suspended && !!result?.err
+  const success = result && !suspended && !failed
+  const missingResult = !running && !result
 
   return (
     <div
@@ -99,10 +100,10 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
             className="h-4 w-4 flex-shrink-0 text-status-success"
             aria-label="执行成功"
           />
-        ) : interrupted ? (
+        ) : missingResult ? (
           <MinusCircle
             className="h-4 w-4 flex-shrink-0 text-text-tertiary"
-            aria-label="已中断"
+            aria-hidden
           />
         ) : (
           <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-text-tertiary" />
@@ -113,7 +114,8 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
           <code className="font-mono text-sm text-text">{tool}</code>
 
           {/* 耗时 */}
-          {!running && result && (
+          {suspended && <span className="text-xs text-status-warning">已挂起，未执行</span>}
+          {!running && !suspended && result && (
             <span className="flex-shrink-0 text-xs tabular-nums text-text-tertiary">
               {shortDuration(result.durationMs)}
             </span>
@@ -123,8 +125,8 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
           {running && (
             <span className="flex-shrink-0 text-xs text-text-tertiary">执行中…</span>
           )}
-          {interrupted && (
-            <span className="flex-shrink-0 text-xs text-text-tertiary">未返回结果（任务结束时在途）</span>
+          {missingResult && (
+            <span className="flex-shrink-0 text-xs text-text-tertiary">未收到结果</span>
           )}
 
           {/* 结果预览（折叠时显示）*/}
@@ -176,7 +178,7 @@ export function ToolCallCard({ tool, args, accent, running, ended, result, open,
                     failed ? 'text-status-error' : 'text-text-secondary'
                   )}
                 >
-                  {failed ? '错误' : '输出'}
+                  {suspended ? '挂起说明' : failed ? '错误' : '输出'}
                   {previewNote(result.err || result.text)}
                 </span>
               </div>

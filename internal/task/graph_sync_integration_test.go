@@ -88,7 +88,7 @@ func TestGraphFollowsTask_Complete(t *testing.T) {
 	id := newActiveTask(t, s)
 	ids := graphFixture(t, s.pool, id)
 
-	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
+	if _, err := s.Finish(context.Background(), id, FinishParams{Ending: EndingBudget}); err != nil {
 		t.Fatal(err)
 	}
 	assertStates(t, nodeStates(t, s.pool, ids), map[string]string{
@@ -110,7 +110,7 @@ func TestGraphFollowsTask_Reopen(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 	ids := graphFixture(t, s.pool, id)
-	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
+	if _, err := s.Finish(context.Background(), id, FinishParams{Ending: EndingBudget}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -134,7 +134,7 @@ func TestGraphFollowsTask_RejectedTransitionLeavesGraph(t *testing.T) {
 	s := NewStore(dbtest.NewPgPool(t))
 	id := newActiveTask(t, s)
 	ids := graphFixture(t, s.pool, id)
-	if err := s.CompleteOnBudget(context.Background(), id); err != nil {
+	if _, err := s.Finish(context.Background(), id, FinishParams{Ending: EndingBudget}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Abort(context.Background(), id, EndingStopped, "迟到的停止"); err == nil {

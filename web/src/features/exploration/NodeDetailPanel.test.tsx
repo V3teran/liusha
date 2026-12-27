@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { rejectTaskAction } from '@/api/tasks'
+import { fullTime } from '@/lib/format'
 import { NodeDetailPanel } from './NodeDetailPanel'
 import type { GraphNode, LeadSpec } from '@/api/explorationgraph'
 
@@ -398,11 +399,29 @@ describe('NodeDetailPanel 无定论的假设', () => {
     }
     const onSelectNode = vi.fn()
     render(<NodeDetailPanel node={stale} corrector={corrector} onSelectNode={onSelectNode} onClose={vi.fn()} />)
-    expect(within(screen.getByRole('region', { name: '更正' })).getByText('已被更正：账户已被禁用')).toBeTruthy()
+    const record = screen.getByRole('region', { name: '更正' })
+    expect(record).toHaveTextContent(`更正记录时间：${fullTime('2026-06-11T00:00:00Z')}`)
+    expect(record).toHaveTextContent('已被更正：账户已被禁用')
+    expect(screen.getByRole('region', { name: '节点详情' })).toHaveTextContent('原文：admin 可以登录')
     fireEvent.click(screen.getByRole('button', { name: /更正依据：admin 已被禁用/ }))
     expect(onSelectNode).toHaveBeenCalledWith('n-fresh')
     expect(screen.getByText('与前提不符')).toBeTruthy()
     expect(screen.getByText('管理员会话可以一直用')).toBeTruthy()
+  })
+
+  it('更正依据不在图上时显示编号和当前不可用，不猜更正人', () => {
+    const stale: GraphNode = {
+      ...node,
+      kind: 'observation',
+      state: undefined,
+      content: { statement: '旧事实' },
+      fact_corrected: { by_observation: 'n-missing', reason: '新证据推翻旧值', at: '2026-06-11T00:00:00Z' },
+    }
+    render(<NodeDetailPanel node={stale} onClose={vi.fn()} onSelectNode={vi.fn()} />)
+    const record = screen.getByRole('region', { name: '更正' })
+    expect(record).toHaveTextContent('更正依据：n-missing（当前不可用）')
+    expect(within(record).queryByRole('button')).toBeNull()
+    expect(record).not.toHaveTextContent(/规划者|执行者|评估者|监察者/)
   })
 
   it('没有更正批注的事实不出现「更正」一节', () => {

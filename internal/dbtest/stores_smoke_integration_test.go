@@ -75,7 +75,9 @@ func TestStoresSchemaSmoke(t *testing.T) {
 		AgentRunID: &runID, TaskID: &tk.ID, Provider: "deepseek", Model: "deepseek-chat",
 		Role: "executor", Messages: []byte("[]"), Result: []byte("{}"),
 	})
-	inv.Flush(ctx)
+	if err := inv.Flush(ctx); err != nil {
+		t.Fatalf("llm_invocation flush: %v", err)
+	}
 
 	// audit
 	aud := audit.NewStore(pool)
