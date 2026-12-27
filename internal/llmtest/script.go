@@ -117,11 +117,12 @@ func (m *Model) LoadScriptForRole(role string, specs []StepSpec) error {
 	return nil
 }
 
-// Reset 清空脚本与记下的调用。
+// Reset 清空脚本（含角色脚本）与记下的调用。
 func (m *Model) Reset() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.script, m.calls, m.exhausted = nil, nil, 0
+	m.roleScripts = nil
 }
 
 // Status 是假模型当前的状态：记下的调用与脚本用完后又来的调用数。

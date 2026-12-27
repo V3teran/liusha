@@ -801,3 +801,83 @@ func (s bareStore) GetProviderSpec(context.Context, string) (llm.ProviderSpec, e
 		Model: modelName, APIKey: defaultKey, MaxTokens: maxTokens, ContextWindow: contextWindow,
 	}, nil
 }
+
+// 角色脚本只从自己的队列取步、不消耗全局脚本；角色脚本用完后该角色的调用落到「用完」，
+// 不再消耗别人的脚本——端到端多角色并发的编排口径（LoadScriptForRole）。
+func TestLoadScriptForRole(t *testing.T) {
+	m := New()
+	if err := m.LoadScriptForRole("planner", []StepSpec{
+		{Kind: StepReply, Content: `{"should_continue":true}`},
+		{Kind: StepReply, Content: `{"should_continue":false}`},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.LoadScript([]StepSpec{{Kind: StepReply, Content: "全局兜底"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// planner 的两次调用走角色脚本
+	for i, want := range []string{`{"should_continue":true}`, `{"should_continue":false}`} {
+		resp, err := m.Provider(llm.CallPlanner).Complete(t.Context(), llm.Request{})
+		if err != nil {
+			t.Fatalf("planner #%d: %v", i+1, err)
+		}
+		if resp.Content != want {
+			t.Fatalf("planner #%d = %q, want %q", i+1, resp.Content, want)
+		}
+	}
+
+	// 角色脚本用完：planner 的第三次调用报「用完」，全局脚本不被消耗
+	if _, err := m.Provider(llm.CallPlanner).Complete(t.Context(), llm.Request{}); err == nil {
+		t.Fatal("角色脚本用完后应报错")
+	}
+
+	// executor 没配角色脚本：走全局兜底
+	resp, err := m.Provider(llm.CallExecutor).Complete(t.Context(), llm.Request{})
+	if err != nil {
+		t.Fatalf("executor: %v", err)
+	}
+	if resp.Content != "全局兜底" {
+		t.Fatalf("executor 应走全局脚本，得 %q", resp.Content)
+	}
+
+	// 全局脚本未被 planner 的调用消耗：executor 用完后再来一次，第二条是「用完」错误
+	if _, err := m.Provider(llm.CallExecutor).Complete(t.Context(), llm.Request{}); err == nil {
+		t.Fatal("全局脚本只有一步，第二次应报错")
+	}
+}
+
+func TestResetClearsRoleScripts(t *testing.T) {
+	m := New()
+	if err := m.LoadScriptForRole("planner", []StepSpec{{Kind: StepReply, Content: "角色步"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.LoadScript([]StepSpec{{Kind: StepReply, Content: "全局步"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	m.Reset()
+
+	// Reset 清空全部脚本（含角色脚本）：之后的调用报「用完」，不悄悄回落到别处
+	if _, err := m.Provider(llm.CallPlanner).Complete(t.Context(), llm.Request{}); err == nil || !strings.Contains(err.Error(), "脚本已用完") {
+		t.Fatalf("Reset 后应报脚本用完，得 %v", err)
+	}
+}
+
+func TestLoadScriptForRoleRejectsInvalidStep(t *testing.T) {
+	m := New()
+	if err := m.LoadScriptForRole("planner", []StepSpec{{Kind: "不存在的步"}}); err == nil {
+		t.Fatal("不合法的步应报错")
+	}
+	// 报错时不落任何脚本：planner 走全局兜底
+	if err := m.LoadScript([]StepSpec{{Kind: StepReply, Content: "全局"}}); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := m.Provider(llm.CallPlanner).Complete(t.Context(), llm.Request{})
+	if err != nil {
+		t.Fatalf("planner: %v", err)
+	}
+	if resp.Content != "全局" {
+		t.Fatalf("应走全局脚本，得 %q", resp.Content)
+	}
+}
