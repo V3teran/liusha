@@ -495,8 +495,10 @@ RUN /usr/local/sbin/check-wrappers
 COPY --from=liusha /out/liusha /usr/local/bin/liusha
 # 配置文件由部署方挂载到 /data/config.yaml；镜像里附一份同版本的样板供取用。
 COPY internal/config/config.yaml /usr/share/doc/liusha/config.yaml
+COPY LICENSE /usr/share/doc/liusha/
 
 LABEL org.opencontainers.image.source="https://github.com/V3teran/liusha" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.description="liusha 沙盒：Kali 工具集 + liusha sandbox"
 
 # 浏览器服务用 browser-use 专属 venv（Layer 20）：与随发行版滚动的系统 Python 隔离。

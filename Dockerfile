@@ -49,6 +49,6 @@ ENV LIUSHA_CONFIG=/data/config.yaml
 # 日志、证书目录是宿主上由 docker 以 root 创建的挂载点。隔离边界是容器本身。
 WORKDIR /app
 LABEL org.opencontainers.image.source="https://github.com/V3teran/liusha" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 ENTRYPOINT ["liusha"]
 CMD ["serve"]
