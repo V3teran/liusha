@@ -78,15 +78,17 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	// 接管之后连接的时限归这里管：读请求头时设的时限不能留到隧道里
 	_ = client.SetDeadline(time.Time{})
 	t := &tunnel{client: client, target: target}
-	if _, err := client.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
-		t.close()
-		return
-	}
+	// 先登记、再应答。调用方读到「已连通」就可能紧接着释放任务：登记晚于应答的话，这中间的释放
+	// 断不开这条隧道，它随后还会登记进去、一直挂到转发结束。
 	if !s.tunnels.add(run.TaskID, t) {
 		t.close() // 服务正在停止
 		return
 	}
 	defer s.tunnels.remove(run.TaskID, t)
+	if _, err := client.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		t.close()
+		return
+	}
 	// 调用方在收到应答之前就写来的字节（不该有，有也照转）。读写两侧都有 Buffered，要写全名。
 	if n := rw.Reader.Buffered(); n > 0 { //nolint:staticcheck // QF1008：Bufio 的 Writer 也有 Buffered，不能省
 		pending, _ := rw.Peek(n)
