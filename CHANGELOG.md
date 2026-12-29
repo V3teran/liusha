@@ -2,72 +2,60 @@
 
 ## [0.23.2](https://github.com/V3teran/liusha/compare/v0.23.1...v0.23.2) (2026-12-29)
 
+这一版补上了「一件事过去之后还查得到什么」：任务每次结束各留一份记录，续接之后仍看得到当时的遗留与异议；事实更正有据可查；知识被引用时留下当时的原文；工作群的时间线把工作记录与正式结果分开。另有四十余处修复，其中近二十处在使用面上能遇到，例如故障期间的「假失败」：数据库或缓存抖动时保存报错、已登录的被登出、审计丢行、模型调用记录停摆。测试与开发工具这一轮也整修了一遍（覆盖率棘轮、统一假模型、系统测试），不在使用面上，归在最后一节。
+
+数据库迁移（0307、0308）在启动时自动执行：各新建一张表，并把已有的记录回填进去，不改旧表、不需要停机；沙盒镜像不用重建，`config.yaml` 与 `.env` 不用动。
 
 ### 新功能
 
-* **ci:** 覆盖率棘轮 ([5a823e3](https://github.com/V3teran/liusha/commit/5a823e35e047e7d81f1bb4fb293ae4254e79c295))
-* **conversation:** 时间线分清工作记录与正式结果，挂起与检查如实标注 ([5ba82ba](https://github.com/V3teran/liusha/commit/5ba82ba9dbc80a7169fd07566279ee80c476f4da))
-* **coverage:** 覆盖率工具支持分层下限门 ([e247fb5](https://github.com/V3teran/liusha/commit/e247fb5da7758580fbc6159c3156c925172dad22))
-* **exploration:** 事实更正有据可查，任务详情能列出全部更正记录 ([8addb8d](https://github.com/V3teran/liusha/commit/8addb8d3812efa4786fbeae661313e6973903800))
-* **exploration:** 知识被引用时留下当时的原文，合并改写后也查得到 ([3701584](https://github.com/V3teran/liusha/commit/37015842cb3c9311805d4c3722d88517be85cfe0))
-* **llmtest:** 统一假模型：说真协议的假模型服务 ([74dafae](https://github.com/V3teran/liusha/commit/74dafaecc1f7203434e91ca85bd51e9541b3e417))
-* **systest:** 系统测试骨架与冒烟场景 ([57cb5ca](https://github.com/V3teran/liusha/commit/57cb5ca8f767c2da2793f92c10d5e12a2c193fee))
-* **task:** 每次结束各留一份记录，续接后仍查得到当时的遗留与异议 ([9827a75](https://github.com/V3teran/liusha/commit/9827a753213b5d9bdee8b81136c9a1ac5ebb950d))
-* **test:** goroutine 泄漏检测 ([1581b8c](https://github.com/V3teran/liusha/commit/1581b8cc9c282a7f5ed8a2c706174a3aebe33c6d))
-* **test:** 执行者与 runner 的测试改走真实的模型路径 ([5acfa7b](https://github.com/V3teran/liusha/commit/5acfa7bf3e56e7cb1f85e15a2da0e87250cd358e))
-* **test:** 测试写法门禁 ([e02e916](https://github.com/V3teran/liusha/commit/e02e91628dfea9a7eabe876a87a639bc15630169))
-* **test:** 纯进程内的定时与等待改用假时钟 ([7647fa6](https://github.com/V3teran/liusha/commit/7647fa6d1cfe704c55058e14be0d4aec2a1d8379))
-
+* 每次结束各留一份记录，续接后仍查得到当时的遗留与异议：此前任务的终态通知是在结束后另起的事务里现算的，续接之后再看那次通知，读到的是新图上的数。现在每次真正结束都在同一事务里留一份独立记录（结束原因、说明、未结事项、有异议的关闭、对整个收尾的保留意见）；任务详情显示当前结算，终态卡片可展开当次与历次记录，卡片上写明「无未结事项 / 遗留 N 件 / 未结事项未记录」，不再把缺失当成零 ([9827a75](https://github.com/V3teran/liusha/commit/9827a753213b5d9bdee8b81136c9a1ac5ebb950d))
+* 时间线分清工作记录与正式结果：工作轮的终稿、正式结果事件和任务结局此前排在同一个视图里，终稿里写着「已完成」而正式保存失败时，读起来像已经有了一份结果。四个视图改名为「全部 / 讨论 / 工作 / 结果与结局」，「结果与结局」只收正式结果事件、任务终态与系统提示；一轮的记录如实标注输出检查做没做、过没过，挂起等人的轮标「已挂起」；任务续接后，旧的未完成轮不再重新显示成「推理中」 ([5ba82ba](https://github.com/V3teran/liusha/commit/5ba82ba9dbc80a7169fd07566279ee80c476f4da))
+* 事实更正有据可查：被更正的事实显示原文、更正记录时间、理由与直接依据，依据缺失时留下编号并注明「当前不可用」，不留死链接；任务详情新增「事实更正记录」，按需展开、按更正时间倒序 ([8addb8d](https://github.com/V3teran/liusha/commit/8addb8d3812efa4786fbeae661313e6973903800))
+* 知识被引用时留下当时的原文：两条知识合并成一条后，此前一个动作引用了两条知识只剩一条回执，当时引用了什么查不回来。现在规划者落图时记下原编号、引用时间与当时的标题、正文、来源，合并改写只改当前的归属和统计；迁移前的旧回执不回填原文，界面写「引用版本不明」。知识库页的统计口径改称「引用动作」（有产出 / 失败或无产出 / 尚未结算 / 未检验） ([3701584](https://github.com/V3teran/liusha/commit/37015842cb3c9311805d4c3722d88517be85cfe0))
 
 ### 问题修复
 
-* **api:** 审计等必配依赖缺失时拒绝启动 ([b4c2967](https://github.com/V3teran/liusha/commit/b4c2967c5cbc4c4ad88c67203273f9e2f0100a3b))
-* **attachment:** 附件读取失败时如实说明原因 ([6ba4166](https://github.com/V3teran/liusha/commit/6ba4166aa43b4345c8a2127b0b3abcaa6cff96cf))
-* **audit:** 审计写入不再随请求取消而丢失 ([ec563cc](https://github.com/V3teran/liusha/commit/ec563cc472e24ae418395fb4b887e6cb865dca40))
-* **ci:** Windows 冒烟等到数据库端口就绪再建库 ([41c046b](https://github.com/V3teran/liusha/commit/41c046b723dd078b8546033000ce57ade9f5975f))
-* **ci:** 覆盖率基线以 Linux CI 的实测值为准 ([0623691](https://github.com/V3teran/liusha/commit/062369129860c6d0621169893a06b8e8ee9b63c0))
-* **ci:** 覆盖率棘轮修正豁免匹配与前端聚合口径 ([4469c7e](https://github.com/V3teran/liusha/commit/4469c7e5ddd31fb26b6e6861ddf905360e61c412))
-* **config:** 缓存广播失败不再让成功的保存报错 ([5181866](https://github.com/V3teran/liusha/commit/51818667b9fa08f4a3fc66d44401a47361ffbc36))
-* **coordinator:** 规划者的工具按它自己的技能视图构建 ([d87e74e](https://github.com/V3teran/liusha/commit/d87e74ef82b13cb7ae97780371e6cecd084f782e))
-* **coverage:** 棘轮容差提到 0.5 个点，吸收跨平台测量抖动 ([c4092f5](https://github.com/V3teran/liusha/commit/c4092f5c24d164bcf6b26fcb723ea0bdd7bb3331))
-* **dbtest:** 用例库的删除用不受测试生命周期约束的上下文 ([046fe3a](https://github.com/V3teran/liusha/commit/046fe3a6dd8f8c9b82021774188da2982a21f81b))
-* **db:** 迁移 0201 的会话级临时函数改为 OR REPLACE，重跑不再撞重复定义 ([0e2afb1](https://github.com/V3teran/liusha/commit/0e2afb1b9f68f5ab1dcf498934520875c68f0214))
-* **dispatch:** 定时下发的停机兜尾 ([6346d2c](https://github.com/V3teran/liusha/commit/6346d2caa5060ee8bd85a22ed5a23b3596332f90))
-* **dispatch:** 引导与删除会话按同一顺序加锁 ([640cf20](https://github.com/V3teran/liusha/commit/640cf2067e2a1b3928325afb6a59ffb42a0c34ca))
-* **distill:** 提炼期间任务被续接时不再记沉淀完成 ([3dbb0df](https://github.com/V3teran/liusha/commit/3dbb0dfba8a7a0823db6778ccd28db696aa3d436))
-* **docsguard:** 只认行首的测试函数声明 ([1cff982](https://github.com/V3teran/liusha/commit/1cff982555acbf84bd2e6adc717e90b5a1099d90))
-* **executor:** 未装配注册表的引擎不再空指针崩溃；批准续跑与审批缺失补测 ([95b2358](https://github.com/V3teran/liusha/commit/95b2358b337d51ee07b30a530b05108ea3ec4d35))
-* **explorationgraph:** 待批准的动作不得被规划者收尾收回 ([7c1f47d](https://github.com/V3teran/liusha/commit/7c1f47d7fa9779da86819b837641ac44da3f6b06))
-* **fakemodel:** 换角色脚本不再连带覆盖全局脚本 ([c3d9b88](https://github.com/V3teran/liusha/commit/c3d9b88a70fb154331e364eb7667ff104135e4d3))
-* **framework:** 内存图存储按正式实现的契约校验输入 ([760eae9](https://github.com/V3teran/liusha/commit/760eae9faeed29dcdb68f8e35fb960ceb3093ae3))
-* **graphsuite:** 半态并发检查改为双读一致，消除读者自身的 TOCTOU ([b5b7800](https://github.com/V3teran/liusha/commit/b5b78009d2de0fd7049916c0cebc32821ab2a043))
-* **httpapi:** 会话查询故障不再被当成未登录 ([c2ef420](https://github.com/V3teran/liusha/commit/c2ef420337c8cb8df5692e781aac46cb9c3ed03b))
-* **httpapi:** 控制台接口的请求体补上缺省上限 ([8805224](https://github.com/V3teran/liusha/commit/88052244d4a9ddd0386ffc4b58a8c5621e33d1c5))
-* **httpapi:** 登录限流的清理不清掉窗口内的尝试计数 ([2d73b3d](https://github.com/V3teran/liusha/commit/2d73b3d1102377dbc0eb1ae120426a88029ccd62))
-* **ingestor:** 关停前的最后一轮扫描在主循环返回前做完 ([55e60cd](https://github.com/V3teran/liusha/commit/55e60cd7feb26798e913a5257d89b5d6d751f162))
-* **llminvocation:** 批写循环出错后重启，不再停摆 ([afe6b46](https://github.com/V3teran/liusha/commit/afe6b46efc30f2395ffa7acf80a764c6c2ab3fd1))
-* **llmtest:** Reset 连角色脚本一起清空 ([e6796c6](https://github.com/V3teran/liusha/commit/e6796c66225e57e586a2c1da130b130552e546d1))
-* **logx:** 测试不再互相泄漏 zerolog 的全局级别 ([6554c72](https://github.com/V3teran/liusha/commit/6554c726aa09aa862d773709e5c866e4d5524b0e))
-* **persistence:** 内存实现的图存储语义对齐 PostgreSQL ([19fdd2b](https://github.com/V3teran/liusha/commit/19fdd2b1c8d330bb15932543af202dfcf41840c6))
-* **runner:** 读不到运行记录就不开跑，本次运行按出错收尾 ([12b6282](https://github.com/V3teran/liusha/commit/12b62825558dad1765b96bbdc1dc24eba92a9ff0))
-* **runtime:** 消息修改链只重试瞬时错误 ([3dbd6d4](https://github.com/V3teran/liusha/commit/3dbd6d47a74049e97ee81fe468d9a23e6fd799e4))
-* **sandbox:** 命令执行与回灌入口补上请求体上限 ([d4c9065](https://github.com/V3teran/liusha/commit/d4c9065927a1fbd7050dc2cf8c7a4c391a42c2f2))
-* **sandbox:** 隧道先登记再应答，释放时一定断得开 ([0aad051](https://github.com/V3teran/liusha/commit/0aad05168bac49a5d82b66e0486e78c47d35f516))
-* **scripts:** 术语门禁没扫成即失败 ([fcb4764](https://github.com/V3teran/liusha/commit/fcb4764b044cdf1aa42f2f0e1ba19a5244187d75))
-* **test:** gitleaks 白名单登记测试占位值，cachestore 补回填边界 ([1f285f4](https://github.com/V3teran/liusha/commit/1f285f43420a97b5763fe9cc1c0fc3abaef2195b))
-* **test:** 平台差异的断言与时区敏感的期望值 ([93ca38c](https://github.com/V3teran/liusha/commit/93ca38ce6acf862ba27c3c902d62902fbf3a91f9))
-* **tools:** 浏览器命令的参数原样到达，不被 shell 改写 ([5adbf9d](https://github.com/V3teran/liusha/commit/5adbf9df6f3e0509869cc42a5e18d8fe854add60))
-* **web:** e2e 批次遗留的类型修正（全字段筛选与全量提交） ([818e699](https://github.com/V3teran/liusha/commit/818e69981881adce13552822b1523d886293c683))
-* **web:** vitest 4 的覆盖率字段是单数 reporter，显式三件套 ([34d64f3](https://github.com/V3teran/liusha/commit/34d64f336fa52aa76a1f94448aec8bf677f3e3dc))
-* **web:** 测试夹具的场景名改用正名「CTF」 ([fccc7e1](https://github.com/V3teran/liusha/commit/fccc7e1fa84a6f159457582e263b8df07e6c7cf5))
-* **workgroup:** 成员重名时点名识别结果不再随机 ([8881c69](https://github.com/V3teran/liusha/commit/8881c6994c611dd4eda6539ed0b98c967277614e))
-* **workspace:** 文件树按任务目录的修改时间排序 ([bbb72c9](https://github.com/V3teran/liusha/commit/bbb72c9ac7b898bb20159809ee7af271958bd959))
+只影响测试与开发工具的条目归在「开发与测试」一节，这里是使用面上能遇到的。
 
+* 待批准的动作不再被规划者收尾收回：挂起等人批准之后，规划者一收尾，待批准的动作连同审批一起被收回，图面清空、任务误收敛。现在待批准的动作不是规划者的可收回范围，裁定按「只剩等人批准的事」停驻，人的决定再唤醒 ([7c1f47d](https://github.com/V3teran/liusha/commit/7c1f47d7fa9779da86819b837641ac44da3f6b06))
+* 登录限流的清理不清掉窗口内的尝试计数：别的键一涌入触发清理，一个正在被试探的账号或来源就从头再数，每窗口至多 20 次猜测的硬上限形同虚设。清理改为只丢不在锁定期内、最近一次失败也已超出锁定窗口的条目 ([2d73b3d](https://github.com/V3teran/liusha/commit/2d73b3d1102377dbc0eb1ae120426a88029ccd62))
+* 消息修改链只重试瞬时错误：此前任何错误都重试，输入超长这种确定性的失败也被照样重试两次、白等两段退避 ([3dbd6d4](https://github.com/V3teran/liusha/commit/3dbd6d47a74049e97ee81fe468d9a23e6fd799e4))
+* 定时下发在停机时兜住最后一轮：关停瞬间到点的模板此前就此错过 ([6346d2c](https://github.com/V3teran/liusha/commit/6346d2caa5060ee8bd85a22ed5a23b3596332f90))
+* 未装配工具注册表时引擎不再空指针崩溃 ([95b2358](https://github.com/V3teran/liusha/commit/95b2358b337d51ee07b30a530b05108ea3ec4d35))
+* 保存模型、技能、场景、约束、审批规则与系统设置时，缓存广播失败不再让成功的保存报错：库里的行已经提交，随后的广播只是通知别的进程清本地缓存。此前 Redis 抖动期间这类保存一律回 500，操作者以为没存上而重试，撞上「已存在」，审计也没落 ([5181866](https://github.com/V3teran/liusha/commit/51818667b9fa08f4a3fc66d44401a47361ffbc36))
+* 审计写入不再随请求取消而丢失：客户端在写入瞬间断开（页面切换、网络闪断）时，这一笔审计此前跟着请求一起作废，丢掉的偏偏是「操作已生效、响应没送达」的那些 ([ec563cc](https://github.com/V3teran/liusha/commit/ec563cc472e24ae418395fb4b887e6cb865dca40))
+* 数据库抖动时不再把已登录的请求当成未登录：会话校验此前把一切查询错误都判成 401，前端随之登出；现在只有「会话无效」才回 401，查询本身出错回 500，会话原样保留 ([c2ef420](https://github.com/V3teran/liusha/commit/c2ef420337c8cb8df5692e781aac46cb9c3ed03b))
+* 控制台 `/api` 的请求体补上缺省上限 2 MiB，超限回 413「请求体过大」：此前几十个读 JSON 的接口没有上限。最大的合法请求是 1 MiB 的讨论消息，正常使用不受影响 ([8805224](https://github.com/V3teran/liusha/commit/88052244d4a9ddd0386ffc4b58a8c5621e33d1c5))；沙盒的命令执行入口与运行器接收回灌流量的入口同样补上 ([d4c9065](https://github.com/V3teran/liusha/commit/d4c9065927a1fbd7050dc2cf8c7a4c391a42c2f2))
+* 模型调用记录的批写循环出错后不再停摆：此前出错后没人重启，每次查询前的「等落库」都挂到超时，缓冲填满后记录全部丢弃，直到进程重启 ([afe6b46](https://github.com/V3teran/liusha/commit/afe6b46efc30f2395ffa7acf80a764c6c2ab3fd1))
+* 开跑前读不到运行记录时不再带着序号零继续：沙盒的栅栏不认零序号，整轮运行的每条命令都被拒绝、拉起的进程没人清理。现在本次运行按出错收尾，由运行恢复器续跑 ([12b6282](https://github.com/V3teran/liusha/commit/12b62825558dad1765b96bbdc1dc24eba92a9ff0))
+* 任务释放时一定断得开它的隧道：沙盒打通隧道时此前先应答「已连通」、后登记，这中间释放的任务断不开它，这条通往目标的连接会一直挂到转发结束。现在先登记、再应答 ([0aad051](https://github.com/V3teran/liusha/commit/0aad05168bac49a5d82b66e0486e78c47d35f516))
+* 停掉任务后紧接着删除会话、又补发一条指令时不再死锁：运行中的引导与删除会话按同一顺序加锁 ([640cf20](https://github.com/V3teran/liusha/commit/640cf2067e2a1b3928325afb6a59ffb42a0c34ca))
+* 关停前的最后一轮超时扫描在主循环返回前做完：流量摄入器此前把它排在独立协程里、不等它，这一轮做没做完无从得知 ([55e60cd](https://github.com/V3teran/liusha/commit/55e60cd7feb26798e913a5257d89b5d6d751f162))
+* 浏览器命令的参数原样到达：此前用程序语言的转义冒充 shell 引号，`$` 与反引号照样展开，模型写的多行脚本、含 `$` 的文本被悄悄改写 ([5adbf9d](https://github.com/V3teran/liusha/commit/5adbf9df6f3e0509869cc42a5e18d8fe854add60))
+* 工作空间的文件树按任务目录的修改时间排序：此前两处的键写法差一个尾斜杠，排序悄悄退化成字典序 ([bbb72c9](https://github.com/V3teran/liusha/commit/bbb72c9ac7b898bb20159809ee7af271958bd959))
+* 助手读附件失败时如实说明原因：沙盒暂时不可达此前被说成「过大或为二进制」，助手据它回答 ([6ba4166](https://github.com/V3teran/liusha/commit/6ba4166aa43b4345c8a2127b0b3abcaa6cff96cf))
+* 两个成员的显示名一样长时，点名识别结果不再随机 ([8881c69](https://github.com/V3teran/liusha/commit/8881c6994c611dd4eda6539ed0b98c967277614e))
 
-### 性能优化
+### 开发与测试
 
-* **auth:** 密码哈希的强度在测试里调到最低 ([7a41ae4](https://github.com/V3teran/liusha/commit/7a41ae46a775bf695900819055a0f5b74395340c))
-* **dbtest:** 集成测试共用一个数据库容器 ([e770cd4](https://github.com/V3teran/liusha/commit/e770cd488680e97775665597c3a8486c3a4f5261))
+这一节只影响仓库里的测试、门禁与开发工具，部署后的使用面不变。
+
+* 统一假模型：说真协议的假模型服务 ([74dafae](https://github.com/V3teran/liusha/commit/74dafaecc1f7203434e91ca85bd51e9541b3e417))；执行者与 runner 的测试改走真实的模型路径 ([5acfa7b](https://github.com/V3teran/liusha/commit/5acfa7bf3e56e7cb1f85e15a2da0e87250cd358e))；Reset 连角色脚本一起清空 ([e6796c6](https://github.com/V3teran/liusha/commit/e6796c66225e57e586a2c1da130b130552e546d1))
+* 系统测试骨架与冒烟场景：在测试进程里起整套 liusha，走一遍「下发任务 → 执行者在真实沙盒里跑命令 → 收敛」 ([57cb5ca](https://github.com/V3teran/liusha/commit/57cb5ca8f767c2da2793f92c10d5e12a2c193fee))
+* 覆盖率棘轮 ([5a823e3](https://github.com/V3teran/liusha/commit/5a823e35e047e7d81f1bb4fb293ae4254e79c295)) 与分层下限门 ([e247fb5](https://github.com/V3teran/liusha/commit/e247fb5da7758580fbc6159c3156c925172dad22))；棘轮容差提到 0.5 个点，吸收跨平台测量抖动 ([c4092f5](https://github.com/V3teran/liusha/commit/c4092f5c24d164bcf6b26fcb723ea0bdd7bb3331))
+* goroutine 泄漏检测 ([1581b8c](https://github.com/V3teran/liusha/commit/1581b8cc9c282a7f5ed8a2c706174a3aebe33c6d))、测试写法门禁 ([e02e916](https://github.com/V3teran/liusha/commit/e02e91628dfea9a7eabe876a87a639bc15630169))、纯进程内的定时与等待改用假时钟 ([7647fa6](https://github.com/V3teran/liusha/commit/7647fa6d1cfe704c55058e14be0d4aec2a1d8379))
+* 集成测试共用一个数据库容器，本机全量约 17 分钟降到约 3 分钟 ([e770cd4](https://github.com/V3teran/liusha/commit/e770cd488680e97775665597c3a8486c3a4f5261))；用例库的删除用不受测试生命周期约束的上下文 ([046fe3a](https://github.com/V3teran/liusha/commit/046fe3a6dd8f8c9b82021774188da2982a21f81b))
+* 密码哈希的强度在测试里调到最低，出厂强度不变 ([7a41ae4](https://github.com/V3teran/liusha/commit/7a41ae46a775bf695900819055a0f5b74395340c))
+* 内存实现的图存储语义对齐 PostgreSQL ([19fdd2b](https://github.com/V3teran/liusha/commit/19fdd2b1c8d330bb15932543af202dfcf41840c6))；半态并发检查改为双读一致 ([b5b7800](https://github.com/V3teran/liusha/commit/b5b78009d2de0fd7049916c0cebc32821ab2a043))
+* 迁移 0201 的会话级临时函数改为 OR REPLACE，重跑不再撞重复定义 ([0e2afb1](https://github.com/V3teran/liusha/commit/0e2afb1b9f68f5ab1dcf498934520875c68f0214))：升降升往返用例抓到的，对已迁移的库零影响
+* 测试不再互相泄漏日志的全局级别 ([6554c72](https://github.com/V3teran/liusha/commit/6554c726aa09aa862d773709e5c866e4d5524b0e))；平台差异的断言与时区敏感的期望值 ([93ca38c](https://github.com/V3teran/liusha/commit/93ca38ce6acf862ba27c3c902d62902fbf3a91f9))；测试占位值登记进密钥扫描的白名单 ([1f285f4](https://github.com/V3teran/liusha/commit/1f285f43420a97b5763fe9cc1c0fc3abaef2195b))
+* 前端：vitest 4 的覆盖率字段是单数 reporter ([34d64f3](https://github.com/V3teran/liusha/commit/34d64f336fa52aa76a1f94448aec8bf677f3e3dc))、e2e 批次遗留的类型修正 ([818e699](https://github.com/V3teran/liusha/commit/818e69981881adce13552822b1523d886293c683))、测试夹具的场景名改用正名「CTF」 ([fccc7e1](https://github.com/V3teran/liusha/commit/fccc7e1fa84a6f159457582e263b8df07e6c7cf5))
+* 覆盖率棘轮修正豁免匹配：豁免键带尾斜杠，四个豁免包从来匹配不上；下限清单按字符串前缀匹配，会波及同开头的另一个包 ([4469c7e](https://github.com/V3teran/liusha/commit/4469c7e5ddd31fb26b6e6861ddf905360e61c412))。术语门禁没扫成即失败，不再报绿 ([fcb4764](https://github.com/V3teran/liusha/commit/fcb4764b044cdf1aa42f2f0e1ba19a5244187d75))；文档守卫只认行首的测试函数声明 ([1cff982](https://github.com/V3teran/liusha/commit/1cff982555acbf84bd2e6adc717e90b5a1099d90))
+* 审计等必配依赖缺失时 api 拒绝启动：这类依赖缺了不会有任何动静，系统照常运行、只是审计从此不落 ([b4c2967](https://github.com/V3teran/liusha/commit/b4c2967c5cbc4c4ad88c67203273f9e2f0100a3b))
+* 覆盖率基线以 Linux CI 的实测值为准 ([0623691](https://github.com/V3teran/liusha/commit/062369129860c6d0621169893a06b8e8ee9b63c0))；Windows 冒烟等到数据库端口就绪再建库，不再偶发假失败 ([41c046b](https://github.com/V3teran/liusha/commit/41c046b723dd078b8546033000ce57ade9f5975f))
+* 内存图存储按正式实现的契约校验输入，共享测试套件在两种实现上跑同一套用例 ([760eae9](https://github.com/V3teran/liusha/commit/760eae9faeed29dcdb68f8e35fb960ceb3093ae3))；假模型换角色脚本不再连带覆盖全局脚本 ([c3d9b88](https://github.com/V3teran/liusha/commit/c3d9b88a70fb154331e364eb7667ff104135e4d3))
+* 规划者的工具按它自己的技能视图构建 ([d87e74e](https://github.com/V3teran/liusha/commit/d87e74ef82b13cb7ae97780371e6cecd084f782e))；提炼期间任务被续接时不再记「沉淀完成」 ([3dbb0df](https://github.com/V3teran/liusha/commit/3dbb0dfba8a7a0823db6778ccd28db696aa3d436))
+
 
 ## [0.23.1](https://github.com/V3teran/liusha/compare/v0.23.0...v0.23.1) (2026-12-23)
 
