@@ -108,11 +108,20 @@ func dumpCallsOnFailure(t *testing.T, st *Stack) {
 					}
 				}
 			}
-			if c.Role == llm.CallPlanner && strings.Contains(messagesText(c), actionDoneMarker) {
-				text := messagesText(c)
-				at := strings.Index(text, actionDoneMarker)
-				lo, hi := max(0, at-120), min(len(text), at+160)
-				t.Logf("  规划输入含标记，上下文: %q", text[lo:hi])
+			if c.Role == llm.CallPlanner {
+				// 每次规划调用都留下「最后一次输入」的开头：分得清是排动作、重述、追问还是收尾。
+				// CI 的慢机器上规划者偶发多出一次调用，只看角色分不出是哪一条路。
+				if len(c.Messages) > 0 {
+					last := c.Messages[len(c.Messages)-1]
+					t.Logf("  规划输入: %d 条消息，最后一条(role=%s): %.200s", len(c.Messages), last.Role, last.Content)
+				} else {
+					t.Log("  规划输入: 没有消息")
+				}
+				if text := messagesText(c); strings.Contains(text, actionDoneMarker) {
+					at := strings.Index(text, actionDoneMarker)
+					lo, hi := max(0, at-120), min(len(text), at+160)
+					t.Logf("  规划输入含标记，上下文: %q", text[lo:hi])
+				}
 			}
 		}
 	})
@@ -221,11 +230,20 @@ func TestScenario_PauseResumeConverges(t *testing.T) {
 					}
 				}
 			}
-			if c.Role == llm.CallPlanner && strings.Contains(messagesText(c), actionDoneMarker) {
-				text := messagesText(c)
-				at := strings.Index(text, actionDoneMarker)
-				lo, hi := max(0, at-120), min(len(text), at+160)
-				t.Logf("  规划输入含标记，上下文: %q", text[lo:hi])
+			if c.Role == llm.CallPlanner {
+				// 每次规划调用都留下「最后一次输入」的开头：分得清是排动作、重述、追问还是收尾。
+				// CI 的慢机器上规划者偶发多出一次调用，只看角色分不出是哪一条路。
+				if len(c.Messages) > 0 {
+					last := c.Messages[len(c.Messages)-1]
+					t.Logf("  规划输入: %d 条消息，最后一条(role=%s): %.200s", len(c.Messages), last.Role, last.Content)
+				} else {
+					t.Log("  规划输入: 没有消息")
+				}
+				if text := messagesText(c); strings.Contains(text, actionDoneMarker) {
+					at := strings.Index(text, actionDoneMarker)
+					lo, hi := max(0, at-120), min(len(text), at+160)
+					t.Logf("  规划输入含标记，上下文: %q", text[lo:hi])
+				}
 			}
 		}
 	}
