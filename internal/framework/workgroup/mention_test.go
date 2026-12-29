@@ -75,3 +75,14 @@ func TestStripMentions(t *testing.T) {
 		})
 	}
 }
+
+// 两个成员的显示名完全相同（配置重名）：同一句点名每次都认到同一个成员，按成员代码定序。
+// 只按名字长度排序时不稳定，而遍历 map 的次序每次不同——识别结果会随机落在两者之一，
+// 同一条消息识别两次还可能不一样。
+func TestExtractMentions_SameDisplayNameIsDeterministic(t *testing.T) {
+	t.Parallel()
+	twin := Names{"zeta": "测试员", "alpha": "测试员", "planner": "规划者"}
+	for range 200 {
+		require.Equal(t, []string{"alpha"}, ExtractMentions("@测试员 看看", twin), "重名时应按成员代码定序，每次认到同一个")
+	}
+}
