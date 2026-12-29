@@ -41,6 +41,17 @@ function Wait-Http($url, $seconds = 60) {
   }
   throw "$url 未就绪"
 }
+# 等到本机端口能连上。pg_ctl -w 只等到服务进程就绪，端口未必已经开始监听：慢机器上紧接着建库会被拒。
+function Wait-TcpPort($port, $seconds = 30) {
+  for ($i = 0; $i -lt $seconds * 2; $i++) {
+    $client = [Net.Sockets.TcpClient]::new()
+    try {
+      if ($client.ConnectAsync('127.0.0.1', $port).Wait(1000)) { return }
+    } catch { } finally { $client.Dispose() }
+    Start-Sleep -Milliseconds 500
+  }
+  throw "127.0.0.1:$port 未就绪"
+}
 # 运行一个命令，超时即结束整棵进程树（诊断步骤不得挂住整个作业）。返回是否在时限内成功结束。
 function Run-Bounded($file, [string[]] $arguments, $seconds, $tail = 40) {
   $out = Join-Path $work ("run-" + [guid]::NewGuid().ToString('N') + '.log')
@@ -154,6 +165,7 @@ if ($PgBin -and $RedisDir) {
     $pgdata = Join-Path $work 'pgdata'
     Step 'initdb' "$PgBin\initdb.exe" @('-D', $pgdata, '-U', 'liusha', '-A', 'trust', '-E', 'UTF8') 120
     Step '启动 PostgreSQL' "$PgBin\pg_ctl.exe" @('-D', $pgdata, '-o', '"-p 55432"', '-l', (Join-Path $work 'pg.log'), '-w', '-t', '60', 'start') 90
+    Wait-TcpPort 55432
     Step 'createdb' "$PgBin\createdb.exe" @('-h', '127.0.0.1', '-p', '55432', '-U', 'liusha', 'liusha') 30
     Write-Host '--- 启动 Redis'
     $redis = Start-Process -FilePath (Join-Path $RedisDir 'redis-server.exe') -ArgumentList '--port', '56379' -PassThru -NoNewWindow

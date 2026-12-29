@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -154,4 +157,83 @@ func TestTunnel_ClosedOnRelease(t *testing.T) {
 	if _, err := conn.Read(make([]byte, 1)); err == nil {
 		t.Fatal("释放之后隧道应已断开")
 	}
+}
+
+// 应答「已连通」之前隧道必须已经登记：调用方读到应答就可能释放任务，登记晚于应答的话这次释放
+// 断不开它。直接驱动处理函数，在写应答的那一刻看隧道表——不靠与处理协程赛跑。
+func TestTunnel_RegisteredBeforeReply(t *testing.T) {
+	h := newHarness(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			_ = c.Close()
+		}
+	}()
+
+	client, caller := net.Pipe()
+	defer func() { _ = caller.Close() }()
+	atReply := make(chan int, 1)
+	var first sync.Once
+	run := testRun(1)
+	spy := &spyConn{Conn: client, beforeWrite: func() {
+		first.Do(func() {
+			h.srv.tunnels.mu.Lock()
+			defer h.srv.tunnels.mu.Unlock()
+			atReply <- len(h.srv.tunnels.tasks[run.TaskID])
+		})
+	}}
+	req := &http.Request{
+		Method: http.MethodConnect,
+		Host:   ln.Addr().String(),
+		Header: http.Header{
+			sandbox.HeaderAssignmentID: {run.AssignmentID},
+			sandbox.HeaderTaskID:       {run.TaskID},
+			sandbox.HeaderAgentRunID:   {run.AgentRunID},
+			sandbox.HeaderRunSeq:       {strconv.FormatInt(run.RunSeq, 10)},
+		},
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.srv.handleTunnel(&hijacked{conn: spy}, req)
+	}()
+
+	select {
+	case n := <-atReply:
+		if n != 1 {
+			t.Fatalf("写应答的那一刻隧道应已登记，表里有 %d 条", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("没有写应答")
+	}
+	_ = caller.Close() // 调用方离开：写应答失败，隧道关闭
+	<-done
+	if n := len(h.srv.tunnels.tasks[run.TaskID]); n != 0 {
+		t.Fatalf("隧道关闭后应移出表，剩 %d 条", n)
+	}
+}
+
+// spyConn 在每次写入之前回调。
+type spyConn struct {
+	net.Conn
+	beforeWrite func()
+}
+
+func (c *spyConn) Write(b []byte) (int, error) {
+	c.beforeWrite()
+	return c.Conn.Write(b)
+}
+
+// hijacked 是能被接管的应答写入器：接管后把调用方的连接交给处理函数，请求里没有提前写来的字节。
+type hijacked struct{ conn net.Conn }
+
+func (h *hijacked) Header() http.Header         { return http.Header{} }
+func (h *hijacked) Write(b []byte) (int, error) { return len(b), nil }
+func (h *hijacked) WriteHeader(int)             {}
+func (h *hijacked) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return h.conn, bufio.NewReadWriter(bufio.NewReader(strings.NewReader("")), bufio.NewWriter(io.Discard)), nil
 }
