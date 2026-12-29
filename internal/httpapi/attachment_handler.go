@@ -54,7 +54,8 @@ func uploadAttachmentHandler(up AttachmentUploader, ctx AttachmentContext, sizeC
 		// 上限在 multipart 解析前挂上（第一道闸）：取会话 ID 也会解析表单，必须排在它之后。
 		// 表单边界/字段的固有开销按 64 KiB 计——超限请求在这一层就拒收，不做全量接收。
 		// 文件本体超过 sizeCap 的精确拦截在落盘层（WriteFrom 按字节截断），两道闸语义不同。
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, sizeCap+multipartOverhead)
+		// 附件可以超过 /api 的缺省请求体上限：从原请求体起算，按本端点的上限包一层。
+		limitBody(c, sizeCap+multipartOverhead)
 		fh, err := c.FormFile("file")
 		if err != nil {
 			var tooLarge *http.MaxBytesError

@@ -17,6 +17,7 @@ package distill
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/rs/zerolog"
@@ -126,13 +127,20 @@ func (s *Service) DistillTask(ctx context.Context, taskID string) (Outcome, erro
 
 	var out Outcome
 	err = s.corpus.Exclusive(ctx, func(ctx context.Context) error {
-		if _, settled, err := s.completedTask(ctx, taskID); err != nil || !settled {
+		if _, settled, err := s.completedTask(ctx, taskID); err != nil {
 			return err
+		} else if !settled {
+			return errTaskResumed
 		}
 		var err error
 		out, err = s.consolidate(ctx, tk, lessons)
 		return err
 	})
+	if errors.Is(err, errTaskResumed) {
+		// 提炼期间任务被续接：completedTask 已经记了「不沉淀」；这里不再记「完成」——四个计数全是零的
+		// 「沉淀完成」会让事后查「为什么这个任务没沉淀出知识」的人先排除「没跑」。
+		return Outcome{}, nil
+	}
 	if err != nil {
 		return out, err
 	}
@@ -140,6 +148,9 @@ func (s *Service) DistillTask(ctx context.Context, taskID string) (Outcome, erro
 		Int("revised", out.Revised).Int("merged", out.Merged).Msg("任务经验沉淀完成")
 	return out, nil
 }
+
+// errTaskResumed：拿到写锁时任务已不是收敛的结局，不沉淀。只是从事务回调里带出的信号，不对外报错。
+var errTaskResumed = errors.New("任务在提炼期间被续接，不再沉淀")
 
 // completedTask 读取任务并报告它是否仍是自然收敛的结局（completed）。不是即不沉淀。
 func (s *Service) completedTask(ctx context.Context, taskID string) (task.Task, bool, error) {

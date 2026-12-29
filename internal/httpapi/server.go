@@ -13,7 +13,8 @@ import (
 )
 
 // Deps 是 NewServer 的注入参数集合。
-// Credentials 为 nil 时对应路由不注册（部分场景测试用）。
+// Credentials 为 nil 时对应路由不注册（部分场景测试用）。生产装配缺了不该缺的依赖时，
+// MissingRequired 报出来（见它）。
 type Deps struct {
 	Credentials CredentialsAPI
 	// Auth 是登录认证依赖（*auth.Store 满足窄接口）；nil 时 /auth 路由组不注册且
@@ -245,8 +246,9 @@ func NewServer(d Deps) http.Handler {
 
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
 
-	// 创建 /api 路由组（前端所有请求都带 /api 前缀）
-	api := r.Group("/api")
+	// /api 路由组（前端所有请求都带 /api 前缀）。请求体带缺省上限，认证之后才生效：没有会话的
+	// 请求在读请求体之前就被拦下（见 body_limit.go）。
+	api := r.Group("/api", limitRequestBody(defaultMaxBodyBytes))
 	registerRouteGroups(api, d)
 
 	// 已注册路由之外：/api 下返回 JSON 404，其余交给控制台前端（WebUI 为 nil 时一律 404）。

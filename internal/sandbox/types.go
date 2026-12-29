@@ -38,6 +38,18 @@ const (
 // runner）。runner 注册它，沙盒以 runner.url 加它拼出回灌地址。
 const TrafficIngestPath = "/internal/v1/traffic/ingest"
 
+// 两端各有的请求体上限，写在协议里让两端用同一个数。沙盒端口与令牌靠部署不对外暴露，这里是
+// 第二道防线：令牌一旦泄露，没有上限的入口会让进程把任意大的请求体缓冲进内存。合法请求远小于
+// 它们，所以不改变协议对合法请求的语义，不算需要递增 ProtocolVersion 的不兼容改动。
+const (
+	// MaxIngestBody 是一条回灌流量的请求体上限（含 base64 的请求 / 响应体）：沙盒的本机接口在
+	// 转发前拦，runner 的回灌入口在接收时也拦——接收端是独立入口，不靠转发端替它守。
+	MaxIngestBody = 32 << 20
+	// MaxExecBody 是一次命令请求的请求体上限。命令文本出自模型的一条消息，受消息的硬上限
+	// 约束（十万字节），这里留出一个数量级的余量。
+	MaxExecBody = 1 << 20
+)
+
 // ExecRequest 是 POST /exec 的请求体。
 //
 // 字段语义：

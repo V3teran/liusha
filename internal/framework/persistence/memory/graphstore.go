@@ -4,8 +4,11 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -29,61 +32,43 @@ func NewGraphStore() core.GraphStore {
 	}
 }
 
-// copyGraphNode 深拷贝节点（含全部字段），避免调用方与 store 内部状态共享引用。
-func copyGraphNode(node *core.GraphNode) *core.GraphNode {
-	nodeCopy := &core.GraphNode{
-		ID:        node.ID,
-		TaskID:    node.TaskID,
-		Kind:      node.Kind,
-		Content:   append([]byte(nil), node.Content...),
-		State:     node.State,
-		Version:   node.Version,
-		Metadata:  make(map[string]interface{}),
-		CreatedAt: node.CreatedAt,
-		UpdatedAt: node.UpdatedAt,
+// 和数据库一样，写入和读回都跨过 JSON 边界。只复制最外层 map 会让调用方
+// 改动嵌套对象时绕过锁和版本检查，甚至改掉之前取到的快照。
+func copyMetadata(src map[string]any) (map[string]any, error) {
+	if len(src) == 0 {
+		return map[string]any{}, nil
 	}
-
-	for k, v := range node.Metadata {
-		nodeCopy.Metadata[k] = v
+	data, err := json.Marshal(src)
+	if err != nil {
+		return nil, fmt.Errorf("marshal metadata: %w", err)
 	}
-	return nodeCopy
+	var dst map[string]any
+	if err := json.Unmarshal(data, &dst); err != nil {
+		return nil, fmt.Errorf("unmarshal metadata: %w", err)
+	}
+	return dst, nil
 }
 
-// CreateNode 创建节点
-func (s *GraphStore) CreateNode(_ context.Context, node *core.GraphNode) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, exists := s.nodes[node.ID]; exists {
-		return fmt.Errorf("node %s already exists", node.ID)
+func copyGraphNode(node *core.GraphNode) (*core.GraphNode, error) {
+	metadata, err := copyMetadata(node.Metadata)
+	if err != nil {
+		return nil, err
 	}
+	out := *node
+	out.Content = slices.Clone(node.Content)
+	out.Metadata = metadata
+	return &out, nil
+}
 
-	nodeCopy := copyGraphNode(node)
-
-	// Version 默认为 1
-	if nodeCopy.Version == 0 {
-		nodeCopy.Version = 1
-	}
-
-	// 时间戳由 store 维护：未显式指定时取当前时间
-	now := time.Now()
-	if nodeCopy.CreatedAt.IsZero() {
-		nodeCopy.CreatedAt = now
-	}
-	if nodeCopy.UpdatedAt.IsZero() {
-		nodeCopy.UpdatedAt = now
-	}
-
-	for k, v := range node.Metadata {
-		nodeCopy.Metadata[k] = v
-	}
-
-	s.nodes[node.ID] = nodeCopy
-	return nil
+func (s *GraphStore) CreateNode(ctx context.Context, node *core.GraphNode) error {
+	return s.ApplyChangeSet(ctx, core.GraphChangeSet{Nodes: []*core.GraphNode{node}})
 }
 
 // GetNode 获取节点
 func (s *GraphStore) GetNode(_ context.Context, id string) (*core.GraphNode, error) {
+	if id == "" {
+		return nil, errors.New("node ID cannot be empty")
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -92,7 +77,7 @@ func (s *GraphStore) GetNode(_ context.Context, id string) (*core.GraphNode, err
 		return nil, core.ErrGraphNodeNotFound
 	}
 
-	return copyGraphNode(node), nil
+	return copyGraphNode(node)
 }
 
 // UpdateNode 更新节点。空编号与没有字段的更新是输入错误（对齐 postgres），先于存在性检查。
@@ -120,6 +105,10 @@ func (s *GraphStore) UpdateNode(_ context.Context, id string, update core.GraphN
 		}
 	}
 
+	metadata, err := copyMetadata(update.Metadata)
+	if err != nil {
+		return err
+	}
 	if update.Content != nil {
 		node.Content = append([]byte(nil), update.Content...)
 	}
@@ -128,11 +117,7 @@ func (s *GraphStore) UpdateNode(_ context.Context, id string, update core.GraphN
 		node.State = update.State
 	}
 
-	if update.Metadata != nil {
-		for k, v := range update.Metadata {
-			node.Metadata[k] = v
-		}
-	}
+	maps.Copy(node.Metadata, metadata)
 
 	// 更新后递增 version，并刷新 UpdatedAt
 	node.Version++
@@ -143,6 +128,9 @@ func (s *GraphStore) UpdateNode(_ context.Context, id string, update core.GraphN
 
 // DeleteNode 删除节点
 func (s *GraphStore) DeleteNode(_ context.Context, id string) error {
+	if id == "" {
+		return errors.New("node ID cannot be empty")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -210,7 +198,7 @@ func (s *GraphStore) ListNodes(_ context.Context, query core.GraphNodeQuery) ([]
 			continue
 		}
 
-		result = append(result, copyGraphNode(node))
+		result = append(result, node)
 	}
 
 	// 排序后再截取，与 Postgres 的 ORDER BY ... LIMIT 语义一致（map 遍历序随机）
@@ -225,12 +213,22 @@ func (s *GraphStore) ListNodes(_ context.Context, query core.GraphNodeQuery) ([]
 		result = result[:query.Limit]
 	}
 
+	for i, n := range result {
+		snapshot, err := copyGraphNode(n)
+		if err != nil {
+			return nil, err
+		}
+		result[i] = snapshot
+	}
 	return result, nil
 }
 
 // sortGraphNodes 按 OrderBy 排序（支持 created_at / updated_at，"-" 前缀降序）；
-// 同值按 ID 兜底，保证结果确定。未指定排序时按 ID 排，避免随机序。
+// 未指定时按创建时间倒序，同值按 ID 兜底，避免 map 遍历顺序影响分页。
 func sortGraphNodes(nodes []*core.GraphNode, orderBy string) {
+	if orderBy == "" {
+		orderBy = "-created_at"
+	}
 	desc := strings.HasPrefix(orderBy, "-")
 	field := strings.TrimPrefix(orderBy, "-")
 	key := func(n *core.GraphNode) time.Time {
@@ -300,7 +298,16 @@ func (s *GraphStore) ApplyChangeSet(_ context.Context, changes core.GraphChangeS
 	if err := checkEdges(changes.Edges, lookup); err != nil {
 		return err
 	}
-	s.applyChangeSet(changes)
+	// 全部元数据转换成功后才能改动原图；不能把副本写回调用方的切片。
+	changes.Annotations = slices.Clone(changes.Annotations)
+	for i, a := range changes.Annotations {
+		metadata, err := copyMetadata(a.Metadata)
+		if err != nil {
+			return fmt.Errorf("annotate %s: %w", a.NodeID, err)
+		}
+		changes.Annotations[i].Metadata = metadata
+	}
+	s.applyChangeSet(changes, newNodes)
 	return nil
 }
 
@@ -379,12 +386,15 @@ func (s *GraphStore) checkUnique(constraints []core.GraphUniqueConstraint) error
 	return nil
 }
 
-// checkNewNodes 校验新节点 ID 非空且不与图中/本批节点重复（调用方持锁）。
+// checkNewNodes 校验新节点并准备本次变更私有的副本（调用方持锁）。
 func (s *GraphStore) checkNewNodes(nodes []*core.GraphNode) (map[string]*core.GraphNode, error) {
 	newNodes := make(map[string]*core.GraphNode, len(nodes))
 	for _, node := range nodes {
 		if node == nil || node.ID == "" {
 			return nil, fmt.Errorf("node ID cannot be empty")
+		}
+		if node.Kind == "" || node.TaskID == "" {
+			return nil, errors.New("node requires kind and task_id")
 		}
 		if _, exists := s.nodes[node.ID]; exists {
 			return nil, fmt.Errorf("node %s already exists", node.ID)
@@ -392,7 +402,11 @@ func (s *GraphStore) checkNewNodes(nodes []*core.GraphNode) (map[string]*core.Gr
 		if _, dup := newNodes[node.ID]; dup {
 			return nil, fmt.Errorf("node %s already exists", node.ID)
 		}
-		newNodes[node.ID] = node
+		snapshot, err := copyGraphNode(node)
+		if err != nil {
+			return nil, fmt.Errorf("create node %s: %w", node.ID, err)
+		}
+		newNodes[node.ID] = snapshot
 	}
 	return newNodes, nil
 }
@@ -461,8 +475,8 @@ func checkAnnotations(annotations []core.GraphNodeAnnotation, lookup func(string
 // checkEdges 校验边的任务归属与端点存在（端点可以是本批新节点）。
 func checkEdges(edges []*core.GraphEdge, lookup func(string) (*core.GraphNode, bool)) error {
 	for _, edge := range edges {
-		if edge == nil || edge.TaskID == "" {
-			return fmt.Errorf("edge task_id cannot be empty")
+		if edge == nil || edge.TaskID == "" || edge.From == "" || edge.To == "" || edge.Relation == "" {
+			return errors.New("edge requires task_id, from, to and relation")
 		}
 		for _, end := range []string{edge.From, edge.To} {
 			if _, exists := lookup(end); !exists {
@@ -474,20 +488,17 @@ func checkEdges(edges []*core.GraphEdge, lookup func(string) (*core.GraphNode, b
 }
 
 // applyChangeSet 让已校验的变更集生效：建节点 → 迁移 → 批注 → 建边（调用方持锁）。
-func (s *GraphStore) applyChangeSet(changes core.GraphChangeSet) {
+func (s *GraphStore) applyChangeSet(changes core.GraphChangeSet, newNodes map[string]*core.GraphNode) {
 	now := time.Now()
-	for _, node := range changes.Nodes {
-		nodeCopy := copyGraphNode(node)
-		if nodeCopy.Version == 0 {
-			nodeCopy.Version = 1
+	for id, n := range newNodes {
+		if n.Version == 0 {
+			n.Version = 1
 		}
-		if nodeCopy.CreatedAt.IsZero() {
-			nodeCopy.CreatedAt = now
+		if n.CreatedAt.IsZero() {
+			n.CreatedAt = now
 		}
-		if nodeCopy.UpdatedAt.IsZero() {
-			nodeCopy.UpdatedAt = now
-		}
-		s.nodes[node.ID] = nodeCopy
+		n.UpdatedAt = n.CreatedAt
+		s.nodes[id] = n
 	}
 	// 排他前置改写一次节点（版本递增，与 Postgres 的空改写触发版本递增一致）
 	for _, t := range changes.Touches {
@@ -504,9 +515,7 @@ func (s *GraphStore) applyChangeSet(changes core.GraphChangeSet) {
 	}
 	for _, a := range changes.Annotations {
 		node := s.nodes[a.NodeID]
-		for k, v := range a.Metadata {
-			node.Metadata[k] = v
-		}
+		maps.Copy(node.Metadata, a.Metadata)
 		node.Version++
 		node.UpdatedAt = now
 	}
@@ -514,18 +523,13 @@ func (s *GraphStore) applyChangeSet(changes core.GraphChangeSet) {
 		if s.hasEdge(edge) {
 			continue
 		}
-		edgeCopy := &core.GraphEdge{
-			TaskID:    edge.TaskID,
-			From:      edge.From,
-			To:        edge.To,
-			Relation:  edge.Relation,
-			Metadata:  make(map[string]interface{}, len(edge.Metadata)),
-			CreatedAt: edge.CreatedAt,
+		// PostgreSQL 只保存边的标识、关系和创建时间，不存边元数据。
+		snapshot := *edge
+		snapshot.Metadata = nil
+		if snapshot.CreatedAt.IsZero() {
+			snapshot.CreatedAt = now
 		}
-		for k, v := range edge.Metadata {
-			edgeCopy.Metadata[k] = v
-		}
-		s.edges = append(s.edges, edgeCopy)
+		s.edges = append(s.edges, &snapshot)
 	}
 }
 
@@ -550,58 +554,8 @@ func (s *GraphStore) hasEdge(edge *core.GraphEdge) bool {
 	return false
 }
 
-// CreateEdge 创建边。nil 边与缺任务、端点、关系的输入护栏对齐 postgres；
-// CreatedAt 随边落库并回读（不丢调用方给的时刻）。
-func (s *GraphStore) CreateEdge(_ context.Context, edge *core.GraphEdge) error {
-	if edge == nil {
-		return errors.New("edge cannot be nil")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if edge.TaskID == "" {
-		return fmt.Errorf("edge task_id cannot be empty")
-	}
-	if edge.From == "" || edge.To == "" {
-		return fmt.Errorf("edge from/to cannot be empty")
-	}
-	if edge.Relation == "" {
-		return fmt.Errorf("edge relation cannot be empty")
-	}
-
-	// 检查节点是否存在
-	if _, exists := s.nodes[edge.From]; !exists {
-		return fmt.Errorf("%w: from node %s", core.ErrGraphNodeNotFound, edge.From)
-	}
-
-	if _, exists := s.nodes[edge.To]; !exists {
-		return fmt.Errorf("%w: to node %s", core.ErrGraphNodeNotFound, edge.To)
-	}
-
-	// 深拷贝
-	edgeCopy := &core.GraphEdge{
-		TaskID:    edge.TaskID,
-		From:      edge.From,
-		To:        edge.To,
-		Relation:  edge.Relation,
-		Metadata:  make(map[string]interface{}),
-		CreatedAt: edge.CreatedAt,
-	}
-
-	for k, v := range edge.Metadata {
-		edgeCopy.Metadata[k] = v
-	}
-
-	// 幂等：同 (task_id, from, relation, to) 已存在则跳过
-	for _, existing := range s.edges {
-		if existing.TaskID == edge.TaskID && existing.From == edge.From &&
-			existing.Relation == edge.Relation && existing.To == edge.To {
-			return nil
-		}
-	}
-
-	s.edges = append(s.edges, edgeCopy)
-	return nil
+func (s *GraphStore) CreateEdge(ctx context.Context, edge *core.GraphEdge) error {
+	return s.ApplyChangeSet(ctx, core.GraphChangeSet{Edges: []*core.GraphEdge{edge}})
 }
 
 // ListEdges 查询边列表
@@ -632,33 +586,23 @@ func (s *GraphStore) ListEdges(_ context.Context, query core.GraphEdgeQuery) ([]
 			continue
 		}
 
-		// 深拷贝
-		edgeCopy := &core.GraphEdge{
-			TaskID:    edge.TaskID,
-			From:      edge.From,
-			To:        edge.To,
-			Relation:  edge.Relation,
-			Metadata:  make(map[string]interface{}),
-			CreatedAt: edge.CreatedAt,
-		}
-
-		for k, v := range edge.Metadata {
-			edgeCopy.Metadata[k] = v
-		}
-
-		result = append(result, edgeCopy)
-
-		// 限制数量
-		if query.Limit > 0 && len(result) >= query.Limit {
-			break
-		}
+		snapshot := *edge
+		result = append(result, &snapshot)
 	}
-
+	sort.SliceStable(result, func(i, j int) bool {
+		return result[i].CreatedAt.After(result[j].CreatedAt)
+	})
+	if query.Limit > 0 && len(result) > query.Limit {
+		result = result[:query.Limit]
+	}
 	return result, nil
 }
 
 // DeleteEdge 删除边
 func (s *GraphStore) DeleteEdge(_ context.Context, from, to, relation string) error {
+	if from == "" || to == "" || relation == "" {
+		return errors.New("from/to/relation cannot be empty")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

@@ -142,7 +142,7 @@ func TestTaskSurveyTool_ListsOpenLeads(t *testing.T) {
 		Content: []byte(`{"instruction":"深挖"}`),
 	}, []explorationgraph.Edge{{TaskID: "t1", SrcID: "a-pursuing", Rel: explorationgraph.RelPursues, DstID: "lead-held"}}))
 	// lead-open 先被否决过一次，之后两次跟进都没做完（迭代预算耗尽）：处境由图推导，监察视图
-	// 带出来。
+	// 带出来。先后写在创建时间上：节点落库时更新时间与创建时间是同一个值，单给更新时间不生效。
 	for i, id := range []string{"a-vetoed", "a-cut-1", "a-cut-2"} {
 		state := explorationgraph.StateExhausted
 		if id == "a-vetoed" {
@@ -150,7 +150,7 @@ func TestTaskSurveyTool_ListsOpenLeads(t *testing.T) {
 		}
 		require.NoError(t, graph.CreateNodeWithEdges(ctx, explorationgraph.Node{
 			ID: id, TaskID: "t1", Kind: core.KindAction, State: &state, SourceType: explorationgraph.SourcePlanner,
-			Content: []byte(`{"instruction":"深挖"}`), UpdatedAt: base.Add(time.Duration(i+1) * time.Minute),
+			Content: []byte(`{"instruction":"深挖"}`), CreatedAt: base.Add(time.Duration(i+1) * time.Minute),
 		}, []explorationgraph.Edge{{TaskID: "t1", SrcID: id, Rel: explorationgraph.RelPursues, DstID: "lead-open"}}))
 	}
 

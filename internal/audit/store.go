@@ -20,8 +20,16 @@ type Store struct {
 // NewStore 用 pgxpool 构造 Store。
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
+// appendTimeout 是一次审计写入的时限：一条 INSERT，给足余量。另设是因为写入不随调用方的 ctx
+// 取消（见 Append），得自己封一个上限，不让挂住的连接拖住调用方。
+const appendTimeout = 5 * time.Second
+
 // Append 单条插入审计事件。
 // 必填：Actor / Action / TargetKind / TargetID；Metadata 为空时落 '{}'。
+//
+// 写入不随调用方的 ctx 取消：审计记的是已经发生的操作。控制台的请求在写入瞬间断开（页面切换、
+// 网络闪断）时请求的 ctx 已经结束，写入若随之作废，丢掉的偏偏是「操作已生效、响应没送达」的
+// 那些行——改密、换密钥、删凭证的账上从此没有这一笔。调用方 ctx 里的值（操作者）照常带上。
 func (s *Store) Append(ctx context.Context, e Event) (int64, error) {
 	if e.Actor == "" || e.Action == "" {
 		return 0, fmt.Errorf("audit: Actor + Action 必填")
@@ -33,6 +41,8 @@ func (s *Store) Append(ctx context.Context, e Event) (int64, error) {
 	if len(meta) == 0 {
 		meta = json.RawMessage("{}")
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appendTimeout)
+	defer cancel()
 	var id int64
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO audit_log (actor, action, target_kind, target_id, metadata)

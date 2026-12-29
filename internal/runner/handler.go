@@ -8,6 +8,7 @@ import (
 	"github.com/V3teran/liusha/internal/coordinator"
 
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/agentrun"
@@ -39,9 +40,23 @@ import (
 	"github.com/V3teran/liusha/internal/worker"
 )
 
+// AgentRunStore 是处理器对 agent_run 的读写面（*agentrun.Store 满足）。收成接口只为故障注入：
+// 「开跑前读 run 失败」这条路径只有让读取出错才走得到，具体类型只能靠真实的数据库故障。
+// 起下一轮 run 的入口（startNextRun）收的也是它，运行恢复器把自己的 *agentrun.Store 传进去。
+type AgentRunStore interface {
+	Create(ctx context.Context, p agentrun.NewParams) (string, error)
+	GetByID(ctx context.Context, id string) (agentrun.Run, error)
+	LiveByTask(ctx context.Context, taskID string) (*agentrun.Run, error)
+	SetRunning(ctx context.Context, id, process string) error
+	SetCompleted(ctx context.Context, id string) error
+	SetError(ctx context.Context, id string) error
+	SetAborted(ctx context.Context, id string) error
+	Heartbeat(ctx context.Context, id string) error
+}
+
 // Handler 持有所有跨任务共享依赖。
 type Handler struct {
-	AgentRuns *agentrun.Store
+	AgentRuns AgentRunStore
 	Tasks     *task.Store
 	// Assignments 读任务所属批次的约束（智能体每次推理现取）。
 	Assignments *assignment.Store
@@ -197,17 +212,32 @@ func (h *Handler) Handle(ctx context.Context, p worker.Payload) (retErr error) {
 	}()
 
 	run, getErr := h.AgentRuns.GetByID(ctx, p.AgentRunID)
-	switch {
-	case getErr == nil && run.Status != agentrun.StatusPending:
+	if getErr != nil {
+		if errors.Is(getErr, pgx.ErrNoRows) {
+			// run 行已经不在（任务被删、级联删掉了它）：没有可执行的，也没有可收尾的。
+			h.Logger.Info().Str("agent_run_id", p.AgentRunID).Msg("agent_run 已不存在，跳过执行")
+			return asynq.SkipRetry
+		}
+		// run 行是这次执行的输入：序号随沙盒命令与释放发出，沙盒的 run 栅栏据此判定后继。读不到就
+		// 无从开跑——带零序号开跑的话，整轮 run 的每条命令、每次出网隧道、收尾的释放都会被沙盒
+		// 拒绝，拉起的进程与浏览器会话留在沙盒上没人清理。run 落 error、任务保持 active，由运行
+		// 恢复器按出错续跑（计入重投上限）——与下面读取任务失败同一口径。
+		writeCtx, cancel := terminalCtx(ctx)
+		defer cancel()
+		if err := h.AgentRuns.SetError(writeCtx, p.AgentRunID); err != nil {
+			h.Logger.Warn().Err(err).Str("agent_run_id", p.AgentRunID).
+				Msg("run 出错终态回写失败（由僵尸 run 回收兜底）")
+		}
+		h.Logger.Warn().Err(getErr).Str("agent_run_id", p.AgentRunID).
+			Msg("读取 run 失败：本次 run 出错，任务保持进行中，由运行恢复器重试")
+		return nil
+	}
+	if run.Status != agentrun.StatusPending {
 		h.Logger.Warn().
 			Str("agent_run_id", p.AgentRunID).
 			Str("status", string(run.Status)).
 			Msg("asynq task 已被处理过，跳过重试（防 PG 僵尸 + 矛盾态）")
 		return asynq.SkipRetry
-	case getErr != nil:
-		// 查询失败不阻断执行（幂等检查 best-effort），但必须可见——否则重复消费只能靠下游发现。
-		h.Logger.Warn().Err(getErr).Str("agent_run_id", p.AgentRunID).
-			Msg("agent_run 查询失败，幂等防重检查被跳过")
 	}
 
 	// task 作用域派生：此后整条执行链（含 coordinator 内部全部组件）经 taskLogger

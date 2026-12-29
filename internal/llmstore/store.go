@@ -204,6 +204,7 @@ func (s *Store) ListPoolMembers(ctx context.Context) ([]llmconfig.PoolMember, er
 // ── 写（前端 CRUD 走这里，保证跨进程一致）─────────────────────────────
 //
 // 每个写方法：写 DB → cachestore.Invalidate（本进程即时清 L1+L2 + 广播失效键给其它进程）。
+// 库里已经写成的才算写成：失效只是收尾，广播失败由缓存层记日志，不改这次写的结果。
 
 // CreateProvider 新建 provider（code 已存在 → llmconfig.ErrConflict），失效其 provider 键 + 列表键。
 func (s *Store) CreateProvider(ctx context.Context, p llmconfig.ProviderParams) (llmconfig.Provider, error) {
@@ -211,7 +212,8 @@ func (s *Store) CreateProvider(ctx context.Context, p llmconfig.ProviderParams) 
 	if err != nil {
 		return llmconfig.Provider{}, err
 	}
-	return pr, s.cache.Invalidate(ctx, providerKeys(pr.Code)...)
+	s.cache.Invalidate(ctx, providerKeys(pr.Code)...)
+	return pr, nil
 }
 
 // UpdateProvider 更新既有 provider（不存在 → 包装 pgx.ErrNoRows），失效其 provider 键 + 列表键。
@@ -220,7 +222,8 @@ func (s *Store) UpdateProvider(ctx context.Context, p llmconfig.ProviderParams) 
 	if err != nil {
 		return llmconfig.Provider{}, err
 	}
-	return pr, s.cache.Invalidate(ctx, providerKeys(pr.Code)...)
+	s.cache.Invalidate(ctx, providerKeys(pr.Code)...)
+	return pr, nil
 }
 
 // DeleteProvider 按 code 删 provider，返回被删的那一行（操作审计用），失效其 provider 键 + 列表键。
@@ -230,7 +233,8 @@ func (s *Store) DeleteProvider(ctx context.Context, code string) (llmconfig.Prov
 	if err != nil {
 		return llmconfig.Provider{}, err
 	}
-	return pr, s.cache.Invalidate(ctx, providerKeys(code)...)
+	s.cache.Invalidate(ctx, providerKeys(code)...)
+	return pr, nil
 }
 
 // SetPool 替换一个角色的模型池（整份原子替换），失效池快照 + 池成员列表键。
@@ -239,7 +243,8 @@ func (s *Store) SetPool(ctx context.Context, role string, members []llmconfig.Po
 	if err != nil {
 		return nil, err
 	}
-	return out, s.cache.Invalidate(ctx, poolKeys()...)
+	s.cache.Invalidate(ctx, poolKeys()...)
+	return out, nil
 }
 
 // ClearPool 清空一个角色的模型池（此后落缺省池），返回被清掉的成员（操作审计用），失效池快照 +
@@ -249,7 +254,8 @@ func (s *Store) ClearPool(ctx context.Context, role string) ([]llmconfig.PoolMem
 	if err != nil {
 		return nil, err
 	}
-	return out, s.cache.Invalidate(ctx, poolKeys()...)
+	s.cache.Invalidate(ctx, poolKeys()...)
+	return out, nil
 }
 
 // ── 检索模型密钥（单行）───────────────────────────────────────────────
@@ -270,7 +276,8 @@ func (s *Store) SetRetrievalModel(ctx context.Context, p llmconfig.RetrievalPara
 	if err != nil {
 		return llmconfig.RetrievalModel{}, err
 	}
-	return r, s.cache.Invalidate(ctx, keyRetrievalModel)
+	s.cache.Invalidate(ctx, keyRetrievalModel)
+	return r, nil
 }
 
 // ClearRetrievalKey 清除检索模型密钥，返回是否真的清掉了（本就没有密钥时为 false），失效其缓存键。
@@ -279,7 +286,8 @@ func (s *Store) ClearRetrievalKey(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return cleared, s.cache.Invalidate(ctx, keyRetrievalModel)
+	s.cache.Invalidate(ctx, keyRetrievalModel)
+	return cleared, nil
 }
 
 // RetrievalModels 返回知识库运行期的模型来源（api 与 runner 装配用）：每次操作读缓存中的

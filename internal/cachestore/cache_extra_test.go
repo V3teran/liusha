@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // 回填与诊断的边界：不可序列化的值不回填（值照常返回）、本地代际推进后在途回填落空、
-// DropL1 只清本层（模拟本进程冷启但共享层仍热）、Redis 不可用时广播失败如实上抛。
+// DropL1 只清本层（模拟本进程冷启但共享层仍热）、Redis 不可用或调用方已取消时失效照常完成。
 
 func TestFillGuarded_UnserializableValueStillReturned(t *testing.T) {
 	c := newTestCache(t)
@@ -60,9 +61,36 @@ func TestPublish_EmptyKeysNoop(t *testing.T) {
 	assert.NoError(t, c.publish(t.Context(), nil), "空批次不发起广播")
 }
 
-func TestInvalidate_RedisDownReportsError(t *testing.T) {
+// Redis 不可用：失效是写路径的收尾，事实源已经写成——它不返回错误、不挂住，调用的写照常成功。
+// 广播失败只记日志；别的进程最多晚 l1TTL 看到新值。
+func TestInvalidate_RedisDownDoesNotFailOrHang(t *testing.T) {
 	c := newTestCache(t)
-	_ = c.rdb.Close() // 直接关闭连接：广播失败如实上抛（调用方写路径据此记日志）
-	err := c.Invalidate(t.Context(), "k")
-	require.Error(t, err)
+	readWithLoad(t, c, "旧值", nil) // 先让本进程缓存这个键
+	require.True(t, c.L1Has(staleKey))
+	_ = c.rdb.Close()
+	done := make(chan struct{})
+	go func() {
+		c.Invalidate(t.Context(), staleKey)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Redis 宕机时失效不应挂住")
+	}
+	assert.False(t, c.L1Has(staleKey), "本进程的 L1 不依赖 Redis，照常清掉")
+}
+
+// 调用方的 ctx 已经取消（客户端在写完事实源的那一刻断开）：失效是这次写的收尾，不随之作废——
+// 否则本进程的键没清、下一次读仍是旧值。
+func TestInvalidate_SurvivesCanceledCallerContext(t *testing.T) {
+	c := newTestCache(t)
+	readWithLoad(t, c, "旧值", nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	c.Invalidate(ctx, staleKey)
+	assert.False(t, c.L1Has(staleKey), "调用方已取消也要清掉本进程的键")
+	n, err := c.rdb.Exists(t.Context(), c.l2Key(staleKey)).Result()
+	require.NoError(t, err)
+	assert.Zero(t, n, "L2 也照常清掉")
 }

@@ -156,13 +156,18 @@ func SortTree(out []Entry) {
 		if e.Depth != 0 || !e.IsDir {
 			continue
 		}
-		topDirs[strings.TrimSuffix(e.Path, "/")] = e.ModTime
+		topDirs[topSegment(e.Path)] = e.ModTime
 	}
 	names := make([]string, 0, len(topDirs))
 	for name := range topDirs {
 		names = append(names, name)
 	}
-	sort.Slice(names, func(i, j int) bool { return topDirs[names[i]].After(topDirs[names[j]]) })
+	sort.Slice(names, func(i, j int) bool {
+		if !topDirs[names[i]].Equal(topDirs[names[j]]) {
+			return topDirs[names[i]].After(topDirs[names[j]])
+		}
+		return names[i] < names[j]
+	})
 	for _, n := range names {
 		topRank[n] = rank
 		rank++
@@ -178,12 +183,18 @@ func SortTree(out []Entry) {
 	})
 }
 
-func treeGroupKey(e Entry, topRank map[string]int, fileRank int) string {
-	top := e.Path
-	if i := strings.Index(e.Path, "/"); i >= 0 {
-		top = e.Path[:i+1]
+// topSegment 报告条目属于哪个顶层段：目录之下的是那个目录的名字（不带尾斜杠），顶层散文件是它自己。
+// 登记各段的修改时间与查找条目的归属都经它：两处各自推导的话，键的写法稍有出入（带不带尾斜杠）
+// 就对不上，排序会悄悄退化成纯字典序。
+func topSegment(path string) string {
+	if i := strings.IndexByte(path, '/'); i >= 0 {
+		return path[:i]
 	}
-	if r, ok := topRank[top]; ok {
+	return path
+}
+
+func treeGroupKey(e Entry, topRank map[string]int, fileRank int) string {
+	if r, ok := topRank[topSegment(e.Path)]; ok {
 		return fmt.Sprintf("%04d|%s", r, e.Path)
 	}
 	return fmt.Sprintf("%04d|%s", fileRank, e.Path)

@@ -69,9 +69,7 @@ func syncBuiltins(t *testing.T, s *Store) {
 	if _, err := s.scenarios.SyncBuiltins(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.cache.Invalidate(ctx, keySkills, keyScenarios); err != nil {
-		t.Fatal(err)
-	}
+	s.cache.Invalidate(ctx, keySkills, keyScenarios)
 }
 
 func onOff(on, off []string) json.RawMessage {
@@ -231,9 +229,10 @@ func TestSkills_CustomLifecycleAndReferenceCleanup(t *testing.T) {
 	}
 }
 
-// 删除自建技能与清理各 agent 对它的引用是一个原子操作：提交后的缓存失效失败不得留下
+// 删除自建技能与清理各 agent 对它的引用是一个原子操作：提交后的缓存失效广播失败不得留下
 // 「技能已删、引用残留」——那样重删时技能已不存在、清理再无入口，日后同名重建的技能会
-// 被残留绑定自动装配回去。
+// 被残留绑定自动装配回去。广播只是通知其它进程清本地缓存，失败也不改变已经提交的删除：
+// 报错会让操作者以为没删成而重试，撞上「不存在」。
 func TestDeleteSkill_ReferencesCleanedEvenIfCacheInvalidationFails(t *testing.T) {
 	pool := dbtest.NewPgPool(t)
 	mr := miniredis.RunT(t)
@@ -247,8 +246,12 @@ func TestDeleteSkill_ReferencesCleanedEvenIfCacheInvalidationFails(t *testing.T)
 	}
 
 	mr.Close() // 缓存失效广播失败
-	if _, err := s.DeleteSkill(ctx, "mine"); err == nil {
-		t.Fatal("缓存失效失败应上报")
+	deleted, err := s.DeleteSkill(ctx, "mine")
+	if err != nil {
+		t.Fatalf("广播失败不应让已经提交的删除报错（操作者会以为没删成）: %v", err)
+	}
+	if deleted.Code != "mine" || deleted.Name == "" {
+		t.Fatalf("删除应照常返回被删的那一个（审计靠它记下删的是哪一个）: %+v", deleted)
 	}
 
 	ovs, err := s.agents.Overrides(ctx)
@@ -319,7 +322,7 @@ func TestSyncBuiltinSkills(t *testing.T) {
 	if len(done) != 3 {
 		t.Fatalf("应有 3 个动作（bac 更新、gone-clean 删除、gone-edited 转自建），实际 %v", done)
 	}
-	_ = s.cache.Invalidate(ctx, keySkills)
+	s.cache.Invalidate(ctx, keySkills)
 
 	if sk, _ := s.Skill(ctx, "bac"); sk.Body != bac.Body || sk.Enabled {
 		t.Fatalf("没改过的应跟随新版且保留停用: %+v", sk)
@@ -348,7 +351,7 @@ func TestSyncBuiltinSkills(t *testing.T) {
 	if _, err := pool.SyncBuiltins(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_ = s.cache.Invalidate(ctx, keySkills)
+	s.cache.Invalidate(ctx, keySkills)
 	if sk, _ := s.Skill(ctx, "browser-use"); sk.Body != browser.Body {
 		t.Fatalf("没改过的应跟随新版: %+v", sk)
 	}
@@ -359,7 +362,7 @@ func TestSyncBuiltinSkills(t *testing.T) {
 	if done, _ := pool.SyncBuiltins(ctx); len(done) != 0 {
 		t.Fatalf("自建同 code 时同步不应有动作: %v", done)
 	}
-	_ = s.cache.Invalidate(ctx, keySkills)
+	s.cache.Invalidate(ctx, keySkills)
 	d, err := s.SkillDetail(ctx, "bac")
 	if err != nil || d.Skill.IsBuiltin || !d.Shadows || d.Skill.Name != "我的 BAC" {
 		t.Fatalf("自建同 code 应优先并标注遮蔽: %+v %v", d, err)

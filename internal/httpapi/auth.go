@@ -4,6 +4,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -57,6 +58,14 @@ func RequireAuth(store AuthStore, secure bool) gin.HandlerFunc {
 		}
 		ss, err := store.SessionByToken(c.Request.Context(), token)
 		if err != nil {
+			if !errors.Is(err, auth.ErrSessionInvalid) {
+				// 查询本身出错（库不可达、超时、连接池耗尽）不是「没登录」。回 401 的话，数据库抖动
+				// 期间全部已登录的请求都被前端当成会话过期处理（登出、跳登录页），服务端还只留下一串
+				// 与撞库流量混在一起的 401。失败可见：记日志、回 500，会话原样保留。
+				apiLog.Error().Err(err).Msg("会话校验查询失败")
+				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "会话校验失败，请稍后重试"})
+				return
+			}
 			// 无效/过期/绝对上限已过统一 401，不向未认证方区分细节。
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": unauthorized})
 			return

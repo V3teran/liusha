@@ -61,9 +61,9 @@ var ErrTaskActive = errors.New("会话关联的任务仍在进行")
 
 // DeleteConversation 删除会话及其消息，返回被删的会话（行已经不在了，操作审计靠它说清删的是
 // 哪一个）；不存在返回包装的 pgx.ErrNoRows。前提是它关联的任务不在进行中（没有任务的照常删）。
-// 判定与删除在同一事务里、并以共享锁读任务行：会话里追加要求重开任务时先锁任务行，两者
-// 串行——不会在判定之后、删除之前被续接，留下一个正在跑、会话却没了的任务；续接若排在
-// 删除之后，它写不进已删的会话，整笔回滚。
+// 判定与删除在同一事务里：先锁会话行、再以共享锁读任务行。会话里追加要求重开任务的引导路径
+// 同序（先锁会话行再锁任务行，见 dispatch 的 steer），两者串行——不会在判定之后、删除之前被
+// 续接，留下一个正在跑、会话却没了的任务；续接若排在删除之后，它写不进已删的会话，整笔回滚。
 func (s *Store) DeleteConversation(ctx context.Context, id string) (Conversation, error) {
 	var deleted Conversation
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -379,6 +379,19 @@ func ActiveConversationsOfBatchTx(ctx context.Context, tx pgx.Tx, assignmentID s
 // rowQuerier 是追加消息所需的最小查询能力（pgxpool.Pool / pgx.Tx 都满足）。
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// LockTx 在事务里锁会话行（FOR NO KEY UPDATE）。同一事务里既要动任务行、又要往会话里写消息的路径
+// 必须先调它、再锁任务行：删除会话是先锁会话行、再以共享锁读任务行（见 DeleteConversation），两边
+// 同序才串行；引导若先锁任务行、写回执时才碰会话行，与恰好交叠的删除互相等待，由数据库判死锁、
+// 回滚一方。只往会话里追加消息的路径不必单独调它——insertMessage 自己取这把锁。
+// 会话已不存在返回包装的 pgx.ErrNoRows。
+func LockTx(ctx context.Context, tx pgx.Tx, id string) error {
+	var locked string
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM conversation WHERE id=$1 FOR NO KEY UPDATE`, id).Scan(&locked); err != nil {
+		return fmt.Errorf("lock conversation %s: %w", id, err)
+	}
+	return nil
 }
 
 func insertMessage(ctx context.Context, q rowQuerier, conversationID string, role Role, kind Kind, content string, metadata json.RawMessage) (Message, error) {

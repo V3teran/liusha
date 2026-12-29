@@ -33,8 +33,8 @@ type Ref struct {
 	Title string `json:"title"`
 }
 
-// NormalizeRefIDs 整理客户端交来的引用编号：去首尾空白、去空、按首次出现去重，至多 MaxRefs 个；
-// 编号必须是合法的节点编号格式。
+// NormalizeRefIDs 去掉客户端引用编号的首尾空白和空项，按 UUID 首次出现的顺序去重，
+// 返回可直接用于查询的小写带连字符编号，至多 MaxRefs 个。
 func NormalizeRefIDs(ids []string) ([]string, error) {
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -42,9 +42,12 @@ func NormalizeRefIDs(ids []string) ([]string, error) {
 		if id == "" {
 			continue
 		}
-		if _, err := uuid.Parse(id); err != nil {
+		parsed, err := uuid.Parse(id)
+		// Parse 对 38 字节的输入只解析中间 36 字节，另核对两端确实是花括号。
+		if err != nil || (len(id) == 38 && uuid.Validate(id) != nil) {
 			return nil, fmt.Errorf("%w：编号格式不对", ErrRefInvalid)
 		}
+		id = parsed.String()
 		if !slices.Contains(out, id) {
 			out = append(out, id)
 		}

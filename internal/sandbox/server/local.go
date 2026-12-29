@@ -12,11 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/V3teran/liusha/internal/sandbox"
 	"github.com/V3teran/liusha/internal/sandbox/browser"
 )
-
-// maxIngestBody 是单条回灌流量的上限（含 base64 的请求 / 响应体）。
-const maxIngestBody = 32 << 20
 
 // ingestTimeout 是转发一条流量给 runner 的超时。
 const ingestTimeout = 10 * time.Second
@@ -123,7 +121,7 @@ func (s *Server) ingestHandler() http.Handler {
 			return
 		}
 		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.cfg.IngestURL,
-			http.MaxBytesReader(w, r.Body, maxIngestBody))
+			http.MaxBytesReader(w, r.Body, sandbox.MaxIngestBody))
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "构造转发请求: %v", err)
 			return

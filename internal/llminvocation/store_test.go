@@ -94,3 +94,29 @@ func TestFlush_AfterClose(t *testing.T) {
 		t.Fatal("Close 后 Flush 挂死，未在 500ms 内返回")
 	}
 }
+
+// 批写循环 panic 之后不能死而不僵。此前 panic 后只记日志、协程退出、没有人重启：之后每次查询前的
+// Flush 都等不到确认、挂到调用方超时，缓冲填满后记录全部丢弃，直到进程重启。
+//
+// 这里的 pool 是 nil：只要有记录要落库，循环体就 panic。
+func TestLoop_RestartsAfterPanic(t *testing.T) {
+	s := NewStore(nil)
+	t.Cleanup(func() { _ = s.Close() })
+
+	flush := func(step string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		if err := s.Flush(ctx); err != nil {
+			t.Fatalf("%s：Flush 应在时限内返回，得 %v", step, err)
+		}
+	}
+
+	// 第一条记录让循环落库、panic：等着确认的这一次 Flush 要被放行，而不是等到自己的 ctx 到期。
+	s.Append(Invocation{Provider: "p"})
+	flush("panic 的那一轮")
+
+	// 循环已经重启：再来一条、再等一次确认，照样有人接。
+	s.Append(Invocation{Provider: "p"})
+	flush("重启之后")
+}

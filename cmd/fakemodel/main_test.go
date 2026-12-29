@@ -123,3 +123,38 @@ func send(t *testing.T, req *http.Request) (int, string) {
 	require.NoError(t, err)
 	return resp.StatusCode, string(out)
 }
+
+// 带角色的换脚本只换那一个角色：全局兜底与调用记录照旧。此前两个加载调用都无条件执行，换角色
+// 脚本时把全局脚本整份顶掉、调用记录清零——之后执行者、评估者开始消费本属于规划者的步骤。
+func TestControlInterface_RoleScriptLeavesTheGlobalScript(t *testing.T) {
+	server := httptest.NewServer(newMux(llmtest.New()))
+	t.Cleanup(server.Close)
+
+	status, body := do(t, server.URL, http.MethodPost, "/~llmtest/script", `{"steps":[{"kind":"reply","content":"全局"},{"kind":"reply","content":"全局二"}]}`)
+	require.Equal(t, http.StatusOK, status, body)
+	status, body = do(t, server.URL, http.MethodPost, "/~llmtest/script", `{"role":"planner","steps":[{"kind":"reply","content":"规划"},{"kind":"reply","content":"规划二"}]}`)
+	require.Equal(t, http.StatusOK, status, body)
+
+	status, body = call(t, server.URL, "planner", "在吗")
+	require.Equal(t, http.StatusOK, status, body)
+	assert.Contains(t, body, "规划")
+	status, body = call(t, server.URL, "executor", "在吗")
+	require.Equal(t, http.StatusOK, status, body)
+	assert.Contains(t, body, "全局", "全局兜底不该被换角色脚本顶掉")
+	status, body = call(t, server.URL, "evaluator", "在吗")
+	require.Equal(t, http.StatusOK, status, body)
+	assert.Contains(t, body, "全局二", "别的角色照常消费全局脚本")
+
+	// 换角色之前的调用记录还在，之后的也记上了。
+	_, body = do(t, server.URL, http.MethodGet, "/~llmtest/status", "")
+	var snap llmtest.Status
+	require.NoError(t, json.Unmarshal([]byte(body), &snap))
+	require.Len(t, snap.Calls, 3)
+
+	// 角色脚本里有一步不合法：400，那个角色原来的脚本不动。
+	status, body = do(t, server.URL, http.MethodPost, "/~llmtest/script", `{"role":"planner","steps":[{"kind":"magic"}]}`)
+	assert.Equal(t, http.StatusBadRequest, status, body)
+	status, body = call(t, server.URL, "planner", "再问")
+	require.Equal(t, http.StatusOK, status, body)
+	assert.Contains(t, body, "规划二")
+}

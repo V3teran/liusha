@@ -67,7 +67,8 @@ func newMux(model *llmtest.Model) *http.ServeMux {
 	return mux
 }
 
-// loadScript 整份换上脚本；有一步不合法就回 400，一份都不换。
+// loadScript 整份换上脚本；有一步不合法就回 400，一份都不换。带 role 只换那一个角色的脚本，
+// 全局兜底与调用记录不动（端到端先铺全局、再按角色覆盖）。
 func loadScript(model *llmtest.Model) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -78,11 +79,13 @@ func loadScript(model *llmtest.Model) http.HandlerFunc {
 			http.Error(w, "脚本不是合法 JSON: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := model.LoadScriptForRole(body.Role, body.Steps); body.Role != "" && err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+		var err error
+		if body.Role != "" {
+			err = model.LoadScriptForRole(body.Role, body.Steps)
+		} else {
+			err = model.LoadScript(body.Steps)
 		}
-		if err := model.LoadScript(body.Steps); body.Role == "" && err != nil {
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}

@@ -76,11 +76,7 @@ func Objective(msg conversation.Message, record []conversation.Message, g Group)
 	if len(meta.Refs) > 0 {
 		b.WriteString("\n\n它引用的工作项：")
 		for _, ref := range meta.Refs {
-			kind := ref.Kind
-			if name := workItemNames[ref.Kind]; name != "" {
-				kind = name
-			}
-			fmt.Fprintf(&b, "\n- %s（%s）%s", ref.Title, kind, ref.ID)
+			fmt.Fprintf(&b, "\n- %s（%s）%s", ref.Title, ref.KindName(), ref.ID)
 		}
 	}
 	if len(record) > 0 {
@@ -95,9 +91,6 @@ func Objective(msg conversation.Message, record []conversation.Message, g Group)
 	b.WriteString("\n- 结论会作为你的公开回应发回群里，群主与全体成员都看得到。")
 	return b.String()
 }
-
-// workItemNames 是工作项类别的说法，与探索图上的词一致。
-var workItemNames = map[string]string{"objective": "目标", "action": "动作", "observation": "观察", "hypothesis": "假设", "result": "结果"}
 
 // recordLine 是公开记录里一条消息的说法：任务状态节点取正文，成员的结论取协议叙述，其余取正文。
 func recordLine(m conversation.Message) string {

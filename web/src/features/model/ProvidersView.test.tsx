@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -67,6 +67,11 @@ describe('ProvidersView（对话模型分区，行内下拉展开编辑）', () 
     mList.mockReset()
     mSave.mockReset()
     mDelete.mockReset()
+  })
+  // 个别用例为了断言「没走原生弹窗」把 window.alert / confirm 换成了 spy：用完恢复，不然后面的
+  // 用例里 confirm 永远回 true、alert 永远不弹，顺序一变结果就跟着变。
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   it('挂载拉取全量 provider，表格行渲染 code/协议/模型', async () => {

@@ -11,7 +11,8 @@
 //
 // 基线是 JSON：包导入路径 → 覆盖率百分数（一位小数；encoding/json 对 map 按键排序，
 // 重复生成时 diff 稳定）。豁免写在旁边的 go-exemptions.json：包前缀 → 理由；豁免的
-// 包不参与比较（装配、入口这类只能靠系统测试触达的代码）。
+// 包不参与比较（装配、入口这类只能靠系统测试触达的代码）。前缀按路径分量匹配，
+// 写不写尾斜杠都认（见 longestPrefix）。
 //
 // 下限门（go-floors.json）：包前缀 → 覆盖率下限百分数。棘轮只防回退，下限是绝对线——
 // 没到线的包（按最长前缀取值）即使没下降也算失败。文件缺席时不开下限（分层的线要在
@@ -50,34 +51,14 @@ func main() {
 			fatal("豁免清单 %s: %v", *exemptionsPath, err)
 		}
 	}
-	exempt := func(pkg string) (string, bool) {
-		var reason string
-		for prefix, why := range exemptions {
-			if strings.HasPrefix(pkg, prefix) && len(prefix) > len(reason) {
-				reason = why + "（前缀 " + prefix + "）"
-			}
-		}
-		return reason, reason != ""
-	}
+	exempt := exemptIn(exemptions)
 
-	// 下限清单：前缀 → 下限。取最长前缀的值（同一包可能命中多个前缀，最具体的那条说了算）。
+	// 下限清单缺席时不打开下限门（分层的线要在各层补齐达标后才写数值）。
 	floors := map[string]float64{}
 	if raw, err := os.ReadFile(*floorsPath); err == nil { // #nosec G304 // 路径来自 CI/命令行参数
 		if err := json.Unmarshal(raw, &floors); err != nil {
 			fatal("下限清单 %s: %v", *floorsPath, err)
 		}
-	}
-	floor := func(pkg string) (float64, bool) {
-		best := ""
-		for prefix := range floors {
-			if strings.HasPrefix(pkg, prefix) && len(prefix) > len(best) {
-				best = prefix
-			}
-		}
-		if best == "" {
-			return 0, false
-		}
-		return floors[best], true
 	}
 
 	if *update {
@@ -101,7 +82,37 @@ func main() {
 		return
 	}
 
-	os.Exit(runCompare(loadBaseline(*baselinePath), perPkg, exempt, floor, len(floors) > 0, *tolerance))
+	os.Exit(runCompare(loadBaseline(*baselinePath), perPkg, exempt, floorOf(floors), len(floors) > 0, *tolerance))
+}
+
+// longestPrefix 报告 pkg 在表里命中的最长前缀。前缀按路径分量匹配：pkg 等于前缀，或在前缀
+// 之后紧跟一个斜杠——前缀写不写尾斜杠都认，`internal/app` 与 `internal/app/api` 都命中
+// `internal/app/`，`internal/appx` 不命中。字符串前缀会把同开头的另一个包也算进来，而漏掉
+// 没有子目录的包自己。
+func longestPrefix[V any](pkg string, table map[string]V) (prefix string, val V, ok bool) {
+	for p, v := range table {
+		p = strings.TrimSuffix(p, "/")
+		if (pkg == p || strings.HasPrefix(pkg, p+"/")) && len(p) > len(prefix) {
+			prefix, val, ok = p, v, true
+		}
+	}
+	return prefix, val, ok
+}
+
+// exemptIn 把豁免清单变成判定：命中即豁免，连同命中的前缀与理由。
+func exemptIn(table map[string]string) func(string) (string, bool) {
+	return func(pkg string) (string, bool) {
+		prefix, why, ok := longestPrefix(pkg, table)
+		return why + "（前缀 " + prefix + "）", ok
+	}
+}
+
+// floorOf 把下限清单变成判定：同一包命中多个前缀时最具体的那条说了算。
+func floorOf(table map[string]float64) func(string) (float64, bool) {
+	return func(pkg string) (float64, bool) {
+		_, limit, ok := longestPrefix(pkg, table)
+		return limit, ok
+	}
 }
 
 // runCompare 执行棘轮与下限检查，返回退出码（0 通过 / 1 失败）。输入是构造好的三份清单与

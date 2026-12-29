@@ -225,6 +225,14 @@ func (s *Service) steer(ctx context.Context, taskID string, write func(tx pgx.Tx
 	}
 	var msg *conversation.Message
 	if err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		// 先锁会话行、再进写入（写入里先锁任务行、末了往会话里写回执）：与删除会话同序——它先锁
+		// 会话行、再以共享锁读任务行。反过来的话，停掉任务之后紧接着删会话、又补发一条指令，两边
+		// 各持一把锁互等，由数据库判死锁回滚一方。任务没有会话时无可锁，照常只写任务。
+		if convID != "" {
+			if err := conversation.LockTx(ctx, tx, convID); err != nil {
+				return err
+			}
+		}
 		m, err := write(tx, convID)
 		msg = m
 		return err

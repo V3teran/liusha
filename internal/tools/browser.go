@@ -72,14 +72,25 @@ func (t *browserDriveTool) Desc() string {
 }
 func (t *browserDriveTool) Schema() json.RawMessage { return browserDriveSchema }
 
-// shellJoin 把子命令参数逐个 shell 引号包裹后拼接（防注入/防空格断词）。
+// shellQuote 把一个参数按 POSIX sh 的规则包成单引号串：单引号里一切都是字面——换行、$、反引号都
+// 不展开；参数里自己的单引号写成 '\”（关引号、转义的单引号、再开引号）。
+//
+// 不能用 fmt 的 %q：那是 Go 字符串字面量的转义，sh 只认其中一小部分。双引号里的 $ 与反引号照样
+// 展开（模型写的 JS 里的 `$('.x')`、模板字符串会被沙盒的 shell 当成变量或命令替换执行），\n 到了
+// 命令行是反斜杠加 n 两个字符（多行 JS、多行输入文本到达浏览器时已经不是原来的样子）。
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// shellJoin 把子命令参数逐个 shell 引号包裹后拼接（参数按字面到达浏览器的命令行，不会被
+// 沙盒的 shell 展开或断词）。
 func shellJoin(parts ...string) string {
 	quoted := make([]string, 0, len(parts))
 	for _, p := range parts {
 		if p == "" {
 			continue
 		}
-		quoted = append(quoted, fmt.Sprintf("%q", p))
+		quoted = append(quoted, shellQuote(p))
 	}
 	return strings.Join(quoted, " ")
 }

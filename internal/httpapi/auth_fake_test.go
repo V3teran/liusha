@@ -19,11 +19,12 @@ import (
 // 昔日固定 API key "k" 的角色）；登录/改密/登出全链路由 auth_handler_test
 // 走真实 handler + 真实 bcrypt 覆盖。
 type fakeAuthStore struct {
-	mu       sync.Mutex
-	account  *auth.Account
-	sessions map[string]auth.Session // 明文 token -> 会话（内存 fake，无需哈希）
-	seq      int
-	slides   int // SlideSession 调用计数（中间件续期断言用）
+	mu         sync.Mutex
+	account    *auth.Account
+	sessions   map[string]auth.Session // 明文 token -> 会话（内存 fake，无需哈希）
+	seq        int
+	slides     int   // SlideSession 调用计数（中间件续期断言用）
+	sessionErr error // 非空时 SessionByToken 一律以它出错（模拟查询故障，不是会话无效）
 }
 
 // 测试账号与预置会话。账号的哈希按 bcrypt 的最低强度生成（进程内只算一次）：这里验的是登录、
@@ -106,6 +107,9 @@ func (f *fakeAuthStore) CreateSession(_ context.Context, acct auth.Account) (str
 func (f *fakeAuthStore) SessionByToken(_ context.Context, token string) (auth.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.sessionErr != nil {
+		return auth.Session{}, f.sessionErr
+	}
 	ss, ok := f.sessions[token]
 	if !ok || !time.Now().Before(ss.ExpiresAt) {
 		return auth.Session{}, auth.ErrSessionInvalid

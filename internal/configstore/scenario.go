@@ -67,9 +67,7 @@ func (s *Store) RestoreScenario(ctx context.Context, code string) (scenariostore
 		}
 		return scenariostore.Scenario{}, err
 	}
-	if err := s.cache.Invalidate(ctx, keyScenarios); err != nil {
-		return scenariostore.Scenario{}, err
-	}
+	s.cache.Invalidate(ctx, keyScenarios)
 	return s.Scenario(ctx, code)
 }
 
@@ -180,7 +178,8 @@ func (s *Store) CreateScenario(ctx context.Context, sc scenariostore.Scenario) (
 	if err != nil {
 		return scenariostore.Scenario{}, err
 	}
-	return created.Scenario, s.cache.Invalidate(ctx, keyScenarios)
+	s.cache.Invalidate(ctx, keyScenarios)
+	return created.Scenario, nil
 }
 
 // PatchScenario 修改场景的可修改字段（内置与自建同一路径）。
@@ -217,7 +216,8 @@ func (s *Store) updateScenario(ctx context.Context, code string, fn func(scenari
 		}
 		return scenariostore.Scenario{}, err
 	}
-	return updated.Scenario, s.cache.Invalidate(ctx, keyScenarios)
+	s.cache.Invalidate(ctx, keyScenarios)
+	return updated.Scenario, nil
 }
 
 // DeleteScenario 删除场景，返回被删的场景（自建删行，内置记删除标记、可恢复；被定时模板引用不可删）。
@@ -229,5 +229,6 @@ func (s *Store) DeleteScenario(ctx context.Context, code string) (scenariostore.
 		}
 		return scenariostore.Scenario{}, err
 	}
-	return deleted.Scenario, s.cache.Invalidate(ctx, keyScenarios)
+	s.cache.Invalidate(ctx, keyScenarios)
+	return deleted.Scenario, nil
 }

@@ -38,7 +38,8 @@ func (s *Store) CreateStandingConstraint(ctx context.Context, body string, enabl
 	if err != nil {
 		return constraint.Standing{}, err
 	}
-	return c, s.cache.Invalidate(ctx, keyStandingConstraints)
+	s.cache.Invalidate(ctx, keyStandingConstraints)
+	return c, nil
 }
 
 // UpdateStandingConstraint 修改一条通用约束。
@@ -54,7 +55,8 @@ func (s *Store) UpdateStandingConstraint(ctx context.Context, id, body string, e
 	if err != nil {
 		return constraint.Standing{}, err
 	}
-	return c, s.cache.Invalidate(ctx, keyStandingConstraints)
+	s.cache.Invalidate(ctx, keyStandingConstraints)
+	return c, nil
 }
 
 // checkStandingTotal 核对启用的通用约束合计不超上限（见 constraint.MaxStandingTotalRunes）：id 是
@@ -83,7 +85,8 @@ func (s *Store) DeleteStandingConstraint(ctx context.Context, id string) (constr
 	if err != nil {
 		return constraint.Standing{}, err
 	}
-	return c, s.cache.Invalidate(ctx, keyStandingConstraints)
+	s.cache.Invalidate(ctx, keyStandingConstraints)
+	return c, nil
 }
 
 // ── 审批规则 ─────────────────────────────────────────────────────────
@@ -111,7 +114,8 @@ func (s *Store) CreateApprovalRule(ctx context.Context, d approval.RuleDraft) (a
 	if err != nil {
 		return approval.Rule{}, err
 	}
-	return r, s.cache.Invalidate(ctx, keyApprovalRules)
+	s.cache.Invalidate(ctx, keyApprovalRules)
+	return r, nil
 }
 
 // UpdateApprovalRule 修改一条审批规则（含出厂规则：改过的不再随新版更新）。
@@ -127,7 +131,8 @@ func (s *Store) UpdateApprovalRule(ctx context.Context, id string, d approval.Ru
 	if err != nil {
 		return approval.Rule{}, err
 	}
-	return r, s.cache.Invalidate(ctx, keyApprovalRules)
+	s.cache.Invalidate(ctx, keyApprovalRules)
+	return r, nil
 }
 
 // checkRulesTotal 核对写入这一条（新建时 id 为空）之后，启用的审批规则合计不超上限（见
@@ -177,7 +182,8 @@ func (s *Store) SetApprovalRulesEnabled(ctx context.Context, ids []string, enabl
 	if err != nil {
 		return nil, err
 	}
-	return changed, s.cache.Invalidate(ctx, keyApprovalRules)
+	s.cache.Invalidate(ctx, keyApprovalRules)
+	return changed, nil
 }
 
 // DeleteApprovalRules 一次删除多条审批规则（一条语句；出厂规则留删除标记、可恢复，自建规则直接
@@ -187,7 +193,8 @@ func (s *Store) DeleteApprovalRules(ctx context.Context, ids []string) ([]approv
 	if err != nil {
 		return nil, err
 	}
-	return deleted, s.cache.Invalidate(ctx, keyApprovalRules)
+	s.cache.Invalidate(ctx, keyApprovalRules)
+	return deleted, nil
 }
 
 // DeleteApprovalRule 删除一条审批规则（出厂规则留删除标记、可恢复），返回被删的那一条。
@@ -196,7 +203,8 @@ func (s *Store) DeleteApprovalRule(ctx context.Context, id string) (approval.Rul
 	if err != nil {
 		return approval.Rule{}, err
 	}
-	return deleted, s.cache.Invalidate(ctx, keyApprovalRules)
+	s.cache.Invalidate(ctx, keyApprovalRules)
+	return deleted, nil
 }
 
 // RestoreApprovalRule 把被删除的出厂规则恢复成当前出厂内容（与出厂写入时一样停用），返回恢复之前
@@ -215,7 +223,8 @@ func (s *Store) RestoreApprovalRule(ctx context.Context, id string) (approval.Ru
 		if err := s.rules.Restore(ctx, r, BuiltinApprovalRules()); err != nil {
 			return approval.Rule{}, err
 		}
-		return r, s.cache.Invalidate(ctx, keyApprovalRules)
+		s.cache.Invalidate(ctx, keyApprovalRules)
+		return r, nil
 	}
 	return approval.Rule{}, approval.ErrRuleNotFound
 }

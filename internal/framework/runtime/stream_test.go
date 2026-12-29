@@ -60,7 +60,7 @@ func TestRun_ThoughtDeltaFallback(t *testing.T) {
 	}}
 	narrator := &recordingNarrator{}
 	rt := NewReActRuntime()
-	_, err := rt.Run(t.Context(), &ReActConfig{
+	result, err := rt.Run(t.Context(), &ReActConfig{
 		LLMProvider:   provider,
 		MaxIterations: 1,
 		Narrator:      narrator,
@@ -71,6 +71,9 @@ func TestRun_ThoughtDeltaFallback(t *testing.T) {
 	}
 	if len(narrator.text) != 0 {
 		t.Fatalf("降级路径不应有增量, got %v", narrator.text)
+	}
+	if result.FinalAnswer != "整段回答" {
+		t.Fatalf("降级后应返回完整回答，实际 %q", result.FinalAnswer)
 	}
 }
 

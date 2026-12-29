@@ -274,3 +274,45 @@ func TestHandle_SandboxCallsCarryRunSeq(t *testing.T) {
 	assert.Equal(t, row.Seq, sb.releasedAs[0].RunSeq, "释放应带上 run 的序号")
 	assert.Equal(t, tk.AssignmentID, sb.releasedAs[0].AssignmentID, "释放应带上任务所属批次（沙盒据此找到任务目录）")
 }
+
+// unreadableRunStore 让「读 run」出错，其余照常落库：模拟开跑前那一刻的数据库抖动。
+type unreadableRunStore struct {
+	*agentrun.Store
+}
+
+func (unreadableRunStore) GetByID(context.Context, string) (agentrun.Run, error) {
+	return agentrun.Run{}, errors.New("pq: the database system is shutting down")
+}
+
+// run 行读不到就无从开跑：序号随沙盒命令与释放发出，沙盒的栅栏不认零序号——带零序号开跑的话，
+// 整轮 run 的每条命令、每次出网隧道、收尾的释放都会被沙盒拒绝，拉起的进程留在沙盒上没人清理。
+// 此前查询失败只记一条日志就继续执行。现在本次 run 出错、任务保持进行中，由运行恢复器续跑。
+func TestHandle_RunRowUnreadableFailsTheRun(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.NewPgPool(t)
+	tasks := task.NewStore(pool)
+	runs := agentrun.NewStore(pool)
+	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "扫描 http://a.test"})
+	require.NoError(t, err)
+	runID, err := runs.Create(ctx, agentrun.NewParams{TaskID: tk.ID})
+	require.NoError(t, err)
+
+	sb := &recordingSandbox{}
+	h := &Handler{AgentRuns: unreadableRunStore{runs}, Tasks: tasks, Heartbeats: NewHeartbeats(), Sandboxes: fixedSandbox(sb), Creds: &reclaimRecorder{}, Logger: zerolog.Nop()}
+	var loopCalls int
+	h.runLoop = func(_ context.Context, _ zerolog.Logger, _ task.Task, _ string, _ int64, _, _ string, _ sandbox.Client, _ sandbox.Inventory) (coordinator.Ruling, error) {
+		loopCalls++
+		return coordinator.Ruling{RulingKind: coordinator.RulingConverged}, nil
+	}
+
+	require.NoError(t, h.Handle(ctx, worker.Payload{AgentRunID: runID, TaskID: tk.ID, TaskRole: worker.RoleAgent}))
+
+	assert.Zero(t, loopCalls, "读不到 run 不该开跑")
+	assert.Empty(t, sb.releasedAs, "没开跑就没有释放")
+	row, err := runs.GetByID(ctx, runID)
+	require.NoError(t, err)
+	assert.Equal(t, agentrun.StatusError, row.Status, "本次 run 出错")
+	after, err := tasks.GetByID(ctx, tk.ID)
+	require.NoError(t, err)
+	assert.Equal(t, task.StatusActive, after.Status, "任务保持进行中，由运行恢复器续跑")
+}

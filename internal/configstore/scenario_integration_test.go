@@ -215,7 +215,7 @@ func TestScenarios_RetiredBuiltinKeptWhileReferenced(t *testing.T) {
 	if _, err := s.scenarios.SyncBuiltins(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_ = s.cache.Invalidate(ctx, keyScenarios)
+	s.cache.Invalidate(ctx, keyScenarios)
 	if sc, err := s.Scenario(ctx, "gone-used"); err != nil || sc.IsBuiltin {
 		t.Fatalf("被引用的下线场景应转为自建保留: %+v %v", sc, err)
 	}

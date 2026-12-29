@@ -40,12 +40,19 @@ func Addressees(mentions, members []string) []string {
 type Names map[string]string
 
 // sorted 是显示名按长度从长到短的成员：一个名字是另一个的开头时（「执行者」与「执行者二号」）先认长的。
+// 长度相同的按成员代码定序：两个成员的显示名一样长（配置重名时甚至完全相同）时，只按长度排是不稳定的，
+// 而遍历 map 的次序每次都不同——同一句「@某名字」会随机点到其中一个，同一条消息识别两次还可能不一样。
 func (n Names) sorted() []string {
 	codes := make([]string, 0, len(n))
 	for code := range n {
 		codes = append(codes, code)
 	}
-	slices.SortFunc(codes, func(a, b string) int { return len(n[b]) - len(n[a]) })
+	slices.SortFunc(codes, func(a, b string) int {
+		if c := len(n[b]) - len(n[a]); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
 	return codes
 }
 

@@ -149,7 +149,7 @@ type Node struct {
 
 	// action 专用字段
 	State       *State      `json:"state,omitempty"`        // open/running/completed/...
-	Complexity  *Complexity `json:"complexity,omitempty"`   // trivial/simple/moderate/...
+	Complexity  *Complexity `json:"complexity,omitempty"`   // simple/moderate/complex（输入的 trivial、extreme 已归一）
 	StateReason *string     `json:"state_reason,omitempty"` // 当前状态的原因（失败、中止、停摆）
 
 	// Urgent 是规划者给动作标的加急（一轮至多一个）：执行者派发时它排在其它规划者排出的
@@ -461,8 +461,7 @@ func NormalizePriority(s string) Priority {
 	}
 }
 
-// NormalizeComplexity 把 LLM 输出的复杂度词归一到 Complexity（未知值归 simple）。
-// NormalizeComplexity 把 LLM 输出的复杂度词归一到三档（未知值归 moderate）。
+// NormalizeComplexity 把 LLM 输出的复杂度词归一到三档：trivial 算 simple、extreme 算 complex，未知值归 moderate。
 func NormalizeComplexity(s string) Complexity {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "simple", "trivial":

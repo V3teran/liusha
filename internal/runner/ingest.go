@@ -24,6 +24,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/proxy"
+	"github.com/V3teran/liusha/internal/sandbox"
 )
 
 // ingestRequest 是沙箱抓流量推送的 JSON 体。
@@ -85,8 +86,9 @@ func NewIngestHandler(sink InternalSink, token string, logger zerolog.Logger) ht
 			return
 		}
 
+		// 转发端（沙盒的本机接口）按同一个上限拦过；接收端是独立入口，令牌一旦泄露就只有这道闸。
 		var req ingestRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, sandbox.MaxIngestBody)).Decode(&req); err != nil {
 			logger.Warn().Err(err).Msg("ingest body 解析失败")
 			http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
 			return

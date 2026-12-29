@@ -4,8 +4,6 @@
 
 # liusha
 
-一款 LLM 智能化渗透测试平台。
-
 [![Release](https://img.shields.io/github/v/release/V3teran/liusha?label=Release)](https://github.com/V3teran/liusha/releases/latest) [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue)](LICENSE) [![CI: main](https://img.shields.io/github/actions/workflow/status/V3teran/liusha/ci.yml?branch=main&label=CI)](https://github.com/V3teran/liusha/actions/workflows/ci.yml?query=branch%3Amain) [![Go 最低版本](https://img.shields.io/github/go-mod/go-version/V3teran/liusha?label=Go)](go.mod) [![React 依赖版本](https://img.shields.io/github/package-json/dependency-version/V3teran/liusha/react?filename=web%2Fpackage.json&label=React&color=087ea4)](web/package.json) [![Linux、macOS、Windows](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#部署)
 
 [设计思路](#设计思路) · [部署](#部署) · [升级](#升级) · [许可证](#许可证)
@@ -18,7 +16,7 @@
 
 liusha 的核心是一套**领域中立的探索引擎**。四个智能体围绕同一张探索图协作，共用一套自研智能体开发框架（ADK）。引擎负责组织工作、记录证据和修订计划。具体用什么工具、按什么标准检验假设，由任务所属的领域决定。
 
-![四个智能体在探索图上共享任务状态，通过事件通知彼此。运行协调器管理整轮运行，自研 ADK 支持单个智能体的推理和工具调用。人通过工作群、约束和审批参与任务。](docs/architecture.svg)
+<p align="center"><img src="docs/architecture.svg" alt="四个智能体在探索图上共享任务状态，通过事件通知彼此。运行协调器管理整轮运行，自研 ADK 支持单个智能体的推理和工具调用。人通过工作群、约束和审批参与任务。" width="720"></p>
 
 **目标 → 假设 → 验证 → 结果**
 

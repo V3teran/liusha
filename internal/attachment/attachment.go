@@ -358,6 +358,10 @@ func (s *Store) InlineTexts(ctx context.Context, dest Dest, refs []Ref) (string,
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			reason = ErrRefExpired.Error()
+		case err != nil:
+			// 沙盒暂时不可达、读取出错：文件本身可能很小、是纯文本。说成「过大或为二进制」是把故障
+			// 伪装成文件的属性，助手据它回答，排障的人也会去查文件而不是查沙盒。
+			reason = "此刻读取失败（沙盒可能暂时不可达），未内联；稍后重试，或下发任务后由智能体从沙盒工作区读取"
 		case err == nil && fc != nil && !fc.Binary && !fc.Truncated && !hasControlRune(fc.Content):
 			size = info // 实况为准（与引用防伪造同一纪律）
 			fmt.Fprintf(&b, "----- 附件 %d：%s（%s）原文 -----\n%s\n----- 附件 %d 结束 -----", i+1, ref.Name, humanSize(size), fc.Content, i+1)

@@ -3,6 +3,7 @@ package workgroup
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -66,6 +67,11 @@ func TestNormalizeRefIDs(t *testing.T) {
 	}
 	_, err = NormalizeRefIDs(many)
 	require.ErrorIs(t, err, ErrRefInvalid)
+	many[MaxRefs] = strings.ToUpper(many[0])
+	got, err = NormalizeRefIDs(many)
+	require.NoError(t, err, "同一编号的不同写法不占额外名额")
+	require.Equal(t, many[:MaxRefs], got)
+
 	dup := make([]string, MaxRefs+5)
 	for i := range dup {
 		dup[i] = a
@@ -73,6 +79,21 @@ func TestNormalizeRefIDs(t *testing.T) {
 	got, err = NormalizeRefIDs(dup)
 	require.NoError(t, err)
 	require.Equal(t, []string{a}, got)
+}
+
+func TestNormalizeRefIDsCanonicalKeys(t *testing.T) {
+	t.Parallel()
+	const a = "0f3a41b6-3a3b-4a9f-9a51-6a7f1c0d2e11"
+	const b = "0f3a41b6-3a3b-4a9f-9a51-6a7f1c0d2e12"
+	got, err := NormalizeRefIDs([]string{
+		"  " + strings.ToUpper(b) + "  ", strings.ReplaceAll(a, "-", ""), "{" + b + "}", "urn:uuid:" + a,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{b, a}, got, "返回可直接查询的规范编号，按首次出现保序")
+
+	got, err = NormalizeRefIDs([]string{a, "[" + b + "]"})
+	require.ErrorIs(t, err, ErrRefInvalid, "非法包裹符不能在规范化时被剥掉")
+	require.Nil(t, got)
 }
 
 // 讨论草稿里的引用按编号去重保序；缺编号的是服务端的编程错误。
