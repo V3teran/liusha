@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +65,26 @@ func TestRequireAuth_NilStoreFailClosed(t *testing.T) {
 	}
 	if w := mwReq(r, "/healthz", nil); w.Code != 200 {
 		t.Errorf("healthz 白名单应放行，得 %d", w.Code)
+	}
+}
+
+// TestRequireAuth_StoreFailureIsNotUnauthorized 验证：会话查询本身出错（库不可达、超时）不是
+// 「没登录」——回 500 并保留会话。回 401 会让数据库抖动期间全部已登录的请求被前端当成会话过期
+// 处理（登出、跳登录页），服务端日志里也只有一串与撞库流量分不开的 401。
+func TestRequireAuth_StoreFailureIsNotUnauthorized(t *testing.T) {
+	store := newFakeAuthStore()
+	store.sessionErr = errors.New("pq: the database system is shutting down")
+	w := mwReq(mountAuth(store), "/api/things", testSessionCookie())
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("查询故障应 500，得 %d: %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "未登录") || strings.Contains(w.Body.String(), "过期") {
+		t.Fatalf("故障的响应不该说成未登录或会话过期: %s", w.Body.String())
+	}
+	// 故障过去之后同一个会话照常放行：没有被顺手清掉。
+	store.sessionErr = nil
+	if w := mwReq(mountAuth(store), "/api/things", testSessionCookie()); w.Code != 200 {
+		t.Fatalf("故障恢复后同一会话应放行，得 %d", w.Code)
 	}
 }
 
