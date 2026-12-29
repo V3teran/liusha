@@ -856,9 +856,6 @@ func (s *Service) resolveRefs(ctx context.Context, taskID string, ids []string) 
 	return items, nil
 }
 
-// workItemKinds 是工作项类别的说法，与探索图上的词一致。
-var workItemKinds = map[string]string{"objective": "目标", "action": "动作", "observation": "观察", "hypothesis": "假设", "result": "结果"}
-
 // withRefs 把引用的工作项附在交给模型或写入目标的正文之后：正文要自包含，引用的名称与编号
 // 也写成文字，读到这条消息的不必先去图上查「引用的是什么」。
 func withRefs(content string, refs []workgroup.Ref) string {
@@ -869,11 +866,7 @@ func withRefs(content string, refs []workgroup.Ref) string {
 	b.WriteString(content)
 	b.WriteString("\n\n引用的工作项：")
 	for _, ref := range refs {
-		kind := workItemKinds[ref.Kind]
-		if kind == "" {
-			kind = ref.Kind
-		}
-		fmt.Fprintf(&b, "\n- %s（%s）%s", ref.Title, kind, ref.ID)
+		fmt.Fprintf(&b, "\n- %s（%s）%s", ref.Title, ref.KindName(), ref.ID)
 	}
 	return b.String()
 }
