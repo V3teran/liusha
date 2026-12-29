@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/V3teran/liusha/internal/proxy"
+	"github.com/V3teran/liusha/internal/sandbox"
 )
 
 type captureSink struct{ got []*proxy.TrafficSnapshot }
@@ -66,5 +68,30 @@ func TestIngestHandler_AttributesTrafficToRun(t *testing.T) {
 	missing := `{"host":"target.local","method":"GET","scheme":"http","uri":"/","path":"/","status_code":200}`
 	if code := postIngestBody(h, "Bearer s3cret", missing); code != http.StatusBadRequest {
 		t.Fatalf("缺 agent_run_id 应 400，got %d", code)
+	}
+}
+
+// endlessReader 读多少给多少（全是 x）：造一个任意大的请求体，不占内存。
+type endlessReader struct{}
+
+func (endlessReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}
+
+// 回灌入口是独立入口：转发端（沙盒的本机接口）按同一个上限拦过，接收端自己也拦——令牌一旦
+// 泄露，就只有这道闸拦住任意大的请求体。
+func TestIngestHandler_BodyOverLimitIsRejected(t *testing.T) {
+	sink := &captureSink{}
+	h := NewIngestHandler(sink, "s3cret", zerolog.Nop())
+	req := httptest.NewRequest(http.MethodPost, sandbox.TrafficIngestPath,
+		io.NopCloser(io.LimitReader(endlessReader{}, sandbox.MaxIngestBody+1)))
+	req.Header.Set("Authorization", "Bearer s3cret")
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != http.StatusBadRequest || len(sink.got) != 0 {
+		t.Fatalf("超过上限的请求体应 400 且不入队: status=%d got=%d", rec.Code, len(sink.got))
 	}
 }

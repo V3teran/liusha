@@ -39,7 +39,7 @@ var execWaitDelay = 10 * time.Second
 // 并发：并发任务的请求各占一个 goroutine；工作区按 批次 / 任务 两级隔离。
 func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	var req sandbox.ExecRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, sandbox.MaxExecBody)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "decode request: %v", err)
 		return
 	}

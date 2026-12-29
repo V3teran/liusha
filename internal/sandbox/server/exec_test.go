@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +13,16 @@ import (
 
 	"github.com/V3teran/liusha/internal/sandbox"
 )
+
+// endlessReader 读多少给多少（全是 x）：造一个任意大的请求体，不占内存。
+type endlessReader struct{}
+
+func (endlessReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}
 
 // TestHandleExec_Timeout_KillsProcessGroup 是 e2e 实测踩过的 bug 的回归测试：
 //
@@ -309,5 +320,20 @@ func TestHandleExec_PerTaskIsolation(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("缺 assignment_id 应 400，got %d", resp.StatusCode)
+	}
+}
+
+// 请求体超过上限在解析时就拒收，不先把超限的内容读进内存：沙盒端口与令牌靠部署不对外暴露，
+// 这是第二道防线（此前 /exec 是唯一不设请求体上限的入口）。
+func TestHandleExec_BodyOverLimitIsRejected(t *testing.T) {
+	h := newHarness(t)
+	body := io.NopCloser(io.LimitReader(endlessReader{}, sandbox.MaxExecBody+1))
+	resp, err := h.do(http.MethodPost, "/exec", body)
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("超过上限的请求体应 400，得 %d", resp.StatusCode)
 	}
 }
