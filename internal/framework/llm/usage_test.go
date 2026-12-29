@@ -161,9 +161,10 @@ func TestInstrumentProvider_StreamRecordsAssembledResult(t *testing.T) {
 func TestInstrumentProvider_CanceledStreamRecordsAbandonedNotTruncated(t *testing.T) {
 	sink := &captureSink{}
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	// 受控 provider：先吐一个事件，等消费方取消后再关通道（无收尾事件）——保证
 	// 审计收尾时 ctx 已取消，排除「通道先关、取消后到」的竞态。
-	gated := make(chan StreamEvent)
+	gated := make(chan StreamEvent, 1)
 	inner := providerFuncs{stream: func() (<-chan StreamEvent, error) {
 		go func() {
 			gated <- StreamEvent{Kind: StreamText, Content: "部分"}
@@ -174,8 +175,13 @@ func TestInstrumentProvider_CanceledStreamRecordsAbandonedNotTruncated(t *testin
 	}}
 	p := InstrumentProvider(inner, sink)
 
-	ch, _ := p.Stream(ctx, Request{})
-	<-ch           // 读到首个事件
+	ch, err := p.Stream(ctx, Request{})
+	if err != nil || ch == nil {
+		t.Fatalf("建流失败：ch=%v, err=%v", ch, err)
+	}
+	if ev, ok := <-ch; !ok || ev.Kind != StreamText {
+		t.Fatalf("取消前应读到首个正文事件，实际 ok=%v, event=%+v", ok, ev)
+	}
 	cancel()       //nolint:revive // 模拟消费方放弃
 	for range ch { //nolint:revive // 排空通道（审计在关闭后落库）
 	}
@@ -194,7 +200,10 @@ func TestInstrumentProvider_StreamErrorOmitsResult(t *testing.T) {
 		{Kind: StreamError, Err: errors.New("boom")},
 	}}, sink)
 
-	ch, _ := p.Stream(t.Context(), Request{})
+	ch, err := p.Stream(t.Context(), Request{})
+	if err != nil || ch == nil {
+		t.Fatalf("建流失败：ch=%v, err=%v", ch, err)
+	}
 	for range ch { //nolint:revive // 排空通道（审计在关闭后落库）
 	}
 

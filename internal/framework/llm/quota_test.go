@@ -440,23 +440,32 @@ func TestInflight_GiveUpAfterGrantHandsBackPermit(t *testing.T) {
 func TestInflight_NoPermitLostWhenGiveUpRacesWithGrant(t *testing.T) {
 	i := &testInflight{inflight: newInflight(), limit: 1}
 	i.maxWait = 2 * time.Millisecond
+	type outcome struct {
+		release func()
+		err     error
+	}
 	for round := 0; round < 400; round++ {
-		hold, _ := i.acquire(t.Context(), testAccount, false)
-		done := make(chan func(), 1)
+		hold, err := i.acquire(t.Context(), testAccount, false)
+		if err != nil {
+			t.Fatalf("第 %d 轮占用名额失败：%v", round, err)
+		}
+		done := make(chan outcome, 1)
 		go func() {
 			ctx, cancel := canQueue()
 			defer cancel()
-			if r, err := i.acquire(ctx, testAccount, false); err == nil {
-				done <- r
-			} else {
-				done <- nil
-			}
+			release, err := i.acquire(ctx, testAccount, false)
+			done <- outcome{release, err}
 		}()
 		// 让持有者的归还落在等待者放弃的前后附近：各轮错开，两种先后顺序都会出现。
 		time.Sleep(time.Duration(round%5) * 900 * time.Microsecond)
 		hold()
-		if r := <-done; r != nil {
-			r()
+		got := <-done
+		if got.err != nil {
+			assertBusy(t, got.err)
+		} else if got.release == nil {
+			t.Fatalf("第 %d 轮等待者拿到名额却没有归还函数", round)
+		} else {
+			got.release()
 		}
 		probe, err := i.acquire(t.Context(), testAccount, false)
 		if err != nil {
