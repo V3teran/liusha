@@ -11,6 +11,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -79,25 +82,53 @@ func TestReadEmptyFile(t *testing.T) {
 	}
 }
 
+// 真实文件系统上的树：最新的任务目录排首、组内聚合。目录名故意让字母序与时间序相反（旧目录 aaa、
+// 新目录 zzz）——名字顺着字母序起（task-old / task-new）时，纯字典序也给出同样的结果，测不出排序失效。
 func TestTreeNewestTaskFirst(t *testing.T) {
 	s := newTestStore(t)
-	_ = s.Write("task-old/work/a.txt", []byte("a"))
-	_ = s.Write("task-new/out/b.txt", []byte("b"))
-	stamp := filepath.Join(s.Root(), "task-old")
-	past := time.Now().AddDate(0, 0, -1)
-	_ = os.Chtimes(stamp, past, past)
+	_ = s.Write("aaa-old/work/a.txt", []byte("a"))
+	_ = s.Write("mmm-mid/out/c.txt", []byte("c"))
+	_ = s.Write("zzz-new/out/b.txt", []byte("b"))
+	_ = s.Write("notes.md", []byte("n"))
+	for name, days := range map[string]int{"aaa-old": 3, "mmm-mid": 2, "zzz-new": 1} {
+		stamp := filepath.Join(s.Root(), name)
+		past := time.Now().AddDate(0, 0, -days)
+		require.NoError(t, os.Chtimes(stamp, past, past))
+	}
 
 	tree, err := s.Tree()
-	if err != nil {
-		t.Fatal(err)
+	require.NoError(t, err)
+	var got []string
+	for _, e := range tree {
+		got = append(got, e.Path)
 	}
-	if tree[0].Path != "task-new/" {
-		t.Fatalf("最新任务目录应排首: %+v", tree[0])
+	assert.Equal(t, []string{
+		"zzz-new/", "zzz-new/out/", "zzz-new/out/b.txt",
+		"mmm-mid/", "mmm-mid/out/", "mmm-mid/out/c.txt",
+		"aaa-old/", "aaa-old/work/", "aaa-old/work/a.txt",
+		"notes.md",
+	}, got, "顶层目录按修改时间降序成组，组内聚合，顶层散文件殿后")
+}
+
+// SortTree 也给合并多处来的条目用（沙盒池里各台的树），直接对合成的条目排序。
+func TestSortTree_NewestTopDirectoryFirst(t *testing.T) {
+	at := func(day int) time.Time { return time.Date(2026, 1, day, 0, 0, 0, 0, time.UTC) }
+	in := []Entry{
+		{Path: "notes.md", Depth: 0, ModTime: at(9)},
+		{Path: "aaa-old/out/x.txt", Depth: 2, ModTime: at(9)}, // 子条目再新也不改变所属的组
+		{Path: "mmm-mid/", Depth: 0, IsDir: true, ModTime: at(3)},
+		{Path: "zzz-new/out/y.txt", Depth: 2, ModTime: at(5)},
+		{Path: "aaa-old/", Depth: 0, IsDir: true, ModTime: at(1)},
+		{Path: "zzz-new/", Depth: 0, IsDir: true, ModTime: at(5)},
 	}
-	// 组内聚合：task-new 的子节点紧随其组
-	if !strings.HasPrefix(tree[1].Path, "task-new/") {
-		t.Fatalf("组内聚合被打破: %+v", tree[1])
+	SortTree(in)
+	var got []string
+	for _, e := range in {
+		got = append(got, e.Path)
 	}
+	assert.Equal(t, []string{
+		"zzz-new/", "zzz-new/out/y.txt", "mmm-mid/", "aaa-old/", "aaa-old/out/x.txt", "notes.md",
+	}, got)
 }
 
 func TestReadBinaryFlagged(t *testing.T) {
