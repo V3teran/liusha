@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -107,14 +108,6 @@ func (s *Store) Flush(ctx context.Context) error {
 	}
 }
 
-// recoverPanic 捕获批写循环 panic：审计是旁路，不应因单条脏数据拖垮进程。
-// 循环体本身由 flush 驱动，panic 后仅记录日志并退出当前循环（Close 兜底）。
-func (s *Store) recoverPanic() {
-	if r := recover(); r != nil {
-		s.log.Error().Interface("panic", r).Msg("llm_invocation 批写循环 panic")
-	}
-}
-
 // Close 停止 worker 并 flush 剩余 buffer。幂等。
 func (s *Store) Close() error {
 	select {
@@ -127,10 +120,29 @@ func (s *Store) Close() error {
 	return nil
 }
 
-// run 是后台 worker：累积 batch 满 / 定时 flush；收到 closed 信号则 drain 后退出。
+// run 是后台 worker：一轮一轮地消费，直到收到 closed 并排空。
+//
+// 一轮 panic 之后开新一轮接着消费。审计是旁路，既不该因一条脏数据拖垮进程，也不该因它从此
+// 停摆：此前 panic 后只记日志、协程退出，没有人重启——之后每次查询前的 Flush 都等不到确认、
+// 挂到调用方超时，缓冲填满后记录全部丢弃，直到进程重启。panic 那一轮攒下、还没落库的记录
+// 随之丢弃（已经出队，追不回来），最坏情况是一条脏数据丢一轮。
 func (s *Store) run() {
-	defer s.recoverPanic()
 	defer s.wg.Done()
+	for s.consume() {
+	}
+}
+
+// consume 是批写循环的一轮：累积 batch 满 / 定时 flush，收到 closed 则排空后返回 false。
+// 循环体 panic 时记下现场、放行正等着确认的调用方，返回 true 让 run 再开一轮。
+func (s *Store) consume() (keepRunning bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error().Interface("panic", r).Bytes("stack", debug.Stack()).
+				Msg("llm_invocation 批写循环 panic：丢弃本轮未落库的记录，开新一轮继续")
+			keepRunning = true
+		}
+	}()
+
 	ticker := time.NewTicker(s.flushInterval)
 	defer ticker.Stop()
 
@@ -152,7 +164,14 @@ func (s *Store) run() {
 
 	// drainAndFlush 非阻塞收走 channel 里已入队的行（Append 是 fire-and-forget，
 	// 此刻 channel 里的都是「已提交」的行）后落库一次；Flush()/closed 分支共用。
-	drainAndFlush := func() {
+	// done 是等着确认的 Flush 调用方：不论这一轮成不成都要关——panic 时那批记录已丢弃，
+	// 让调用方等到自己的 ctx 到期只会把一次查询拖满预算。
+	drainAndFlush := func(done chan<- struct{}) {
+		defer func() {
+			if done != nil {
+				close(done)
+			}
+		}()
 		for {
 			select {
 			case c := <-s.ch:
@@ -176,11 +195,10 @@ func (s *Store) run() {
 		case done := <-s.flushReq:
 			// Flush() 请求：立即落库当前 batch，再关 done 通知调用方——
 			// 不再靠盲等 flushInterval（那曾让每次查询前白等 1.1s）。
-			drainAndFlush()
-			close(done)
+			drainAndFlush(done)
 		case <-s.closed:
-			drainAndFlush()
-			return
+			drainAndFlush(nil)
+			return false
 		}
 	}
 }
