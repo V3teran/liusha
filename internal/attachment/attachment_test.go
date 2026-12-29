@@ -342,3 +342,31 @@ func TestSaveUploadUnknownSandbox(t *testing.T) {
 		t.Fatalf("应报沙盒不在池里，得 %v", err)
 	}
 }
+
+// 读附件时出错（任务所属的沙盒不可达）：占位行说「此刻读取失败」，不断言文件过大或是二进制——
+// 文件可能很小、是纯文本，把故障说成文件的属性，助手据它回答，排障的人也会去查文件而不是查沙盒。
+func TestInlineTexts_ReadFailureIsNotBlamedOnTheFile(t *testing.T) {
+	s, _ := newStores(t)
+	// 池里只有 main：任务钉在不存在的 ghost 上，取文件接口即出错。
+	onGhost := Dest{ConversationID: "conv-1", AssignmentID: "asg-1", TaskID: "task-1", Sandbox: "ghost"}
+	out, err := s.InlineTexts(ctx, onGhost, []Ref{{Name: "notes.txt", Size: 12, Path: "asg-1/task-1/inbox/notes.txt"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "此刻读取失败") {
+		t.Fatalf("读取出错应如实说读取失败: %q", out)
+	}
+	if strings.Contains(out, "过大或为二进制") {
+		t.Fatalf("读取出错不该说成文件过大或为二进制: %q", out)
+	}
+
+	// 文件确实不在（沙盒可达、路径下没有它）：仍是「已过期或不存在」，两种情形分得开。
+	inMain := Dest{ConversationID: "conv-1", AssignmentID: "asg-1", TaskID: "task-1", Sandbox: "main"}
+	out, err = s.InlineTexts(ctx, inMain, []Ref{{Name: "gone.txt", Size: 12, Path: "asg-1/task-1/inbox/gone.txt"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, ErrRefExpired.Error()) || strings.Contains(out, "读取失败") {
+		t.Fatalf("文件不存在应说过期或不存在: %q", out)
+	}
+}
