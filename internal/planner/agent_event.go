@@ -195,7 +195,6 @@ func (a *Agent) coolingDown() bool {
 	return time.Now().Before(a.planRetryAt)
 }
 
-// handleEvent 处理事件
 // handleEvent 处理事件；plan 是跑一轮常规规划的入口（带在途取消登记）。
 func (a *Agent) handleEvent(ctx context.Context, event bus.Event, plan func(context.Context) error) error {
 	switch event.Type {
