@@ -114,3 +114,25 @@ func (s *Suite) defaultListOrder() {
 	require.Len(t, edges, 1)
 	assert.Equal(t, ids[2], edges[0].To)
 }
+
+// 节点落库时更新时间就是创建时间，调用方单给的更新时间不生效。先后只能写在创建时间上：在时钟
+// 粒度粗的平台上几个节点的创建时刻相同，靠「先创建的更早」排先后并不可靠。
+func (s *Suite) creationTimestamps() {
+	t := s.t
+	ctx := t.Context()
+	task := s.nextTask()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	onlyUpdated := node(s.nextNode(), task, nil)
+	onlyUpdated.UpdatedAt = at
+	require.NoError(t, s.store.CreateNode(ctx, onlyUpdated))
+	stored := s.mustGet(task, onlyUpdated.ID)
+	assert.True(t, stored.CreatedAt.Equal(stored.UpdatedAt))
+	assert.False(t, stored.UpdatedAt.Equal(at), "单给的更新时间不生效")
+
+	both := node(s.nextNode(), task, nil)
+	both.CreatedAt, both.UpdatedAt = at, at.Add(time.Minute)
+	require.NoError(t, s.store.CreateNode(ctx, both))
+	stored = s.mustGet(task, both.ID)
+	assert.True(t, stored.UpdatedAt.Equal(at), "更新时间跟着创建时间走，不取单给的那个")
+}

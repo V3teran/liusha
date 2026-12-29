@@ -83,6 +83,7 @@ func Run(t *testing.T, store core.GraphStore, opts ...Options) {
 	s.run("缺关系的边不留下节点", (*Suite).edgeInputContract)
 	s.run("节点元数据读写不共享嵌套对象", (*Suite).metadataIsolation)
 	s.run("节点与边先按创建时间倒序再分页", (*Suite).defaultListOrder)
+	s.run("节点落库时更新时间就是创建时间", (*Suite).creationTimestamps)
 }
 
 // run 给每个子测试（含嵌套用例）绑定自己的 t，编号序列仍由整个套件共用。
