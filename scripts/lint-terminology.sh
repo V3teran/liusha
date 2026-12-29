@@ -11,11 +11,11 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-# 扫描范围：代码 + 文档 + 配置；排除历史迁移（不可编辑）、契约保留区、第三方与本脚本自身。
+# 扫描范围：下列路径下的全部文件——代码、文档、配置、样式、脚本都在内，废弃术语出现在哪都算残留
+# （git grep 的扩展名过滤要写在 pathspec 里；写在 `--` 之后的 `--include=` 只是一个匹配不到文件的
+# 路径名，不起过滤作用）。排除历史迁移（不可编辑）、契约保留区、第三方与本脚本自身。
 # 含未跟踪文件（--untracked，仍遵守 .gitignore）：提交前本地跑与 CI 同口径，新文件不漏扫。
 SCAN_ARGS=(
-  --include='*.go' --include='*.ts' --include='*.tsx' --include='*.md'
-  --include='*.yaml' --include='*.yml' --include='*.json'
   internal/ cmd/ web/src db/ deployments/ Makefile
 )
 
@@ -422,9 +422,20 @@ exempt_fragments() {
 }
 
 # 某条术语的残留行（已滤掉含任一豁免串的行）。
+# git grep 的退出码：0 有匹配、1 无匹配，其余是没扫成（不在 git 工作树里、索引被锁、git 缺席）。
+# 没扫成时每条术语都是「零残留」，照常走到底就是门禁在扫描根本没发生的时刻报绿——以 2 交还，
+# 由调用方中止。
 residual_lines() {
-  local term="$1" frag lines
-  lines="$(git grep --untracked -i -n -E "$term" -- "${SCAN_ARGS[@]}" "${EXCLUDES[@]}" 2>/dev/null || true)"
+  local term="$1" frag lines rc
+  lines="$(git grep --untracked -i -n -E "$term" -- "${SCAN_ARGS[@]}" "${EXCLUDES[@]}")"
+  rc=$?
+  case $rc in
+    0 | 1) ;;
+    *)
+      echo "术语门禁扫描失败：git grep 退出码 $rc（术语 $term）" >&2
+      return 2
+      ;;
+  esac
   while IFS= read -r frag; do
     [ -n "$lines" ] && lines="$(printf '%s\n' "$lines" | grep -v -F -- "$frag" || true)"
   done < <(exempt_fragments "$term")
@@ -433,7 +444,9 @@ residual_lines() {
 
 total=0
 for term in "${FORBIDDEN[@]}"; do
-  lines="$(residual_lines "$term")"
+  if ! lines="$(residual_lines "$term")"; then
+    exit 2
+  fi
   hits="$(printf '%s' "$lines" | grep -c . || true)"
   if [ "$hits" != "0" ]; then
     echo "残留 [$term]: $hits"
