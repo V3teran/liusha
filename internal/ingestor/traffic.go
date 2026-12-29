@@ -249,7 +249,7 @@ func (t *Traffic) closeInternal() {
 // 对每个走 claimAndReset（跨实例幂等抢锁）+ spawnProxyTask，兜住静默 host 的尾批。
 //
 // 间隔取 window 的 1/3（至少 1s）——保证超时后最多 window/3 延迟即触发，又不空转太频。
-// ctx 取消时退出前再 sweep 一轮，不丢关停瞬间的尾批（对齐单实例 stop-flush 语义）。
+// 关停前的最后一轮不在这里：协程随 ctx 取消即退，由 Run 在返回前做完（见 sweepBeforeShutdown）。
 func (t *Traffic) sweepLoop(ctx context.Context) {
 	interval := t.agg.window / 3
 	if interval < time.Second {
@@ -260,12 +260,19 @@ func (t *Traffic) sweepLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			t.sweepOnce(context.Background()) // 关停前兜最后一轮尾批
 			return
 		case <-ticker.C:
 			t.sweepOnce(ctx)
 		}
 	}
+}
+
+// sweepBeforeShutdown 在关停前再扫一轮，不丢关停瞬间已超时的尾批——与定时下发的停机兜尾同一
+// 口径：主循环返回前做完，Run 返回时这一轮已经有了结果。此前它排在另一个协程里，与 Run 的
+// 返回赛跑，等 Run 返回的人无从知道它做没做完。耗时不另设上限：Redis 客户端自己的读超时与
+// 重试次数就是上限，更早的上下文截止截不断一次等着的读。
+func (t *Traffic) sweepBeforeShutdown(ctx context.Context) {
+	t.sweepOnce(context.WithoutCancel(ctx))
 }
 
 // sweepOnce 执行一轮超时扫描：对每个超时 host 抢锁建 task（抢不到=别的实例正在处理，跳过）。
@@ -289,7 +296,7 @@ func (t *Traffic) sweepOnce(ctx context.Context) {
 	}
 }
 
-// Run 阻塞读 stream → 处理每条 snap → 成功才 ack；ctx 取消即返回。
+// Run 阻塞读 stream → 处理每条 snap → 成功才 ack；ctx 取消时兜最后一轮超时扫描再返回。
 // 同时启动 drainInternal goroutine 消费进程内 internal 队列（external 流量走 redis stream，sandbox 自产的 internal 流量走进程内 channel），
 // 以及 reclaimLoop 回收 PEL 滞留消息（处理失败未 ACK / 崩溃残留）。
 func (t *Traffic) Run(ctx context.Context) error {
@@ -301,6 +308,7 @@ func (t *Traffic) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			t.sweepBeforeShutdown(ctx)
 			return ctx.Err()
 		default:
 		}

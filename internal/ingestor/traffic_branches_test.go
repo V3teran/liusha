@@ -260,7 +260,7 @@ func TestReclaimOnce_WarnsAndStopsWhenRedisDown(t *testing.T) {
 }
 
 // Redis 中途挂掉：读取循环告警后按重试间隔继续转（不崩、不退出），直到 ctx 取消才返回
-// context.Canceled；随 Run 一起跑的超时补偿循环在关停前的最后一轮把扫描失败也告警留痕。
+// context.Canceled；返回前兜的最后一轮超时扫描同样失败，告警留痕。
 func TestRun_WarnsWhenRedisFailsThenStopsOnCancel(t *testing.T) {
 	tr, buf, _ := newRedisTraffic(t, 3, 3*time.Second)
 	_ = tr.rdb.Close() // 先挂 Redis 再启动：读取、扫描、回收全部失败，循环都要扛住
