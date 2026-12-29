@@ -13,8 +13,7 @@ import (
 // appended 为假表示时间线上已经有了，msg 零值。
 func (s *Store) AppendTaskStarted(ctx context.Context, id string) (msg Message, appended bool, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var locked string
-		if err := tx.QueryRow(ctx, `SELECT id::text FROM conversation WHERE id=$1 FOR NO KEY UPDATE`, id).Scan(&locked); err != nil {
+		if err := LockTx(ctx, tx, id); err != nil {
 			return err
 		}
 		var exists bool

@@ -423,3 +423,47 @@ func TestStopTask_RecordsStopOnce(t *testing.T) {
 	}
 	assert.Equal(t, 1, stops)
 }
+
+// 引导与删除会话必须同序加锁。删除会话先锁会话行、再以共享锁读任务行；引导在同一事务里先改任务行、
+// 末了往会话里写回执。引导若先锁任务行，停掉任务之后紧接着删会话、又补发一条指令时，两边各持
+// 一把锁互等，由数据库判死锁回滚一方。这里让另一个事务按删除的方式持有会话行，核对引导在等会话
+// 期间没有先去锁任务。
+func TestSteer_LocksConversationBeforeTask(t *testing.T) {
+	ctx := t.Context()
+	f := newSteeringFixture(t)
+	_, err := f.svc.Tasks.Finish(ctx, f.taskID, task.FinishParams{Ending: task.EndingBudget}) // 已结束：追加会重开任务
+	require.NoError(t, err)
+
+	holder, err := f.svc.DB.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = holder.Rollback(ctx) })
+	_, err = holder.Exec(ctx, `SELECT id FROM conversation WHERE id=$1 FOR UPDATE`, f.convID)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	go func() { done <- f.svc.appendRequirement(ctx, f.taskID, "再测一下注册页", nil, 0, time.Now()) }()
+
+	// 引导被会话锁挡住期间，任务行必须一直锁得上：它若先锁了任务行，NOWAIT 会报锁不可用。
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		probe, err := f.svc.DB.Begin(ctx)
+		require.NoError(t, err)
+		_, lockErr := probe.Exec(ctx, `SELECT id FROM task WHERE id=$1 FOR UPDATE NOWAIT`, f.taskID)
+		_ = probe.Rollback(ctx)
+		require.NoError(t, lockErr, "引导在等会话锁时不该已经持有任务行锁")
+		select {
+		case err := <-done:
+			t.Fatalf("会话锁还持有，引导不该完成: %v", err)
+		default:
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	require.NoError(t, holder.Rollback(ctx))
+	select {
+	case err := <-done:
+		require.NoError(t, err, "会话锁释放后引导照常完成")
+	case <-time.After(5 * time.Second):
+		t.Fatal("会话锁释放后引导没有完成")
+	}
+}
