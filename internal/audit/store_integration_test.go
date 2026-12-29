@@ -3,12 +3,31 @@
 package audit
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/V3teran/liusha/internal/dbtest"
 )
+
+// TestAppendPostgres_SurvivesCanceledCaller：审计记的是已经发生的操作，调用方的 ctx 已取消（客户端
+// 在写入瞬间断开）也要落库——此前写入随请求的 ctx 作废，「操作已生效、响应没送达」的那些行丢掉。
+func TestAppendPostgres_SurvivesCanceledCaller(t *testing.T) {
+	pool := dbtest.NewPgPool(t)
+	defer pool.Close()
+	store := NewStore(pool)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	id, err := store.Append(ctx, Event{Actor: "user:admin", Action: ActionTaskStop, TargetKind: "task", TargetID: "gone-after"})
+	if err != nil {
+		t.Fatalf("调用方已取消时写入应照常落库: %v", err)
+	}
+	var n int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM audit_log WHERE id=$1", id).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("审计行应已落库（count=%d, err=%v）", n, err)
+	}
+}
 
 // TestListPostgres 锁定审计列表的 SQL 语义：筛选组合、操作者按字面包含（LIKE 元字符转义）、
 // 时间窗口、倒序与分页，total 恒为筛选全集行数。
