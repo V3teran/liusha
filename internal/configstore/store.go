@@ -244,7 +244,8 @@ func (s *Store) updateAgent(ctx context.Context, code string, edit agentEdit) (a
 	}); err != nil {
 		return agent.Agent{}, err
 	}
-	return result, s.cache.Invalidate(ctx, keyAgentOverrides)
+	s.cache.Invalidate(ctx, keyAgentOverrides)
+	return result, nil
 }
 
 // agentCatalog 组装集合字段的全集；技能全集含内置与自建技能。
@@ -323,9 +324,7 @@ func (s *Store) RestoreSkill(ctx context.Context, code string) (skillstore.Skill
 		}
 		return skillstore.Skill{}, err
 	}
-	if err := s.cache.Invalidate(ctx, keySkills); err != nil {
-		return skillstore.Skill{}, err
-	}
+	s.cache.Invalidate(ctx, keySkills)
 	return s.Skill(ctx, code)
 }
 
@@ -407,7 +406,8 @@ func (s *Store) CreateSkill(ctx context.Context, sk skillstore.Skill) (skillstor
 	if err != nil {
 		return skillstore.Skill{}, err
 	}
-	return created.Skill, s.cache.Invalidate(ctx, keySkills)
+	s.cache.Invalidate(ctx, keySkills)
+	return created.Skill, nil
 }
 
 // PatchSkill 修改技能的可修改字段（内置与自建同一路径）。
@@ -436,7 +436,8 @@ func (s *Store) updateSkill(ctx context.Context, code string, fn func(skillstore
 		}
 		return skillstore.Skill{}, err
 	}
-	return updated.Skill, s.cache.Invalidate(ctx, keySkills)
+	s.cache.Invalidate(ctx, keySkills)
+	return updated.Skill, nil
 }
 
 // DeleteSkill 删除技能并返回被删的技能（自建删行，内置记删除标记、可恢复），同时从各 agent 的
@@ -462,7 +463,8 @@ func (s *Store) DeleteSkill(ctx context.Context, code string) (skillstore.Skill,
 	if err := tx.Commit(ctx); err != nil {
 		return skillstore.Skill{}, fmt.Errorf("删除技能 %s: %w", code, err)
 	}
-	return deleted.Skill, s.cache.Invalidate(ctx, keySkills, keyAgentOverrides)
+	s.cache.Invalidate(ctx, keySkills, keyAgentOverrides)
+	return deleted.Skill, nil
 }
 
 // removeSkillReferences 在调用方事务内从各 agent 技能字段的新增、删除记录里抹去被删技能。

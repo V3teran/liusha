@@ -35,9 +35,7 @@ func TestReadThrough_LateFillAfterLocalInvalidateIsDropped(t *testing.T) {
 	ctx := t.Context()
 
 	got := readWithLoad(t, c, "旧值", func() {
-		if err := c.Invalidate(ctx, staleKey); err != nil {
-			t.Fatal(err)
-		}
+		c.Invalidate(ctx, staleKey)
 	})
 	if got != "旧值" {
 		t.Fatalf("本次读仍返回读到的值，得 %q", got)
@@ -63,9 +61,7 @@ func TestReadThrough_LateFillAfterRemoteInvalidateIsDropped(t *testing.T) {
 	ctx := t.Context()
 
 	readWithLoad(t, reader, "旧值", func() {
-		if err := writer.Invalidate(ctx, staleKey); err != nil {
-			t.Fatal(err)
-		}
+		writer.Invalidate(ctx, staleKey)
 	})
 	if n, _ := rdb.Exists(ctx, reader.l2Key(staleKey)).Result(); n != 0 {
 		t.Fatal("别的进程失效之后，迟到的回填不应写进共享的 L2")

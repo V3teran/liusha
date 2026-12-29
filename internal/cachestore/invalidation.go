@@ -4,13 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/V3teran/liusha/internal/logx"
 )
 
 // invalidateChannel 是跨进程失效总线的 redis pub/sub channel。所有资源共用一条——
 // 消息只携带键列表，订阅方无脑清键，无需按资源分 channel。
 const invalidateChannel = "cachestore:invalidate"
+
+// invalidateTimeout 是清缓存与广播的时限：几次 Redis 往返，给足余量，不让挂住的连接拖住写路径的收尾。
+const invalidateTimeout = 3 * time.Second
+
+var invalidateLog = logx.New("cachestore")
 
 // invalidation 是一条失效消息：直接携带要清除的全部缓存键。
 // 写方本就为 Fill 算过 fillKeys，广播同一批键即可，订阅方无脑清，无 per-resource 逻辑。
@@ -20,9 +28,19 @@ type invalidation struct {
 
 // Invalidate 清本进程 L1+L2 对应键，并广播失效消息（本地即时 + 跨进程最终一致）。
 // 写路径在写完事实源后调用：本进程立即清而非等自己的订阅回环，避免写后瞬时读到脏值。
-func (c *Cache) Invalidate(ctx context.Context, keys ...string) error {
+//
+// 不返回错误，也不随调用方的 ctx 取消而作废。调用的地方全是写路径的收尾——事实源已经提交，
+// 清缓存与广播成不成改变不了这一次写的结果；此前写路径把它返回的错误冒泡成请求失败，Redis
+// 抖动时一次成功的写被报成 500，操作者重试撞上「已存在」，审计也没落。广播失败的后果是别的
+// 进程最多晚 l1TTL 看到新值（L2 已清、L1 有界过期），记日志即可。
+func (c *Cache) Invalidate(ctx context.Context, keys ...string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), invalidateTimeout)
+	defer cancel()
 	c.evict(ctx, keys)
-	return c.publish(ctx, keys)
+	if err := c.publish(ctx, keys); err != nil {
+		invalidateLog.Warn().Err(err).Strs("keys", keys).
+			Msg("缓存失效广播失败：本进程已清，其它进程最多晚一分钟看到新值")
+	}
 }
 
 // publish 把一批要清的键广播到总线。

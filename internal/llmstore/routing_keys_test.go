@@ -90,9 +90,7 @@ func TestOnRoutingChange_RoutedThroughRealInvalidationBus(t *testing.T) {
 		deadline := time.Now().Add(3 * time.Second)
 		resend := time.NewTimer(50 * time.Millisecond)
 		defer resend.Stop()
-		if err := probe.Invalidate(ctx, key); err != nil {
-			t.Fatal(err)
-		}
+		probe.Invalidate(ctx, key)
 		for {
 			select {
 			case got := <-probes:
@@ -103,9 +101,7 @@ func TestOnRoutingChange_RoutedThroughRealInvalidationBus(t *testing.T) {
 				if time.Now().After(deadline) {
 					t.Fatal("失效广播 3 秒内没有到达另一个进程")
 				}
-				if err := probe.Invalidate(ctx, key); err != nil {
-					t.Fatal(err)
-				}
+				probe.Invalidate(ctx, key)
 				resend.Reset(50 * time.Millisecond)
 			}
 		}

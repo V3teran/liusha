@@ -52,9 +52,7 @@ func TestOnInvalidate_HookFiredWithKeys(t *testing.T) {
 		t.Fatal("Fill 后 L1 应命中")
 	}
 
-	if err := c.Invalidate(ctx, "settingstore:proxy_filter"); err != nil {
-		t.Fatalf("Invalidate: %v", err)
-	}
+	c.Invalidate(ctx, "settingstore:proxy_filter")
 
 	select {
 	case keys := <-fired:
@@ -83,9 +81,7 @@ func TestOnInvalidate_MultipleHooks(t *testing.T) {
 	go func() { _ = c.Subscribe(ctx) }()
 	waitSubscribed(t, c)
 
-	if err := c.Invalidate(ctx, "settingstore:compaction"); err != nil {
-		t.Fatalf("Invalidate: %v", err)
-	}
+	c.Invalidate(ctx, "settingstore:compaction")
 
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()

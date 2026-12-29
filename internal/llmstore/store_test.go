@@ -381,3 +381,35 @@ func TestRetrievalModels(t *testing.T) {
 		t.Fatalf("应按配置装配且无原因，得 (%+v, %q)", models, reason)
 	}
 }
+
+// 缓存的 Redis 断了：库里已经写成，每一个写方法都必须返回成功。失效只是写的收尾，它的广播
+// 失败此前被当成写的结果交回去——接口回 500，操作者重试撞上「已存在」，审计也没落。
+func TestWrites_SucceedWhenCacheBusIsDown(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	s := newWithStore(&fakeLLM{}, cachestore.New(rdb, 0))
+	ctx := t.Context()
+	_ = rdb.Close()
+
+	if pr, err := s.CreateProvider(ctx, llmconfig.ProviderParams{Code: "p1"}); err != nil || pr.Code != "p1" {
+		t.Fatalf("新建：库里已写成，应返回成功，得 (%+v, %v)", pr, err)
+	}
+	if _, err := s.UpdateProvider(ctx, llmconfig.ProviderParams{Code: "p1"}); err != nil {
+		t.Fatalf("更新：%v", err)
+	}
+	if _, err := s.SetPool(ctx, "planner", []llmconfig.PoolMemberParams{{ProviderCode: "p1"}}); err != nil {
+		t.Fatalf("设模型池：%v", err)
+	}
+	if _, err := s.ClearPool(ctx, "planner"); err != nil {
+		t.Fatalf("清模型池：%v", err)
+	}
+	if _, err := s.SetRetrievalModel(ctx, llmconfig.RetrievalParams{BaseURL: "https://svc.example.com", EmbeddingModel: "embed-1"}); err != nil {
+		t.Fatalf("保存检索模型：%v", err)
+	}
+	if _, err := s.ClearRetrievalKey(ctx); err != nil {
+		t.Fatalf("清除检索密钥：%v", err)
+	}
+	if pr, err := s.DeleteProvider(ctx, "p1"); err != nil || pr.Code != "p1" {
+		t.Fatalf("删除：库里已删成，应返回被删的那一行，得 (%+v, %v)", pr, err)
+	}
+}

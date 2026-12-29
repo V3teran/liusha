@@ -160,7 +160,8 @@ func (s *Store) update(ctx context.Context, g Group, edit func(override.Schema, 
 	}); err != nil {
 		return err
 	}
-	return s.cache.Invalidate(ctx, overrideKey(g))
+	s.cache.Invalidate(ctx, overrideKey(g))
+	return nil
 }
 
 // ── 内部 ────────────────────────────────────────────────────────────

@@ -171,9 +171,7 @@ func (f *builtinRulesFixture) resync() {
 	if _, err := f.s.rules.SyncBuiltins(f.ctx, f.seeds); err != nil {
 		f.t.Fatalf("同步出厂规则: %v", err)
 	}
-	if err := f.s.cache.Invalidate(f.ctx, keyApprovalRules); err != nil {
-		f.t.Fatal(err)
-	}
+	f.s.cache.Invalidate(f.ctx, keyApprovalRules)
 }
 
 // bySeed 按种子标识索引当前的规则，自建规则记在 "custom" 下。
