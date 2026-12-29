@@ -35,6 +35,8 @@ var apiLog = logx.New("httpapi")
 // 「资源不存在」（store 以 %w 包装 pgx.ErrNoRows）不是服务端故障：无论调用方按
 // 意外失败传入何种 5xx，一律收敛为 404——客户端据此区分「对象已删除/不存在」与
 // 「服务出错可重试」，驱动原文（no rows in result set）也不再外透（见 clientStatus）。
+// 请求体超过端点的上限同理收敛为 413：读请求体的错误带着这一类，调用方按「请求不合法」
+// 交来也不该报成 400。
 func respondErr(c *gin.Context, status int, err error) {
 	// 客户端先断开（页面切走、请求被浏览器取消）：查询随请求的 ctx 一起失败，不是服务端故障，
 	// 响应也已无人接收——不写、不记错误。记成 5xx 会让错误日志与状态码统计被客户端行为污染，
@@ -50,6 +52,10 @@ func respondErr(c *gin.Context, status int, err error) {
 	// 回给客户端的状态与文案。message 非空 = 文案不取错误原文（「资源不存在」不外透驱动的
 	// no rows in result set）；日志一律记原始错误链。
 	status, message := clientStatus(status, err)
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		status, message = http.StatusRequestEntityTooLarge, "请求体过大"
+	}
 	logRequestError(apiLog, c, status, err)
 	if message == "" {
 		message = err.Error()

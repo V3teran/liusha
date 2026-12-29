@@ -188,13 +188,8 @@ func putWorkspaceFileHandler(api WorkspaceFileAPI, aud OpAudit, labels Workspace
 			c.JSON(http.StatusOK, gin.H{"path": rel, "created": "dir"})
 			return
 		}
-		data, err := io.ReadAll(io.LimitReader(c.Request.Body, maxUploadBytes+1))
-		if err != nil {
-			respondErr(c, http.StatusBadRequest, err)
-			return
-		}
-		if len(data) > maxUploadBytes {
-			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "内容超过 8MiB 上限"})
+		data, ok := readUpload(c)
+		if !ok {
 			return
 		}
 		if err := api.Write(ctx, rel, data); err != nil {
@@ -206,6 +201,24 @@ func putWorkspaceFileHandler(api WorkspaceFileAPI, aud OpAudit, labels Workspace
 	}
 }
 
+// readUpload 读完写入口的请求体；读不了时已回错误，返回 false。
+func readUpload(c *gin.Context) ([]byte, bool) {
+	// 8 MiB 超过 /api 的缺省请求体上限：从原请求体起算按本端点的上限包一层，超限在读取时即报错，
+	// 不会先把超出的内容读进内存再判断。
+	limitBody(c, maxUploadBytes)
+	data, err := io.ReadAll(c.Request.Body)
+	if err == nil {
+		return data, true
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "内容超过 8MiB 上限"})
+		return nil, false
+	}
+	respondErr(c, http.StatusBadRequest, err)
+	return nil, false
+}
+
 // postWorkspaceFileHandler 处理 POST /workspaces/content?path=：新建文件（body 为原始字节，可为空）。
 // 与 PUT 的创建或覆盖不同，同名文件或目录已存在即 409、原内容不动——页面的「新建文件」走这里。
 // 成功后落操作审计。
@@ -215,13 +228,8 @@ func postWorkspaceFileHandler(api WorkspaceFileAPI, aud OpAudit, labels Workspac
 			return
 		}
 		ctx, rel := c.Request.Context(), c.Query("path")
-		data, err := io.ReadAll(io.LimitReader(c.Request.Body, maxUploadBytes+1))
-		if err != nil {
-			respondErr(c, http.StatusBadRequest, err)
-			return
-		}
-		if len(data) > maxUploadBytes {
-			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "内容超过 8MiB 上限"})
+		data, ok := readUpload(c)
+		if !ok {
 			return
 		}
 		if err := api.Create(ctx, rel, data); err != nil {

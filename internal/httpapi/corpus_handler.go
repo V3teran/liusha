@@ -459,7 +459,8 @@ func (h corpusHandlers) search(c *gin.Context) {
 // dry_run=true 只预览）→ {imported, duplicates}；预览返回 {sections:[{file, title, content, duplicate}]}。
 // 按标题切成条目作为人工内容写入；正文与已有条目相同的跳过。
 func (h corpusHandlers) importMarkdown(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxCorpusImportBytes+multipartOverhead)
+	// 导入可以超过 /api 的缺省请求体上限：从原请求体起算，按本端点的上限包一层。
+	limitBody(c, maxCorpusImportBytes+multipartOverhead)
 	form, err := c.MultipartForm()
 	if err != nil {
 		var tooLarge *http.MaxBytesError
