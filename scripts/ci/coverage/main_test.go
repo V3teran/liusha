@@ -67,23 +67,31 @@ func TestPackageOf_ModulePathAndRelative(t *testing.T) {
 	}
 }
 
-// longestPrefix 按最长前缀取表里的值（同一包命中多个前缀时最具体的那条说了算）。
-func longestPrefix[V any](pkg string, table map[string]V) (V, bool) {
-	var zero V
-	best := ""
-	val := zero
-	for prefix, v := range table {
-		if strings.HasPrefix(pkg, prefix) && len(prefix) > len(best) {
-			best, val = prefix, v
+func TestLongestPrefix_ComponentBoundary(t *testing.T) {
+	table := map[string]int{"internal/app/": 1, "internal/app/api/": 2, "cmd": 3}
+	cases := map[string]struct {
+		want int
+		ok   bool
+	}{
+		"internal/app":         {1, true},  // 没有子目录的包自己：清单的键带尾斜杠也命中
+		"internal/app/api":     {2, true},  // 最长前缀说了算
+		"internal/appx":        {0, false}, // 只是开头相同的另一个包
+		"internal/app/api/zzz": {2, true},
+		"cmd/liusha":           {3, true}, // 键不带尾斜杠，子包照常命中
+		"cmd":                  {3, true},
+		"cmdbin":               {0, false},
+		"web":                  {0, false},
+	}
+	for pkg, want := range cases {
+		prefix, got, ok := longestPrefix(pkg, table)
+		if ok != want.ok || got != want.want {
+			t.Fatalf("%s: 得到 (%q, %d, %v)，想要 (…, %d, %v)", pkg, prefix, got, ok, want.want, want.ok)
 		}
 	}
-	if best == "" {
-		return zero, false
-	}
-	return val, true
 }
 
 // evalCompare 用构造的清单跑一遍完整比较，返回退出码与输出（runCompare 自身不退出）。
+// 判定函数与 main 从文件装配出来的是同两个（exemptIn / floorOf），不另写一份。
 func evalCompare(t *testing.T, baselineJSON string, profile string, exemptions map[string]string, floors map[string]float64) (int, string) {
 	t.Helper()
 	perPkg := parseProfile(write(t, "p.out", profile))
@@ -91,14 +99,6 @@ func evalCompare(t *testing.T, baselineJSON string, profile string, exemptions m
 	if err := json.Unmarshal([]byte(baselineJSON), &base); err != nil {
 		t.Fatal(err)
 	}
-	exempt := func(pkg string) (string, bool) {
-		why, ok := longestPrefix(pkg, exemptions)
-		if !ok {
-			return "", false
-		}
-		return why + "（前缀命中）", true
-	}
-	floor := func(pkg string) (float64, bool) { return longestPrefix(pkg, floors) }
 
 	saved := os.Stdout
 	r, w, err := os.Pipe()
@@ -106,7 +106,7 @@ func evalCompare(t *testing.T, baselineJSON string, profile string, exemptions m
 		t.Fatal(err)
 	}
 	os.Stdout = w
-	code := runCompare(base, perPkg, exempt, floor, len(floors) > 0, 0.05)
+	code := runCompare(base, perPkg, exemptIn(exemptions), floorOf(floors), len(floors) > 0, 0.05)
 	os.Stdout = saved
 	_ = w.Close()
 	out, _ := io.ReadAll(r)
@@ -144,6 +144,29 @@ func TestRatchet_ExemptPackagesIgnored(t *testing.T) {
 		twoPkgProfile, map[string]string{"internal/beta": "装配代码"}, nil)
 	if code != 0 {
 		t.Fatalf("豁免的包不参与比较: %s", out)
+	}
+}
+
+func TestRatchet_ExemptPrefixCoversThePackageItself(t *testing.T) {
+	// 清单里的键习惯带尾斜杠（`internal/beta/`）：没有子目录的包自己也要被豁免，否则它照常
+	// 参与棘轮与下限门。beta 的基线 100 对现值 50 本该报下降，豁免之后应当通过。
+	code, out := evalCompare(t,
+		`{"internal/alpha":100,"internal/beta":100}`,
+		twoPkgProfile, map[string]string{"internal/beta/": "测试基建"}, map[string]float64{"internal/": 80})
+	if code != 0 {
+		t.Fatalf("带尾斜杠的豁免键没豁免包自己: %s", out)
+	}
+}
+
+func TestFloors_PrefixStaysWithinThePackageTree(t *testing.T) {
+	// `internal/gam` 的 90 只是它自己这一棵的下限：开头相同的另一个包 internal/gamma 不受它约束，
+	// 只受 `internal/` 的 10。gamma 一半覆盖，介于两条线之间——下限若按字符串前缀匹配，
+	// 它会被 90 判成未达标。
+	profile := twoPkgProfile + "internal/gamma/g.go:1.1,2.5 2 1\ninternal/gamma/g.go:3.1,4.5 2 0\n"
+	code, out := evalCompare(t, fullBaseline, profile, nil,
+		map[string]float64{"internal/gam": 90, "internal/": 10})
+	if code != 0 || strings.Contains(out, "未达标") {
+		t.Fatalf("`internal/gam` 的下限不得波及 internal/gamma: code=%d %s", code, out)
 	}
 }
 

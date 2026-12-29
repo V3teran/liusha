@@ -1,10 +1,10 @@
-// web 是前端覆盖率的本地棘轮工具：读 vitest --coverage（json-summary）产出，按目录聚合
+// webratchet 是前端覆盖率的本地棘轮工具：读 vitest --coverage（json-summary）产出，按目录聚合
 // （src/<一级目录> 与 src/features/<领域>），与已提交的基线逐目录比较；任何一个目录下降了就失败。
 //
 // 用法：
 //
-//	go run ./scripts/ci/coverage/web -baseline scripts/ci/coverage/web-baseline.json -summary web/coverage/coverage-summary.json
-//	go run ./scripts/ci/coverage/web -baseline ... -summary ... -update   # 重新生成基线
+//	go run ./scripts/ci/coverage/webratchet -baseline scripts/ci/coverage/web-baseline.json -summary web/coverage/coverage-summary.json
+//	go run ./scripts/ci/coverage/webratchet -baseline ... -summary ... -update   # 重新生成基线
 //
 // 基线是 JSON：目录 → 行覆盖率百分数（一位小数）。豁免内建：测试自己的代码（src/test）不参与。
 package main
@@ -15,15 +15,106 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
+	"path"
 	"sort"
 	"strings"
 )
 
+// summaryEntry 是 json-summary 里一个文件的条目。只用行覆盖的行数：目录覆盖率由行数算出，
+// 不读每文件已经算好的百分数（istanbul 对没有语句的文件把它写成文本 "Unknown"）。
 type summaryEntry struct {
 	Lines struct {
-		Pct float64 `json:"pct"`
+		Total   int `json:"total"`
+		Covered int `json:"covered"`
 	} `json:"lines"`
+}
+
+// sourceRel 取文件路径里前端源码根之后的部分（`src/…`），不在源码根下返回 false。
+// 汇总的键是绝对路径：仓库若检出在本身带 src/ 的路径下（如 ~/src/liusha），第一个 `src/`
+// 是别人的——取最后一个，且它前面必须是路径分隔符（`mysrc/` 不算）。分隔符先统一成正斜杠。
+func sourceRel(file string) (string, bool) {
+	file = strings.ReplaceAll(file, `\`, "/")
+	i := strings.LastIndex(file, "src/")
+	if i < 0 || i > 0 && file[i-1] != '/' {
+		return "", false
+	}
+	return file[i:], true
+}
+
+// dirOf 报告源码文件归哪个目录：features 按领域分，其余一级目录各成一目录，不在这几个
+// 目录下的（pages/ 下的页面与源码根下的文件）按所在目录；测试自己的代码（src/test）不参与。
+func dirOf(rel string) (string, bool) {
+	for _, top := range []string{"features/", "api/", "components/", "lib/", "hooks/", "stores/", "layout/"} {
+		if strings.HasPrefix(rel, "src/"+top) {
+			rest := strings.TrimPrefix(rel, "src/"+top)
+			if top == "features/" {
+				if i := strings.IndexByte(rest, '/'); i >= 0 {
+					return "src/features/" + rest[:i], true
+				}
+			} else {
+				return "src/" + strings.TrimSuffix(top, "/"), true
+			}
+		}
+	}
+	if strings.HasPrefix(rel, "src/test/") {
+		return "", false
+	}
+	return path.Dir(rel), true // 汇总的键一律是正斜杠路径，不用 filepath（Windows 上会给出反斜杠）
+}
+
+// aggregate 按目录聚合各文件的行覆盖：目录覆盖率是它下面全部文件的覆盖行数之和除以总行数之和
+// （以行数计权重）。等权的百分数平均让一个十行的小文件与一个两千行的大文件同权，增删一个小文件
+// 就能把目录的数字拉过容忍线。
+func aggregate(files map[string]summaryEntry) map[string]float64 {
+	type lines struct{ covered, total int }
+	dirs := map[string]*lines{}
+	for file, e := range files {
+		rel, ok := sourceRel(file)
+		if !ok {
+			continue
+		}
+		dir, ok := dirOf(rel)
+		if !ok {
+			continue
+		}
+		a := dirs[dir]
+		if a == nil {
+			a = &lines{}
+			dirs[dir] = a
+		}
+		a.covered += e.Lines.Covered
+		a.total += e.Lines.Total
+	}
+	out := make(map[string]float64, len(dirs))
+	for dir, a := range dirs {
+		if a.total == 0 {
+			continue // 只有类型与常量的目录没有可覆盖的行
+		}
+		out[dir] = round(float64(a.covered) / float64(a.total) * 100)
+	}
+	return out
+}
+
+// compare 逐目录比较：返回失败的目录与原因（空即通过），以及基线里没有的新目录。
+// 新目录不拦（新增代码的覆盖从下一次基线更新收进来），只说明。
+func compare(baseline, current map[string]float64, tolerance float64) (failures, added []string) {
+	for dir, want := range baseline {
+		got, ok := current[dir]
+		switch {
+		case !ok:
+			failures = append(failures, fmt.Sprintf("%s：基线里有、本次覆盖率里没有（目录改名了？）", dir))
+		case got < want-tolerance:
+			failures = append(failures, fmt.Sprintf("%s：%s 下降到 %s（容忍 %.1f）", dir, pct(want), pct(got), tolerance))
+		}
+	}
+	for dir, got := range current {
+		if _, ok := baseline[dir]; !ok {
+			added = append(added, fmt.Sprintf("%s：%s", dir, pct(got)))
+		}
+	}
+	sort.Strings(failures)
+	sort.Strings(added)
+	return failures, added
 }
 
 func main() {
@@ -41,44 +132,7 @@ func main() {
 	if err := json.Unmarshal(raw, &files); err != nil {
 		fatal("覆盖率汇总解析: %v", err)
 	}
-
-	// 按目录聚合：行覆盖的加权平均（以覆盖行数计权重）。
-	type agg struct {
-		covered, total float64
-	}
-	dirs := map[string]*agg{}
-	strip := "src/"
-	for file, e := range files {
-		if strings.HasSuffix(file, "*") || !strings.Contains(file, "src/") {
-			continue // 汇总文件的「All files」行与测试目录外的产物
-		}
-		rel := file[strings.Index(file, "src/"):]
-		rel = strings.TrimPrefix(rel, strip)
-		dir := filepath.Dir("src/" + rel)
-		switch {
-		case strings.HasPrefix(rel, "features/"):
-			parts := strings.SplitN(rel, "/", 3)
-			dir = "src/features/" + parts[1]
-		case strings.HasPrefix(rel, "api/"), strings.HasPrefix(rel, "components/"), strings.HasPrefix(rel, "lib/"),
-			strings.HasPrefix(rel, "hooks/"), strings.HasPrefix(rel, "stores/"), strings.HasPrefix(rel, "layout/"):
-			dir = "src/" + rel[:strings.Index(rel, "/")]
-		case strings.HasPrefix(rel, "test/"):
-			continue // 测试自己的代码不参与
-		default:
-			dir = filepath.Dir(dir)
-		}
-		if a, ok := dirs[dir]; ok {
-			a.covered += e.Lines.Pct
-			a.total++
-		} else {
-			dirs[dir] = &agg{covered: e.Lines.Pct, total: 1}
-		}
-	}
-
-	current := map[string]float64{}
-	for dir, a := range dirs {
-		current[dir] = round(a.covered / a.total)
-	}
+	current := aggregate(files)
 
 	if *update {
 		writeBaseline(*baselinePath, current)
@@ -95,32 +149,14 @@ func main() {
 		fatal("基线解析: %v", err)
 	}
 
-	names := make([]string, 0, len(baseline))
-	for dir := range baseline {
-		names = append(names, dir)
+	failures, added := compare(baseline, current, *tolerance)
+	for _, f := range failures {
+		fmt.Printf("✗ %s\n", f)
 	}
-	sort.Strings(names)
-	failed := false
-	for _, dir := range names {
-		cur, ok := current[dir]
-		if !ok {
-			fmt.Printf("✗ %s：基线里有、本次覆盖率里没有（目录改名了？）\n", dir)
-			failed = true
-			continue
-		}
-		if cur < baseline[dir]-*tolerance {
-			fmt.Printf("✗ %s：%s 下降到 %s（基线 %s，容忍 %.1f）\n",
-				dir, pct(baseline[dir]), pct(cur), pct(baseline[dir]), *tolerance)
-			failed = true
-		}
+	for _, a := range added {
+		fmt.Printf("… 新目录 %s（不参与本次比较）\n", a)
 	}
-	// 新目录不拦（新增代码的覆盖从下一次基线更新收进来），只在 stdout 说明。
-	for dir, cur := range current {
-		if _, ok := baseline[dir]; !ok {
-			fmt.Printf("… 新目录 %s：%s（不参与本次比较）\n", dir, pct(cur))
-		}
-	}
-	if failed {
+	if len(failures) > 0 {
 		os.Exit(1)
 	}
 	fmt.Printf("前端覆盖率棘轮通过：%d 个目录\n", len(baseline))
