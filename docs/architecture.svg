@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="900" height="608" viewBox="0 0 900 608" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">liusha · 领域中立的探索引擎</title>
+  <desc id="desc">规划者、执行者、监察者和评估者通过探索图共享工作状态，通过事件通知获知进展。运行协调器管理角色启停、监视状态并裁定本轮结局。自研 ADK 提供推理运行时、模型路由、工具调用、上下文管理、挂起恢复和图存储。工作群、约束和审批是人的参与方式，领域扩展提供具体的专业能力。</desc>
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; font-size: 22px; font-weight: 600; fill: #192b40; }
+      .paper { fill: #f8fafc; stroke: #dbe3ec; }
+      .rule { fill: none; stroke: #d2dce7; stroke-width: 1.5; }
+      .base { fill: #eaf0f6; }
+      .role { font-size: 26px; }
+      .note { font-size: 20px; font-weight: 400; fill: #4c5f74; }
+      .caption { font-size: 20px; font-weight: 500; fill: #344c63; }
+      .hub { font-size: 30px; fill: #fff; }
+      @media (max-width: 560px) {
+        text { font-size: 26px; }
+        .role { font-size: 33px; }
+        .note, .caption { font-size: 23px; }
+        .hub { font-size: 36px; }
+      }
+      .orbit { fill: none; stroke: #98adc4; }
+      .port { fill: #f8fafc; stroke-width: 3; }
+      .glyph { fill: none; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+      .link { fill: none; stroke-width: 2.2; }
+      .plan { stroke: #495dc0; }
+      .execute { stroke: #05796d; }
+      .evaluate { stroke: #266ca9; }
+      .monitor { stroke: #995820; }
+      .ink { stroke: #405770; }
+      @media (prefers-color-scheme: dark) {
+        .paper { fill: #101923; stroke: #32404f; }
+        .base { fill: #1b2a3b; }
+        .rule { stroke: #32465a; }
+        text { fill: #f1f5f9; }
+        .note, .caption { fill: #c0ccdb; }
+        .orbit { stroke: #647d97; }
+        .port { fill: #101923; }
+        .plan { stroke: #a8b7ff; }
+        .execute { stroke: #57d5bf; }
+        .evaluate { stroke: #78bdf8; }
+        .monitor { stroke: #efb47e; }
+        .ink { stroke: #b4c7dd; }
+      }
+    </style>
+    <radialGradient id="halo">
+      <stop offset="0.5" stop-color="#689adb" stop-opacity=".19"/>
+      <stop offset="1" stop-color="#689adb" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="core" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#2e526e"/>
+      <stop offset=".56" stop-color="#1b354f"/>
+      <stop offset="1" stop-color="#112338"/>
+    </linearGradient>
+    <g id="connection">
+      <path class="link" d="M272 142H301C329 142 330 167 350 167H363"/>
+      <circle class="port" cx="272" cy="142" r="4"/>
+      <circle class="port" cx="363" cy="167" r="6"/>
+    </g>
+    <clipPath id="panel"><rect x="1" y="1" width="898" height="606" rx="20"/></clipPath>
+  </defs>
+
+  <rect class="paper" x="1" y="1" width="898" height="606" rx="20"/>
+  <g class="glyph ink" transform="translate(40 22)">
+    <path d="M5 0H24Q29 0 29 5V16Q29 21 24 21H14L6 28V21H5Q0 21 0 16V5Q0 0 5 0Z"/>
+    <path d="M7 8H22M7 14H16"/>
+  </g>
+  <text x="86" y="44">人机协作</text>
+  <text x="40" y="81" class="caption">工作群　·　任务约束　·　人工审批</text>
+  <path class="rule" d="M450 22V86M35 107H865"/>
+  <g class="glyph ink" transform="translate(490 22)">
+    <rect width="11" height="11" rx="2"/><rect y="17" width="11" height="11" rx="2"/>
+    <rect x="17" y="17" width="11" height="11" rx="2"/><path d="M22.5 0V11M17 5.5H28"/>
+  </g>
+  <text x="536" y="44">领域扩展</text>
+  <text x="490" y="81" class="caption">场景 · 技能 · 工具 · 验证与交付</text>
+
+  <g transform="translate(0 60)">
+    <circle cx="450" cy="222" r="148" fill="url(#halo)"/>
+    <g class="orbit">
+      <circle cx="450" cy="222" r="118" stroke-width="2" stroke-dasharray="1 7.24" stroke-linecap="round"/>
+      <circle cx="450" cy="222" r="103" stroke-width="1.4" opacity=".7"/>
+    </g>
+    <text class="caption" x="450" y="88" text-anchor="middle">事件通知</text>
+    <path class="orbit" d="M278 128Q323 83 387 81M513 81Q577 83 622 128" stroke-width="2" stroke-dasharray="2 7" stroke-linecap="round"/>
+    <use class="plan" xlink:href="#connection"/>
+    <use class="execute" xlink:href="#connection" transform="translate(900 0) scale(-1 1)"/>
+    <use class="monitor" xlink:href="#connection" transform="translate(0 444) scale(1 -1)"/>
+    <use class="evaluate" xlink:href="#connection" transform="translate(900 444) scale(-1 -1)"/>
+    <path class="ink link" d="M450 325V361"/>
+    <circle class="ink port" cx="450" cy="325" r="4"/>
+    <circle cx="450" cy="222" r="91" fill="url(#core)"/>
+    <circle cx="450" cy="222" r="87" fill="none" stroke="#b7d7ee" stroke-opacity=".24"/>
+    <g transform="translate(450 198)">
+      <path d="M-42 2L-12 -28L18 -8L42 -22M-42 2L-13 24L18 -8L34 18L-13 24M-12 -28L-13 24" stroke="#9abbd8" stroke-width="2.4" fill="none"/>
+      <path d="M-42 2L-13 24L18 -8L42 -22" fill="none" stroke="#78ead4" stroke-width="3.2"/>
+      <g stroke="#203e58" stroke-width="2.5" fill="#eaf6ff">
+        <circle cx="-12" cy="-28" r="6.5"/><circle cx="34" cy="18" r="6.5"/>
+        <circle cx="-42" cy="2" r="7"/><circle cx="-13" cy="24" r="7"/>
+        <circle cx="18" cy="-8" r="8.5" fill="#78ead4"/><circle cx="42" cy="-22" r="6.5" fill="#78ead4"/>
+      </g>
+    </g>
+    <text x="450" y="272" text-anchor="middle" class="hub">探索图</text>
+
+    <g class="glyph plan" transform="translate(68 142)">
+      <circle r="22"/><path d="M-11 11L-5 -5L11 -11L5 5ZM-5 -5L5 5"/>
+    </g>
+    <text class="role" x="112" y="138">规划者</text>
+    <text class="note" x="112" y="168">制定计划</text>
+
+    <g class="glyph execute" transform="translate(677 142)">
+      <rect x="-23" y="-19" width="46" height="38" rx="7"/>
+      <path d="M-13 -7L-5 0L-13 7M1 7H13"/>
+    </g>
+    <text class="role" x="721" y="138">执行者</text>
+    <text class="note" x="721" y="168">记录观察</text>
+
+    <g class="glyph monitor" transform="translate(68 302)">
+      <path d="M-25 0Q0 -34 25 0Q0 34 -25 0Z"/><circle r="8"/>
+    </g>
+    <text class="role" x="112" y="298">监察者</text>
+    <text class="note" x="112" y="328">审视进展</text>
+
+    <g class="glyph evaluate" transform="translate(677 302)">
+      <circle cx="-4" cy="-4" r="17.5"/><path d="M9 9L22 22M-12 -4L-6 2L4 -9"/>
+    </g>
+    <text class="role" x="721" y="298">评估者</text>
+    <text class="note" x="721" y="328">验证假设</text>
+
+    <path class="rule" d="M35 388H120M780 388H865M337 376V400"/>
+    <text x="310" y="396" text-anchor="end">运行协调器</text>
+    <text x="365" y="395" class="caption">角色启停　·　状态监视　·　结局裁定</text>
+  </g>
+
+  <g clip-path="url(#panel)">
+    <path class="base" d="M0 492H900V608H0Z"/>
+  </g>
+  <g class="glyph ink" transform="translate(56 550)">
+    <path d="M-17 -6L0 -15L17 -6L0 3ZM-17 1L0 10L17 1M-17 8L0 17L17 8"/>
+  </g>
+  <text x="88" y="558">自研 ADK</text>
+  <path class="rule" d="M240 517V583M450 517V583M660 517V583"/>
+  <g text-anchor="middle">
+    <text class="caption" x="345" y="537">推理运行时</text>
+    <text class="caption" x="555" y="537">模型路由</text>
+    <text class="caption" x="765" y="537">工具调用</text>
+    <text class="caption" x="345" y="579">上下文管理</text>
+    <text class="caption" x="555" y="579">挂起与恢复</text>
+    <text class="caption" x="765" y="579">图存储</text>
+  </g>
+</svg>
