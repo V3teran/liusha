@@ -202,6 +202,8 @@ jobs:
         with:
           # ghcr 镜像名必须小写（仓库属主 V3teran 含大写）
           images: ghcr.io/v3teran/liusha
+          labels: |
+            org.opencontainers.image.licenses=AGPL-3.0-only
           flavor: latest=false
           tags: |
             type=semver,pattern={{version}}

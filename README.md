@@ -65,6 +65,10 @@ docker compose up -d --build
 
 ## 许可证
 
-[Apache License 2.0](LICENSE)：可以自由使用、修改、分发和商用，再分发时附上许可证并说明改了什么。v0.6.2 及更早的版本仍按 MIT 许可证。发布包里的 THIRD_PARTY_NOTICES 列出了第三方组件的声明。
+除另有声明外，liusha 自有的代码、文档和资源均采用 [GNU Affero General Public License 第 3 版](LICENSE)（`AGPL-3.0-only`）。
+
+AGPL 允许商业使用。若修改 liusha 并通过网络提供服务，须向所有与修改版远程交互的用户提供显著的入口，供其免费获取该版本的对应源码。详见许可证第 13 条。
+
+历史版本沿用发布时的许可：v0.6.2 及更早版本为 MIT，v0.7.0 至 v0.23.1 为 Apache License 2.0。第三方组件按各自的许可证分发，详见发布包中的 `THIRD_PARTY_NOTICES`。
 
 Copyright 2026 V3teran

@@ -43,7 +43,8 @@ func run(binary, web, vendor string) error {
 	sort.Slice(deps, func(i, j int) bool { return deps[i].Path < deps[j].Path })
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "liusha 第三方组件声明\n\n本程序包含下列第三方组件，各自依其许可证分发。\n\n")
+	b.WriteString("liusha\nCopyright 2026 V3teran\nGNU Affero General Public License version 3 only (AGPL-3.0-only)\n\n")
+	b.WriteString("第三方组件声明\n\n本程序包含下列第三方组件，各自依其许可证分发。\n\n")
 	fmt.Fprintf(&b, "Go 模块（%d 个）\n", len(deps))
 	for _, d := range deps {
 		mod := d
