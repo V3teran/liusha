@@ -397,10 +397,11 @@ func (d *Deps) assembleStack(ctx context.Context, taskID, conversationID string)
 		gate)
 
 	// planner：白名单先与规划安全工具集求交——规划者不做执行面动作，白名单误配 "*" 不得把
-	// 执行工具武装给规划者，角色边界由代码守护。
+	// 执行工具武装给规划者，角色边界由代码守护。工具按读的一方的口径构造（BuildTools 的第一个参数是
+	// 这一方的技能视图）：规划者传它自己的，不借执行者的。
 	var plannerTools []registry.Tool
 	if d.BuildTools != nil {
-		plannerTools = d.BuildTools(executorSkillView, intersectPlannerSafeTools(cfgs.planner.FunctionTools))
+		plannerTools = d.BuildTools(skillView(d.Skills, cfgs.planner.Skills), intersectPlannerSafeTools(cfgs.planner.FunctionTools))
 		for i := range plannerTools {
 			plannerTools[i] = reg.WrapTool(plannerTools[i]) // function 工具入共享审计链（遥测/时间线）
 		}
