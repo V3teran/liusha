@@ -29,6 +29,14 @@ logs
 node_modules
 web/node_modules
 web/dist
+web/coverage
+
+# 浏览器测试的临时会话、日志、可执行文件和报告
+.playwright
+web/.playwright
+web/test-results
+web/playwright-report
+web/blob-report
 
 # 本机构建产物（仓库根的游离二进制 + go test -c 产物）
 bin
@@ -36,6 +44,7 @@ dist
 /liusha
 /tsecbench
 /e2e
+/fakemodel
 *.test
 coverage.out
 coverage.html

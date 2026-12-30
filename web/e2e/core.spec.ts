@@ -1,13 +1,13 @@
 import { expect, test } from '@playwright/test'
-import { readFileSync } from 'node:fs'
 
-// 用例前置：登录页登入（走真实 UI），成功后落到会话列表。环境信息由 global-setup 写出。
-const session = JSON.parse(readFileSync('.playwright/session.json', 'utf8')) as {
-  base: string
-  user: string
-  password: string
-  cookie: string
-}
+// 收集测试时还未运行 globalSetup；只有实际执行用例的 worker 才需要会话。
+let session: { base: string; user: string; password: string; cookie: string }
+test.beforeAll(() => {
+  const value = process.env.LIUSHA_E2E_SESSION
+  if (!value) throw new Error('端到端测试未取得本轮登录会话')
+  session = JSON.parse(value)
+  delete process.env.LIUSHA_E2E_SESSION
+})
 
 async function api(path: string, init?: RequestInit): Promise<Response> {
   return fetch(`${session.base}${path}`, {

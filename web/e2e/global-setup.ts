@@ -12,7 +12,7 @@
  * pnpm add -D @playwright/test @axe-core/playwright。
  */
 import { execSync, spawn, type ChildProcess } from 'node:child_process'
-import { closeSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
+import { mkdirSync, openSync } from 'node:fs'
 import type { FullConfig } from '@playwright/test'
 
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8680'
@@ -172,10 +172,8 @@ async function setup() {
     if (!pooled.ok) throw new Error(`配池 ${role}: ${await pooled.text()}`)
   }
 
-  // 供用例读取：管理员账号、密码、会话 Cookie。
-  const dir = '.playwright'
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(`${dir}/session.json`, JSON.stringify({ base: baseURL, user: adminUser, password: adminPassword, cookie }))
+  // Playwright 在全局装配完成后启动 worker。只传本轮会话，避免凭据落盘或复用上次的登录状态。
+  process.env.LIUSHA_E2E_SESSION = JSON.stringify({ base: baseURL, user: adminUser, password: adminPassword, cookie })
 }
 
 export default async function globalSetup(_config: FullConfig) {
@@ -187,6 +185,7 @@ export default async function globalSetup(_config: FullConfig) {
     throw e
   }
   return async () => {
+    delete process.env.LIUSHA_E2E_SESSION
     for (const p of procs) p.kill()
   }
 }

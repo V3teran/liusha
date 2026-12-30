@@ -36,7 +36,15 @@ coverage.html
 /liusha
 /tsecbench
 /e2e
+/fakemodel
 /dist/
+
+# Playwright 运行目录含测试会话、日志和本机编译的假模型。
+/.playwright/
+/web/.playwright/
+/web/test-results/
+/web/playwright-report/
+/web/blob-report/
 
 # 本地调试产物（playwright MCP 转储）
 /.playwright-mcp/
