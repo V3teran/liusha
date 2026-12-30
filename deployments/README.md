@@ -19,9 +19,9 @@ liusha 是一个程序，组件是它的子命令：`api`（控制台与 API）�
 
 每种部署方式都由两份文件驱动，三种方式用的是同一份模板：
 
-- **`config.yaml`**（仓库里是 `internal/config/config.yaml`，发布压缩包与镜像里各附一份）：全部配置项，
-  是唯一的配置来源。程序不内置配置，读不到文件、缺键、有不认识的键都拒绝启动；升级后对照新版本补齐
-  新增的键。文件只写字面值，密钥项留空。
+- **`config.yaml`**（仓库里是 `internal/config/config.yaml`，发布压缩包与镜像里各附一份）：程序不内置
+  配置。主程序要求配置项与版本匹配，缺键或有未知键都拒绝启动；独立运行的 `sandbox` 只校验自己使用的
+  配置。升级时对照新版模板检查新增、改名和删除的键。文件只写字面值，密钥项留空。
 - **`.env`**（由 `.env.example` 复制填写）：密钥，以及容器部署需要的几个变量。
 
 | | `config.yaml` | `.env` | 数据目录 |
@@ -53,7 +53,7 @@ liusha 是一个程序，组件是它的子命令：`api`（控制台与 API）�
 | `LIUSHA_LLM_ENCRYPTION_KEY` | `llm.encryption_key` | 加密数据库里保存的 LLM 密钥（32 字节 hex），生成后不要更改 | api、runner |
 | `LIUSHA_ADMIN_INITIAL_PASSWORD` | `admin.initial_password` | 首次启动创建 admin 的密码 | api |
 | `LIUSHA_POSTGRES_URL` | `postgres.url` | 二进制：数据库连接串（容器部署由容器拼出） | 除 sandbox 外全部 |
-| `LIUSHA_REDIS_URL` | `redis.url` | 二进制：Redis 连接串 `redis://[用户名]:密码@主机:端口/库号`，TLS 用 `rediss://` | 除 sandbox 外全部 |
+| `LIUSHA_REDIS_URL` | `redis.url` | 二进制：Redis 连接串 `redis://[用户名]:密码@主机:端口/库号`，TLS 用 `rediss://` | api、proxy、runner |
 
 密钥与密码用 `openssl rand -hex` 生成：只含十六进制字符，放进连接串无需转义。LLM provider 与
 检索模型的密钥都在控制台「模型」页维护，网页与代码检索的搜索服务在「工具」页（`web_search`、
@@ -112,12 +112,11 @@ runner 的工具命令、发往目标的请求与任务文件都经沙盒服务�
   `LIUSHA_SANDBOX_LISTENER_PORTS`（同一个配置键，覆盖 `config.yaml`）。
   `sandbox.callback_host`（`config.yaml`）是目标用来回连的地址；容器里探测不到宿主地址，容器部署
   需要回连时必须填写，并放行该端口段。
-- **协议版本**：主程序与沙盒镜像的协议版本必须一致（`sandbox.ProtocolVersion`，沙盒经盘点接口
-  报告）。升级主程序后要重建沙盒镜像；不一致时任务以「需重建沙盒镜像」结束，不悄悄降级。
-- 沙盒执行 agent 编写的任意命令（root 运行）：命令环境里没有 liusha 的密钥（`LIUSHA_` 开头的变量与
-  数据库密码都不传给命令），沙盒令牌也不会交给命令；但命令能访问沙盒所在机器上的一切。多镜像部署时
-  沙盒是独立容器，只挂载任务工作区与日志；二进制与单镜像部署时沙盒与平台同机（同容器），命令可以读到
-  平台的数据目录——需要隔离时选多镜像。沙盒端口不要对外暴露（多镜像只绑回环）。
+- **协议版本**：运行器与沙盒的协议版本（`sandbox.ProtocolVersion`）必须一致。多镜像部署升级时，
+  按版本说明判断是否需要重建沙盒。协议不一致时，任务会以「需重建沙盒镜像」结束。
+- **访问权限**：沙盒执行智能体编写的命令。启动命令前会清除继承的 `LIUSHA_` 变量，再注入任务所需的变量。
+  这不限制命令读写文件或访问网络的权限。二进制使用运行账户的权限；单镜像中命令可以访问平台数据目录；
+  多镜像的沙盒容器挂载任务工作区、日志和只读配置，不挂载数据库目录。不要对外暴露沙盒服务端口或令牌。
 
 ## 二进制
 
@@ -136,8 +135,8 @@ cp .env.example .env && chmod 600 .env
 ./liusha serve -env-file .env
 ```
 
-- 数据库需已安装 pgvector（`CREATE EXTENSION vector` 由迁移执行，账号需相应权限）；`serve` 启动时
-  自动迁移数据库。
+- 自备 PostgreSQL 17 或更高版本和 Redis。PostgreSQL 需提供 `vector`（pgvector）、`pg_trgm` 和
+  `pgcrypto` 扩展。`serve` 启动时自动迁移数据库，迁移账号需有相应的扩展创建权限。
 - `liusha` 读自己所在目录的 `config.yaml`（与工作目录无关，以服务方式运行也一样）。`.env` 只在
   `-env-file` 显式给出时读入（已设置的环境变量优先）；systemd 也可用 `EnvironmentFile=` 加载同一文件。
   模板里单镜像 / 多镜像的项默认是注释掉的，二进制不用取消注释。
@@ -156,8 +155,8 @@ cp .env.example .env && chmod 600 .env
   打开浏览器时由它自动拉取。
 - 停止时在途任务按中断收尾（至多 `runner.drain_timeout_seconds`，模板为 30 秒），由下次启动续跑；
   托管方的停止等待须长于它。
-- 升级：替换程序，对照新压缩包里的 `config.yaml` 与 `.env.example` 补齐新增的项，重启；`serve`
-  启动时自动迁移。
+- 升级：先按[升级说明](../README.md#升级)备份数据，对照新压缩包里的 `config.yaml` 与 `.env.example`
+  检查新增、改名和删除的项，再替换程序并重启。`serve` 启动时自动迁移。
 - 沙盒执行智能体编写的任意命令：**用专门的低权限账户运行**，不要用 root / LocalSystem。
 
 ### Linux
@@ -267,10 +266,11 @@ docker compose up -d --build
 
 配置文件与数据都在 `LIUSHA_DATA_DIR`（缺省 `~/data/liusha`）下：`config.yaml`、postgres、redis、
 workspace、staging、logs、certs。`config.yaml` 挂成各 liusha 容器的 `/data/config.yaml`（只读），编辑宿主上的
-文件后 `docker compose restart` 生效；跨版本升级用 `docker compose up -d --build`——沙盒镜像里的程序要
-随主程序一起换成新版，旧沙盒镜像读不了键有增删改名的新配置文件。文件不存在时 `docker compose up` 直接
-报错。沙盒镜像的 Kali 底座按摘要固定（`deployments/sandbox/Dockerfile`），升级时的重建只重编程序，
-不重装工具；要跟进新的 Kali，把 `FROM` 的摘要换成 `docker buildx imagetools inspect
+文件后 `docker compose restart` 生效。配置文件不存在时 `docker compose up` 直接报错。
+
+跨版本升级前先核对[发布说明](https://github.com/V3teran/liusha/releases)。仅修改沙盒不读取的配置项，
+不要求重建沙盒镜像。沙盒协议变化或新配置与旧沙盒不兼容时，需重建沙盒镜像。沙盒镜像的 Kali 底座
+按摘要固定（`deployments/sandbox/Dockerfile`）；要跟进新的 Kali，把 `FROM` 的摘要换成 `docker buildx imagetools inspect
 kalilinux/kali-rolling:latest` 给出的 Digest，随后一次构建会重装全部工具。数据目录在各容器里
 就是 `LIUSHA_DATA_DIR` 这个宿主路径（workspace / staging / logs / certs 以同一路径挂载：workspace 只挂给
 沙盒，staging 只挂给 api——任务文件由 api 经沙盒的文件接口读写，api 不挂工作区）。宿主端口：控制台 50080、
