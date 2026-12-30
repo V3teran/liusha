@@ -238,39 +238,38 @@ func TestRouter_ConcurrencyIsEnforcedPerAccount(t *testing.T) {
 	sibling.Concurrency = 1
 	other := goodSpec("b") // 另一把密钥：另一个账号
 	other.Concurrency = 1
-	r := NewRouterWithOpts(&fakeRouterStore{
+	srv, _ := captureServer(t, openAIOK)
+	shared.BaseURL, sibling.BaseURL, other.BaseURL = srv.URL, srv.URL, srv.URL
+	r := newTestRouter(&fakeRouterStore{
 		pools: map[CallRole][]PoolMember{
 			CallPlanner:    {member("a", 1)},
 			CallEvaluator:  {member("a2", 1)},
 			CallCompaction: {member("b", 1)},
 		},
 		providers: map[string]ProviderSpec{"a": shared, "a2": sibling, "b": other},
-	}, RetryOptions{})
-	ctx := giveUpCtx() // 预算小：排不到名额的调用排掉预算的一半（80ms）就放弃
-
-	hold, err := r.governor.quota.(*inflight).acquire(ctx, quotaIdentity(shared.BaseURL, shared.APIKey), shared.Concurrency, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
+	hold, err := r.governor.quota.Acquire(t.Context(), quotaIdentity(shared.BaseURL, shared.APIKey), shared.Concurrency, false)
+	require.NoError(t, err)
 	defer hold()
 
-	for _, role := range []CallRole{CallPlanner, CallEvaluator} {
-		p, err := r.For(ctx, role)
-		if err != nil {
-			t.Fatalf("For(%s): %v", role, err)
+	// 每次请求各有一份预算；只在假时钟里等名额，真实的回环请求留在外面。
+	synctest.Test(t, func(t *testing.T) {
+		for _, role := range []CallRole{CallPlanner, CallEvaluator} {
+			ctx := giveUpCtx()
+			p, err := r.For(ctx, role)
+			require.NoError(t, err)
+			start := time.Now()
+			_, err = p.Complete(ctx, Request{})
+			require.ErrorIs(t, err, ErrInflightBusy, "同账号的 %s 不应拿到名额", role)
+			require.Equal(t, 80*time.Millisecond, time.Since(start), "%s 应有独立的排队预算", role)
 		}
-		if _, err := p.Complete(ctx, Request{}); !errors.Is(err, ErrInflightBusy) {
-			t.Fatalf("For(%s) 与被占住的账号共用密钥，应排不到名额，实际 %v", role, err)
-		}
-	}
-	// 另一个账号不受约束：请求真的发了出去（落到不可达的测试端点上，以网络错误返回）。
-	p, err := r.For(ctx, CallCompaction)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Complete(ctx, Request{}); err == nil || errors.Is(err, ErrInflightBusy) {
-		t.Fatalf("另一个账号的调用应照常发出，实际 %v", err)
-	}
+	})
+
+	p, err := r.For(t.Context(), CallCompaction)
+	require.NoError(t, err)
+	resp, err := p.Complete(t.Context(), Request{Messages: []Message{{Role: RoleUser, Content: "ping"}}})
+	require.NoError(t, err, "另一个账号的调用应照常发出")
+	require.Equal(t, "ok", resp.Content)
 }
 
 // 对话侧没有外层重认领循环：两种「本可以等一等」的情况——账号的在途名额已满、上游处于
