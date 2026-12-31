@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { safeNextPath } from '@/lib/loginRedirect'
+import { usePageTitle } from '@/hooks/usePageTitle'
 import * as authApi from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { cn } from '@/lib/utils'
@@ -19,6 +20,7 @@ import { errorText } from '@/api/client'
  * 输入框 / 按钮 / 错误内联反馈均用全站既有 token 与类名，不另造样式。
  */
 export function LoginPage() {
+  usePageTitle('登录')
   const navigate = useNavigate()
   // 登录后回到原来要去的页面（守卫 / 会话过期跳来时带的 ?next=，只接受站内路径）
   const [searchParams] = useSearchParams()
@@ -71,7 +73,6 @@ export function LoginPage() {
 
   return (
     <main className="flex min-h-dvh items-center justify-center bg-background p-4">
-      <title>登录 · liusha</title>
       <div className="relative w-full max-w-[400px] rounded-xl border border-border bg-surface p-8 shadow-lg">
         {/* 品牌区：应用图标（黑白形态——黑剪影 + 近白渐变容器）+ 等宽品牌字。
             与侧栏徽记（BrandMark）、favicon 同一枚资产；资产自带 rx=28 圆角容器与

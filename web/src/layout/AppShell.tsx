@@ -62,7 +62,6 @@ export function AppShell() {
   if (authStatus === 'checking') {
     return (
       <div className="flex h-screen items-center justify-center bg-background">
-        <title>liusha</title>
         <img src="/brand/app-icon.svg" alt="liusha" className="h-8 w-8 motion-safe:animate-pulse" />
       </div>
     )
