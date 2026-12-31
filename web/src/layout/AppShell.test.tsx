@@ -14,8 +14,6 @@ vi.mock('@/hooks/useTheme')
 // beforeEach 设好的 authenticated 态翻成 anonymous（jsdom 无 fetch，真实调用必失败）。
 vi.mock('@/api/auth', () => ({
   me: vi.fn(async () => ({ username: 'tester' })),
-  getSetupStatus: vi.fn(),
-  setup: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
   changePassword: vi.fn(),
@@ -107,8 +105,7 @@ describe('AppShell', () => {
     expect(screen.getByText('模型调用')).toBeTruthy()
     expect(screen.getByText('凭证库')).toBeTruthy()
     expect(screen.getByText('智能体')).toBeTruthy()
-    // 左下角「设置」入口已删（/settings 路由同步移除）。
-    expect(screen.queryByText('设置')).toBeNull()
+    expect(screen.getByRole('link', { name: '系统' })).toHaveAttribute('href', '/settings')
   })
 
   it('「审批」的角标进链接的可访问名：读作「审批 待批准 3」（数字与词之间有间隔）', async () => {

@@ -137,7 +137,7 @@ jobs:
           ./scripts/ci/windows-smoke.ps1 -Exe "$env:RUNNER_TEMP\liusha.exe" -Python "$env:RUNNER_TEMP\bu\Scripts\python.exe" -PgBin "$env:PG_BIN" -RedisDir "$env:REDIS_DIR"
 
   web:
-    # 前端：类型检查（含测试文件）+ 生产构建 + 单测。与 nginx/single 镜像同一 node 22 + corepack pnpm。
+    # 前端：类型检查（含测试文件）+ 生产构建 + 单测。与主程序和单镜像的前端构建同用 Node 22 与 Corepack。
     runs-on: ubuntu-latest
     defaults:
       run:

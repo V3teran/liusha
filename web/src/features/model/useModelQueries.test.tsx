@@ -84,7 +84,7 @@ describe('useModelQueries 模型配置数据层', () => {
     const pools = { pools: [{ role: 'planner', members: [] }] }
     mListProviders.mockResolvedValue([provider])
     mListPools.mockResolvedValue(pools)
-    const h = renderHook(() => ({ providers: useProviders(), pools: usePoolsData() }), { wrapper })
+    const h = renderHook(() => ({ providers: useProviders(), pools: usePools() }), { wrapper })
     await waitFor(() => expect(h.result.current.providers.isSuccess).toBe(true))
     await waitFor(() => expect(h.result.current.pools.isSuccess).toBe(true))
     expect(h.result.current.providers.data).toEqual([provider])
@@ -188,7 +188,7 @@ describe('useModelQueries 模型配置数据层', () => {
     mDiagnoseProvider.mockResolvedValue({ ok: true } as never)
     mDiagnoseRetrieval.mockResolvedValue({ ok: true } as never)
     mListProviderModels.mockResolvedValue([] as never)
-    const h1 = renderHook(() => useRetrievalData(), { wrapper })
+    const h1 = renderHook(useRetrievalModel, { wrapper })
     await waitFor(() => expect(h1.result.current.isSuccess).toBe(true))
     expect(mGetRetrieval).toHaveBeenCalledOnce()
     const h2 = renderHook(() => useDiagnoseProvider(), { wrapper })
@@ -214,11 +214,3 @@ describe('useModelQueries 模型配置数据层', () => {
     expect(mClearRetrievalKey).toHaveBeenCalledOnce()
   })
 })
-
-// 薄封装：renderHook 一次只观察一个 hook，多个查询各自合成一个观察点
-function usePoolsData() {
-  return usePools()
-}
-function useRetrievalData() {
-  return useRetrievalModel()
-}

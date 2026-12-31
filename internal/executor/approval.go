@@ -89,7 +89,7 @@ type approvalContext struct {
 	decision *approval.Request
 	// interrupted 是上一次已经续跑、但那次执行被中断的决定（重新执行时如实说明）。
 	interrupted *approval.Request
-	// rejected 是这次执行的输入里列出的被驳回的调用（见 rejectedOperationsNote）。
+	// rejected 是仍然有效的驳回记录，由 agentbase.SystemPrompt 统一列出。
 	rejected []approval.Request
 }
 

@@ -110,10 +110,8 @@ type Service struct {
 	// Scenarios 解析建任务所用的场景（*configstore.Store 满足；nil = 不带场景，测试替身用）。
 	Scenarios ScenarioResolver
 
-	// LLM 是下发边界的就绪校验（nil = 跳过，测试替身/纯存储用法）。任务创建前
-	// 必须确认 LLM 可服务——否则任务入队后 planner 拿到「未配置」错误无限重试、
-	// 永挂 active。api 组件以 Router.For(simple) 适配（simple 是全部档位的降级
-	// 兜底：它可解析 ⟺ 任意档位可解析）。
+	// LLM 在建任务前逐角色核对模型池；没有单独配置的角色使用缺省池。
+	// 测试替身或纯存储用法可不提供。
 	LLM LLMReadiness
 
 	// Models 读模型配置（*llmstore.Store 满足；nil = 会话里选不了模型，测试替身用）：会话给助手
@@ -1167,11 +1165,8 @@ func (s *Service) Publish(ctx context.Context, conversationID string, payload []
 
 // StartConversation 满足 httpapi.ConversationStarter：建会话 + 落用户首条消息 + **同步意图闸**。
 //
-// 分类必须留在请求路径：StartResponse 的 task_id 是程序化调用方（e2e 触发器、
-// API 集成）拿任务句柄的唯一通道，异步分发会让该字段结构性恒空（契约破裂，
-// 消费方无从发现任务）。分类是单 token 的 simple 档调用（秒级），同步代价
-// 可忽略；真正慢的是助手回答与扫描执行——两者保持异步（原「GLM 慢时浏览器
-// 干等几十秒」的病灶在慢回答，不在分类）。
+// 需要分类的首条消息在请求内判定，才能在响应里交还新任务的 task_id。提问不建任务，
+// task_id 为空。助手回答和任务执行都在请求之外进行。
 //
 // scenario 是首条消息选定的场景（nil = 缺省，"" = 无场景）：助手按它带着场景背景，消息若被判为要执行，
 // 所建的任务也用它。带了选择就记在会话上，之后这条会话里的消息没再选时沿用它。在建会话之前核对。
@@ -1270,7 +1265,7 @@ func (s *Service) History(ctx context.Context, conversationID string, beforeSeq 
 	return kept, nil
 }
 
-// classifyIntent 用 simple 档模型判定消息意图。provider 不可用返回显式 error
+// classifyIntent 用助手角色的模型判定消息意图。provider 不可用返回显式 error
 // （入口方自行决定报错还是提示），不静默降级成提问。会话上文读取失败仅告警并
 // 去上文分类——分类闸失明才是主功能失效，上文只是指代消解的增强。
 func (s *Service) classifyIntent(ctx context.Context, conversationID string, msgSeq int64, content string) (intent.Kind, error) {
@@ -1431,7 +1426,7 @@ func (s *Service) publishNotice(ctx context.Context, conversationID, text string
 	_ = s.Publisher.PublishMessage(ctx, conversationID, msg)
 }
 
-// genTitle 用 simple 档模型把 brief 总结成 ≤16 字的简短标题，回填 conversation.title（人改过的
+// genTitle 用助手角色的模型把 brief 总结成 ≤16 字的简短标题，回填 conversation.title（人改过的
 // 标题不覆盖）。异步调用（独立 context，不随请求结束被 cancel）；失败静默（保留 BriefTitle 兜底）。
 func (s *Service) genTitle(conversationID, brief string) {
 	ctx, cancel := context.WithTimeout(withConversation(context.Background(), conversationID), 20*time.Second)

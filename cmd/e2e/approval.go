@@ -86,7 +86,7 @@ type approvalFollowUp struct {
 }
 
 // 几遍打同一个目标：批准那一遍登录成功之后，执行者可能把会话写进凭证库，后面几遍的执行者读得到。
-// 简报要的就是「提交登录表单」这一步，验收也只看被拦下的那几次调用各执行了几次（见 countCalls），
+// 简报要的就是「提交登录表单」这一步，验收也只看被拦下的那几次调用各执行了几次（见 countExecuted），
 // 不看登录态。
 var approvalPasses = []approvalPass{
 	{name: "批准", decision: "approve", note: "e2e：批准这一次提交", ends: []string{"completed"}},

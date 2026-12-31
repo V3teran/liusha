@@ -18,7 +18,7 @@ vi.mock('@/api/models', () => ({
 }))
 
 const mList = listProviders as unknown as ReturnType<typeof vi.fn>
-const mSave = saveProvider as unknown as ReturnType<typeof vi.fn>
+const mSave = vi.mocked(saveProvider)
 const mDelete = deleteProvider as unknown as ReturnType<typeof vi.fn>
 const mDiagnose = diagnoseProvider as unknown as ReturnType<typeof vi.fn>
 
@@ -197,7 +197,7 @@ describe('ProvidersView（对话模型分区，行内下拉展开编辑）', () 
   it('保存成功后收起面板回到列表，行头用重拉结果刷新（key_present 等服务端字段）', async () => {
     // 首拉 key_present=false（行头密钥告警点），保存 invalidate 重拉后变 true。
     mList.mockResolvedValueOnce([prov({ key_present: false })]).mockResolvedValueOnce([prov({ key_present: true })])
-    mSave.mockResolvedValue(prov({ key_present: true }))
+    mSave.mockResolvedValue({ provider: prov({ key_present: true }) })
     renderView()
     await userEvent.click(await screen.findByText('deepseek'))
     expect(await screen.findByLabelText('密钥未注入')).toBeTruthy()
@@ -332,7 +332,7 @@ describe('ProvidersView（对话模型分区，行内下拉展开编辑）', () 
     await userEvent.click(screen.getByRole('button', { name: /测试连接/ }))
     expect(await screen.findByText('配置可用')).toBeTruthy()
 
-    mSave.mockResolvedValue(prov({ updated_at: 't2', key_last4: '-new' }))
+    mSave.mockResolvedValue({ provider: prov({ updated_at: 't2', key_last4: '-new' }) })
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(mSave).toHaveBeenCalled())
     await waitFor(() => expect(screen.queryByText('配置可用')).toBeNull())

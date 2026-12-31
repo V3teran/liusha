@@ -27,11 +27,6 @@ const enc = encodeURIComponent
 
 // ── 智能体 ──────────────────────────────────────────────────────────
 
-/** 拉全部智能体（不分页；「模型」页「能力路由」消费）。 */
-export async function listAgents(): Promise<AgentListItem[]> {
-  return (await get<{ agents: AgentListItem[] }>('/agents')).agents
-}
-
 /** 分页 + 搜索获取智能体（智能体页）。 */
 export async function listAgentsPaged(
   page: number,

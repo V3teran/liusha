@@ -8,7 +8,7 @@
 .env
 # compose 本地覆盖（docker compose 自动加载同名文件，常含真实端口/密钥插值）
 /compose.override.yaml
-# 生产密钥（make prod-up 经 --env-file .env.prod 注入，含真实凭据，绝不入 git）
+# 生产环境文件可能含有真实凭据，不入库
 .env.prod
 # .env 备份（含密钥，绝不入 git）
 .env*.bak
@@ -19,7 +19,7 @@
 .idea/
 .DS_Store
 
-# 前端构建产物（web/ 源码同仓，dist 由 nginx 镜像多阶段构建生成，不入 git）
+# 前端构建产物与本地依赖（发布时将 dist 编入程序）
 web/dist/
 web/node_modules/
 # 根目录 node_modules（仅 vite 依赖缓存等游离产物；依赖本体在 web/ 并由 lock 复现）
@@ -39,7 +39,7 @@ coverage.html
 /fakemodel
 /dist/
 
-# Playwright 运行目录含测试会话、日志和本机编译的假模型。
+# Playwright 的临时目录、日志、报告和本机编译的假模型。
 /.playwright/
 /web/.playwright/
 /web/test-results/

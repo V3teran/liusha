@@ -2,8 +2,7 @@
  * 登录认证域 API 客户端（/auth 系列）。
  *
  * 会话是 HttpOnly Cookie（liusha_session），前端不持有 token：
- * 登录/建号成功即种下，登出/改密由服务端清除。此处函数只关心
- * 业务结果（用户名 / 初始化状态），Cookie 由浏览器自动管理。
+ * 登录成功后由浏览器保存，登出或改密由服务端清除。初始账号在服务启动时创建。
  */
 
 import { get, post } from './client'

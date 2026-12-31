@@ -191,15 +191,7 @@ const (
 	SteeringConstraintsUpdated = "constraints_updated"
 )
 
-// ApprovalMeta 构造审批卡片的 metadata：{kind:"approval", approval_id, requested_by, node_id,
-// rule_code, rule_name}。卡片只引用审批，状态（待批准 / 已批准 / 已驳回 / 已收回）由前端按审批 ID
-// 现取——时间线消息写入后不改，决定另以回执记下。
-func ApprovalMeta(approvalID, requestedBy, nodeID, ruleCode, ruleName string) json.RawMessage {
-	b, _ := json.Marshal(ApprovalMetaFields(approvalID, requestedBy, nodeID, ruleCode, ruleName))
-	return b
-}
-
-// ApprovalMetaFields 是 ApprovalMeta 的字段（时间线事件出口直接收 map，不必序列化再解回来）。
+// ApprovalMetaFields 只把审批引用写入时间线。前端按编号取当前状态，人的决定另记回执。
 func ApprovalMetaFields(approvalID, requestedBy, nodeID, ruleCode, ruleName string) map[string]any {
 	return map[string]any{
 		"kind": "approval", "approval_id": approvalID, "requested_by": requestedBy, "node_id": nodeID,

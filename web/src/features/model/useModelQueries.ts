@@ -16,7 +16,7 @@ import {
 import type { ProviderConfig, RetrievalModelDraft, PoolMemberConfig } from '@/api/types'
 
 // 模型配置数据层：统一走 React Query（对齐凭证库/流量模块的 useXxxQueries 模式）。
-// providers 缓存由「对话模型」「能力路由」两个分区共享，任一写操作 invalidate 后两边同步刷新。
+// providers 缓存由「对话模型」「模型池」两个分区共享，任一写操作 invalidate 后两边同步刷新。
 
 export const modelKeys = {
   providers: ['models', 'providers'] as const,
@@ -71,7 +71,7 @@ export function useListProviderModels() {
   return useMutation({ mutationFn: listProviderModels })
 }
 
-/** 全量 provider（含 disabled，路由绑定选择器一次拉全）。 */
+/** 全量 provider（含 disabled，模型池成员选择器一次拉全）。 */
 export function useProviders() {
   return useQuery({
     queryKey: modelKeys.providers,
@@ -87,7 +87,7 @@ export function usePools() {
   })
 }
 
-/** 写后失效模型配置全部缓存（providers 变更会连带影响路由绑定展示）。 */
+/** 写后失效模型配置全部缓存（providers 变更会影响模型池成员展示）。 */
 function useInvalidateModels() {
   const qc = useQueryClient()
   return () => {
@@ -105,7 +105,7 @@ export function useSaveProvider() {
   })
 }
 
-/** 删除 provider（被路由 FK 引用时后端 409 抛中文原因）。 */
+/** 删除 provider（仍在模型池中时服务端返回冲突原因）。 */
 export function useDeleteProvider() {
   const invalidate = useInvalidateModels()
   return useMutation({

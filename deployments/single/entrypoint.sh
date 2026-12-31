@@ -54,7 +54,7 @@ export LIUSHA_PROXY_PUBLIC_ADDR="${LIUSHA_PROXY_PUBLIC_ADDR:-:${LIUSHA_PROXY_HOS
 # ── PostgreSQL ──
 if [ -s "$PGDATA/PG_VERSION" ] && [ "$(cat "$PGDATA/PG_VERSION")" != "$PG_MAJOR" ]; then
   log "数据目录是 PostgreSQL $(cat "$PGDATA/PG_VERSION") 格式，本镜像使用 PostgreSQL $PG_MAJOR，无法直接打开。"
-  log "请先用旧镜像导出数据再导入新镜像，步骤见 deployments/README.md「单镜像升级」。"
+  log "请先用旧镜像导出数据再导入新镜像，步骤见 deployments/README.md「从 0.9 升级」中的单镜像说明。"
   exit 1
 fi
 if [ ! -s "$PGDATA/PG_VERSION" ]; then

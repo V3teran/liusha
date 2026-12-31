@@ -36,7 +36,7 @@ import (
 	"github.com/V3teran/liusha/internal/sandbox/server"
 )
 
-// adminPassword 是这套栈的初始管理员密码（首装引导用它建 admin）。
+// adminPassword 是这套栈的初始管理员密码（API 首次启动时用它建 admin）。
 const adminPassword = "systest-admin-pass" // #nosec G101 // 本测试进程独占的本地栈，密码随用例生灭
 
 // Stack 是一套在测试进程里跑起来的 liusha。组件随测试结束停止（ctx 随 t 取消）。
@@ -163,13 +163,6 @@ func (s *Stack) StopRunner(t *testing.T) {
 	}
 }
 
-// RestartRunner 停掉当前 runner 再起一份（停机续跑场景用）。
-func (s *Stack) RestartRunner(t *testing.T) {
-	t.Helper()
-	s.StopRunner(t)
-	s.StartRunner(t)
-}
-
 func (s *Stack) componentError(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -190,7 +183,7 @@ func (s *Stack) Login(t *testing.T) {
 	require.NoError(t, err)
 	s.client = &http.Client{Jar: jar}
 	code, _ := s.Do(t, "POST", "/api/auth/login", map[string]any{"username": "admin", "password": adminPassword})
-	require.Equal(t, 200, code, "首装引导建的 admin 应能登录")
+	require.Equal(t, 200, code, "首次启动时创建的 admin 应能登录")
 }
 
 // Do 发一个带会话的 JSON 请求，返回状态码与解码后的响应体。

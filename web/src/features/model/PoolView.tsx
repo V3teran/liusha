@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { AlertTriangle, ArrowDown, ArrowDownToLine, ArrowUp, Loader2, X } from 'lucide-react'
 import { errorText } from '@/api/client'
 import type { ProviderConfig, ModelPool, PoolMemberConfig } from '@/api/types'
-import { ROLE_DEFAULT } from '@/api/types'
+import { CALL_ROLES, ROLE_DEFAULT } from '@/api/types'
 import { useProviders, usePools, useSavePool } from './useModelQueries'
 import { addPoolMember, groupByTier, movePoolMember, removePoolMember, sendPoolMemberToBack } from './poolOrder'
 import { Select } from '@/components/ui/Select'
@@ -32,7 +32,7 @@ const ROLE_LABEL: Record<string, string> = {
 }
 
 // 池的顺序：七个角色在前，缺省池最后（它是兜底，不是第八个角色）。
-const ROLE_ORDER = ['planner', 'executor', 'evaluator', 'monitor', 'compaction', 'distill', 'assistant', ROLE_DEFAULT]
+const ROLE_ORDER = [...CALL_ROLES, ROLE_DEFAULT]
 
 export function PoolView() {
   const providersQuery = useProviders()

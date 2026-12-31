@@ -55,7 +55,7 @@ var ProviderTypes = []string{ProviderTypeOpenAIChatCompletions, ProviderTypeOpen
 //
 // 四档由低到高：低 / 中 / 高 / 最高。各家叫法不同，适配器按协议映射——OpenAI 两种协议与
 // Anthropic、GLM 都认 low / medium / high，最高一档叫 max（个别模型叫 xhigh，没有 max）。
-// 「无」不是一个档位：liusha 的三档调用都受益于思考，不思考的模型留空即可，由它自己的默认决定。
+// 留空表示不指定思考深度，由模型决定。
 type ReasoningEffort string
 
 const (
