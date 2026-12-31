@@ -343,6 +343,44 @@ describe('OverviewPage', () => {
     expect(screen.getByText('坐实的发现会按类型汇总在这里。')).toBeInTheDocument()
   })
 
+  it('切换时间窗时保留焦点，新窗口下不展示旧数据', async () => {
+    renderPage()
+    const panel = await screen.findByRole('region', { name: '近 14 天新增发现' })
+    const button = within(panel).getByRole('button', { name: '7 天' })
+    let load!: (value: OverviewSnapshot) => void
+    vi.mocked(getOverview).mockReturnValueOnce(new Promise((resolve) => { load = resolve }))
+    await userEvent.click(button)
+    expect(button).toHaveFocus()
+    for (const title of ['近 7 天新增发现', '近 7 天模型消耗']) {
+      const trend = within(screen.getByRole('region', { name: title }))
+      expect(trend.queryAllByRole('img')).toHaveLength(0)
+      expect(trend.getByRole('status')).toHaveTextContent('加载中')
+      expect(trend.queryByText(/3 条|10.0k Token/)).toBeNull()
+    }
+    const data = snapshot()
+    load({ ...data, window: { ...data.window, days: 7 }, findings: { ...data.findings, daily: data.findings.daily.slice(-7) }, usage: { daily: data.usage.daily.slice(-7) } })
+    await waitFor(() => expect(within(panel).getAllByRole('img')).toHaveLength(7))
+  })
+
+  it('进行中的任务尚在加载时不显示空态', async () => {
+    mocked(listTasks).mockReturnValueOnce(new Promise(() => {}))
+    renderPage()
+    const panel = within(await screen.findByRole('region', { name: '进行中的任务' }))
+    expect(panel.queryByText(/^暂无进行中的任务/)).toBeNull()
+    expect(panel.getByRole('status')).toHaveTextContent('加载中')
+  })
+
+  it('进行中的任务加载失败在区块内重试，不影响其它区块', async () => {
+    mocked(listTasks).mockRejectedValueOnce(new Error('列表暂不可用'))
+    renderPage()
+    const panel = within(await screen.findByRole('region', { name: '进行中的任务' }))
+    expect(await panel.findByRole('alert')).toHaveTextContent('列表暂不可用')
+    expect(panel.queryByText(/^暂无进行中的任务/)).toBeNull()
+    await userEvent.click(panel.getByRole('button', { name: '重试' }))
+    expect(await panel.findByText(task().goal)).toBeInTheDocument()
+    expect(getOverview).toHaveBeenCalledTimes(1)
+  })
+
   it('快照读取失败可重试', async () => {
     mocked(getOverview).mockRejectedValueOnce(new Error('数据库不可用'))
     renderPage()

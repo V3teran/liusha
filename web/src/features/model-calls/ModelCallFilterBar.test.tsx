@@ -104,6 +104,16 @@ describe('ModelCallFilterBar 搜索框', () => {
     expect(props.onSearchChange).toHaveBeenLastCalledWith('')
   })
 
+  it('只有草稿时也能清空，不会在防抖后重新搜索', () => {
+    const props = renderBar()
+    const input = screen.getByRole('textbox', { name: /按任务/ })
+    fireEvent.change(input, { target: { value: 'draft' } })
+    fireEvent.click(screen.getByRole('button', { name: '清空筛选' }))
+    act(() => vi.advanceTimersByTime(300))
+    expect(input).toHaveValue('')
+    expect(props.onSearchChange).not.toHaveBeenCalled()
+  })
+
   it('回车立即上报；刷新钮按当前的词重取', () => {
     const props = renderBar()
     const input = screen.getByRole('textbox', { name: '按任务、会话或批次 ID 搜索' })

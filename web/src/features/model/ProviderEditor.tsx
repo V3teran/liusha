@@ -10,7 +10,7 @@ interface ProviderEditorProps {
   dirty: boolean
   saving: boolean
   saveDisabled: boolean
-  actionError: string // 保存/删除失败的编辑面板内回显
+  actionError: string // 保存失败的编辑面板内回显
   pendingIntent: 'collapse' | 'switch' | null // dirty 收起/切换确认条
   onPatch: (p: Partial<ProviderConfig>) => void
   onSave: () => void
@@ -24,7 +24,7 @@ interface ProviderEditorProps {
 // 行内下拉展开的 provider 编辑面板：单页分组表单（连接 → 测试连接 → 能力）+ 底部工具条。
 // 工具条：重置（dirty 时出现）· 取消 · 保存。面板的空白布局层标记为
 // data-editor-surface：点在这些空白处与点在列表外一样视为「点别处」（见 ProvidersView）。
-// 保存/删除失败与 dirty 收起确认都在面板内回显；表单字段限宽保持可读密度。
+// 保存失败与 dirty 收起确认都在面板内回显；表单字段限宽保持可读密度。
 export function ProviderEditor({
   draft,
   isNew,
@@ -74,7 +74,7 @@ export function ProviderEditor({
         </div>
       )}
 
-      {/* 保存/删除失败回显条。 */}
+      {/* 保存失败回显条。 */}
       {actionError && (
         <div className="mt-3 flex items-start gap-2 rounded-lg border border-status-error/40 bg-status-error/5 px-3 py-2">
           <XCircle className="mt-0.5 h-4 w-4 flex-shrink-0 text-status-error" />

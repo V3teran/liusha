@@ -150,7 +150,7 @@ export function NewTaskDialog({ open, onOpenChange }: NewTaskDialogProps) {
     <Dialog.Root open={open} onOpenChange={(next) => (next ? onOpenChange(true) : void cancel())}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
-        <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[620px] max-w-[calc(100vw-32px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onOpenAutoFocus={focusFirstField} onCloseAutoFocus={returnFocus}>
+        <Dialog.Content aria-describedby={undefined} className="tac-modal centered-dialog w-[620px] rounded-xl border border-border bg-surface shadow-lg outline-none" onOpenAutoFocus={focusFirstField} onCloseAutoFocus={returnFocus}>
           <div className="flex items-center justify-between border-b border-border px-5 py-3">
             <Dialog.Title className="text-base font-semibold text-text">新建任务</Dialog.Title>
             <DialogClose />

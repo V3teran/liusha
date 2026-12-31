@@ -127,13 +127,30 @@ export function CorpusPage() {
           </Tabs.Trigger>
         </Tabs.List>
 
+        {imported && (
+          <div role="status" className="mx-6 mt-3 flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-text-secondary">
+            <span>
+              导入完成：新增 {imported.imported} 条
+              {imported.duplicates > 0 && `，${imported.duplicates} 条与已有正文相同已跳过`}
+            </span>
+            <button
+              type="button"
+              aria-label="关闭导入结果"
+              onClick={() => setImported(null)}
+              className="shrink-0 rounded-md p-1 text-text-tertiary hover:bg-surface-3 hover:text-text"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
         <Tabs.Content value="" className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
           <FilterBar
             label="知识筛选"
-            canReset={hasFilter}
+            canReset={hasFilter || !!search.draft}
             onReset={() => {
-              resetFilters()
-              search.setDraft('')
+              search.reset()
+              if (hasFilter) resetFilters()
             }}
             trailing={
               <PaginationToolbar
@@ -212,25 +229,6 @@ export function CorpusPage() {
           </FilterBar>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
-            {imported && (
-              <div
-                role="status"
-                className="mb-3 flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-text-secondary"
-              >
-                <span>
-                  导入完成：新增 {imported.imported} 条
-                  {imported.duplicates > 0 && `，${imported.duplicates} 条与已有正文相同已跳过`}
-                </span>
-                <button
-                  type="button"
-                  aria-label="关闭导入结果"
-                  onClick={() => setImported(null)}
-                  className="rounded-md p-1 text-text-tertiary hover:bg-surface-3 hover:text-text"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            )}
             {list.isError ? (
               <ErrorState
                 message={errorText(list.error, '加载失败')}

@@ -67,6 +67,38 @@ describe('ProxyFilterSection 代理流量过滤规则', () => {
     })
   })
 
+  it('状态码含非法项时保留原文并阻止整组保存，改正后才完整提交', async () => {
+    const user = userEvent.setup()
+    await renderSection()
+    const input = screen.getByLabelText('排除响应状态码')
+    const save = screen.getByRole('button', { name: '保存' })
+    await user.type(input, '204, abc')
+    expect(input).toHaveValue('204, abc')
+    expect(input).toBeInvalid()
+    expect(screen.getByRole('alert')).toHaveTextContent(/状态码/)
+    expect(save).toBeDisabled()
+    await user.click(save)
+    expect(mPatch).not.toHaveBeenCalled()
+    await user.clear(input)
+    await user.type(input, '204, 304')
+    expect(input).toBeValid()
+    expect(screen.queryByRole('alert')).toBeNull()
+    mPatch.mockResolvedValue(detail({ ...values, exclude_status_codes: [204, 304] }) as never)
+    await user.click(save)
+    expect(mPatch).toHaveBeenCalledWith('proxy_filter', { exclude_status_codes: { on: [204, 304], off: [] } })
+  })
+
+  it('只有非法状态码时也可放弃草稿', async () => {
+    const user = userEvent.setup()
+    await renderSection()
+    const input = screen.getByLabelText('排除响应状态码')
+    await user.type(input, 'abc')
+    await user.click(screen.getByRole('button', { name: '放弃' }))
+    expect(input).toHaveValue('')
+    expect(input).toBeValid()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('请求体上限填 0 时保存禁用（非法值拦在保存前）', async () => {
     const user = userEvent.setup()
     await renderSection()

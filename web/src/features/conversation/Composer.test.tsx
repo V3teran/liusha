@@ -368,6 +368,33 @@ describe('Composer 跨会话', () => {
 describe('公开讨论与发送窗口', () => {
   beforeEach(() => { vi.clearAllMocks(); useConversationStore.getState().reset() })
 
+  it.each(['Enter', '点击发送'])('%s 后焦点留在只读草稿，Esc 撤销后可继续输入', async (method) => {
+    const user = userEvent.setup()
+    render(<Composer convId="one" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    const box = screen.getByRole('textbox', { name: '消息输入' })
+    await user.type(box, '草稿')
+    if (method === 'Enter') await user.keyboard('{Enter}')
+    else await user.click(screen.getByRole('button', { name: '发送' }))
+    expect(screen.getByRole('button', { name: '撤销发送' })).toBeEnabled()
+    expect(box).toHaveFocus()
+    expect(box).toBeEnabled()
+    await user.keyboard('误输入{Escape}')
+    expect(screen.queryByRole('button', { name: '立即发送' })).toBeNull()
+    await user.keyboard('补充')
+    expect(box).toHaveValue('草稿补充')
+    expect(followUp).not.toHaveBeenCalled()
+  })
+
+  it('点击撤销后回到输入框', async () => {
+    const user = userEvent.setup()
+    render(<Composer convId="one" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    const box = screen.getByRole('textbox', { name: '消息输入' })
+    await user.type(box, '草稿{Enter}')
+    await user.click(screen.getByRole('button', { name: '撤销发送' }))
+    expect(box).toHaveFocus()
+    expect(box).toHaveValue('草稿')
+  })
+
   it('撤销不发布，切换会话也不会把草稿发给别的会话', () => {
     vi.useFakeTimers()
     try {
@@ -438,6 +465,19 @@ describe('引用工作项', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useConversationStore.getState().reset()
+  })
+
+  it('键盘打开引用选择后直接搜索，按 Esc 回到打开它的按钮', async () => {
+    graphOf()
+    const user = userEvent.setup()
+    renderInClient(<Composer convId="one" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} />)
+    const trigger = screen.getByRole('button', { name: '引用工作项' })
+    trigger.focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByLabelText('搜索工作项')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByLabelText('搜索工作项')).toBeNull()
+    expect(trigger).toHaveFocus()
   })
 
   it('普通会话没有可引用的工作项，不出现引用按钮', () => {
@@ -641,6 +681,17 @@ describe('输入 @ 带出成员选择器', () => {
     return render(<WorkgroupContext.Provider value={{ id: 'c1', group }}><Composer convId="c1" taskId="t1" onStarted={vi.fn()} onAppended={vi.fn()} /></WorkgroupContext.Provider>)
   }
 
+  it('切换到没有对应候选人的会话时不再引用旧选项', async () => {
+    const { rerender } = renderInGroup()
+    await userEvent.type(input(), '@执')
+    expect(await listed()).toEqual(['@执行者'])
+    rerender(<WorkgroupContext.Provider value={{ id: 'c2', group: { ...group, members: [] } }}>
+      <Composer convId="c2" onStarted={vi.fn()} onAppended={vi.fn()} />
+    </WorkgroupContext.Provider>)
+    expect(input()).not.toHaveAttribute('aria-activedescendant')
+    expect(input()).toHaveValue('')
+  })
+
   it('汉字后面打的「@」也带出选择器，边打边筛，选中后正文里不留「@」和已输入的字', async () => {
     const user = userEvent.setup()
     renderInGroup()
@@ -771,6 +822,14 @@ describe('场景跟着会话走', () => {
     expect(select().value).toBe('')
     rerender(<Composer convId="c3" scenarioChoice={null} {...props} />)
     expect(select().value).toBe('pentest')
+  })
+
+  it('同一会话的模型变化不抹掉随下一条消息发送的场景', async () => {
+    const props = { convId: 'c1', scenarioControl: { mode: 'pick' as const }, onStarted: vi.fn(), onAppended: vi.fn() }
+    const { rerender } = render(<Composer {...props} />)
+    fireEvent.change(select(), { target: { value: 'ctf' } })
+    rerender(<Composer {...props} assistantChoice={{ assistant_model: 'ds', assistant_reasoning_effort: '' }} />)
+    expect(select().value).toBe('ctf')
   })
 
   it('没选过的会话显示缺省场景，发出的不带场景', async () => {

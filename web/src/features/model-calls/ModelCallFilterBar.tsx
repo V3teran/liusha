@@ -45,7 +45,15 @@ export function ModelCallFilterBar({ filters, roles, models, search, onSearchCha
   const scope = scopeOf({ task: filters.task, conversation: filters.conversation })
 
   return (
-    <FilterBar label="模型调用筛选" canReset={hasFilter} onReset={onReset} trailing={trailing}>
+    <FilterBar
+      label="模型调用筛选"
+      canReset={hasFilter || !!query.draft}
+      onReset={() => {
+        query.reset()
+        onReset()
+      }}
+      trailing={trailing}
+    >
       {scope && <ScopeChip scope={scope} onClear={() => onChange({ ...filters, ...NO_SCOPE })} />}
       <Select
         value={filters.role}

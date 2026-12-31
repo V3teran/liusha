@@ -1,6 +1,7 @@
 import { SearchInput } from '@/components/SearchInput'
 import { PageHeader } from '@/components/PageHeader'
-import { lazy, Suspense, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useBlocker } from 'react-router-dom'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronsDownUp, Download, FilePlus2, FolderPlus, RefreshCw, Trash2, X } from 'lucide-react'
 import {
@@ -12,7 +13,7 @@ import {
   mkdirWorkspace,
   putWorkspaceFile,
 } from '@/api/workspaces'
-import { searchTree } from '@/features/workspace/searchTree'
+import { hasAncestor, searchTree } from '@/features/workspace/searchTree'
 import { Button } from '@/components/ui/Button'
 import { controlClass } from '@/components/ui/control'
 import { cn } from '@/lib/utils'
@@ -26,6 +27,32 @@ import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { confirmAction, confirmDiscard } from '@/components/ui/confirm'
 import { toast } from '@/components/ui/toast'
+
+function useGuardDraft(dirty: boolean) {
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    dirty && currentLocation.pathname !== nextLocation.pathname,
+  )
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return
+    let active = true
+    void confirmDiscard().then((discard) => {
+      if (!active) return
+      if (discard) blocker.proceed()
+      else blocker.reset()
+    })
+    return () => { active = false }
+  }, [blocker])
+
+  useEffect(() => {
+    if (!dirty) return
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', beforeUnload)
+    return () => window.removeEventListener('beforeunload', beforeUnload)
+  }, [dirty])
+}
 
 // 文件树工具栏的方形图标按钮（28px 热区，图标居中）。
 const TOOL_ICON = 'w-7 px-0'
@@ -69,7 +96,7 @@ export function WorkspacePage() {
     const q = query.trim()
     const base = q ? searchTree(allEntries, q.toLowerCase()) : allEntries
     if (folded.size === 0) return base
-    return base.filter((e) => ![...folded].some((d) => e.path.startsWith(d) && e.path !== d))
+    return base.filter((e) => !hasAncestor(e.path, folded))
   }, [allEntries, query, folded])
 
   function changeQuery(q: string) {
@@ -98,9 +125,6 @@ export function WorkspacePage() {
   })
   const [draft, setDraft] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  // 当前选中文件的同步镜像：保存是异步的，回调里要拿「此刻」选中的是谁，闭包里的是发起时的旧值。
-  const selectedRef = useRef<string | null>(null)
-  selectedRef.current = selected
   const [creating, setCreating] = useState<'file' | 'dir' | null>(null)
   const [newName, setNewName] = useState('')
   // 新建失败的就地提示（贴在输入框下）：重名时输入保留，改名即清除
@@ -109,6 +133,12 @@ export function WorkspacePage() {
 
   const dirty = fileQuery.data ? draft !== null && draft !== fileQuery.data.content : false
   const editing = draft !== null
+  useGuardDraft(dirty)
+  // 异步操作完成时按当前编辑器判断，不能用请求发起时的选中项和未保存状态。
+  const editor = useRef({ selected, dirty })
+  useLayoutEffect(() => {
+    editor.current = { selected, dirty }
+  }, [selected, dirty])
 
   function refresh() {
     void qc.invalidateQueries({ queryKey: ['workspace'] })
@@ -116,8 +146,8 @@ export function WorkspacePage() {
 
   // 换去看别的文件：编辑器里有没保存的改动先确认丢弃，免得一点树就没了
   async function selectFile(p: string) {
-    if (p === selected) return
-    if (dirty && !(await confirmDiscard())) return
+    if (p === editor.current.selected) return
+    if (editor.current.dirty && !(await confirmDiscard())) return
     setSelected(p)
     setDraft(null)
   }
@@ -133,7 +163,7 @@ export function WorkspacePage() {
     setSaving(true)
     try {
       await putWorkspaceFile(path, new TextEncoder().encode(snapshot))
-      if (selectedRef.current === path) {
+      if (editor.current.selected === path) {
         setDraft((cur) => (cur === snapshot ? null : cur))
       }
       toast.success(`已保存 ${displayPath(path)}`)
@@ -211,7 +241,7 @@ export function WorkspacePage() {
     if (!ok) return
     try {
       await deleteWorkspacePath(path)
-      if (selected === path) {
+      if (editor.current.selected === path) {
         setSelected(null)
         setDraft(null)
       }

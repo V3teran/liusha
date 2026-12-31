@@ -72,6 +72,16 @@ describe('AuditFilterBar 审计筛选栏', () => {
     expect(props.onReset).toHaveBeenCalled()
   })
 
+  it('清空筛选同时丢弃尚未提交的搜索草稿', async () => {
+    const user = userEvent.setup({ delay: null })
+    const props = renderBar({ filters: { ...filters, action: 'task.create' } })
+    const input = screen.getByRole('textbox', { name: '按操作者筛选' })
+    await user.type(input, '草稿')
+    await user.click(screen.getByRole('button', { name: '清空筛选' }))
+    expect(input).toHaveValue('')
+    expect(props.onSearchChange).not.toHaveBeenCalled()
+  })
+
   it('没有筛选生效时没有清空筛选', () => {
     renderBar()
     expect(screen.queryByRole('button', { name: /清空筛选/ })).not.toBeInTheDocument()

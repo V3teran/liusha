@@ -299,13 +299,14 @@ export function SkillsPage() {
                         </p>
                       )}
                       <Field label="名称" aside={status('name')}>
-                        <input className={INPUT_CLASS} value={draft.name} onChange={(e) => patch({ name: e.target.value })} />
+                        <input required={isNew} className={INPUT_CLASS} value={draft.name} onChange={(e) => patch({ name: e.target.value })} />
                       </Field>
                       <Field label="分类">
                         <input
                           className={INPUT_CLASS}
                           value={draft.category}
                           disabled={!isNew}
+                          required={isNew}
                           list={categoryListId}
                           onChange={(e) => patch({ category: e.target.value })}
                         />
@@ -333,6 +334,9 @@ export function SkillsPage() {
                             {draft.enabled ? '已启用' : '已停用'}
                           </span>
                         </Field>
+                      )}
+                      {isNew && draft.name.trim() && draft.category.trim() && !draft.body.trim() && (
+                        <p role="status" className="text-xs text-text-secondary">请在「知识内容」中填写技能文档。</p>
                       )}
                       {customizedCount > 0 && (
                         <div className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-xs text-text-secondary">
@@ -364,6 +368,7 @@ export function SkillsPage() {
                       {status('body', true)}
                       <Field label="技能文档（Markdown）">
                         <AutoTextarea
+                          required={isNew}
                           className="min-h-[24rem] font-mono"
                           value={draft.body}
                           onChange={(e) => patch({ body: e.target.value })}

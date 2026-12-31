@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { FindingsPage } from './FindingsPage'
-import { getFindingClassFacets, getFindingStat, getFindingTaskFacets, listFindings, updateFindingTriage } from '@/api/findings'
+import { getFinding, getFindingClassFacets, getFindingStat, getFindingTaskFacets, listFindings, updateFindingTriage } from '@/api/findings'
 import type { FindingRow, FindingListResponse } from '@/api/types'
 import { ConfirmHost } from '@/components/ui/confirm'
 import { Toaster } from '@/components/ui/toast'
@@ -312,6 +312,78 @@ describe('FindingsPage', () => {
     expect(await screen.findByText('发现处置')).toBeTruthy()
   })
 
+  it('短屏下概况与筛选共用一个限高滚动区，给表格留出空间', async () => {
+    mockedListFindings.mockResolvedValue(makeListResponse([]))
+    renderPage()
+    const summary = screen.getByRole('region', { name: '发现概况' })
+    const filters = screen.getByRole('search', { name: '发现筛选' })
+    expect(summary.parentElement).toBe(filters.parentElement)
+    expect(summary.parentElement).toHaveClass('max-h-[40dvh]', 'overflow-y-auto', 'shrink-0')
+    expect(filters).toHaveClass('max-h-none')
+  })
+
+  it('搜索词尚未写入地址栏时也能清空', async () => {
+    mockedListFindings.mockResolvedValue(makeListResponse([]))
+    renderPage()
+    const input = await screen.findByRole('textbox', { name: /搜索发现/ })
+    fireEvent.change(input, { target: { value: '草稿' } })
+    fireEvent.click(screen.getByRole('button', { name: '清空筛选' }))
+    expect(input).toHaveValue('')
+    expect(screen.getByTestId('location').textContent).toBe('')
+  })
+
+  it('直达详情加载时可退出，失败时可原地重试', async () => {
+    mockedListFindings.mockResolvedValue(makeListResponse([]))
+    vi.mocked(getFinding).mockRejectedValueOnce(new Error('详情暂不可用'))
+    renderPage('/findings?selected=f-9')
+    const drawer = within(screen.getByRole('dialog'))
+    expect(drawer.getByRole('status')).toHaveTextContent('加载中')
+    expect(drawer.getByRole('button', { name: '关闭' })).toBeEnabled()
+    expect(await drawer.findByRole('alert')).toHaveTextContent('详情暂不可用')
+    await userEvent.click(drawer.getByRole('button', { name: '重试' }))
+    expect(await drawer.findByText('不在当前页的发现')).toBeInTheDocument()
+  })
+
+  it('直达详情失败后按 Esc 退出，保留原有筛选', async () => {
+    mockedListFindings.mockResolvedValue(makeListResponse([]))
+    vi.mocked(getFinding).mockRejectedValueOnce(new Error('详情暂不可用'))
+    renderPage('/findings?severity=high&selected=f-9')
+    await screen.findByRole('alert')
+    await userEvent.keyboard('{Escape}')
+    expect(screen.getByTestId('location').textContent).toBe('?severity=high')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('列表行先打开，详情后到时仅更新未改字段，保存中防止重复提交和编辑', async () => {
+    const user = userEvent.setup()
+    const finding = makeFinding()
+    mockedListFindings.mockResolvedValue(makeListResponse([finding]))
+    let load!: (row: FindingRow) => void
+    let save!: (row: FindingRow) => void
+    vi.mocked(getFinding).mockReturnValueOnce(new Promise((resolve) => { load = resolve }))
+    vi.mocked(updateFindingTriage).mockReturnValueOnce(new Promise((resolve) => { save = resolve }))
+    renderPage('/findings?selected=f-1')
+    const note = await screen.findByRole('textbox', { name: '备注' })
+    await user.type(note, '手写')
+    const detail = { ...finding, status: 'confirmed', triage_note: '服务器备注' }
+    load(detail)
+    await waitFor(() => expect(screen.getByLabelText('状态')).toHaveValue('confirmed'))
+    expect(note).toHaveValue('手写')
+    const button = screen.getByRole('button', { name: '保存处置' })
+    fireEvent.click(button)
+    expect(button).toBeDisabled()
+    expect(note).toBeDisabled()
+    expect(screen.getByLabelText('严重度')).toBeDisabled()
+    expect(screen.getByLabelText('状态')).toBeDisabled()
+    await user.click(button)
+    expect(updateFindingTriage).toHaveBeenCalledTimes(1)
+    expect(updateFindingTriage).toHaveBeenCalledWith('f-1', 'confirmed', 'high', '手写')
+    save({ ...detail, triage_note: '手写' })
+    await waitFor(() => expect(note).toBeEnabled())
+    expect(note).toHaveValue('手写')
+    expect(button).toBeDisabled()
+  })
+
   it('保存 triage：成功后调用 updateFindingTriage 并重拉列表', async () => {
     const user = userEvent.setup()
     const finding = makeFinding({ id: 'f-save', status: 'open', triage_note: '' })
@@ -355,7 +427,7 @@ describe('FindingsPage', () => {
     await waitFor(() => expect(vi.mocked(getFindingClassFacets).mock.calls.length).toBeGreaterThan(facetCalls))
   })
 
-  it('保存 triage 失败时弹出失败通知', async () => {
+  it('保存失败时在抽屉内说明原因，保留草稿并允许重试', async () => {
     const user = userEvent.setup()
     const finding = makeFinding({ id: 'f-fail', status: 'open', triage_note: '' })
     mockedListFindings.mockResolvedValue(makeListResponse([finding]))
@@ -371,8 +443,13 @@ describe('FindingsPage', () => {
     const saveBtn = screen.getByRole('button', { name: '保存处置' })
     await user.click(saveBtn)
 
-    expect(await screen.findByText('处置保存失败，请重试')).toBeTruthy()
-    expect(mockedUpdateFindingTriage).toHaveBeenCalled()
+    expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent('保存失败')
+    expect(noteBox).toHaveValue('触发失败')
+    expect(saveBtn).toBeEnabled()
+    mockedUpdateFindingTriage.mockResolvedValueOnce({ ...finding, triage_note: '触发失败' })
+    await user.click(saveBtn)
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(mockedUpdateFindingTriage).toHaveBeenCalledTimes(2)
   })
 
   it('分页：多于一页时显示翻页控件与每页条数选择器，点下一页触发带 page 的重新请求', async () => {

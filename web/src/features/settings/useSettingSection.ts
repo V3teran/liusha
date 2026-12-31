@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { getSettings, patchSettings, resetSettings, type SettingsPatch } from '@/api/settings'
 import type { SettingsByGroup, SettingsDetail, SettingsGroup } from '@/api/types'
 import { listChangeOf } from '@/lib/override'
@@ -23,8 +23,8 @@ export function settingsPatchOf<T extends object>(saved: T, draft: T): SettingsP
 /** 以 next 为底合并草稿：cur 中与 base 不同的字段（用户在 base 之后的编辑）保留。 */
 function keepEditedSince<T extends object>(cur: T, base: T, next: T): T {
   const merged = { ...next }
-  for (const k of Object.keys(cur) as Array<keyof T>) {
-    if (JSON.stringify(cur[k]) !== JSON.stringify(base[k])) merged[k] = cur[k]
+  for (const k of Object.keys(settingsPatchOf(base, cur)) as Array<keyof T>) {
+    merged[k] = cur[k]
   }
   return merged
 }
@@ -82,12 +82,11 @@ export function useSettingSection<G extends SettingsGroup>(
     setDraft((d) => (d ? { ...d, ...p } : d))
   }, [])
 
-  const isDirty = !!draft && !!detail && JSON.stringify(draft) !== JSON.stringify(detail.values)
+  const changes = useMemo(() => (draft && detail ? settingsPatchOf(detail.values, draft) : null), [draft, detail])
+  const isDirty = !!changes && Object.keys(changes).length > 0
 
   const onSave = useCallback(async () => {
-    if (!draft || !detail) return
-    const changes = settingsPatchOf(detail.values, draft)
-    if (Object.keys(changes).length === 0) return
+    if (!draft || !changes || !isDirty) return
     const submitted = draft
     setSaving(true)
     setError('')
@@ -102,7 +101,7 @@ export function useSettingSection<G extends SettingsGroup>(
     } finally {
       setSaving(false)
     }
-  }, [draft, detail, group])
+  }, [draft, changes, isDirty, group])
 
   const discard = useCallback(() => {
     setSaved(false)

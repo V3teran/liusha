@@ -153,6 +153,18 @@ describe('ApprovalRulesPage', () => {
     await waitFor(() => expect(mRestore).toHaveBeenCalledWith('r-4'))
   })
 
+  it('仅剩已删除的内置规则时仍能恢复，恢复后回到正常列表', async () => {
+    const user = userEvent.setup()
+    mList.mockResolvedValueOnce([rule({ deleted: true })]).mockResolvedValue([rule()])
+    renderPage()
+    const deleted = await screen.findByRole('region', { name: '已删除的内置规则' })
+    expect(screen.queryByRole('checkbox', { name: '全选' })).toBeNull()
+    await user.click(within(deleted).getByRole('button', { name: '恢复' }))
+    expect(await screen.findByRole('article', { name: '审批规则 H1' })).toBeVisible()
+    expect(mRestore).toHaveBeenCalledWith('r-1')
+    expect(deleted).not.toBeInTheDocument()
+  })
+
   it('新建：工具下拉框列出工具目录、只写工具名，缺省 command_run 的 command；逐行写值；保存提交结构化的触发条件', async () => {
     const user = userEvent.setup()
     mList.mockResolvedValue([])

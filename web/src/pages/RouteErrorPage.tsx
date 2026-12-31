@@ -14,6 +14,7 @@ export function RouteErrorPage({ reload = () => window.location.reload() }: { re
   const reason = error instanceof Error ? error.message : error != null ? String(error) : ''
   return (
     <div className="flex h-full items-center justify-center">
+      <title>页面出错了 · liusha</title>
       <ErrorState title="页面出错了" message={reason || undefined} onRetry={reload} retryLabel="重新加载" />
     </div>
   )

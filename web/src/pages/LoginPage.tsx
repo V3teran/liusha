@@ -18,9 +18,6 @@ import { errorText } from '@/api/client'
  * 视觉遵循品牌体系：徽记与 favicon、侧栏统一用同一枚应用图标（黑白），
  * 输入框 / 按钮 / 错误内联反馈均用全站既有 token 与类名，不另造样式。
  */
-
-
-
 export function LoginPage() {
   const navigate = useNavigate()
   // 登录后回到原来要去的页面（守卫 / 会话过期跳来时带的 ?next=，只接受站内路径）
@@ -32,6 +29,10 @@ export function LoginPage() {
   const [password, setPassword] = useState('')
   const [reveal, setReveal] = useState(false)
   const [error, setError] = useState('')
+  const [checkRequired, setCheckRequired] = useState(false)
+  const missingUser = checkRequired && !username
+  const missingPassword = checkRequired && !password
+  const missing = [missingUser && '用户名', missingPassword && '密码'].filter(Boolean).join('和')
   const [busy, setBusy] = useState(false)
 
   // 已登录直进主页（未登录的 me() 401 静默落在登录页）。
@@ -52,8 +53,9 @@ export function LoginPage() {
     e.preventDefault()
     if (busy) return
     setError('')
+    setCheckRequired(true)
     if (!username || !password) {
-      setError('请填写用户名和密码')
+      e.currentTarget.querySelector<HTMLInputElement>(!username ? '#login-username' : '#login-password')?.focus()
       return
     }
     setBusy(true)
@@ -68,7 +70,8 @@ export function LoginPage() {
   }
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4">
+    <main className="flex min-h-dvh items-center justify-center bg-background p-4">
+      <title>登录 · liusha</title>
       <div className="relative w-full max-w-[400px] rounded-xl border border-border bg-surface p-8 shadow-lg">
         {/* 品牌区：应用图标（黑白形态——黑剪影 + 近白渐变容器）+ 等宽品牌字。
             与侧栏徽记（BrandMark）、favicon 同一枚资产；资产自带 rx=28 圆角容器与
@@ -81,7 +84,7 @@ export function LoginPage() {
           </div>
         </div>
 
-        <form className="mt-6 flex flex-col gap-4" onSubmit={submit}>
+        <form className="mt-6 flex flex-col gap-4" onSubmit={submit} noValidate onChange={() => setError('')}>
           <div>
             <label htmlFor="login-username" className={cn(FIELD_LABEL_CLASS, 'mb-1.5 block')}>
               用户名
@@ -89,6 +92,9 @@ export function LoginPage() {
             <input
               id="login-username"
               name="username"
+              required
+              aria-invalid={missingUser || undefined}
+              aria-describedby={missingUser ? 'login-error' : undefined}
               className={INPUT_CLASS}
               autoComplete="username"
               value={username}
@@ -104,6 +110,9 @@ export function LoginPage() {
               <input
                 id="login-password"
                 name="password"
+                required
+                aria-invalid={missingPassword || undefined}
+                aria-describedby={missingPassword ? 'login-error' : undefined}
                 type={reveal ? 'text' : 'password'}
                 className={cn(INPUT_CLASS, 'pr-9')}
                 autoComplete="current-password"
@@ -114,16 +123,15 @@ export function LoginPage() {
             </div>
           </div>
 
-          {error && (
-            <InlineError>{error}</InlineError>
+          {(missing || error) && (
+            <InlineError id="login-error">{missing ? `请填写${missing}` : error}</InlineError>
           )}
 
           <Button type="submit" disabled={busy} className="mt-1 w-full">
             {busy ? '登录中…' : '登录'}
           </Button>
         </form>
-
       </div>
-    </div>
+    </main>
   )
 }

@@ -20,7 +20,7 @@ import { LogRow, shortInstance } from '@/features/logs/LogRow'
 // 详情（消息全文 + error + 业务字段）——统一心智：截断行不依赖 hover title
 // （触屏无 hover），任意行都有全文出口。筛选态进 URL（useLogFilters）。
 export function LogsPage() {
-  const { filters, setFilters } = useLogFilters()
+  const { filters, setFilters, resetFilters } = useLogFilters()
   const [live, setLive] = useState(true)
   const stream = useLogStream(filters, live)
 
@@ -111,7 +111,6 @@ export function LogsPage() {
   const processOptions =
     filters.process && !components.includes(filters.process) ? [...components, filters.process] : components
   const hasFilter = !!(filters.process || filters.instance || filters.level || filters.search)
-  const resetFilters = () => setFilters({ process: '', instance: '', level: '', search: '' })
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -135,8 +134,11 @@ export function LogsPage() {
       {/* 筛选栏（全站统一顺序）：进程 → 实例 → 级别 → 搜索（防抖）→ 清空 →（右）计数 */}
       <FilterBar
         label="日志筛选"
-        canReset={hasFilter}
-        onReset={resetFilters}
+        canReset={hasFilter || !!search.draft}
+        onReset={() => {
+          search.reset()
+          if (hasFilter) resetFilters()
+        }}
         trailing={
           <div className="text-xs tabular-nums text-text-tertiary">
             {stream.error ? (

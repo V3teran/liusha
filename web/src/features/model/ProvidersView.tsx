@@ -124,20 +124,15 @@ export function ProvidersView() {
     deleteTimer.current = window.setTimeout(() => setConfirmingDeleteCode(null), 3000)
   }
 
-  // 行级删除：成功后若删的是展开行则收起；失败则展开该行把原因回显在编辑面板里。
-  const onRowDelete = (code: string) => {
+  // 删除错误属于行操作，不切换编辑器，也不覆盖当前草稿的保存错误。
+  const onRowDelete = (p: ProviderConfig) => {
     window.clearTimeout(deleteTimer.current)
     setConfirmingDeleteCode(null)
-    setActionError('')
-    deleteMutation.mutate(code, {
+    deleteMutation.mutate(p.code, {
       onSuccess: () => {
-        if (draft?.code === code && !isNew) collapse()
+        if (draft?.code === p.code && !isNew) collapse()
       },
-      onError: (e) => {
-        const target = providers.find((p) => p.code === code)
-        if (target && draft?.code !== code) startEdit(target)
-        setActionError(errorText(e, '删除失败'))
-      },
+      onError: (e) => toast.error(`删除「${p.display_name}」失败：${errorText(e, '删除失败')}`),
     })
   }
 
@@ -164,13 +159,15 @@ export function ProvidersView() {
     )
   }
 
+  // 编辑器和丢弃确认都在行内，搜索只过滤其余行。
+  const editingCode = isNew ? undefined : draft?.code
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) return providers
     return providers.filter(
-      (p) => p.display_name.toLowerCase().includes(q) || p.default_model.toLowerCase().includes(q),
+      (p) => p.code === editingCode || p.display_name.toLowerCase().includes(q) || p.default_model.toLowerCase().includes(q),
     )
-  }, [providers, query])
+  }, [providers, query, editingCode])
 
   return (
     <section aria-label="对话模型">
@@ -245,7 +242,7 @@ export function ProvidersView() {
                       confirming={confirmingDeleteCode === p.code}
                       disabled={saving}
                       onArm={() => armRowDelete(p.code)}
-                      onConfirm={() => onRowDelete(p.code)}
+                      onConfirm={() => onRowDelete(p)}
                     />
                   </div>
                   <ProviderEditor
@@ -281,7 +278,7 @@ export function ProvidersView() {
                     confirming={confirmingDeleteCode === p.code}
                     disabled={saving}
                     onArm={() => armRowDelete(p.code)}
-                    onConfirm={() => onRowDelete(p.code)}
+                    onConfirm={() => onRowDelete(p)}
                   />
                 </li>
               ),

@@ -32,7 +32,7 @@ const STATUS_CLASSES: Array<{ value: string; label: string }> = [
  */
 export function TrafficFilterBar({ filters, contentTypes, onChange, onReset, onRefresh, trailing }: TrafficFilterBarProps) {
   // 搜索词进 URL：输入停顿后才写，不逐键发请求（流量表是全系统增长最快的表）
-  const search = useSearchDraft(filters.search, (next) => onChange({ ...filters, search: next }, { replace: true }), )
+  const search = useSearchDraft(filters.search, (next) => onChange({ ...filters, search: next }, { replace: true }))
 
   const hasFilter = !!(
     filters.method ||
@@ -44,7 +44,15 @@ export function TrafficFilterBar({ filters, contentTypes, onChange, onReset, onR
   )
 
   return (
-    <FilterBar label="流量筛选" canReset={hasFilter} onReset={onReset} trailing={trailing}>
+    <FilterBar
+      label="流量筛选"
+      canReset={hasFilter || !!search.draft}
+      onReset={() => {
+        search.reset()
+        onReset()
+      }}
+      trailing={trailing}
+    >
       <Select
         value={filters.contentType}
         onChange={(e) => onChange({ ...filters, contentType: e.target.value })}

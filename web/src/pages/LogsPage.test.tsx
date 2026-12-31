@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -85,7 +85,7 @@ describe('LogsPage', () => {
       expect(await screen.findByText('轮转前')).toBeTruthy()
       expect(screen.queryByText(/日志已轮转/)).toBeNull()
 
-      await vi.advanceTimersByTimeAsync(3_000)
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
       expect(await screen.findByText('新文件第一条')).toBeTruthy()
       expect(screen.queryByText('轮转前')).toBeNull()
       expect(screen.getByText(/api 日志已轮转，已从新文件开头重读/)).toBeTruthy()
@@ -162,6 +162,24 @@ describe('LogsPage', () => {
       expect(filters.process).toBe('proxy')
       expect(filters.instance).toBe('') // 切进程时实例联动清空
     })
+  })
+
+  it.each(['/logs', '/logs?level=warn'])('清空筛选连同尚未提交的搜索词一起清掉：%s', async (url) => {
+    vi.useFakeTimers()
+    try {
+      mockedReadLogs.mockResolvedValue(makeResponse([]))
+      renderPage(url)
+      const input = screen.getByLabelText('搜索日志')
+      fireEvent.change(input, { target: { value: '未提交' } })
+      fireEvent.click(screen.getByRole('button', { name: '清空筛选' }))
+      expect(input).toHaveValue('')
+      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+      expect(screen.queryByText('清空筛选')).toBeNull()
+      expect(mockedReadLogs.mock.calls.every(([filters]) => filters.search === '')).toBe(true)
+      expect(mockedReadLogs.mock.calls.at(-1)![0].level).toBe('')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('级别筛选传 level 参数', async () => {

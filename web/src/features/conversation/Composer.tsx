@@ -68,6 +68,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
   // 引用的工作项：选中的那一刻记下标题，摘除只认编号；发给服务端的是编号，标题由它对着探索图取定
   const [refs, setRefs] = useState<PickableNode[]>([])
   const [refPicker, setRefPicker] = useState(false)
+  const refTrigger = useRef<HTMLButtonElement>(null)
   const [pending, setPending] = useState(false)
   const [seconds, setSeconds] = useState(UNDO_MS / 1000)
   useEffect(() => {
@@ -136,16 +137,17 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
     setUploadingCount(0)
     setBusyMsg('')
   }, [convId])
-  // 场景与给助手选的模型都跟着会话走：换了会话、或会话上的选择到了（别处改过），输入框里就是它。唯一的例外是
-  // 本输入框刚发起的对话（新对话 → 它）：那是同一份草稿的延续，沿用用户刚选的，只豁免这一次。给助手的选择
-  // 正在保存时输入框里是刚选的，迟到的旧值不盖它；保存结束后（成了或退回）再照会话上的定。
+  // 场景随下条消息提交，模型选择即时保存。两者独立同步，保存模型时不覆盖场景草稿。
   useEffect(() => {
-    const started = convId !== undefined && convId === startedConvRef.current
-    startedConvRef.current = null
-    if (started) return
-    setScenario(scenarioChoice ?? null)
-    if (!saveChoice.isPending) setChoice(assistantChoice ?? DEFAULT_ASSISTANT_CHOICE)
-  }, [convId, scenarioChoice, assistantChoice, saveChoice.isPending])
+    if (convId !== startedConvRef.current) setScenario(scenarioChoice ?? null)
+  }, [convId, scenarioChoice])
+  useEffect(() => {
+    if (convId !== startedConvRef.current && !saveChoice.isPending) {
+      setChoice(assistantChoice ?? DEFAULT_ASSISTANT_CHOICE)
+    }
+  }, [convId, assistantChoice, saveChoice.isPending])
+  // 刚发起的会话沿用首条消息的选择，只跳过第一次同步。
+  useEffect(() => { startedConvRef.current = null }, [convId])
 
   const removeAttachment = (path: string) =>
     setAttachments((prev) => prev.filter((a) => a.path !== path))
@@ -256,7 +258,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
         : current.length >= MAX_REFS ? current : [...current, node])
   const closeRefPicker = () => {
     setRefPicker(false)
-    textarea.current?.focus()
+    refTrigger.current?.focus()
   }
 
   const canSend = !locked && !trigger && !refPicker && !uploadingCount && (!!brief.trim() || attachments.length > 0)
@@ -317,6 +319,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
     setReceipt('')
     setSeconds(UNDO_MS / 1000)
     setPending(true)
+    textarea.current?.focus()
     timer.current = window.setTimeout(() => void publish(), UNDO_MS)
   }
   const undo = () => {
@@ -324,12 +327,18 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
     window.clearTimeout(timer.current)
     timer.current = null
     setPending(false)
+    textarea.current?.focus()
   }
 
   // 选择器开着的这几步只属于它：上下键换人、Enter 选中。此时 Enter 不是发送——点名选到一半就把消息发出去，
   // 多半不是本意。
   const options = trigger ? selectable(trigger.query) : []
   const highlighted = Math.min(active, options.length - 1)
+  const activeCode = options[highlighted]?.code
+  const activeId = activeCode ? `${pickerId}-${activeCode}` : undefined
+  useLayoutEffect(() => {
+    if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeId])
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // 输入法组字中的 Enter 是选词上屏，不是发送（Safari 在组字结束后补发的那次按键 keyCode 为 229）
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
@@ -455,10 +464,11 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
 
         <textarea
           ref={textarea}
-          disabled={locked}
+          disabled={disabled || sending}
+          readOnly={pending}
           aria-label="消息输入"
           aria-controls={trigger ? pickerId : undefined}
-          aria-activedescendant={trigger ? `${pickerId}-${options[highlighted].code}` : undefined}
+          aria-activedescendant={activeId}
           value={brief}
           onChange={(e) => {
             setReceipt('')
@@ -531,6 +541,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
             {taskId && (
               <button
                 type="button"
+                ref={refTrigger}
                 aria-label="引用工作项"
                 aria-expanded={refPicker}
                 disabled={locked}

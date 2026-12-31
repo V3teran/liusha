@@ -230,9 +230,9 @@ export function CredentialsPage() {
 
       <FilterBar
         label="凭证筛选"
-        canReset={hasFilter}
+        canReset={hasFilter || !!search.draft}
         onReset={() => {
-          search.setDraft('')
+          search.reset()
           resetFilters()
         }}
         trailing={

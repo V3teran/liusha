@@ -100,6 +100,16 @@ describe('CredentialsPage（列表形态）', () => {
     expect(countText('共 3 条')).toBeTruthy()
   })
 
+  it('只有尚未生效的搜索草稿时也可清空', async () => {
+    renderPage()
+    await screen.findByText('b.com')
+    const input = screen.getByRole('textbox', { name: '搜索凭证' })
+    fireEvent.change(input, { target: { value: 'guest' } })
+    await userEvent.click(screen.getByRole('button', { name: '清空筛选' }))
+    expect(input).toHaveValue('')
+    expect(mockedList).toHaveBeenCalledOnce()
+  })
+
   it('行内编辑角色：点击单元格变输入框，Enter 提交 PUT', async () => {
     const user = userEvent.setup()
     renderPage()

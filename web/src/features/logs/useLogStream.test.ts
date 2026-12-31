@@ -15,7 +15,53 @@ describe('useLogStream 轮询', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => {
     vi.useRealTimers()
-    vi.clearAllMocks()
+    vi.resetAllMocks()
+  })
+
+  it('暂停不再发请求，恢复立即接着原游标读取', async () => {
+    mockedRead.mockResolvedValue(page())
+    const { rerender } = renderHook((live) => useLogStream(FILTERS, live), { initialProps: true })
+    await act(async () => vi.advanceTimersByTimeAsync(10))
+    rerender(false)
+    await act(async () => vi.advanceTimersByTimeAsync(6000))
+    expect(mockedRead).toHaveBeenCalledTimes(1)
+    await act(async () => rerender(true))
+    expect(mockedRead).toHaveBeenCalledTimes(2)
+    expect(mockedRead.mock.calls[1][1]).toEqual(page().cursors)
+  })
+
+  it('首次请求未返回时暂停也不重发，暂停下切筛选和手动刷新各冷读一次', async () => {
+    mockedRead.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue(page())
+    const { result, rerender } = renderHook(({ live, filters }) => useLogStream(filters, live), {
+      initialProps: { live: true, filters: FILTERS },
+    })
+    rerender({ live: false, filters: FILTERS })
+    expect(mockedRead).toHaveBeenCalledTimes(1)
+    expect(result.current.loading).toBe(false)
+    rerender({ live: false, filters: { ...FILTERS, level: 'warn' } })
+    await act(async () => vi.advanceTimersByTimeAsync(6000))
+    expect(mockedRead).toHaveBeenCalledTimes(2)
+    await act(async () => result.current.refresh())
+    await act(async () => vi.advanceTimersByTimeAsync(6000))
+    expect(mockedRead).toHaveBeenCalledTimes(3)
+    expect(mockedRead.mock.calls.map((call) => call[1])).toEqual([null, null, null])
+  })
+
+  it('空增量只推进游标，不重建日志桶；没有新行的轮转仍清空旧桶', async () => {
+    const row = { file: 'api', service: 'api', offset: 0, level: 'info', time: '', message: '旧行', instance: '' }
+    const cursors = { api: { file: 'f', offset: 8 } }
+    mockedRead.mockResolvedValueOnce({ ...page(), entries: [row] })
+      .mockResolvedValueOnce({ ...page(), cursors })
+      .mockResolvedValueOnce({ ...page(), reset: ['api'] })
+    const { result } = renderHook(() => useLogStream(FILTERS, true))
+    await act(async () => vi.advanceTimersByTimeAsync(10))
+    const buckets = result.current.byFile
+    await act(async () => vi.advanceTimersByTimeAsync(3000))
+    expect(result.current.byFile).toBe(buckets)
+    await act(async () => vi.advanceTimersByTimeAsync(3000))
+    expect(mockedRead.mock.calls[2][1]).toEqual(cursors)
+    expect(result.current.byFile.size).toBe(0)
+    expect(result.current.rotated.has('api')).toBe(true)
   })
 
   // 请求慢于轮询周期时不得并发：并发请求携带同一游标，返回后会重复追加日志。
@@ -58,7 +104,7 @@ describe('useLogStream 新增计数', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => {
     vi.useRealTimers()
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   // 桶满之后每进一条就丢一条最旧的，条数不变：页面要靠追加量而不是条数差判断有没有新日志，
@@ -82,7 +128,7 @@ describe('useLogStream 新增计数', () => {
     expect(result.current.byFile.get('api')).toHaveLength(MAX_ENTRIES)
     expect(result.current.appended).toBe(MAX_ENTRIES + 2)
 
-    act(() => result.current.refresh())
+    await act(async () => result.current.refresh())
     expect(result.current.appended).toBe(0)
   })
 })
@@ -91,7 +137,7 @@ describe('useLogStream 日志轮转', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => {
     vi.useRealTimers()
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   // 增量读到一半文件轮转了：后端置 reset、从新文件开头重取。该进程的旧累积整段换成新文件的内容
@@ -130,7 +176,7 @@ describe('useLogStream 日志轮转', () => {
       await vi.advanceTimersByTimeAsync(3_000)
     })
     expect([...result.current.rotated]).toEqual(['serve'])
-    act(() => result.current.refresh())
+    await act(async () => result.current.refresh())
     expect(result.current.rotated.size).toBe(0)
   })
 })

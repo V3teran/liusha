@@ -72,6 +72,7 @@ export function DataTable<T>({ rows, columns, cellPadding = 'px-4', loading, has
       <table
         role={onRowClick ? 'grid' : undefined}
         aria-label={ariaLabel}
+        aria-busy={loading}
         className="w-full border-collapse table-fixed"
         style={{ minWidth }}
       >
@@ -104,7 +105,7 @@ export function DataTable<T>({ rows, columns, cellPadding = 'px-4', loading, has
         <tbody>
           {loading && rows.length === 0 ? (
             Array.from({ length: SKELETON_ROWS }).map((_, i) => (
-              <tr key={i} className="border-b border-border last:border-b-0">
+              <tr key={i} aria-hidden="true" className="border-b border-border last:border-b-0">
                 {Array.from({ length: colCount }).map((_, c) => (
                   <td key={c} className={cellCls}>
                     <span className="block h-2.5 animate-pulse rounded bg-surface-2" />

@@ -1,6 +1,7 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { getFinding, listFindings } from '@/api/findings'
-import type { FindingFilters } from '@/api/types'
+import { useState } from 'react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { getFinding, listFindings, updateFindingTriage } from '@/api/findings'
+import type { FindingFilters, FindingRow } from '@/api/types'
 
 // 发现台账数据层：统一走 React Query（对齐流量模块 useTrafficQueries 的模式）。
 // query key 含 filters + page + size：任一变化即视为新查询，过期请求的结果自动被丢弃。
@@ -27,4 +28,31 @@ export function useFindingDetail(id: string) {
     queryFn: () => getFinding(id),
     enabled: id !== '',
   })
+}
+
+export type Triage = { id: string; status: string; severity: string; note: string }
+
+export function useSaveTriage() {
+  const client = useQueryClient()
+  const [savingIds, setSavingIds] = useState<string[]>([])
+  const { mutateAsync } = useMutation({
+    mutationFn: ({ id, status, severity, note }: Triage) => updateFindingTriage(id, status, severity, note),
+    onSuccess: async (updated) => {
+      // 列表行先打开时，旧详情请求可能还在路上，不能让它盖掉保存回执。
+      const queryKey = findingKeys.detail(updated.id)
+      await client.cancelQueries({ queryKey })
+      client.setQueryData<FindingRow>(queryKey, (prev) => ({ ...prev, ...updated }))
+      void client.invalidateQueries({ queryKey: ['findings'], predicate: (q) => q.queryKey[1] !== 'detail' })
+    },
+  })
+  // 点击当次就锁住表单，不等异步的查询通知；切换条目后仍按各自的保存进度解锁。
+  const save = async (payload: Triage) => {
+    setSavingIds((ids) => [...ids, payload.id])
+    try {
+      return await mutateAsync(payload)
+    } finally {
+      setSavingIds((ids) => ids.filter((id) => id !== payload.id))
+    }
+  }
+  return { save, savingIds }
 }

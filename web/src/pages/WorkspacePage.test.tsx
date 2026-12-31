@@ -11,7 +11,8 @@ vi.mock('@uiw/react-codemirror', () => ({
     />
   ),
 }))
-import { fireEvent } from '@testing-library/react'
+import { act, fireEvent } from '@testing-library/react'
+import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { WorkspacePage } from './WorkspacePage'
 import {
@@ -47,13 +48,18 @@ function makeEntry(path: string, isDir = false) {
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const router = createMemoryRouter([
+    { path: '/', element: <WorkspacePage /> },
+    { path: '/other', element: <div>其他页面</div> },
+  ])
+  render(
     <QueryClientProvider client={qc}>
-      <WorkspacePage />
+      <RouterProvider router={router} />
       <ConfirmHost />
       <Toaster />
     </QueryClientProvider>,
   )
+  return router
 }
 
 describe('WorkspacePage', () => {
@@ -201,6 +207,55 @@ describe('WorkspacePage', () => {
       expect(mockedCreate).toHaveBeenCalledWith('task-new/work/poc.py', expect.any(Uint8Array))
     })
     expect(mockedPut).not.toHaveBeenCalled()
+  })
+
+  it('新建请求期间编辑了当前文件，取消丢弃后仍能继续编辑', async () => {
+    mockedTree.mockResolvedValue({ entries: [makeEntry('work/a.txt')], unreachable: [] })
+    mockedFile.mockResolvedValue({ content: '原文' })
+    let finish!: () => void
+    mockedCreate.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve }))
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByText('a.txt'))
+    const box = await screen.findByDisplayValue('原文')
+    await user.click(screen.getByLabelText('新建文件'))
+    fireEvent.change(screen.getByLabelText('新建路径'), { target: { value: 'work/b.txt' } })
+    await user.click(screen.getByLabelText('确认新建'))
+    fireEvent.change(box, { target: { value: '新草稿' } })
+    await act(async () => finish())
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('丢弃未保存的修改')
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.getByDisplayValue('新草稿')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'a.txt' })).toHaveAttribute('aria-current', 'true')
+  })
+
+  it('只有未保存时刷新才会受阻，恢复原文即解除', async () => {
+    mockedTree.mockResolvedValue({ entries: [makeEntry('work/a.txt')], unreachable: [] })
+    mockedFile.mockResolvedValue({ content: '原文' })
+    renderPage()
+    fireEvent.click(await screen.findByText('a.txt'))
+    const box = await screen.findByDisplayValue('原文')
+    const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(canLeave()).toBe(true)
+    fireEvent.change(box, { target: { value: '新草稿' } })
+    expect(canLeave()).toBe(false)
+    fireEvent.change(box, { target: { value: '原文' } })
+    expect(canLeave()).toBe(true)
+  })
+
+  it('站内离页可取消以保留草稿，确认丢弃才跳转', async () => {
+    mockedTree.mockResolvedValue({ entries: [makeEntry('work/a.txt')], unreachable: [] })
+    mockedFile.mockResolvedValue({ content: '原文' })
+    const user = userEvent.setup()
+    const router = renderPage()
+    await user.click(await screen.findByText('a.txt'))
+    fireEvent.change(await screen.findByDisplayValue('原文'), { target: { value: '新草稿' } })
+    await act(async () => router.navigate('/other'))
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.getByDisplayValue('新草稿')).toBeInTheDocument()
+    await act(async () => router.navigate('/other'))
+    await user.click(screen.getByRole('button', { name: '丢弃修改' }))
+    expect(await screen.findByText('其他页面')).toBeInTheDocument()
   })
 
   // 「新建」重名不得清空已有文件：不发覆盖写，就地提示重名，输入保留供改名

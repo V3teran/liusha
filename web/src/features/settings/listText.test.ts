@@ -17,9 +17,12 @@ describe('listText 双向转换', () => {
     expect(codesToText([])).toBe('')
   })
 
-  it('textToCodes 支持逗号/空白混合，丢非正整数与非法值', () => {
-    expect(textToCodes('204, 304 500')).toEqual([204, 304, 500])
-    expect(textToCodes('204,abc, -1, 0, 302')).toEqual([204, 302])
+  it('textToCodes 支持逗号/空白混合与清空', () => {
+    expect(textToCodes('100, 304 599, ')).toEqual([100, 304, 599])
     expect(textToCodes('  ')).toEqual([])
+  })
+
+  it.each(['abc', '-1', '0', '99', '600', '2e2', '200.0', '0200'])('含 %s 时整份状态码无效', (token) => {
+    expect(textToCodes(`204, ${token}, 302`)).toBeNull()
   })
 })

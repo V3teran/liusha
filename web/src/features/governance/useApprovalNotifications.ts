@@ -1,11 +1,12 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { preference } from '@/lib/preference'
 import { usePendingApprovalCount } from './useGovernanceQueries'
 
 // 审批的桌面通知：控制台标签页在后台时，有新的待批准审批就弹系统通知。默认关闭，由人在
 // 「审批」页打开（浏览器要先授权）。待批准数靠轮询（没有全局推送），数量变多才通知——所以
 // 那条查询在后台也照常轮询（见 usePendingApprovalCount），否则人在后台时拿不到新数、通知不弹。
 
-const STORAGE_KEY = 'liusha.approval-notifications'
+const notificationPreference = preference('liusha.approval-notifications')
 const listeners = new Set<() => void>()
 
 function supported(): boolean {
@@ -13,7 +14,7 @@ function supported(): boolean {
 }
 
 function read(): boolean {
-  return supported() && localStorage.getItem(STORAGE_KEY) === '1' && Notification.permission === 'granted'
+  return supported() && notificationPreference.read() === '1' && Notification.permission === 'granted'
 }
 
 function subscribe(fn: () => void) {
@@ -30,7 +31,7 @@ export function useApprovalNotificationSetting(): { supported: boolean; enabled:
       const granted = (await Notification.requestPermission()) === 'granted'
       if (!granted) return false
     }
-    localStorage.setItem(STORAGE_KEY, on ? '1' : '0')
+    notificationPreference.write(on ? '1' : '0')
     listeners.forEach((fn) => fn())
     return true
   }

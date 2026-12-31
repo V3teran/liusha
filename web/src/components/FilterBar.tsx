@@ -28,6 +28,7 @@ interface FilterBarProps {
  * 钉在首行等于每一行都先扣掉它的宽度再排筛选控件，1024 宽的操作页筛选区只剩约 390px，
  * 三个控件排成三行而右侧空着——同一个栏，换行后是「筛选一行 + 分页一行」。
  *
+ * 横屏手机需同时容下导航、页头、统计和表格；筛选栏可独立滚动，至少露出一排控件。
  * 栏本身窄于 36rem 时上下堆叠，筛选控件改排成两列网格、各自撑满一格（桌面上的定宽在窄处
  * 换行后左右参差），搜索框通栏，附属区独占一行靠右。
  *
@@ -40,7 +41,7 @@ export function FilterBar({ children, trailing, canReset, onReset, label = '筛�
     <div
       role="search"
       aria-label={label}
-      className={cn('@container flex-shrink-0 border-b border-border-subtle bg-surface px-6 py-2', className)}
+      className={cn('@container max-h-[clamp(3.5rem,100dvh-15rem,40dvh)] flex-shrink-0 overflow-y-auto border-b border-border-subtle bg-surface px-3 py-2 sm:px-6', className)}
     >
       <div className="flex flex-wrap items-center gap-2 @max-xl:grid @max-xl:grid-cols-2 @max-xl:[&>*]:w-full">
         <InFilterBar.Provider value={true}>{children}</InFilterBar.Provider>

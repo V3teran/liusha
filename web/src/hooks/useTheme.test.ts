@@ -18,6 +18,26 @@ describe('useTheme', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(true)
   })
 
+  it('浏览器禁止存储时仍可在当前窗口切换主题', async () => {
+    // 单独加载模块模拟新窗口，不让本窗口的内存偏好影响其他用例。
+    vi.resetModules()
+    const { useTheme } = await import('./useTheme')
+    const blocked = () => { throw new DOMException('denied', 'SecurityError') }
+    const read = vi.spyOn(localStorage, 'getItem').mockImplementation(blocked)
+    const write = vi.spyOn(localStorage, 'setItem').mockImplementation(blocked)
+    try {
+      const { result } = renderHook(() => useTheme())
+      expect(result.current.theme).toBe('dark')
+      act(() => result.current.toggle())
+      expect(result.current.theme).toBe('light')
+      act(() => result.current.toggle())
+      expect(result.current.theme).toBe('dark')
+    } finally {
+      read.mockRestore()
+      write.mockRestore()
+    }
+  })
+
   it('从 localStorage 恢复已保存的 light 主题', () => {
     localStorage.setItem('liusha-theme', 'light')
     const { result } = renderHook(() => useTheme())

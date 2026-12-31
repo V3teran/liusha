@@ -49,9 +49,8 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
   const [loading, setLoading] = useState(true)
   const [tick, setTick] = useState(0)
 
-  // 游标与请求代际放 ref：轮询闭包读最新值，且不触发重渲染。
   const cursorsRef = useRef<Record<string, LogCursor> | null>(null)
-  const reqIdRef = useRef(0)
+  const previous = useRef({ filters, live, tick })
 
   // 筛选变化：清空累积回到冷读（filters 身份随 URL params 稳定，只在提交时变化）
   useEffect(() => {
@@ -65,8 +64,15 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
   }, [filters])
 
   useEffect(() => {
+    // 仅切换到暂停时保留快照；首次进入、切换筛选和手动刷新仍各读一次。
+    const prev = previous.current
+    previous.current = { filters, live, tick }
+    if (!live && prev.live && prev.filters === filters && prev.tick === tick) {
+      setLoading(false)
+      return
+    }
+    if (!cursorsRef.current) setLoading(true)
     let cancelled = false
-    const myReq = ++reqIdRef.current
 
     const poll = async () => {
       try {
@@ -74,21 +80,25 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
         const prevCursors = cursorsRef.current
         const limit = prevCursors ? MAX_ENTRIES : INITIAL_LIMIT
         const res = await readLogs(filters, prevCursors, limit)
-        if (cancelled || myReq !== reqIdRef.current) return
+        if (cancelled) return
         cursorsRef.current = res.cursors
-        setByFile((prev) => mergeEntries(prev, res.reset, res.entries))
-        setAppended((n) => n + res.entries.length)
-        setTruncated(new Set(res.truncated))
+        // 空增量也要推进游标，但不重建桶、触发整表排序；轮转后的空文件仍需清桶。
+        if (res.entries.length || res.reset.length) {
+          setByFile((prev) => mergeEntries(prev, res.reset, res.entries))
+          setAppended((n) => n + res.entries.length)
+        }
+        setTruncated((prev) => prev.size === res.truncated.length && res.truncated.every((file) => prev.has(file))
+          ? prev : new Set(res.truncated))
         // 只有带着游标续读时的 reset 才是「读到一半文件换了」；冷读本来就从头取
         const rotatedNow = prevCursors ? res.reset.filter((name) => name in prevCursors) : []
         if (rotatedNow.length > 0) setRotated((prev) => new Set([...prev, ...rotatedNow]))
         setError(null)
       } catch (err) {
-        if (!cancelled && myReq === reqIdRef.current) {
+        if (!cancelled) {
           setError(errorText(err, '加载失败'))
         }
       } finally {
-        if (!cancelled && myReq === reqIdRef.current) setLoading(false)
+        if (!cancelled) setLoading(false)
       }
     }
 

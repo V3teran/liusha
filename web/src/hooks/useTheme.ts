@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import { preference } from '@/lib/preference'
 
 export type Theme = 'dark' | 'light'
 
-const STORAGE_KEY = 'liusha-theme'
+const themePreference = preference('liusha-theme')
 const SYSTEM_LIGHT_QUERY = '(prefers-color-scheme: light)'
 
 // 主题是全局状态：各调用点经 useSyncExternalStore 读同一个来源、切换时通知全部订阅者
@@ -31,7 +32,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 function readTheme(): Theme {
-  const stored = localStorage.getItem(STORAGE_KEY)
+  const stored = themePreference.read()
   if (stored === 'dark' || stored === 'light') return stored
   return systemQuery()?.matches ? 'light' : 'dark'
 }
@@ -64,7 +65,7 @@ export function useTheme() {
   }, [theme])
 
   const toggle = useCallback(() => {
-    localStorage.setItem(STORAGE_KEY, readTheme() === 'dark' ? 'light' : 'dark')
+    themePreference.write(readTheme() === 'dark' ? 'light' : 'dark')
     notify()
   }, [])
 

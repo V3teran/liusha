@@ -33,11 +33,19 @@ const STATUSES: Array<{ value: string; label: string }> = [
  */
 export function TaskFilterBar({ filters, onChange, onReset, onRefresh, trailing }: TaskFilterBarProps) {
   // 搜索词进 URL（打字不是导航，改写当前历史）；输入停顿后才写，不逐字发请求
-  const search = useSearchDraft(filters.search, (next) => onChange({ ...filters, search: next }, { replace: true }), )
+  const search = useSearchDraft(filters.search, (next) => onChange({ ...filters, search: next }, { replace: true }))
 
   const scope = scopeOf(filters)
   return (
-    <FilterBar label="任务筛选" canReset={hasTaskFilter(filters)} onReset={onReset} trailing={trailing}>
+    <FilterBar
+      label="任务筛选"
+      canReset={hasTaskFilter(filters) || !!search.draft}
+      onReset={() => {
+        search.reset()
+        onReset()
+      }}
+      trailing={trailing}
+    >
       {scope && <ScopeChip scope={scope} onClear={() => onChange({ ...filters, ...NO_SCOPE })} />}
       <Select
         value={filters.source}

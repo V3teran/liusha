@@ -52,7 +52,7 @@ export function ApprovalRulesPage() {
           <LoadingState />
         ) : q.isError ? (
           <ErrorState message={errorText(q.error, '读取审批规则失败')} onRetry={() => void q.refetch()} />
-        ) : rules.length === 0 && editing !== 'new' ? (
+        ) : all.length === 0 && editing !== 'new' ? (
           <EmptyState
             kind="empty"
             noun="审批规则"

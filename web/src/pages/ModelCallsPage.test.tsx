@@ -164,6 +164,27 @@ describe('ModelCallsPage', () => {
     )
   })
 
+  it('翻页等待时不能打开上一页的调用，新页到达后才显示对应序号', async () => {
+    setupDefaultMocks()
+    let finish!: () => void
+    mockedSearch.mockResolvedValueOnce({ total: 101, page: 1, size: 50, items: [makeSummary()] })
+      .mockReturnValueOnce(new Promise((resolve) => {
+        finish = () => resolve({ total: 101, page: 2, size: 50, items: [makeSummary({ id: 9 })] })
+      }))
+    renderPage()
+    await screen.findByRole('row', { name: '查看调用详情 #1' })
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    await screen.findByText('2 / 3')
+    expect(screen.getByRole('grid')).toHaveAttribute('aria-busy', 'true')
+    expect(screen.queryByRole('row', { name: '查看调用详情 #1' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled()
+    finish()
+    const row = await screen.findByRole('row', { name: '查看调用详情 #9' })
+    expect(within(row).getByText('51')).toBeInTheDocument()
+    fireEvent.click(row)
+    await waitFor(() => expect(mockedGetDetail).toHaveBeenCalledWith(9))
+  })
+
   it('空结果显示空态文案', async () => {
     mockedSearch.mockResolvedValue({ total: 0, page: 1, size: 50, items: [] })
     renderPage()

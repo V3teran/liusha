@@ -1,5 +1,5 @@
 // 系统配置代理过滤规则里，字符串数组用多行文本框编辑（每行一项），
-// 状态码数组用逗号/空白分隔单行编辑。这里是双向转换 + 归一（去空、去非法，顺序保留）。
+// 状态码数组用逗号/空白分隔单行编辑。转换时去空、保留顺序。
 
 /** string[] → 多行文本（每项一行）。 */
 export function listToLines(list: string[]): string {
@@ -19,12 +19,8 @@ export function codesToText(codes: number[]): string {
   return codes.join(', ')
 }
 
-/** 单行文本 → number[]：按逗号/空白拆，丢非法与非正整数，保留顺序。 */
-export function textToCodes(text: string): number[] {
-  return text
-    .split(/[\s,]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0)
-    .map((s) => Number(s))
-    .filter((n) => Number.isInteger(n) && n > 0)
+/** HTTP 状态码为 100–599；非法项使整份输入无效，区别于主动清空的 []。 */
+export function textToCodes(text: string): number[] | null {
+  const parts = text.split(/[\s,]+/).filter(Boolean)
+  return parts.every((part) => /^[1-5]\d{2}$/.test(part)) ? parts.map(Number) : null
 }
