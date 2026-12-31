@@ -7,7 +7,7 @@
 
 import { get, post } from './client'
 
-/** 当前账号；未登录时请求本身会 401（client 层跳登录页）。 */
+/** 当前账号；未登录时返回 401，由调用方处理。 */
 export interface Me {
   username: string
 }

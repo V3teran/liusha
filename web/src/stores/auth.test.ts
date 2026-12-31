@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as authApi from '@/api/auth'
 import { useAuthStore } from './auth'
 
-// authApi.me 打桩：bootstrap 的三态分支由此驱动。
+// authApi.me 打桩：控制首屏探测的结果和返回时机。
 vi.mock('@/api/auth', () => ({ me: vi.fn() }))
 
 const meMock = vi.mocked(authApi.me)
@@ -11,7 +11,7 @@ function state() {
   return useAuthStore.getState()
 }
 
-describe('auth store 三态', () => {
+describe('登录状态', () => {
   beforeEach(() => {
     // 每个用例从 checking 起点开始（store 是模块级单例）
     useAuthStore.setState({ status: 'checking', username: '' })
@@ -37,13 +37,22 @@ describe('auth store 三态', () => {
     expect(state().username).toBe('')
   })
 
+  it('主动退出后，迟到的探测不能恢复账号', async () => {
+    meMock.mockResolvedValue({ username: 'admin' })
+    const pending = state().bootstrap()
+    state().signOut()
+    await pending
+    expect(state().username).toBe('')
+    expect(state().status).toBe('signedOut')
+  })
+
   it('setAccount 写入登录后的账号态', () => {
     state().setAccount('ops')
     expect(state().status).toBe('authenticated')
     expect(state().username).toBe('ops')
   })
 
-  it('clear 清为匿名（登出/会话吊销）', () => {
+  it('会话失效时清为匿名，保留登录后返回的去处', () => {
     state().setAccount('ops')
     state().clear()
     expect(state().status).toBe('anonymous')

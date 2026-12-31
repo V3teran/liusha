@@ -1,6 +1,5 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as authApi from '@/api/auth'
 import { ApiError } from '@/api/client'
@@ -10,15 +9,8 @@ import { ChangePasswordDialog } from './ChangePasswordDialog'
 vi.mock('@/api/auth', () => ({ changePassword: vi.fn() }))
 const changeMock = vi.mocked(authApi.changePassword)
 
-
-
-// 对话框依赖路由（成功后回登录页）。
 function renderDialog() {
-  return render(
-    <MemoryRouter>
-      <ChangePasswordDialog open onOpenChange={() => {}} />
-    </MemoryRouter>,
-  )
+  return render(<ChangePasswordDialog open onOpenChange={() => {}} />)
 }
 
 async function fill(a: { current: string; next: string; confirm: string }) {

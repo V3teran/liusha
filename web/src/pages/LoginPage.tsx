@@ -42,14 +42,16 @@ export function LoginPage() {
     let alive = true
     authApi
       .me()
-      .then(() => {
-        if (alive) navigate(next, { replace: true })
+      .then((me) => {
+        if (!alive) return
+        setAccount(me.username)
+        navigate(next, { replace: true })
       })
       .catch(() => undefined)
     return () => {
       alive = false
     }
-  }, [navigate, next])
+  }, [navigate, next, setAccount])
 
   function submit(e: React.FormEvent) {
     e.preventDefault()

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
-import { loginPath } from '@/lib/loginRedirect'
+import { LOGIN_PATH, loginPath } from '@/lib/loginRedirect'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Menu } from 'lucide-react'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
@@ -66,9 +66,9 @@ export function AppShell() {
       </div>
     )
   }
-  if (authStatus === 'anonymous') {
-    // 记住原来要去的页面，登录后回到这里
-    return <Navigate to={loginPath(location.pathname + location.search)} replace />
+  if (authStatus !== 'authenticated') {
+    const to = authStatus === 'signedOut' ? LOGIN_PATH : loginPath(location.pathname + location.search)
+    return <Navigate to={to} replace />
   }
 
   return (

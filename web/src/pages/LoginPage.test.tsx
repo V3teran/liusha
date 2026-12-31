@@ -116,10 +116,12 @@ describe('LoginPage', () => {
     await waitFor(() => expect(screen.getByText('HOME-PAGE')).toBeInTheDocument())
   })
 
-  it('已登录访问 /login 直接回主页', async () => {
+  it('已有会话直达登录页时，先恢复账号再回主页', async () => {
+    useAuthStore.getState().signOut()
     mMe.mockResolvedValue({ username: 'admin' })
     renderAtLogin()
 
     await waitFor(() => expect(screen.getByText('HOME-PAGE')).toBeInTheDocument())
+    expect(useAuthStore.getState()).toMatchObject({ status: 'authenticated', username: 'admin' })
   })
 })
