@@ -189,7 +189,7 @@ func assignToolHandler(catalog ToolCatalogAPI, cfg ConfigAPI, aud OpAudit) gin.H
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		after, err := cfg.ToggleAgent(ctx, code, agentToolField(t.Kind), t.Name, involved)
+		after, err := cfg.SetAgentMembership(ctx, code, agentToolField(t.Kind), t.Name, involved)
 		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return

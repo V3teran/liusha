@@ -49,7 +49,7 @@ const FIXED: Record<string, AgentProfile> = {
     icon: Bot,
     label: '助手'
   },
-  // 不在认知循环里的调用方（没有独立的配置行）：runner 侧的会话历史压缩。键是后端写进模型
+  // 上下文压缩与经验沉淀是调用角色，不是工作群里的智能体。键是后端写进模型
   // 调用的角色名（CallMeta.Role），两边的拼写必须一致——对不上时页面上就会显示英文原样。
   compaction: {
     accent: catColor('orange'),
@@ -57,7 +57,7 @@ const FIXED: Record<string, AgentProfile> = {
     icon: FoldVertical,
     label: '压缩'
   },
-  // 任务终态经验蒸馏（runner 侧 memory 链路）：推理由 → 经验条目回写语料库。
+  // 经验沉淀：从任务记录中提炼可复用的知识。
   distill: {
     accent: catColor('lime'),
     soft: catSoft('lime'),
@@ -67,7 +67,7 @@ const FIXED: Record<string, AgentProfile> = {
 }
 
 /** 登记过的身份，顺序即它们在名单类界面里的排列顺序（认知循环的四个 agent 在前）。 */
-export const KNOWN_AGENTS: readonly string[] = Object.keys(FIXED)
+export const KNOWN_CALL_ROLES: readonly string[] = Object.keys(FIXED)
 
 const FALLBACK_PALETTE: CategoricalHue[] = ['pink', 'cyan', 'lime', 'orange', 'violet']
 

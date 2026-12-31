@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentActivity, ThreadView } from './threadRows'
-import { AgentFilter } from './AgentFilter'
+import { ThreadFilter } from './ThreadFilter'
 
 const agents: AgentActivity[] = [
   { name: 'planner', count: 3, toolCalls: 5 },
@@ -10,7 +10,7 @@ const agents: AgentActivity[] = [
 ]
 const names = new Map([['executor', '执行者']])
 
-function renderFilter(over: Partial<Parameters<typeof AgentFilter>[0]> = {}) {
+function renderFilter(over: Partial<Parameters<typeof ThreadFilter>[0]> = {}) {
   const props = {
     view: 'all' as ThreadView,
     onViewChange: vi.fn(),
@@ -20,11 +20,11 @@ function renderFilter(over: Partial<Parameters<typeof AgentFilter>[0]> = {}) {
     onChange: vi.fn(),
     ...over,
   }
-  render(<AgentFilter {...props} />)
+  render(<ThreadFilter {...props} />)
   return props
 }
 
-describe('AgentFilter 按智能体筛选', () => {
+describe('ThreadFilter 按视图和智能体筛选', () => {
   it('四个视图可切换，当前视图的按钮按下', async () => {
     const user = userEvent.setup()
     const props = renderFilter({ view: 'work' })

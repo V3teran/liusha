@@ -74,7 +74,7 @@ func (f *fakeConfig) PatchAgent(_ context.Context, code string, changes override
 	return agent.Agent{}, fmt.Errorf("agent %q %w", code, configstore.ErrNotFound)
 }
 
-func (f *fakeConfig) ToggleAgent(_ context.Context, code, field, elem string, on bool) (agent.Agent, error) {
+func (f *fakeConfig) SetAgentMembership(_ context.Context, code, field, elem string, on bool) (agent.Agent, error) {
 	f.toggled.code, f.toggled.field, f.toggled.elem, f.toggled.on = code, field, elem, on
 	var setChange struct {
 		On, Off []string

@@ -1,5 +1,5 @@
 import type { Message } from '@/api/types'
-import { KNOWN_AGENTS } from '@/lib/agentColor'
+import { KNOWN_CALL_ROLES } from '@/lib/agentColor'
 import { classifyMessage, isRespondRound, isRoundProcess } from './messageKind'
 
 // threadRows：把有序消息流整理成可渲染的「行」——TimelineThread（活动时间轴）消费这份整理结果，
@@ -202,7 +202,7 @@ function inView(row: Exclude<ThreadRow, { kind: 'divider' }>, view: ThreadView):
 }
 
 /** 在当前视图内按智能体多选（保留骨架），移除后面再没有可见内容的日期分隔。 */
-export function filterByAgent(rows: ThreadRow[], agents: readonly string[], view: ThreadView = 'all'): ThreadRow[] {
+export function filterThreadRows(rows: ThreadRow[], agents: readonly string[], view: ThreadView = 'all'): ThreadRow[] {
   if (agents.length === 0 && view === 'all') return rows
   const selected = new Set(agents)
   const visible = rows.map((r) => {
@@ -260,8 +260,8 @@ export function agentActivity(rows: ThreadRow[], live: readonly string[] = []): 
 }
 
 function knownRank(name: string): number {
-  const i = KNOWN_AGENTS.indexOf(name)
-  return i === -1 ? KNOWN_AGENTS.length : i
+  const i = KNOWN_CALL_ROLES.indexOf(name)
+  return i === -1 ? KNOWN_CALL_ROLES.length : i
 }
 
 // 调用与结果只配对一次，剩余调用只在其所属轮仍在途时显示为执行中。

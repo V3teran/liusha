@@ -31,7 +31,7 @@ export function removePoolMember(members: PoolMemberConfig[], code: string): Poo
  * 把一名成员所在的组与相邻的一组互换顺位（direction：-1 提前一档，1 推后一档）——顺位是组，
  * 不是单个成员的名次，同组的其余成员跟着走。已经在最前或最后时原样返回。
  */
-export function movePoolMember(members: PoolMemberConfig[], code: string, direction: -1 | 1): PoolMemberConfig[] {
+export function movePoolGroup(members: PoolMemberConfig[], code: string, direction: -1 | 1): PoolMemberConfig[] {
   const groups = groupByTier(members)
   const from = groups.findIndex((group) => group.some((m) => m.provider_code === code))
   const to = from + direction

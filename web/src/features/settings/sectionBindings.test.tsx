@@ -105,7 +105,7 @@ describe('sectionProps 分区卡通用属性', () => {
     mConfirm.mockReset()
   })
 
-  // 「全部恢复出厂」入口只在有自定义项时渲染，借一份带自定义的详情把它带出来
+  // 「本组恢复出厂」入口只在有自定义项时渲染，借一份带自定义的详情把它带出来
   function customizedDetail(): Partial<SettingSection<Fixture>> {
     return {
       detail: {
@@ -143,13 +143,13 @@ describe('sectionProps 分区卡通用属性', () => {
     expect(sectionProps(fakeSection({ resetting: 'allow_hosts' })).resettingAll).toBe(false)
   })
 
-  it('全部恢复出厂经确认后整组恢复', async () => {
+  it('本组恢复出厂经确认后整组恢复', async () => {
     const user = userEvent.setup()
     mConfirm.mockResolvedValue(true)
     const s = fakeSection(customizedDetail())
     const p = sectionProps(s)
-    await user.click(render(<SettingsSectionHost {...p} />).getByRole('button', { name: '全部恢复出厂' }))
-    expect(mConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: '全部恢复出厂' }))
+    await user.click(render(<SettingsSectionHost {...p} />).getByRole('button', { name: '本组恢复出厂' }))
+    expect(mConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: '本组恢复出厂' }))
     expect(s.resetField).toHaveBeenCalledWith()
   })
 
@@ -157,7 +157,7 @@ describe('sectionProps 分区卡通用属性', () => {
     const user = userEvent.setup()
     mConfirm.mockResolvedValue(false)
     const s = fakeSection(customizedDetail())
-    await user.click(render(<SettingsSectionHost {...sectionProps(s)} />).getByRole('button', { name: '全部恢复出厂' }))
+    await user.click(render(<SettingsSectionHost {...sectionProps(s)} />).getByRole('button', { name: '本组恢复出厂' }))
     expect(s.resetField).not.toHaveBeenCalled()
   })
 })

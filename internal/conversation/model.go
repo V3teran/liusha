@@ -73,12 +73,12 @@ type Conversation struct {
 	AssistantChoice
 }
 
-// AssistantChoice 是一份会话给助手做的选择：Model 是模型配置里的一行（llm_provider.code），空 =
+// AssistantChoice 是一份会话给助手做的选择：ProviderCode 指定模型配置里的一行（llm_provider.code），空 =
 // 跟随助手的模型池；ReasoningEffort 是另选的思考深度（low / medium / high / max），空 = 用那一行
 // 自己设的缺省。模型页的模型池是所有会话的缺省，这里是某一份会话的事——与「缺省场景在设置里、
 // 会话里选的场景跟着会话走」同一个分层。json tag 既是会话上的两个键，也是改选择那个接口的请求体。
 type AssistantChoice struct {
-	Model           string `json:"assistant_model,omitempty"`
+	ProviderCode    string `json:"assistant_model,omitempty"`
 	ReasoningEffort string `json:"assistant_reasoning_effort,omitempty"`
 }
 
@@ -89,8 +89,8 @@ var ErrInvalidChoice = errors.New("给助手选的模型不合法")
 // AssistantChoiceView 是一份选择在操作审计里的写法：模型写模型配置里那一行的显示名（编号在审计行里
 // 认不出是谁），空 = 跟随缺省；思考深度空 = 用那一行的缺省。两个键都在，比得出「改回缺省」。
 type AssistantChoiceView struct {
-	Model           string `json:"assistant_model"`
-	ReasoningEffort string `json:"assistant_reasoning_effort"`
+	ProviderDisplayName string `json:"assistant_model"`
+	ReasoningEffort     string `json:"assistant_reasoning_effort"`
 }
 
 // AssistantChoiceChange 是一次改选择的前后：写入前后会话上的选择，给人看的写法。两者相同即内容没变。

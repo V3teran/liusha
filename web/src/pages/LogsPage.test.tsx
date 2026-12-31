@@ -156,7 +156,7 @@ describe('LogsPage', () => {
     mockedReadLogs.mockResolvedValue(makeResponse([makeEntry()]))
     renderPage()
     await waitFor(() => expect(mockedReadLogs).toHaveBeenCalled())
-    await user.selectOptions(screen.getByLabelText('按进程筛选'), 'proxy')
+    await user.selectOptions(screen.getByLabelText('按组件筛选'), 'proxy')
     await waitFor(() => {
       const filters = mockedReadLogs.mock.calls.at(-1)![0] as LogFilters
       expect(filters.process).toBe('proxy')
@@ -193,21 +193,21 @@ describe('LogsPage', () => {
     })
   })
 
-  // 进程选项只列有日志文件的进程：选了必然为空的进程不出现
-  it('进程选项只列出有日志文件的进程', async () => {
+  // 进程选项只列有日志文件的组件：选了必然为空的进程不出现
+  it('进程选项只列出有日志文件的组件', async () => {
     mockedReadLogs.mockResolvedValue(makeResponse([makeEntry()]))
     renderPage()
-    const select = screen.getByLabelText('按进程筛选')
+    const select = screen.getByLabelText('按组件筛选')
     await waitFor(() =>
-      expect(Array.from(select.querySelectorAll('option')).map((o) => o.textContent)).toEqual(['全部进程', 'api', 'proxy']),
+      expect(Array.from(select.querySelectorAll('option')).map((o) => o.textContent)).toEqual(['全部组件', 'api', 'proxy']),
     )
   })
 
-  // 旧链接带着已无日志文件的进程：选择框如实显示当前筛选，而不是假装「全部进程」
+  // 旧链接带着已无日志文件的组件：选择框如实显示当前筛选，而不是假装「全部组件」
   it('URL 中的进程已无日志文件时仍显示为当前筛选', async () => {
     mockedReadLogs.mockResolvedValue(makeResponse([]))
     renderPage('/logs?process=serve')
-    const select = screen.getByLabelText('按进程筛选') as HTMLSelectElement
+    const select = screen.getByLabelText('按组件筛选') as HTMLSelectElement
     await waitFor(() => expect(select.value).toBe('serve'))
     expect(await screen.findByText('没有匹配的日志')).toBeTruthy()
   })

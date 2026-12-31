@@ -69,7 +69,7 @@ func listScenariosHandler(api ScenarioAPI) gin.HandlerFunc {
 			}
 			item := scenarioJSON(sc)
 			item["customized"] = customizedFields(d.Overrides)
-			item["shadows_builtin"] = d.Shadows
+			item["shadows_builtin"] = d.ShadowsBuiltin
 			items = append(items, item)
 		}
 		page, total := pageOf(c, items, defaultConfigPageSize, maxConfigPageSize)
@@ -203,7 +203,7 @@ func respondScenarioDetail(c *gin.Context, api ScenarioAPI, code string) {
 		"scenario":        scenarioJSON(d.Scenario),
 		"defaults":        d.Defaults,
 		"overrides":       d.Overrides,
-		"shadows_builtin": d.Shadows,
+		"shadows_builtin": d.ShadowsBuiltin,
 	})
 }
 

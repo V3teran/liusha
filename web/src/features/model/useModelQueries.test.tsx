@@ -19,7 +19,7 @@ import {
 import type { PoolMemberConfig, ProviderConfig } from '@/api/types'
 import {
   modelKeys,
-  useClearRetrievalModel,
+  useClearRetrievalKey,
   useDeleteProvider,
   useDiagnoseProvider,
   useDiagnoseRetrievalModel,
@@ -206,7 +206,7 @@ describe('useModelQueries 模型配置数据层', () => {
       h4.result.current.mutate({ type: 'openai_chat_completions' } as never)
     })
     await waitFor(() => expect(h4.result.current.isSuccess).toBe(true))
-    const h5 = renderHook(() => useClearRetrievalModel(), { wrapper })
+    const h5 = renderHook(() => useClearRetrievalKey(), { wrapper })
     await act(async () => {
       h5.result.current.mutate()
     })

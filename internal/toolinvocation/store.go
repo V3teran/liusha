@@ -258,7 +258,7 @@ type RoleAggregate struct {
 	Aggregate
 }
 
-// AggregateByTaskRole 按调用方角色分组合计某 task 的工具用量（任务详情的「智能体调用情况」），调用多的排前。
+// AggregateByTaskRole 按调用方角色分组合计某 task 的工具用量（任务详情的「分角色用量」），调用多的排前。
 // task 无记录时返回空表；各分组的和等于 AggregateByTask 的结果。
 func (s *Store) AggregateByTaskRole(ctx context.Context, taskID string) ([]RoleAggregate, error) {
 	rows, err := s.pool.Query(ctx, `

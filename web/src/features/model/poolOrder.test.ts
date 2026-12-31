@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PoolMemberConfig } from '@/api/types'
-import { addPoolMember, groupByTier, movePoolMember, removePoolMember, sendPoolMemberToBack } from './poolOrder'
+import { addPoolMember, groupByTier, movePoolGroup, removePoolMember, sendPoolMemberToBack } from './poolOrder'
 
 const m = (provider_code: string, tier: number): PoolMemberConfig => ({ provider_code, tier })
 const tiers = (members: PoolMemberConfig[]) => members.map((x) => `${x.provider_code}:${x.tier}`).join(' ')
@@ -23,18 +23,18 @@ describe('poolOrder：模型池的顺位从 1 起连续', () => {
   })
 
   it('提前一档：这一组与上一组互换，两组都挪', () => {
-    expect(tiers(movePoolMember([m('a', 1), m('b', 2), m('c', 2)], 'b', -1))).toBe('b:1 c:1 a:2')
+    expect(tiers(movePoolGroup([m('a', 1), m('b', 2), m('c', 2)], 'b', -1))).toBe('b:1 c:1 a:2')
   })
 
   it('推后一档：这一组与下一组互换', () => {
-    expect(tiers(movePoolMember([m('a', 1), m('b', 1), m('c', 2)], 'a', 1))).toBe('c:1 a:2 b:2')
+    expect(tiers(movePoolGroup([m('a', 1), m('b', 1), m('c', 2)], 'a', 1))).toBe('c:1 a:2 b:2')
   })
 
   it('已在最前或最后时原样返回', () => {
     const members = [m('a', 1), m('b', 2)]
-    expect(movePoolMember(members, 'a', -1)).toBe(members)
-    expect(movePoolMember(members, 'b', 1)).toBe(members)
-    expect(movePoolMember(members, 'zzz', -1)).toBe(members)
+    expect(movePoolGroup(members, 'a', -1)).toBe(members)
+    expect(movePoolGroup(members, 'b', 1)).toBe(members)
+    expect(movePoolGroup(members, 'zzz', -1)).toBe(members)
   })
 
   it('放到最后一档：只挪这一名，同组的其余成员不动', () => {
@@ -53,7 +53,7 @@ describe('poolOrder：模型池的顺位从 1 起连续', () => {
   it('操作不改传入的成员表', () => {
     const members = [m('a', 1), m('b', 2), m('c', 2)]
     const before = JSON.stringify(members)
-    movePoolMember(members, 'b', -1)
+    movePoolGroup(members, 'b', -1)
     removePoolMember(members, 'a')
     sendPoolMemberToBack(members, 'a')
     expect(JSON.stringify(members)).toBe(before)

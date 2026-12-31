@@ -23,7 +23,7 @@ export function SettingStatus<T>({ s, field }: { s: SettingSection<T>; field: ke
   )
 }
 
-// sectionProps 是分区卡的通用属性（加载 / 保存 / 放弃 / 全部恢复出厂）。
+// sectionProps 是分区卡的通用属性（加载 / 保存 / 放弃 / 本组恢复出厂）。
 export function sectionProps<T>(s: SettingSection<T>) {
   return {
     loading: s.loading,
@@ -37,9 +37,9 @@ export function sectionProps<T>(s: SettingSection<T>) {
     resettingAll: s.resetting === 'all',
     onResetAll: async () => {
       const ok = await confirmAction({
-        title: '全部恢复出厂',
-        message: '把全部字段恢复为出厂值？你的修改会被清除。',
-        confirmLabel: '全部恢复出厂',
+        title: '本组恢复出厂',
+        message: '把本组全部字段恢复为出厂值？其他分组不受影响。',
+        confirmLabel: '本组恢复出厂',
       })
       if (ok) void s.resetField()
     },

@@ -105,10 +105,10 @@ export function LogsPage() {
 
   // 没有任何日志文件：文件日志没开，或数据目录不对
   const noLogFiles = processesLoaded && processes.length === 0
-  // 进程选项 = 有日志文件的组件（多副本时同一组件只占一项）；URL 里带着的组件若已无文件（旧链接）
+  // 组件选项 = 有日志文件的组件（多副本时同一组件只占一项）；URL 里带着的组件若已无文件（旧链接）
   // 也保留，选择框如实显示当前筛选
   const components = [...new Set(processes.map((p) => p.component))]
-  const processOptions =
+  const componentOptions =
     filters.process && !components.includes(filters.process) ? [...components, filters.process] : components
   const hasFilter = !!(filters.process || filters.instance || filters.level || filters.search)
 
@@ -131,7 +131,7 @@ export function LogsPage() {
         </button>
       </PageHeader>
 
-      {/* 筛选栏（全站统一顺序）：进程 → 实例 → 级别 → 搜索（防抖）→ 清空 →（右）计数 */}
+      {/* 筛选栏（全站统一顺序）：组件 → 实例 → 级别 → 搜索（防抖）→ 清空 →（右）计数 */}
       <FilterBar
         label="日志筛选"
         canReset={hasFilter || !!search.draft}
@@ -164,10 +164,10 @@ export function LogsPage() {
           value={filters.process}
           onChange={(e) => setFilters({ ...filters, process: e.target.value, instance: '' })}
           className="w-36"
-          aria-label="按进程筛选"
+          aria-label="按组件筛选"
         >
-          <option value="">全部进程</option>
-          {processOptions.map((name) => (
+          <option value="">全部组件</option>
+          {componentOptions.map((name) => (
             <option key={name} value={name}>
               {name}
             </option>

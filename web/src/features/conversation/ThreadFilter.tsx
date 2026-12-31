@@ -4,7 +4,7 @@ import { agentProfile } from '@/lib/agentColor'
 import { cn } from '@/lib/utils'
 import type { AgentActivity, ThreadView } from './threadRows'
 
-interface AgentFilterProps {
+interface ThreadFilterProps {
   view: ThreadView
   onViewChange: (view: ThreadView) => void
   names: ReadonlyMap<string, string>
@@ -21,7 +21,7 @@ const VIEWS: Record<ThreadView, string> = { all: '全部', discussion: '讨论',
  * 留在时间线上，其余智能体的卡隐去。胶囊上的两个数是它在时间线上的条目数和工具调用数。
  * 条目数与胶囊用同一份身份档案，认人和筛选是同一套视觉。
  */
-export function AgentFilter({ view, onViewChange, names, agents, value, onChange }: AgentFilterProps) {
+export function ThreadFilter({ view, onViewChange, names, agents, value, onChange }: ThreadFilterProps) {
   return (
     <FilterBar
       // 两个数的含义写在区域名里：胶囊自己的名字就是屏幕上的文字（语音控制照着念选得中）

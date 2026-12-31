@@ -37,7 +37,7 @@ type taskUsage struct {
 	ToolInvocationCount int        `json:"tool_calls"`
 	ToolDurationMs      int64      `json:"tool_duration_ms"`
 	ElapsedMs           int64      `json:"elapsed_ms"`
-	// ByRole 把同一批调用按调用方分开（任务详情的「智能体调用情况」）；各项之和等于上面的合计
+	// ByRole 把同一批调用按调用方分开（任务详情的「分角色用量」）；各项之和等于上面的合计
 	ByRole []roleUsage `json:"by_role"`
 }
 

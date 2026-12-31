@@ -274,7 +274,7 @@ export type SkillContent = Pick<Skill, 'name' | 'description' | 'body' | 'enable
 
 export interface SkillListItem extends Skill {
   customized: string[]
-  shadows_builtin: boolean // 自建技能与某内置技能同名，内置版本被遮蔽
+  shadows_builtin: boolean // 自建技能与某内置技能的标识符相同，内置版本被遮蔽
 }
 
 // Scenario 是任务所处情境的说明：建任务时快照到任务行，整份拼在各智能体系统提示词末尾。
@@ -292,7 +292,7 @@ export type ScenarioContent = Pick<Scenario, 'name' | 'description' | 'body' | '
 
 export interface ScenarioListItem extends Scenario {
   customized: string[]
-  shadows_builtin: boolean // 自建场景与某内置场景同名，内置版本被遮蔽
+  shadows_builtin: boolean // 自建场景与某内置场景的标识符相同，内置版本被遮蔽
 }
 
 export interface ScenarioDetail {

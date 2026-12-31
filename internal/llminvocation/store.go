@@ -515,7 +515,7 @@ type RoleAggregate struct {
 	Aggregate
 }
 
-// AggregateByRole 按调用方角色分组合计筛选结果集的用量（任务详情的「智能体调用情况」），调用多的排前。
+// AggregateByRole 按调用方角色分组合计筛选结果集的用量（任务详情的「分角色用量」），调用多的排前。
 // 无匹配记录时返回空表。各分组的和等于 AggregateAll：同一份筛选、同一批记录。
 func (s *Store) AggregateByRole(ctx context.Context, f ListFilter) ([]RoleAggregate, error) {
 	conds, args := f.where()

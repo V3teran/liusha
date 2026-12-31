@@ -29,8 +29,8 @@ type ScenarioDetail struct {
 	Scenario  scenariostore.Scenario    `json:"scenario"`
 	Defaults  *scenariostore.Content    `json:"defaults"`
 	Overrides map[string]override.State `json:"overrides"`
-	// Shadows 为真表示这个自建场景与某内置场景同名，内置版本被遮蔽。
-	Shadows bool `json:"shadows_builtin"`
+	// ShadowsBuiltin 为真表示这个自建场景与某内置场景的标识符相同，内置版本被遮蔽。
+	ShadowsBuiltin bool `json:"shadows_builtin"`
 }
 
 // liveScenarios 返回未被删除的场景行（内置在前，再按 code 升序）。
@@ -144,7 +144,7 @@ func (s *Store) ScenarioDetails(ctx context.Context) ([]ScenarioDetail, error) {
 			}
 			d.Overrides = ov
 		case !r.IsBuiltin:
-			d.Shadows = seeded
+			d.ShadowsBuiltin = seeded
 		}
 		out = append(out, d)
 	}
@@ -165,7 +165,7 @@ func (s *Store) ScenarioDetail(ctx context.Context, code string) (ScenarioDetail
 	return ScenarioDetail{}, fmt.Errorf("场景 %q %w", code, ErrNotFound)
 }
 
-// CreateScenario 新建自建场景。与内置或已有场景同名返回 scenariostore.ErrConflict。
+// CreateScenario 新建自建场景。场景标识符已被占用时返回 scenariostore.ErrConflict。
 func (s *Store) CreateScenario(ctx context.Context, sc scenariostore.Scenario) (scenariostore.Scenario, error) {
 	sc.IsBuiltin = false
 	if err := scenariostore.ValidateNew(sc); err != nil {

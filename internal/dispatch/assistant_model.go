@@ -95,17 +95,17 @@ func (s *Service) modelNames(ctx context.Context) (map[string]string, error) {
 
 // assistantChoiceView 把一份选择写成给人看的：模型写显示名，那一行已经不在了才退回编号。
 func assistantChoiceView(choice conversation.AssistantChoice, names map[string]string) conversation.AssistantChoiceView {
-	name, ok := names[choice.Model]
+	name, ok := names[choice.ProviderCode]
 	if !ok {
-		name = choice.Model
+		name = choice.ProviderCode
 	}
-	return conversation.AssistantChoiceView{Model: name, ReasoningEffort: choice.ReasoningEffort}
+	return conversation.AssistantChoiceView{ProviderDisplayName: name, ReasoningEffort: choice.ReasoningEffort}
 }
 
 // resolveAssistantChoice 把入口给助手做的选择落定（与 resolveScenarioCode 对场景做的事同一件）：
 // 两头的空白去掉，再核对用得了（见 checkAssistantChoice）。
 func (s *Service) resolveAssistantChoice(ctx context.Context, choice conversation.AssistantChoice) (conversation.AssistantChoice, error) {
-	choice.Model = strings.TrimSpace(choice.Model)
+	choice.ProviderCode = strings.TrimSpace(choice.ProviderCode)
 	choice.ReasoningEffort = strings.TrimSpace(choice.ReasoningEffort)
 	if err := s.checkAssistantChoice(ctx, choice); err != nil {
 		return conversation.AssistantChoice{}, err
@@ -119,7 +119,7 @@ func (s *Service) checkAssistantChoice(ctx context.Context, choice conversation.
 	if !fwllm.ReasoningEffort(choice.ReasoningEffort).Valid() {
 		return fmt.Errorf("%w: 思考深度 %q 不在档位里（低 / 中 / 高 / 最高）", conversation.ErrInvalidChoice, choice.ReasoningEffort)
 	}
-	if choice.Model == "" {
+	if choice.ProviderCode == "" {
 		return nil
 	}
 	if s.Models == nil {
@@ -130,7 +130,7 @@ func (s *Service) checkAssistantChoice(ctx context.Context, choice conversation.
 		return fmt.Errorf("读模型配置: %w", err)
 	}
 	for _, p := range rows {
-		if p.Code != choice.Model {
+		if p.Code != choice.ProviderCode {
 			continue
 		}
 		if !p.HasKey() {
@@ -191,10 +191,10 @@ func (r *RoleRouter) assistantStream(ctx context.Context, choice conversation.As
 
 // assistantProvider 交出这次回答用的成员：会话点了名就是它，否则由助手的模型池选。
 func (r *RoleRouter) assistantProvider(ctx context.Context, choice conversation.AssistantChoice) (fwllm.Provider, error) {
-	if choice.Model == "" {
+	if choice.ProviderCode == "" {
 		return r.Router.For(ctx, fwllm.CallAssistant)
 	}
-	p, err := r.Router.ForMember(ctx, fwllm.CallAssistant, choice.Model)
+	p, err := r.Router.ForMember(ctx, fwllm.CallAssistant, choice.ProviderCode)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errAssistantModelUnavailable, err)
 	}

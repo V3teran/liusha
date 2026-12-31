@@ -73,7 +73,7 @@ func (s *Store) DeleteConversation(ctx context.Context, id string) (Conversation
 				`+conversationCols+`
 			FROM conversation c WHERE c.id = $1 FOR UPDATE OF c`, id).
 			Scan(&active, &deleted.ID, &deleted.Title, &deleted.TaskID, &deleted.CreatedAt, &deleted.UpdatedAt, &deleted.Scenario,
-				&deleted.Model, &deleted.ReasoningEffort)
+				&deleted.ProviderCode, &deleted.ReasoningEffort)
 		if err != nil {
 			return fmt.Errorf("delete conversation %s: %w", id, err)
 		}
@@ -288,7 +288,7 @@ func (s *Store) SetAssistantModel(ctx context.Context, id string, choice Assista
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE conversation
 		SET assistant_model=NULLIF($2,''), assistant_reasoning_effort=NULLIF($3,'')
-		WHERE id=$1`, id, choice.Model, choice.ReasoningEffort)
+		WHERE id=$1`, id, choice.ProviderCode, choice.ReasoningEffort)
 	if err != nil {
 		return false, fmt.Errorf("set conversation %s assistant model: %w", id, err)
 	}
@@ -503,7 +503,7 @@ func (s *Store) LatestMessages(ctx context.Context, conversationID string, befor
 
 func scanConversation(r db.RowScanner, c *Conversation) error {
 	return r.Scan(&c.ID, &c.Title, &c.TaskID, &c.CreatedAt, &c.UpdatedAt, &c.Scenario,
-		&c.Model, &c.ReasoningEffort)
+		&c.ProviderCode, &c.ReasoningEffort)
 }
 
 // scanConversationWithRun 多扫 run_status + run_paused + finding_count + source + pending_approvals

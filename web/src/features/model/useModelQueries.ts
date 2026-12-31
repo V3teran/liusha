@@ -43,7 +43,7 @@ export function useSaveRetrievalModel() {
   })
 }
 
-export function useClearRetrievalModel() {
+export function useClearRetrievalKey() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => clearRetrievalKey(),

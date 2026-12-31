@@ -152,8 +152,8 @@ func Patch(schema Schema, defaults Document, ov Overrides, changes Document) (Ov
 	return out, nil
 }
 
-// Toggle 对集合字段单个元素做勾选（on=true）或取消，返回新的用户层。
-func Toggle(schema Schema, defaults Document, ov Overrides, name string, elem json.RawMessage, on bool) (Overrides, error) {
+// SetMembership 对集合字段单个元素做勾选（on=true）或取消，返回新的用户层。
+func SetMembership(schema Schema, defaults Document, ov Overrides, name string, elem json.RawMessage, on bool) (Overrides, error) {
 	f, ok := schema[name]
 	if !ok || f.Kind != Set {
 		return nil, fmt.Errorf("%w：字段 %q 不是可自定义的集合", ErrInvalid, name)

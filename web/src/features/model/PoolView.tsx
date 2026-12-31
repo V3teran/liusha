@@ -4,7 +4,7 @@ import { errorText } from '@/api/client'
 import type { ProviderConfig, ModelPool, PoolMemberConfig } from '@/api/types'
 import { CALL_ROLES, ROLE_DEFAULT } from '@/api/types'
 import { useProviders, usePools, useSavePool } from './useModelQueries'
-import { addPoolMember, groupByTier, movePoolMember, removePoolMember, sendPoolMemberToBack } from './poolOrder'
+import { addPoolMember, groupByTier, movePoolGroup, removePoolMember, sendPoolMemberToBack } from './poolOrder'
 import { Select } from '@/components/ui/Select'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
@@ -137,8 +137,8 @@ function PoolRow({
   const edit = (apply: (current: PoolMemberConfig[], code: string) => PoolMemberConfig[]) => (code: string) =>
     commit(apply(members, code))
   const removeMember = edit(removePoolMember)
-  const moveUp = edit((current, code) => movePoolMember(current, code, -1))
-  const moveDown = edit((current, code) => movePoolMember(current, code, 1))
+  const moveUp = edit((current, code) => movePoolGroup(current, code, -1))
+  const moveDown = edit((current, code) => movePoolGroup(current, code, 1))
   const sendToBack = edit(sendPoolMemberToBack)
   const addMember = (code: string) => {
     if (code) commit(addPoolMember(members, code))
@@ -262,7 +262,7 @@ function MemberChip({
       {warn && <AlertTriangle className="h-3 w-3 flex-shrink-0 text-status-warning" />}
       <span className="max-w-48 truncate">{label}</span>
       {onMoveUp && (
-        <button type="button" onClick={onMoveUp} aria-label={`把 ${label} 提前一档`} title="提前一档" className={CHIP_ACTION}>
+        <button type="button" onClick={onMoveUp} aria-label={`把 ${label} 所在组提前一档`} title="整组提前一档" className={CHIP_ACTION}>
           <ArrowUp aria-hidden className="h-3 w-3" />
         </button>
       )}
@@ -272,7 +272,7 @@ function MemberChip({
         </button>
       )}
       {onMoveDown && (
-        <button type="button" onClick={onMoveDown} aria-label={`把 ${label} 推后一档`} title="推后一档" className={CHIP_ACTION}>
+        <button type="button" onClick={onMoveDown} aria-label={`把 ${label} 所在组推后一档`} title="整组推后一档" className={CHIP_ACTION}>
           <ArrowDown aria-hidden className="h-3 w-3" />
         </button>
       )}

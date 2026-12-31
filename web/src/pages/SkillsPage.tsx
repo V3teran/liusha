@@ -269,7 +269,7 @@ export function SkillsPage() {
                 <span>{sk.category}</span>
                 <span>{sk.is_builtin ? '内置' : '自建'}</span>
                 {sk.customized.length > 0 && <span>已自定义</span>}
-                {sk.shadows_builtin && <span>遮蔽同名内置</span>}
+                {sk.shadows_builtin && <span>内置标识符冲突</span>}
                 {!sk.enabled && <span className="text-text-secondary">已停用</span>}
               </div>
             }
@@ -295,7 +295,7 @@ export function SkillsPage() {
                     <>
                       {detail?.shadows_builtin && (
                         <p className="text-xs text-status-warning">
-                          这个自建技能与同名内置技能冲突，内置版本被遮蔽、不生效。
+                          此技能与内置技能的标识符相同，当前生效的是自建版本。
                         </p>
                       )}
                       <Field label="名称" aside={status('name')}>

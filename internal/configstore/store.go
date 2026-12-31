@@ -198,10 +198,10 @@ func (s *Store) PatchAgent(ctx context.Context, code string, changes override.Do
 	})
 }
 
-// ToggleAgent 对 agent 的集合字段（function_tools / cli_tools / skills）勾选或取消单个元素。
-func (s *Store) ToggleAgent(ctx context.Context, code, field, elem string, on bool) (agent.Agent, error) {
+// SetAgentMembership 对 agent 的集合字段（function_tools / cli_tools / skills）勾选或取消单个元素。
+func (s *Store) SetAgentMembership(ctx context.Context, code, field, elem string, on bool) (agent.Agent, error) {
 	return s.updateAgent(ctx, code, func(schema override.Schema, def override.Document, cur override.Overrides) (override.Overrides, error) {
-		return override.Toggle(schema, def, cur, field, mustJSON(elem), on)
+		return override.SetMembership(schema, def, cur, field, mustJSON(elem), on)
 	})
 }
 
@@ -272,8 +272,8 @@ type SkillDetail struct {
 	Skill     skillstore.Skill          `json:"skill"`
 	Defaults  *skillstore.Content       `json:"defaults"`
 	Overrides map[string]override.State `json:"overrides"`
-	// Shadows 为真表示这个自建技能与某内置技能同名，内置版本被遮蔽。
-	Shadows bool `json:"shadows_builtin"`
+	// ShadowsBuiltin 为真表示这个自建技能与某内置技能的标识符相同，内置版本被遮蔽。
+	ShadowsBuiltin bool `json:"shadows_builtin"`
 }
 
 // liveSkills 返回未被删除的技能行（按 category、code 升序）。
@@ -352,7 +352,7 @@ func (s *Store) Skill(ctx context.Context, code string) (skillstore.Skill, error
 }
 
 // SkillDetails 返回全部技能及其详情（顺序同 Skills）：内置技能附出厂内容与各字段相对出厂的
-// 状态，自建技能标明是否遮蔽了同名内置技能。
+// 状态，自建技能标明是否遮蔽了相同标识符的内置技能。
 func (s *Store) SkillDetails(ctx context.Context) ([]SkillDetail, error) {
 	recs, err := s.liveSkills(ctx)
 	if err != nil {
@@ -372,7 +372,7 @@ func (s *Store) SkillDetails(ctx context.Context) ([]SkillDetail, error) {
 			}
 			d.Overrides = ov
 		case !r.IsBuiltin:
-			d.Shadows = seeded
+			d.ShadowsBuiltin = seeded
 		}
 		out = append(out, d)
 	}
@@ -393,7 +393,7 @@ func (s *Store) SkillDetail(ctx context.Context, code string) (SkillDetail, erro
 	return SkillDetail{}, fmt.Errorf("技能 %q %w", code, ErrNotFound)
 }
 
-// CreateSkill 新建自建技能。与内置技能或已有技能同名返回 skillstore.ErrConflict。
+// CreateSkill 新建自建技能。技能标识符已被占用时返回 skillstore.ErrConflict。
 func (s *Store) CreateSkill(ctx context.Context, sk skillstore.Skill) (skillstore.Skill, error) {
 	sk.IsBuiltin = false
 	if err := skillstore.ValidateNew(sk); err != nil {

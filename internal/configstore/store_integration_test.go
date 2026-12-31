@@ -78,7 +78,7 @@ func onOff(on, off []string) json.RawMessage {
 }
 
 // 同一 agent 的并发装卸（含首次写入时尚无行的瞬间）不得丢失任何一次修改。
-func TestToggleAgent_ConcurrentWritesAllLand(t *testing.T) {
+func TestSetAgentMembership_ConcurrentWritesAllLand(t *testing.T) {
 	s, ctx := newTestStore(t)
 	planner, _ := builtin.AgentByCode("planner")
 	var targets []string
@@ -96,7 +96,7 @@ func TestToggleAgent_ConcurrentWritesAllLand(t *testing.T) {
 		wg.Add(1)
 		go func(name string) {
 			defer wg.Done()
-			if _, err := s.ToggleAgent(ctx, "planner", "function_tools", name, true); err != nil {
+			if _, err := s.SetAgentMembership(ctx, "planner", "function_tools", name, true); err != nil {
 				errs <- err
 			}
 		}(name)
@@ -364,7 +364,7 @@ func TestSyncBuiltinSkills(t *testing.T) {
 	}
 	s.cache.Invalidate(ctx, keySkills)
 	d, err := s.SkillDetail(ctx, "bac")
-	if err != nil || d.Skill.IsBuiltin || !d.Shadows || d.Skill.Name != "我的 BAC" {
+	if err != nil || d.Skill.IsBuiltin || !d.ShadowsBuiltin || d.Skill.Name != "我的 BAC" {
 		t.Fatalf("自建同 code 应优先并标注遮蔽: %+v %v", d, err)
 	}
 }

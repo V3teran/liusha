@@ -12,7 +12,7 @@ import { controlClass, FIELD_LABEL_CLASS } from '@/components/ui/control'
 import {
   useRetrievalModel,
   useSaveRetrievalModel,
-  useClearRetrievalModel,
+  useClearRetrievalKey,
   useDiagnoseRetrievalModel,
 } from './useModelQueries'
 
@@ -26,7 +26,7 @@ const STEP_LABEL: Record<string, string> = { embedding: '向量', rerank: '重�
 export function RetrievalView() {
   const { data: model, isLoading, isError, error, refetch } = useRetrievalModel()
   const saveMutation = useSaveRetrievalModel()
-  const clearMutation = useClearRetrievalModel()
+  const clearMutation = useClearRetrievalKey()
   const diagnoseMutation = useDiagnoseRetrievalModel()
 
   const [draft, setDraft] = useState({ base_url: '', embedding_model: '', rerank_model: '' })

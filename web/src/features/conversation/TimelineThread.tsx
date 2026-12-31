@@ -11,7 +11,7 @@ import {
   agentActivity,
   authorOf,
   buildThreadRows,
-  filterByAgent,
+  filterThreadRows,
   pairToolResults,
   isSuspended,
   type ThreadView,
@@ -21,7 +21,7 @@ import { anchorSeq, authorLabel, isMessageAnchor, linkCitations } from './citati
 import { useTypewriter } from '@/hooks/useTypewriter'
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard'
 import { AgentCard } from './AgentCard'
-import { AgentFilter } from './AgentFilter'
+import { ThreadFilter } from './ThreadFilter'
 import { RoundSteps } from './RoundSteps'
 import { useExpansion } from './useExpansion'
 import { CommandBlock, OriginalLink, ReplyButton } from './cards/CommandBlock'
@@ -154,7 +154,7 @@ export function TimelineThread({
   }, [agents, activity])
 
   // 只把当前仍在途的轮放到播报区外，历史轮留在原来的位置。两者共用同一份筛选结果。
-  const visible = useMemo(() => filterByAgent(rows, selected, view), [rows, selected, view])
+  const visible = useMemo(() => filterThreadRows(rows, selected, view), [rows, selected, view])
   const settled = useMemo(() => visible.filter((r) => r.kind !== 'round'), [visible])
   const pending = useMemo(() => {
     const cards: PendingCard[] = []
@@ -260,7 +260,7 @@ export function TimelineThread({
     <div className="relative flex min-h-0 flex-1 flex-col">
       {topic && <DiscussionTopic seqs={topic} messages={bySeq} names={names} username={username}
         onClose={() => setTopicSeq(null)} onJump={jumpTo} />}
-      <AgentFilter
+      <ThreadFilter
         view={view}
         onViewChange={setView}
         names={names}

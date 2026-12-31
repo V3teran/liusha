@@ -72,7 +72,7 @@ describe('PoolView（模型池分区）', () => {
     renderView()
     const row = await screen.findByTestId('pool-row-planner')
 
-    await userEvent.click(within(row).getByRole('button', { name: '把 B 提前一档' }))
+    await userEvent.click(within(row).getByRole('button', { name: '把 B 所在组提前一档' }))
     await waitFor(() =>
       expect(mSave).toHaveBeenCalledWith('planner', [
         { provider_code: 'b', tier: 1 },

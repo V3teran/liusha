@@ -525,7 +525,7 @@ func TestAppendSurvivesEndedContextPostgres(t *testing.T) {
 	}
 }
 
-// 按调用方角色分组的工具用量（任务详情的「智能体调用情况」）：调用多的排前，各分组之和等于全量
+// 按调用方角色分组的工具用量（任务详情的「分角色用量」）：调用多的排前，各分组之和等于全量
 // 合计；没有调用时是空表。
 func TestAggregateByTaskRolePostgres(t *testing.T) {
 	ctx := t.Context()

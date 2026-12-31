@@ -159,7 +159,7 @@ func (stubConfigAPI) PatchAgent(ctx context.Context, code string, changes overri
 	panic("meta 桩不该被调到: ConfigAPI")
 }
 
-func (stubConfigAPI) ToggleAgent(ctx context.Context, code, field, elem string, on bool) (agent.Agent, error) {
+func (stubConfigAPI) SetAgentMembership(ctx context.Context, code, field, elem string, on bool) (agent.Agent, error) {
 	panic("meta 桩不该被调到: ConfigAPI")
 }
 
@@ -691,7 +691,7 @@ func (stubSkillAPI) Agents(ctx context.Context) ([]agent.Agent, error) {
 	panic("meta 桩不该被调到: SkillAPI")
 }
 
-func (stubSkillAPI) ToggleAgent(ctx context.Context, code, field, elem string, on bool) (agent.Agent, error) {
+func (stubSkillAPI) SetAgentMembership(ctx context.Context, code, field, elem string, on bool) (agent.Agent, error) {
 	panic("meta 桩不该被调到: SkillAPI")
 }
 
