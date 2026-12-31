@@ -1,31 +1,26 @@
-# 端到端（Playwright）
+# 控制台端到端测试
 
-走系统 Chrome（`channel: 'chrome'`，不下载 Playwright 内核）。用例是「真实后端 + 真实 UI +
-假模型」：`global-setup.ts` 起 `cmd/fakemodel` 与 `liusha serve`（连测试库），完成首装引导并
-按角色配好模型池，再跑用例——与 `internal/systest` 同一套装配口径，只是驱动换成了浏览器。
+用系统 Chrome、真实控制台和后端、回环假模型，验证登录、页面健康和一条任务的时间线。测试会写入数据并替换模型池，**只用独立测试栈，不要连开发库或生产环境**。
 
-## 前置
+## 准备
 
-1. 依赖：`pnpm add -D @playwright/test @axe-core/playwright`（本目录首次运行前）。
-2. 数据库与队列：本地 `make dev-up` 后导出宿主侧连接串（`scripts/dev/env.sh` 拼好）；
-   CI 由 services 起 postgres。
-3. 二进制：`make build` 后设 `E2E_LIUSHA_BIN=../liusha`。未设时用例连已运行的
-   `E2E_BASE_URL` 栈（反复调试单个用例用）。
+- 使用仓库锁定的前端依赖，安装系统 Chrome。首次构建在仓库根执行 `make web-install`，再执行 `make build`。
+- 使用隔离的 PostgreSQL（含 pgvector）和 Redis。通过环境提供 `LIUSHA_POSTGRES_URL`、`LIUSHA_REDIS_URL`、`LIUSHA_SANDBOX_TOKEN`、`LIUSHA_LLM_ENCRYPTION_KEY` 和 `LIUSHA_ADMIN_INITIAL_PASSWORD`。不要把密钥写进 `config.yaml` 或提交到仓库。
+- 默认测试配置只在回环地址监听。确认所用端口空闲，避免复用其他进程。首启由 API 创建管理员，测试直接登录，不调用建号接口。
 
 ## 运行
 
+在 `web/` 目录中执行：
+
 ```bash
-export E2E_LIUSHA_BIN=../liusha E2E_PG_URL='postgres://…'
-npx playwright test            # 全部用例
-npx playwright test core.spec.ts -g '登录'   # 单条
+pnpm exec playwright test --list
+LIUSHA_E2E_BIN=../liusha pnpm exec playwright test
 ```
 
-CI 只跑 Chrome 子集（登录巡检、每页健康、下发到时间线）；视口 × 主题 × 浏览器的完整矩阵
-与弹层逐个验证留给发版前的手动巡检（手册「测试」节）。
+`--list` 只收集用例，不需要预存的登录会话。实际运行时，全局装配把登录信息传给本轮测试进程，测试结束后停止它启动的服务。测试目录 `.playwright/` 和报告不入库。
 
-## 已知边界
+- `LIUSHA_E2E_BIN` 指定待测程序。设置后测试会启动程序和假模型。`LIUSHA_E2E_CONFIG` 默认 `e2e/config.yaml`；`LIUSHA_E2E_ENV_FILE` 只用于显式指定隔离测试环境文件，不自动读取开发环境的 `.env`。相对路径按启动测试的目录解析。
+- 连接已启动的独立测试栈时，不设 `LIUSHA_E2E_BIN`，设置 `LIUSHA_E2E_BASE_URL`（默认 `http://127.0.0.1:8680`），并确保回环假模型可用。已有账号可通过 `LIUSHA_E2E_LOGIN_USER` 和 `LIUSHA_E2E_LOGIN_PASSWORD` 指定。登录密码需提供给测试进程，不能仅写在后端读取的环境文件里。
+- `LIUSHA_E2E_REPO_ROOT` 与 `LIUSHA_E2E_SERVE_CWD` 分别指定构建假模型和启动程序的工作目录，通常不需要改。
 
-- 本目录不进任何 tsconfig 编译范围（`pnpm build` 不查它），vitest 也排除它——
-  两套运行器互不干扰。
-- e2e 的 config.yaml（serve 用）首次提交前需要人工过目：数据库连的是测试库，
-  密钥全部走 `.env`，端口固定 8680（与开发栈错开）。
+夜间工作流运行 Chrome 子集。全路由、深浅主题、视口矩阵、键盘和弹层交互仍需单独验证。
