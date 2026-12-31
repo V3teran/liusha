@@ -1,4 +1,6 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+import { AxeBuilder } from '@axe-core/playwright'
+import { NAV_GROUPS } from '../src/layout/navigation'
 
 // 收集测试时还未运行 globalSetup；只有实际执行用例的 worker 才需要会话。
 let session: { base: string; user: string; password: string; cookie: string }
@@ -16,8 +18,15 @@ async function api(path: string, init?: RequestInit): Promise<Response> {
   })
 }
 
+async function openConsole(page: Page) {
+  await page.context().addCookies([{ name: 'liusha_session', value: session.cookie.replace(/^liusha_session=/, ''), url: session.base }])
+}
+
 test('登录：表单校验、错误提示与成功落到会话列表', async ({ page }) => {
   await page.goto('/login')
+  await expect(page.getByLabel('用户名')).toBeVisible()
+  const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
+  expect(violations.map((v) => v.id)).toEqual([])
   // 空表单给中文校验提示（不发请求）
   await page.getByRole('button', { name: '登录' }).click()
   await expect(page.getByText('请填写用户名和密码')).toBeVisible()
@@ -32,10 +41,14 @@ test('登录：表单校验、错误提示与成功落到会话列表', async ({
   await page.locator('#login-password').fill(session.password)
   await page.getByRole('button', { name: '登录' }).click()
   await expect(page).toHaveURL(/\/conversations/)
+  await page.getByRole('button', { name: `账号 ${session.user}` }).click()
+  await page.getByRole('menuitem', { name: '退出登录' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  expect((await page.request.get('/api/auth/me')).status()).toBe(401)
 })
 
 test('模型改名后从侧栏回到会话，候选和缺省立即同步', async ({ page }) => {
-  await page.context().addCookies([{ name: 'liusha_session', value: session.cookie.replace(/^liusha_session=/, ''), url: session.base }])
+  await openConsole(page)
   await page.goto('/conversations/direct')
   const selector = page.getByRole('combobox', { name: '助手的模型' })
   const original = '端到端假模型·assistant'
@@ -63,7 +76,193 @@ test('模型改名后从侧栏回到会话，候选和缺省立即同步', async
   }
 })
 
-test('每个页面无 pageerror / console.error / 4xx·5xx / 横向溢出，axe 无 WCAG 2 AA 违规', async ({ page }) => {
+test('普通会话：保存思考深度、拒绝非法值、重复保存不多记审计', async ({ page }) => {
+  await openConsole(page)
+  const created = await page.request.post('/api/conversations', { data: { brief: '你好', ask_only: true, scenario: '' } })
+  expect(created.status()).toBe(200)
+  const { conversation_id: id, task_id: task } = await created.json()
+  expect(id).toBeTruthy()
+  expect(task).toBeFalsy()
+  const path = `/api/conversations/${id}`
+  const choice = `${path}/assistant-model`
+  try {
+    await page.goto(`/conversations/direct?conversation=${id}`)
+    const effort = page.getByRole('combobox', { name: '助手的思考深度' })
+    await expect(effort).toHaveValue('')
+    const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith(choice))
+    await effort.selectOption('high')
+    expect((await saved).status()).toBe(200)
+    const update = (value: string) => page.request.put(choice, { data: { assistant_reasoning_effort: value } })
+    expect((await update('high')).status()).toBe(200)
+    expect((await update('invalid')).status()).toBe(400)
+    const detail = await page.request.get(path)
+    expect(await detail.json()).toMatchObject({ assistant_reasoning_effort: 'high' })
+    await page.reload()
+    await expect(effort).toHaveValue('high')
+    const log = await page.request.get('/api/audit?action=conversation.assistant_model_set')
+    const events = (await log.json()).items.filter((item: { target_id: string }) => item.target_id === id)
+    expect(events).toHaveLength(1)
+    expect(events[0].metadata.changes.assistant_reasoning_effort).toEqual({ from: '', to: 'high' })
+    await expect.poll(async () => {
+      const history = await page.request.get(`${path}/messages`)
+      const { messages } = await history.json()
+      return messages.some((m: { role: string; content: string }) => m.role === 'assistant' && m.content === '端到端')
+    }).toBe(true)
+    // 调用记录异步入库；只看这份会话，不借用别的用例留下的行。
+    const scope = `conversation=${id}&role=assistant`
+    await expect.poll(async () => {
+      const calls = await page.request.get(`/api/model-calls?${scope}`)
+      return (await calls.json()).items.length
+    }).toBeGreaterThan(0)
+    await page.goto(`/model-calls?${scope}`)
+    await page.getByLabel(/^查看调用详情 #/).first().click()
+    const call = page.getByRole('dialog', { name: '模型调用详情' })
+    await expect(call).toContainText('返回结果')
+    await expect(call).toContainText('端到端')
+    await page.keyboard.press('Escape')
+    await expect(call).toBeHidden()
+    await expect(page).toHaveURL((url) => url.searchParams.get('conversation') === id && !url.searchParams.has('selected'))
+  } finally {
+    expect((await page.request.delete(path)).status()).toBe(200)
+  }
+  expect((await page.request.get(path)).status()).toBe(404)
+  expect((await page.request.put(choice, { data: {} })).status()).toBe(404)
+})
+
+test('知识库：录入、重复冲突、编辑和删除与详情一致', async ({ page }) => {
+  await openConsole(page)
+  await page.goto('/corpus')
+  await page.getByRole('button', { name: '录入', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '录入知识' })
+  const submit = dialog.getByRole('button', { name: '录入', exact: true })
+  const title = `测试笔记 ${crypto.randomUUID()}`
+  const content = `会议记录：${title}`
+  await expect(submit).toBeDisabled()
+  await dialog.getByLabel('正文').fill(content)
+  await dialog.getByLabel('标题').fill('甲'.repeat(81))
+  await expect(submit).toBeDisabled()
+  await dialog.getByLabel('标题').fill(title)
+  const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/corpus'))
+  await submit.click()
+  const res = await created
+  expect(res.status()).toBe(201)
+  const { id } = await res.json()
+  expect(id).toBeTruthy()
+  const path = `/api/corpus/${id}`
+  const drawer = page.getByRole('dialog', { name: title })
+  try {
+    await expect(drawer).toContainText(content)
+    const duplicate = await page.request.post('/api/corpus', { data: { title, content } })
+    expect(duplicate.status()).toBe(409)
+    expect(await duplicate.json()).toMatchObject({ existing_id: id })
+    await drawer.getByRole('button', { name: '编辑' }).click()
+    await drawer.getByLabel('正文').fill('修订后的记录')
+    await drawer.getByRole('button', { name: '保存' }).click()
+    await expect(drawer.getByRole('button', { name: '编辑' })).toBeVisible()
+    expect((await page.request.patch(path, { data: { unknown: true } })).status()).toBe(400)
+    const detail = await page.request.get(path)
+    expect(await detail.json()).toMatchObject({ entry: { title, content: '修订后的记录' } })
+    await drawer.getByRole('button', { name: '删除' }).click()
+    await page.getByRole('button', { name: '确认删除' }).click()
+    await expect(drawer).toBeHidden()
+    expect((await page.request.get(path)).status()).toBe(404)
+  } finally {
+    if ((await page.request.get(path)).ok()) await page.request.delete(path)
+  }
+})
+
+test('知识库：Markdown 预览不入库，确认后能检索，重复预览标记跳过', async ({ page }) => {
+  await openConsole(page)
+  await page.goto('/corpus')
+  const title = `会议纪要${crypto.randomUUID().replaceAll('-', '')}`
+  const dialog = page.getByRole('dialog', { name: '导入 Markdown' })
+  const preview = async () => {
+    await page.getByRole('button', { name: '导入', exact: true }).click()
+    await dialog.getByLabel('文件').setInputFiles({
+      name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from(`# ${title}\n\n例会时间是周三下午。${title}`),
+    })
+    await dialog.getByRole('button', { name: '预览' }).click()
+    await expect(dialog.getByRole('region', { name: '切分结果' })).toContainText(title)
+  }
+  const matches = async () => {
+    const res = await page.request.get('/api/corpus', { params: { search: title } })
+    expect(res.status()).toBe(200)
+    return (await res.json()).items.filter((item: { title: string }) => item.title === title)
+  }
+  try {
+    await preview()
+    expect(await matches()).toHaveLength(0)
+    await dialog.getByRole('button', { name: '导入 1 条' }).click()
+    await expect(page.getByText(/导入完成：新增 1 条/)).toBeVisible()
+    expect(await matches()).toHaveLength(1)
+    await page.getByRole('tab', { name: '检索测试' }).click()
+    await page.getByLabel('查询', { exact: true }).fill(title)
+    await page.getByRole('button', { name: '检索', exact: true }).click()
+    await expect(page.getByLabel(`查看知识：${title}`)).toBeVisible()
+    await preview()
+    await expect(dialog.getByRole('button', { name: '导入 0 条' })).toBeDisabled()
+    await expect(dialog.getByText('跳过', { exact: true })).toBeVisible()
+  } finally {
+    for (const entry of await matches()) expect((await page.request.delete(`/api/corpus/${entry.id}`)).status()).toBe(204)
+  }
+})
+
+test('服务器日志：读取后可暂停、恢复跟随', async ({ page }) => {
+  await openConsole(page)
+  const loaded = ['/api/logs/processes', '/api/logs'].map((path) =>
+    page.waitForResponse((r) => new URL(r.url()).pathname === path && r.status() === 200),
+  )
+  await page.goto('/logs')
+  await Promise.all(loaded)
+  const live = page.getByRole('button', { name: '实时跟随中', pressed: true })
+  await live.click()
+  await page.getByRole('button', { name: '已暂停', pressed: false }).click()
+  await expect(live).toBeVisible()
+})
+
+test('约束页：列表读取失败可重试，编辑保留开关状态，删除后不再显示', async ({ page }) => {
+  await openConsole(page)
+  const path = '/api/constraints'
+  await page.route(path, (route) => route.fulfill({ status: 503, json: { error: '列表暂不可用' } }))
+  await page.goto('/constraints')
+  await expect(page.getByText('列表暂不可用')).toBeVisible()
+  await page.unroute(path)
+  await page.getByRole('button', { name: '重试' }).click()
+  await page.getByRole('button', { name: '新建' }).click()
+  const body = `记录请使用中文 ${crypto.randomUUID()}`
+  const save = page.getByRole('button', { name: '保存', exact: true })
+  await expect(save).toBeDisabled()
+  await page.getByLabel('新的通用约束').fill(body)
+  const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith(path))
+  await save.click()
+  const res = await created
+  expect(res.status()).toBe(201)
+  const { constraint: { code, id } } = await res.json()
+  expect(id).toBeTruthy()
+  const row = page.getByRole('article', { name: `通用约束 ${code}`, exact: true })
+  const read = async () => {
+    const res = await page.request.get(path)
+    expect(res.status()).toBe(200)
+    return (await res.json()).constraints.find((item: { id: string }) => item.id === id)
+  }
+  try {
+    await row.getByLabel(`停用 ${code}`).click()
+    await expect(row.getByLabel(`启用 ${code}`)).toBeVisible()
+    await row.getByRole('button', { name: '编辑' }).click()
+    await page.getByLabel(`编辑 ${code}`).fill(`${body}。`)
+    await save.click()
+    await expect(row).toContainText(`${body}。`)
+    expect(await read()).toMatchObject({ enabled: false, body: `${body}。` })
+    await row.getByRole('button', { name: '删除' }).click()
+    await page.getByRole('button', { name: '确认删除' }).click()
+    await expect(row).toHaveCount(0)
+    expect(await read()).toBeUndefined()
+  } finally {
+    if (await read()) await page.request.delete(`${path}/${id}`)
+  }
+})
+
+test('各导航页、会话来源和 404：标题、运行错误、横向溢出和 WCAG 2 AA', async ({ page }) => {
   const errors: string[] = []
   const badResponses: string[] = []
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
@@ -74,29 +273,34 @@ test('每个页面无 pageerror / console.error / 4xx·5xx / 横向溢出，axe 
     if (r.status() >= 400) badResponses.push(`${r.status()} ${r.url()}`)
   })
 
-  // 登录后遍历主要页面（登录页自身另测）。
-  await page.context().addCookies([{ name: 'liusha_session', value: session.cookie.replace(/^liusha_session=/, ''), domain: '127.0.0.1', path: '/' }])
-  const routes = ['/', '/tasks', '/findings', '/audit', '/logs', '/overview', '/scenarios', '/settings']
-  for (const route of routes) {
-    await page.goto(route)
-    await expect(page.locator('body')).not.toBeEmpty()
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)
-    if (overflow) errors.push(`横向溢出: ${route}`)
+  await openConsole(page)
+  for (const index of ['/', '/conversations']) {
+    await page.goto(index)
+    await expect(page).toHaveURL(/\/conversations\/direct(?:\?|$)/)
   }
-
-  // axe：抽主要页面跑 WCAG 2 AA（全页面矩阵留给发版前的手动巡检）。
-  const { AxeBuilder } = await import('@axe-core/playwright')
-  await page.goto('/')
-  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
-  const violations = results.violations.map((v) => `${v.id}(${v.impact}): ${v.nodes.length} 处`)
-
+  const routes = [
+    ...NAV_GROUPS.flatMap((group) => group.items),
+    { to: '/conversations/proxy', label: '工作群' },
+    { to: '/missing-ui-route', label: '页面不存在' },
+  ]
+  for (const { to, label } of routes) {
+    await test.step(to, async () => {
+      await page.goto(to)
+      // 加载占位和错误页同样有正文。等目标页面渲染完成再量，不让它们替目标页通过。
+      await expect(page.getByRole('heading', { level: 1, name: label, exact: true })).toBeVisible()
+      await expect(page).toHaveTitle(`${label} · liusha`)
+      const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
+      for (const v of results.violations) errors.push(`${to} ${v.id}(${v.impact}): ${v.nodes.length} 处`)
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)
+      if (overflow) errors.push(`横向溢出: ${to}`)
+    })
+  }
   expect(errors, errors.join('\n')).toEqual([])
   expect(badResponses, badResponses.join('\n')).toEqual([])
-  expect(violations, violations.join('\n')).toEqual([])
 })
 
 test('下发任务到时间线：任务卡出现并推进到完成（真实全链路 + 假模型）', async ({ page }) => {
-  await page.context().addCookies([{ name: 'liusha_session', value: session.cookie.replace(/^liusha_session=/, ''), domain: '127.0.0.1', path: '/' }])
+  await openConsole(page)
 
   // 经 API 下发一批（UI 下发弹层另有交互测试），打开对应会话看时间线。
   const res = await api('/api/tasks', {
@@ -127,10 +331,7 @@ test('下发任务到时间线：任务卡出现并推进到完成（真实全�
   const convID = mine?.conversation_id
   expect(convID).toBeTruthy()
 
-  // 时间线的完成节点在「结果与结局」视图里（缺省视图是「全部」，直接可见）；
-  // 节点文案照 API 契约写「任务完成」，这里断言状态徽章与节点至少出现其一。
+  // 列表状态徽章不能代替时间线上实际落下的完成节点。
   await page.goto(`/conversations/direct?conversation=${convID}`)
-  await expect(
-    page.getByText(/任务完成|已收敛|已完成/).first(),
-  ).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByRole('status').getByText('任务完成', { exact: true })).toBeVisible({ timeout: 60_000 })
 })
