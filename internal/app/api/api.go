@@ -232,7 +232,6 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 		WorkspaceLabels:     taskStore,
 		Credentials:         credAPI,
 		CredentialAudit:     auditStore,
-		TaskStatus:          dispatch.TaskStatusAdapter{Tasks: taskStore},
 		Findings:            findStore,
 		ModelCalls:          invocationStore,
 		AuditReader:         auditStore,

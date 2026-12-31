@@ -55,21 +55,6 @@ var dispatchLog = logx.New("api.dispatch")
 // conversationLog 记助手回答的 best-effort 失败——会话与用户消息已落库，回答缺失不阻断会话创建。
 var conversationLog = logx.New("api.conversation")
 
-// TaskStatusAdapter 把 task store 适配到 httpapi.TaskStatusResolver：
-// 凭证详情里每个会话身份标注归属任务的当前状态。
-type TaskStatusAdapter struct {
-	Tasks *task.Store
-}
-
-// TaskStatus 返回任务状态与存在性（行不存在 = 已级联删除）。
-func (a TaskStatusAdapter) TaskStatus(ctx context.Context, taskID string) (string, bool) {
-	t, err := a.Tasks.GetByID(ctx, taskID)
-	if err != nil {
-		return "", false
-	}
-	return string(t.Status), true
-}
-
 // EventStreamAdapter 把 convstream 订阅适配成 httpapi.EventStream（SSE handler 用）。
 // convstream.Subscription 自带 Events()/Close()，满足 httpapi.EventSubscription。
 type EventStreamAdapter struct{ Rdb *redis.Client }

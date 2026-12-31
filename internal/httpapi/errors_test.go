@@ -110,6 +110,7 @@ func TestRespondErr_CollapsedTo4xxLogsOnceByFinalStatus(t *testing.T) {
 		wantLevel  string
 	}{
 		{"资源不存在", fmt.Errorf("task: %w", pgx.ErrNoRows), http.StatusNotFound, `{"error":"资源不存在"}`, "warn"},
+		{"错误文本不等于查无记录", errors.New("upstream: " + pgx.ErrNoRows.Error()), http.StatusInternalServerError, "", "error"},
 		{"LLM 未配置", fmt.Errorf("x: %w", fwllm.ErrNotConfigured), http.StatusBadRequest, "", "warn"},
 		{"服务故障", errors.New("db down"), http.StatusInternalServerError, `{"error":"db down"}`, "error"},
 	}

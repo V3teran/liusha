@@ -725,12 +725,6 @@ func (stubTaskReader) GetByID(ctx context.Context, id string) (task.Task, error)
 	panic("meta 桩不该被调到: TaskReader")
 }
 
-type stubTaskStatusResolver struct{}
-
-func (stubTaskStatusResolver) TaskStatus(ctx context.Context, taskID string) (string, bool) {
-	panic("meta 桩不该被调到: TaskStatusResolver")
-}
-
 type stubTaskSteeringAPI struct{}
 
 func (stubTaskSteeringAPI) AdjustGoal(ctx context.Context, taskID, goal string) (adjusted bool, err error) {

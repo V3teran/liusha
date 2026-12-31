@@ -40,9 +40,6 @@ type Deps struct {
 	Version string
 	// CredentialAudit 记录凭证写入与删除；测试可留空，生产必配。
 	CredentialAudit CredentialAudit
-	// TaskStatus 把会话身份归属的 task 状态反解给凭证详情视图；nil 时会话行
-	// 不带任务状态。
-	TaskStatus TaskStatusResolver
 	// Findings 为 nil 时 /findings 路由不注册。由 api 组件注入 *finding.Store。
 	// 全局漏洞台账（人工下发 + 代理捕获全量 + triage 处置），漏洞页用。
 	Findings FindingsAPI

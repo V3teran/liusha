@@ -63,27 +63,6 @@ func TestDeleteConversation(t *testing.T) {
 	}
 }
 
-// TaskStatusAdapter：行存在返回状态，行不存在（已级联删除）返回不存在。
-func TestTaskStatusAdapter(t *testing.T) {
-	ctx := t.Context()
-	pool := dbtest.NewPgPool(t)
-	tasks := task.NewStore(pool)
-	a := TaskStatusAdapter{Tasks: tasks}
-
-	tk, err := tasks.Create(ctx, task.NewParams{AssignmentID: dbtest.SeedAssignment(t, pool), Sandbox: "main", Goal: "状态查询"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	status, ok := a.TaskStatus(ctx, tk.ID)
-	if !ok || status != string(task.StatusActive) {
-		t.Fatalf("应返回 active，得 (%q, %v)", status, ok)
-	}
-
-	if status, ok := a.TaskStatus(ctx, "00000000-0000-0000-0000-000000000000"); ok {
-		t.Fatalf("行不存在应返回不存在，得 (%q, true)", status)
-	}
-}
-
 // requirementFailed：要执行的消息没能写入任务时往时间线落提示，文案按失败原因分流——
 // 停止让位（人的先后决定，不是故障）、目标超上限（指引精简）、其余原样交代原因。
 func TestRequirementFailed(t *testing.T) {
