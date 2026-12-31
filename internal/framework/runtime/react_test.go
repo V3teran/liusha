@@ -306,31 +306,26 @@ func TestReActRuntime_RunIsolationAndContinuation(t *testing.T) {
 		"显式 InitialHistory 延续应包含传入的历史")
 }
 
-// 调用方取消了上下文：在途的工具调用被打断，这一轮以「已取消」收场——恰好在取消的那一刻，
-// 不等慢工具做完。
+func slowThenCount(t *testing.T) (ReActRuntime, *ReActConfig, *sequenceTool) {
+	t.Helper()
+	rt := NewReActRuntime()
+	next := &sequenceTool{name: "count", outputs: []string{"done"}}
+	require.NoError(t, rt.RegisterTool(&interruptibleTool{&mockTool{name: "slow", timeout: 2 * time.Second}}))
+	require.NoError(t, rt.RegisterTool(next))
+	cfg := defaultTestConfig()
+	cfg.Objective = "测试取消与超时"
+	cfg.LLMProvider = &mockLLMProvider{responses: []llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "1", Name: "slow"}, {ID: "2", Name: next.Name()}}},
+		{Content: "完成"},
+	}}
+	return rt, cfg, next
+}
+
+// 调用方取消时打断在途调用，不再启动同批的下一个工具。即使是最后一步也不再请求收尾。
 func TestReActRuntime_ContextCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		rt := NewReActRuntime()
-		mockProvider := &mockLLMProvider{
-			responses: []llm.Response{
-				{
-					Content: "思考中...",
-					ToolCalls: []llm.ToolCall{
-						{
-							ID:        "call_1",
-							Name:      "slow_tool",
-							Arguments: json.RawMessage(`{}`),
-						},
-					},
-					FinishReason: "tool_use",
-				},
-			},
-		}
-		// 一个慢工具：一直不返回，直到调用方取消
-		_ = rt.RegisterTool(&interruptibleTool{&mockTool{name: "slow_tool", description: "慢工具"}})
-		config := defaultTestConfig()
-		config.Objective = "测试取消"
-		config.LLMProvider = mockProvider
+		rt, config, next := slowThenCount(t)
+		config.MaxIterations = 1
 		ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // 气泡内的上下文必须诞生于气泡内：t.Context() 的取消发生在气泡外
 
 		type run struct {
@@ -348,10 +343,50 @@ func TestReActRuntime_ContextCancellation(t *testing.T) {
 
 		cancel()
 		got := <-done
-		require.Error(t, got.err)
+		synctest.Wait() // 让任何已派发的工具协程都跑完，再读计数
+		assert.Zero(t, next.calls)
+		assert.Equal(t, 1, config.LLMProvider.(*mockLLMProvider).callIndex)
+		require.ErrorIs(t, got.err, context.Canceled)
+		require.ErrorIs(t, got.result.Error, context.Canceled)
 		assert.Equal(t, ReActStatusCancelled, got.result.Status)
 		assert.Equal(t, 100*time.Millisecond, time.Since(started), "不等慢工具做完")
+		require.Len(t, got.result.Trace, 1)
+		assert.Empty(t, got.result.Trace[0].Observations, "取消不是工具超时或失败")
 	})
+}
+
+func TestReActRuntime_ToolDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		deadline      time.Duration
+		wantCancelled bool
+	}{
+		{"父上下文先到期", time.Second, true},
+		{"工具先超时", 3 * time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), tc.deadline)
+				defer cancel()
+				rt, cfg, next := slowThenCount(t)
+				result, err := rt.Run(ctx, cfg)
+				synctest.Wait()
+				require.NotEmpty(t, result.Trace)
+				if tc.wantCancelled {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+					assert.Equal(t, ReActStatusCancelled, result.Status)
+					assert.Zero(t, next.calls)
+					assert.Empty(t, result.Trace[0].Observations)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, ReActStatusSuccess, result.Status)
+				assert.Equal(t, 1, next.calls)
+				require.Len(t, result.Trace[0].Observations, 2)
+				assert.Contains(t, result.Trace[0].Observations[0], "执行超时（2s）")
+			})
+		})
+	}
 }
 
 // interruptibleTool 等到调用方取消才返回：和真实工具一样尊重上下文。运行时在取消时不等工具

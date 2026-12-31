@@ -102,6 +102,14 @@ func (r *reactRuntime) Run(ctx context.Context, config *ReActConfig) (*ReActResu
 			config.OnIteration(iteration, trace.Status)
 		}
 
+		// 迭代中途也可能被取消，不能等下一轮再看：最后一步会直接进入收尾或挂起。
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			result.Suspension = nil
+			result.Status = ReActStatusCancelled
+			result.Error = ctxErr
+			return result, ctxErr
+		}
+
 		// 4.3 处理错误
 		if err != nil {
 			result.Status = ReActStatusError
