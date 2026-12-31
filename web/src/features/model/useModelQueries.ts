@@ -13,7 +13,8 @@ import {
   diagnoseProvider,
   listProviderModels,
 } from '@/api/models'
-import type { ProviderConfig, RetrievalModelDraft, PoolMemberConfig } from '@/api/types'
+import { ROLE_DEFAULT, type ProviderConfig, type RetrievalModelDraft, type PoolMemberConfig } from '@/api/types'
+import { conversationKeys } from '@/features/conversation/useConversationQueries'
 
 // 模型配置数据层：统一走 React Query（对齐凭证库/流量模块的 useXxxQueries 模式）。
 // providers 缓存由「对话模型」「模型池」两个分区共享，任一写操作 invalidate 后两边同步刷新。
@@ -87,11 +88,12 @@ export function usePools() {
   })
 }
 
-/** 写后失效模型配置全部缓存（providers 变更会影响模型池成员展示）。 */
+/** 模型配置变化还会影响助手选项。重置会取消未完成的首轮查询，避免旧响应重新变成有效缓存。 */
 function useInvalidateModels() {
   const qc = useQueryClient()
   return () => {
     void qc.invalidateQueries({ queryKey: ['models'] })
+    void qc.resetQueries({ queryKey: conversationKeys.assistantModels })
   }
 }
 
@@ -137,6 +139,11 @@ export function useSavePool() {
         return { ...cur, pools }
       })
       return { prev }
+    },
+    onSuccess: (_data, { role }) => {
+      if (role === 'assistant' || role === ROLE_DEFAULT) {
+        void qc.resetQueries({ queryKey: conversationKeys.assistantModels })
+      }
     },
     onError: (_e, _v, ctx) => {
       if (ctx?.prev !== undefined) qc.setQueryData(modelKeys.pools, ctx.prev)

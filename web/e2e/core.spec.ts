@@ -34,6 +34,35 @@ test('登录：表单校验、错误提示与成功落到会话列表', async ({
   await expect(page).toHaveURL(/\/conversations/)
 })
 
+test('模型改名后从侧栏回到会话，候选和缺省立即同步', async ({ page }) => {
+  await page.context().addCookies([{ name: 'liusha_session', value: session.cookie.replace(/^liusha_session=/, ''), url: session.base }])
+  await page.goto('/conversations/direct')
+  const selector = page.getByRole('combobox', { name: '助手的模型' })
+  const original = '端到端假模型·assistant'
+  const renamed = `${original}·已改名`
+  const checkName = async (name: string) => {
+    await expect(selector.locator('option[value="fake-assistant"]')).toHaveText(name)
+    await expect(selector.locator('option[value=""]')).toHaveText(`跟随缺省（${name}）`)
+  }
+  const rename = async (from: string, to: string) => {
+    await page.getByRole('link', { name: '模型', exact: true }).click()
+    const providers = page.getByRole('region', { name: '对话模型' })
+    await providers.getByText(from, { exact: true }).click()
+    await providers.getByPlaceholder('主力模型').fill(to)
+    await providers.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(providers.getByText(to, { exact: true })).toBeVisible()
+  }
+  await checkName(original)
+  await rename(original, renamed)
+  try {
+    // 整页跳转会重建缓存，必须和用户一样在同一页内切换。
+    await page.getByRole('link', { name: '工作群', exact: true }).click()
+    await checkName(renamed)
+  } finally {
+    await rename(renamed, original)
+  }
+})
+
 test('每个页面无 pageerror / console.error / 4xx·5xx / 横向溢出，axe 无 WCAG 2 AA 违规', async ({ page }) => {
   const errors: string[] = []
   const badResponses: string[] = []

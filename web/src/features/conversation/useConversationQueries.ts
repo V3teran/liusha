@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getConversation } from '@/api/conversations'
 
 export const conversationKeys = {
+  assistantModels: ['conversations', 'assistant-models'] as const,
   detail: (id: string) => ['conversations', 'detail', id] as const,
 }
 
