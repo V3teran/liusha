@@ -84,6 +84,9 @@ func (d *Deps) groupNotice(ctx context.Context, conversationID, text string) {
 	if d.Conversations == nil || conversationID == "" {
 		return
 	}
+	// 排队超时正是要留提示的情况，写入和广播不能沿用已经耗尽的时限。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventWriteTimeout)
+	defer cancel()
 	msg, err := d.Conversations.AppendNotice(ctx, conversationID, text)
 	if err != nil {
 		d.Logger.Warn().Err(err).Str("conv", conversationID).Msg("群里的提示落库失败")

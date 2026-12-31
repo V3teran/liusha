@@ -20,6 +20,25 @@ import (
 	"github.com/V3teran/liusha/internal/taskwake"
 )
 
+func TestGroupNoticeAfterEnqueueTimeout(t *testing.T) {
+	ctx := t.Context()
+	convs := conversation.NewStore(dbtest.NewPgPool(t))
+	conv, err := convs.CreateConversation(ctx, "复核超时", "")
+	require.NoError(t, err)
+
+	// 模拟排队耗尽了全部时限，失败通知仍应落库。
+	expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	require.ErrorIs(t, expired.Err(), context.DeadlineExceeded)
+	d := &Deps{Conversations: convs, Logger: zerolog.Nop()}
+	d.groupNotice(expired, conv.ID, "复核没能进行")
+	msgs, err := convs.ListMessages(ctx, conv.ID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	require.Equal(t, "复核没能进行", msgs[0].Content)
+	require.Equal(t, conversation.KindEvent, msgs[0].Kind)
+}
+
 // 退路也排不上回应（回应队列不可用）时，往群里落一条提示：群主看得到「已请监察者复核」的回执，
 // 不能没有交代。
 func TestReviewFallback_NotifiesTheGroupWhenRespondCannotBeQueued(t *testing.T) {
