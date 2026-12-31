@@ -60,19 +60,17 @@ func (s *Service) SetAssistantModel(ctx context.Context, conversationID string, 
 	if err != nil {
 		return conversation.AssistantChoice{}, none, err
 	}
-	before, err := s.Conversations.GetConversation(ctx, conversationID)
-	if err != nil {
-		return conversation.AssistantChoice{}, none, err
-	}
-	if _, err := s.Conversations.SetAssistantModel(ctx, conversationID, choice); err != nil {
-		return conversation.AssistantChoice{}, none, err
-	}
+	// 审计用的显示名也要先读完，不能写完再因读取失败让客户端回滚选择。
 	names, err := s.modelNames(ctx)
 	if err != nil {
 		return conversation.AssistantChoice{}, none, err
 	}
+	before, err := s.Conversations.SetAssistantModel(ctx, conversationID, choice)
+	if err != nil {
+		return conversation.AssistantChoice{}, none, err
+	}
 	return choice, conversation.AssistantChoiceChange{
-		Before: assistantChoiceView(before.AssistantChoice, names),
+		Before: assistantChoiceView(before, names),
 		After:  assistantChoiceView(choice, names),
 	}, nil
 }

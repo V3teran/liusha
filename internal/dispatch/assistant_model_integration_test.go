@@ -22,6 +22,72 @@ import (
 	"github.com/V3teran/liusha/internal/llmtest"
 )
 
+type unavailableModelCatalog struct{ err error }
+
+func (c unavailableModelCatalog) ListProviders(context.Context, bool) ([]llmconfig.Provider, error) {
+	return nil, c.err
+}
+
+func TestAssistantChoiceReadFailureLeavesConversationUnchanged(t *testing.T) {
+	env := newAddressingEnv(t)
+	ctx := t.Context()
+	conv, err := env.convs.CreateConversation(ctx, "", "")
+	require.NoError(t, err)
+	failure := errors.New("读取模型显示名失败")
+	svc := &Service{Conversations: env.convs, Models: unavailableModelCatalog{failure}}
+	_, _, err = svc.SetAssistantModel(ctx, conv.ID, conversation.AssistantChoice{ReasoningEffort: "high"})
+	require.ErrorIs(t, err, failure)
+	got, err := env.convs.GetConversation(ctx, conv.ID)
+	require.NoError(t, err)
+	require.Equal(t, conv.AssistantChoice, got.AssistantChoice, "请求失败时不能已经改变会话选择")
+}
+
+func TestAssistantChoiceConcurrentWrite(t *testing.T) {
+	env := newAddressingEnv(t)
+	ctx := t.Context()
+	svc := &Service{Conversations: env.convs}
+	for _, tc := range []struct{ name, sql string }{
+		{"修改", `UPDATE conversation SET assistant_reasoning_effort='low' WHERE id=$1`},
+		{"删除", `DELETE FROM conversation WHERE id=$1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conv, err := env.convs.CreateConversation(ctx, "", "")
+			require.NoError(t, err)
+			tx, err := env.pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(ctx) }()
+			_, err = tx.Exec(ctx, tc.sql, conv.ID)
+			require.NoError(t, err)
+
+			// 让第二次保存确实等在会话行上，再提交第一次变更。
+			saveCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			done := make(chan struct{})
+			var change conversation.AssistantChoiceChange
+			var saveErr error
+			go func() {
+				defer close(done)
+				_, change, saveErr = svc.SetAssistantModel(saveCtx, conv.ID, conversation.AssistantChoice{ReasoningEffort: "high"})
+			}()
+			require.Eventually(t, func() bool {
+				var waiting bool
+				err := env.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
+					WHERE $1::int = ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting)
+				return err == nil && waiting
+			}, 5*time.Second, 10*time.Millisecond)
+			require.NoError(t, tx.Commit(ctx))
+			<-done
+			if tc.name == "删除" {
+				require.ErrorIs(t, saveErr, pgx.ErrNoRows)
+				return
+			}
+			require.NoError(t, saveErr)
+			require.Equal(t, "low", change.Before.ReasoningEffort)
+			require.Equal(t, "high", change.After.ReasoningEffort)
+		})
+	}
+}
+
 // newModelServer 起一行模型的替身：一律答「好」，密钥按这一行的编号给。
 func newModelServer(t *testing.T, code string) *llmtest.Model {
 	t.Helper()
