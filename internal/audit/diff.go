@@ -16,6 +16,9 @@ type Change struct {
 // nil：内容没变的写入不算发生过的操作，调用方据此不落审计。
 func Diff(before, after any) map[string]Change {
 	b, a := jsonObject(before), jsonObject(after)
+	if a == nil {
+		return nil // 读不到新对象不代表所有字段都被删除
+	}
 	var out map[string]Change
 	for name, av := range a {
 		if bv, ok := b[name]; ok && reflect.DeepEqual(bv, av) {
@@ -25,6 +28,16 @@ func Diff(before, after any) map[string]Change {
 			out = make(map[string]Change, len(a))
 		}
 		out[name] = Change{From: compactValue(b[name]), To: compactValue(av)}
+	}
+	// 清空后被 omitempty 省略的字段只在旧对象里出现。
+	for name, bv := range b {
+		if _, ok := a[name]; ok {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]Change)
+		}
+		out[name] = Change{From: compactValue(bv)}
 	}
 	return out
 }

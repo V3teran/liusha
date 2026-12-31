@@ -78,6 +78,20 @@ func TestDiff_AcceptsMaps(t *testing.T) {
 	}
 }
 
+func TestDiff_RemovedFields(t *testing.T) {
+	type optional struct {
+		Name string `json:"name,omitempty"`
+	}
+	long := strings.Repeat("字", PreviewRunes+1)
+	got := Diff(optional{Name: long}, optional{})
+	if !reflect.DeepEqual(got, map[string]Change{"name": {From: Preview(long), To: nil}}) {
+		t.Fatalf("清空后省略的字段也要留下原值预览，得 %v", got)
+	}
+	if got := Diff(map[string]string{"name": "x"}, make(chan int)); got != nil {
+		t.Fatalf("无法读取写入后的值不能当成所有字段已删除：%v", got)
+	}
+}
+
 // Compact 按 JSON 解开一个值并截短长文本；解不开的原样返回。
 func TestCompact(t *testing.T) {
 	long := strings.Repeat("长", 250)
