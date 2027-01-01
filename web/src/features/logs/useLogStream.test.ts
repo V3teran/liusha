@@ -3,13 +3,20 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MAX_ENTRIES, useLogStream } from './useLogStream'
 import { readLogs } from '@/api/logs'
-import type { LogFilters } from '@/api/types'
+import type { LogFilters, LogReadResponse } from '@/api/types'
 
 vi.mock('@/api/logs', () => ({ readLogs: vi.fn() }))
 const mockedRead = vi.mocked(readLogs)
 
 const FILTERS: LogFilters = { process: '', instance: '', level: '', search: '' }
 const page = () => ({ entries: [], cursors: { api: { file: 'f', offset: 1 } }, reset: [], truncated: [] })
+const row = { file: 'api', service: 'api', offset: 0, level: 'info', time: '', message: '首条', instance: '' }
+
+function deferRead() {
+  let finish!: (response: LogReadResponse) => void
+  mockedRead.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  return finish
+}
 
 describe('useLogStream 轮询', () => {
   beforeEach(() => vi.useFakeTimers())
@@ -30,20 +37,69 @@ describe('useLogStream 轮询', () => {
     expect(mockedRead.mock.calls[1][1]).toEqual(page().cursors)
   })
 
-  it('首次请求未返回时暂停也不重发，暂停下切筛选和手动刷新各冷读一次', async () => {
-    mockedRead.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue(page())
+  it('首读中暂停：等原请求给出快照，不轮询，恢复时从快照游标续读', async () => {
+    const finish = deferRead()
+    mockedRead.mockResolvedValue(page())
+    const { result, rerender } = renderHook((live) => useLogStream(FILTERS, live), { initialProps: true })
+    rerender(false)
+    expect(result.current.loading).toBe(true)
+    await act(async () => finish({ ...page(), entries: [row] }))
+    expect(result.current.loading).toBe(false)
+    expect(result.current.byFile.get('api')).toEqual([row])
+    await act(async () => vi.advanceTimersByTimeAsync(6000))
+    expect(mockedRead).toHaveBeenCalledTimes(1)
+    await act(async () => rerender(true))
+    expect(mockedRead).toHaveBeenCalledTimes(2)
+    expect(mockedRead).toHaveBeenLastCalledWith(FILTERS, page().cursors, MAX_ENTRIES)
+  })
+
+  it('首读未落定就暂停再恢复：不并发重读，落定后才开始计时轮询', async () => {
+    const finish = deferRead()
+    mockedRead.mockResolvedValue(page())
+    const { result, rerender } = renderHook((live) => useLogStream(FILTERS, live), { initialProps: true })
+    rerender(false)
+    rerender(true)
+    await act(async () => vi.advanceTimersByTimeAsync(6000))
+    expect(mockedRead).toHaveBeenCalledTimes(1)
+    await act(async () => finish({ ...page(), entries: [row] }))
+    expect(result.current.appended).toBe(1)
+    await act(async () => vi.advanceTimersByTimeAsync(3000))
+    expect(mockedRead).toHaveBeenCalledTimes(2)
+    expect(mockedRead).toHaveBeenLastCalledWith(FILTERS, page().cursors, MAX_ENTRIES)
+  })
+
+  it('增量中暂停：迟到的增量不改变快照和游标', async () => {
+    mockedRead.mockResolvedValueOnce({ ...page(), entries: [row] })
+    const finish = deferRead()
+    mockedRead.mockResolvedValue(page())
+    const { result, rerender } = renderHook((live) => useLogStream(FILTERS, live), { initialProps: true })
+    await act(async () => vi.advanceTimersByTimeAsync(3000))
+    expect(mockedRead).toHaveBeenCalledTimes(2)
+    rerender(false)
+    await act(async () => finish({ ...page(), reset: ['api'], cursors: {} }))
+    expect(result.current.byFile.get('api')).toEqual([row])
+    expect(result.current.rotated.size).toBe(0)
+    await act(async () => rerender(true))
+    expect(mockedRead).toHaveBeenCalledTimes(3)
+    expect(mockedRead).toHaveBeenLastCalledWith(FILTERS, page().cursors, MAX_ENTRIES)
+  })
+
+  it('暂停下切筛选和手动刷新各冷读一次，先前的首读迟到也不混入', async () => {
+    const finishOld = deferRead()
+    const finishFilter = deferRead()
+    mockedRead.mockResolvedValue({ ...page(), entries: [row] })
     const { result, rerender } = renderHook(({ live, filters }) => useLogStream(filters, live), {
       initialProps: { live: true, filters: FILTERS },
     })
     rerender({ live: false, filters: FILTERS })
-    expect(mockedRead).toHaveBeenCalledTimes(1)
-    expect(result.current.loading).toBe(false)
     rerender({ live: false, filters: { ...FILTERS, level: 'warn' } })
-    await act(async () => vi.advanceTimersByTimeAsync(6000))
-    expect(mockedRead).toHaveBeenCalledTimes(2)
+    await act(async () => finishOld({ ...page(), entries: [row] }))
+    expect(result.current.loading).toBe(true)
+    expect(result.current.byFile.size).toBe(0)
     await act(async () => result.current.refresh())
+    await act(async () => finishFilter({ ...page(), reset: ['api'] }))
     await act(async () => vi.advanceTimersByTimeAsync(6000))
-    expect(mockedRead).toHaveBeenCalledTimes(3)
+    expect(result.current.byFile.get('api')).toEqual([row])
     expect(mockedRead.mock.calls.map((call) => call[1])).toEqual([null, null, null])
   })
 

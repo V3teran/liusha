@@ -94,6 +94,19 @@ describe('LogsPage', () => {
     }
   })
 
+  it('首屏返回前点暂停仍显示加载中，随后显示这次读到的日志', async () => {
+    let finish!: (response: LogReadResponse) => void
+    mockedReadLogs.mockReturnValueOnce(new Promise<LogReadResponse>((resolve) => { finish = resolve }))
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: '实时跟随中' }))
+    expect(screen.getByText('加载中… · 已暂停')).toBeTruthy()
+    expect(screen.queryByText('暂无日志')).toBeNull()
+    await act(async () => finish(makeResponse([makeEntry({ message: '暂停时的首屏' })])))
+    expect(screen.getByText('暂停时的首屏')).toBeTruthy()
+    expect(screen.getByText('共 1 条 · 已暂停')).toBeTruthy()
+    expect(mockedReadLogs).toHaveBeenCalledTimes(1)
+  })
+
   it('冷读渲染日志行（时间/级别/进程·实例/消息/caller）', async () => {
     mockedReadLogs.mockResolvedValue(makeResponse([makeEntry()]))
     renderPage()
@@ -151,7 +164,7 @@ describe('LogsPage', () => {
     expect(await screen.findByText('task_id=t-1 action_id=a-9')).toBeTruthy()
   })
 
-  it('进程筛选变化触发带 process 参数的重取', async () => {
+  it('组件筛选变化触发带 process 参数的重取', async () => {
     const user = userEvent.setup()
     mockedReadLogs.mockResolvedValue(makeResponse([makeEntry()]))
     renderPage()
@@ -160,7 +173,7 @@ describe('LogsPage', () => {
     await waitFor(() => {
       const filters = mockedReadLogs.mock.calls.at(-1)![0] as LogFilters
       expect(filters.process).toBe('proxy')
-      expect(filters.instance).toBe('') // 切进程时实例联动清空
+      expect(filters.instance).toBe('') // 切组件时实例联动清空
     })
   })
 
@@ -193,8 +206,10 @@ describe('LogsPage', () => {
     })
   })
 
-  // 进程选项只列有日志文件的组件：选了必然为空的进程不出现
-  it('进程选项只列出有日志文件的组件', async () => {
+  it('组件选项只列有日志文件的组件，同一组件的多份日志只列一次', async () => {
+    mockedListLogProcesses.mockResolvedValue({
+      processes: [makeProcess(), makeProcess({ name: 'api-2', component: 'api' }), makeProcess({ name: 'proxy' })],
+    })
     mockedReadLogs.mockResolvedValue(makeResponse([makeEntry()]))
     renderPage()
     const select = screen.getByLabelText('按组件筛选')
@@ -204,7 +219,7 @@ describe('LogsPage', () => {
   })
 
   // 旧链接带着已无日志文件的组件：选择框如实显示当前筛选，而不是假装「全部组件」
-  it('URL 中的进程已无日志文件时仍显示为当前筛选', async () => {
+  it('URL 中的组件已无日志文件时仍显示为当前筛选', async () => {
     mockedReadLogs.mockResolvedValue(makeResponse([]))
     renderPage('/logs?process=serve')
     const select = screen.getByLabelText('按组件筛选') as HTMLSelectElement

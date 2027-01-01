@@ -11,7 +11,7 @@ import { errorText } from '@/api/client'
 //
 // 不走 React Query：这是「有状态累积」（游标推进、按文件分桶、轮转重取）而非
 // 「无状态快照」，塞进 RQ 的缓存模型反而拧巴。页面隐藏时跳过轮询（回前台下轮
-// 立即补上），live=false 时完全停拉（静态快照，重开立即补一轮增量）。
+// 立即补上）。暂停只停增量，冷读仍给出快照，重开立即从快照游标续读。
 export const MAX_ENTRIES = 1000
 
 // 首屏每进程只取最新 300 条：打开即用（Live Tail 工具的通用首屏量级），
@@ -50,27 +50,26 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
   const [tick, setTick] = useState(0)
 
   const cursorsRef = useRef<Record<string, LogCursor> | null>(null)
+  const coldRead = useRef<ReturnType<typeof readLogs> | null>(null)
   const previous = useRef({ filters, live, tick })
 
-  // 筛选变化：清空累积回到冷读（filters 身份随 URL params 稳定，只在提交时变化）
+  // 筛选变化或手动刷新才丢弃旧快照和在途冷读，暂停、恢复共用同一次冷读。
   useEffect(() => {
     cursorsRef.current = null
+    coldRead.current = null
     setByFile(new Map())
     setAppended(0)
     setTruncated(new Set())
     setRotated(new Set())
     setError(null)
     setLoading(true)
-  }, [filters])
+  }, [filters, tick])
 
   useEffect(() => {
-    // 仅切换到暂停时保留快照；首次进入、切换筛选和手动刷新仍各读一次。
     const prev = previous.current
     previous.current = { filters, live, tick }
-    if (!live && prev.live && prev.filters === filters && prev.tick === tick) {
-      setLoading(false)
-      return
-    }
+    const pausing = !live && prev.live && prev.filters === filters && prev.tick === tick
+    if (pausing && !coldRead.current) return
     if (!cursorsRef.current) setLoading(true)
     let cancelled = false
 
@@ -78,8 +77,9 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
       try {
         // 冷读（游标空）用首屏限量；增量轮询给满额余量抗突发
         const prevCursors = cursorsRef.current
-        const limit = prevCursors ? MAX_ENTRIES : INITIAL_LIMIT
-        const res = await readLogs(filters, prevCursors, limit)
+        const res = await (prevCursors
+          ? readLogs(filters, prevCursors, MAX_ENTRIES)
+          : (coldRead.current ??= readLogs(filters, null, INITIAL_LIMIT)))
         if (cancelled) return
         cursorsRef.current = res.cursors
         // 空增量也要推进游标，但不重建桶、触发整表排序；轮转后的空文件仍需清桶。
@@ -98,7 +98,10 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
           setError(errorText(err, '加载失败'))
         }
       } finally {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) {
+          coldRead.current = null
+          setLoading(false)
+        }
       }
     }
 
@@ -117,15 +120,7 @@ export function useLogStream(filters: LogFilters, live: boolean): LogStream {
     }
   }, [filters, live, tick])
 
-  const refresh = () => {
-    cursorsRef.current = null
-    setByFile(new Map())
-    setAppended(0)
-    setTruncated(new Set())
-    setRotated(new Set())
-    setLoading(true)
-    setTick((t) => t + 1)
-  }
+  const refresh = () => setTick((t) => t + 1)
 
   return { byFile, appended, truncated, rotated, error, loading, refresh }
 }
