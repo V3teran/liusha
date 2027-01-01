@@ -247,9 +247,16 @@ func configureModel(ctx context.Context, lc *liushaClient, llm llmSetup, logger 
 	}
 	logger.Info().Str("protocol", llm.protocol).Str("base_url", safeURL(baseURL)).Str("model", llm.model).
 		Bool("vision", llm.vision).Msg("✓ 模型已配置")
-	if llm.contextWindow == 0 || llm.maxTokens == 0 {
-		logger.Warn().Msg("上下文窗口或单次最大输出未填（LIUSHA_TSB_LLM_CONTEXT_WINDOW / LIUSHA_TSB_LLM_MAX_TOKENS），" +
-			"按 liusha 的缺省值处理；按模型的真实规格填更准")
+	// 没填的项按 liusha 的缺省处理，各自的后果不同，分开说：上下文窗口估大了会让历史涨过模型的
+	// 窗口、调用被模型拒绝（运行期不会自己下调）；输出上限估大了只是开头被拒几次，运行期会
+	// 自动下调并记住。
+	if llm.contextWindow == 0 {
+		logger.Warn().Msg("上下文窗口未填（LIUSHA_TSB_LLM_CONTEXT_WINDOW），按 liusha 的缺省上限处理：" +
+			"模型的窗口比它小时，历史涨过模型的窗口后调用会被拒绝、任务随之失败——按模型的真实窗口填")
+	}
+	if llm.maxTokens == 0 {
+		logger.Warn().Msg("单次最大输出未填（LIUSHA_TSB_LLM_MAX_TOKENS），按 liusha 的缺省上限处理：" +
+			"模型嫌大时运行期自动下调并记住，按模型的真实规格填可省去开头几次被拒")
 	}
 	return nil
 }

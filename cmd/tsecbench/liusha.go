@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -169,6 +170,29 @@ func (c *liushaClient) usage(ctx context.Context, taskID string) (int, error) {
 func (c *liushaClient) control(ctx context.Context, taskID, action string) error {
 	body := map[string]string{"action": action}
 	return c.req(ctx, http.MethodPost, taskPath(taskID, "/control"), body, nil)
+}
+
+// activeTaskPageSize 是一次列进行中任务的页大小：接口上限 200，而上一轮遗留的任务至多几道
+// 并发题的量，一页取完。
+const activeTaskPageSize = 200
+
+// listActiveTasks 列出进行中的任务编号（暂停中的也在内，它们同样是 active）。
+func (c *liushaClient) listActiveTasks(ctx context.Context) ([]string, error) {
+	var out struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if err := c.req(ctx, http.MethodGet, "/api/tasks?status=active&size="+strconv.Itoa(activeTaskPageSize), nil, &out); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(out.Items))
+	for _, it := range out.Items {
+		if it.ID != "" {
+			ids = append(ids, it.ID)
+		}
+	}
+	return ids, nil
 }
 
 // ===== 模型接入（托管模式自举用；与控制台「模型」页同一组接口）=====

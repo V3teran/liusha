@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -131,6 +132,70 @@ func TestRun_HostedUpdatesProviderAndClearsForeignPools(t *testing.T) {
 	}
 }
 
+// TestRun_HostedStopsLeftoverTasks 验证开场先停掉上一轮遗留的进行中任务，再派发新题：遗留的
+// 任务会被运行恢复器续跑，不停掉就与新任务并存（同一道题两个任务）。
+func TestRun_HostedStopsLeftoverTasks(t *testing.T) {
+	f := newFakeStack(t)
+	f.activeTasks = []string{"old-1", "old-2"}
+	f.challenges = []challenge{{UniqueCode: "web_01", Difficulty: "easy", FlagCount: 1, ContainerStatus: "stopped"}}
+	f.flags["web_01"] = []string{"flag{abc}"}
+	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{abc}")} }
+	f.statusFn = func(int) string { return "completed" }
+
+	if err := run(t.Context(), hostedConfig(t, f), zerolog.Nop()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	_, _, submits, controls, _ := f.snapshot()
+	if len(controls) != 2 || !strings.HasPrefix(controls[0], "old-1:") || !strings.HasPrefix(controls[1], "old-2:") ||
+		!strings.Contains(controls[0], `"stop"`) || !strings.Contains(controls[1], `"stop"`) {
+		t.Fatalf("两个遗留任务都应先被停掉，controls=%v", controls)
+	}
+	if !slices.Equal(submits, []string{"flag{abc}"}) {
+		t.Fatalf("清场后应照常解题，submits=%v", submits)
+	}
+	if q := f.taskListCalls(); !slices.Equal(q, []string{"status=active&size=" + strconv.Itoa(activeTaskPageSize)}) {
+		t.Fatalf("应只按进行中筛一次、取回一页：%v", q)
+	}
+}
+
+// TestRun_HostedToleratesLeftoverStopFailure 验证个别遗留任务停不掉（500）只记日志、照常开跑；
+// 已是终态（409）不算失败。
+func TestRun_HostedToleratesLeftoverStopFailure(t *testing.T) {
+	f := newFakeStack(t)
+	f.activeTasks = []string{"stuck", "done"}
+	f.controlStatus = map[string]int{"stuck": http.StatusInternalServerError, "done": http.StatusConflict}
+	f.challenges = []challenge{{UniqueCode: "web_01", Difficulty: "easy", FlagCount: 1, ContainerStatus: "stopped"}}
+	f.flags["web_01"] = []string{"flag{abc}"}
+	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{abc}")} }
+	f.statusFn = func(int) string { return "completed" }
+
+	if err := run(t.Context(), hostedConfig(t, f), zerolog.Nop()); err != nil {
+		t.Fatalf("个别遗留任务停不掉不应让整场作废：%v", err)
+	}
+	if _, _, submits, _, _ := f.snapshot(); !slices.Equal(submits, []string{"flag{abc}"}) {
+		t.Fatalf("应照常解题，submits=%v", submits)
+	}
+}
+
+// TestRun_HostedFailsWhenLeftoverListFails 验证列不出遗留任务即终止：看不见上一轮留下了什么
+// 就开跑，等于默认它没有遗留。
+func TestRun_HostedFailsWhenLeftoverListFails(t *testing.T) {
+	f := newFakeStack(t)
+	f.taskListStatus = http.StatusInternalServerError
+	f.challenges = []challenge{{UniqueCode: "web_01", FlagCount: 1}}
+
+	err := run(t.Context(), hostedConfig(t, f), zerolog.Nop())
+	if err == nil || !strings.Contains(err.Error(), "清理上一轮遗留的任务") {
+		t.Fatalf("err=%v", err)
+	}
+	if starts, _, _, _, _ := f.snapshot(); len(starts) != 0 {
+		t.Fatalf("没清场不应开始解题，starts=%v", starts)
+	}
+	if diagnoses, saved, _, _ := f.modelCalls(); len(diagnoses) != 0 || len(saved) != 0 {
+		t.Fatalf("没清场不应去配模型：diagnoses=%d saved=%+v", len(diagnoses), saved)
+	}
+}
+
 // TestRun_HostedDiagnoseFailureIsFatal 验证模型服务实测一直不通即终止，并报出失败的原因：
 // 托管沙箱里没有控制台，配置错了只能在这里说清。可重试的失败用尽次数后才放弃。
 func TestRun_HostedDiagnoseFailureIsFatal(t *testing.T) {
@@ -240,6 +305,32 @@ func TestRun_LocalStillPrechecks(t *testing.T) {
 	}
 	if diagnoses, _, _, _ := f.modelCalls(); len(diagnoses) != 0 {
 		t.Fatalf("本地模式不配模型，diagnoses=%+v", diagnoses)
+	}
+}
+
+// TestRun_LocalLeavesOtherTasksAlone 验证本地模式不做开场清场：本机的 liusha 可能同时在跑
+// 别人的任务，只做 VPN 预检、列题、解题。
+func TestRun_LocalLeavesOtherTasksAlone(t *testing.T) {
+	f := newFakeStack(t)
+	f.activeTasks = []string{"someone-elses"}
+	f.challenges = []challenge{{UniqueCode: "web_01", Difficulty: "easy", FlagCount: 1, ContainerStatus: "stopped"}}
+	f.flags["web_01"] = []string{"flag{abc}"}
+	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{abc}")} }
+	f.statusFn = func(int) string { return "completed" }
+	cfg := hostedConfig(t, f)
+	cfg.hosted, cfg.totalBudget, cfg.llm = false, 0, llmSetup{}
+	cfg.probeURL = serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
+	if err := run(t.Context(), cfg, zerolog.Nop()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if q := f.taskListCalls(); len(q) != 0 {
+		t.Fatalf("本地模式不应列别人的任务：%v", q)
+	}
+	if _, _, submits, controls, _ := f.snapshot(); !slices.Equal(submits, []string{"flag{abc}"}) || len(controls) != 0 {
+		t.Fatalf("submits=%v controls=%v", submits, controls)
 	}
 }
 

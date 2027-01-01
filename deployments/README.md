@@ -282,10 +282,11 @@ make single-lite-export     # 导出上传包 liusha-single-lite.tar.gz 并报�
   控制台、代理与 runner 只监听容器内回环；沙盒不声明对外监听段——平台不发布端口，智能体的
   命令说明里因此写明「需目标回连的操作不可达」，回连地址留空不填）与随机密钥（记在
   `/data/.hosted-secrets`，权限 0600，重启沿用）→ 起数据库、Redis、`liusha serve` → 适配器等
-  liusha 就绪、实测模型服务并接好（不通或不支持工具调用即退出并说明是哪一项）→ 列题、逐题解题。
-  到时限不再派发新题，在途的停任务、关靶场，汇总后容器以 0 退出。`liusha serve` 的环境里不带
-  评测凭证与模型密钥（沙盒只按 `LIUSHA_` 前缀清洗命令环境，不带前缀的 `BENCHMARK_TOKEN` 会原样
-  进到智能体执行的命令里）。
+  liusha 就绪、停掉上一轮遗留的进行中任务（适配器崩溃或容器被重启后留下的那些，否则它们会被
+  运行恢复器续跑，与新派发的任务并存）、实测模型服务并接好（不通或不支持工具调用即退出并说明
+  是哪一项）→ 列题、逐题解题。到时限不再派发新题，在途的停任务、关靶场，汇总后容器以 0 退出。
+  `liusha serve` 的环境里不带评测凭证与模型密钥（沙盒只按 `LIUSHA_` 前缀清洗命令环境，不带前缀
+  的 `BENCHMARK_TOKEN` 会原样进到智能体执行的命令里）。
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
@@ -294,7 +295,8 @@ make single-lite-export     # 导出上传包 liusha-single-lite.tar.gz 并报�
 | `LIUSHA_TSB_LLM_API_KEY` | 是 | 模型密钥 |
 | `LIUSHA_TSB_LLM_MODEL` | 是 | 模型名 |
 | `LIUSHA_TSB_LLM_PROTOCOL` | 否 | `openai_chat_completions`（缺省）/ `openai_responses` / `anthropic_messages` |
-| `LIUSHA_TSB_LLM_CONTEXT_WINDOW` / `LIUSHA_TSB_LLM_MAX_TOKENS` | 否 | 建议按模型真实规格填；不填取产品缺省 |
+| `LIUSHA_TSB_LLM_CONTEXT_WINDOW` | 否 | 模型上下文窗口，**按真实规格填**：不填取产品缺省（1M），模型的窗口比它小时历史涨过窗口后调用会被模型拒绝、任务失败 |
+| `LIUSHA_TSB_LLM_MAX_TOKENS` | 否 | 单次最大输出，按真实规格填；不填取产品缺省，模型嫌大时运行期自动下调并记住 |
 | `LIUSHA_TSB_LLM_REASONING_EFFORT` | 否 | `low` / `medium` / `high` / `max` |
 | `LIUSHA_TSB_LLM_CONCURRENCY` | 否 | 账号同时在途请求上限；不填取缺省 4 |
 | `LIUSHA_TSB_LLM_VISION` | 否 | `1` 表示模型支持视觉 |
@@ -307,8 +309,6 @@ make single-lite-export     # 导出上传包 liusha-single-lite.tar.gz 并报�
   - 没有浏览器：需要真实浏览器才能做的题（登录、JS 渲染）只能用 curl 与脚本模拟。
   - 镜像里的命令以 root 运行，理论上能读到同容器其它进程的环境（数据库口令、加密密钥也一样）——
     这是单镜像的固有性质。
-  - 适配器中途异常退出、容器被重启后，上一轮没跑完的任务会被 liusha 的运行恢复器续跑，适配器
-    也按题面重新派发，两批任务并存（同一道题仍只占一个靶场名额）。正常到时限收尾退出不受影响。
   - 平台只写了 8 核 16 G、20 G 存储与 3 GB 上传包，没有写宿主架构与启动方式；这一档按 amd64、镜像
     自带入口实现，体积按 `docker save | gzip` 实测（CI 里有一道 3 GB 门禁）。
   - 第一次提交前先在本地评测跑通（平台也这样要求）：连上靶场 VPN、liusha 跑在本机，

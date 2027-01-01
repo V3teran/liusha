@@ -50,7 +50,7 @@ liusha 是多 agent 协作、基于 LLM 的自动化渗透测试平台（仅限�
 
 ## 仓库地图
 
-- `cmd/liusha`：唯一程序入口（子命令分发、`-env-file` / `-config`；配置文件不指定时取 `LIUSHA_CONFIG`，再取程序所在目录的 `config.yaml`）；子命令可声明自己读配置的范围（`command.view`，目前只有沙盒，见「沙盒镜像」）；`internal/app/<组件>` 是各组件的装配（`Run(ctx, cfg)`），`internal/app.Serve` 按层编排同进程运行。`cmd/e2e` 是开发用的端到端剧本触发器，`cmd/tsecbench` 是 TSecBench 跑分适配器（经 HTTP API 驱动本机的 liusha 逐题解题、提交 flag；`LIUSHA_TSB_MODE=hosted` 时不做 VPN 预检、自举模型接入、到总时限收尾退出，供托管评测用）——两者都是开发工具，不进发布包，不引用本仓的业务包。
+- `cmd/liusha`：唯一程序入口（子命令分发、`-env-file` / `-config`；配置文件不指定时取 `LIUSHA_CONFIG`，再取程序所在目录的 `config.yaml`）；子命令可声明自己读配置的范围（`command.view`，目前只有沙盒，见「沙盒镜像」）；`internal/app/<组件>` 是各组件的装配（`Run(ctx, cfg)`），`internal/app.Serve` 按层编排同进程运行。`cmd/e2e` 是开发用的端到端剧本触发器，`cmd/tsecbench` 是 TSecBench 跑分适配器（经 HTTP API 驱动本机的 liusha 逐题解题、提交 flag；`LIUSHA_TSB_MODE=hosted` 时不做 VPN 预检、先停掉上一轮遗留的进行中任务、自举模型接入、到总时限收尾退出，供托管评测用）——两者都是开发工具，不进发布包，不引用本仓的业务包。
 - `internal/<领域>`：按领域分包（`assignment`、`task`、`agentrun`、`cronschedule`、`dispatch`、`explorationgraph`、`finding`、`credential`、`llmconfig`……）。agent 核心在 `planner` / `executor` / `evaluator` / `monitor` / `coordinator`（运行协调器：装配一轮、裁定结局），四个角色共用的底座在 `agentbase`（系统提示词组装、上下文预算、调优参数），框架层在 `framework`；约束与审批规则（含执行之前的拦截）在 `constraint` / `approval`；runner 的任务收尾、运行恢复器在 `internal/runner`。
 - `db/migrations`：迁移 SQL，经 `migrations.FS` 编进程序，由 `internal/db.Migrator`（golang-migrate 库，`schema_migrations` 表）执行；`0196_baseline` 是压缩后的基线。
 - `internal/builtin`：出厂内容，编译进程序——`agents/<code>.md`（四个 agent 的出厂配置 + 章程）、`skills/<分类>/<code>/SKILL.md`（内置技能）、`scenarios/<code>.md`（内置场景）。各 agent 的输出契约在 `internal/{planner,executor,evaluator}/contract`。

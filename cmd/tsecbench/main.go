@@ -229,6 +229,9 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 	logger.Info().Str("base", cfg.liushaBase).Msg("✓ 已登录 liusha")
 
 	if cfg.hosted {
+		if err := stopLeftoverTasks(ctx, lc, logger); err != nil {
+			return fmt.Errorf("清理上一轮遗留的任务: %w", err)
+		}
 		warnIfNotPlatformGateway(cfg.llm.baseURL, logger)
 		if err := setupModel(ctx, lc, cfg.llm, logger); err != nil {
 			return err
@@ -280,6 +283,28 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 	logger.Info().Msg("等待通关任务的收敛观察收尾")
 	s.watchWG.Wait()
 	printSummary(logger, len(chs), results)
+	return nil
+}
+
+// stopLeftoverTasks 停掉 liusha 里全部进行中的任务。托管镜像里的 liusha 只服务这一场评测，
+// 不会有别人的任务；适配器崩溃或容器被重启之后，上一轮没跑完的任务会被运行恢复器续跑，而
+// 适配器按题面重新派发——同一道题两个任务并存，白烧额度，旧的那个还对着已经重开的靶场。
+// 与 releaseLeftovers 释放遗留靶场是同一件事的两半。
+//
+// 个别任务停不掉只记日志：一次停不掉不该让整场作废。列不出来则直接失败——连上一轮留下了
+// 什么都看不见时继续跑，等于默认它没有遗留。
+func stopLeftoverTasks(ctx context.Context, lc *liushaClient, logger zerolog.Logger) error {
+	ids, err := lc.listActiveTasks(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := lc.control(ctx, id, "stop"); err != nil && !hasStatus(err, http.StatusConflict) {
+			logger.Warn().Err(err).Str("task_id", id).Msg("上一轮遗留的任务停不掉，它可能与新任务并存")
+			continue
+		}
+		logger.Info().Str("task_id", id).Msg("已停掉上一轮遗留的任务")
+	}
 	return nil
 }
 

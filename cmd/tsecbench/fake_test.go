@@ -52,6 +52,11 @@ type fakeStack struct {
 	savedProviders []providerBody
 	setPools       []string
 	clearedPools   []string
+	// 托管模式：开场清场
+	activeTasks     []string       // 列进行中的任务时交回的编号
+	taskListStatus  int            // 非 0 时列任务以该状态码失败
+	taskListQueries []string       // 列任务请求的查询串
+	controlStatus   map[string]int // 任务编号 → 控制指令的应答状态码（未登记 = 成功）
 }
 
 func newFakeStack(t *testing.T) *fakeStack {
@@ -77,6 +82,7 @@ func newFakeStack(t *testing.T) *fakeStack {
 	mux.HandleFunc("POST /openapi/v1/challenges/close", f.handleClose)
 	mux.HandleFunc("POST /api/auth/login", f.handleLogin)
 	mux.HandleFunc("POST /api/tasks", f.handleCreateTask)
+	mux.HandleFunc("GET /api/tasks", f.handleListTasks)
 	mux.HandleFunc("GET /api/tasks/{id}", f.handleStatus)
 	mux.HandleFunc("GET /api/tasks/{id}/usage", f.handleUsage)
 	mux.HandleFunc("GET /api/tasks/{id}/exploration/graph", f.handleGraph)
@@ -256,8 +262,39 @@ func (f *fakeStack) handleControl(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
 	f.controls = append(f.controls, r.PathValue("id")+":"+strings.TrimSpace(string(raw)))
+	status := f.controlStatus[r.PathValue("id")]
 	f.mu.Unlock()
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": "控制指令被拒绝"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// handleListTasks 是 GET /api/tasks：按真实端点的形状交回任务摘要行。
+func (f *fakeStack) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	if !f.requireSession(w, r) {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.taskListQueries = append(f.taskListQueries, r.URL.RawQuery)
+	if f.taskListStatus != 0 {
+		writeJSON(w, f.taskListStatus, map[string]string{"error": "列任务失败"})
+		return
+	}
+	items := make([]map[string]string, 0, len(f.activeTasks))
+	for _, id := range f.activeTasks {
+		items = append(items, map[string]string{"id": id, "status": "active"})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items), "page": 1, "size": activeTaskPageSize})
+}
+
+// taskListCalls 交出列任务请求的查询串。
+func (f *fakeStack) taskListCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.taskListQueries...)
 }
 
 // handleChallenges 是 GET /openapi/v1/challenges：列题（托管模式的整轮流程从它开始）。
