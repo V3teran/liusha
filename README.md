@@ -130,7 +130,7 @@ liusha 用同一个程序提供控制台与 API、流量代理、任务运行器
 以下以 Linux amd64 为例。其他平台请下载对应的压缩包，解压后在程序目录中完成配置。二进制不会自动读取 `.env`。
 
 ```bash
-VERSION=0.23.2  # x-release-please-version
+VERSION=0.23.3  # x-release-please-version
 curl -fLO https://github.com/V3teran/liusha/releases/download/v${VERSION}/liusha_${VERSION}_linux_amd64.tar.gz
 tar -xzf liusha_${VERSION}_linux_amd64.tar.gz && cd liusha_${VERSION}_linux_amd64
 cp .env.example .env && chmod 600 .env   # 填密钥和 LIUSHA_POSTGRES_URL、LIUSHA_REDIS_URL
@@ -147,7 +147,7 @@ macOS 的 Apple 芯片机型选 `darwin_arm64`，Intel 机型选 `darwin_amd64`�
 以下以 Windows amd64 为例。Git for Windows 可以提供所需的 `sh`。
 
 ```powershell
-$VERSION = "0.23.2"  # x-release-please-version
+$VERSION = "0.23.3"  # x-release-please-version
 Invoke-WebRequest -OutFile liusha.zip "https://github.com/V3teran/liusha/releases/download/v$VERSION/liusha_${VERSION}_windows_amd64.zip"
 Expand-Archive liusha.zip .; cd "liusha_${VERSION}_windows_amd64"
 Copy-Item .env.example .env   # 填密钥和 LIUSHA_POSTGRES_URL、LIUSHA_REDIS_URL
@@ -166,7 +166,7 @@ Copy-Item .env.example .env   # 填密钥和 LIUSHA_POSTGRES_URL、LIUSHA_REDIS_
 <summary>构建并启动单镜像</summary>
 
 ```bash
-git clone --branch v0.23.2 https://github.com/V3teran/liusha.git && cd liusha  # x-release-please-version
+git clone --branch v0.23.3 https://github.com/V3teran/liusha.git && cd liusha  # x-release-please-version
 make single-build
 cp .env.example .env    # 填写共用密钥和容器部署必填项
 mkdir -p ~/data/liusha && cp internal/config/config.yaml ~/data/liusha/
@@ -183,7 +183,7 @@ make single-run
 <summary>使用 Docker Compose 启动</summary>
 
 ```bash
-git clone --branch v0.23.2 https://github.com/V3teran/liusha.git && cd liusha  # x-release-please-version
+git clone --branch v0.23.3 https://github.com/V3teran/liusha.git && cd liusha  # x-release-please-version
 cp .env.example .env    # 填写共用密钥和容器部署必填项
 mkdir -p ~/data/liusha && cp internal/config/config.yaml ~/data/liusha/
 docker compose up -d --build
