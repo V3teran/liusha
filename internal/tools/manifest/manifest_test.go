@@ -1,9 +1,19 @@
 package manifest
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
+
+// toolNames 按清单顺序取工具名（Names 会排序，这里要的是原顺序）。
+func toolNames(m *ToolManifest) []string {
+	out := make([]string, 0, len(m.Tools))
+	for _, t := range m.Tools {
+		out = append(out, t.Name)
+	}
+	return out
+}
 
 // TestDefault_IsValid 守住内置清单的合法性：Default() 解析失败会在启动时 panic。
 // 每个工具都须归入已声明的分类（工具页与提示词按分类分组渲染）。
@@ -17,6 +27,60 @@ func TestDefault_IsValid(t *testing.T) {
 		if _, ok := cats[tool.Category]; !ok {
 			t.Errorf("工具 %s 的分类 %q 未在 categories 中声明", tool.Name, tool.Category)
 		}
+	}
+}
+
+// TestDefault_MatchesBuildTag 自证内置清单取的是哪一份：默认构建给全集，带 toolslite 标签的
+// 构建给精简档子集。两套标签下这个用例都成立，不写死哪一边。
+func TestDefault_MatchesBuildTag(t *testing.T) {
+	full, err := Parse(defaultYAML)
+	if err != nil {
+		t.Fatalf("内置工具清单不合法: %v", err)
+	}
+	lite, err := liteSubset(full)
+	if err != nil {
+		t.Fatalf("精简档子集不合法: %v", err)
+	}
+	want := full
+	if liteBuild {
+		want = lite
+	}
+	if got := toolNames(Default()); !slices.Equal(got, toolNames(want)) {
+		t.Fatalf("Default() 与构建标签不符（liteBuild=%v）：得 %v", liteBuild, got)
+	}
+}
+
+// TestLiteSubset 精简档子集只去掉未标记的工具：相对顺序与分类元数据都不变，名字都是全集里的。
+func TestLiteSubset(t *testing.T) {
+	full := &ToolManifest{
+		Categories: []Category{{Code: "recon", Name: "侦察", Order: 1}},
+		Tools: []Tool{
+			{Name: "nmap", Category: "recon", Lite: true},
+			{Name: "ghidra", Category: "reverse"},
+			{Name: "curl", Category: "utility", Lite: true},
+		},
+	}
+	lite, err := liteSubset(full)
+	if err != nil {
+		t.Fatalf("取精简档子集: %v", err)
+	}
+	if got, want := toolNames(lite), []string{"nmap", "curl"}; !slices.Equal(got, want) {
+		t.Fatalf("精简档期望 %v，得 %v", want, got)
+	}
+	if !slices.Equal(lite.Categories, full.Categories) {
+		t.Fatalf("分类元数据应整份保留，得 %v", lite.Categories)
+	}
+	if !slices.Equal(toolNames(full), []string{"nmap", "ghidra", "curl"}) {
+		t.Fatal("取子集不应改原实例")
+	}
+}
+
+// TestLiteSubset_RejectsUnmarked 没有任何工具带 lite 标记即清单错误：精简档的沙盒会探测不到
+// 任何工具，智能体一个 CLI 都用不了。
+func TestLiteSubset_RejectsUnmarked(t *testing.T) {
+	_, err := liteSubset(&ToolManifest{Tools: []Tool{{Name: "ghidra", Category: "reverse"}}})
+	if err == nil || !strings.Contains(err.Error(), "lite") {
+		t.Fatalf("期望清单错误，得 %v", err)
 	}
 }
 
