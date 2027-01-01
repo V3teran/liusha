@@ -45,6 +45,7 @@ export function WorkItemPicker({ taskId, selected, onToggle, onDone }: Props) {
         <Search aria-hidden className="h-4 w-4 flex-shrink-0 text-text-tertiary" />
         <input
           id={searchId}
+          autoFocus
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           placeholder="搜索这个任务的工作项…"

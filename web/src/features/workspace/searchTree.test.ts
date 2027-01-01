@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { WorkspaceEntry } from '@/api/workspaces'
-import { searchTree } from './searchTree'
+import { hasAncestor, searchTree } from './searchTree'
 
 const e = (path: string, label?: string): WorkspaceEntry => ({
   path,
@@ -21,6 +21,14 @@ const TREE = [
 ]
 
 describe('searchTree', () => {
+  it('折起目录只隐藏后代，不隐藏自身和同前缀的兄弟目录', () => {
+    const dirs = new Set(['a/t1/', 'b/'])
+    expect(hasAncestor('a/t1/', dirs)).toBe(false)
+    expect(hasAncestor('a/t1/out/file', dirs)).toBe(true)
+    expect(hasAncestor('a/t10/file', dirs)).toBe(false)
+    expect(hasAncestor('b/out/', dirs)).toBe(true)
+  })
+
   it('按显示名命中任务目录时，保留它的全部内容与祖先目录', () => {
     expect(searchTree(TREE, '商城').map((x) => x.path)).toEqual(['a1/', 'a1/t1/', 'a1/t1/out/', 'a1/t1/out/report.md'])
   })

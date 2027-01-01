@@ -134,7 +134,7 @@ func TestSetUndoClearsOverride(t *testing.T) {
 // 「全部」状态下取消某项：按全集展开再减去，以后新增的项仍自动生效。
 func TestWildcardOffOneKeepsAllOthers(t *testing.T) {
 	sc, def := schemaFor(), defaultsFor(`["*"]`)
-	ov, err := Toggle(sc, def, nil, "tools", raw(`"b"`), false)
+	ov, err := SetMembership(sc, def, nil, "tools", raw(`"b"`), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,10 @@ func TestWildcardOffOneKeepsAllOthers(t *testing.T) {
 	if got := list(t, Apply(sc, def, ov)["tools"]); !slices.Contains(got, "e") {
 		t.Fatalf("全集新增的 e 应自动生效: %v", got)
 	}
-	ov, _ = Toggle(sc, def, ov, "tools", raw(`"b"`), true)
+	ov, err = SetMembership(sc, def, ov, "tools", raw(`"b"`), true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := ov["tools"]; ok {
 		t.Fatal("勾回后应回到跟随出厂")
 	}

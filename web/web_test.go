@@ -1,21 +1,20 @@
 package web
 
 import (
+	"bytes"
 	"io/fs"
 	"testing"
 )
 
-// 未带 webdist 标签时嵌的是占位页：Embedded=false，Assets 返回可读的占位内容。
-func TestPlaceholderAssets(t *testing.T) {
-	if Embedded {
-		t.Fatal("不带 webdist 构建时 Embedded 应为 false")
-	}
-	assets := Assets()
-	b, err := fs.ReadFile(assets, "index.html")
+func TestAssetsMatchBuild(t *testing.T) {
+	b, err := fs.ReadFile(Assets(), "index.html")
 	if err != nil {
-		t.Fatalf("占位页应可读: %v", err)
+		t.Fatal(err)
 	}
 	if len(b) == 0 {
-		t.Fatal("占位页不应为空")
+		t.Fatal("首页不应为空")
+	}
+	if hasApp := bytes.Contains(b, []byte(`id="root"`)); hasApp != Embedded {
+		t.Fatalf("首页包含控制台根节点：%t，Embedded：%t", hasApp, Embedded)
 	}
 }

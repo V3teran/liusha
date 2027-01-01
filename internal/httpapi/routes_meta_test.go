@@ -22,7 +22,6 @@ func fullDeps() Deps {
 		AuthAudit:             stubAuthAudit{},
 		OpAudit:               stubOpAudit{},
 		CredentialAudit:       stubCredentialAudit{},
-		TaskStatus:            stubTaskStatusResolver{},
 		Credentials:           stubCredentialsAPI{},
 		Findings:              stubFindingsAPI{},
 		Workspaces:            emptyWorkspace{},

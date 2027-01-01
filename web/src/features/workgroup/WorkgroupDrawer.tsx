@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react'
+import { useId, useMemo, useRef } from 'react'
 import { laneAuthor, useConversationStore } from '@/stores/conversation'
 import * as Dialog from '@radix-ui/react-dialog'
 import { AtSign, ChevronRight, ListFilter, Megaphone, UserRound, Users } from 'lucide-react'
@@ -37,6 +37,7 @@ export function WorkgroupButtons({ hasTask, group, onOpen }: GroupProps) {
 // 固定在消息区上方的一行：有公告才占位，露第一条，分了几条跟着说明——其余的在抽屉里读。它在滚动区
 // 之外，读历史时不会滚走，更新也不动阅读位置。
 export function AnnouncementBar({ group, onOpen }: Omit<GroupProps, 'hasTask'>) {
+  const summaryId = useId()
   const entry = group?.announcement
   if (!entry || entry.deleted) return null
   const items = announcementItems(entry.content)
@@ -45,12 +46,13 @@ export function AnnouncementBar({ group, onOpen }: Omit<GroupProps, 'hasTask'>) 
       type="button"
       className="flex w-full shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-left text-sm hover:bg-surface-2"
       aria-label="展开群公告"
+      aria-describedby={summaryId}
       onClick={() => onOpen('announcement')}
     >
       <Megaphone aria-hidden className="h-4 w-4 shrink-0 text-text-secondary" />
-      <span className="min-w-0 flex-1 truncate">
-        {items[0]}
-        {items.length > 1 && <span className="ml-2 text-xs text-text-secondary">等 {items.length} 条</span>}
+      <span id={summaryId} className="flex min-w-0 flex-1 items-center gap-2">
+        <span className="truncate">{items[0]}</span>
+        {items.length > 1 && <span className="shrink-0 text-xs text-text-secondary">等 {items.length} 条</span>}
       </span>
       <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-text-secondary" />
     </button>

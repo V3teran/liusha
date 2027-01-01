@@ -46,6 +46,20 @@ describe('审批的桌面通知', () => {
     localStorage.removeItem('liusha.approval-notifications')
   })
 
+  it('浏览器禁止存储时默认关闭，手动开关仍在本窗口生效', async () => {
+    vi.resetModules()
+    const { useApprovalNotificationSetting } = await import('./useApprovalNotifications')
+    const blocked = () => { throw new DOMException('denied', 'SecurityError') }
+    vi.spyOn(localStorage, 'getItem').mockImplementation(blocked)
+    vi.spyOn(localStorage, 'setItem').mockImplementation(blocked)
+    const { result } = renderHook(() => useApprovalNotificationSetting())
+    expect(result.current.enabled).toBe(false)
+    await act(async () => { await result.current.set(true) })
+    expect(result.current.enabled).toBe(true)
+    await act(async () => { await result.current.set(false) })
+    expect(result.current.enabled).toBe(false)
+  })
+
   it('待批准数在标签页退到后台时照常轮询：桌面通知正是在后台才用得上（查询库缺省后台不轮询）', async () => {
     const { qc, wrapper } = setup()
     const { result } = renderHook(() => usePendingApprovalCount(), { wrapper })

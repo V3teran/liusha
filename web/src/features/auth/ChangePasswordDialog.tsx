@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
 import { Check } from 'lucide-react'
-import { loginPath } from '@/lib/loginRedirect'
 import * as Dialog from '@radix-ui/react-dialog'
 import { changePassword } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
@@ -30,8 +28,6 @@ interface ChangePasswordDialogProps {
 }
 
 export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialogProps) {
-  const navigate = useNavigate()
-  const location = useLocation()
   const clear = useAuthStore((s) => s.clear)
 
   const [current, setCurrent] = useState('')
@@ -39,6 +35,7 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
   const [confirm, setConfirm] = useState('')
   const [reveal, setReveal] = useState(false)
   const [error, setError] = useState('')
+  const [invalid, setInvalid] = useState('')
   const [success, setSuccess] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -49,6 +46,7 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
       setNext('')
       setConfirm('')
       setReveal(false)
+      setInvalid('')
       setError('')
       setSuccess(false)
       setBusy(false)
@@ -58,37 +56,26 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
   function submit(e: React.FormEvent) {
     e.preventDefault()
     if (busy || success) return
-    setError('')
+    const report = (field: 'current' | 'next' | 'confirm', message: string) => {
+      setInvalid(field)
+      setError(message)
+      e.currentTarget.querySelector<HTMLInputElement>(`#pwd-${field}`)?.focus()
+    }
     if (!current || !next || !confirm) {
-      setError('请填写全部字段')
-      return
+      return report(!current ? 'current' : !next ? 'next' : 'confirm', '请填写全部字段')
     }
-    // 长度按字节计，与后端 bcrypt 口径一致（上限 72 字节）。
-    if (byteLength(next) < 8) {
-      setError('新密码至少 8 位')
-      return
-    }
-    if (byteLength(next) > 72) {
-      setError('新密码至多 72 字节')
-      return
-    }
-    if (next === current) {
-      setError('新密码不能与当前密码相同')
-      return
-    }
-    if (next !== confirm) {
-      setError('两次输入的新密码不一致')
-      return
-    }
+    if (byteLength(next) < 8) return report('next', '新密码至少 8 字节')
+    if (byteLength(next) > 72) return report('next', '新密码至多 72 字节')
+    if (next === current) return report('next', '新密码不能与当前密码相同')
+    if (next !== confirm) return report('confirm', '两次输入的新密码不一致')
+    setError('')
+    setInvalid('')
     setBusy(true)
     changePassword(current, next)
       .then(() => {
         setSuccess(true)
         // 全部会话已被服务端吊销：短暂展示结果后回登录页重新认证，认证后回到当前页面。
-        window.setTimeout(() => {
-          clear()
-          navigate(loginPath(location.pathname + location.search), { replace: true })
-        }, 1500)
+        window.setTimeout(clear, 1500)
       })
       .catch((err: Error) => setError(errorText(err, '修改密码失败')))
       .finally(() => setBusy(false))
@@ -99,13 +86,13 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="app-overlay" />
-        <Dialog.Content className="tac-modal fixed inset-0 m-auto h-fit w-[440px] max-w-[calc(100vw-32px)] rounded-xl border border-border bg-surface shadow-lg outline-none" onOpenAutoFocus={focusFirstField} onCloseAutoFocus={returnFocus}>
+        <Dialog.Content aria-describedby={undefined} className="tac-modal centered-dialog w-[440px] rounded-xl border border-border bg-surface shadow-lg outline-none" onOpenAutoFocus={focusFirstField} onCloseAutoFocus={returnFocus}>
           <div className="flex items-center justify-between border-b border-border px-5 py-3">
             <Dialog.Title className="text-base font-semibold text-text">修改密码</Dialog.Title>
             <DialogClose />
           </div>
 
-          <form className="flex flex-col" onSubmit={submit}>
+          <form className="flex flex-col" noValidate onSubmit={submit} onChange={() => { setInvalid(''); setError('') }}>
             <div className="flex flex-col gap-4 px-5 py-4">
               {(
                 [
@@ -126,7 +113,10 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
                       autoComplete={autoComplete}
                       value={value}
                       onChange={(e) => setValue(e.target.value)}
-                      placeholder={id === 'next' ? '至少 8 位' : undefined}
+                      required
+                      aria-invalid={invalid === id || undefined}
+                      aria-describedby={invalid === id ? 'password-error' : undefined}
+                      placeholder={id === 'next' ? '8–72 字节' : undefined}
                     />
                     {id === 'next' && <RevealToggle revealed={reveal} onToggle={() => setReveal((v) => !v)} noun="密码" />}
                   </div>
@@ -134,7 +124,7 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
               ))}
 
               {error && (
-                <InlineError>{error}</InlineError>
+                <InlineError id="password-error">{error}</InlineError>
               )}
               {success && (
                 <div className="flex items-center gap-1.5 text-xs text-status-success">

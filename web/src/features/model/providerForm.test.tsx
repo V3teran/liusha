@@ -175,12 +175,33 @@ describe('协议与 Base URL（只认协议规则，不认具体服务）', () =
     return <ProviderFormBody draft={d} patch={(p) => setD((cur) => ({ ...cur, ...p }))} isNew />
   }
 
+  it('协议组只有一个 Tab 停靠点，方向键循环选择并同步焦点与鉴权方式', async () => {
+    const user = userEvent.setup()
+    render(<Harness initial={blankProvider()} />)
+    const first = screen.getByRole('radio', { name: 'OpenAI Chat Completions' })
+    const last = screen.getByRole('radio', { name: 'Anthropic Messages' })
+    await user.tab()
+    expect(first).toHaveFocus()
+    expect(first).not.toBeChecked()
+    await user.keyboard('{ArrowLeft}')
+    expect(last).toHaveFocus()
+    expect(last).toBeChecked()
+    expect(screen.getByLabelText('鉴权方式')).toHaveValue('x-api-key')
+    await user.keyboard('{ArrowDown}')
+    expect(first).toBeChecked()
+    expect(screen.getByLabelText('鉴权方式')).toHaveValue('bearer')
+    await user.tab()
+    expect(screen.getByLabelText('显示名称')).toHaveFocus()
+    await user.tab({ shift: true })
+    expect(first).toHaveFocus()
+  })
+
   it('新建时先选协议：未选只展示协议，选定后展开其余字段并取该协议的标准鉴权方式', async () => {
     const user = userEvent.setup()
     render(<Harness initial={{ ...blankProvider(), api_key: 'k' }} />)
     expect(screen.queryByText('Base URL')).toBeNull()
     await user.click(screen.getByRole('radio', { name: /Anthropic/ }))
-    expect(screen.getByRole('radio', { name: /Anthropic/ }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('radio', { name: /Anthropic/ })).toBeChecked()
     expect((screen.getByLabelText(/鉴权方式/) as HTMLSelectElement).value).toBe('x-api-key')
     await user.click(screen.getByRole('radio', { name: 'OpenAI Chat Completions' }))
     expect((screen.getByLabelText(/鉴权方式/) as HTMLSelectElement).value).toBe('bearer')

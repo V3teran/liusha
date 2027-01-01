@@ -83,8 +83,9 @@ describe('useFindingQueries 发现台账数据层', () => {
     expect(mockDetail).not.toHaveBeenCalled()
     expect(empty.current.fetchStatus).toBe('idle')
 
+    mockDetail.mockResolvedValueOnce(FINDING)
     rerenderEmpty({ id: 'f-1' })
-    mockDetail.mockResolvedValue(FINDING)
-    await waitFor(() => expect(mockDetail).toHaveBeenCalledWith('f-1'))
+    await waitFor(() => expect(empty.current.data).toEqual(FINDING))
+    expect(mockDetail).toHaveBeenCalledWith('f-1')
   })
 })

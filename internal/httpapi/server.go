@@ -38,12 +38,8 @@ type Deps struct {
 	// Version 是程序版本（构建时注入，liusha version 打印的就是它），控制台侧栏经 GET /version 取它显示。
 	// 由 api 组件从入口接过来注入；不依赖任何存储，路由总是注册。
 	Version string
-	// CredentialAudit 是凭证库审计出口（*audit.Store 满足）；nil 时变更/明文读取
-	// 不落审计（单测），生产必配——凭证库是敏感操作面。
+	// CredentialAudit 记录凭证写入与删除；测试可留空，生产必配。
 	CredentialAudit CredentialAudit
-	// TaskStatus 把会话身份归属的 task 状态反解给凭证详情视图；nil 时会话行
-	// 不带任务状态。
-	TaskStatus TaskStatusResolver
 	// Findings 为 nil 时 /findings 路由不注册。由 api 组件注入 *finding.Store。
 	// 全局漏洞台账（人工下发 + 代理捕获全量 + triage 处置），漏洞页用。
 	Findings FindingsAPI
@@ -111,7 +107,7 @@ type Deps struct {
 	KeyDecrypter KeyDecrypter
 	// Models 为 nil 时模型配置路由（/models 系列）不注册。
 	// 由 api 组件注入 *llmstore.Store（自动满足 ModelAPI 窄接口）。
-	// provider CRUD + 能力路由；写经其失效广播，各进程下次 For(complexity) 读到最新。
+	// 管理模型接入和模型池；写入后广播缓存失效，调用按角色选模型。
 	Models ModelAPI
 	// KeyEncrypter 为 nil 时 provider 保存路由（POST/PUT /models/providers*）不注册——
 	// 前端直填的明文 API Key 必须先加密才能落库，缺加密器就不该开这条写路径（fail-closed）。

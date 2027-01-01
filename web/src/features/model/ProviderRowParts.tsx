@@ -7,11 +7,13 @@ import { TYPE_LABEL } from './providerForm'
 export function RowHeader({
   p,
   expanded,
+  disabled,
   onToggle,
   className,
 }: {
   p: ProviderConfig
   expanded: boolean
+  disabled?: boolean
   onToggle: () => void
   className?: string
 }) {
@@ -19,6 +21,7 @@ export function RowHeader({
     <button
       type="button"
       onClick={onToggle}
+      disabled={disabled}
       aria-expanded={expanded}
       className={cn(
         'flex min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2',

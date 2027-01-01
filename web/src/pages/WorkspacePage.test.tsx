@@ -11,7 +11,8 @@ vi.mock('@uiw/react-codemirror', () => ({
     />
   ),
 }))
-import { fireEvent } from '@testing-library/react'
+import { act, fireEvent } from '@testing-library/react'
+import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { WorkspacePage } from './WorkspacePage'
 import {
@@ -47,13 +48,18 @@ function makeEntry(path: string, isDir = false) {
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const router = createMemoryRouter([
+    { path: '/', element: <WorkspacePage /> },
+    { path: '/other', element: <div>其他页面</div> },
+  ])
+  render(
     <QueryClientProvider client={qc}>
-      <WorkspacePage />
+      <RouterProvider router={router} />
       <ConfirmHost />
       <Toaster />
     </QueryClientProvider>,
   )
+  return router
 }
 
 describe('WorkspacePage', () => {
@@ -87,11 +93,11 @@ describe('WorkspacePage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(await screen.findByText('poc.py'))
+    await user.click(await screen.findByRole('button', { name: 'poc.py' }))
     const box = await screen.findByDisplayValue('old')
     // 编辑器内容注入用 fireEvent.change（确定性单事件），点击类交互仍走 userEvent
     fireEvent.change(box, { target: { value: 'new' } })
-    fireEvent.click(screen.getByText('保存'))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(mockedPut).toHaveBeenCalledTimes(1))
     const args = mockedPut.mock.calls[0]
     expect(args[0]).toBe('task-abc/work/poc.py')
@@ -108,9 +114,9 @@ describe('WorkspacePage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(await screen.findByText('poc.py'))
+    await user.click(await screen.findByRole('button', { name: 'poc.py' }))
     fireEvent.change(await screen.findByDisplayValue('old'), { target: { value: 'edited' } })
-    fireEvent.click(screen.getByText('保存'))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
     expect(await screen.findByText(/保存失败.*403 forbidden/)).toBeInTheDocument()
     expect(screen.getByDisplayValue('edited')).toBeInTheDocument()
   })
@@ -127,7 +133,7 @@ describe('WorkspacePage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(await screen.findByText('poc.py'))
+    await user.click(await screen.findByRole('button', { name: 'poc.py' }))
     expect(await screen.findByText(/502 bad gateway/)).toBeInTheDocument()
     expect(screen.queryByLabelText('文件内容编辑器')).toBeNull()
     expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
@@ -145,10 +151,10 @@ describe('WorkspacePage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(await screen.findByText('big.log'))
+    await user.click(await screen.findByRole('button', { name: 'big.log' }))
     const box = await screen.findByLabelText('文件内容预览（只读）')
     expect(box).toHaveAttribute('readonly')
-    expect(screen.queryByText('保存')).toBeNull()
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
   })
 
   it('搜索过滤树（命中 + 祖先链），无匹配显示占位', async () => {
@@ -161,11 +167,11 @@ describe('WorkspacePage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await screen.findByText('poc.py')
+    await screen.findByRole('button', { name: 'poc.py' })
     await user.type(screen.getByLabelText('搜索工作区'), 'xyz')
-    expect(screen.getByText('task-xyz')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'task-xyz' })).toBeTruthy()
     // 命中 + 祖先链之外整体滤掉（无匹配占位仅在结果为空时出现，此处有结果）
-    await waitFor(() => expect(screen.queryByText('poc.py')).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'poc.py' })).toBeNull())
   })
 
   it('批次 / 任务目录显示接口给的名字，搜索也能按名字命中（看到该任务的文件）', async () => {
@@ -179,10 +185,10 @@ describe('WorkspacePage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    expect(await screen.findByText('测试商城 shop.local')).toBeTruthy()
+    expect(await screen.findByRole('button', { name: '测试商城 shop.local' })).toBeTruthy()
     await user.type(screen.getByLabelText('搜索工作区'), '商城')
-    expect(screen.getByText('report.md')).toBeTruthy()
-    await waitFor(() => expect(screen.queryByText('notes.txt')).toBeNull())
+    expect(screen.getByRole('button', { name: 'report.md' })).toBeTruthy()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'notes.txt' })).toBeNull())
   })
 
   it('新建文件走独占创建、根相对路径（点按钮展开输入，确认提交）', async () => {
@@ -193,14 +199,63 @@ describe('WorkspacePage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(await screen.findByLabelText('新建文件'))
+    await user.click(await screen.findByRole('button', { name: '新建文件' }))
     const input = await screen.findByLabelText('新建路径')
     await user.type(input, 'task-new/work/poc.py')
-    await user.click(screen.getByLabelText('确认新建'))
+    await user.click(screen.getByRole('button', { name: '确认新建' }))
     await waitFor(() => {
       expect(mockedCreate).toHaveBeenCalledWith('task-new/work/poc.py', expect.any(Uint8Array))
     })
     expect(mockedPut).not.toHaveBeenCalled()
+  })
+
+  it('新建请求期间编辑了当前文件，取消丢弃后仍能继续编辑', async () => {
+    mockedTree.mockResolvedValue({ entries: [makeEntry('work/a.txt')], unreachable: [] })
+    mockedFile.mockResolvedValue({ content: '原文' })
+    let finish!: () => void
+    mockedCreate.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve }))
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'a.txt' }))
+    const box = await screen.findByDisplayValue('原文')
+    await user.click(screen.getByRole('button', { name: '新建文件' }))
+    fireEvent.change(screen.getByLabelText('新建路径'), { target: { value: 'work/b.txt' } })
+    await user.click(screen.getByRole('button', { name: '确认新建' }))
+    fireEvent.change(box, { target: { value: '新草稿' } })
+    await act(async () => finish())
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('丢弃未保存的修改')
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.getByDisplayValue('新草稿')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'a.txt' })).toHaveAttribute('aria-current', 'true')
+  })
+
+  it('只有未保存时刷新才会受阻，恢复原文即解除', async () => {
+    mockedTree.mockResolvedValue({ entries: [makeEntry('work/a.txt')], unreachable: [] })
+    mockedFile.mockResolvedValue({ content: '原文' })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'a.txt' }))
+    const box = await screen.findByDisplayValue('原文')
+    const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(canLeave()).toBe(true)
+    fireEvent.change(box, { target: { value: '新草稿' } })
+    expect(canLeave()).toBe(false)
+    fireEvent.change(box, { target: { value: '原文' } })
+    expect(canLeave()).toBe(true)
+  })
+
+  it('站内离页可取消以保留草稿，确认丢弃才跳转', async () => {
+    mockedTree.mockResolvedValue({ entries: [makeEntry('work/a.txt')], unreachable: [] })
+    mockedFile.mockResolvedValue({ content: '原文' })
+    const user = userEvent.setup()
+    const router = renderPage()
+    await user.click(await screen.findByRole('button', { name: 'a.txt' }))
+    fireEvent.change(await screen.findByDisplayValue('原文'), { target: { value: '新草稿' } })
+    await act(async () => router.navigate('/other'))
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.getByDisplayValue('新草稿')).toBeInTheDocument()
+    await act(async () => router.navigate('/other'))
+    await user.click(screen.getByRole('button', { name: '丢弃修改' }))
+    expect(await screen.findByText('其他页面')).toBeInTheDocument()
   })
 
   // 「新建」重名不得清空已有文件：不发覆盖写，就地提示重名，输入保留供改名
@@ -221,9 +276,9 @@ describe('WorkspacePage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(await screen.findByLabelText('新建文件'))
+    await user.click(await screen.findByRole('button', { name: '新建文件' }))
     await user.type(await screen.findByLabelText('新建路径'), 'task-abc/work/poc.py')
-    await user.click(screen.getByLabelText('确认新建'))
+    await user.click(screen.getByRole('button', { name: '确认新建' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('task-abc/work/poc.py 已存在')
     expect(mockedPut).not.toHaveBeenCalled()
@@ -268,19 +323,19 @@ describe('WorkspacePage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await screen.findByText('poc.py')
+    await screen.findByRole('button', { name: 'poc.py' })
     // 点目录 → 折叠（子节点消失），再点 → 展开（子节点回来）
-    await user.click(screen.getByText('task-abc'))
-    await waitFor(() => expect(screen.queryByText('poc.py')).toBeNull())
-    await user.click(screen.getByText('task-abc'))
-    await waitFor(() => expect(screen.getByText('poc.py')).toBeTruthy())
+    await user.click(screen.getByRole('button', { name: 'task-abc' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'poc.py' })).toBeNull())
+    await user.click(screen.getByRole('button', { name: 'task-abc' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'poc.py' })).toBeTruthy())
     // 折叠全部 → 两组子节点都消失，目录行保留
-    await user.click(screen.getByLabelText('折叠全部'))
+    await user.click(screen.getByRole('button', { name: '折叠全部' }))
     await waitFor(() => {
-      expect(screen.queryByText('poc.py')).toBeNull()
-      expect(screen.queryByText('work')).toBeNull()
-      expect(screen.getByText('task-abc')).toBeTruthy()
-      expect(screen.getByText('task-xyz')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'poc.py' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'work' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'task-abc' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'task-xyz' })).toBeTruthy()
     })
   })
 
@@ -298,31 +353,31 @@ describe('WorkspacePage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await screen.findByText('report.md')
+    await screen.findByRole('button', { name: 'report.md' })
     // 浏览时折起一个批次
-    await user.click(screen.getByText('batch-a'))
-    await waitFor(() => expect(screen.queryByText('report.md')).toBeNull())
+    await user.click(screen.getByRole('button', { name: 'batch-a' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'report.md' })).toBeNull())
     // 搜到它的文件时不会被浏览时折起的目录藏住
     await user.type(screen.getByLabelText('搜索工作区'), 'report')
-    expect(await screen.findByText('report.md')).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'report.md' })).toBeTruthy()
     const batch = screen.getByRole('button', { name: 'batch-a' })
     expect(batch).toHaveAttribute('aria-expanded', 'true')
     // 搜索里折叠照常生效：箭头朝右时下级跟着藏起
-    await user.click(screen.getByText('batch-a'))
+    await user.click(screen.getByRole('button', { name: 'batch-a' }))
     expect(batch).toHaveAttribute('aria-expanded', 'false')
-    await waitFor(() => expect(screen.queryByText('report.md')).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'report.md' })).toBeNull())
     // 换一个搜索词：上一次搜索里折起的作废，从全部展开开始
     await user.clear(screen.getByLabelText('搜索工作区'))
     await user.type(screen.getByLabelText('搜索工作区'), 'notes')
-    expect(await screen.findByText('notes.txt')).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'notes.txt' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'batch-b' })).toHaveAttribute('aria-expanded', 'true')
     // 清掉搜索词：浏览时的折叠原样还在，搜索里折起的不带过来
     await user.clear(screen.getByLabelText('搜索工作区'))
-    await waitFor(() => expect(screen.getByText('notes.txt')).toBeTruthy())
-    expect(screen.queryByText('report.md')).toBeNull()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'notes.txt' })).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'report.md' })).toBeNull()
     expect(screen.getByRole('button', { name: 'batch-b' })).toHaveAttribute('aria-expanded', 'true')
-    await user.click(screen.getByText('batch-a'))
-    await waitFor(() => expect(screen.getByText('report.md')).toBeTruthy())
+    await user.click(screen.getByRole('button', { name: 'batch-a' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'report.md' })).toBeTruthy())
   })
 
   it('删除走确认 + 根相对路径', async () => {
@@ -331,8 +386,8 @@ describe('WorkspacePage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await screen.findByText('poc.py')
-    await user.click(screen.getByLabelText('删除 task-abc/work/poc.py'))
+    await screen.findByRole('button', { name: 'poc.py' })
+    await user.click(screen.getByRole('button', { name: '删除 task-abc/work/poc.py' }))
     expect(deleteWorkspacePath).not.toHaveBeenCalled()
     await user.click(await screen.findByRole('button', { name: '确认删除' }))
     await waitFor(() => {
@@ -351,7 +406,7 @@ describe('WorkspacePage', () => {
     renderPage()
     const reads = mockedFile.mock.calls.length // 本文件的调用计数跨用例累计，只比这一次里的增量
 
-    await user.click(await screen.findByText('poc.py'))
+    await user.click(await screen.findByRole('button', { name: 'poc.py' }))
     await screen.findByDisplayValue('old')
     await waitFor(() => expect(mockedFile.mock.calls.length).toBe(reads + 1))
     await user.click(screen.getByRole('button', { name: '删除' }))
@@ -370,7 +425,7 @@ describe('WorkspacePage', () => {
     })
     renderPage()
 
-    expect(await screen.findByText('poc.py')).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'poc.py' })).toBeTruthy()
     const note = screen.getByRole('note')
     expect(note.textContent).toContain('edge-2')
     expect(note.textContent).toContain('暂缺')
@@ -380,7 +435,7 @@ describe('WorkspacePage', () => {
     mockedTree.mockResolvedValue({ entries: [makeEntry('task-abc/work/poc.py')], unreachable: [] })
     renderPage()
 
-    await screen.findByText('poc.py')
+    await screen.findByRole('button', { name: 'poc.py' })
     expect(screen.queryByRole('note')).toBeNull()
   })
 })

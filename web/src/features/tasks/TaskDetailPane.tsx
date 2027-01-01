@@ -11,7 +11,7 @@ import type { RoleUsage, TaskSummary } from '@/api/types'
 import { SeverityBreakdown } from '@/features/finding/SeverityCounts'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { FIELD_LABEL_CLASS, SECTION_TITLE_CLASS } from '@/components/ui/control'
-import { agentAccent, agentLabel, KNOWN_AGENTS } from '@/lib/agentColor'
+import { agentAccent, agentLabel, callRoleRank } from '@/lib/agentColor'
 import { clockDuration, fullTime } from '@/lib/format'
 import { taskStatusMeta } from '@/lib/taskStatus'
 import { endingLabel } from '@/lib/taskEnding'
@@ -96,13 +96,9 @@ function Kv({ k, children }: { k: string; children: React.ReactNode }) {
   )
 }
 
-/** 智能体调用情况的先后：登记过的身份按登记顺序在前（规划者、执行者、评估者、监察者），其余（历史压缩等）照接口给的先后。 */
+/** 分角色用量：已知调用方按登记顺序显示，其余保留接口顺序。 */
 function rolesInOrder(roles: RoleUsage[]): RoleUsage[] {
-  const rank = (role: string) => {
-    const i = KNOWN_AGENTS.indexOf(role)
-    return i === -1 ? KNOWN_AGENTS.length : i
-  }
-  return [...roles].sort((a, b) => rank(a.role) - rank(b.role))
+  return [...roles].sort((a, b) => callRoleRank(a.role) - callRoleRank(b.role))
 }
 
 /**
@@ -142,7 +138,7 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
     }
     await doControl(action)
   }
-  // 用量（智能体调用情况、耗时）：任务进行中每 10 秒跟着刷新
+  // 分角色用量和耗时：任务进行中每 10 秒跟着刷新
   const usage = useTaskUsage(task?.id ?? null, task?.status === 'active').data
   // 谁在跑这一轮：多副本部署里从任务直接找到它的日志
   const run = useTaskRun(task?.id ?? null, task?.status === 'active').data
@@ -262,8 +258,8 @@ export function TaskDetailPane({ task, loading, error, onRetry, onClose, onOpera
                     </Link>
                   </Kv>
                 )}
-                {/* 智能体调用情况：谁调了多少次模型、多少次工具、各花了多少 token（纯文字，一行一个智能体） */}
-                <Kv k="智能体调用">
+                {/* 分角色用量：谁调了多少次模型、多少次工具、各花了多少 token（纯文字，一行一个调用方） */}
+                <Kv k="分角色用量">
                   {!usage ? (
                     <span className="text-xs text-text-tertiary">加载中…</span>
                   ) : usage.by_role.length === 0 ? (

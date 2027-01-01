@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Field } from '@/features/config/ConfigDrawer'
 import { INPUT_CLASS, NUMBER_INPUT_CLASS } from '@/components/ui/control'
 import { SettingsSection } from './SettingsSection'
@@ -11,13 +12,21 @@ const CODE_TEXTAREA_CLASS = 'min-h-[76px] font-mono'
 export function ProxyFilterSection() {
   const s = useSettingSection('proxy_filter')
   const d = s.draft
-  const invalid = !d || d.max_request_body_bytes <= 0 || d.max_response_body_bytes <= 0
+  const [invalidCodes, setInvalidCodes] = useState(false)
+  const [codesRevision, setCodesRevision] = useState(0)
+  const invalid = invalidCodes || !d || d.max_request_body_bytes <= 0 || d.max_response_body_bytes <= 0
 
   return (
     <SettingsSection
       title="代理流量过滤规则"
       saveDisabled={invalid}
       {...sectionProps(s)}
+      isDirty={s.isDirty || invalidCodes}
+      onDiscard={() => {
+        s.discard()
+        // 只有非法文本时，放弃前后数组仍是同一份，也要重排输入框。
+        if (invalidCodes) setCodesRevision((n) => n + 1)
+      }}
     >
       {d && (
         <>
@@ -82,6 +91,8 @@ export function ProxyFilterSection() {
               placeholder="204, 304"
               value={d.exclude_status_codes}
               onChange={(v) => s.patch({ exclude_status_codes: v })}
+              onInvalidChange={setInvalidCodes}
+              revision={codesRevision}
             />
           </Field>
           <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap">

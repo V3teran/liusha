@@ -5,8 +5,7 @@ import type { ModelCallFilters } from '@/api/types'
 // 模型调用页数据层：统一走 React Query。
 // query key 含 search + filters + 分页：任一变化即视为新查询，过期请求的结果自动被丢弃
 // （不会出现「快速切换筛选后，旧请求晚回来覆盖新结果」的竞态）。
-// placeholderData: keepPreviousData 让筛选/翻页时旧数据先留在屏幕上，等新数据到达再替换，
-// 不必每次都整表闪成 loading 骨架。
+// 列表翻页占位只供页面保留总数，不展示旧行。
 
 const modelCallKeys = {
   search: (search: string, filters: ModelCallFilters, page: number, size: number) =>

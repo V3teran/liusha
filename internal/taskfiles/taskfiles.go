@@ -62,13 +62,17 @@ func New(pool Pool, sandboxOf TaskSandbox, staging *workspace.Store) *Router {
 func (r *Router) Staging() *workspace.Store { return r.staging }
 
 // StagingRel 把树里的暂存路径（.staging/…）换成暂存目录里的相对路径；不是暂存路径 ok 为 false。
+//
+// 认出来的结果一定是不带前导斜杠的相对路径：调用方拿它拼暂存目录，斜杠开头的值会被当成绝对
+// 路径。暂存顶层后面多出来的斜杠只是重复的分隔符（.staging//x 就是 .staging/x），一并去掉；
+// 「..」段原样留着，由暂存目录自己拒绝——抵消穿越序列是猜测性放行，不该在这一层做。
 func StagingRel(rel string) (string, bool) {
 	clean := strings.TrimPrefix(strings.ReplaceAll(rel, "\\", "/"), "/")
 	if clean == StagingTop || clean == StagingTop+"/" {
 		return "", true
 	}
 	if after, ok := strings.CutPrefix(clean, StagingTop+"/"); ok {
-		return after, true
+		return strings.TrimLeft(after, "/"), true
 	}
 	return "", false
 }

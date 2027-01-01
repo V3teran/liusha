@@ -228,51 +228,6 @@ func TestNewRouterWithOpts_HonorsZeroRetries(t *testing.T) {
 	}
 }
 
-// 账号在途上限按 provider 行声明，按账号归属生效：共用一把密钥的两个 provider 是同一份
-// 额度，换了密钥的另一个 provider 不受约束。
-func TestRouter_ConcurrencyIsEnforcedPerAccount(t *testing.T) {
-	shared := goodSpec("a")
-	shared.Concurrency = 1
-	sibling := goodSpec("a2")
-	sibling.APIKey = shared.APIKey // 同一服务地址、同一把密钥：同一个账号
-	sibling.Concurrency = 1
-	other := goodSpec("b") // 另一把密钥：另一个账号
-	other.Concurrency = 1
-	r := NewRouterWithOpts(&fakeRouterStore{
-		pools: map[CallRole][]PoolMember{
-			CallPlanner:    {member("a", 1)},
-			CallEvaluator:  {member("a2", 1)},
-			CallCompaction: {member("b", 1)},
-		},
-		providers: map[string]ProviderSpec{"a": shared, "a2": sibling, "b": other},
-	}, RetryOptions{})
-	ctx := giveUpCtx() // 预算小：排不到名额的调用排掉预算的一半（80ms）就放弃
-
-	hold, err := r.governor.quota.(*inflight).acquire(ctx, quotaIdentity(shared.BaseURL, shared.APIKey), shared.Concurrency, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer hold()
-
-	for _, role := range []CallRole{CallPlanner, CallEvaluator} {
-		p, err := r.For(ctx, role)
-		if err != nil {
-			t.Fatalf("For(%s): %v", role, err)
-		}
-		if _, err := p.Complete(ctx, Request{}); !errors.Is(err, ErrInflightBusy) {
-			t.Fatalf("For(%s) 与被占住的账号共用密钥，应排不到名额，实际 %v", role, err)
-		}
-	}
-	// 另一个账号不受约束：请求真的发了出去（落到不可达的测试端点上，以网络错误返回）。
-	p, err := r.For(ctx, CallCompaction)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Complete(ctx, Request{}); err == nil || errors.Is(err, ErrInflightBusy) {
-		t.Fatalf("另一个账号的调用应照常发出，实际 %v", err)
-	}
-}
-
 // 对话侧没有外层重认领循环：两种「本可以等一等」的情况——账号的在途名额已满、上游处于
 // 额度窗口——都不等，立即交还。等下去（名额排满时至多排掉预算的一半、额度窗口内至多
 // 一分钟）只会把一句清楚的原因拖成连接超时。
@@ -708,6 +663,24 @@ func TestRouter_LeadTier(t *testing.T) {
 	if lead, err = empty.LeadTier(t.Context(), CallAssistant); err != nil || len(lead) != 0 {
 		t.Fatalf("一档都没有应交回空，实际 %+v（错误 %v）", lead, err)
 	}
+}
+
+type unreadablePoolStore struct{ fakeRouterStore }
+
+func (*unreadablePoolStore) Pools(context.Context) (map[CallRole][]PoolMember, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestLeadTierWithoutPool(t *testing.T) {
+	r := newTestRouter(&fakeRouterStore{})
+	lead, err := r.LeadTier(t.Context(), CallAssistant)
+	require.NoError(t, err)
+	require.Empty(t, lead)
+	_, err = r.For(t.Context(), CallAssistant)
+	require.ErrorIs(t, err, ErrNotConfigured, "展示时没有缺省，不等于可以调用")
+
+	_, err = newTestRouter(&unreadablePoolStore{}).LeadTier(t.Context(), CallAssistant)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "读不到池不能当作没配池")
 }
 
 // 非配置错误（限流、网络）不熔断：换成员只是把同一件事换个地方做。

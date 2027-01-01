@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -70,8 +71,7 @@ func (r *reactRuntime) hasTools() bool {
 }
 
 // executeToolCalls 执行这一轮的工具调用，把结果逐条写进历史。返回 true 表示循环到此为止：
-// 外部中止（每次执行前都探测——浏览器 / 长命令执行期间的外部中止即刻生效），或本次运行一个
-// 工具也没有注册，或有工具要求挂起（外部中止优先于挂起：外部已经叫停，不再等外部输入）。
+// 上下文取消、外部中止、本次运行没有注册工具，或有工具要求挂起。取消和外部中止优先于挂起。
 //
 // 这一步的结果先收齐、过尺寸再写进历史：进上下文之前只有这一道窗口——单条结果不超过
 // config.ToolOutputWindowBytes、一步的合计有上限（见 fitStepOutputs），说明省掉了多少。
@@ -97,6 +97,9 @@ func (r *reactRuntime) executeToolCalls(
 	var batch []executed
 	aborted := false
 	for _, toolCall := range response.ToolCalls {
+		if ctx.Err() != nil {
+			break
+		}
 		if config.AbortCheck != nil && config.AbortCheck() {
 			aborted = true
 			break
@@ -111,6 +114,9 @@ func (r *reactRuntime) executeToolCalls(
 			observation, failed = fmt.Sprintf("工具 %s 未执行：本次运行没有提供工具。", toolCall.Name), true
 		} else {
 			observation, failed, suspend, err = r.runToolCall(ctx, response, toolCall)
+			if ctx.Err() != nil {
+				break // 取消不是工具失败，只保留此前已完成的结果
+			}
 		}
 		if err != nil {
 			observation = toolFailurePrefix + err.Error()
@@ -153,6 +159,11 @@ func (r *reactRuntime) executeToolCalls(
 		result.AddToolMessage(e.toolCall.ID, observations[i])
 	}
 
+	if ctx.Err() != nil {
+		trace.Status = IterationStatusFailed
+		trace.EndTime = time.Now().UnixMilli()
+		return true
+	}
 	if aborted {
 		result.Suspension = nil // 中止优先：不再等外部输入
 		result.AddUserMessage("（外部中止：本轮执行已被验证终止，跳过剩余工具调用）")
@@ -197,20 +208,25 @@ func (r *reactRuntime) executeTool(ctx context.Context, toolCall llm.ToolCall) (
 		return "", true, nil, fmt.Errorf("工具 %s 未注册", toolCall.Name)
 	}
 
-	// 获取工具超时时间
+	if err := ctx.Err(); err != nil {
+		return "", false, nil, err
+	}
+	toolCtx := ctx
 	timeout := tool.Timeout()
 	if timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
+		toolCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 
 	// 异步执行工具 + 超时保护
 	resultCh := make(chan registry.ToolResult, 1)
 	errCh := make(chan error, 1)
-
 	go func() {
-		result, err := tool.Execute(ctx, toolCall.Arguments) // 已在 parseLLMResponse 规整为合法 JSON
+		if toolCtx.Err() != nil {
+			return // 等待调度期间已被叫停，调用方由 Done 唤醒
+		}
+		result, err := tool.Execute(toolCtx, toolCall.Arguments) // 已在 parseLLMResponse 规整为合法 JSON
 		if err != nil {
 			errCh <- err
 			return
@@ -218,16 +234,22 @@ func (r *reactRuntime) executeTool(ctx context.Context, toolCall llm.ToolCall) (
 		resultCh <- result
 	}()
 
-	// 等待结果或超时
 	var result registry.ToolResult
-
 	select {
 	case result = <-resultCh:
-		// 成功获取结果
 	case err = <-errCh:
-		return "", true, nil, err
-	case <-ctx.Done():
+	case <-toolCtx.Done():
+	}
+	// 工具返回与 Done 可能同时就绪。先认调用方的取消，再判断工具自己的时限。
+	toolErr := toolCtx.Err()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", false, nil, ctxErr
+	}
+	if toolErr != nil {
 		return "", true, nil, fmt.Errorf("工具 %s 执行超时（%s）", toolCall.Name, timeout)
+	}
+	if err != nil {
+		return "", true, nil, err
 	}
 
 	// 结果性失败：错误文本即观察内容（链尾 ErrorMask 把错误装进结果字段）
@@ -253,10 +275,15 @@ func outputWindow(config *ReActConfig) int {
 // windowToolOutput 把一条工具结果收进 window 字节：没超过就原样；超过了留开头与结尾各一半，
 // 中间换成 omittedMarker。窗口按整条结果计，连说明在内；两处截口都对齐 UTF-8 边界。
 //
+// 非法 UTF-8 字节序列先换成替换字符：结果必是合法 UTF-8 是这条窗口的硬保证，而切口对齐字符
+// 边界只在合法文本上才成立——命令输出与文件内容都可能带非法字节（夜间模糊测试的反例：输入一个
+// 0xFF 字节）。省略量按规整后的文本计。
+//
 // 留头尾而不只留尾：命令输出的开头是目标与参数、结尾是汇总与退出码，扫描类工具的结果按序排在
 // 中间；图面读取这类结构化结果的字段顺序从头排起——哪一头单独看都不完整。被省掉的中间不丢：
 // 超过窗口的命令输出由沙盒完整落盘，结果末尾写着文件路径（见 command_run）。
 func windowToolOutput(out string, window int) string {
+	out = strings.ToValidUTF8(out, "\uFFFD")
 	if window <= 0 || len(out) <= window {
 		return out
 	}
@@ -305,10 +332,14 @@ const stepOutputWindows = 4
 // fitStepOutputs 让这一步的工具结果进上下文：每条先过单条窗口，合计超过 stepOutputWindows 个
 // 窗口时均分——小结果原样保留，省下的额度分给大结果（各条至多一个均分额度）。返回与入参同序。
 func fitStepOutputs(outputs []string, window int) []string {
-	if window <= 0 {
-		return outputs
-	}
 	fitted := make([]string, len(outputs))
+	if window <= 0 {
+		// 不设窗口（只有测试才会这样）：仍然交出合法 UTF-8 的同序同长结果。
+		for i, out := range outputs {
+			fitted[i] = strings.ToValidUTF8(out, "\uFFFD")
+		}
+		return fitted
+	}
 	sizes := make([]int, len(outputs))
 	total := 0
 	for i, out := range outputs {

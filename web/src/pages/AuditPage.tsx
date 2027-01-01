@@ -16,7 +16,9 @@ export function AuditPage() {
 
   const listQuery = useAuditList({ query, page, size, ...filters })
 
-  const rows = listQuery.data?.items ?? []
+  // 翻页时沿用总数与操作词表，但旧行不能使用新页的序号。
+  const loading = listQuery.isPending || listQuery.isPlaceholderData
+  const rows = loading ? [] : listQuery.data?.items ?? []
   const total = listQuery.data?.total ?? 0
   const actions = listQuery.data?.actions ?? []
   const totalPages = Math.ceil(total / size)
@@ -42,7 +44,7 @@ export function AuditPage() {
             totalPages={totalPages}
             onPageChange={setPage}
             onPageSizeChange={setSize}
-            loading={listQuery.isPending}
+            loading={loading}
           />
         }
       />
@@ -56,7 +58,7 @@ export function AuditPage() {
         ) : (
           <AuditTable
             rows={rows}
-            loading={listQuery.isPending}
+            loading={loading}
             hasFilter={hasFilter}
             meta={{ startIndex: (page - 1) * size }}
           />

@@ -45,8 +45,7 @@ COPY LICENSE /usr/share/doc/liusha/
 COPY internal/config/config.yaml /usr/share/doc/liusha/
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/liusha/
 ENV LIUSHA_CONFIG=/data/config.yaml
-# 以 root 运行：api 与必须以 root 运行的沙盒共享任务工作区（双方都要读写对方建的目录），
-# 日志、证书目录是宿主上由 docker 以 root 创建的挂载点。隔离边界是容器本身。
+# 多镜像部署中 API 只挂载附件暂存目录，任务工作区由沙盒的文件接口提供。
 WORKDIR /app
 LABEL org.opencontainers.image.source="https://github.com/V3teran/liusha" \
       org.opencontainers.image.licenses="AGPL-3.0-only"

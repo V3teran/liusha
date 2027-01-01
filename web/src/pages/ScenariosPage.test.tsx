@@ -110,7 +110,7 @@ describe('ScenariosPage', () => {
     })
     renderPage()
     expect(await screen.findByText('渗透测试')).toBeTruthy()
-    for (const badge of ['缺省', '已自定义', '自建', '遮蔽同名内置', '已停用']) expect(screen.getByText(badge)).toBeTruthy()
+    for (const badge of ['缺省', '已自定义', '自建', '内置标识符冲突', '已停用']) expect(screen.getByText(badge)).toBeTruthy()
   })
 
   it('打开的场景写在 ?selected=；内置场景也可停用、删除；修改只提交改动字段', async () => {

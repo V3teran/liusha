@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/V3teran/liusha/internal/audit"
 	"github.com/V3teran/liusha/internal/credential"
+	"github.com/V3teran/liusha/internal/task"
 )
 
 // credentialTestEnv 是凭证库路由级测试的公共装配。
@@ -18,14 +21,13 @@ type credentialTestEnv struct {
 	srv     *httptest.Server
 	fake    *fakeCred
 	auditEv *fakeAudit
-	status  fakeTaskStatus
 }
 
-func newCredentialTestServer(t *testing.T, seed map[string][]credential.Identity, statuses fakeTaskStatus, withAudit bool) *credentialTestEnv {
+func newCredentialTestServer(t *testing.T, seed map[string][]credential.Identity, tasks TaskReader, withAudit bool) *credentialTestEnv {
 	t.Helper()
 	fc := &fakeCred{byHost: seed}
-	env := &credentialTestEnv{fake: fc, status: statuses}
-	d := Deps{Credentials: fc, TaskStatus: statuses}
+	env := &credentialTestEnv{fake: fc}
+	d := Deps{Credentials: fc, TaskReader: tasks}
 	if withAudit {
 		env.auditEv = &fakeAudit{}
 		d.CredentialAudit = env.auditEv
@@ -137,7 +139,7 @@ func TestCredentialList_SessionEnrichment(t *testing.T) {
 			{Username: credential.SessionIdentityName("t-empty")},
 			{Username: "admin", Credentials: cookie("a")},
 		},
-	}, fakeTaskStatus{"t-live": "active", "t-done": "completed"}, false)
+	}, fakeTaskReader{"t-live": {Status: task.StatusActive}, "t-done": {Status: task.StatusCompleted}}, false)
 
 	items, total := listCredentials(t, env, "")
 	if total != 4 {
@@ -158,6 +160,24 @@ func TestCredentialList_SessionEnrichment(t *testing.T) {
 	}
 	if v := byName["admin"]; v.Kind != "persistent" || v.TaskStatus != "" {
 		t.Fatalf("持久身份视图: %+v", v)
+	}
+}
+
+type unavailableTasks struct{}
+
+func (unavailableTasks) GetByID(context.Context, string) (task.Task, error) {
+	return task.Task{}, errors.New("任务存储暂时不可用")
+}
+
+func TestCredentialList_OmitsUnknownTaskStatus(t *testing.T) {
+	for _, reader := range []TaskReader{nil, unavailableTasks{}} {
+		env := newCredentialTestServer(t, map[string][]credential.Identity{
+			"local.test": {{Username: credential.SessionIdentityName("t1"), Credentials: cookie("test")}},
+		}, reader, false)
+		items, total := listCredentials(t, env, "")
+		if total != 1 || len(items) != 1 || items[0].TaskID != "t1" || items[0].TaskStatus != "" {
+			t.Fatal("无法取得附加状态时，应保留任务编号但不声称任务已删除")
+		}
 	}
 }
 

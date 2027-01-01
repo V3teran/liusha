@@ -159,8 +159,8 @@ describe('TaskDetailPane', () => {
     expect(screen.queryByText('3 个')).toBeNull()
   })
 
-  // 智能体调用情况排在进度上面：一行一个智能体，登记过的身份在前，其余（历史压缩）在后。
-  it('智能体调用情况在进度上面：一行一个智能体，写明调用了多少次模型、多少次工具', async () => {
+  // 按角色统计的用量排在进度上面：一行一个调用方，登记过的身份在前，其余（历史压缩）在后。
+  it('按角色统计的用量在进度上面：一行一个调用方，写明调用了多少次模型、多少次工具', async () => {
     vi.mocked(getTaskUsage).mockResolvedValue(
       usageOf({
         by_role: [
@@ -172,7 +172,7 @@ describe('TaskDetailPane', () => {
     )
     renderPane(makeTask({ round_count: 25 }))
     await screen.findByText('规划')
-    const agents = screen.getByText('智能体调用')
+    const agents = screen.getByText('分角色用量')
     const rows = within(agents.parentElement!).getAllByRole('listitem').map((li) => li.textContent)
     expect(rows).toEqual(['规划调用 14 次 · 工具 11 次↑400 ↓100', '执行调用 40 次 · 工具 89 次↑800 ↓200', '压缩调用 1 次 · 工具 0 次↑10 ↓1'])
     const progress = screen.getByText(/^25 轮/)

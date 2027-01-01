@@ -74,6 +74,7 @@ describe('ApprovalsPage（审批收件箱）', () => {
     expect(await screen.findByRole('option', { name: '待批准' })).toBeTruthy()
     expect(screen.getByRole('option', { name: '全部' })).toBeTruthy()
     expect(await screen.findByText('暂无待批准的审批')).toBeTruthy()
+    expect(screen.getByRole('region', { name: '审批列表' })).toHaveAttribute('tabindex', '0')
   })
 
   it('待批准页签：要人批准的审批可以勾选，勾了才能「批准所选」，同一条批注交给每一条', async () => {

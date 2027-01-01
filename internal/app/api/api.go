@@ -179,7 +179,7 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 	publisher := convstream.NewPublisher(rdb)
 	dispatchService := &dispatch.Service{
 		DB:            pool,
-		LLM:           llmReadiness{llmRouter},
+		LLM:           llmRouter,
 		Assignments:   assignmentStore,
 		Tasks:         taskStore,
 		AgentRuns:     agentRunStore,
@@ -232,7 +232,6 @@ func Run(ctx context.Context, cfg config.AppConfig, version string) error {
 		WorkspaceLabels:     taskStore,
 		Credentials:         credAPI,
 		CredentialAudit:     auditStore,
-		TaskStatus:          dispatch.TaskStatusAdapter{Tasks: taskStore},
 		Findings:            findStore,
 		ModelCalls:          invocationStore,
 		AuditReader:         auditStore,
@@ -362,15 +361,6 @@ func (a attachmentContext) GetConversation(ctx context.Context, id string) (conv
 
 func (a attachmentContext) GetByID(ctx context.Context, id string) (task.Task, error) {
 	return a.Tasks.GetByID(ctx, id)
-}
-
-// llmReadiness 把 LLM Router 适配为下发边界的就绪校验：每个调用者角色都能选到成员才算就绪
-// （没配自己池的角色落在缺省池上，所以填了缺省池即全部可用）。只看参数、不构造 provider——
-// 停用与缺密钥在这里就判得出来。
-type llmReadiness struct{ r *fwllm.Router }
-
-func (a llmReadiness) Ready(ctx context.Context) error {
-	return a.r.Ready(ctx)
 }
 
 // newCorpus 装配知识库服务（页面的录入、修改要生成向量，检索测试要用重排）。

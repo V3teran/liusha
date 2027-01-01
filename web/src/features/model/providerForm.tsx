@@ -64,31 +64,34 @@ function ProtocolPicker({
   value: ProviderType | ''
   onChange: (t: ProviderType) => void
 }) {
-  // 单选组不能包进 <label>（label 只关联一个控件，按钮在 label 内还会转发点击）：
-  // 独立分组，以 aria-labelledby 命名。
+  const groupId = useId()
   return (
     <div className="flex flex-col gap-1.5">
-      <span id="provider-protocol-label" className={FIELD_LABEL_CLASS}>
+      <span id={groupId} className={FIELD_LABEL_CLASS}>
         协议
       </span>
-      <div role="radiogroup" aria-labelledby="provider-protocol-label" className="grid gap-2 sm:grid-cols-3">
+      <div role="radiogroup" aria-labelledby={groupId} className="grid gap-2 sm:grid-cols-3">
         {PROTOCOLS.map((p) => {
           const checked = value === p.value
           return (
-            <button
+            <label
               key={p.value}
-              type="button"
-              role="radio"
-              aria-checked={checked}
-              aria-label={TYPE_LABEL[p.value]}
-              onClick={() => onChange(p.value)}
               className={cn(
-                'flex items-start gap-2 rounded-lg border px-3 py-2 text-left transition-colors',
+                'flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-left transition-colors has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent',
                 checked
                   ? 'border-accent bg-accent-soft ring-1 ring-accent'
                   : 'border-border bg-surface hover:border-border-strong',
               )}
             >
+              <input
+                className="sr-only"
+                type="radio"
+                name={groupId}
+                value={p.value}
+                checked={checked}
+                aria-label={TYPE_LABEL[p.value]}
+                onChange={() => onChange(p.value)}
+              />
               {/* 单选指示器：选中态不只靠底色（与 ToggleChip 同一原则） */}
               <span
                 aria-hidden
@@ -103,7 +106,7 @@ function ProtocolPicker({
                 <span className="block text-sm font-medium text-text">{p.title}</span>
                 <span className={cn('mt-0.5 block text-xs leading-snug', checked ? 'text-text-secondary' : 'text-text-tertiary')}>{p.desc}</span>
               </span>
-            </button>
+            </label>
           )
         })}
       </div>

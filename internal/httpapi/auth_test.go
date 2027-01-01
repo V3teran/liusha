@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -88,7 +90,31 @@ func TestRequireAuth_StoreFailureIsNotUnauthorized(t *testing.T) {
 	}
 }
 
-// TestRequireAuth_Whitelist 验证：登录/初始化/登出端点免会话可达
+func TestRequireAuth_CanceledLookup(t *testing.T) {
+	store := newFakeAuthStore()
+	store.sessionErr = fmt.Errorf("读会话: %w", context.Canceled)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var status int
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Next()
+		status = accessStatus(c)
+	}, RequireAuth(store, false))
+	r.GET("/api/things", func(*gin.Context) { t.Fatal("校验失败不能继续处理请求") })
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/things", nil)
+	req.AddCookie(testSessionCookie()) // #nosec G124 // 仅用测试会话
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if status != statusClientClosedRequest || w.Body.Len() != 0 {
+		t.Fatalf("客户端断开应记 499 且不写响应，得 %d: %s", status, w.Body.String())
+	}
+	if w := mwReq(r, "/api/things", testSessionCookie()); w.Code != http.StatusInternalServerError {
+		t.Fatalf("请求仍在时，内部取消属于查询失败，应回 500，得 %d", w.Code)
+	}
+}
+
+// TestRequireAuth_Whitelist 验证：登录/登出端点免会话可达
 // （登录前当然没有会话；登出须容忍带着失效会话来清 Cookie）。
 func TestRequireAuth_Whitelist(t *testing.T) {
 	r := mountAuth(newFakeAuthStore())

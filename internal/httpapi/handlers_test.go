@@ -96,14 +96,6 @@ func (f *fakeAudit) Append(_ context.Context, e audit.Event) (int64, error) {
 	return int64(len(f.events)), nil
 }
 
-// fakeTaskStatus 是 TaskStatusResolver 的表替身。
-type fakeTaskStatus map[string]string
-
-func (f fakeTaskStatus) TaskStatus(_ context.Context, taskID string) (string, bool) {
-	st, ok := f[taskID]
-	return st, ok
-}
-
 func newTestServer(t *testing.T, d Deps) *httptest.Server {
 	t.Helper()
 	if d.Auth == nil {

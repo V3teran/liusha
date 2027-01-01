@@ -87,12 +87,8 @@ export function useUrlFilterFields<K extends string>(fields: Record<K, string>) 
   }
 
   const resetFilters = () => {
-    setSearchParams((prev) => {
-      const p = new URLSearchParams(prev)
-      for (const k of keys) p.delete(fields[k])
-      p.delete('page')
-      return p
-    })
+    // 只有未提交的搜索草稿时，筛选栏自己清空输入，不翻页也不新增历史。
+    if (keys.some((k) => filters[k])) setFilters({})
   }
 
   return { filters: filters as Record<K, string>, setFilters, resetFilters }

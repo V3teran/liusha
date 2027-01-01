@@ -31,7 +31,7 @@ function onScrollbar(e: PointerEvent, el: Element): boolean {
 
 // 对话模型分区（provider 实体管理）：设置页内的实体管理。列表 = 表格行；点击行在行下方**下拉展开**编辑表单
 // （手风琴式，无弹窗），再点行收起。同一时刻至多展开一行。
-// 数据经 useModelQueries；保存/删除 invalidate 后列表自动刷新，与能力路由共享 providers 缓存。
+// 数据经 useModelQueries；保存/删除 invalidate 后列表自动刷新，与模型池共享 providers 缓存。
 // 草稿模型：展开即拍 baseline，dirty 驱动保存可用/重置/收起与切换确认（不静默丢弃草稿）；
 // 保存成功即收起回到列表。
 export function ProvidersView() {
@@ -40,9 +40,10 @@ export function ProvidersView() {
   const deleteMutation = useDeleteProvider()
 
   const [query, setQuery] = useState('')
-  const { draft, setDraft, open: openDraftState, close: closeDraftState, isDirty: dirty, reset: resetDraft } =
+  const { draft, patch, open: openDraftState, close: closeDraftState, isDirty: dirty, reset: resetDraft } =
     useDirtyDraft<ProviderConfig>()
   const [isNew, setIsNew] = useState(false)
+  const saving = saveMutation.isPending
   // dirty 时被拦截的收起/切换意图：确认条上「丢弃」按钮据此执行。
   const [pending, setPending] = useState<
     { type: 'collapse' } | { type: 'switch'; p: ProviderConfig | null } | null
@@ -107,7 +108,8 @@ export function ProvidersView() {
   const onEscape = useEffectEvent((e: KeyboardEvent) => {
     if (e.key === 'Escape' && !e.defaultPrevented) requestCollapse()
   })
-  const editing = draft !== null
+  // 保存成功会收起面板，期间不能经 Esc 或空白处另起丢弃确认。
+  const editing = draft !== null && !saving
   useEffect(() => {
     if (!editing) return
     document.addEventListener('pointerdown', onOutsidePointer)
@@ -124,27 +126,23 @@ export function ProvidersView() {
     deleteTimer.current = window.setTimeout(() => setConfirmingDeleteCode(null), 3000)
   }
 
-  // 行级删除：成功后若删的是展开行则收起；失败则展开该行把原因回显在编辑面板里。
-  const onRowDelete = (code: string) => {
+  // 删除错误属于行操作，不切换编辑器，也不覆盖当前草稿的保存错误。
+  const onRowDelete = (p: ProviderConfig) => {
     window.clearTimeout(deleteTimer.current)
     setConfirmingDeleteCode(null)
-    setActionError('')
-    deleteMutation.mutate(code, {
+    deleteMutation.mutate(p.code, {
       onSuccess: () => {
-        if (draft?.code === code && !isNew) collapse()
+        if (draft?.code === p.code && !isNew) collapse()
       },
-      onError: (e) => {
-        const target = providers.find((p) => p.code === code)
-        if (target && draft?.code !== code) startEdit(target)
-        setActionError(errorText(e, '删除失败'))
-      },
+      onError: (e) => toast.error(`删除「${p.display_name}」失败：${errorText(e, '删除失败')}`),
     })
   }
 
-  const saving = saveMutation.isPending || deleteMutation.isPending
+  const busy = saving || deleteMutation.isPending
 
   const onSave = () => {
-    if (!draft) return
+    if (!draft || busy) return
+    setPending(null)
     setActionError('')
     saveMutation.mutate(
       { provider: draft, isNew },
@@ -164,13 +162,15 @@ export function ProvidersView() {
     )
   }
 
+  // 编辑器和丢弃确认都在行内，搜索只过滤其余行。
+  const editingCode = isNew ? undefined : draft?.code
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) return providers
     return providers.filter(
-      (p) => p.display_name.toLowerCase().includes(q) || p.default_model.toLowerCase().includes(q),
+      (p) => p.code === editingCode || p.display_name.toLowerCase().includes(q) || p.default_model.toLowerCase().includes(q),
     )
-  }, [providers, query])
+  }, [providers, query, editingCode])
 
   return (
     <section aria-label="对话模型">
@@ -188,7 +188,7 @@ export function ProvidersView() {
               ariaLabel="搜索 provider"
             />
             {/* 窄屏只留图标（与知识库页头同一做法）：卡头一行要放下搜索框，文字钮会把搜索挤到放不下提示 */}
-            <Button size="sm" aria-label="新建" onClick={() => (isNew && draft ? requestCollapse() : requestSwitch(null))}>
+            <Button size="sm" aria-label="新建" disabled={saving} onClick={() => (isNew && draft ? requestCollapse() : requestSwitch(null))}>
               <Plus />
               <span className="hidden sm:inline">新建</span>
             </Button>
@@ -213,10 +213,10 @@ export function ProvidersView() {
                   isNew
                   dirty={dirty}
                   saving={saving}
-                  saveDisabled={providerInvalid(draft, true)}
+                  saveDisabled={deleteMutation.isPending || providerInvalid(draft, true)}
                   actionError={actionError}
                   pendingIntent={pending?.type ?? null}
-                  onPatch={(p) => setDraft((d) => (d ? { ...d, ...p } : d))}
+                  onPatch={patch}
                   onSave={onSave}
                   onReset={() => {
                     resetDraft()
@@ -237,15 +237,16 @@ export function ProvidersView() {
                     <RowHeader
                       p={p}
                       expanded
+                      disabled={saving}
                       onToggle={requestCollapse}
                       className="flex-1"
                     />
                     <RowDeleteButton
                       code={p.code}
                       confirming={confirmingDeleteCode === p.code}
-                      disabled={saving}
+                      disabled={busy}
                       onArm={() => armRowDelete(p.code)}
-                      onConfirm={() => onRowDelete(p.code)}
+                      onConfirm={() => onRowDelete(p)}
                     />
                   </div>
                   <ProviderEditor
@@ -253,16 +254,16 @@ export function ProvidersView() {
                     isNew={false}
                     dirty={dirty}
                     saving={saving}
-                    saveDisabled={providerInvalid(draft, false)}
+                    saveDisabled={deleteMutation.isPending || providerInvalid(draft, false)}
                     actionError={actionError}
                     pendingIntent={pending?.type ?? null}
-                    onPatch={(patch) => setDraft((d) => (d ? { ...d, ...patch } : d))}
+                    onPatch={patch}
                     onSave={onSave}
                     onReset={() => {
                       resetDraft()
                       setActionError('')
                     }}
-                      onCancel={requestCollapse}
+                    onCancel={requestCollapse}
                     onDiscard={discardPending}
                     onKeepEditing={() => setPending(null)}
                     onDismissError={() => setActionError('')}
@@ -273,15 +274,16 @@ export function ProvidersView() {
                   <RowHeader
                     p={p}
                     expanded={false}
+                    disabled={saving}
                     onToggle={() => requestSwitch(p)}
                     className="flex-1"
                   />
                   <RowDeleteButton
                     code={p.code}
                     confirming={confirmingDeleteCode === p.code}
-                    disabled={saving}
+                    disabled={busy}
                     onArm={() => armRowDelete(p.code)}
-                    onConfirm={() => onRowDelete(p.code)}
+                    onConfirm={() => onRowDelete(p)}
                   />
                 </li>
               ),

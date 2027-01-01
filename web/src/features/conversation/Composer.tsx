@@ -68,6 +68,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
   // 引用的工作项：选中的那一刻记下标题，摘除只认编号；发给服务端的是编号，标题由它对着探索图取定
   const [refs, setRefs] = useState<PickableNode[]>([])
   const [refPicker, setRefPicker] = useState(false)
+  const refTrigger = useRef<HTMLButtonElement>(null)
   const [pending, setPending] = useState(false)
   const [seconds, setSeconds] = useState(UNDO_MS / 1000)
   useEffect(() => {
@@ -98,9 +99,14 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
   const [sending, setSending] = useState(false)
   const [attachments, setAttachments] = useState<AttachmentRef[]>([])
   const [uploadingCount, setUploadingCount] = useState(0)
-  const [scenario, setScenario] = useState<string | null>(scenarioChoice ?? null) // null = 未选，服务端落定缺省场景
-  // 给助手选的模型与思考深度。会话还没建立时只是这份草稿的选择，随首条消息发出；已有会话里改了当场记到会话上。
-  const [choice, setChoice] = useState<AssistantChoice>(DEFAULT_ASSISTANT_CHOICE)
+  const savedScenario = convId ? scenarioChoice : undefined // 新建态没有会话详情，选择只来自本地草稿
+  const [scenario, setScenario] = useState<string | null>(savedScenario ?? null) // null = 未选，服务端落定缺省场景
+  // 新会话的选择只随首条消息发出。已有会话读自己的详情；切换后可能有多份保存同时在途，
+  // 不能用最后一次请求的 isPending 判断当前会话的选择和锁定状态。
+  const [draftChoice, setDraftChoice] = useState<AssistantChoice>(DEFAULT_ASSISTANT_CHOICE)
+  const [savingChoices, setSavingChoices] = useState<{ convId: string; choice: AssistantChoice }[]>([])
+  const savingChoice = savingChoices.find((save) => save.convId === convId)?.choice
+  const choice = convId ? savingChoice ?? assistantChoice ?? draftChoice : draftChoice
   const saveChoice = useSetAssistantModel()
   // 光标前正在输入的点名（没有就是 null）
   const caretMention = () => (textarea.current ? mentionTrigger(brief, textarea.current.selectionStart ?? brief.length) : null)
@@ -136,16 +142,14 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
     setUploadingCount(0)
     setBusyMsg('')
   }, [convId])
-  // 场景与给助手选的模型都跟着会话走：换了会话、或会话上的选择到了（别处改过），输入框里就是它。唯一的例外是
-  // 本输入框刚发起的对话（新对话 → 它）：那是同一份草稿的延续，沿用用户刚选的，只豁免这一次。给助手的选择
-  // 正在保存时输入框里是刚选的，迟到的旧值不盖它；保存结束后（成了或退回）再照会话上的定。
-  useEffect(() => {
-    const started = convId !== undefined && convId === startedConvRef.current
+  // 切换时在绘制前重置选择。本输入框刚发起的会话在详情到达前沿用首条消息的选择。
+  useLayoutEffect(() => {
+    if (convId !== startedConvRef.current) setScenario(savedScenario ?? null)
+  }, [convId, savedScenario])
+  useLayoutEffect(() => {
+    if (convId !== startedConvRef.current) setDraftChoice(DEFAULT_ASSISTANT_CHOICE)
     startedConvRef.current = null
-    if (started) return
-    setScenario(scenarioChoice ?? null)
-    if (!saveChoice.isPending) setChoice(assistantChoice ?? DEFAULT_ASSISTANT_CHOICE)
-  }, [convId, scenarioChoice, assistantChoice, saveChoice.isPending])
+  }, [convId])
 
   const removeAttachment = (path: string) =>
     setAttachments((prev) => prev.filter((a) => a.path !== path))
@@ -256,7 +260,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
         : current.length >= MAX_REFS ? current : [...current, node])
   const closeRefPicker = () => {
     setRefPicker(false)
-    textarea.current?.focus()
+    refTrigger.current?.focus()
   }
 
   const canSend = !locked && !trigger && !refPicker && !uploadingCount && (!!brief.trim() || attachments.length > 0)
@@ -307,9 +311,20 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
   // 给助手换模型：输入框当场换成新的，随后记到会话上（不随某条消息走：别的窗口里发来的提问也照它）。
   // 记不上就退回原来的并说明原因——选不了的原因服务端写得清楚（模型已停用、没有密钥……）。
   // 会话还没建立时没什么可记的，随首条消息发出。
-  const changeAssistant = (next: AssistantChoice) => {
-    setChoice(next)
-    if (convId) saveChoice.mutate({ convId, choice: next }, { onError: (err) => toast.error(errorText(err, '给助手换模型没成功')) })
+  const changeAssistant = async (next: AssistantChoice) => {
+    if (!convId) {
+      setDraftChoice(next)
+      return
+    }
+    const save = { convId, choice: next }
+    setSavingChoices((current) => [...current, save])
+    try {
+      await saveChoice.mutateAsync(save)
+    } catch (err) {
+      if (convIdRef.current === convId) toast.error(errorText(err, '给助手换模型没成功'))
+    } finally {
+      setSavingChoices((current) => current.filter((item) => item !== save))
+    }
   }
   const send = () => {
     if (!canSend || timer.current !== null) return
@@ -317,6 +332,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
     setReceipt('')
     setSeconds(UNDO_MS / 1000)
     setPending(true)
+    textarea.current?.focus()
     timer.current = window.setTimeout(() => void publish(), UNDO_MS)
   }
   const undo = () => {
@@ -324,12 +340,18 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
     window.clearTimeout(timer.current)
     timer.current = null
     setPending(false)
+    textarea.current?.focus()
   }
 
   // 选择器开着的这几步只属于它：上下键换人、Enter 选中。此时 Enter 不是发送——点名选到一半就把消息发出去，
   // 多半不是本意。
   const options = trigger ? selectable(trigger.query) : []
   const highlighted = Math.min(active, options.length - 1)
+  const activeCode = options[highlighted]?.code
+  const activeId = activeCode ? `${pickerId}-${activeCode}` : undefined
+  useLayoutEffect(() => {
+    if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeId])
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // 输入法组字中的 Enter 是选词上屏，不是发送（Safari 在组字结束后补发的那次按键 keyCode 为 229）
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
@@ -455,10 +477,11 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
 
         <textarea
           ref={textarea}
-          disabled={locked}
+          disabled={disabled || sending}
+          readOnly={pending}
           aria-label="消息输入"
           aria-controls={trigger ? pickerId : undefined}
-          aria-activedescendant={trigger ? `${pickerId}-${options[highlighted].code}` : undefined}
+          aria-activedescendant={activeId}
           value={brief}
           onChange={(e) => {
             setReceipt('')
@@ -531,6 +554,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
             {taskId && (
               <button
                 type="button"
+                ref={refTrigger}
                 aria-label="引用工作项"
                 aria-expanded={refPicker}
                 disabled={locked}
@@ -594,7 +618,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
                 className="max-w-[9rem] flex-shrink-0"
               />
             ) : null}
-            <AssistantModelSelect value={choice} onChange={changeAssistant} disabled={locked} saving={saveChoice.isPending} />
+            <AssistantModelSelect value={choice} onChange={changeAssistant} disabled={locked} saving={!!savingChoice} />
             <div className="min-w-0 flex-1 truncate text-xs text-text-tertiary">
               {receipt && !brief && !attachments.length && !uploadingCount ? (
                 <span role="status">{receipt}</span>

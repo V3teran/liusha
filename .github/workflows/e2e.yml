@@ -1,5 +1,4 @@
-# 端到端：Chrome 子集（登录巡检、每页健康、下发到时间线）。完整矩阵与弹层验证留给
-# 发版前的手动巡检（手册「测试」节）。夜间作业另跑模糊测试（nightly-fuzz）。
+# Chrome 端到端：回环服务、数据读回与多视口巡检。各用例共用本作业的临时库，串行运行。
 name: e2e
 
 on:
@@ -35,19 +34,20 @@ jobs:
         with:
           node-version: '22'
       - run: corepack enable
+      - name: install web and e2e dependencies
+        run: make web-install
       - name: build liusha（带前端）
         run: make build
-      - name: install e2e deps
-        working-directory: web
-        run: pnpm install --frozen-lockfile
+      - name: verify embedded web assets
+        run: go test -tags=webdist ./web
       - name: run e2e
         working-directory: web
         env:
-          E2E_LIUSHA_BIN: ${{ github.workspace }}/liusha
-          E2E_CONFIG: ${{ github.workspace }}/web/e2e/config.yaml
+          LIUSHA_E2E_BIN: ../liusha
           LIUSHA_POSTGRES_URL: postgres://liusha:liusha@127.0.0.1:5432/liusha?sslmode=disable
           LIUSHA_REDIS_URL: redis://127.0.0.1:6379/2
-          LIUSHA_SANDBOX_TOKEN: e2e-sandbox-token
-          LIUSHA_LLM_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-          LIUSHA_ADMIN_INITIAL_PASSWORD: e2e-admin-pass
-        run: npx playwright test
+        run: |
+          export LIUSHA_SANDBOX_TOKEN="$(openssl rand -hex 32)"
+          export LIUSHA_LLM_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          export LIUSHA_ADMIN_INITIAL_PASSWORD="$(openssl rand -hex 20)"
+          pnpm exec playwright test

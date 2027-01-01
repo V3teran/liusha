@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createColumnHelper } from '@tanstack/react-table'
+import { useState } from 'react'
+import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
 import { DataTable } from './DataTable'
 
 interface Row {
@@ -33,6 +35,38 @@ describe('DataTable 无障碍语义', () => {
     for (const r of rows) expect(r.getAttribute('role')).toBeNull()
     expect(rows[1].getAttribute('aria-selected')).toBe('true')
     expect(rows[0].getAttribute('aria-selected')).toBe('false')
+  })
+
+  it('方向键同步选中、焦点和滚动，回车打开新行；不接管行内控件的方向键', async () => {
+    const user = userEvent.setup()
+    const rows = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }]
+    const open = vi.fn()
+    function List() {
+      const [selected, setSelected] = useState<string | null>('a')
+      const { onListKeyDown } = useListKeyboardNav(rows, selected, setSelected)
+      return (
+        <div onKeyDown={onListKeyDown}>
+          <DataTable rows={rows} columns={columns} loading={false} emptyNoun="数据" emptyHint=""
+            selectedId={selected} onRowClick={open} ariaLabel="测试列表" />
+        </div>
+      )
+    }
+    render(<List />)
+    const first = screen.getByRole('row', { selected: true })
+    const second = screen.getByRole('row', { selected: false })
+    second.scrollIntoView = vi.fn()
+    first.focus()
+    await user.keyboard('{ArrowDown}')
+    expect(second).toHaveAttribute('aria-selected', 'true')
+    expect(second).toHaveFocus()
+    expect(second.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+    await user.keyboard('{Enter}')
+    expect(open).toHaveBeenCalledWith(rows[1])
+    const button = screen.getByRole('button', { name: '复制 B' })
+    button.focus()
+    await user.keyboard('{ArrowUp}')
+    expect(button).toHaveFocus()
+    expect(second).toHaveAttribute('aria-selected', 'true')
   })
 
   it('不可点击：普通 table，行无选中语义', () => {

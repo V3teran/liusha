@@ -34,7 +34,7 @@ type ConfigAPI interface {
 	AgentDetails(ctx context.Context) ([]configstore.AgentDetail, error)
 	AgentDetail(ctx context.Context, code string) (configstore.AgentDetail, error)
 	PatchAgent(ctx context.Context, code string, changes override.Document) (agent.Agent, error)
-	ToggleAgent(ctx context.Context, code, field, elem string, on bool) (agent.Agent, error)
+	SetAgentMembership(ctx context.Context, code, field, elem string, on bool) (agent.Agent, error)
 	ResetAgent(ctx context.Context, code string, fields ...string) (agent.Agent, error)
 }
 

@@ -1,6 +1,5 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as authApi from '@/api/auth'
 import { ApiError } from '@/api/client'
@@ -10,15 +9,8 @@ import { ChangePasswordDialog } from './ChangePasswordDialog'
 vi.mock('@/api/auth', () => ({ changePassword: vi.fn() }))
 const changeMock = vi.mocked(authApi.changePassword)
 
-
-
-// 对话框依赖路由（成功后回登录页）。
 function renderDialog() {
-  return render(
-    <MemoryRouter>
-      <ChangePasswordDialog open onOpenChange={() => {}} />
-    </MemoryRouter>,
-  )
+  return render(<ChangePasswordDialog open onOpenChange={() => {}} />)
 }
 
 async function fill(a: { current: string; next: string; confirm: string }) {
@@ -47,10 +39,12 @@ describe('ChangePasswordDialog 修改密码', () => {
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: '确认修改' }))
     expect(screen.getByText('请填写全部字段')).toBeInTheDocument()
+    expect(screen.getByLabelText('当前密码')).toHaveFocus()
+    expect(screen.getByLabelText('当前密码')).toHaveAccessibleDescription('请填写全部字段')
   })
 
   it.each([
-    ['过短', { current: 'cur-pass', next: '短', confirm: '短' }, '新密码至少 8 位'],
+    ['过短', { current: 'cur-pass', next: '短', confirm: '短' }, '新密码至少 8 字节'],
     ['过长', { current: 'cur-pass', next: 'a'.repeat(73), confirm: 'a'.repeat(73) }, '新密码至多 72 字节'],
     ['与当前相同', { current: 'brand-new-pass', next: 'brand-new-pass', confirm: 'brand-new-pass' }, '新密码不能与当前密码相同'],
     ['两次不一致', { current: 'cur-pass', next: 'brand-new-pass', confirm: 'different-pass' }, '两次输入的新密码不一致'],
@@ -62,6 +56,9 @@ describe('ChangePasswordDialog 修改密码', () => {
     await user.type(screen.getByLabelText('确认新密码'), values.confirm)
     await user.click(screen.getByRole('button', { name: '确认修改' }))
     expect(screen.getByText(message)).toBeInTheDocument()
+    const invalid = screen.getByLabelText(values.next !== values.confirm ? '确认新密码' : '新密码')
+    expect(invalid).toHaveFocus()
+    expect(invalid).toHaveAccessibleDescription(message)
     expect(changeMock).not.toHaveBeenCalled()
   })
 

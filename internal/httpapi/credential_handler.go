@@ -46,13 +46,6 @@ type CredentialAudit interface {
 	Append(ctx context.Context, e audit.Event) (int64, error)
 }
 
-// TaskStatusResolver 把会话身份归属的 task 状态反解给详情视图（会话行显示
-// 归属任务是否还在跑）。TaskStatus 返回 (status, exists)；未装配时会话行
-// 不带任务状态。
-type TaskStatusResolver interface {
-	TaskStatus(ctx context.Context, taskID string) (string, bool)
-}
-
 // credentialIdentityView 是详情响应行：存储身份 + 派生视图字段。
 // kind 由身份名派生（会话/持久），不落存储——单一事实源是名字本身。
 type credentialIdentityView struct {
@@ -84,7 +77,7 @@ type hostIdentity struct {
 // 凭证库按 host 分键存储，没有跨 host 的索引：服务端枚举 host、读出各 host 的身份，
 // 过滤、排序后只返回当前页——搜索、分页与总数同一口径，浏览器也只拿到当前页的秘密材料。
 // 任一 host 读取失败即整体失败：读失败意味着存储不可用，残缺的列表会把「读不到」伪装成「没有」。
-func listCredentialsHandler(api CredentialsAPI, resolver TaskStatusResolver) gin.HandlerFunc {
+func listCredentialsHandler(api CredentialsAPI, tasks TaskReader) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
 		page, size := parsePagination(c.Query("page"), c.Query("size"), defaultCredentialPageSize, maxCredentialPageSize)
@@ -120,7 +113,7 @@ func listCredentialsHandler(api CredentialsAPI, resolver TaskStatusResolver) gin
 		end := min(start+size, total)
 		items := make([]credentialRowView, 0, end-start)
 		for _, m := range matched[start:end] {
-			items = append(items, credentialRowView{Host: m.host, credentialIdentityView: identityView(ctx, m.id, resolver)})
+			items = append(items, credentialRowView{Host: m.host, credentialIdentityView: identityView(ctx, m.id, tasks)})
 		}
 		c.JSON(http.StatusOK, gin.H{"items": items, "total": total})
 	}
@@ -161,7 +154,7 @@ func sortCredentialRows(rows []hostIdentity) {
 
 // identityView 派生身份的视图字段：种类由用户名判定；会话身份带归属任务及其状态
 // （只给当前页的行解析，不为整库逐条查任务）。
-func identityView(ctx context.Context, id credential.Identity, resolver TaskStatusResolver) credentialIdentityView {
+func identityView(ctx context.Context, id credential.Identity, tasks TaskReader) credentialIdentityView {
 	v := credentialIdentityView{Identity: id, Kind: "persistent"}
 	if !credential.IsSessionIdentity(id.Username) {
 		return v
@@ -172,12 +165,18 @@ func identityView(ctx context.Context, id credential.Identity, resolver TaskStat
 		return v
 	}
 	v.TaskID = taskID
-	if resolver != nil {
-		if status, exists := resolver.TaskStatus(ctx, taskID); exists {
-			v.TaskStatus = status
-		} else {
-			v.TaskStatus = "gone" // 任务行已不存在（级联删除）
-		}
+	if tasks == nil {
+		return v
+	}
+	tk, err := tasks.GetByID(ctx, taskID)
+	switch {
+	case err == nil:
+		v.TaskStatus = string(tk.Status)
+	case isNoRows(err):
+		v.TaskStatus = "gone"
+	default:
+		// 任务状态是附加信息。读不到时省略，不能把服务故障显示成「任务已删」。
+		logx.WarnUnlessCanceled(credLog, err).Str("task_id", taskID).Msg("读取会话归属任务状态失败")
 	}
 	return v
 }

@@ -9,8 +9,7 @@
 //   - 每批流量/每次下发产一个独立 task，同 host 可多个。「是否在监控」从 proxy_traffic 派生。
 //   - 附属表（agent_run/finding/...）直接以 task_id 外键挂 task.id。
 //
-// 状态机：active → completed（自然跑完）| aborted（用户停/取消/错误/恢复重投达上限）。
-// FollowUp 可 Reopen 终态 task 续跑（累计停顿进 paused_ms）。
+// 任务结束时按 Ending.Status 确定状态。续接会重开任务，保留上次结束记录。
 package task
 
 import (
@@ -24,14 +23,12 @@ import (
 // Status 表示 task 的生命周期状态。
 type Status string
 
-// Task 状态机：active（进行中）→ completed（planner run 自然跑完）
-// 或 aborted（用户停止 / run 超时 / 执行出错 / 运行恢复器重投达上限 / 代理任务无流量可领）。
-// runner 停机中断不是终态：任务保持 active，由运行恢复器以新 run 续跑。暂停是 active 的
-// 子状态（paused 标记），不改 status。
+// 运行中断与任务结束分开：停机后任务保持 active，等运行恢复器续跑。
+// 暂停也不改变状态，只设置 paused 标记。
 const (
 	StatusActive    Status = "active"
-	StatusCompleted Status = "completed" // planner run 自然跑完的终态
-	StatusAborted   Status = "aborted"   // 外部终止或无法继续的终态（见上）
+	StatusCompleted Status = "completed" // 规划收敛或动作预算用尽
+	StatusAborted   Status = "aborted"   // 人工停止、超时、执行失败或重投次数达上限
 )
 
 // Ending 是任务因何结束：状态驱动流程，结束原因说明结局——同是 completed，规划收敛与动作预算

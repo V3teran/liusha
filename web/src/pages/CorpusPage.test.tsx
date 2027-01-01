@@ -311,13 +311,16 @@ describe('CorpusPage', () => {
     expect(mocked(updateCorpusEntry)).not.toHaveBeenCalled()
   })
 
-  it('导入先预览切分结果，跳过重复后确认导入', async () => {
+  it.each([
+    ['知识条目', '/corpus'],
+    ['检索测试', '/corpus?view=retrieval'],
+  ])('在「%s」预览并导入，留在原页签显示新增与跳过的条数，可关闭反馈', async (tab, url) => {
     mocked(previewCorpusImport).mockResolvedValue([
       { file: 'a.md', title: '甲', content: '一', duplicate: false },
       { file: 'a.md', title: '乙', content: '二', duplicate: true },
     ])
     mocked(importCorpus).mockResolvedValue({ imported: 1, duplicates: 1 })
-    renderPage()
+    renderPage(url)
     await userEvent.click(await screen.findByRole('button', { name: '导入' }))
     const dialog = await screen.findByRole('dialog', { name: '导入 Markdown' })
     const file = new File(['# 甲\n一\n# 乙\n二'], 'a.md', { type: 'text/markdown' })
@@ -327,7 +330,11 @@ describe('CorpusPage', () => {
     expect(mocked(importCorpus)).not.toHaveBeenCalled()
     await userEvent.click(within(dialog).getByRole('button', { name: '导入 1 条' }))
     await waitFor(() => expect(mocked(importCorpus)).toHaveBeenCalledWith([file], null))
-    expect(await screen.findByText('导入完成：新增 1 条，1 条与已有正文相同已跳过')).toBeInTheDocument()
+    const result = await screen.findByText('导入完成：新增 1 条，1 条与已有正文相同已跳过')
+    expect(result).toBeVisible()
+    expect(screen.getByRole('tab', { name: tab, selected: true })).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '关闭导入结果' }))
+    expect(result).not.toBeInTheDocument()
   })
 })
 

@@ -39,6 +39,25 @@ describe('LoginPage', () => {
     useAuthStore.getState().clear()
     mMe.mockRejectedValue(new Error('GET 401'))
   })
+  it('缺少必填项时定位第一个空字段，补齐后清除提示', async () => {
+    const user = userEvent.setup()
+    renderAtLogin()
+    const submit = screen.getByRole('button', { name: '登录' })
+    const name = screen.getByLabelText('用户名')
+    const password = screen.getByLabelText('密码')
+    await user.click(submit)
+    expect(name).toHaveFocus()
+    expect(name).toHaveAccessibleDescription('请填写用户名和密码')
+    await user.type(name, 'admin')
+    expect(name).not.toHaveAttribute('aria-invalid', 'true')
+    await user.click(submit)
+    expect(password).toHaveFocus()
+    expect(password).toHaveAttribute('aria-invalid', 'true')
+    await user.type(password, 'abc')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(mLogin).not.toHaveBeenCalled()
+  })
+
   it('登录失败内联展示后端错误', async () => {
     mLogin.mockRejectedValue(new Error('POST 401: 用户名或密码错误'))
     renderAtLogin()
@@ -97,10 +116,12 @@ describe('LoginPage', () => {
     await waitFor(() => expect(screen.getByText('HOME-PAGE')).toBeInTheDocument())
   })
 
-  it('已登录访问 /login 直接回主页', async () => {
+  it('已有会话直达登录页时，先恢复账号再回主页', async () => {
+    useAuthStore.getState().signOut()
     mMe.mockResolvedValue({ username: 'admin' })
     renderAtLogin()
 
     await waitFor(() => expect(screen.getByText('HOME-PAGE')).toBeInTheDocument())
+    expect(useAuthStore.getState()).toMatchObject({ status: 'authenticated', username: 'admin' })
   })
 })

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -54,6 +56,34 @@ func TestDropL1_ClearsLocalOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "v", hit)
 	assert.True(t, c.L1Has("k"), "L2 命中后回填 L1")
+}
+
+// 共享层暂不可读时仍可回源并命中本地快照；恢复后，失效通知应让下一次读重新取值。
+func TestReadThrough_RedisUnavailableThenRecovered(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { require.NoError(t, rdb.Close()) })
+	c := New(rdb, 0)
+	ctx := t.Context()
+	loads := 0
+	read := func() int {
+		t.Helper()
+		v, err := ReadThrough(ctx, c, staleKey, func(int) []string { return []string{staleKey} },
+			func(context.Context) (int, error) { loads++; return loads, nil })
+		require.NoError(t, err)
+		return v
+	}
+
+	mr.SetError("ERR 暂不可用")
+	require.Equal(t, 1, read())
+	require.Equal(t, 1, read(), "共享层故障期间不重复回源")
+	require.False(t, mr.Exists(c.l2Key(staleKey)))
+	mr.SetError("")
+	c.Invalidate(ctx, staleKey)
+	require.Equal(t, 2, read())
+	c.DropL1(staleKey)
+	require.Equal(t, 2, read(), "共享层已恢复，冷读应命中最新回填")
+	require.Equal(t, 2, loads)
 }
 
 func TestPublish_EmptyKeysNoop(t *testing.T) {

@@ -58,6 +58,11 @@ func RequireAuth(store AuthStore, secure bool) gin.HandlerFunc {
 		}
 		ss, err := store.SessionByToken(c.Request.Context(), token)
 		if err != nil {
+			if clientGone(c, err) {
+				// 中止处理链但不写响应，访问日志由 accessStatus 记为客户端断开。
+				c.Abort()
+				return
+			}
 			if !errors.Is(err, auth.ErrSessionInvalid) {
 				// 查询本身出错（库不可达、超时、连接池耗尽）不是「没登录」。回 401 的话，数据库抖动
 				// 期间全部已登录的请求都被前端当成会话过期处理（登出、跳登录页），服务端还只留下一串

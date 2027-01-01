@@ -269,7 +269,7 @@ export function SkillsPage() {
                 <span>{sk.category}</span>
                 <span>{sk.is_builtin ? '内置' : '自建'}</span>
                 {sk.customized.length > 0 && <span>已自定义</span>}
-                {sk.shadows_builtin && <span>遮蔽同名内置</span>}
+                {sk.shadows_builtin && <span>内置标识符冲突</span>}
                 {!sk.enabled && <span className="text-text-secondary">已停用</span>}
               </div>
             }
@@ -295,17 +295,18 @@ export function SkillsPage() {
                     <>
                       {detail?.shadows_builtin && (
                         <p className="text-xs text-status-warning">
-                          这个自建技能与同名内置技能冲突，内置版本被遮蔽、不生效。
+                          此技能与内置技能的标识符相同，当前生效的是自建版本。
                         </p>
                       )}
                       <Field label="名称" aside={status('name')}>
-                        <input className={INPUT_CLASS} value={draft.name} onChange={(e) => patch({ name: e.target.value })} />
+                        <input required={isNew} className={INPUT_CLASS} value={draft.name} onChange={(e) => patch({ name: e.target.value })} />
                       </Field>
                       <Field label="分类">
                         <input
                           className={INPUT_CLASS}
                           value={draft.category}
                           disabled={!isNew}
+                          required={isNew}
                           list={categoryListId}
                           onChange={(e) => patch({ category: e.target.value })}
                         />
@@ -333,6 +334,9 @@ export function SkillsPage() {
                             {draft.enabled ? '已启用' : '已停用'}
                           </span>
                         </Field>
+                      )}
+                      {isNew && draft.name.trim() && draft.category.trim() && !draft.body.trim() && (
+                        <p role="status" className="text-xs text-text-secondary">请在「知识内容」中填写技能文档。</p>
                       )}
                       {customizedCount > 0 && (
                         <div className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-xs text-text-secondary">
@@ -364,6 +368,7 @@ export function SkillsPage() {
                       {status('body', true)}
                       <Field label="技能文档（Markdown）">
                         <AutoTextarea
+                          required={isNew}
                           className="min-h-[24rem] font-mono"
                           value={draft.body}
                           onChange={(e) => patch({ body: e.target.value })}

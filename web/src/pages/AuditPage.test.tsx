@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { AuditPage } from './AuditPage'
@@ -81,6 +81,25 @@ describe('AuditPage', () => {
     expect(options.length).toBe(3)
     // 下拉与表格同一套中文名，不露出代码
     expect([...options].every((o) => !o.text.includes('.'))).toBe(true)
+  })
+
+  it('翻页保留页数与操作选项，但不把上一页的事件标成新页序号', async () => {
+    let finish!: () => void
+    mList.mockResolvedValueOnce(res({ total: 101 })).mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve(res({ page: 2, total: 101 }))
+    }))
+    renderPage()
+    await screen.findByText('登录失败')
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    await screen.findByText('2 / 3')
+    expect(screen.getByRole('table')).toHaveAttribute('aria-busy', 'true')
+    expect(screen.queryByText('登录失败')).not.toBeInTheDocument()
+    expect(screen.getByRole('option', { name: '创建任务' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '上一页' })).toBeDisabled()
+    finish()
+    await screen.findByText('登录失败')
+    expect(screen.getByText('51')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '上一页' })).toBeEnabled()
   })
 
   it('无附注的事件显示 —（不渲染空对象）', async () => {

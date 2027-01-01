@@ -16,10 +16,12 @@ import {
   saveProvider,
   saveRetrievalModel,
 } from '@/api/models'
-import type { PoolMemberConfig, ProviderConfig } from '@/api/types'
+import type { AssistantModelOptions, PoolMemberConfig, ProviderConfig } from '@/api/types'
+import { listAssistantModels } from '@/api/conversations'
+import { useAssistantModels } from '@/features/conversation/useAssistantModels'
 import {
   modelKeys,
-  useClearRetrievalModel,
+  useClearRetrievalKey,
   useDeleteProvider,
   useDiagnoseProvider,
   useDiagnoseRetrievalModel,
@@ -32,6 +34,7 @@ import {
   useSaveRetrievalModel,
 } from './useModelQueries'
 
+vi.mock('@/api/conversations', () => ({ listAssistantModels: vi.fn() }))
 vi.mock('@/api/models', () => ({
   listProviders: vi.fn(),
   saveProvider: vi.fn(),
@@ -84,7 +87,7 @@ describe('useModelQueries 模型配置数据层', () => {
     const pools = { pools: [{ role: 'planner', members: [] }] }
     mListProviders.mockResolvedValue([provider])
     mListPools.mockResolvedValue(pools)
-    const h = renderHook(() => ({ providers: useProviders(), pools: usePoolsData() }), { wrapper })
+    const h = renderHook(() => ({ providers: useProviders(), pools: usePools() }), { wrapper })
     await waitFor(() => expect(h.result.current.providers.isSuccess).toBe(true))
     await waitFor(() => expect(h.result.current.pools.isSuccess).toBe(true))
     expect(h.result.current.providers.data).toEqual([provider])
@@ -92,6 +95,71 @@ describe('useModelQueries 模型配置数据层', () => {
     // 两个查询共享 ['models'] 前缀下的各自键
     expect(qc.getQueryData(modelKeys.providers)).toEqual([provider])
     expect(qc.getQueryData(modelKeys.pools)).toEqual(pools)
+  })
+
+  it.each([
+    { operation: '新增' }, { operation: '编辑' }, { operation: '删除' },
+    { operation: '助手池', role: 'assistant' }, { operation: '清空助手池', role: 'assistant', clear: true },
+    { operation: '缺省池', role: 'default' }, { operation: '清空缺省池', role: 'default', clear: true },
+  ])('$operation成功后马上回到会话，重新获取助手选项', async ({ operation, role, clear }) => {
+    const rows = vi.mocked(listAssistantModels)
+    const model = { code: 'p1', name: '已更新', model: 'm', reasoning_effort: '' as const }
+    rows.mockResolvedValueOnce({ models: [], defaults: [] }).mockResolvedValue({ models: [model], defaults: [model] })
+    const first = renderHook(useAssistantModels, { wrapper })
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true))
+    first.unmount()
+
+    const provider = { code: 'p1' } as ProviderConfig
+    mSaveProvider.mockResolvedValue({ provider })
+    mDeleteProvider.mockResolvedValue(undefined)
+    mClearPool.mockResolvedValue(undefined)
+    const members = [{ provider_code: 'p1', tier: 1 }]
+    if (role) mSavePool.mockResolvedValue({ role, members })
+    const h = renderHook(() => ({ save: useSaveProvider(), remove: useDeleteProvider(), pool: useSavePool() }), { wrapper })
+    await act(async () => {
+      if (operation === '删除') await h.result.current.remove.mutateAsync('p1')
+      else if (role) await h.result.current.pool.mutateAsync({ role, members: clear ? [] : members })
+      else await h.result.current.save.mutateAsync({ provider, isNew: operation === '新增' })
+    })
+    const back = renderHook(useAssistantModels, { wrapper })
+    await waitFor(() => expect(back.result.current.data?.defaults).toEqual([model]))
+    expect(rows).toHaveBeenCalledTimes(2)
+  })
+
+  it('保存之前发出的助手选项请求即使迟到也不能覆盖新选项', async () => {
+    const old = deferred<AssistantModelOptions>()
+    const rows = vi.mocked(listAssistantModels)
+    const model = { code: 'p2', name: '新模型', model: 'm', reasoning_effort: '' as const }
+    rows.mockReturnValueOnce(old.promise).mockResolvedValue({ models: [model], defaults: [] })
+    const first = renderHook(useAssistantModels, { wrapper })
+    expect(rows).toHaveBeenCalledOnce()
+    first.unmount()
+    mDeleteProvider.mockResolvedValue(undefined)
+    const remove = renderHook(useDeleteProvider, { wrapper })
+    await act(async () => { await remove.result.current.mutateAsync('p1') })
+    const back = renderHook(useAssistantModels, { wrapper })
+    await act(async () => { old.resolve({ models: [], defaults: [] }) })
+    await waitFor(() => expect(back.result.current.data?.models).toEqual([model]))
+    expect(rows).toHaveBeenCalledTimes(2)
+  })
+
+  it('无关的池、检索配置和失败的修改不刷新助手选项', async () => {
+    const rows = vi.mocked(listAssistantModels).mockResolvedValue({ models: [], defaults: [] })
+    const first = renderHook(useAssistantModels, { wrapper })
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true))
+    first.unmount()
+    const h = renderHook(() => ({ pool: useSavePool(), clear: useClearRetrievalKey(), remove: useDeleteProvider() }), { wrapper })
+    mClearPool.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('保存失败'))
+    mClearRetrievalKey.mockResolvedValue(undefined)
+    mDeleteProvider.mockRejectedValueOnce(new Error('删除失败'))
+    await act(async () => {
+      await h.result.current.pool.mutateAsync({ role: 'planner', members: [] })
+      await h.result.current.clear.mutateAsync()
+      await expect(h.result.current.pool.mutateAsync({ role: 'assistant', members: [] })).rejects.toThrow('保存失败')
+      await expect(h.result.current.remove.mutateAsync('p1')).rejects.toThrow('删除失败')
+    })
+    renderHook(useAssistantModels, { wrapper })
+    expect(rows).toHaveBeenCalledOnce()
   })
 
   it('保存 provider：按 (provider, isNew) 提交，成功后失效模型配置缓存', async () => {
@@ -188,7 +256,7 @@ describe('useModelQueries 模型配置数据层', () => {
     mDiagnoseProvider.mockResolvedValue({ ok: true } as never)
     mDiagnoseRetrieval.mockResolvedValue({ ok: true } as never)
     mListProviderModels.mockResolvedValue([] as never)
-    const h1 = renderHook(() => useRetrievalData(), { wrapper })
+    const h1 = renderHook(useRetrievalModel, { wrapper })
     await waitFor(() => expect(h1.result.current.isSuccess).toBe(true))
     expect(mGetRetrieval).toHaveBeenCalledOnce()
     const h2 = renderHook(() => useDiagnoseProvider(), { wrapper })
@@ -206,7 +274,7 @@ describe('useModelQueries 模型配置数据层', () => {
       h4.result.current.mutate({ type: 'openai_chat_completions' } as never)
     })
     await waitFor(() => expect(h4.result.current.isSuccess).toBe(true))
-    const h5 = renderHook(() => useClearRetrievalModel(), { wrapper })
+    const h5 = renderHook(() => useClearRetrievalKey(), { wrapper })
     await act(async () => {
       h5.result.current.mutate()
     })
@@ -214,11 +282,3 @@ describe('useModelQueries 模型配置数据层', () => {
     expect(mClearRetrievalKey).toHaveBeenCalledOnce()
   })
 })
-
-// 薄封装：renderHook 一次只观察一个 hook，多个查询各自合成一个观察点
-function usePoolsData() {
-  return usePools()
-}
-function useRetrievalData() {
-  return useRetrievalModel()
-}

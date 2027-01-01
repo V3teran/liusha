@@ -47,8 +47,7 @@ const (
 	StateRejected         = core.NodeStateRejected
 )
 
-// Complexity 是 action 的复杂度（planner 提案 → executor 提示词的可读分档；
-// 模型档位路由不读本值——LLM 档位由 agent.complexity 决定）。
+// Complexity 由规划者标明，供执行者把握动作投入。模型按调用角色选择，不读动作复杂度。
 type Complexity string
 
 // 复杂度三档：与 planner 输出契约（simple|moderate|complex）严格一致；

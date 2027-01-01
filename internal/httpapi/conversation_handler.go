@@ -29,7 +29,7 @@ var sseLog = logx.New("httpapi.sse")
 
 // conversation_handler.go：会话式平台的 HTTP 入口。
 //
-//   - POST /conversations  发起会话扫描：建 conversation + task（assignment 派生），入队带 conversationID
+//   - POST /conversations  创建会话并保存首条消息；仅在有执行要求时下发任务
 //   - GET  /conversations            列表（UI 侧栏）
 //   - GET  /conversations/:id/messages   回看（afterSeq 增量）
 //   - GET  /conversations/:id/stream     SSE：补历史 + 实时推 agent 过程事件
@@ -39,7 +39,7 @@ var sseLog = logx.New("httpapi.sse")
 // 认证统一走 RequireAuth 的 liusha_session 会话 Cookie：SSE 的 EventSource 同源
 // 自动带 Cookie，与普通端点同一路径，无特例。
 
-// ConversationStarter 是发起会话扫描的窄接口（api 组件注入 *dispatch.Service：建 conversation + task + 入队带 conversationID）。
+// ConversationStarter 发起会话。普通提问仅返回会话编号，taskID 为空。
 // refs 是这条消息引用的工作项（探索图节点编号）：新会话还没有任务，发起时不接受引用。
 // assistant 是首条消息发出时给助手选的模型与思考深度（零值 = 跟随缺省）：新会话随首条消息建立，
 // 这个选择只能跟着它来。

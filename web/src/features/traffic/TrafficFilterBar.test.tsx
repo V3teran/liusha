@@ -74,6 +74,17 @@ describe('TrafficFilterBar 搜索框', () => {
     expect(props.onChange).toHaveBeenLastCalledWith({ ...EMPTY }, { replace: true })
   })
 
+  it('搜索还未提交时清空已有筛选，不再写回原草稿', () => {
+    const props = renderBar({ filters: { ...EMPTY, method: 'GET' } })
+    const input = screen.getByRole('textbox', { name: /搜索主机/ })
+    fireEvent.change(input, { target: { value: 'draft' } })
+    fireEvent.click(screen.getByRole('button', { name: '清空筛选' }))
+    act(() => vi.advanceTimersByTime(300))
+    expect(props.onReset).toHaveBeenCalledOnce()
+    expect(props.onChange).not.toHaveBeenCalled()
+    expect(input).toHaveValue('')
+  })
+
   it('刷新钮按当前的词重取', () => {
     const props = renderBar()
     fireEvent.click(screen.getByRole('button', { name: '刷新' }))

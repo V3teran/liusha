@@ -1,4 +1,5 @@
 import { useRouteError } from 'react-router-dom'
+import { usePageTitle } from '@/hooks/usePageTitle'
 import { ErrorState } from '@/components/ui/ErrorState'
 
 /**
@@ -10,6 +11,7 @@ import { ErrorState } from '@/components/ui/ErrorState'
  * reload 在路由里取默认值；测试传入替身。
  */
 export function RouteErrorPage({ reload = () => window.location.reload() }: { reload?: () => void } = {}) {
+  usePageTitle('页面出错了')
   const error = useRouteError()
   const reason = error instanceof Error ? error.message : error != null ? String(error) : ''
   return (

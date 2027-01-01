@@ -41,16 +41,16 @@ func TestSetAssistantModel(t *testing.T) {
 		t.Fatalf("新建的会话应是没另选，实际 %+v", got)
 	}
 
-	if _, err := s.SetAssistantModel(ctx, c.ID, conversation.AssistantChoice{Model: "choice-a", ReasoningEffort: "high"}); err != nil {
+	if _, err := s.SetAssistantModel(ctx, c.ID, conversation.AssistantChoice{ProviderCode: "choice-a", ReasoningEffort: "high"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := choice(); got != (conversation.AssistantChoice{Model: "choice-a", ReasoningEffort: "high"}) {
+	if got := choice(); got != (conversation.AssistantChoice{ProviderCode: "choice-a", ReasoningEffort: "high"}) {
 		t.Fatalf("应记下所选的模型与思考深度，实际 %+v", got)
 	}
-	if _, err := s.SetAssistantModel(ctx, c.ID, conversation.AssistantChoice{Model: "choice-b"}); err != nil {
+	if _, err := s.SetAssistantModel(ctx, c.ID, conversation.AssistantChoice{ProviderCode: "choice-b"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := choice(); got != (conversation.AssistantChoice{Model: "choice-b"}) {
+	if got := choice(); got != (conversation.AssistantChoice{ProviderCode: "choice-b"}) {
 		t.Fatalf("只选模型不选深度：深度应为空（用那一行的缺省），实际 %+v", got)
 	}
 	if _, err := s.SetAssistantModel(ctx, c.ID, conversation.AssistantChoice{}); err != nil {
@@ -67,7 +67,7 @@ func TestSetAssistantModel(t *testing.T) {
 		t.Fatal("选的模型必须是模型配置里存在的一行")
 	}
 
-	if _, err := s.SetAssistantModel(ctx, c.ID, conversation.AssistantChoice{Model: "choice-b", ReasoningEffort: "low"}); err != nil {
+	if _, err := s.SetAssistantModel(ctx, c.ID, conversation.AssistantChoice{ProviderCode: "choice-b", ReasoningEffort: "low"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := models.DeleteProvider(ctx, "choice-b"); err != nil {

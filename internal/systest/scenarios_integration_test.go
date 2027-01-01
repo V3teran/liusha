@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/V3teran/liusha/internal/framework/llm"
 	"github.com/V3teran/liusha/internal/llmtest"
 	"github.com/V3teran/liusha/internal/proxy"
+	"github.com/V3teran/liusha/internal/worker"
 )
 
 // actionDoneMarker 是执行者汇报观察里带的标记：规划者的输入里出现它，说明动作已坐实，收尾。
@@ -413,19 +415,43 @@ func TestScenario_TwoRunnersExecuteOnce(t *testing.T) {
 	st.Login(t)
 	st.ConfigureRoles(t, llm.CallPlanner, llm.CallExecutor, llm.CallEvaluator, llm.CallMonitor,
 		llm.CallAssistant, llm.CallCompaction, llm.CallDistill)
-	st.StartRunner(t) // 第二份副本（StartRunner 无参时复用本栈的配置）
+	st.StartRunner(t)
+
+	// 每份副本还会登记一台回应消费者，不能把它计作第二台任务消费者。
+	inspector := asynq.NewInspector(asynq.RedisClientOpt{Addr: st.RedisAddr()})
+	t.Cleanup(func() { require.NoError(t, inspector.Close()) })
+	active := func() int {
+		t.Helper()
+		servers, err := inspector.Servers()
+		require.NoError(t, err)
+		n := 0
+		for _, server := range servers {
+			if server.Status == worker.RunnerStatusActive && server.Queues[worker.RoleAgent.Queue()] > 0 {
+				n++
+			}
+		}
+		return n
+	}
+	waitFor(t, "两份任务消费者均已登记", 30*time.Second, func() bool {
+		require.Empty(t, st.failures())
+		return active() == 2
+	})
 
 	_, id := st.Dispatch(t, "多副本场景", "对 127.0.0.1 做一次最小连通性确认并汇报")
 	status := st.WaitTaskStatus(t, id, 3*time.Minute)
 	require.Equal(t, "completed", status, "组件错误: %v", st.failures())
+	require.Empty(t, st.failures(), "不能让一份副本提前退出，由另一份独自跑完测试")
+	require.Equal(t, 2, active(), "完成时两份任务消费者仍应在线")
 
-	// 与单副本一致的调用计数：每个环节至少一次，队列没有把任务投给两份副本执行两遍。
-	// CI（Linux 慢环境）偶发的第三次执行者调用已人工审查：动作带着「此前执行过」被重做
-	// 一轮、产出正确、任务照常收敛——是交还与重做的合法路径，不是任务被两份副本各跑一遍
-	// （那会是 planner/monitor 同步翻倍）。计数上限钉住「不翻倍」，重做窗口与两副本的竞态
-	// 调查单独立项。
+	// 调用次数本身不能证明只执行了一轮：副本停机后重投也可能在次数上限内。
+	var runs int
+	err := st.Pool.QueryRow(t.Context(), `SELECT count(*) FROM agent_run WHERE task_id=$1`, id).Scan(&runs)
+	require.NoError(t, err)
+	require.Equal(t, 1, runs, "双副本不应中断重投")
 	require.LessOrEqual(t, countRole(st, llm.CallPlanner), 2, "规划至多两次（排动作、收尾）")
 	require.LessOrEqual(t, countRole(st, llm.CallExecutor), 3, "执行至多三次（调工具、汇报；CI 偶发重做）")
 	require.LessOrEqual(t, countRole(st, llm.CallMonitor), 2, "监察至多两次（收尾复核）")
-	require.Equal(t, "completed", status, "任务收敛且只收敛一次")
+	require.Positive(t, countRole(st, llm.CallPlanner))
+	require.Positive(t, countRole(st, llm.CallExecutor))
+	require.Positive(t, countRole(st, llm.CallMonitor))
 }

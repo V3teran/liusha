@@ -278,7 +278,7 @@ func (s *Service) Update(ctx context.Context, id string, p Patch) (Entry, error)
 		f.Source = SourceExpert
 		vec = s.embed(ctx, Text(f.Title, f.Content))
 	}
-	if err := s.store.updateIf(ctx, id, cur.UpdatedAt, f, textChanged, vec); err != nil {
+	if err := s.store.updateIf(ctx, cur, f, textChanged, vec, nil); err != nil {
 		return Entry{}, err
 	}
 	e, err := s.store.get(ctx, id)
@@ -302,10 +302,7 @@ func (s *Service) Revise(ctx context.Context, seen Entry, title, content, taskID
 		return err
 	}
 	f := fields{Title: title, Content: content, Scenario: seen.Scenario, Source: SourceAgent}
-	if err := s.store.updateIf(ctx, seen.ID, seen.UpdatedAt, f, true, s.embed(ctx, Text(title, content))); err != nil {
-		return err
-	}
-	return s.store.confirm(ctx, seen.ID, taskID)
+	return s.store.updateIf(ctx, seen, f, true, s.embed(ctx, Text(title, content)), &taskID)
 }
 
 func sameScenario(a, b *string) bool {

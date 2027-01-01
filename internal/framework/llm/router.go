@@ -135,7 +135,7 @@ func (r *Router) ForMember(ctx context.Context, role CallRole, code string) (Pro
 // 同档之间按负载分担，谁接这一次每次可能不同。只给人看「缺省是谁」，不是一次选择：选人仍走 For。
 // 一档都没有（角色没配、或都停用缺密钥）时交回空。
 func (r *Router) LeadTier(ctx context.Context, role CallRole) ([]PoolMember, error) {
-	members, err := r.members(ctx, role)
+	members, err := r.configuredMembers(ctx, role)
 	if err != nil {
 		return nil, err
 	}
@@ -179,8 +179,8 @@ func (r *Router) dropCached() {
 	r.invalidations++
 }
 
-// members 取这次调用可用的成员表：角色自己的池，没有则落缺省池。
-func (r *Router) members(ctx context.Context, role CallRole) ([]PoolMember, error) {
+// configuredMembers 取角色自己的池，没有则落缺省池。两者都没配置时展示为空，实际调用才报错。
+func (r *Router) configuredMembers(ctx context.Context, role CallRole) ([]PoolMember, error) {
 	pools, err := r.store.Pools(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("provider/router: 读取模型池: %w", err)
@@ -188,8 +188,13 @@ func (r *Router) members(ctx context.Context, role CallRole) ([]PoolMember, erro
 	if m := pools[role]; len(m) > 0 {
 		return m, nil
 	}
-	if m := pools[CallDefault]; len(m) > 0 {
-		return m, nil
+	return pools[CallDefault], nil
+}
+
+func (r *Router) members(ctx context.Context, role CallRole) ([]PoolMember, error) {
+	m, err := r.configuredMembers(ctx, role)
+	if err != nil || len(m) > 0 {
+		return m, err
 	}
 	return nil, fmt.Errorf(
 		"provider/router: 角色 %q 没有可用的模型（既没配自己的池，也没配缺省池）——"+

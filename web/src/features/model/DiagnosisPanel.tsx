@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, CircleDashed, Loader2, PlugZap, XCircle } from 'lucide-react'
 import { errorText } from '@/api/client'
 import type {
@@ -65,11 +65,18 @@ export function profilePatch(diag: Diagnosis): Partial<ProviderConfig> {
 export function DiagnosisPanel({
   draft,
   onApply,
+  saving = false,
 }: {
   draft: ProviderConfig
   onApply: (patch: Partial<ProviderConfig>) => void
+  saving?: boolean
 }) {
   const diagnose = useDiagnoseProvider()
+  // 表单禁用挡不住异步回填。提交时解除本次测试的回调，保存失败后也不再套用旧结果。
+  const resetDiagnosis = diagnose.reset
+  useLayoutEffect(() => {
+    if (saving) resetDiagnosis()
+  }, [saving, resetDiagnosis])
   const [result, setResult] = useState<Diagnosis | null>(null)
   const [error, setError] = useState('')
   const [ranFor, setRanFor] = useState('')

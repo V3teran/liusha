@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import userEvent from '@testing-library/user-event'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { TrafficDetailPane } from './TrafficDetailPane'
@@ -33,6 +34,16 @@ function renderPane(props: Partial<Parameters<typeof TrafficDetailPane>[0]> = {}
 }
 
 describe('TrafficDetailPane', () => {
+  it.each([{ loading: true }, { error: '加载详情失败' }])('未加载成功时也能用键盘关闭：%o', async (state) => {
+    const onClose = vi.fn()
+    renderPane({ detail: null, ...state, onClose })
+    const user = userEvent.setup()
+    await user.tab()
+    expect(screen.getByRole('button', { name: '关闭详情' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('loading 时显示加载中', () => {
     renderPane({ detail: null, loading: true })
     expect(screen.getByText('加载中…')).toBeTruthy()

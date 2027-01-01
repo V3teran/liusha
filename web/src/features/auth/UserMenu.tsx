@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { KeyRound, LogOut, UserRound } from 'lucide-react'
 import { logout as apiLogout } from '@/api/auth'
@@ -21,9 +20,8 @@ import { ChangePasswordDialog } from './ChangePasswordDialog'
  * 会话可能已失效，留在原页无意义）。
  */
 export function UserMenu({ collapsed }: { collapsed: boolean }) {
-  const navigate = useNavigate()
   const username = useAuthStore((s) => s.username)
-  const clear = useAuthStore((s) => s.clear)
+  const signOut = useAuthStore((s) => s.signOut)
   const [pwdOpen, setPwdOpen] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
 
@@ -35,8 +33,7 @@ export function UserMenu({ collapsed }: { collapsed: boolean }) {
     } catch {
       /* 会话可能已失效：服务端清不掉也照常回登录页 */
     }
-    clear()
-    navigate('/login', { replace: true })
+    signOut()
   }
 
   return (

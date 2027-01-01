@@ -88,6 +88,17 @@ describe('useSettingSection 一组设置的编辑生命周期', () => {
     expect(h.result.current.saved).toBe(false)
   })
 
+  it('名单仅换序或重复不算修改，恢复其它字段时也不覆盖服务端的新名单', async () => {
+    const h = await renderLoaded({ ...saved, allow_hosts: ['a.com', 'b.com'] })
+    act(() => h.result.current.patch({ allow_hosts: ['b.com', 'a.com', 'a.com'] }))
+    expect(h.result.current.isDirty).toBe(false)
+    await act(() => h.result.current.onSave())
+    expect(mPatch).not.toHaveBeenCalled()
+    mReset.mockResolvedValue(detail(saved) as never)
+    await act(() => h.result.current.resetField('max_request_body_bytes'))
+    expect(h.result.current.draft).toEqual(saved)
+  })
+
   it('保存只提交改动的字段', async () => {
     mPatch.mockResolvedValue(detail({ max_request_body_bytes: 200, allow_hosts: ['a.com', 'b.com'] }) as never)
     const h = await renderLoaded()

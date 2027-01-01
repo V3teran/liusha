@@ -222,7 +222,7 @@ export function ScenarioEditor({ code, onClose }: ScenarioEditorProps) {
                     <>
                       {detail?.shadows_builtin && (
                         <p className="text-xs text-status-warning">
-                          这个自建场景与同名内置场景冲突，内置版本被遮蔽、不生效。
+                          此场景与内置场景的标识符相同，当前生效的是自建版本。
                         </p>
                       )}
                       <Field

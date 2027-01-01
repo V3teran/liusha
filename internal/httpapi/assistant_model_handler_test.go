@@ -60,7 +60,7 @@ func TestAssistantModelRoutes(t *testing.T) {
 	const id = "9f3d1c4a-5b2e-4a71-9c30-1d2e3f4a5b6c" // :id 段要是 UUID
 	code, body = doJSON(t, "PUT", srv.URL+"/api/conversations/"+id+"/assistant-model",
 		map[string]string{"assistant_model": "a", "assistant_reasoning_effort": "max"})
-	if code != http.StatusOK || api.gotID != id || api.got != (conversation.AssistantChoice{Model: "a", ReasoningEffort: "max"}) {
+	if code != http.StatusOK || api.gotID != id || api.got != (conversation.AssistantChoice{ProviderCode: "a", ReasoningEffort: "max"}) {
 		t.Fatalf("改选择应原样交给服务层，得 %d %+v / %+v", code, api.gotID, api.got)
 	}
 	if body["assistant_model"] != "a" || body["assistant_reasoning_effort"] != "max" {
@@ -69,8 +69,8 @@ func TestAssistantModelRoutes(t *testing.T) {
 
 	// 改了：审计记下前后的值（模型写显示名）
 	api.change = conversation.AssistantChoiceChange{
-		Before: conversation.AssistantChoiceView{Model: "", ReasoningEffort: ""},
-		After:  conversation.AssistantChoiceView{Model: "模型甲", ReasoningEffort: "max"},
+		Before: conversation.AssistantChoiceView{ProviderDisplayName: "", ReasoningEffort: ""},
+		After:  conversation.AssistantChoiceView{ProviderDisplayName: "模型甲", ReasoningEffort: "max"},
 	}
 	code, _ = doJSON(t, "PUT", srv.URL+"/api/conversations/"+id+"/assistant-model",
 		map[string]string{"assistant_model": "a", "assistant_reasoning_effort": "max"})
@@ -92,8 +92,8 @@ func TestAssistantModelRoutes(t *testing.T) {
 	}
 	// 没变：不落
 	api.change = conversation.AssistantChoiceChange{
-		Before: conversation.AssistantChoiceView{Model: "模型甲", ReasoningEffort: "max"},
-		After:  conversation.AssistantChoiceView{Model: "模型甲", ReasoningEffort: "max"},
+		Before: conversation.AssistantChoiceView{ProviderDisplayName: "模型甲", ReasoningEffort: "max"},
+		After:  conversation.AssistantChoiceView{ProviderDisplayName: "模型甲", ReasoningEffort: "max"},
 	}
 	if code, _ = doJSON(t, "PUT", srv.URL+"/api/conversations/"+id+"/assistant-model",
 		map[string]string{"assistant_model": "a", "assistant_reasoning_effort": "max"}); code != http.StatusOK || len(aud.events) != 1 {
@@ -136,7 +136,7 @@ func TestStartConversationHandler_AssistantChoice(t *testing.T) {
 	code, _ := doJSON(t, "POST", r.URL+"/api/conversations", map[string]any{
 		"brief": "问一句", "ask_only": true, "assistant_model": "a", "assistant_reasoning_effort": "low",
 	})
-	if code != http.StatusOK || got != (conversation.AssistantChoice{Model: "a", ReasoningEffort: "low"}) {
+	if code != http.StatusOK || got != (conversation.AssistantChoice{ProviderCode: "a", ReasoningEffort: "low"}) {
 		t.Fatalf("请求体里给助手选的模型应交到服务层，得 %d %+v", code, got)
 	}
 }

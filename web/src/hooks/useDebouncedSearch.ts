@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useState } from 'react'
 
 /** 搜索防抖时延：输入停顿后才发起检索，避免逐字请求。 */
 export const SEARCH_DEBOUNCE_MS = 300
@@ -47,25 +47,28 @@ export function useSearchDraft(
   onChange: (next: string) => void,
   normalize: (draft: string) => string = (d) => d,
 ) {
-  const [draft, setDraft] = useState(value)
-  useEffect(() => {
-    setDraft(value)
-  }, [value])
-  /** 输入框里有还没生效的词：规范化后的草稿与当前生效的值不同 */
-  const pending = normalize(draft) !== value
+  // 草稿只属于编辑开始时的搜索词。上层换词时直接丢弃，避免把旧的空草稿当成清空指令。
+  const [edit, setEdit] = useState<{ base: string; text: string } | null>(null)
+  if (edit && edit.base !== value) setEdit(null)
+  const draft = edit?.text ?? value
+  const setDraft = useCallback((text: string) => setEdit({ base: value, text }), [value])
+  const next = normalize(draft)
+  const pending = edit !== null && next !== value
+  const submit = useCallback(() => {
+    if (pending) onChange(next)
+  }, [pending, onChange, next])
+  // 页面重绘不延长防抖，提交时仍用最新的筛选条件。
+  const commit = useEffectEvent(submit)
   useEffect(() => {
     if (!pending) return
     if (draft === '') {
-      onChange('')
+      commit()
       return
     }
-    const next = normalize(draft)
-    const timer = setTimeout(() => onChange(next), SEARCH_DEBOUNCE_MS)
+    const timer = setTimeout(() => commit(), SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [draft, pending, onChange, normalize])
-  // 回车：有还没生效的词就现在提交，不等防抖。重取最新数据是刷新钮的事（由页面交给搜索框）
-  const submit = useCallback(() => {
-    if (pending) onChange(normalize(draft))
-  }, [draft, pending, onChange, normalize])
-  return { draft, setDraft, submit, pending }
+  }, [draft, pending, next])
+  // 整栏清空由上层一次写回全部条件；即使生效词本来就是空的，也要取消未提交的草稿。
+  const reset = useCallback(() => setEdit(null), [])
+  return { draft, setDraft, submit, pending, reset }
 }

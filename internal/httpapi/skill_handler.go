@@ -35,11 +35,11 @@ type SkillAPI interface {
 
 	// 装配到智能体：读全部 agent 算装配态，按 agent 技能名单单项装卸。
 	Agents(ctx context.Context) ([]agent.Agent, error)
-	ToggleAgent(ctx context.Context, code, field, elem string, on bool) (agent.Agent, error)
+	SetAgentMembership(ctx context.Context, code, field, elem string, on bool) (agent.Agent, error)
 }
 
 // listSkillsHandler 处理 GET /skills?search=&page=&size= → {skills, total}。
-// 每项为生效技能，附已自定义字段名与是否遮蔽同名内置技能；未带 page 返回全部。
+// 每项为生效技能，附已自定义字段名与是否遮蔽相同标识符的内置技能；未带 page 返回全部。
 // 带 deleted=true 时返回被删除、可恢复的内置技能（内容为当前出厂）。
 func listSkillsHandler(api SkillAPI) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -70,7 +70,7 @@ func listSkillsHandler(api SkillAPI) gin.HandlerFunc {
 			}
 			item := skillJSON(sk)
 			item["customized"] = customizedFields(d.Overrides)
-			item["shadows_builtin"] = d.Shadows
+			item["shadows_builtin"] = d.ShadowsBuiltin
 			items = append(items, item)
 		}
 		page, total := pageOf(c, items, defaultConfigPageSize, maxConfigPageSize)
@@ -211,7 +211,7 @@ func assignSkillHandler(api SkillAPI, aud OpAudit) gin.HandlerFunc {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
 		}
-		after, err := api.ToggleAgent(ctx, agentCode, agent.FieldSkills, code, involved)
+		after, err := api.SetAgentMembership(ctx, agentCode, agent.FieldSkills, code, involved)
 		if err != nil {
 			respondErr(c, http.StatusInternalServerError, err)
 			return
@@ -250,7 +250,7 @@ func respondSkillDetail(c *gin.Context, api SkillAPI, code string) {
 		"skill":           skillJSON(d.Skill),
 		"defaults":        d.Defaults,
 		"overrides":       d.Overrides,
-		"shadows_builtin": d.Shadows,
+		"shadows_builtin": d.ShadowsBuiltin,
 		"agents":          views,
 	})
 }

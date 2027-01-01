@@ -6,14 +6,17 @@ import (
 	"unicode/utf8"
 )
 
-// FuzzWindowToolOutput：单条窗口的两个硬保证——结果不超窗口字节、切口落在字符边界上
-// （中文三万多字越线的输入是常态，切出半个字就是非法 UTF-8，进不了上下文）。
+// FuzzWindowToolOutput：单条窗口的两个硬保证——结果不超窗口字节、结果必是合法 UTF-8
+// （中文三万多字越线的输入是常态，切出半个字就是非法 UTF-8，进不了上下文；输入自带非法字节时
+// 先换成替换字符）。
 func FuzzWindowToolOutput(f *testing.F) {
 	f.Add(strings.Repeat("扫描结果一行\n", 3000), 65536)
 	f.Add(strings.Repeat("a", 100), 50)
 	f.Add("中文很短", 10)
 	f.Add("边界字", 1)
 	f.Add("", 64)
+	f.Add("\xff", 10)
+	f.Add("\xe8", 1)
 	f.Fuzz(func(t *testing.T, out string, window int) {
 		got := windowToolOutput(out, window)
 		if !utf8.ValidString(got) {
@@ -25,11 +28,13 @@ func FuzzWindowToolOutput(f *testing.F) {
 	})
 }
 
-// FuzzFitStepOutputs：一步合计不超 stepOutputWindows 个窗口、次序保持、切在字符边界上。
+// FuzzFitStepOutputs：一步合计不超 stepOutputWindows 个窗口、次序保持、每条都是合法 UTF-8。
 func FuzzFitStepOutputs(f *testing.F) {
 	f.Add(strings.Repeat("结果一\n", 20000), strings.Repeat("结果二\n", 20000), "短", 1024)
 	f.Add("a", "b", "c", 4)
 	f.Add("", "", "", 64)
+	f.Add("0", "0", "\xfd", 4)
+	f.Add("", "\x95", "", 64)
 	f.Fuzz(func(t *testing.T, a, b, c string, window int) {
 		outputs := []string{a, b, c}
 		got := fitStepOutputs(outputs, window)

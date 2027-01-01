@@ -62,7 +62,7 @@ type Store struct {
 // NewStore 用 pgxpool 构造 Store。
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
-// CountAccounts 返回账号数；0 表示尚未初始化（首启向导的判据）。
+// CountAccounts 返回账号数。API 只在账号表为空时创建初始管理员。
 func (s *Store) CountAccounts(ctx context.Context) (int, error) {
 	var n int
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM account`).Scan(&n); err != nil {

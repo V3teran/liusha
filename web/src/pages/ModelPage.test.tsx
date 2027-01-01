@@ -14,7 +14,7 @@ const mockedUsePools = queries.usePools as unknown as ReturnType<typeof vi.fn>
 const mockedUseSavePool = queries.useSavePool as unknown as ReturnType<typeof vi.fn>
 const mockedUseRetrievalModel = queries.useRetrievalModel as unknown as ReturnType<typeof vi.fn>
 const mockedUseSaveRetrievalModel = queries.useSaveRetrievalModel as unknown as ReturnType<typeof vi.fn>
-const mockedUseClearRetrievalModel = queries.useClearRetrievalModel as unknown as ReturnType<typeof vi.fn>
+const mockedUseClearRetrievalKey = queries.useClearRetrievalKey as unknown as ReturnType<typeof vi.fn>
 const mockedUseDiagnoseRetrievalModel = queries.useDiagnoseRetrievalModel as unknown as ReturnType<typeof vi.fn>
 
 function renderPage() {
@@ -44,7 +44,7 @@ describe('ModelPage', () => {
       isLoading: false,
     })
     mockedUseSaveRetrievalModel.mockReturnValue({ isPending: false, mutate: vi.fn() })
-    mockedUseClearRetrievalModel.mockReturnValue({ isPending: false, mutate: vi.fn() })
+    mockedUseClearRetrievalKey.mockReturnValue({ isPending: false, mutate: vi.fn() })
     mockedUseDiagnoseRetrievalModel.mockReturnValue({ isPending: false, mutate: vi.fn() })
   })
 

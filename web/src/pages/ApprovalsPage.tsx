@@ -113,7 +113,7 @@ export function ApprovalsPage() {
         )}
       </FilterBar>
       {/* 内容列限宽、靠左（与页头、筛选栏同一条左缘）；加载、出错、空态直接占满滚动区，在整页里居中 */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div role="region" aria-label="审批列表" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto">
         {q.isLoading ? (
           <LoadingState />
         ) : q.isError ? (

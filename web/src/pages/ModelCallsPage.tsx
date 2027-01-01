@@ -38,7 +38,9 @@ export function ModelCallsPage() {
 
   const openDetail = (row: ModelCallSummary) => select(String(row.id))
 
-  const rows = searchQueryResult.data?.items ?? []
+  // 翻页时只沿用总数，避免旧行套上新序号、打开错误的详情。
+  const loading = searchQueryResult.isPending || searchQueryResult.isPlaceholderData
+  const rows = loading ? [] : searchQueryResult.data?.items ?? []
   const total = searchQueryResult.data?.total ?? 0
   const totalPages = Math.ceil(total / size)
   const hasFilter = !!(filters.role || filters.model || filters.onlyErr || filters.start || filters.end)
@@ -96,7 +98,7 @@ export function ModelCallsPage() {
             totalPages={totalPages}
             onPageChange={setPage}
             onPageSizeChange={setSize}
-            loading={searchQueryResult.isPending}
+            loading={loading}
           />
         }
       />
@@ -110,7 +112,7 @@ export function ModelCallsPage() {
         ) : (
           <ModelCallTable
             rows={rows}
-            loading={searchQueryResult.isPending}
+            loading={loading}
             hasFilter={hasFilter || !!query}
             showProvider={showProvider}
             meta={{ startIndex: (page - 1) * size }}

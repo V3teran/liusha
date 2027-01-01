@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { AlertTriangle, RotateCcw, X, XCircle } from 'lucide-react'
 import type { ProviderConfig } from '@/api/types'
 import { ProviderFormBody } from './providerForm'
@@ -10,7 +11,7 @@ interface ProviderEditorProps {
   dirty: boolean
   saving: boolean
   saveDisabled: boolean
-  actionError: string // 保存/删除失败的编辑面板内回显
+  actionError: string // 保存失败的编辑面板内回显
   pendingIntent: 'collapse' | 'switch' | null // dirty 收起/切换确认条
   onPatch: (p: Partial<ProviderConfig>) => void
   onSave: () => void
@@ -24,7 +25,7 @@ interface ProviderEditorProps {
 // 行内下拉展开的 provider 编辑面板：单页分组表单（连接 → 测试连接 → 能力）+ 底部工具条。
 // 工具条：重置（dirty 时出现）· 取消 · 保存。面板的空白布局层标记为
 // data-editor-surface：点在这些空白处与点在列表外一样视为「点别处」（见 ProvidersView）。
-// 保存/删除失败与 dirty 收起确认都在面板内回显；表单字段限宽保持可读密度。
+// 保存失败与 dirty 收起确认都在面板内回显；表单字段限宽保持可读密度。
 export function ProviderEditor({
   draft,
   isNew,
@@ -41,10 +42,16 @@ export function ProviderEditor({
   onKeepEditing,
   onDismissError,
 }: ProviderEditorProps) {
+  const titleId = useId()
   return (
-    <div data-editor-surface className="border-t border-border-subtle bg-surface-2 px-4 py-4">
+    <fieldset
+      disabled={saving}
+      aria-labelledby={titleId}
+      data-editor-surface
+      className="min-w-0 border-t border-border-subtle bg-surface-2 px-4 py-4"
+    >
       <div data-editor-surface className="mb-3 flex items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-text">
+        <h3 id={titleId} className="text-sm font-semibold text-text">
           {isNew ? '新建 provider' : `编辑 ${draft.display_name}`}
         </h3>
         {dirty && <span className="text-xs text-status-warning">未保存</span>}
@@ -54,7 +61,7 @@ export function ProviderEditor({
           draft={draft}
           patch={onPatch}
           isNew={isNew}
-          diagnosis={<DiagnosisPanel draft={draft} onApply={onPatch} />}
+          diagnosis={<DiagnosisPanel draft={draft} onApply={onPatch} saving={saving} />}
         />
       </div>
 
@@ -74,7 +81,7 @@ export function ProviderEditor({
         </div>
       )}
 
-      {/* 保存/删除失败回显条。 */}
+      {/* 保存失败回显条。 */}
       {actionError && (
         <div className="mt-3 flex items-start gap-2 rounded-lg border border-status-error/40 bg-status-error/5 px-3 py-2">
           <XCircle className="mt-0.5 h-4 w-4 flex-shrink-0 text-status-error" />
@@ -104,6 +111,6 @@ export function ProviderEditor({
           {saving ? '保存中…' : '保存'}
         </Button>
       </div>
-    </div>
+    </fieldset>
   )
 }

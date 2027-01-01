@@ -19,7 +19,7 @@ liusha 是多 agent 协作、基于 LLM 的自动化渗透测试平台（仅限�
 
 | 组件 | 子命令（实现） | 职责 |
 |---|---|---|
-| api | `api`（`internal/app/api`，gin，:8580） | HTTP API、控制台前端（`web/dist` 编入程序）、鉴权、LLM 接入首装引导、定时调度器 |
+| api | `api`（`internal/app/api`，gin，:8580） | HTTP API、控制台前端（`web/dist` 编入程序）、鉴权、首次启动创建管理员、模型接入与定时调度器 |
 | proxy | `proxy`（`internal/app/proxy`，:8588） | MITM 代理（标准库自建，`internal/proxy`）：过滤后把流量写入 Redis Stream（runner 摄入、按主机攒批下发 `proxy` 来源任务）；管理根证书，上报运行状态（`internal/proxystatus`，控制台「代理接入」读它） |
 | runner | `runner`（`internal/app/runner`，:8590） | Asynq 消费者：跑 planner / executor / evaluator / monitor 四 agent；接收沙盒回灌流量；运行恢复器与清扫器 |
 | sandbox | `sandbox`（`internal/app/sandbox`，:8591） | 执行工具命令的常驻服务（令牌鉴权）；单镜像 / 多镜像时跑在本地构建的 Kali 镜像里，二进制部署（Linux / macOS / Windows）时工具即本机所装 |
@@ -310,7 +310,7 @@ cd web && pnpm build && pnpm test                           # build = tsc -b（�
 - **不依赖的步骤先做，要先问人的操作放在最后**（执行者章程）：等人决定期间这个动作的其余工作都停着——实测一个六项探测的动作因第三项要批准停了一个小时，规划者把其余几项另排成新动作重做了一遍。
 - **审批与节点等批准是同一个事实**：节点经任何路径离开待批准（目标调整撤回、关闭方向、收尾、任务结束），触发器 `trg_expl_node_withdraw_approval` 在同一事务里把审批落成已收回——不要在各收回路径里另写审批。
 - **不冻结运行**：待批准的动作不占资源，其余工作照常推进；图上只剩等人批准的事时（`TaskStats.OnlyAwaitingApproval`，运行协调器与运行恢复器同一判定）运行协调器裁定停驻，本轮运行收尾。停驻的任务只由人的操作唤醒（`dispatch.wake`：批准、驳回（含连动作一起否决）、调整目标、指派、否决之后，任务进行中、没暂停、没有存活 run 即投递）。待批准算未完结的工作，阻止收敛；动作预算用尽时不等它们，随任务结束收回。不设超时。
-- 经人审过的动作（`Node.Reviewed`：人已决定、正从断点继续）与用户指派的同等对待：派发同档（`executor` 的 `dispatchRank`），监察者不能否决，规划者收尾与关闭方向也不收回它（`Node.WithdrawableByPlanner`）——人介入过的工作不由智能体单方面丢掉。实测驳回后任务被唤醒，规划者读到「人驳回的操作」（那正是任务唯一的事）随即停止探索，把正从断点续跑的动作连同挂起前查明的事实一起收回了。待批准的动作仍可由规划者收回（审批随之收回）：人还没看过它。最近一次审批被驳回而没做成（失败或没有产出）的动作与被人否决的动作不进经验沉淀的弯路材料（那是人的取舍，不是技术上走错了；`distill` 的 `deniedByHuman`；监察者否决的照常算弯路）。验证要做的一步被驳回的假设落无定论，本来就不是弯路。
+- 经人审过的动作（`Node.Reviewed`：人已决定、正从断点继续）与用户指派的同等对待：派发同档（`explorationgraph` 的 `ClaimNextAction`），监察者不能否决，规划者收尾与关闭方向也不收回它（`Node.WithdrawableByPlanner`）——人介入过的工作不由智能体单方面丢掉。实测驳回后任务被唤醒，规划者读到「人驳回的操作」（那正是任务唯一的事）随即停止探索，把正从断点续跑的动作连同挂起前查明的事实一起收回了。待批准的动作仍可由规划者收回（审批随之收回）：人还没看过它。最近一次审批被驳回而没做成（失败或没有产出）的动作与被人否决的动作不进经验沉淀的弯路材料（那是人的取舍，不是技术上走错了；`distill` 的 `deniedByHuman`；监察者否决的照常算弯路）。验证要做的一步被驳回的假设落无定论，本来就不是弯路。
 - 通知：时间线审批卡片（`kind=approval`，记在被拦下的一方名下——执行者或评估者；按审批 ID 现取状态，决定另写 steering 回执，连动作一起否决的回执带 `veto_action`）、作业组「审批」收件箱与导航计数（轮询）、任务与对话列表的「待批准 N」、概览、探索图节点的审批标记与详情里的审批、可选的浏览器桌面通知（待批准数在标签页退到后台时照常轮询——通知正是在后台才用得上）。
 
 ### 约束（`internal/constraint`）
@@ -530,7 +530,7 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 - **已存的密钥只属于它原来那家服务**（`llmconfig.StoredKeyError`；「那家服务」按同源认——协议、主机、端口都相同，`llmconfig.SameOrigin`，路径怎么改不算换）。三个带密钥的资源（对话模型、检索模型、搜索服务）两个入口一起守：修改时换了主机或端口而没有重填密钥，不给沿用（400）；用已存的密钥实测（测试连接、拉取模型列表、检索与搜索服务的实测）时，表单地址须与已存的地址同源，否则不取密钥、也不发请求（400，文案带上已存的地址是哪一个，操作者看得出是填错了还是确实换了地方）。表单重填了密钥则发往哪里由人定。地址里不许写账号密码（`ValidateBaseURL`，与搜索服务、代理地址同一口径：地址是明文存放、回显给页面的）。此前带着已存密钥的请求会发往表单里填的任意地址——换个地址点一下「测试连接」，或者改了地址保存、密钥留空，密钥就到了另一家，而且不留痕。
 - provider 配置只有一处口径：`llmconfig.ProviderParams.Normalize` + `Validate`（HTTP 写入、落库共用）；前端 `providerRules.ts` 与之一一对应。
 - 上下文窗口与单次最大输出的缺省只有一个出处：`llmconfig.DefaultContextWindow` / `DefaultMaxTokens`（1,048,576 / 131,072，取当前旗舰模型的官方上限——上下文 1M、单次输出 128K；DeepSeek 的 384K 是个例，按它做缺省会被其余全部拒绝）。缺省在入口落定：`Normalize` 把没填的（0）落成缺省，库里没有「未设置」的行，各级缓存读到的都是确定的正数；库列缺省、表单初值与它同值（迁移 0266 的库列缺省由 `internal/dbtest` 的迁移测试对照常量，表单初值由前端测试钉住）。其它层不另放一个数：Anthropic 协议的输出上限必填，调用方没给就报错；运行时收尾预算只用 provider 自己的上限。它们只是上限，不多花钱；上限低于缺省的模型，上游拒绝输出上限时运行期自动下调并记住（见下一条）。
-- 思考深度（`reasoning_effort`）取代按 token 的扩展思考预算：各家都已从「给思考分配多少 token」转向「给一个档位，由模型自己决定想多少」，按 token 的旧参数（`budget_tokens`）在最新模型上已被弃用或直接 400 拒绝，别家从来没有过。四档由低到高 `low` / `medium` / `high` / `max`（界面：低 / 中 / 高 / 最高），唯一的出处在 `framework/llm`（`ReasoningEfforts`）；空串是「没设置」——不下发这个参数，按模型自己的默认，不是一档（「无」不成档：三档调用都受益于思考，不思考的模型留空即可）。各协议按自己的字段下发：OpenAI Chat Completions 的 `reasoning_effort`、OpenAI Responses 的 `reasoning.effort`、Anthropic Messages 的 `thinking.type=adaptive` 加 `output_config.effort`（各家兼容端点都认它；开启思考时不下发温度——最新的模型在思考模式下拒绝非默认温度）。测试连接按表单当前值发请求，模型不支持的档位在那里就暴露。
+- 思考深度（`reasoning_effort`）取代按 token 的扩展思考预算：各家都已从「给思考分配多少 token」转向「给一个档位，由模型自己决定想多少」，按 token 的旧参数（`budget_tokens`）在最新模型上已被弃用或直接 400 拒绝，别家从来没有过。四档由低到高 `low` / `medium` / `high` / `max`（界面：低 / 中 / 高 / 最高），唯一的出处在 `framework/llm`（`ReasoningEfforts`）；空串是「没设置」——不下发这个参数，由模型自行决定，空串不是一个档位。各协议按自己的字段下发：OpenAI Chat Completions 的 `reasoning_effort`、OpenAI Responses 的 `reasoning.effort`、Anthropic Messages 的 `thinking.type=adaptive` 加 `output_config.effort`（各家兼容端点都认它；开启思考时不下发温度——最新的模型在思考模式下拒绝非默认温度）。测试连接按表单当前值发请求，模型不支持的档位在那里就暴露。
 - **会话可以给助手另选模型与思考深度**（`conversation.AssistantChoice`；入口在 `dispatch/assistant_model.go`）：模型页的模型池是所有会话的缺省，这里是某一份会话的事——与「缺省场景在设置里、会话里选的场景跟着会话走」同一个分层。只管助手的回答（`dispatch.Service.GenerateStream` 读会话上的选择再调）；判断消息是指令还是提问、起标题、四个工作成员照旧走各自的池。能选的是启用的、有密钥的行，不必在助手的池里（`GET /conversations/assistant-models` 同时报出没人另选时谁来答：`Router.LeadTier`，顺位最小的、有人用得了的那一档）；选不了（不存在、已停用、没密钥、深度不在档位里）当场 400（`conversation.ErrInvalidChoice`）。点了名的回答走 `Router.ForMember`：不看池、不比顺位，也不换人（`memberProvider.pinned`：熔断照记，错误原样交出）——那一行后来被停用或清掉密钥时，提问换来时间线上一句明说「给助手选的模型现在用不了」，不悄悄换成池里的别人；行被删除则整个回到缺省（外键置空模型，同一事务里清掉另选的深度，`llmconfig.DeleteProvider`：选择是冲着这个模型做的）。每条回答把用的模型记在消息上（metadata `model`：配置里的哪一行、模型名与那一行当时的显示名，`assistant.AnsweredBy`；显示名在落消息那一刻取定——行之后被停用、改名或删掉，这条回答上的标签不变）。助手没能回答的提示只有一个出处（`answerFailureNotice`，源码测试守着）：回答有好几个入口，哪一处自己写一句「回答生成失败」，所选的模型停用后群主在那一处就只看到「请重试」。思考深度是调用时给的（`llm.Request.ReasoningEffort` / `GenerateOptions.ReasoningEffort`，空 = 用那一行的缺省；另选的值在适配器里校验，它没过模型配置保存时的那道），此前烤在成员的生成器里、只能整行改。
 - 上游拒绝输出上限（400 且错误点名 `max_tokens` / `max_completion_tokens` / `max_output_tokens`）时自动降一半重发，并把「这个账户上这个模型被接受过的最大值」记进 `ClientPool`（`OutputLimit`）。按账户（服务地址 + 密钥）与模型记、进程内共享：Router 定期重建 Provider 实例，记在实例上每次重建都要重新踩一遍；api 与 runner 各记各的，重启后重新学。降到 `MinOutputLimit`（1024）仍被拒就原样交还错误。只认字段名，不解析各家对「过大」的说法——字段是我们自己送上去的，不会与别的拒绝理由混。
 - 采样温度按调用下发，流式与非流式经同一个函数取可选参数（`provider_bridge.go` 的 `generateOptionsOf`）。此前流式路径在三处把它丢了（桥接处、Chat Completions 与 Responses 的流式分支），而带讲述者的智能体调用全走流式：调优表里执行者（0.7）与监察者（0.3）的温度从没发出去过，同一次运行里收尾请求（非流式）带着、逐步推理不带。上游不接受自定义温度（推理模型只接受默认值）时：Chat Completions 与 Responses 按 400 的明确拒绝省略该字段重发一次、结论留在生成器里（`rejectedParam`），Anthropic 开着思考就不下发。
@@ -573,7 +573,7 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 ### 通用
 
 - 不留兼容别名和旧命名：概念改名就全层替换（DB、API、代码、前端、文案、提示词），并把旧词加入 `scripts/lint-terminology.sh` 的 `FORBIDDEN` 数组防回流。枚举取值与路由段同名，取业界惯用、无歧义的词，同组取值构成对称的轴（如 `direct` / `proxy`）。
-- 路由命名：后端接口是资源名——可数资源用复数（`tasks`、`findings`），不可数的用单数（`traffic`、`corpus`、`audit`）；列表是 `GET /资源`，单条是 `GET /资源/:id`，列表的两个侧面是 `/stat` 与 `/facets`；只有动作类的子资源才用动词（`/control`、`/restore`、`/diagnose`）。同一个资源的列表与单行用同一个名词（`/models/routes` 与 `/models/routes/:role`）。列表接口的文本筛选参数一律叫 `search`。页面地址是与后端资源同名的一级路径（`/agents`、`/models`、`/settings`），不按侧边栏的分组再加前缀。
+- 路由命名：后端接口是资源名——可数资源用复数（`tasks`、`findings`），不可数的用单数（`traffic`、`corpus`、`audit`）；列表是 `GET /资源`，单条是 `GET /资源/:id`，列表的两个侧面是 `/stat` 与 `/facets`；只有动作类的子资源才用动词（`/control`、`/restore`、`/diagnose`）。同一个资源的列表与单行用同一个名词（`/models/pools` 与 `/models/pools/:role`）。列表接口的文本筛选参数一律叫 `search`。页面地址是与后端资源同名的一级路径（`/agents`、`/models`、`/settings`），不按侧边栏的分组再加前缀。
 - 侧边栏条目只写对象：组名已经说明的不再重复（「配置」组里是「模型」「系统」，不带「配置」；「观测」组里是「服务器」「操作」「模型调用」，不带「日志」），组名没说明的才用后缀补足信息（凭证库、知识库）。页面标题与条目同名；提示文案引用页面时写条目名（「在「模型」页填写」）。
 - 内置工具名统一「对象_动词」（`web_search` / `corpus_search` / `traffic_list` / `command_run`……）：对象是操作落在什么东西上，取该概念的正式英文名（与包名一致：`credential`、`traffic`、`repro`）；动词取一个含义唯一的词，同一个动词在全站只表示一种动作（`search` 检索列表、`list` 列摘要、`view` 看单条、`read` 读内容、`fetch` 从外部取回内容（`web_fetch`）、`survey` 纵览全貌……）。对象相同的工具共用同一个对象词，读名字就知道它们是一组。工具名是存量数据里的字符串（工具调用记录、时间线事件）与 LLM 看到的标识，改名要同时改出厂章程、契约、技能与场景里对它的引用；`http_request` 是「对 HTTP 发请求」，本就合此语序。
 - 注释、日志与面向用户的消息用中文，标识符用英文。注释写「为什么」和边界语义，不复述代码。
@@ -597,7 +597,7 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 - 列表的表头与单元格按同一份声明对齐：列定义用 `meta.align` 声明靠右，`DataTable` 把它同时施加到表头与单元格（凭证表的手写外壳同此）——数值列靠右（按位比大小），文本、时间、徽章列靠左，操作列跟着它的按钮靠右；由状态点打头的复合列靠左（点竖着对成一列才扫得出来）。列定义的单元格里不再写文字对齐类（`components/DataTable.alignment.test.tsx` 按源码守住）。
 - 任务列表的发现列是五个数的紧凑写法（`1/3/2/1/1`：严重 / 高危 / 中危 / 低危 / 信息，各档的数用它自己的颜色，0 也占位、不着色），不显示总数。位置本身就是档名：顺序写在表头的悬停提示里（`meta.headerTitle`，由 `DataTable` 渲染），格子的悬停提示与读屏给出带档名的说法。
 - 等级色（`--sev-*`）当裸文字用要取 `lib/severity` 的 `severityTextColor`（向正文色混 15%）：token 是按「色字 / 自身的淡底徽章」校准的，直接当裸文字压在选中行的淡底上，深色主题下红色不够 AA。
-- 任务详情（`TaskDetailPane`）一次只看一个任务：状态、来源是纯文字，不套徽章（徽章是为了在列表的行间扫读）；只有发现数用气泡。用量取 `GET /tasks/:id/usage`：合计之外另带 `by_role`（模型调用与工具调用两份按调用方的分组合成一份，各分组之和等于合计），详情的「智能体调用」一行一个调用方，排在进度上面。
+- 任务详情（`TaskDetailPane`）一次只看一个任务：状态、来源是纯文字，不套徽章（徽章是为了在列表的行间扫读）；只有发现数用气泡。用量取 `GET /tasks/:id/usage`：合计之外另带 `by_role`（模型调用与工具调用两份按调用方的分组合成一份，各分组之和等于合计），详情的「分角色用量」一行一个调用方，排在进度上面。
 - 选取值会持续增长的实体（任务、对话）用 `components/ui/EntityPicker`（服务端按关键词检索、限量、提示缩小范围）；取值少而固定的枚举用 `Select`。不要让用户手输实体 ID。
 - 实体之间的跳转按钮经 `features/relations`（`taskJumps` 规则 + `JumpLinks` / `TaskJumpLinks` 展示），落点的范围用 `scope.ts` 的 `task` / `conversation` 参数并以 `ScopeChip` 或选择框显示、可清除；不要在使用点手拼跳转链接。
 - 页面状态进 URL 并遵守同一套历史规则：列表页打开的条目（详情面板 / 抽屉）与探索图打开的节点是 `?selected=`（`hooks/useSelectedParam`），对话页打开的对话是 `?conversation=`，窄屏「列表 / 详情」由它们决定（返回列表 = 清除它，与浏览器后退一致）。用户主动的导航（打开、切换、关闭条目，改筛选、翻页、清除范围、换选任务）新增一条历史；系统自动的定位（进页打开最新对话、定位最新任务、新对话建立后落到它、删除当前对话）、键盘逐行移动与搜索框输入用 `replace`。「怎么看」不进地址栏：侧栏与对话列表的收起是看的方式，记在本地（`liusha-sidebar-collapsed`、`liusha-conversation-list-collapsed`），刷新、分享链接还原的只是打开了什么。
@@ -618,7 +618,7 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 - 前端用 vitest + Testing Library，按角色与可访问名称查询元素（`getByRole('button', { name })`、`getByLabelText`），这同时校验了可访问性。
 - Go 覆盖率棘轮与分层下限（`scripts/ci/coverage`，CI 的 coverage ratchet 步骤）：单测与集成各采一份 `-coverpkg=./...` 的 profile 拼接，按包聚合后与已提交的 `go-baseline.json` 逐包比较——任一包下降即失败，且不得低于 `go-floors.json` 的分层下限（核心层 90、平台服务 80；豁免写在 `go-exemptions.json`，各有理由）。豁免与下限的前缀按路径分量匹配：`internal/app` 与 `internal/app/api` 都算，`internal/appx` 不算，键带不带尾斜杠都认。两个门只防变坏，不自动抬升：基线与下限的更新都是有意的动作（`make coverage UPDATE=1` 后提交基线）。基线以 Linux CI 的实测为准：macOS 上测出的数在个别包上高出零点几到一个点（集成测试的覆盖贡献随时序与平台而变），本机重新生成之后要按 CI 报的数把这几个包调回去，否则下一轮 CI 报的是假下降。新增 Fuzz 目标不用登记夜间模糊作业（`.github/workflows/fuzz.yml`，每个目标 60 秒）：它按源码动态枚举，反例留在 `testdata/fuzz`，修完把最小反例收进种子（`F.Add`）。
 - 前端覆盖率棘轮：`pnpm test:coverage`（vitest json-summary）按目录聚合行覆盖（以行数计权重：目录是它下面全部文件的覆盖行数之和除以总行数之和；`src/features/<领域>` 各成一目录，其余按一级目录），`scripts/ci/coverage/webratchet` 与已提交的 `web-baseline.json` 逐目录比较，任一目录下降即失败；接口模块（`src/api/*.ts`）的每个导出函数要有 HTTP 级用例（URL、方法、字段名、响应解包——snake_case 字段与后端契约靠它对齐）。基线更新是有意的动作：`go run ./scripts/ci/coverage/webratchet -update`。
-- 端到端入库（`web/e2e/`，Playwright 走系统 Chrome）：真实后端 + 真实 UI + 假模型，`global-setup` 起 fakemodel 与 serve、按角色配好模型池。入库用例是 Chrome 子集：登录（表单校验、错误提示、成功落地）、主要页面健康巡检（pageerror / console.error / 4xx·5xx / 横向溢出 + axe WCAG 2 AA 零违规）、下发任务到时间线推进完成。CI 经夜间作业跑（`.github/workflows/e2e.yml`）。
+- 端到端入库（`web/e2e/`，Playwright 走系统 Chrome）：真实后端 + 真实 UI + 假模型，`global-setup` 起 fakemodel 与 serve、按角色配好模型池。入库用例覆盖登录退出、会话与附件、设置与内容编辑、回环服务配置、历史与公告、工作空间、导航页与 404 巡检等，范围见 `web/e2e/README.md`。`fixtures.ts` 按 worker 读取本轮会话，不在各 spec 顶层或各自的 beforeAll 重复取；多文件共用同一 worker 时，首份读取后就已删除环境变量。详情弹层的合成数据回归不算真实接口读写。CI 经夜间作业跑（`.github/workflows/e2e.yml`）。
 - 浏览器实测（dev 栈，人工与一次性脚本）：入库子集之外，全量巡检覆盖 320 / 375 / 390 / 768 / 1024 / 1440 / 1920 视口、深浅两套主题，弹层逐个验证遮罩、层级、控件可点与 Esc 关闭；跨浏览器至少覆盖 Chrome，条件允许补 Firefox / Safari，跑不了的如实记为阻塞。
 - 涉及控制面、恢复、停机、定时、沙盒的改动要实机验证跨进程行为（如重启 runner 看续跑、等真实 cron 到点、释放后沙盒内无该任务残留进程），单测覆盖不到进程边界。
 
@@ -654,7 +654,8 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 | 代理捕获攒批建任务、超时补偿、停机先关闸再排空、PEL 回收重投、NOGROUP 自愈 | `internal/ingestor` 的 `loop_integration_test`（`TestHandleExternalSnap_BatchesIntoTask`、`TestSweepOnce_SpawnsTaskForExpiredWindow`、`TestDrainInternal_ClosesGateAndDrains`、`TestProcess_AckDisciplineAndReclaim`、`TestRun_SelfHealsMissingGroup`） |
 | 代理捕获建任务落审计（system、目标定稿后才落） | `internal/ingestor` 的 `TestSpawnProxyTask_AuditsCreatedTask`；systest `TestScenario_ProxyCaptureSpawnsTask` |
 | 定时下发：先认领再展开、停用不触发、停机兜尾 | `internal/dispatch` 的 `scheduler_integration_test`（`TestFireOne_ClaimsBeforeExpanding`、`TestRun_FiresDueOnShutdown`）；systest `TestScenario_ScheduleFiresAndConverges` |
-| 多副本：任务只执行一次、leader 唯一 | systest `TestScenario_TwoRunnersExecuteOnce` |
+| 多副本：任务只有一轮运行、两个测试副本均未提前退出（各自监听回环动态端口） | systest `TestScenario_TwoRunnersExecuteOnce` |
+| 多副本：同一时刻只有一份持有选主锁 | leader `TestRun_OneLeaderAcrossReplicas` |
 | 工作群问助手不改变任务、回答落时间线 | systest `TestScenario_WorkgroupAskOnlyAnswer` |
 | 沙盒进程按任务归组、残留清理先核验标识 | `internal/sandbox/server` 的 `procs_scan_test`（`TestRelease_KillsEscapedTaskProcesses`、`TestKillLeftover_VerifiesTaskMarkerBeforeKill`） |
 | 任务文件面读取不逃根、暂存路径映射 | `internal/workspace` 的 `FuzzReadStaysInRoot`、`internal/taskfiles` 的 `FuzzStagingRel` |

@@ -1,5 +1,7 @@
 import { Link } from 'react-router-dom'
 import type { TaskSummary } from '@/api/types'
+import { ErrorState } from '@/components/ui/ErrorState'
+import { LoadingState } from '@/components/ui/LoadingState'
 import { jumpContext, taskJumps } from '@/features/relations/taskJumps'
 import { relativeTime } from '@/lib/format'
 import { taskStatusMeta } from '@/lib/taskStatus'
@@ -8,11 +10,17 @@ import { Panel, PanelEmpty, PanelLink } from './Panel'
 /** 进行中的任务：最新的几条，每条显示目标、所处状态与进度；总数在关键数字里。 */
 export function ActiveTasks({
   tasks,
+  loading,
+  error,
+  onRetry,
   total,
   pendingApprovals,
   className,
 }: {
   tasks: TaskSummary[]
+  loading?: boolean
+  error?: string
+  onRetry?: () => void
   total: number
   /** 等人处理的审批数：任务停在等人，要处理的事，摆在区块右上角 */
   pendingApprovals: number
@@ -33,7 +41,11 @@ export function ActiveTasks({
         )
       }
     >
-      {tasks.length === 0 ? (
+      {loading ? (
+        <LoadingState className="py-6" />
+      ) : error ? (
+        <ErrorState message={error} onRetry={onRetry} className="py-6" />
+      ) : tasks.length === 0 ? (
         <PanelEmpty>暂无进行中的任务，可在「任务」或「工作群」里下发。</PanelEmpty>
       ) : (
         <ul className="-my-1 flex flex-col divide-y divide-border-subtle">

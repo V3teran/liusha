@@ -2,8 +2,8 @@ import { SearchInput } from '@/components/SearchInput'
 import { FilterBar } from '@/components/FilterBar'
 import { Select } from '@/components/ui/Select'
 import { PageHeader } from '@/components/PageHeader'
-import { useMemo, useState } from 'react'
-import { updateFindingTriage, getFindingStat } from '@/api/findings'
+import { useMemo } from 'react'
+import { getFindingStat } from '@/api/findings'
 import type { FindingRow } from '@/api/types'
 import { SEVERITIES, severityColorOf, severityLabel } from '@/lib/severity'
 import { DataTable } from '@/components/DataTable'
@@ -13,8 +13,8 @@ import { PaginationToolbar } from '@/components/ui/PaginationToolbar'
 import { cn } from '@/lib/utils'
 import { FindingDrawer } from '@/features/finding/FindingDrawer'
 import { useFindingFilters } from '@/features/finding/useFindingFilters'
-import { useQueryClient, keepPreviousData, useQuery } from '@tanstack/react-query'
-import { findingKeys, useFindingDetail, useFindingList } from '@/features/finding/useFindingQueries'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useFindingDetail, useFindingList, useSaveTriage } from '@/features/finding/useFindingQueries'
 import { useSelectedParam } from '@/hooks/useSelectedParam'
 import { SOURCE_OPTIONS } from '@/lib/source'
 import { NO_SCOPE, scopeOf } from '@/features/relations/scope'
@@ -25,7 +25,6 @@ import { getFindingClassFacets, getFindingTaskFacets } from '@/api/findings'
 import type { FindingFilters } from '@/api/types'
 import { useSearchDraft } from '@/hooks/useDebouncedSearch'
 import { ErrorState } from '@/components/ui/ErrorState'
-import { toast } from '@/components/ui/toast'
 import { errorText } from '@/api/client'
 
 /**
@@ -52,7 +51,6 @@ function fetchTaskOptions(filters: FindingFilters) {
  */
 export function FindingsPage() {
   const { filters, page, size, setFilters, setPage, setSize, resetFilters } = useFindingFilters()
-  const queryClient = useQueryClient()
   // 范围（任务 / 对话）的显示名：选中项可能不在当前候选里（如经链接带入），按范围本身取名
   const scope = scopeOf(filters)
   const scopeLabel = useScopeLabel(scope)
@@ -97,13 +95,12 @@ export function FindingsPage() {
   const stat = statQuery.data
   const totalPages = Math.max(1, Math.ceil(total / size))
 
-  const [savingId, setSavingId] = useState('')
+  const { save, savingIds } = useSaveTriage()
   // 打开的发现写在 URL（?selected=）：刷新、跳到任务 / 对话再后退都还原抽屉；按 ID 取详情，
   // 不在当前页也能打开，取回前先用当前页的行撑住。
   const [selected, select] = useSelectedParam()
   const detailQuery = useFindingDetail(selected)
   const drawerFinding = detailQuery.data ?? rows.find((r) => r.id === selected) ?? null
-
 
   const sevCounts = useMemo(
     () =>
@@ -116,24 +113,7 @@ export function FindingsPage() {
 
   const toggleSevFilter = (sev: string) => setFilters({ ...filters, severity: filters.severity === sev ? '' : sev })
 
-  // 处置改的是状态与严重度：列表、页首统计、类型与任务分面都按它们聚合，一并重拉（详情刚写回，不重拉）
-  const invalidateAggregates = () =>
-    void queryClient.invalidateQueries({ queryKey: ['findings'], predicate: (q) => q.queryKey[1] !== 'detail' })
-
   const openDrawer = (f: FindingRow) => select(f.id)
-
-  const saveTriage = async (payload: { id: string; status: string; severity: string; note: string }) => {
-    setSavingId(payload.id)
-    try {
-      const updated = await updateFindingTriage(payload.id, payload.status, payload.severity, payload.note)
-      queryClient.setQueryData<FindingRow>(findingKeys.detail(updated.id), (prev) => (prev ? { ...prev, ...updated } : prev))
-      invalidateAggregates()
-    } catch {
-      toast.error('处置保存失败，请重试')
-    } finally {
-      setSavingId('')
-    }
-  }
 
   const hasFilter = Object.values(filters).some(Boolean)
 
@@ -142,163 +122,165 @@ export function FindingsPage() {
     : ''
 
   const resetAll = () => {
-    resetFilters()
-    search.setDraft('')
+    search.reset()
+    if (hasFilter) resetFilters()
   }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="发现" />
 
-      {/* 指标卡：台账总量 + 处置进度 + 严重度分布（分布条与图例可点击按等级筛选） */}
-      <section aria-label="发现概况" className="flex-shrink-0 px-6 pt-4">
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl border border-border bg-surface px-6 py-3">
-          <div className="text-2xl font-semibold tabular-nums text-text" aria-label={`共 ${total} 个发现`}>
-            {total}
-          </div>
-
-          <div className="h-8 w-px bg-border" aria-hidden />
-
-          <dl className="flex flex-1 items-center gap-4 whitespace-nowrap text-xs">
-            <div className="flex items-baseline gap-2">
-              <dt className="text-text-tertiary">待处理</dt>
-              <dd className="text-lg font-medium tabular-nums text-text">{stat?.by_status?.open ?? 0}</dd>
+      <div className="max-h-[40dvh] shrink-0 overflow-y-auto" tabIndex={0}>
+        {/* 指标卡：台账总量 + 处置进度 + 严重度分布（分布条与图例可点击按等级筛选） */}
+        <section aria-label="发现概况" className="flex-shrink-0 px-6 pt-4">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl border border-border bg-surface px-6 py-3">
+            <div className="text-2xl font-semibold tabular-nums text-text" aria-label={`共 ${total} 个发现`}>
+              {total}
             </div>
-            <div className="flex items-baseline gap-2">
-              <dt className="text-text-tertiary">已确认</dt>
-              <dd className="text-lg font-medium tabular-nums text-text">{stat?.by_status?.confirmed ?? 0}</dd>
-            </div>
-          </dl>
 
-          {/* 窄屏（< md）分布条独占一行，避免与计数挤在同一行被压扁 */}
-          <div className="min-w-0 flex-1 basis-full md:basis-0">
-            <div className="mb-2 flex h-4 gap-0.5 overflow-hidden rounded-full bg-surface-2">
-              {sevCounts
-                .filter((c) => c.n)
-                .map((x) => (
+            <div className="h-8 w-px bg-border" aria-hidden />
+
+            <dl className="flex flex-1 items-center gap-4 whitespace-nowrap text-xs">
+              <div className="flex items-baseline gap-2">
+                <dt className="text-text-tertiary">待处理</dt>
+                <dd className="text-lg font-medium tabular-nums text-text">{stat?.by_status?.open ?? 0}</dd>
+              </div>
+              <div className="flex items-baseline gap-2">
+                <dt className="text-text-tertiary">已确认</dt>
+                <dd className="text-lg font-medium tabular-nums text-text">{stat?.by_status?.confirmed ?? 0}</dd>
+              </div>
+            </dl>
+
+            {/* 窄屏（< md）分布条独占一行，避免与计数挤在同一行被压扁 */}
+            <div className="min-w-0 flex-1 basis-full md:basis-0">
+              <div className="mb-2 flex h-4 gap-0.5 overflow-hidden rounded-full bg-surface-2">
+                {sevCounts
+                  .filter((c) => c.n)
+                  .map((x) => (
+                    <button
+                      key={x.sev}
+                      type="button"
+                      onClick={() => toggleSevFilter(x.sev)}
+                      title={`${severityLabel[x.sev]} ${x.n}`}
+                      aria-label={`按${severityLabel[x.sev]}筛选（${x.n}）`}
+                      aria-pressed={filters.severity === x.sev}
+                      style={{ flex: x.n, background: severityColorOf(x.sev) }}
+                      className={cn(
+                        'rounded-sm transition-opacity hover:opacity-80',
+                        filters.severity === x.sev && 'ring-2 ring-inset ring-surface',
+                      )}
+                    />
+                  ))}
+              </div>
+              <div className="flex flex-wrap gap-3 text-xs">
+                {sevCounts.map((x) => (
                   <button
                     key={x.sev}
                     type="button"
+                    disabled={!x.n}
                     onClick={() => toggleSevFilter(x.sev)}
-                    title={`${severityLabel[x.sev]} ${x.n}`}
-                    aria-label={`按${severityLabel[x.sev]}筛选（${x.n}）`}
                     aria-pressed={filters.severity === x.sev}
-                    style={{ flex: x.n, background: severityColorOf(x.sev) }}
                     className={cn(
-                      'rounded-sm transition-opacity hover:opacity-80',
-                      filters.severity === x.sev && 'ring-2 ring-inset ring-surface',
+                      'flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors',
+                      x.n ? 'hover:bg-surface-2' : 'cursor-default opacity-40',
+                      filters.severity === x.sev && 'bg-surface-2 ring-1 ring-inset ring-border-strong',
                     )}
-                  />
+                  >
+                    <span className="h-2 w-2 rounded-sm" style={{ background: severityColorOf(x.sev) }} />
+                    <span className="text-text-secondary">{severityLabel[x.sev]}</span>
+                    <span className="font-medium tabular-nums text-text">{x.n}</span>
+                  </button>
                 ))}
-            </div>
-            <div className="flex flex-wrap gap-3 text-xs">
-              {sevCounts.map((x) => (
-                <button
-                  key={x.sev}
-                  type="button"
-                  disabled={!x.n}
-                  onClick={() => toggleSevFilter(x.sev)}
-                  aria-pressed={filters.severity === x.sev}
-                  className={cn(
-                    'flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors',
-                    x.n ? 'hover:bg-surface-2' : 'cursor-default opacity-40',
-                    filters.severity === x.sev && 'bg-surface-2 ring-1 ring-inset ring-border-strong',
-                  )}
-                >
-                  <span className="h-2 w-2 rounded-sm" style={{ background: severityColorOf(x.sev) }} />
-                  <span className="text-text-secondary">{severityLabel[x.sev]}</span>
-                  <span className="font-medium tabular-nums text-text">{x.n}</span>
-                </button>
-              ))}
+              </div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* 筛选栏（全站统一顺序：枚举下拉（粗→细）→ 关键词搜索 → 清空 →（右端）分页）。
-          来源取值对齐 assignment.source（direct / proxy）。 */}
-      <FilterBar
-        label="发现筛选"
-        canReset={hasFilter}
-        onReset={resetAll}
-        className="mt-4"
-        trailing={
-          <PaginationToolbar
-            page={page}
-            pageSize={size}
-            total={total}
-            totalPages={totalPages}
-            onPageChange={setPage}
-            onPageSizeChange={setSize}
-            loading={listQuery.isFetching}
+        {/* 筛选栏（全站统一顺序：枚举下拉（粗→细）→ 关键词搜索 → 清空 →（右端）分页）。
+            来源取值对齐 assignment.source（direct / proxy）。 */}
+        <FilterBar
+          label="发现筛选"
+          canReset={hasFilter || search.draft !== ''}
+          onReset={resetAll}
+          className="mt-4 max-h-none"
+          trailing={
+            <PaginationToolbar
+              page={page}
+              pageSize={size}
+              total={total}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              onPageSizeChange={setSize}
+              loading={listQuery.isFetching}
+            />
+          }
+        >
+          <Select
+            value={filters.source}
+            onChange={(e) => setFilters({ ...filters, source: e.target.value })}
+            className="w-32"
+            aria-label="按来源筛选"
+          >
+            <option value="">全部来源</option>
+            {SOURCE_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </Select>
+
+          <EntityPicker
+            value={scope?.id ?? ''}
+            valueLabel={scopeLabel}
+            onChange={(task) => setFilters({ ...filters, ...NO_SCOPE, task })}
+            fetchOptions={fetchTaskOptions(facetFilters)}
+            queryKey={['findings', 'task-options', facetFilters]}
+            emptyLabel="全部任务"
+            searchPlaceholder="搜索任务目标"
+            ariaLabel="范围"
+            className="w-64"
           />
-        }
-      >
-        <Select
-          value={filters.source}
-          onChange={(e) => setFilters({ ...filters, source: e.target.value })}
-          className="w-32"
-          aria-label="按来源筛选"
-        >
-          <option value="">全部来源</option>
-          {SOURCE_OPTIONS.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </Select>
 
-        <EntityPicker
-          value={scope?.id ?? ''}
-          valueLabel={scopeLabel}
-          onChange={(task) => setFilters({ ...filters, ...NO_SCOPE, task })}
-          fetchOptions={fetchTaskOptions(facetFilters)}
-          queryKey={['findings', 'task-options', facetFilters]}
-          emptyLabel="全部任务"
-          searchPlaceholder="搜索任务目标"
-          ariaLabel="范围"
-          className="w-64"
-        />
+          <Select
+            value={filters.status}
+            onChange={(e) => setFilters({ ...filters, status: e.target.value })}
+            className="w-32"
+            aria-label="按处置状态筛选"
+          >
+            <option value="">全部状态</option>
+            {FINDING_STATUS_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </Select>
 
-        <Select
-          value={filters.status}
-          onChange={(e) => setFilters({ ...filters, status: e.target.value })}
-          className="w-32"
-          aria-label="按处置状态筛选"
-        >
-          <option value="">全部状态</option>
-          {FINDING_STATUS_OPTIONS.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </Select>
+          <Select
+            value={filters.class ?? ''}
+            onChange={(e) => setFilters({ ...filters, class: e.target.value })}
+            className="w-40"
+            aria-label="按类型筛选"
+          >
+            <option value="">全部类型</option>
+            {/* 经链接带入、当前筛选下已没有发现的类型照样列出，选择框如实显示当前筛选 */}
+            {classMissing && <option value={filters.class}>{filters.class}</option>}
+            {classOptions.map((o) => (
+              <option key={o.class} value={o.class}>
+                {o.name}（{o.count}）
+              </option>
+            ))}
+          </Select>
 
-        <Select
-          value={filters.class ?? ''}
-          onChange={(e) => setFilters({ ...filters, class: e.target.value })}
-          className="w-40"
-          aria-label="按类型筛选"
-        >
-          <option value="">全部类型</option>
-          {/* 经链接带入、当前筛选下已没有发现的类型照样列出，选择框如实显示当前筛选 */}
-          {classMissing && <option value={filters.class}>{filters.class}</option>}
-          {classOptions.map((o) => (
-            <option key={o.class} value={o.class}>
-              {o.name}（{o.count}）
-            </option>
-          ))}
-        </Select>
-
-        <SearchInput
-          value={search.draft}
-          onChange={search.setDraft}
-          onSubmit={search.submit}
-          onRefresh={() => void listQuery.refetch()}
-          placeholder="搜索发现、主机、路径…"
-          ariaLabel="搜索发现、主机、路径或任务目标"
-        />
-      </FilterBar>
+          <SearchInput
+            value={search.draft}
+            onChange={search.setDraft}
+            onSubmit={search.submit}
+            onRefresh={() => void listQuery.refetch()}
+            placeholder="搜索发现、主机、路径…"
+            ariaLabel="搜索发现、主机、路径或任务目标"
+          />
+        </FilterBar>
+      </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
         {listError ? (
@@ -318,7 +300,7 @@ export function FindingsPage() {
             onRowClick={openDrawer}
             rowAriaLabel={(f) => `查看发现详情：${f.summary}`}
             rowStyle={(f) => ({ '--sev': severityColorOf(f.severity) }) as React.CSSProperties}
-            rowClassName={(f) => (savingId === f.id ? 'opacity-50' : undefined)}
+            rowClassName={(f) => (savingIds.includes(f.id) ? 'opacity-50' : undefined)}
           />
         )}
       </div>
@@ -329,7 +311,10 @@ export function FindingsPage() {
         onOpenChange={(open) => {
           if (!open) select('')
         }}
-        onSave={(p) => void saveTriage(p)}
+        detailError={detailQuery.isError ? errorText(detailQuery.error, '详情加载失败') : undefined}
+        onRetry={() => void detailQuery.refetch()}
+        saving={savingIds.includes(selected)}
+        onSave={save}
       />
     </div>
   )

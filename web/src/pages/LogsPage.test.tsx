@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -85,13 +85,26 @@ describe('LogsPage', () => {
       expect(await screen.findByText('轮转前')).toBeTruthy()
       expect(screen.queryByText(/日志已轮转/)).toBeNull()
 
-      await vi.advanceTimersByTimeAsync(3_000)
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
       expect(await screen.findByText('新文件第一条')).toBeTruthy()
       expect(screen.queryByText('轮转前')).toBeNull()
       expect(screen.getByText(/api 日志已轮转，已从新文件开头重读/)).toBeTruthy()
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('首屏返回前点暂停仍显示加载中，随后显示这次读到的日志', async () => {
+    let finish!: (response: LogReadResponse) => void
+    mockedReadLogs.mockReturnValueOnce(new Promise<LogReadResponse>((resolve) => { finish = resolve }))
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: '实时跟随中' }))
+    expect(screen.getByText('加载中… · 已暂停')).toBeTruthy()
+    expect(screen.queryByText('暂无日志')).toBeNull()
+    await act(async () => finish(makeResponse([makeEntry({ message: '暂停时的首屏' })])))
+    expect(screen.getByText('暂停时的首屏')).toBeTruthy()
+    expect(screen.getByText('共 1 条 · 已暂停')).toBeTruthy()
+    expect(mockedReadLogs).toHaveBeenCalledTimes(1)
   })
 
   it('冷读渲染日志行（时间/级别/进程·实例/消息/caller）', async () => {
@@ -151,17 +164,35 @@ describe('LogsPage', () => {
     expect(await screen.findByText('task_id=t-1 action_id=a-9')).toBeTruthy()
   })
 
-  it('进程筛选变化触发带 process 参数的重取', async () => {
+  it('组件筛选变化触发带 process 参数的重取', async () => {
     const user = userEvent.setup()
     mockedReadLogs.mockResolvedValue(makeResponse([makeEntry()]))
     renderPage()
     await waitFor(() => expect(mockedReadLogs).toHaveBeenCalled())
-    await user.selectOptions(screen.getByLabelText('按进程筛选'), 'proxy')
+    await user.selectOptions(screen.getByLabelText('按组件筛选'), 'proxy')
     await waitFor(() => {
       const filters = mockedReadLogs.mock.calls.at(-1)![0] as LogFilters
       expect(filters.process).toBe('proxy')
-      expect(filters.instance).toBe('') // 切进程时实例联动清空
+      expect(filters.instance).toBe('') // 切组件时实例联动清空
     })
+  })
+
+  it.each(['/logs', '/logs?level=warn'])('清空筛选连同尚未提交的搜索词一起清掉：%s', async (url) => {
+    vi.useFakeTimers()
+    try {
+      mockedReadLogs.mockResolvedValue(makeResponse([]))
+      renderPage(url)
+      const input = screen.getByLabelText('搜索日志')
+      fireEvent.change(input, { target: { value: '未提交' } })
+      fireEvent.click(screen.getByRole('button', { name: '清空筛选' }))
+      expect(input).toHaveValue('')
+      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+      expect(screen.queryByText('清空筛选')).toBeNull()
+      expect(mockedReadLogs.mock.calls.every(([filters]) => filters.search === '')).toBe(true)
+      expect(mockedReadLogs.mock.calls.at(-1)![0].level).toBe('')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('级别筛选传 level 参数', async () => {
@@ -175,21 +206,23 @@ describe('LogsPage', () => {
     })
   })
 
-  // 进程选项只列有日志文件的进程：选了必然为空的进程不出现
-  it('进程选项只列出有日志文件的进程', async () => {
+  it('组件选项只列有日志文件的组件，同一组件的多份日志只列一次', async () => {
+    mockedListLogProcesses.mockResolvedValue({
+      processes: [makeProcess(), makeProcess({ name: 'api-2', component: 'api' }), makeProcess({ name: 'proxy' })],
+    })
     mockedReadLogs.mockResolvedValue(makeResponse([makeEntry()]))
     renderPage()
-    const select = screen.getByLabelText('按进程筛选')
+    const select = screen.getByLabelText('按组件筛选')
     await waitFor(() =>
-      expect(Array.from(select.querySelectorAll('option')).map((o) => o.textContent)).toEqual(['全部进程', 'api', 'proxy']),
+      expect(Array.from(select.querySelectorAll('option')).map((o) => o.textContent)).toEqual(['全部组件', 'api', 'proxy']),
     )
   })
 
-  // 旧链接带着已无日志文件的进程：选择框如实显示当前筛选，而不是假装「全部进程」
-  it('URL 中的进程已无日志文件时仍显示为当前筛选', async () => {
+  // 旧链接带着已无日志文件的组件：选择框如实显示当前筛选，而不是假装「全部组件」
+  it('URL 中的组件已无日志文件时仍显示为当前筛选', async () => {
     mockedReadLogs.mockResolvedValue(makeResponse([]))
     renderPage('/logs?process=serve')
-    const select = screen.getByLabelText('按进程筛选') as HTMLSelectElement
+    const select = screen.getByLabelText('按组件筛选') as HTMLSelectElement
     await waitFor(() => expect(select.value).toBe('serve'))
     expect(await screen.findByText('没有匹配的日志')).toBeTruthy()
   })

@@ -46,7 +46,7 @@ api:
 
 # ---- 初始管理员 ----
 admin:
-  initial_password: e2e-admin-pass
+  initial_password: ""
 
 # ---- PostgreSQL（需安装 pgvector 扩展）----
 postgres:
@@ -69,7 +69,7 @@ redis:
 # LLM 接入（provider）、模型池（每个调用者角色用哪些模型、按什么顺位顺延）与账号并发上限
 # 都在前端「模型」页维护，密钥加密保存在数据库——它们随使用变化，不属于部署配置。
 llm:
-  encryption_key: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  encryption_key: ""
   # 错误码退避表（429/529/5xx/网络超时），所有调 LLM 的组件共用。
   # 429 取长尾：并发型限流的恢复窗口以十秒计。上游明确告知恢复时刻的限流按它给的时长等
   # （超过一分钟的额度窗口转入冷却，不走这张表）。每次退避施加等量抖动（[d/2, d)），

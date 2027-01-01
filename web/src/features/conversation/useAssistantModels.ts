@@ -3,8 +3,6 @@ import { listAssistantModels, setAssistantModel } from '@/api/conversations'
 import type { AssistantChoice, AssistantModel, AnswerModel, Conversation } from '@/api/types'
 import { conversationKeys } from './useConversationQueries'
 
-export const assistantModelsKey = ['conversations', 'assistant-models'] as const
-
 /** 没给助手另选时的选择：跟随助手的模型池与那一行自己设的思考深度。 */
 export const DEFAULT_ASSISTANT_CHOICE: AssistantChoice = { assistant_model: '', assistant_reasoning_effort: '' }
 
@@ -23,7 +21,7 @@ export function isDefaultChoice(choice: AssistantChoice): boolean {
 
 /** 会话里可以给助手选的模型，与没人另选时谁来答。模型配置不常改，半分钟内不重复取。 */
 export function useAssistantModels() {
-  return useQuery({ queryKey: assistantModelsKey, queryFn: listAssistantModels, staleTime: 30_000 })
+  return useQuery({ queryKey: conversationKeys.assistantModels, queryFn: listAssistantModels, staleTime: 30_000 })
 }
 
 /**

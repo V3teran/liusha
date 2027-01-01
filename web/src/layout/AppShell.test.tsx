@@ -7,15 +7,13 @@ import { AppShell } from './AppShell'
 import { useTheme } from '@/hooks/useTheme'
 import { useAuthStore } from '@/stores/auth'
 import { countPendingApprovals } from '@/api/governance'
+import { logout } from '@/api/auth'
 
 vi.mock('@/hooks/useTheme')
 
-// 壳体测试默认已登录：mock me 探测成功，防止 AppShell 内真实 bootstrap 把
-// beforeEach 设好的 authenticated 态翻成 anonymous（jsdom 无 fetch，真实调用必失败）。
+// 壳体测试默认已登录；首屏探测用例从 checking 开始。
 vi.mock('@/api/auth', () => ({
   me: vi.fn(async () => ({ username: 'tester' })),
-  getSetupStatus: vi.fn(),
-  setup: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
   changePassword: vi.fn(),
@@ -72,13 +70,25 @@ describe('AppShell', () => {
     expect(screen.queryByText('工作群')).toBeNull()
   })
 
-  it('登录态探测中（checking）渲染品牌 splash 而非壳体', () => {
+  it.each(['成功', '失败'])('主动退出请求%s时，登录页不带刚离开的页面和筛选条件', async (outcome) => {
+    if (outcome === '失败') vi.mocked(logout).mockRejectedValueOnce(new Error('会话已失效'))
+    mockedUseTheme.mockReturnValue({ theme: 'dark', toggle: vi.fn() })
+    const user = userEvent.setup()
+    renderShell('/findings?search=example', true)
+    await user.click(screen.getByRole('button', { name: '账号 tester' }))
+    await user.click(await screen.findByRole('menuitem', { name: '退出登录' }))
+    expect(await screen.findByText(/^LOGIN-PAGE/)).toHaveTextContent(/^LOGIN-PAGE$/)
+    expect(screen.queryByText('child-findings')).toBeNull()
+  })
+
+  it('登录态探测中（checking）渲染品牌 splash，探测成功后进入壳体', async () => {
     mockedUseTheme.mockReturnValue({ theme: 'dark', toggle: vi.fn() })
     useAuthStore.setState({ status: 'checking', username: '' })
     const { container } = renderShell('/conversations/direct')
 
     expect(container.querySelector('img[alt="liusha"]')).toBeTruthy()
     expect(screen.queryByText('工作群')).toBeNull()
+    expect(await screen.findByText('child-active')).toBeInTheDocument()
   })
 
   it('侧栏底部渲染账号头像按钮（中性账号图标，非用户名首字母）', () => {
@@ -107,8 +117,7 @@ describe('AppShell', () => {
     expect(screen.getByText('模型调用')).toBeTruthy()
     expect(screen.getByText('凭证库')).toBeTruthy()
     expect(screen.getByText('智能体')).toBeTruthy()
-    // 左下角「设置」入口已删（/settings 路由同步移除）。
-    expect(screen.queryByText('设置')).toBeNull()
+    expect(screen.getByRole('link', { name: '系统' })).toHaveAttribute('href', '/settings')
   })
 
   it('「审批」的角标进链接的可访问名：读作「审批 待批准 3」（数字与词之间有间隔）', async () => {

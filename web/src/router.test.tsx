@@ -11,8 +11,6 @@ vi.hoisted(() => {
 vi.mock('@/hooks/useTheme', () => ({ useTheme: () => ({ theme: 'light', toggle: vi.fn() }) }))
 vi.mock('@/api/auth', () => ({
   me: vi.fn(async () => ({ username: 'tester' })),
-  getSetupStatus: vi.fn(),
-  setup: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
   changePassword: vi.fn(),

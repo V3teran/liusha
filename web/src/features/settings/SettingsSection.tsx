@@ -5,7 +5,7 @@ import { LoadingState } from '@/components/ui/LoadingState'
 
 // SettingsSection 是「系统」页每组设置的分区卡：标题 + 说明 + 表单体 + 底部保存条。
 // 每组独立加载/保存/错误态，互不影响（一组保存失败不阻塞其他组）。
-// 「放弃」撤销未保存的编辑；「全部恢复出厂」清除本组全部自定义（即时生效）。
+// 「放弃」撤销未保存的编辑；「本组恢复出厂」清除本组全部自定义（即时生效）。
 export function SettingsSection({
   title,
   loading,
@@ -31,7 +31,7 @@ export function SettingsSection({
   onSave: () => void
   onDiscard?: () => void // 放弃未保存的编辑；未传则不渲染放弃按钮
   customizedCount?: number // 本组已自定义的字段数
-  onResetAll?: () => void // 全部恢复出厂；有自定义时渲染
+  onResetAll?: () => void // 本组恢复出厂；有自定义时渲染
   resettingAll?: boolean
   children: ReactNode
 }) {
@@ -44,7 +44,7 @@ export function SettingsSection({
         <div>
           <h2 className="text-sm font-semibold text-text">{title}</h2>
         </div>
-        {/* 计数是陈述，「全部恢复出厂」是操作：分开写，悬停时只有操作那一段响应（与场景、智能体、技能页同一写法） */}
+        {/* 计数和操作分开，悬停时只有操作响应 */}
         {onResetAll && customizedCount > 0 && (
           <span className="flex flex-shrink-0 items-center gap-2 text-xs text-text-secondary">
             已自定义 {customizedCount} 项
@@ -54,7 +54,7 @@ export function SettingsSection({
               onClick={onResetAll}
               className="underline-offset-2 hover:text-accent hover:underline disabled:opacity-50"
             >
-              全部恢复出厂
+              本组恢复出厂
             </button>
           </span>
         )}

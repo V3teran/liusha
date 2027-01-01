@@ -22,6 +22,72 @@ import (
 	"github.com/V3teran/liusha/internal/llmtest"
 )
 
+type unavailableModelCatalog struct{ err error }
+
+func (c unavailableModelCatalog) ListProviders(context.Context, bool) ([]llmconfig.Provider, error) {
+	return nil, c.err
+}
+
+func TestAssistantChoiceReadFailureLeavesConversationUnchanged(t *testing.T) {
+	env := newAddressingEnv(t)
+	ctx := t.Context()
+	conv, err := env.convs.CreateConversation(ctx, "", "")
+	require.NoError(t, err)
+	failure := errors.New("读取模型显示名失败")
+	svc := &Service{Conversations: env.convs, Models: unavailableModelCatalog{failure}}
+	_, _, err = svc.SetAssistantModel(ctx, conv.ID, conversation.AssistantChoice{ReasoningEffort: "high"})
+	require.ErrorIs(t, err, failure)
+	got, err := env.convs.GetConversation(ctx, conv.ID)
+	require.NoError(t, err)
+	require.Equal(t, conv.AssistantChoice, got.AssistantChoice, "请求失败时不能已经改变会话选择")
+}
+
+func TestAssistantChoiceConcurrentWrite(t *testing.T) {
+	env := newAddressingEnv(t)
+	ctx := t.Context()
+	svc := &Service{Conversations: env.convs}
+	for _, tc := range []struct{ name, sql string }{
+		{"修改", `UPDATE conversation SET assistant_reasoning_effort='low' WHERE id=$1`},
+		{"删除", `DELETE FROM conversation WHERE id=$1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conv, err := env.convs.CreateConversation(ctx, "", "")
+			require.NoError(t, err)
+			tx, err := env.pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(ctx) }()
+			_, err = tx.Exec(ctx, tc.sql, conv.ID)
+			require.NoError(t, err)
+
+			// 让第二次保存确实等在会话行上，再提交第一次变更。
+			saveCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			done := make(chan struct{})
+			var change conversation.AssistantChoiceChange
+			var saveErr error
+			go func() {
+				defer close(done)
+				_, change, saveErr = svc.SetAssistantModel(saveCtx, conv.ID, conversation.AssistantChoice{ReasoningEffort: "high"})
+			}()
+			require.Eventually(t, func() bool {
+				var waiting bool
+				err := env.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
+					WHERE $1::int = ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting)
+				return err == nil && waiting
+			}, 5*time.Second, 10*time.Millisecond)
+			require.NoError(t, tx.Commit(ctx))
+			<-done
+			if tc.name == "删除" {
+				require.ErrorIs(t, saveErr, pgx.ErrNoRows)
+				return
+			}
+			require.NoError(t, saveErr)
+			require.Equal(t, "low", change.Before.ReasoningEffort)
+			require.Equal(t, "high", change.After.ReasoningEffort)
+		})
+	}
+}
+
 // newModelServer 起一行模型的替身：一律答「好」，密钥按这一行的编号给。
 func newModelServer(t *testing.T, code string) *llmtest.Model {
 	t.Helper()
@@ -151,12 +217,12 @@ func TestAssistantModelChoice(t *testing.T) {
 	})
 
 	t.Run("选了模型与深度就照它，不在池里的也能点名", func(t *testing.T) {
-		saved, change, err := svc.SetAssistantModel(ctx, conv.ID, conversation.AssistantChoice{Model: " pinned ", ReasoningEffort: "max"})
+		saved, change, err := svc.SetAssistantModel(ctx, conv.ID, conversation.AssistantChoice{ProviderCode: " pinned ", ReasoningEffort: "max"})
 		require.NoError(t, err)
-		require.Equal(t, conversation.AssistantChoice{Model: "pinned", ReasoningEffort: "max"}, saved, "两头的空白去掉后记下")
+		require.Equal(t, conversation.AssistantChoice{ProviderCode: "pinned", ReasoningEffort: "max"}, saved, "两头的空白去掉后记下")
 		require.Equal(t, conversation.AssistantChoiceChange{
 			Before: conversation.AssistantChoiceView{},
-			After:  conversation.AssistantChoiceView{Model: "模型乙", ReasoningEffort: "max"},
+			After:  conversation.AssistantChoiceView{ProviderDisplayName: "模型乙", ReasoningEffort: "max"},
 		}, change, "交回写入前后的选择，模型写显示名")
 		got, err := env.convs.GetConversation(ctx, conv.ID)
 		require.NoError(t, err)
@@ -172,7 +238,7 @@ func TestAssistantModelChoice(t *testing.T) {
 	t.Run("改回跟随缺省：交回的前后看得出改回了什么；再记一次相同的，前后一样", func(t *testing.T) {
 		_, change, err := svc.SetAssistantModel(ctx, conv.ID, conversation.AssistantChoice{})
 		require.NoError(t, err)
-		require.Equal(t, conversation.AssistantChoiceView{Model: "模型乙", ReasoningEffort: "max"}, change.Before)
+		require.Equal(t, conversation.AssistantChoiceView{ProviderDisplayName: "模型乙", ReasoningEffort: "max"}, change.Before)
 		require.Equal(t, conversation.AssistantChoiceView{}, change.After)
 		got, err := env.convs.GetConversation(ctx, conv.ID)
 		require.NoError(t, err)
@@ -185,19 +251,19 @@ func TestAssistantModelChoice(t *testing.T) {
 
 	t.Run("选不了的当场拒绝", func(t *testing.T) {
 		for name, choice := range map[string]conversation.AssistantChoice{
-			"不存在的":    {Model: "gone"},
-			"没密钥的":    {Model: "nokey"},
-			"深度不在档位里": {Model: "pool", ReasoningEffort: "none"},
+			"不存在的":    {ProviderCode: "gone"},
+			"没密钥的":    {ProviderCode: "nokey"},
+			"深度不在档位里": {ProviderCode: "pool", ReasoningEffort: "none"},
 		} {
 			_, _, err := svc.SetAssistantModel(ctx, conv.ID, choice)
 			require.ErrorIs(t, err, conversation.ErrInvalidChoice, name)
 		}
-		_, _, err := svc.SetAssistantModel(ctx, "00000000-0000-4000-8000-000000000000", conversation.AssistantChoice{Model: "pool"})
+		_, _, err := svc.SetAssistantModel(ctx, "00000000-0000-4000-8000-000000000000", conversation.AssistantChoice{ProviderCode: "pool"})
 		require.ErrorIs(t, err, pgx.ErrNoRows)
 	})
 
 	t.Run("点名的模型用不了时明说，不换成池里的别人", func(t *testing.T) {
-		_, _, err := svc.SetAssistantModel(ctx, conv.ID, conversation.AssistantChoice{Model: "pinned", ReasoningEffort: "high"})
+		_, _, err := svc.SetAssistantModel(ctx, conv.ID, conversation.AssistantChoice{ProviderCode: "pinned", ReasoningEffort: "high"})
 		require.NoError(t, err)
 		rows.refused["pinned"] = fmt.Errorf("%w: provider %q 已停用", fwllm.ErrNotConfigured, "pinned")
 		router.InvalidateAll()
@@ -211,12 +277,12 @@ func TestAssistantModelChoice(t *testing.T) {
 	t.Run("新会话随首条消息带上选择", func(t *testing.T) {
 		delete(rows.refused, "pinned") // 路由器手里是同一张表：原地删，换个新表它看不到
 		router.InvalidateAll()
-		convID, taskID, err := svc.StartConversation(ctx, "在吗", nil, nil, true, nil, conversation.AssistantChoice{Model: "pinned", ReasoningEffort: "low"})
+		convID, taskID, err := svc.StartConversation(ctx, "在吗", nil, nil, true, nil, conversation.AssistantChoice{ProviderCode: "pinned", ReasoningEffort: "low"})
 		require.NoError(t, err)
 		require.Empty(t, taskID, "问助手不建任务")
 		got, err := env.convs.GetConversation(ctx, convID)
 		require.NoError(t, err)
-		require.Equal(t, conversation.AssistantChoice{Model: "pinned", ReasoningEffort: "low"}, got.AssistantChoice)
+		require.Equal(t, conversation.AssistantChoice{ProviderCode: "pinned", ReasoningEffort: "low"}, got.AssistantChoice)
 
 		// 回答是异步生成的：等它落下来，应是点名的模型带着另选的深度答的
 		var by string

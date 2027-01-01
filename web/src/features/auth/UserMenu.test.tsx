@@ -1,6 +1,5 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserMenu } from './UserMenu'
 import { logout } from '@/api/auth'
@@ -9,20 +8,9 @@ import { useAuthStore } from '@/stores/auth'
 vi.mock('@/api/auth', () => ({ logout: vi.fn(async () => undefined) }))
 const mockLogout = vi.mocked(logout)
 
-function renderMenu() {
-  return render(
-    <MemoryRouter initialEntries={['/']}>
-      <Routes>
-        <Route path="/login" element={<p>登录页</p>} />
-        <Route path="*" element={<UserMenu collapsed={false} />} />
-      </Routes>
-    </MemoryRouter>,
-  )
-}
-
 async function openMenu() {
   const user = userEvent.setup()
-  renderMenu()
+  render(<UserMenu collapsed={false} />)
   await user.click(screen.getByRole('button', { name: '账号 admin' }))
   // Radix 把 Content 的 aria-labelledby 指到触发器：菜单的可访问名跟着触发器走（aria-label 被盖过）
   const menu = await screen.findByRole('menu', { name: '账号 admin' })
@@ -38,18 +26,10 @@ describe('UserMenu 侧栏账号菜单', () => {
   })
 
   it('头像入口的可访问名带上账号名；收起时悬停也给账号名', () => {
-    const expanded = render(
-      <MemoryRouter>
-        <UserMenu collapsed={false} />
-      </MemoryRouter>,
-    )
+    const expanded = render(<UserMenu collapsed={false} />)
     expect(within(expanded.container).getByRole('button', { name: '账号 admin' }).getAttribute('title')).toBeNull()
 
-    const collapsed = render(
-      <MemoryRouter>
-        <UserMenu collapsed />
-      </MemoryRouter>,
-    )
+    const collapsed = render(<UserMenu collapsed />)
     expect(within(collapsed.container).getByRole('button', { name: '账号 admin' }).getAttribute('title')).toBe('admin')
   })
 
@@ -61,21 +41,19 @@ describe('UserMenu 侧栏账号菜单', () => {
     expect(within(menu).getByRole('menuitem', { name: '退出登录' })).toBeInTheDocument()
   })
 
-  it('退出登录：吊销会话、清掉账号态、回登录页', async () => {
+  it('退出登录：请求吊销会话，清掉账号并标为主动退出', async () => {
     const { user } = await openMenu()
     await user.click(screen.getByRole('menuitem', { name: '退出登录' }))
     await waitFor(() => expect(mockLogout).toHaveBeenCalledTimes(1))
-    await screen.findByText('登录页')
-    expect(useAuthStore.getState().status).toBe('anonymous')
+    await waitFor(() => expect(useAuthStore.getState().status).toBe('signedOut'))
     expect(useAuthStore.getState().username).toBe('')
   })
 
-  it('吊销请求失败也照常回登录页：会话可能早已失效，留在原页没有意义', async () => {
+  it('吊销请求失败也清掉本地账号态', async () => {
     mockLogout.mockRejectedValueOnce(new Error('会话已失效'))
     const { user } = await openMenu()
     await user.click(screen.getByRole('menuitem', { name: '退出登录' }))
-    await screen.findByText('登录页')
-    expect(useAuthStore.getState().status).toBe('anonymous')
+    await waitFor(() => expect(useAuthStore.getState().status).toBe('signedOut'))
   })
 
   it('退出请求在途：期间再开菜单，入口已禁用并写成「退出中…」，不会发出第二笔', async () => {

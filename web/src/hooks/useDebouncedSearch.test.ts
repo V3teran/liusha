@@ -81,6 +81,41 @@ describe('useSearchDraft', () => {
     vi.useRealTimers()
   })
 
+  it('整栏重置只取消草稿，即使上层稍后才更新也不额外写回搜索词', () => {
+    const { onChange, result, rerender } = setup('已提交')
+    type({ result }, '新草稿')
+    act(() => result.current.reset())
+    wait()
+    expect(result.current.pending).toBe(false)
+    rerender({ value: '' })
+    expect(result.current.draft).toBe('')
+    expect(onChange).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
+  it('上层重绘不延后防抖，提交使用最新回调', () => {
+    vi.useFakeTimers()
+    const old = vi.fn()
+    const latest = vi.fn()
+    const { result, rerender } = renderHook((change) => useSearchDraft('', change), { initialProps: old })
+    type({ result }, '新词')
+    act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS - 1))
+    rerender(latest)
+    act(() => vi.advanceTimersByTime(1))
+    expect(old).not.toHaveBeenCalled()
+    expect(latest).toHaveBeenCalledWith('新词')
+    vi.useRealTimers()
+  })
+
+  it('从空搜索后退到已有搜索词，不把旧的空草稿交回上层', () => {
+    const { onChange, result, rerender } = setup()
+    rerender({ value: '恢复的词' })
+    wait()
+    expect(result.current.draft).toBe('恢复的词')
+    expect(onChange).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
   it('上层改写词（清空筛选、前进后退）时草稿即时回填', () => {
     const { onChange, result, rerender } = setup('xss')
     rerender({ value: '' })

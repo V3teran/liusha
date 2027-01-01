@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -258,8 +259,12 @@ func TestRevise_RespectsAuthorAndVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, s.Revise(ctx, learned, "改", "改写", task), ErrStale, "其间被改过的条目不能按旧版本改写")
 
-	fresh, _, err := s.Get(ctx, learned.ID)
+	fresh, cs, err := s.Get(ctx, learned.ID)
 	require.NoError(t, err)
+	require.Empty(t, cs, "过期版本不能写入印证")
+	var dup *DuplicateError
+	require.ErrorAs(t, s.Revise(ctx, fresh, "改", human.Content, task), &dup)
+	assert.Equal(t, human.ID, dup.ExistingID)
 	require.NoError(t, s.Revise(ctx, fresh, "改后标题", "改后正文", task))
 	got, confirmations, err := s.Get(ctx, learned.ID)
 	require.NoError(t, err)
@@ -267,6 +272,41 @@ func TestRevise_RespectsAuthorAndVersion(t *testing.T) {
 	assert.Equal(t, SourceAgent, got.Source)
 	require.Len(t, confirmations, 1)
 	assert.Equal(t, task, confirmations[0].TaskID)
+
+	_, err = s.Delete(ctx, learned.ID)
+	require.NoError(t, err)
+	require.ErrorIs(t, s.Revise(ctx, got, "改", "改写", task), ErrNotFound)
+}
+
+func TestRevise_RollsBackOnConfirmationFailure(t *testing.T) {
+	models, emb, _ := semanticModels()
+	s, store := newService(t, models)
+	ctx := t.Context()
+	task := seedTask(t, store)
+	e := mustCreate(t, s, Draft{Title: "原标题", Content: "原正文"})
+	require.NoError(t, s.Confirm(ctx, e.ID, task))
+	before, confirmations, err := s.Get(ctx, e.ID)
+	require.NoError(t, err)
+
+	emb.fail.Store(true) // 改写若生效，会一并清掉原向量。
+	const missingTask = "00000000-0000-4000-8000-000000000001"
+	err = s.Revise(ctx, before, "新标题", "新正文", missingTask)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "23503", pgErr.Code)
+	require.Equal(t, "corpus_confirmation", pgErr.TableName)
+
+	after, got, err := s.Get(ctx, e.ID)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "印证失败不能改变条目、版本或索引")
+	require.Equal(t, confirmations, got)
+
+	// 旧版本仍能重试；已印证过的任务不重复计数，也不妨碍改写。
+	require.NoError(t, s.Revise(ctx, before, "新标题", "新正文", task))
+	after, got, err = s.Get(ctx, e.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "新正文", after.Content)
+	assert.Equal(t, confirmations, got)
 }
 
 func TestConfirm_IdempotentAndCascades(t *testing.T) {

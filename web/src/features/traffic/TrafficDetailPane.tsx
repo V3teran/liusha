@@ -50,11 +50,28 @@ function ConsumerRow({ c }: { c: TrafficConsumer }) {
 // 翻页/换筛选后选中行不在本页时（孤儿报文场景）仍可辨认，列表滚动后选中行滚出视口同理。
 // 其下为消费任务列表（M:N，空则隐藏；每个任务带它的跳转）；再下为请求/响应两块整条报文文本（各自带 原文/美化 切换）。
 export function TrafficDetailPane({ detail, loading, error, onRetry, onClose }: TrafficDetailPaneProps) {
-  if (loading) {
-    return <LoadingState className="h-full" />
-  }
-  if (error) {
-    return <ErrorState message={error} onRetry={onRetry} className="h-full" />
+  const closeButton = (
+    <button
+      type="button"
+      onClick={onClose}
+      aria-label="关闭详情"
+      className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-2 hover:text-text"
+    >
+      <X aria-hidden className="h-4 w-4" />
+    </button>
+  )
+  if (loading || error) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-2">
+          <h2 className={SECTION_TITLE_CLASS}>流量详情</h2>
+          {closeButton}
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto" tabIndex={0}>
+          {loading ? <LoadingState className="py-6" /> : <ErrorState message={error} onRetry={onRetry} className="py-6" />}
+        </div>
+      </div>
+    )
   }
   if (!detail) return null
 
@@ -84,14 +101,7 @@ export function TrafficDetailPane({ detail, loading, error, onRetry, onClose }: 
         <span className="hidden flex-shrink-0 text-xs tabular-nums text-text-secondary sm:inline" title={fullTime(detail.captured_at)}>
           {fullTime(detail.captured_at)}
         </span>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭详情"
-          className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-2 hover:text-text"
-        >
-          <X aria-hidden className="h-4 w-4" />
-        </button>
+        {closeButton}
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4 pt-1">

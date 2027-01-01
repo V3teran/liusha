@@ -72,13 +72,15 @@ EXCLUDES=(
 # 信息域 / factDomainHeadings：观察类别（ObservationCategory）曾被称为「信息域」，与业务领域撞名，
 #   统一称类别。
 # 夺旗：出厂场景 ctf 的名称统一为「CTF」（迁移 0236 改写存量快照）。
-# LLM 配置：模型接入页是侧边栏「配置」组里的「模型」（对话模型、能力路由、检索模型——向量与重排
+# LLM 配置：模型接入页是侧边栏「配置」组里的「模型」（对话模型、模型池、检索模型——向量与重排
 #   模型不是 LLM，以「模型」统称），不叫 LLM 配置。
 # LLM 审计：LLM 调用记录页叫「模型调用」，与「服务器」「操作」同列「观测」组。
 # registry.Allows / override.Wildcard：名单判定下沉为独立的 allowlist 包。名单的使用方（技能
 #   视图、工具清单、HTTP 接口……）不再为此引用工具注册表，再由它带上模型框架与出厂自定义
 #   引擎——沙盒服务端的依赖面曾因此背上这两样。
 FORBIDDEN=(
+  # 名单、会话筛选和模型分组的旧名只匹配完整标识符，不能把 removePoolMember 当成旧名。
+  '(^|[^[:alnum:]_])(ToggleAgent|AgentFilter|filterByAgent|KNOWN_AGENTS|movePoolMember|useClearRetrievalModel)([^[:alnum:]_]|$)'
   'LLM 配置'
   'LLM 审计'
   '夺旗'

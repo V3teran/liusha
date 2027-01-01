@@ -85,12 +85,25 @@ export function OverviewPage() {
               <Targets targets={snap.targets} className="lg:col-span-12" />
               <ActiveTasks
                 tasks={active.data?.items ?? []}
+                loading={active.isPending}
+                error={active.isError ? errorText(active.error, '任务列表加载失败') : undefined}
+                onRetry={() => void active.refetch()}
                 total={snap.tasks.running + snap.tasks.paused}
                 pendingApprovals={snap.tasks.pending_approvals ?? 0}
                 className="lg:col-span-12 xl:col-span-4"
               />
-              <FindingsTrend daily={snap.findings.daily} days={days} onDaysChange={setDays} className="lg:col-span-6 xl:col-span-4" />
-              <UsageTrend usage={snap.usage} days={days} onDaysChange={setDays} className="lg:col-span-6 xl:col-span-4" />
+              <FindingsTrend
+                daily={snap.window.days === days ? snap.findings.daily : undefined}
+                days={days}
+                onDaysChange={setDays}
+                className="lg:col-span-6 xl:col-span-4"
+              />
+              <UsageTrend
+                usage={snap.window.days === days ? snap.usage : undefined}
+                days={days}
+                onDaysChange={setDays}
+                className="lg:col-span-6 xl:col-span-4"
+              />
             </div>
           )}
         </div>

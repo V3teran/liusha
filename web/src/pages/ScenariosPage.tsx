@@ -70,7 +70,7 @@ export function ScenariosPage() {
                 {sc.is_default && <span>缺省</span>}
                 <span>{sc.is_builtin ? '内置' : '自建'}</span>
                 {sc.customized.length > 0 && <span>已自定义</span>}
-                {sc.shadows_builtin && <span>遮蔽同名内置</span>}
+                {sc.shadows_builtin && <span>内置标识符冲突</span>}
                 {!sc.enabled && <span className="text-text-secondary">已停用</span>}
               </div>
             }

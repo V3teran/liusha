@@ -319,7 +319,7 @@ func taskSummaryJSON(sm task.Summary) gin.H {
 
 // isNoRows 判 pgx 无行（404 映射）。
 func isNoRows(err error) bool {
-	return err != nil && strings.Contains(err.Error(), pgx.ErrNoRows.Error())
+	return errors.Is(err, pgx.ErrNoRows)
 }
 
 // ── 任务控制面 ─────────────────────────────────────────────────────────────

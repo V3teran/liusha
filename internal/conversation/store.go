@@ -73,7 +73,7 @@ func (s *Store) DeleteConversation(ctx context.Context, id string) (Conversation
 				`+conversationCols+`
 			FROM conversation c WHERE c.id = $1 FOR UPDATE OF c`, id).
 			Scan(&active, &deleted.ID, &deleted.Title, &deleted.TaskID, &deleted.CreatedAt, &deleted.UpdatedAt, &deleted.Scenario,
-				&deleted.Model, &deleted.ReasoningEffort)
+				&deleted.ProviderCode, &deleted.ReasoningEffort)
 		if err != nil {
 			return fmt.Errorf("delete conversation %s: %w", id, err)
 		}
@@ -281,18 +281,23 @@ func (s *Store) SetScenario(ctx context.Context, id, scenario string) (bool, err
 	return tag.RowsAffected() > 0, nil
 }
 
-// SetAssistantModel 记下这份会话给助手选的模型与思考深度（空 = 没另选，跟随助手的模型池与那一行
-// 自己的缺省），返回会话在不在。选得合不合法由调用方先核（模型存不存在、用不用得了），这里只管
-// 落库。不动 updated_at：换模型不是新消息，不该把会话顶到列表最前。
-func (s *Store) SetAssistantModel(ctx context.Context, id string, choice AssistantChoice) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE conversation
+// SetAssistantModel 记下选择（空值跟随缺省），交回这次真正替换的旧值。先锁行再取旧值，
+// 并发保存时审计才接得上；会话已删除返回 pgx.ErrNoRows。换模型不是新消息，不动 updated_at。
+func (s *Store) SetAssistantModel(ctx context.Context, id string, choice AssistantChoice) (AssistantChoice, error) {
+	var before AssistantChoice
+	err := s.pool.QueryRow(ctx, `
+		WITH previous AS (
+			SELECT id, assistant_model, assistant_reasoning_effort FROM conversation WHERE id=$1 FOR UPDATE
+		)
+		UPDATE conversation c
 		SET assistant_model=NULLIF($2,''), assistant_reasoning_effort=NULLIF($3,'')
-		WHERE id=$1`, id, choice.Model, choice.ReasoningEffort)
+		FROM previous p WHERE c.id=p.id
+		RETURNING COALESCE(p.assistant_model,''), COALESCE(p.assistant_reasoning_effort,'')`,
+		id, choice.ProviderCode, choice.ReasoningEffort).Scan(&before.ProviderCode, &before.ReasoningEffort)
 	if err != nil {
-		return false, fmt.Errorf("set conversation %s assistant model: %w", id, err)
+		return AssistantChoice{}, fmt.Errorf("set conversation %s assistant model: %w", id, err)
 	}
-	return tag.RowsAffected() > 0, nil
+	return before, nil
 }
 
 // SetGeneratedTitle 回填自动生成的标题，只在标题不是人改的时写入，返回是否写入。人改标题
@@ -503,7 +508,7 @@ func (s *Store) LatestMessages(ctx context.Context, conversationID string, befor
 
 func scanConversation(r db.RowScanner, c *Conversation) error {
 	return r.Scan(&c.ID, &c.Title, &c.TaskID, &c.CreatedAt, &c.UpdatedAt, &c.Scenario,
-		&c.Model, &c.ReasoningEffort)
+		&c.ProviderCode, &c.ReasoningEffort)
 }
 
 // scanConversationWithRun 多扫 run_status + run_paused + finding_count + source + pending_approvals

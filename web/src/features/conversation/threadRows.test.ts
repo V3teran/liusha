@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentActivity, authorOf, buildThreadRows, filterByAgent, groupSteps, pairToolResults, isSkeleton, roundKey, type ThreadView } from './threadRows'
+import { agentActivity, authorOf, buildThreadRows, filterThreadRows, groupSteps, pairToolResults, isSkeleton, roundKey, type ThreadView } from './threadRows'
 import type { Message } from '@/api/types'
 
 const base = { conversation_id: 'c', created_at: '', content: '' }
@@ -222,7 +222,7 @@ describe('按智能体筛选', () => {
     rows.map((r) => (r.kind === 'divider' ? `divider:${r.label}` : r.kind === 'msg' ? `msg:${r.msg.metadata?.kind ?? r.msg.role}` : r.kind))
 
   it('只留选中的那几个智能体的行；人的指令与系统节点留着做上下文', () => {
-    expect(outline(filterByAgent(sample(), ['executor']))).toEqual([
+    expect(outline(filterThreadRows(sample(), ['executor']))).toEqual([
       'divider:d1',
       'msg:user',
       'msg:reasoning',
@@ -230,7 +230,7 @@ describe('按智能体筛选', () => {
       'divider:d3',
       'msg:user',
     ])
-    expect(outline(filterByAgent(sample(), ['assistant']))).toEqual([
+    expect(outline(filterThreadRows(sample(), ['assistant']))).toEqual([
       'divider:d1',
       'msg:user',
       'msg:task_status',
@@ -242,7 +242,7 @@ describe('按智能体筛选', () => {
   })
 
   it('多选：选中的都留着，没选的隐去', () => {
-    expect(outline(filterByAgent(sample(), ['executor', 'assistant']))).toEqual([
+    expect(outline(filterThreadRows(sample(), ['executor', 'assistant']))).toEqual([
       'divider:d1',
       'msg:user',
       'msg:reasoning',
@@ -256,7 +256,7 @@ describe('按智能体筛选', () => {
 
   it('一个都没选时原样返回', () => {
     const rows = sample()
-    expect(filterByAgent(rows, [])).toBe(rows)
+    expect(filterThreadRows(rows, [])).toBe(rows)
   })
 
   it('等人决定的审批是骨架：只看某个智能体时也留着，免得漏看要处理的事', () => {
@@ -267,7 +267,7 @@ describe('按智能体筛选', () => {
       ],
       deps,
     ) as ThreadRowLike[]
-    expect(outline(filterByAgent(rows, ['planner']))).toEqual(['divider:d1', 'msg:reasoning', 'msg:approval'])
+    expect(outline(filterThreadRows(rows, ['planner']))).toEqual(['divider:d1', 'msg:reasoning', 'msg:approval'])
   })
 
   // 系统的提示是程序的交代（回答没能生成、要求没能写进任务、成员没能回应）：不属于任何成员，按成员筛选时
@@ -280,10 +280,10 @@ describe('按智能体筛选', () => {
       ],
       deps,
     ) as ThreadRowLike[]
-    expect(outline(filterByAgent(rows, ['planner']))).toEqual(['divider:d1', 'msg:reasoning', 'msg:notice'])
-    expect(outline(filterByAgent(rows, [], 'discussion'))).toEqual(['divider:d1', 'msg:notice'])
-    expect(outline(filterByAgent(rows, [], 'results'))).toEqual(['divider:d1', 'msg:notice'])
-    expect(outline(filterByAgent(rows, [], 'work'))).toEqual(['divider:d1', 'msg:reasoning', 'msg:notice'])
+    expect(outline(filterThreadRows(rows, ['planner']))).toEqual(['divider:d1', 'msg:reasoning', 'msg:notice'])
+    expect(outline(filterThreadRows(rows, [], 'discussion'))).toEqual(['divider:d1', 'msg:notice'])
+    expect(outline(filterThreadRows(rows, [], 'results'))).toEqual(['divider:d1', 'msg:notice'])
+    expect(outline(filterThreadRows(rows, [], 'work'))).toEqual(['divider:d1', 'msg:reasoning', 'msg:notice'])
   })
 
   it('智能体清单：登记过的身份在前，其余按首现；条目数一轮算一条，工具调用数是它各轮的和', () => {
@@ -414,9 +414,9 @@ describe('工作轮的历史边界', () => {
       } as Message)),
       toolMsg(13, 'tool_call', 'planner', 'x'),
     ], deps)
-    expect(filterByAgent(rows, [], 'results').map((r) => r.key)).toEqual([5, 6, 7, 9, 12])
-    expect(filterByAgent(rows, ['planner'], 'results').map((r) => r.key)).toEqual([5, 6, 7, 12])
-    expect(filterByAgent(rows, [], 'work').map((r) => r.key)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 'round-13'])
+    expect(filterThreadRows(rows, [], 'results').map((r) => r.key)).toEqual([5, 6, 7, 9, 12])
+    expect(filterThreadRows(rows, ['planner'], 'results').map((r) => r.key)).toEqual([5, 6, 7, 12])
+    expect(filterThreadRows(rows, [], 'work').map((r) => r.key)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 'round-13'])
   })
 })
 
@@ -470,7 +470,7 @@ describe('工作群里的点名、回应与发言', () => {
       reasoning(4, 'executor', { text: '做完了' }),
       assistantReply,
     ], { dayKey: () => '', dayLabel: () => '' })
-    const seqs = (view: ThreadView) => filterByAgent(rows, [], view).filter((r) => r.kind === 'msg').map((r) => (r as { msg: Message }).msg.seq)
+    const seqs = (view: ThreadView) => filterThreadRows(rows, [], view).filter((r) => r.kind === 'msg').map((r) => (r as { msg: Message }).msg.seq)
     expect(seqs('discussion')).toEqual([1, 2, 3, 9])
     expect(seqs('work')).toEqual([4])
     expect(seqs('results')).toEqual([])
@@ -516,7 +516,7 @@ describe('工作群里的点名、回应与发言', () => {
       speech(2, 'executor', '登录页有验证码'),
       reasoning(3, 'planner', { reply_to: 1, text: '按目标' }),
     ], { dayKey: () => '', dayLabel: () => '' })
-    const seqs = filterByAgent(rows, ['planner']).filter((r) => r.kind === 'msg').map((r) => (r as { msg: Message }).msg.seq)
+    const seqs = filterThreadRows(rows, ['planner']).filter((r) => r.kind === 'msg').map((r) => (r as { msg: Message }).msg.seq)
     expect(seqs).toEqual([1, 3])
   })
 })

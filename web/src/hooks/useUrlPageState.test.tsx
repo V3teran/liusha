@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { SEARCH_DEBOUNCE_MS, useSearchDraft } from './useDebouncedSearch'
 import { useUrlFilterFields, useUrlPageState } from './useUrlPageState'
 
 const renderPage = (initialEntry = '/') =>
@@ -73,6 +74,28 @@ describe('useUrlFilterFields URL 筛选字段组', () => {
     expect(result.current.search).toContain('search=' + encodeURIComponent('扫描'))
     expect(result.current.search).not.toContain('page=') // 筛选写回自带回到第一页
     expect(result.current.search).not.toContain('source=') // 未提及的字段按空串删除（提交完整筛选集）
+  })
+
+  it('只有搜索草稿时清空，不改页码或新增导航，防抖到期也不写回', ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const { result } = renderHook(() => {
+      const { filters, setFilters, resetFilters } = useUrlFilterFields({ search: 'search' })
+      const search = useSearchDraft(filters.search, (next) => setFilters({ search: next }, { replace: true }))
+      return { search, resetFilters, location: useLocation() }
+    }, {
+      wrapper: ({ children }) => <MemoryRouter initialEntries={['/?page=3&size=100&selected=a']}>{children}</MemoryRouter>,
+    })
+    const before = result.current.location
+    act(() => result.current.search.setDraft('草稿'))
+    act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS - 1))
+    act(() => {
+      result.current.search.reset()
+      result.current.resetFilters()
+    })
+    act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS))
+    expect(result.current.search.draft).toBe('')
+    expect(result.current.location).toEqual(before)
   })
 
   it('空串删除参数；resetFilters 清空全部与 page', () => {

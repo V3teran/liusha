@@ -61,7 +61,7 @@ var labelPrefix = regexp.MustCompile(`^(?:分类结果|分类|类别|结果)\s*[
 // labelDecoration 是类别名两侧允许的装饰：空白、引号、Markdown 标记与句末标点。
 const labelDecoration = " \t\r\n\"'`*_~。．.！!「」“”‘’"
 
-// Classify 调 simple 档模型分类。recent 是最近对话轮次（时间正序、可空）——
+// Classify 使用调用方传入的模型分类。recent 是最近对话轮次（时间正序、可空）——
 // 仅为消解「继续/再来一次」类指代；分类对象始终是最新一条。
 //
 // 上文与待分类消息都作为数据交给模型（标签包裹，输出要求在最后），不作为对话轮次：

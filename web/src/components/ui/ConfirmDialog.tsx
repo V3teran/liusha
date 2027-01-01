@@ -32,7 +32,7 @@ export function ConfirmDialog({ open, onOpenChange, title, message, confirmLabel
         <Dialog.Content
           role="alertdialog"
           aria-modal
-          className="tac-modal fixed inset-0 m-auto h-fit w-[360px] max-w-[calc(100vw-32px)] overflow-hidden rounded-xl border border-border bg-surface shadow-lg outline-none"
+          className="tac-modal centered-dialog w-[360px] wrap-anywhere rounded-xl border border-border bg-surface shadow-lg outline-none"
           onCloseAutoFocus={(e) => {
             if (!returnFocusTo?.isConnected) return returnFocus(e)
             e.preventDefault()

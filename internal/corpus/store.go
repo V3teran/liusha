@@ -177,21 +177,31 @@ type fields struct {
 
 // updateIf 在条目仍是 seen 版本时改写它。textChanged 时一并替换向量（vec 为零值即清空，
 // 留给 IndexPending 补齐——旧文本的向量对新文本是错的，宁可暂缺）。
-func (s *Store) updateIf(ctx context.Context, id string, seen time.Time, f fields, textChanged bool, vec vector) error {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE corpus SET title = $3, content = $4, scenario = $5, source = $6,
-			content_hash = $7,
-			embedding = CASE WHEN $8 THEN $9::vector ELSE embedding END,
-			embedding_model = CASE WHEN $8 THEN $10::text ELSE embedding_model END,
-			updated_at = now()
-		WHERE id = $1 AND updated_at = $2`,
-		id, seen, f.Title, f.Content, f.Scenario, f.Source, contentHash(f.Content), textChanged,
-		vec.valuesArg(), vec.modelArg())
+// 人工修改不带任务；任务修订只为改写成功的条目记印证，两者在同一条语句里落定。
+func (s *Store) updateIf(ctx context.Context, seen Entry, f fields, textChanged bool, vec vector, taskID *string) error {
+	var updated bool
+	err := s.pool.QueryRow(ctx, `
+		WITH changed AS (
+			UPDATE corpus SET title = $3, content = $4, scenario = $5, source = $6,
+				content_hash = $7,
+				embedding = CASE WHEN $8 THEN $9::vector ELSE embedding END,
+				embedding_model = CASE WHEN $8 THEN $10::text ELSE embedding_model END,
+				updated_at = now()
+			WHERE id = $1 AND updated_at = $2
+			RETURNING id, $11::text AS task_id
+		), confirmed AS (
+			INSERT INTO corpus_confirmation (entry_id, task_id)
+			SELECT id, task_id::uuid FROM changed WHERE task_id IS NOT NULL
+			ON CONFLICT DO NOTHING
+		)
+		SELECT EXISTS (SELECT FROM changed)`,
+		seen.ID, seen.UpdatedAt, f.Title, f.Content, f.Scenario, f.Source, contentHash(f.Content), textChanged,
+		vec.valuesArg(), vec.modelArg(), taskID).Scan(&updated)
 	if err != nil {
 		return fmt.Errorf("改写知识条目: %w", s.mapWriteErr(ctx, err, f.Content))
 	}
-	if tag.RowsAffected() == 0 {
-		if _, err := s.get(ctx, id); err != nil {
+	if !updated {
+		if _, err := s.get(ctx, seen.ID); err != nil {
 			return err
 		}
 		return ErrStale
