@@ -6,6 +6,10 @@
 # 与全量镜像（deployments/sandbox/Dockerfile）的差别只有两处：装的工具少、每层清掉构建残留。
 # 底座、apt 源、安装方式与版本都取全量镜像的同一套，工具层的写法可以直接对照它。
 #
+# 不装浏览器（browser-use 与 chromium）：它是精简档之外最大的一项（实测占 537 MB 上传包），
+# 平台 3 GB 的上限装不下。清单里 browser-use 没有 lite 标记，沙盒如实报告没有浏览器能力，
+# 智能体因此不装配 browser_drive。
+#
 # 只构建 amd64：测评平台是 amd64，个别工具的官方发布件只有 x86_64 版本。
 #
 # 层次：liusha 编译 → 底座 → JDK → 工具链（maven、uv，只用来构建 ysomap 与 SSRFmap 的依赖，
@@ -161,7 +165,8 @@ RUN set -eux \
 
 # Layer 2: apt 工具
 # 与全量镜像的差别：少了 metasploit-framework（连带 mingw 交叉工具链）、ghidra（连带 JDK 25）、
-# hashcat、trufflehog；impacket-scripts、bloodhound.py、certipy-ad 显式装出命令，不靠 netexec 的间接依赖。
+# hashcat、trufflehog；impacket-scripts、bloodhound.py、certipy-ad 显式装出，不靠 netexec 的间接依赖
+# （certipy-ad 的命令名与清单里的不同，Layer 3 包装）。
 # seclists 只留常用部分：超过 20 MB 的单个文件（泄露密码库、千万级用户名、User-Agent 清单、各种
 # 词表）删掉，rockyou 压缩包留着——它是密码破解的事实标准字典。删除与安装在同一层里做，被删的
 # 内容不进镜像。
@@ -202,23 +207,34 @@ RUN if [ -n "$(getcap /usr/lib/nmap/nmap 2>/dev/null)" ]; then setcap -r /usr/li
 RUN printf 'A' | xxd | grep -q '41 ' \
  && ncat --version 2>&1 | grep -qi ncat
 
-# Layer 3: httpx 命名兼容 + PD 系工具 -duc wrapper
-# httpx: Kali 命令是 httpx-toolkit，包装成 /usr/local/bin/httpx（agent 调 httpx）
+# Layer 3: 命名兼容 + PD 系工具 -duc wrapper
+# 包装脚本一律放 /usr/local/bin（镜像的 PATH 里它排在 /usr/bin 之前），不动发行版装出的原文件：
+# 把原二进制改名成 *.real 再在原位放脚本，会让这一层把两个上百 MB 的二进制各多存一份（实测多
+# 57 MB 上传包）。
+# httpx: Kali 命令是 httpx-toolkit，包装成清单里的 httpx
+# certipy: Kali 包 certipy-ad 装出的命令就叫 certipy-ad，包装成清单里的 certipy
 # nuclei/subfinder: 添加 -duc 参数，拦截 phone-home（api.pdtm.sh 版本检查）
 # nuclei 另外指定模板目录：命令的 HOME 指向任务目录，缺省模板位置会漂到每个任务各一份，
 # 而托管环境没有公网，现下载必然失败。
 RUN set -eux \
  && printf '#!/bin/sh\nexec httpx-toolkit -duc "$@"\n' > /usr/local/bin/httpx \
- && chmod +x /usr/local/bin/httpx \
+ && printf '#!/bin/sh\nexec certipy-ad "$@"\n' > /usr/local/bin/certipy \
  && for tool in nuclei subfinder; do \
-      real=$(command -v "$tool") || { echo "❌ $tool 不存在"; exit 1; }; \
-      mv "$real" "${real}.real"; \
+      real=$(command -v "$tool") || { echo "$tool 不存在" >&2; exit 1; }; \
+      case "$real" in \
+        /usr/local/bin/*) echo "$real 已在 /usr/local/bin，包装会指向自己" >&2; exit 1 ;; \
+        /*) ;; \
+        *) echo "认不出 $tool 的安装位置：$real" >&2; exit 1 ;; \
+      esac; \
       if [ "$tool" = nuclei ]; then \
-        printf '#!/bin/sh\nexec %s.real -duc -ud /opt/nuclei-templates "$@"\n' "$real" > "$real"; \
+        printf '#!/bin/sh\nexec %s -duc -ud /opt/nuclei-templates "$@"\n' "$real" > "/usr/local/bin/$tool"; \
       else \
-        printf '#!/bin/sh\nexec %s.real -duc "$@"\n' "$real" > "$real"; \
+        printf '#!/bin/sh\nexec %s -duc "$@"\n' "$real" > "/usr/local/bin/$tool"; \
       fi; \
-      chmod +x "$real"; \
+    done \
+ && chmod +x /usr/local/bin/httpx /usr/local/bin/certipy /usr/local/bin/nuclei /usr/local/bin/subfinder \
+ && for tool in httpx certipy nuclei subfinder; do \
+      [ "$(command -v "$tool")" = "/usr/local/bin/$tool" ] || { echo "$tool 没有落在 /usr/local/bin" >&2; exit 1; }; \
     done
 
 # Layer 4: pip 工具（系统 Python）
@@ -233,7 +249,7 @@ RUN set -eux \
 
 # Layer 5: pipx 工具
 # 隔离 Python CLI 工具，避免依赖冲突。云与容器方向留 pacu、cloudsplaining、kube-hunter；
-# AD 方向的 bloodhound 与 certipy 已由 apt 装出命令。
+# AD 方向的 bloodhound 与 certipy 已由 apt 装出（certipy 的命令名由 Layer 3 包装）。
 RUN pipx install pacu
 RUN pipx install cloudsplaining
 RUN pipx install kube-hunter
@@ -342,38 +358,7 @@ RUN set -eux \
  && chmod +x /usr/local/bin/dalfox \
  && rm -rf /tmp/dalfox*
 
-# Layer 13: browser-use（浏览器自动化）
-#
-# 版本钉死：浏览器服务（internal/sandbox/browser/service.py）用 0.x 的 BrowserSession /
-# actor.Page 接口，1.0 移除了它们——升级须先移植服务脚本，并同步沙盒的能力探测。
-# 命令里的 browser-use 由 liusha sandbox 启动时生成（以本 venv 运行内置客户端），这里不另装入口。
-# chromium 预装：browser_use 按 PLAYWRIGHT_BROWSERS_PATH 找内核，找不到才现下载
-# （`uvx playwright install chromium`）——托管沙箱没有公网，运行时下载必然失败。
-# PLAYWRIGHT_BROWSERS_PATH 钉在固定目录：缺省位置随 $HOME 走，而沙盒执行命令时 HOME 指向
-# 任务目录，浏览器会找不到预装的 chromium、在每个任务目录里各下载一份。
-# uv 只在这一层里临时用一下（uvx 真实语义 = `uv tool run`），装完连同缓存一起删掉，镜像里不留。
-# 装内核带 `--with-deps` 时 playwright 自己调 apt-get 装系统依赖，绕过了 apt-retry：镜像源偶发
-# 5xx（实测 kali.download 对个别包返回 500）时整层就失败。已下载的包留在 apt 缓存里，所以整个
-# 命令退避重试即可（重试只补没下到的）。
-ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
-RUN set -eux \
- && curl -LsSf https://astral.sh/uv/install.sh | sh \
- && ln -s /root/.local/bin/uv /usr/local/bin/uv \
- && printf '#!/bin/sh\nexec /usr/local/bin/uv tool run "$@"\n' > /usr/local/bin/uvx \
- && chmod +x /usr/local/bin/uvx \
- && python3 -m venv /opt/browser-use-venv \
- && /opt/browser-use-venv/bin/pip install --no-cache-dir 'browser-use==0.13.14' \
- && attempt=1 \
- && until uvx playwright install chromium --with-deps; do \
-      if [ "$attempt" -ge 4 ]; then echo "安装 chromium 连续失败 $attempt 次，放弃" >&2; exit 1; fi; \
-      echo "安装 chromium 失败（第 $attempt 次），$((attempt * 15)) 秒后重试" >&2; \
-      sleep "$((attempt * 15))"; \
-      attempt=$((attempt + 1)); \
-    done \
- && rm -f /usr/local/bin/uv /usr/local/bin/uvx \
- && rm -rf /var/lib/apt/lists/* /root/.local /root/.cache
-
-# Layer 14: 容器/K8s 与隧道工具
+# Layer 13: 容器/K8s 与隧道工具
 RUN set -eux \
  && wget -q --tries=3 --waitretry=5 \
       "https://github.com/inguardians/peirates/releases/download/v1.1.31/peirates-linux-${TARGETARCH}.tar.xz" \
@@ -400,7 +385,7 @@ RUN set -eux \
  && chmod +x /usr/local/bin/ligolo-ng \
  && rm /tmp/ligolo.tar.gz
 
-# Layer 15: pwninit、cloudfox、trivy
+# Layer 14: pwninit、cloudfox、trivy
 RUN set -eux \
  && wget -q --tries=3 --waitretry=5 \
       "https://github.com/io12/pwninit/releases/download/3.3.3/pwninit" \
@@ -420,7 +405,7 @@ RUN set -eux \
  && chmod +x /usr/local/bin/trivy \
  && rm /tmp/trivy.tar.gz
 
-# Layer 16: nuclei 模板
+# Layer 15: nuclei 模板
 # 钉到提交（与其它工具钉版本同理：模板天天在变，不钉则每次构建拿到的模板集不同）。
 # 末尾用镜像里的 wrapper 列一遍模板：wrapper 与模板目录是分开的两层，列得出来才算数。
 RUN set -eux \
@@ -431,11 +416,11 @@ RUN set -eux \
  && rm -rf /opt/nuclei-templates/.git \
  && find /opt/nuclei-templates -name '*.yaml' | grep -q . \
  && mkdir -p /tmp/nuclei-home \
- && HOME=/tmp/nuclei-home nuclei -duc -ud /opt/nuclei-templates -tl > /tmp/nuclei-templates.list \
+ && HOME=/tmp/nuclei-home nuclei -tl > /tmp/nuclei-templates.list \
  && grep -q . /tmp/nuclei-templates.list \
  && rm -rf /tmp/nuclei-home /tmp/nuclei-templates.list
 
-# Layer 17: 瘦身
+# Layer 16: 瘦身
 # 包文档只留各包的 copyright（许可文本），说明文档与更新日志删掉；/usr/share/locale 是各包的
 # 翻译消息，镜像固定 LC_ALL=C.UTF-8 用不到。两者合计约 350 MB。
 RUN set -eux \
@@ -462,10 +447,8 @@ LABEL org.opencontainers.image.source="https://github.com/V3teran/liusha" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.description="liusha 精简沙盒（测评用）：Kali 精简工具集 + liusha sandbox"
 
-# 浏览器服务用 browser-use 专属 venv（Layer 13）：与随发行版滚动的系统 Python 隔离。
 ENV LIUSHA_CONFIG=/data/config.yaml \
-    LIUSHA_SANDBOX_LISTEN_ADDR=0.0.0.0:8591 \
-    LIUSHA_SANDBOX_BROWSER_PYTHON=/opt/browser-use-venv/bin/python
+    LIUSHA_SANDBOX_LISTEN_ADDR=0.0.0.0:8591
 WORKDIR /root
 EXPOSE 8591
 ENTRYPOINT ["/usr/local/bin/liusha"]

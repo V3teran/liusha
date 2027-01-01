@@ -1,5 +1,5 @@
 #（无 syntax= 指令：仅用基础语法，内置 BuildKit 前端足够）
-# liusha 精简单镜像（测评用）：一个容器运行全部——PostgreSQL 18（pgvector）+ Redis + liusha serve
+# liusha 精简单镜像（测评用）：一个容器运行全部——PostgreSQL 19（pgvector）+ Redis + liusha serve
 # （含沙盒）+ TSecBench 跑分适配器。以精简沙盒镜像为底（工具都在其中），先构建它：
 #
 #   docker build --platform linux/amd64 -t liusha-sandbox:lite -f deployments/sandbox-lite/Dockerfile .
@@ -49,9 +49,11 @@ RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=vendor -trimpath -tags "webd
 FROM ${SANDBOX_IMAGE}
 
 # PostgreSQL 主版本显式钉住：数据目录跨主版本不兼容，发行版升级主版本时宁可构建失败也不
-# 静默换版本。新装的包照底座的规矩清文档与翻译。
+# 静默换版本（Kali 滚动发行版里 pgvector 只跟着最新的主版本走：2027-01 起只有
+# postgresql-19-pgvector，没有 postgresql-18-pgvector，所以这一档钉 19；现有单镜像钉的是 18）。
+# 新装的包照底座的规矩清文档与翻译。
 RUN apt-retry update \
- && apt-retry install -y --no-install-recommends postgresql-18 postgresql-18-pgvector redis-server tini \
+ && apt-retry install -y --no-install-recommends postgresql-19 postgresql-19-pgvector redis-server tini \
  && find /usr/share/doc -type f ! -name copyright -delete \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /usr/share/locale/*
 

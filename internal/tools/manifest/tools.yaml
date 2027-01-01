@@ -493,7 +493,8 @@ tools:
   - name: browser-use
     category: browser
     description: 无头 Chromium 浏览器自动化，typed `browser_drive` 工具是首选入口。
-    lite: true
+    # 不进精简档：browser-use 连同 chromium 是精简档之外最大的一项（实测占 537 MB 上传包），
+    # 平台 3 GB 的上限装不下。
     # 命令由 liusha sandbox 提供（以 sandbox.browser_python 运行内置客户端），可用性即浏览器能力。
 
   # ===== utility（通用胶水：HTTP/JSON/脚本）=====

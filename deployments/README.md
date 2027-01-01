@@ -267,14 +267,16 @@ make single-lite-build      # 精简沙盒镜像 liusha-sandbox:lite → 精简�
 make single-lite-export     # 导出上传包 liusha-single-lite.tar.gz 并报出大小（平台上限 3 GB）
 ```
 
-- **工具**：程序带 `toolslite` 标签构建，只认精简档清单，沙盒的探测名单、控制台的工具页与智能体
-  提示词里的工具目录因此与镜像实际装的一致。砍掉的是逆向与二进制利用的大件（ghidra、pwndbg、
-  angr、metasploit）与几项体积大而收益小的扫描器（semgrep、prowler、checkov、stegoveritas、
-  spectral、hashcat、RsaCtfTool、trufflehog）；AD、云、容器、内网方向与浏览器、双 JDK 都保留。
-  体积超限时按这个顺序继续砍：浏览器整套 → JDK 17 → pacu → kube-hunter → sliver → seclists 再精简
-  → nuclei 模板减半（改 `deployments/sandbox-lite/Dockerfile` 与清单里的 `lite` 标记）。
+- **工具**：程序带 `toolslite` 标签构建，只认精简档清单（78 个），沙盒的探测名单、控制台的工具页
+  与智能体提示词里的工具目录因此与镜像实际装的一致。砍掉的是逆向与二进制利用的大件（ghidra、
+  pwndbg、angr、metasploit）、几项体积大而收益小的扫描器（semgrep、prowler、checkov、
+  stegoveritas、spectral、hashcat、RsaCtfTool、trufflehog）与浏览器（browser-use 连同 chromium）；
+  AD、云、容器、内网方向与双 JDK 都保留。没有浏览器时智能体不装配 `browser_drive`，需要浏览器
+  做题时用全量档。体积超限时按这个顺序继续砍：JDK 17 → pacu → kube-hunter → sliver → seclists
+  再精简 → nuclei 模板减半（改 `deployments/sandbox-lite/Dockerfile` 与清单里的 `lite` 标记）。
 - **普通模式**（`LIUSHA_TSB_MODE=local`，或没有评测变量）：与单镜像完全一致——`.env` 与配置文件
-  照旧必填，用 `make single-lite-run` 起（数据目录是 `~/data/liusha/single-lite`，与全量档各用各的库）。
+  照旧必填，用 `make single-lite-run` 起（数据目录是 `~/data/liusha/single-lite`，与全量档各用各的
+  库）。内置 PostgreSQL 是 19（Kali 现在只提供 19 的 pgvector），现有单镜像是 18。
 - **托管模式**（`LIUSHA_TSB_MODE=hosted`，或 `BENCHMARK_TOKEN` 与 `BENCHMARK_BASE_URL` 都在）：
   平台注入哪些变量见下表。启动流程：入口脚本生成配置（没有 `/data/config.yaml` 时取镜像里的样板，
   控制台、代理与 runner 只监听容器内回环；沙盒不声明对外监听段——平台不发布端口，智能体的
@@ -302,6 +304,7 @@ make single-lite-export     # 导出上传包 liusha-single-lite.tar.gz 并报�
 - **已知限制**：
   - 托管沙箱不能访问公网：subfinder、gau、paramspider、interactsh、trivy 漏洞库、网页检索与取页
     在托管环境里用不上（这是环境限制，不是精简档砍的）。
+  - 没有浏览器：需要真实浏览器才能做的题（登录、JS 渲染）只能用 curl 与脚本模拟。
   - 镜像里的命令以 root 运行，理论上能读到同容器其它进程的环境（数据库口令、加密密钥也一样）——
     这是单镜像的固有性质。
   - 适配器中途异常退出、容器被重启后，上一轮没跑完的任务会被 liusha 的运行恢复器续跑，适配器

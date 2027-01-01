@@ -2,8 +2,8 @@ name: sandbox-lite
 
 # 精简沙盒镜像与精简单镜像（测评用）由部署方本地构建、不发布。本 workflow 在镜像定义、工具
 # 清单或跑分适配器变更时构建一遍并验证，只验证不推送：
-#   1. 沙盒自己的 GET /tools 探测确认精简档清单里的工具全部安装、且一个不多、浏览器可用
-#   2. 断网冒烟：预装的 nuclei 模板、chromium、Java 与 Python 工具不靠联网就能用
+#   1. 沙盒自己的 GET /tools 探测确认精简档清单里的工具全部安装、且一个不多、浏览器未安装
+#   2. 断网冒烟：预装的 nuclei 模板、Java 与 Python 工具不靠联网就能用
 #   3. 单镜像导出后的上传包（docker save | gzip）不超过平台规定的 3 GB
 #   4. 托管自举：只给评测变量与模型配置，镜像自己生成配置与密钥、接好模型、开始解题
 #   5. 普通模式与现有单镜像一致：没有配置文件就拒绝启动
@@ -75,22 +75,20 @@ jobs:
           echo "已安装 $got 个工具（清单精简档 $want 个）"
           if [ -n "$missing" ]; then echo "未安装：" $missing; exit 1; fi
           if [ "$got" != "$want" ]; then echo "探测到的工具数与清单精简档不符"; exit 1; fi
-          if [ "$browser" != "true" ]; then echo "浏览器能力不可用：$(jq -r '.browser.detail' tools.json)"; exit 1; fi
+          if [ "$browser" != "false" ]; then echo "精简档不装浏览器，探测结果应为未安装（实际 $browser）"; exit 1; fi
           docker rm -f sandbox
 
       - name: Offline smoke
-        # 托管沙箱不能访问公网：预装的模板、浏览器内核与各 venv 里的依赖必须就地可用。
+        # 托管沙箱不能访问公网：预装的模板与各 venv 里的依赖必须就地可用。
         run: |
           docker run --rm --network none --entrypoint sh liusha-sandbox:lite -ec '
             export HOME=/tmp/smoke
-            mkdir -p "$HOME"
-            echo "== nuclei 模板"
+            mkdir -p "$HOME/.config/nuclei"
+            : > "$HOME/.config/nuclei/.nuclei-ignore"
+            echo "== nuclei 模板（包装脚本自带 -duc -ud /opt/nuclei-templates）"
             nuclei -tl > /tmp/nuclei.list
             echo "模板 $(wc -l < /tmp/nuclei.list) 个"
             grep -q . /tmp/nuclei.list
-            echo "== chromium"
-            chrome=$(ls -d /opt/ms-playwright/chromium-*/chrome-linux*/chrome | head -1)
-            "$chrome" --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --dump-dom "data:text/html,<p>ok</p>" 2>/dev/null | grep -q ok
             echo "== Java"
             printf "exit\n" | ysomap cli | grep -q version
             java -version 2>&1 | head -1

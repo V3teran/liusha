@@ -19,7 +19,7 @@ set -euo pipefail
 
 DATA_DIR=/data
 PGDATA="$DATA_DIR/pg"
-PG_MAJOR=18
+PG_MAJOR=19
 PG_BIN="/usr/lib/postgresql/$PG_MAJOR/bin"
 TEMPLATE_CONFIG=/usr/share/doc/liusha/config.yaml
 SECRETS_FILE="$DATA_DIR/.hosted-secrets"
