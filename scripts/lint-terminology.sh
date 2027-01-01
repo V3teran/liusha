@@ -79,6 +79,8 @@ EXCLUDES=(
 #   视图、工具清单、HTTP 接口……）不再为此引用工具注册表，再由它带上模型框架与出厂自定义
 #   引擎——沙盒服务端的依赖面曾因此背上这两样。
 FORBIDDEN=(
+  # 名单、会话筛选和模型分组的旧名只匹配完整标识符，不能把 removePoolMember 当成旧名。
+  '(^|[^[:alnum:]_])(ToggleAgent|AgentFilter|filterByAgent|KNOWN_AGENTS|movePoolMember|useClearRetrievalModel)([^[:alnum:]_]|$)'
   'LLM 配置'
   'LLM 审计'
   '夺旗'
