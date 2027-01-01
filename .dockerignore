@@ -45,6 +45,7 @@ dist
 /tsecbench
 /e2e
 /fakemodel
+/liusha-single-lite.tar.gz
 *.test
 coverage.out
 coverage.html

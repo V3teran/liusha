@@ -50,13 +50,13 @@ liusha 是多 agent 协作、基于 LLM 的自动化渗透测试平台（仅限�
 
 ## 仓库地图
 
-- `cmd/liusha`：唯一程序入口（子命令分发、`-env-file` / `-config`；配置文件不指定时取 `LIUSHA_CONFIG`，再取程序所在目录的 `config.yaml`）；子命令可声明自己读配置的范围（`command.view`，目前只有沙盒，见「沙盒镜像」）；`internal/app/<组件>` 是各组件的装配（`Run(ctx, cfg)`），`internal/app.Serve` 按层编排同进程运行。`cmd/e2e` 是开发用的端到端剧本触发器，`cmd/tsecbench` 是 TSecBench 跑分适配器（经 HTTP API 驱动本机的 liusha 逐题解题、提交 flag）——两者都是开发工具，不进发布包，不引用本仓的业务包。
+- `cmd/liusha`：唯一程序入口（子命令分发、`-env-file` / `-config`；配置文件不指定时取 `LIUSHA_CONFIG`，再取程序所在目录的 `config.yaml`）；子命令可声明自己读配置的范围（`command.view`，目前只有沙盒，见「沙盒镜像」）；`internal/app/<组件>` 是各组件的装配（`Run(ctx, cfg)`），`internal/app.Serve` 按层编排同进程运行。`cmd/e2e` 是开发用的端到端剧本触发器，`cmd/tsecbench` 是 TSecBench 跑分适配器（经 HTTP API 驱动本机的 liusha 逐题解题、提交 flag；`LIUSHA_TSB_MODE=hosted` 时不做 VPN 预检、自举模型接入、到总时限收尾退出，供托管评测用）——两者都是开发工具，不进发布包，不引用本仓的业务包。
 - `internal/<领域>`：按领域分包（`assignment`、`task`、`agentrun`、`cronschedule`、`dispatch`、`explorationgraph`、`finding`、`credential`、`llmconfig`……）。agent 核心在 `planner` / `executor` / `evaluator` / `monitor` / `coordinator`（运行协调器：装配一轮、裁定结局），四个角色共用的底座在 `agentbase`（系统提示词组装、上下文预算、调优参数），框架层在 `framework`；约束与审批规则（含执行之前的拦截）在 `constraint` / `approval`；runner 的任务收尾、运行恢复器在 `internal/runner`。
 - `db/migrations`：迁移 SQL，经 `migrations.FS` 编进程序，由 `internal/db.Migrator`（golang-migrate 库，`schema_migrations` 表）执行；`0196_baseline` 是压缩后的基线。
 - `internal/builtin`：出厂内容，编译进程序——`agents/<code>.md`（四个 agent 的出厂配置 + 章程）、`skills/<分类>/<code>/SKILL.md`（内置技能）、`scenarios/<code>.md`（内置场景）。各 agent 的输出契约在 `internal/{planner,executor,evaluator}/contract`。
 - `internal/override`：「出厂默认 + 用户自定义」的字段级引擎（agent、系统设置）；`internal/overridestore` 是自定义表的读写协议。`internal/builtinsync`：技能与场景的出厂种子同步（「没改过的跟随新版」判定与执行）。
 - `internal/config/config.yaml`：交给部署方的配置文件模板，列出全部键。程序不内置配置、不为缺键补值：读不到文件、缺键、有未知键都拒绝启动（`internal/config` 按结构体推导键表；与配置文件可能不同版本的进程按视角加载，见「沙盒镜像」）；新增配置键时同步改它，`internal/config` 的测试直接加载这份。文件只写字面值（不支持 `${VAR}`），`LIUSHA_<键>` 环境变量覆盖文件中的值；密钥一律走环境变量。列出全部可调的值，出厂值只在这一处：只放部署方要决定的事（拓扑、容量、可调策略、密钥），可热改的旋钮（`runtime`、`compaction` 两段与 `proxy` 段里的过滤规则）也在这里给出出厂值；组件之间的内部约定（Stream 名、消费组、键前缀、队列）是代码常量；键名以单位结尾（`_seconds` / `_ms` / `_bytes` / `_days`）。持久数据都在 `data_dir` 下（`workspace/`、`logs/`、`certs/`）。二进制部署放在程序旁边（发布压缩包自带），容器部署由宿主 `~/data/liusha/config.yaml` 挂成 `/data/config.yaml`（镜像设 `LIUSHA_CONFIG`）。
-- `internal/tools/manifest/tools.yaml`：沙盒 CLI 工具清单（编进程序）；沙盒镜像按它安装，沙盒按它探测已安装工具。
+- `internal/tools/manifest/tools.yaml`：沙盒 CLI 工具清单（编进程序）；沙盒镜像按它安装，沙盒按它探测已安装工具。带 `lite: true` 的工具进精简档（测评用的精简镜像 `deployments/sandbox-lite` 只装这些）：带 `toolslite` 构建标签的程序只认这个子集（`manifest_lite.go` / `manifest_full.go`，照 `webdist` 的先例），不带标签的仍是全集。
 - `internal/sandbox`：沙盒协议与客户端；`server` 是沙盒服务端，`browser` 是编进程序的浏览器服务脚本。
 - 沙盒镜像里的程序可能与主程序不同版本：镜像 21 GB、由部署方本地构建、不发布，多镜像部署与开发栈升级主程序后它常常还是旧的，而挂进容器的那份 `config.yaml` 随主程序更新（二进制与单镜像里沙盒与主程序是同一个程序，没有这个问题）。所以沙盒服务端只依赖自己的东西，`internal/app/sandbox` 与 `cmd/liusha` 的测试守住这几件事：
   - 代码依赖面是清单里的 8 个本仓包（`internal/app/sandbox/deps_test.go`）。清单之外的包变更不要求重建沙盒镜像——`internal/config` 与 `internal/tools/manifest` 因此不引用模型框架、工具注册表与出厂自定义引擎（名单判定在零依赖的 `internal/allowlist`，重试参数的换算在 `llmstore.RetryOptions`）。要给沙盒的依赖链添包，先确认它属于沙盒再登记。
@@ -65,7 +65,7 @@ liusha 是多 agent 协作、基于 LLM 的自动化渗透测试平台（仅限�
   - 其余子命令与 `serve` 仍整份加载：配置文件与程序不一致时立刻发现，这条不变。
   - 例外是 runner 与沙盒之间的协议（`internal/sandbox` 的请求、响应与语义）：改了它沙盒镜像就必须重建。协议版本 `sandbox.ProtocolVersion` 随每次协议改动递增，沙盒经盘点接口报告，runner 开跑时比对——错位不悄悄降级，任务以「需重建沙盒镜像」结束，把版本错位变成明确报错。
 - `web`：Go 包 `web` 在带 `webdist` 构建标签时嵌入 `web/dist`（不带时嵌入占位页，`go build` / `go test` 不依赖前端构建）。`web/src`：`pages/*Page.tsx` 页面编排，`features/<领域>/` 领域实现，`components/` 公共组件（`ui/` 为基础控件），`api/` 后端客户端，`lib/` 跨领域工具，`hooks/` 通用的 React hook，`stores/` 全局状态（zustand），`layout/` 应用外壳（侧栏、导航），`styles/design-tokens.css` 设计 Token，`index.css` 全局层（弹层层级、动效）。
-- 部署：二进制、单镜像、多镜像三种方式。仓库根 `Dockerfile` 构建 `liusha` 镜像；`compose.yaml`（多镜像）；`deployments/sandbox`（沙盒镜像）、`deployments/single`（单镜像）、`deployments/nginx`（多镜像用的反向代理配置）。说明见 `deployments/README.md`。`scripts/release` 是发布打包、第三方声明生成与发布包冒烟（`notices` 是生成声明的 Go 程序，镜像构建经 `go run` 调用；`smoke` 是发布包冒烟的 Go 程序，把 liusha 当黑盒、不引用本仓的业务包）。
+- 部署：二进制、单镜像、多镜像三种方式。仓库根 `Dockerfile` 构建 `liusha` 镜像；`compose.yaml`（多镜像）；`deployments/sandbox`（沙盒镜像）、`deployments/single`（单镜像）、`deployments/nginx`（多镜像用的反向代理配置）。另有一档测评用的精简档：`deployments/sandbox-lite` 与 `deployments/single-lite`（amd64；工具是清单的精简子集，程序带 `toolslite` 构建；托管评测时入口自举配置与密钥、接好模型、自动开始解题）。说明见 `deployments/README.md`。`scripts/release` 是发布打包、第三方声明生成与发布包冒烟（`notices` 是生成声明的 Go 程序，镜像构建经 `go run` 调用；`smoke` 是发布包冒烟的 Go 程序，把 liusha 当黑盒、不引用本仓的业务包）。
 - `vendor/`：Go 依赖入库，镜像以 `-mod=vendor` 构建。改依赖必须用 `make tidy`（tidy 后同步 vendor）。
 
 ## 常用命令
@@ -81,6 +81,7 @@ make e2e-xss / make e2e-full       # 端到端剧本（需 dev 栈已起，靶�
 make e2e-approval                  # 人工审批剧本：临时场景 + 只作用于它的规则 → 拦下 → 停驻 → 批准 / 只驳回那一次调用 / 连动作一起否决唤醒 → 续跑收敛，跑完删除（不影响同时在跑的别的任务）
 make build                         # 本机构建带前端的 liusha（webdist 标签）
 make up / make single-build        # 多镜像全量部署 / 构建单镜像
+make single-lite-build             # 测评用的精简档：精简沙盒镜像 → 精简单镜像（amd64）；make single-lite-export 导出上传包
 
 go test -race -short -run TestName ./internal/<包>/                  # 单个单测
 go test -race -tags=integration -run TestName ./internal/<包>/        # 单个集成测试（需 Docker）
@@ -92,12 +93,14 @@ cd web && pnpm test src/features/<领域>                                # 单�
 提交前必须全过，与 CI（`.github/workflows/ci.yml`）同口径：
 
 ```bash
-go build ./... && go vet ./... && go vet -tags=integration ./...
+go build ./... && go vet ./... && go vet -tags=integration ./... && go vet -tags=toolslite ./...
 gofmt -l $(find . -name '*.go' -not -path './vendor/*')    # 输出必须为空
 golangci-lint run ./...                                     # v2 配置，CI 钉 v2.15.0
 golangci-lint run --build-tags=integration ./...            # 集成测试文件只在带标签时参与检查
+golangci-lint run --build-tags=toolslite ./internal/tools/manifest/...   # 精简档清单的两个标签文件
 scripts/lint-terminology.sh                                 # 术语门禁
 go test -race -short ./...
+go test -race -short -tags=toolslite ./internal/tools/manifest/          # 精简档的默认清单
 go test -race -tags=integration ./...                       # 需 Docker：testcontainers 拉起真实 pg
 cd web && pnpm build && pnpm test                           # build = tsc -b（含测试文件）+ vite build
 ```
@@ -695,7 +698,7 @@ systest 场景清单：冒烟（首装→配模型→下发→收敛，断言沙
 - 版本号遵循 SemVer，0.x 内测期整体右移一位（SemVer §4 与 Cargo / npm 的 0.x 惯例）：次版本位 = 破坏性变更，补丁位 = 新功能与修复；配置为 `release-please-config.json` 的 `bump-minor-pre-major` + `bump-patch-for-minor-pre-major`。1.0 起自动回到标准语义（主版本 = 破坏性、次版本 = 新功能、补丁 = 修复），这两项随之失效。已发布的标签不改写。git 标签带 `v`（`v0.9.1`，Go 生态要求），镜像标签不带（`0.9.1`、浮动的 `0.9`、`latest`）。
 - 破坏性变更 = 部署方或调用方必须采取行动、否则会出错的变更：删除或改名 API 端点与字段、改名配置项 / 环境变量 / Redis 键、需要人工操作或会改写、丢失存量数据的迁移。自动执行且无需任何操作的迁移（加列、加表、改注释）、纯新增的端点或字段不算。破坏性变更在主题的类型后加 `!`，正文末尾用一条 `BREAKING CHANGE: <什么变了>，<部署方 / 调用方要做什么>` 脚注写明，详细步骤写进升级文档。一个提交只写一条脚注：写多条时 release-please 只收录最后一条，多项变更在这一条里用分号分开；脚注不折行（release-please 把折行拼成空格，中文中间会多出空格）；`<data_dir>` 这类占位与成对的 `*` 包在反引号里，否则发布页会把它们当成 HTML 标签吞掉或渲染成斜体。release-please 只收录主题行与该脚注，写在正文其它位置的升级说明不会进 CHANGELOG。只在程序内部使用的格式（如 agent 的输出契约）不是对外接口，改它不算破坏性变更。不要为了「醒目」把非破坏性变更标成 `!`：它会升次版本、让浮动标签失去意义。
 - 发布由 release-please 驱动：提交推到 main 后它维护 Release PR（标签 `autorelease: pending`），合并 Release PR（merge commit）即发版。Release PR 会累积后续提交，攒到一个有意义的批次（如一个功能收口、或按周）再合并，紧急修复随时合并；不必推一次发一次。只有 `ci` / `docs` / `chore` 等不进版本的改动时不会产生 Release PR。带 `x-release-please-version` 标记的行（`compose.yaml` 镜像 tag、README 中的版本号）由它改写，不要手改。
-- 发版触发 `release`：构建 `ghcr.io/v3teran/liusha` 镜像（amd64 + arm64，标签 X.Y.Z / X.Y / latest），并把 Linux / macOS / Windows 各两个架构的二进制压缩包（`liusha` + `config.yaml` + `.env.example` + LICENSE + THIRD_PARTY_NOTICES）上传到 Release（`scripts/release/package.sh`）。上传与推镜像之前，六个包各在自己的平台上照部署说明跑一遍全新安装与上一版升级（`scripts/release/smoke`；Windows 上注册成服务启停，要用的 PostgreSQL + pgvector 与 Redis 由 `.github/actions/windows-postgres-redis` 装，CI 的 Windows 冒烟共用；macOS 上库与 Redis 用 Homebrew，它的 pgvector 只装给 PostgreSQL 18 起），有一个不过就都不发。包里程序的架构与包名对不上也算不过：Intel 包在 Apple 芯片上经 Rosetta 照样跑得起来，只看跑没跑通查不出来，所以冒烟读程序头核对，`-arch` 由矩阵显式传。沙盒镜像与单镜像不发布，由部署方本地构建；沙盒 Dockerfile 或工具清单变更时 `sandbox` workflow 双架构构建并用沙盒自己的 `/tools` 验证工具齐全，不推送。
+- 发版触发 `release`：构建 `ghcr.io/v3teran/liusha` 镜像（amd64 + arm64，标签 X.Y.Z / X.Y / latest），并把 Linux / macOS / Windows 各两个架构的二进制压缩包（`liusha` + `config.yaml` + `.env.example` + LICENSE + THIRD_PARTY_NOTICES）上传到 Release（`scripts/release/package.sh`）。上传与推镜像之前，六个包各在自己的平台上照部署说明跑一遍全新安装与上一版升级（`scripts/release/smoke`；Windows 上注册成服务启停，要用的 PostgreSQL + pgvector 与 Redis 由 `.github/actions/windows-postgres-redis` 装，CI 的 Windows 冒烟共用；macOS 上库与 Redis 用 Homebrew，它的 pgvector 只装给 PostgreSQL 18 起），有一个不过就都不发。包里程序的架构与包名对不上也算不过：Intel 包在 Apple 芯片上经 Rosetta 照样跑得起来，只看跑没跑通查不出来，所以冒烟读程序头核对，`-arch` 由矩阵显式传。沙盒镜像与单镜像不发布，由部署方本地构建；沙盒 Dockerfile 或工具清单变更时 `sandbox` workflow 双架构构建并用沙盒自己的 `/tools` 验证工具齐全，不推送。精简档（`sandbox-lite` workflow）只构建 amd64，验证精简档工具齐全、断网冒烟、上传包不超过 3 GB 与托管自举，同样不推送。
 - 发版后核对：`liusha` 镜像的版本标签存在、双平台齐全，且未登录也能拉取（ghcr 包须为公开）；Release 附件含六个压缩包（GitHub 发布页对每个附件展示 sha256）。
 - 发版说明用白话：合并 Release PR 之前，在 Release 分支上把本版 CHANGELOG 的条目改写成用户看得懂的话——同一件事的几条并成一条，去掉内部用语和代码名，删掉合并提交带来的重复条目；漏标的破坏性变更补进「破坏性变更」一节并写明要做什么。Release PR 的正文同步改成同样的内容（发布页正文取自它）。
 - 有破坏性变更或大功能的版本，发布后在 Release 页面正文顶部补「概要」（3–5 行）与「升级须知」（关键动作 + 升级文档链接）。

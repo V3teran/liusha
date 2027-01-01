@@ -1,0 +1,175 @@
+name: sandbox-lite
+
+# 精简沙盒镜像与精简单镜像（测评用）由部署方本地构建、不发布。本 workflow 在镜像定义、工具
+# 清单或跑分适配器变更时构建一遍并验证，只验证不推送：
+#   1. 沙盒自己的 GET /tools 探测确认精简档清单里的工具全部安装、且一个不多、浏览器可用
+#   2. 断网冒烟：预装的 nuclei 模板、chromium、Java 与 Python 工具不靠联网就能用
+#   3. 单镜像导出后的上传包（docker save | gzip）不超过平台规定的 3 GB
+#   4. 托管自举：只给评测变量与模型配置，镜像自己生成配置与密钥、接好模型、开始解题
+#   5. 普通模式与现有单镜像一致：没有配置文件就拒绝启动
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - deployments/sandbox-lite/**
+      - deployments/single-lite/**
+      - internal/tools/manifest/**
+      - cmd/tsecbench/**
+      - .github/workflows/sandbox-lite.yml
+  pull_request:
+    paths:
+      - deployments/sandbox-lite/**
+      - deployments/single-lite/**
+      - internal/tools/manifest/**
+      - cmd/tsecbench/**
+      - .github/workflows/sandbox-lite.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/local/graalvm /usr/local/.ghcup /usr/share/swift
+          sudo docker image prune --all --force
+          df -h /
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: true
+
+      - name: Build lite sandbox
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deployments/sandbox-lite/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: liusha-sandbox:lite
+          cache-from: type=gha,scope=sandbox-lite
+          cache-to: type=gha,scope=sandbox-lite,mode=max
+
+      - name: Verify installed tools
+        # 与运行时判定工具可用性是同一套逻辑：沙盒按内置清单探测，GET /tools 交回结果。
+        run: |
+          token=$(openssl rand -hex 32)
+          docker run -d --name sandbox --init -e LIUSHA_SANDBOX_TOKEN="$token" -v "$PWD/internal/config/config.yaml:/data/config.yaml:ro" -p 127.0.0.1:8591:8591 liusha-sandbox:lite
+          for _ in $(seq 1 60); do curl -sf http://127.0.0.1:8591/healthz >/dev/null && break; sleep 2; done
+          curl -sf --oauth2-bearer "$token" http://127.0.0.1:8591/tools > tools.json || { docker logs sandbox; exit 1; }
+          missing=$(jq -r '.tools | to_entries[] | select(.value | not) | .key' tools.json)
+          browser=$(jq -r '.browser.installed' tools.json)
+          want=$(grep -c '^    lite: true$' internal/tools/manifest/tools.yaml)
+          got=$(jq '[.tools[] | select(.)] | length' tools.json)
+          echo "已安装 $got 个工具（清单精简档 $want 个）"
+          if [ -n "$missing" ]; then echo "未安装：" $missing; exit 1; fi
+          if [ "$got" != "$want" ]; then echo "探测到的工具数与清单精简档不符"; exit 1; fi
+          if [ "$browser" != "true" ]; then echo "浏览器能力不可用：$(jq -r '.browser.detail' tools.json)"; exit 1; fi
+          docker rm -f sandbox
+
+      - name: Offline smoke
+        # 托管沙箱不能访问公网：预装的模板、浏览器内核与各 venv 里的依赖必须就地可用。
+        run: |
+          docker run --rm --network none --entrypoint sh liusha-sandbox:lite -ec '
+            export HOME=/tmp/smoke
+            mkdir -p "$HOME"
+            echo "== nuclei 模板"
+            nuclei -tl > /tmp/nuclei.list
+            echo "模板 $(wc -l < /tmp/nuclei.list) 个"
+            grep -q . /tmp/nuclei.list
+            echo "== chromium"
+            chrome=$(ls -d /opt/ms-playwright/chromium-*/chrome-linux*/chrome | head -1)
+            "$chrome" --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --dump-dom "data:text/html,<p>ok</p>" 2>/dev/null | grep -q ok
+            echo "== Java"
+            printf "exit\n" | ysomap cli | grep -q version
+            java -version 2>&1 | head -1
+            echo "== Python"
+            python3 -c "import pwn, Crypto, sympy, primefac, pymysql"
+            SSRFmap --help >/dev/null 2>&1
+            paramspider --help >/dev/null
+            jwt_tool --help >/dev/null 2>&1
+            SSTImap --help >/dev/null 2>&1
+            echo "断网冒烟通过"
+          '
+
+      - name: Build lite single
+        # 用 docker build（daemon 自带的构建器）而不是 buildx 的容器构建器：单镜像以本地的
+        # liusha-sandbox:lite 为底，容器构建器看不到本地镜像库里的它。命令与 make single-lite-build 相同。
+        run: docker build -t liusha-single:lite -f deployments/single-lite/Dockerfile .
+
+      - name: Size gate (upload package ≤ 3 GB)
+        run: |
+          docker save liusha-single:lite | gzip > /tmp/agent.tar.gz
+          size=$(stat -c %s /tmp/agent.tar.gz)
+          echo "上传包 $size 字节（上限 3000000000）"
+          if [ "$size" -gt 3000000000 ]; then
+            echo "超过平台 3 GB 上限：按 deployments/README.md「精简档」里的顺序继续砍工具"; exit 1
+          fi
+          rm -f /tmp/agent.tar.gz
+
+      - name: Normal mode refuses to start without a config
+        run: |
+          rc=0
+          out=$(docker run --rm liusha-single:lite 2>&1) || rc=$?
+          echo "$out"
+          if [ "$rc" -eq 0 ] || ! printf '%s' "$out" | grep -q "缺少配置文件"; then
+            echo "普通模式没有配置文件时应拒绝启动（rc=$rc）"; exit 1
+          fi
+
+      - name: Hosted bootstrap smoke
+        # 平台只注入 BENCHMARK_* 与模型配置；靶场 API 与模型服务用本机上的替身顶替：
+        # 替身列题为空，适配器接好模型后无题可解、正常收尾——整条启动链路因此被走通。
+        # 替身只绑 Docker 网桥的地址（容器经 host-gateway 访问它），不监听 runner 的全部网卡。
+        run: |
+          set -euo pipefail
+          gw=$(ip -4 -o addr show docker0 | awk '{print $4}' | cut -d/ -f1)
+          go build -o /tmp/fakemodel ./cmd/fakemodel
+          /tmp/fakemodel -listen "$gw:8599" &
+          fakemodel=$!
+          for _ in $(seq 1 30); do curl -sf "http://$gw:8599/~llmtest/status" >/dev/null && break; sleep 0.5; done
+          # 模型实测发两次对话请求（连通性、工具调用），各给一步应答。
+          curl -sf -X POST "http://$gw:8599/~llmtest/script" -d '{"steps":[{"kind":"reply","content":"pong"},{"kind":"reply","content":"pong"}]}'
+
+          mkdir -p /tmp/bench/openapi/v1
+          echo '[]' > /tmp/bench/openapi/v1/challenges
+          python3 -m http.server 9000 --bind "$gw" --directory /tmp/bench >/dev/null 2>&1 &
+          bench=$!
+          for _ in $(seq 1 30); do curl -sf "http://$gw:9000/openapi/v1/challenges" >/dev/null && break; sleep 0.5; done
+
+          rm -rf /tmp/hosted-data && mkdir -p /tmp/hosted-data
+          rc=0
+          docker run --rm --name hosted-smoke \
+            --add-host host.docker.internal:host-gateway \
+            -v /tmp/hosted-data:/data \
+            -e BENCHMARK_TOKEN=smoke-token \
+            -e BENCHMARK_BASE_URL=http://host.docker.internal:9000 \
+            -e LIUSHA_TSB_LLM_BASE_URL=http://host.docker.internal:8599 \
+            -e LIUSHA_TSB_LLM_API_KEY=llmtest-key \
+            -e LIUSHA_TSB_LLM_MODEL=smoke-model \
+            liusha-single:lite > /tmp/hosted.log 2>&1 || rc=$?
+          kill "$fakemodel" "$bench" 2>/dev/null || true
+          tail -40 /tmp/hosted.log
+          for want in "模式：hosted" "密钥就绪" "模型已配置" "题目列表已获取" "没有待解题目"; do
+            if ! grep -q "$want" /tmp/hosted.log; then echo "日志里没有「$want」"; exit 1; fi
+          done
+          if [ "$rc" -ne 0 ]; then echo "容器应以 0 退出（实际 $rc）"; exit 1; fi
+          if [ "$(stat -c %a /tmp/hosted-data/.hosted-secrets)" != "600" ]; then
+            echo "密钥文件权限应为 600（实际 $(stat -c %a /tmp/hosted-data/.hosted-secrets)）"; exit 1
+          fi
+          grep -q 'listener_ports: ""' /tmp/hosted-data/config.yaml || { echo "生成的配置应不提供对外监听段"; exit 1; }
+          grep -q 'listen_addr: 127.0.0.1:8580' /tmp/hosted-data/config.yaml || { echo "生成的控制台应只听回环"; exit 1; }
+          # 生成的密钥不得出现在日志里。
+          if grep -q -F -f <(sed 's/^[^=]*=//' /tmp/hosted-data/.hosted-secrets) /tmp/hosted.log; then
+            echo "日志里出现了密钥"; exit 1
+          fi

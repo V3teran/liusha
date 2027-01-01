@@ -38,6 +38,8 @@ coverage.html
 /e2e
 /fakemodel
 /dist/
+# 精简档单镜像的上传包（make single-lite-export 的产物）
+/liusha-single-lite.tar.gz
 
 # Playwright 的临时目录、日志、报告和本机编译的假模型。
 /.playwright/
