@@ -146,7 +146,10 @@ func TestWildcardOffOneKeepsAllOthers(t *testing.T) {
 	if got := list(t, Apply(sc, def, ov)["tools"]); !slices.Contains(got, "e") {
 		t.Fatalf("全集新增的 e 应自动生效: %v", got)
 	}
-	ov, _ = SetMembership(sc, def, ov, "tools", raw(`"b"`), true)
+	ov, err = SetMembership(sc, def, ov, "tools", raw(`"b"`), true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := ov["tools"]; ok {
 		t.Fatal("勾回后应回到跟随出厂")
 	}
