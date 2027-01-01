@@ -1,10 +1,10 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ProvidersView } from './ProvidersView'
 import { listProviders, saveProvider, deleteProvider, diagnoseProvider } from '@/api/models'
-import type { ProviderConfig } from '@/api/types'
+import type { Diagnosis, ProviderConfig } from '@/api/types'
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS } from './providerRules'
 import { useToastStore } from '@/components/ui/toast'
 
@@ -59,7 +59,7 @@ function renderView() {
 async function openEdit(o: Partial<ProviderConfig> = {}) {
   mList.mockResolvedValue([prov(o)])
   renderView()
-  await userEvent.click(await screen.findByText('deepseek'))
+  await userEvent.click(await screen.findByRole('button', { name: /^deepseek/ }))
 }
 
 describe('ProvidersView（对话模型分区，行内下拉展开编辑）', () => {
@@ -99,13 +99,13 @@ describe('ProvidersView（对话模型分区，行内下拉展开编辑）', () 
     const user = userEvent.setup()
     mList.mockResolvedValue([prov(), prov({ code: 'qwen', default_model: 'qwen-plus' })])
     renderView()
-    await user.click(await screen.findByText('deepseek'))
+    await user.click(await screen.findByRole('button', { name: /^deepseek/ }))
     await user.type(screen.getByLabelText('描述'), '原草稿')
     await user.type(screen.getByLabelText('搜索 provider'), 'qwen')
-    await user.click(screen.getByText('qwen'))
+    await user.click(screen.getByRole('button', { name: /^qwen/ }))
     await user.click(screen.getByRole('button', { name: '继续编辑' }))
     expect(screen.getByLabelText('描述')).toHaveValue('原草稿')
-    await user.click(screen.getByText('qwen'))
+    await user.click(screen.getByRole('button', { name: /^qwen/ }))
     await user.click(screen.getByRole('button', { name: '丢弃并切换' }))
     expect(screen.getByRole('heading', { name: '编辑 qwen' })).toBeInTheDocument()
     expect(screen.queryByText('deepseek')).toBeNull()
@@ -116,7 +116,7 @@ describe('ProvidersView（对话模型分区，行内下拉展开编辑）', () 
     mList.mockResolvedValue([prov(), prov({ code: 'qwen' })])
     mDelete.mockRejectedValue(new Error('仍在模型池中'))
     renderView()
-    await user.click(await screen.findByText('deepseek'))
+    await user.click(await screen.findByRole('button', { name: /^deepseek/ }))
     await user.type(screen.getByLabelText('描述'), '原草稿')
     await user.click(screen.getByLabelText('删除 provider qwen'))
     await user.click(screen.getByLabelText('确认删除 qwen'))
@@ -129,14 +129,14 @@ describe('ProvidersView（对话模型分区，行内下拉展开编辑）', () 
   it('点行在下拉展开的编辑面板渲染单页表单（连接与能力同屏），再点行收起', async () => {
     mList.mockResolvedValue([prov()])
     renderView()
-    await userEvent.click(await screen.findByText('deepseek'))
+    await userEvent.click(await screen.findByRole('button', { name: /^deepseek/ }))
     // 无需分页，base_url（连接组）与 context_window（能力组）同屏。
     expect(await screen.findByDisplayValue('https://api.deepseek.com')).toBeTruthy()
     expect(screen.getByDisplayValue(String(DEFAULT_CONTEXT_WINDOW))).toBeTruthy()
     // 展开行 chevron 转 down（aria-expanded=true）
     expect(screen.getByRole('button', { name: /^deepseek/ }).getAttribute('aria-expanded')).toBe('true')
     // 再点行头 → 收起
-    await userEvent.click(screen.getByText('deepseek'))
+    await userEvent.click(screen.getByRole('button', { name: /^deepseek/ }))
     await waitFor(() => expect(screen.queryByLabelText('描述')).toBeNull())
   })
 
@@ -172,7 +172,7 @@ describe('ProvidersView（对话模型分区，行内下拉展开编辑）', () 
   it('dirty 时收起被拦截：确认条出现，丢弃后才收起', async () => {
     await openEdit()
     await userEvent.type(screen.getByLabelText('描述'), '改动')
-    await userEvent.click(screen.getByText('deepseek')) // 点行头收起
+    await userEvent.click(screen.getByRole('button', { name: /^deepseek/ })) // 点行头收起
     expect(await screen.findByText(/收起将丢弃这些更改/)).toBeTruthy()
     expect(screen.getByLabelText('描述')).toBeTruthy() // 面板仍在
     await userEvent.click(screen.getByRole('button', { name: '丢弃并收起' }))
@@ -182,9 +182,9 @@ describe('ProvidersView（对话模型分区，行内下拉展开编辑）', () 
   it('dirty 时点其他行被拦截：丢弃并切换后才展开目标行', async () => {
     mList.mockResolvedValue([prov(), prov({ code: 'qwen', default_model: 'qwen-plus' })])
     renderView()
-    await userEvent.click(await screen.findByText('deepseek'))
+    await userEvent.click(await screen.findByRole('button', { name: /^deepseek/ }))
     await userEvent.type(await screen.findByLabelText('描述'), '改动')
-    await userEvent.click(screen.getByText('qwen'))
+    await userEvent.click(screen.getByRole('button', { name: /^qwen/ }))
     expect(await screen.findByText(/切换到其他行将丢弃这些更改/)).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: '丢弃并切换' }))
     // deepseek 面板收起（aria-expanded=false），qwen 行处于展开态
@@ -194,12 +194,89 @@ describe('ProvidersView（对话模型分区，行内下拉展开编辑）', () 
     expect(screen.getByRole('button', { name: /^qwen/ }).getAttribute('aria-expanded')).toBe('true')
   })
 
+  it('保存中锁住整份草稿，不能再输入或重复提交，成功才收起', async () => {
+    const user = userEvent.setup()
+    let finish!: (saved: Awaited<ReturnType<typeof saveProvider>>) => void
+    mSave.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+    await openEdit()
+    await user.click(screen.getByRole('button', { name: '更换密钥' }))
+    const description = screen.getByRole('textbox', { name: '描述' })
+    await user.type(description, '提交稿')
+    // 不等请求开始的异步通知；按下保存就应锁住输入，避免连击重复提交。
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(description).toBeDisabled()
+    const saving = screen.getByRole('button', { name: '保存中…' })
+    await user.type(description, '后续输入')
+    expect(description).toHaveValue('提交稿')
+    const editor = within(screen.getByRole('group', { name: '编辑 deepseek' }))
+    for (const role of ['radio', 'textbox', 'combobox', 'spinbutton', 'switch', 'button']) {
+      for (const control of editor.getAllByRole(role)) expect(control).toBeDisabled()
+    }
+    expect(editor.getByLabelText(/API Key/)).toBeDisabled()
+    await user.click(saving)
+    expect(mSave).toHaveBeenCalledOnce()
+    expect(mSave).toHaveBeenCalledWith(expect.objectContaining({ description: '提交稿' }), false)
+    finish({ provider: prov({ description: '提交稿' }) })
+    await waitFor(() => expect(description).not.toBeInTheDocument())
+  })
+
+  it('保存中不接受切换或收起，失败后保留提交稿并允许修改重试', async () => {
+    const user = userEvent.setup()
+    let fail!: (error: Error) => void
+    mSave.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+    mList.mockResolvedValue([prov(), prov({ code: 'qwen' })])
+    renderView()
+    await user.click(await screen.findByRole('button', { name: /^deepseek/ }))
+    const description = screen.getByRole('textbox', { name: '描述' })
+    await user.type(description, '提交稿')
+    const other = screen.getByRole('button', { name: /^qwen/ })
+    await user.click(other)
+    expect(screen.getByRole('button', { name: '丢弃并切换' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    await screen.findByRole('button', { name: '保存中…' })
+    expect(screen.queryByRole('button', { name: '丢弃并切换' })).not.toBeInTheDocument()
+    expect(other).toBeDisabled()
+    expect(screen.getByRole('button', { name: /^deepseek/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '新建' })).toBeDisabled()
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('heading', { name: '对话模型' }))
+    expect(screen.queryByRole('button', { name: /丢弃/ })).not.toBeInTheDocument()
+    fail(new Error('保存未完成'))
+    expect(await screen.findByText('保存未完成')).toBeInTheDocument()
+    expect(other).toBeEnabled()
+    await user.type(description, '补充')
+    expect(description).toHaveValue('提交稿补充')
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled()
+  })
+
+  it('保存前发起的测试连接在保存中返回，不再回填提交稿', async () => {
+    const user = userEvent.setup()
+    let diagnose!: (result: Diagnosis) => void
+    mDiagnose.mockReturnValueOnce(new Promise((resolve) => (diagnose = resolve)))
+    let finish!: (saved: Awaited<ReturnType<typeof saveProvider>>) => void
+    mSave.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    await openEdit()
+    await user.type(screen.getByRole('textbox', { name: '描述' }), '提交稿')
+    await user.click(screen.getByRole('button', { name: '测试连接' }))
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    await screen.findByRole('button', { name: '保存中…' })
+    diagnose({
+      ok: true, steps: [], base_url: prov().base_url,
+      profile: { auth_scheme: 'x-api-key', output_limit_param: 'max_completion_tokens' },
+    })
+    await screen.findByRole('button', { name: '测试连接' })
+    expect(screen.getByLabelText(/鉴权方式/)).toHaveValue('bearer')
+    expect(screen.getByLabelText(/输出上限字段/)).toHaveValue('max_tokens')
+    finish({ provider: prov() })
+    await waitFor(() => expect(screen.queryByLabelText('描述')).not.toBeInTheDocument())
+  })
+
   it('保存成功后收起面板回到列表，行头用重拉结果刷新（key_present 等服务端字段）', async () => {
     // 首拉 key_present=false（行头密钥告警点），保存 invalidate 重拉后变 true。
     mList.mockResolvedValueOnce([prov({ key_present: false })]).mockResolvedValueOnce([prov({ key_present: true })])
     mSave.mockResolvedValue({ provider: prov({ key_present: true }) })
     renderView()
-    await userEvent.click(await screen.findByText('deepseek'))
+    await userEvent.click(await screen.findByRole('button', { name: /deepseek/, expanded: false }))
     expect(await screen.findByLabelText('密钥未注入')).toBeTruthy()
     await userEvent.type(screen.getByLabelText('描述'), 'x')
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
@@ -218,7 +295,7 @@ describe('ProvidersView（对话模型分区，行内下拉展开编辑）', () 
     })
     useToastStore.getState().items.length = 0
     renderView()
-    await userEvent.click(await screen.findByText('deepseek'))
+    await userEvent.click(await screen.findByRole('button', { name: /^deepseek/ }))
     await userEvent.type(screen.getByLabelText('描述'), 'x')
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
     // 保存照常完成（面板收起），提示带原样原因

@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { AlertTriangle, RotateCcw, X, XCircle } from 'lucide-react'
 import type { ProviderConfig } from '@/api/types'
 import { ProviderFormBody } from './providerForm'
@@ -41,10 +42,16 @@ export function ProviderEditor({
   onKeepEditing,
   onDismissError,
 }: ProviderEditorProps) {
+  const titleId = useId()
   return (
-    <div data-editor-surface className="border-t border-border-subtle bg-surface-2 px-4 py-4">
+    <fieldset
+      disabled={saving}
+      aria-labelledby={titleId}
+      data-editor-surface
+      className="min-w-0 border-t border-border-subtle bg-surface-2 px-4 py-4"
+    >
       <div data-editor-surface className="mb-3 flex items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-text">
+        <h3 id={titleId} className="text-sm font-semibold text-text">
           {isNew ? '新建 provider' : `编辑 ${draft.display_name}`}
         </h3>
         {dirty && <span className="text-xs text-status-warning">未保存</span>}
@@ -54,7 +61,7 @@ export function ProviderEditor({
           draft={draft}
           patch={onPatch}
           isNew={isNew}
-          diagnosis={<DiagnosisPanel draft={draft} onApply={onPatch} />}
+          diagnosis={<DiagnosisPanel draft={draft} onApply={onPatch} saving={saving} />}
         />
       </div>
 
@@ -104,6 +111,6 @@ export function ProviderEditor({
           {saving ? '保存中…' : '保存'}
         </Button>
       </div>
-    </div>
+    </fieldset>
   )
 }
