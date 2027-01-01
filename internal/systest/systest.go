@@ -92,7 +92,8 @@ func Start(t *testing.T, mutators ...ConfigMutator) *Stack {
 		Redis:    config.RedisConfig{URL: "redis://" + mr.Addr(), PoolSize: 5},
 		LLM:      config.LLMConfig{EncryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
 		Runner: config.RunnerConfig{
-			ListenAddr:                 freePort(t),
+			// 测试不访问 runner 的 HTTP 口，每份副本监听时独立分配，不能复用同一个端口。
+			ListenAddr:                 "127.0.0.1:0",
 			Concurrency:                1,
 			ActionParallelism:          1,
 			VerificationParallelism:    1,
