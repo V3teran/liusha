@@ -94,6 +94,9 @@ type Skill struct {
 	Name        string
 	Description string
 	Body        string
+	// Tools 是这份技能所讲的工具（工具清单里的名字；不填 = 与具体工具无关的知识）。
+	// 精简档不发布讲了它没有的工具的技能（见 shippedSkills）。
+	Tools []string
 }
 
 // Scenario 是一个内置场景的出厂内容。Code 取文件名（去 .md）。
@@ -115,8 +118,9 @@ type agentFront struct {
 }
 
 type skillFront struct {
-	Name        string `yaml:"name"`
-	Description string `yaml:"description"`
+	Name        string   `yaml:"name"`
+	Description string   `yaml:"description"`
+	Tools       []string `yaml:"tools"`
 }
 
 type catalog struct {
@@ -185,14 +189,14 @@ func AgentByCode(code string) (Agent, bool) {
 	return Agent{}, false
 }
 
-// Skills 返回全部内置技能（按 category、code 升序，返回副本）。
+// Skills 返回随本档程序发布的内置技能（按 category、code 升序，返回副本）。
 func Skills() []Skill {
-	return slices.Clone(load().skills)
+	return shippedSkills(slices.Clone(load().skills))
 }
 
-// SkillByCode 按 code 取内置技能。
+// SkillByCode 按 code 取随本档程序发布的内置技能。
 func SkillByCode(code string) (Skill, bool) {
-	for _, s := range load().skills {
+	for _, s := range Skills() {
 		if s.Code == code {
 			return s, true
 		}
@@ -288,6 +292,7 @@ func ParseSkills(fsys fs.FS) ([]Skill, error) {
 			Name:        f.Name,
 			Description: f.Description,
 			Body:        string(body),
+			Tools:       f.Tools,
 		})
 	}
 	slices.SortFunc(out, func(a, b Skill) int {

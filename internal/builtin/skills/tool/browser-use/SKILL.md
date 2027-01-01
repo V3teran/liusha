@@ -2,6 +2,8 @@
 name: Browser Use 浏览器自动化
 description: 沙箱内真实 chromium 自动化，typed `browser_drive` 工具是唯一入口；每身份独立浏览器、每 agent 独立 tab，交互流量自动进流量字典。
 category: tool
+tools:
+  - browser-use
 ---
 
 # browser-use 使用手册

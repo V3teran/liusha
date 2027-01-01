@@ -53,7 +53,7 @@ liusha 是多 agent 协作、基于 LLM 的自动化渗透测试平台（仅限�
 - `cmd/liusha`：唯一程序入口（子命令分发、`-env-file` / `-config`；配置文件不指定时取 `LIUSHA_CONFIG`，再取程序所在目录的 `config.yaml`）；子命令可声明自己读配置的范围（`command.view`，目前只有沙盒，见「沙盒镜像」）；`internal/app/<组件>` 是各组件的装配（`Run(ctx, cfg)`），`internal/app.Serve` 按层编排同进程运行。`cmd/e2e` 是开发用的端到端剧本触发器，`cmd/tsecbench` 是 TSecBench 跑分适配器（经 HTTP API 驱动本机的 liusha 逐题解题、提交 flag；`LIUSHA_TSB_MODE=hosted` 时不做 VPN 预检、先停掉上一轮遗留的进行中任务、自举模型接入、到总时限收尾退出，供托管评测用）——两者都是开发工具，不进发布包，不引用本仓的业务包。
 - `internal/<领域>`：按领域分包（`assignment`、`task`、`agentrun`、`cronschedule`、`dispatch`、`explorationgraph`、`finding`、`credential`、`llmconfig`……）。agent 核心在 `planner` / `executor` / `evaluator` / `monitor` / `coordinator`（运行协调器：装配一轮、裁定结局），四个角色共用的底座在 `agentbase`（系统提示词组装、上下文预算、调优参数），框架层在 `framework`；约束与审批规则（含执行之前的拦截）在 `constraint` / `approval`；runner 的任务收尾、运行恢复器在 `internal/runner`。
 - `db/migrations`：迁移 SQL，经 `migrations.FS` 编进程序，由 `internal/db.Migrator`（golang-migrate 库，`schema_migrations` 表）执行；`0196_baseline` 是压缩后的基线。
-- `internal/builtin`：出厂内容，编译进程序——`agents/<code>.md`（四个 agent 的出厂配置 + 章程）、`skills/<分类>/<code>/SKILL.md`（内置技能）、`scenarios/<code>.md`（内置场景）。各 agent 的输出契约在 `internal/{planner,executor,evaluator}/contract`。
+- `internal/builtin`：出厂内容，编译进程序——`agents/<code>.md`（四个 agent 的出厂配置 + 章程）、`skills/<分类>/<code>/SKILL.md`（内置技能；frontmatter 的 `tools` 声明它讲的是哪些工具，带 `toolslite` 标签的精简档不发布讲了本档没有的工具的技能，见 `skills_lite.go`）、`scenarios/<code>.md`（内置场景）。各 agent 的输出契约在 `internal/{planner,executor,evaluator}/contract`。
 - `internal/override`：「出厂默认 + 用户自定义」的字段级引擎（agent、系统设置）；`internal/overridestore` 是自定义表的读写协议。`internal/builtinsync`：技能与场景的出厂种子同步（「没改过的跟随新版」判定与执行）。
 - `internal/config/config.yaml`：交给部署方的配置文件模板，列出全部键。程序不内置配置、不为缺键补值：读不到文件、缺键、有未知键都拒绝启动（`internal/config` 按结构体推导键表；与配置文件可能不同版本的进程按视角加载，见「沙盒镜像」）；新增配置键时同步改它，`internal/config` 的测试直接加载这份。文件只写字面值（不支持 `${VAR}`），`LIUSHA_<键>` 环境变量覆盖文件中的值；密钥一律走环境变量。列出全部可调的值，出厂值只在这一处：只放部署方要决定的事（拓扑、容量、可调策略、密钥），可热改的旋钮（`runtime`、`compaction` 两段与 `proxy` 段里的过滤规则）也在这里给出出厂值；组件之间的内部约定（Stream 名、消费组、键前缀、队列）是代码常量；键名以单位结尾（`_seconds` / `_ms` / `_bytes` / `_days`）。持久数据都在 `data_dir` 下（`workspace/`、`logs/`、`certs/`）。二进制部署放在程序旁边（发布压缩包自带），容器部署由宿主 `~/data/liusha/config.yaml` 挂成 `/data/config.yaml`（镜像设 `LIUSHA_CONFIG`）。
 - `internal/tools/manifest/tools.yaml`：沙盒 CLI 工具清单（编进程序）；沙盒镜像按它安装，沙盒按它探测已安装工具。带 `lite: true` 的工具进精简档（测评用的精简镜像 `deployments/sandbox-lite` 只装这些）：带 `toolslite` 构建标签的程序只认这个子集（`manifest_lite.go` / `manifest_full.go`，照 `webdist` 的先例），不带标签的仍是全集。
@@ -97,10 +97,10 @@ go build ./... && go vet ./... && go vet -tags=integration ./... && go vet -tags
 gofmt -l $(find . -name '*.go' -not -path './vendor/*')    # 输出必须为空
 golangci-lint run ./...                                     # v2 配置，CI 钉 v2.15.0
 golangci-lint run --build-tags=integration ./...            # 集成测试文件只在带标签时参与检查
-golangci-lint run --build-tags=toolslite ./internal/tools/manifest/...   # 精简档清单的两个标签文件
+golangci-lint run --build-tags=toolslite ./internal/tools/manifest/... ./internal/builtin/...   # 精简档的两个标签文件
 scripts/lint-terminology.sh                                 # 术语门禁
 go test -race -short ./...
-go test -race -short -tags=toolslite ./internal/tools/manifest/          # 精简档的默认清单
+go test -race -short -tags=toolslite ./internal/tools/manifest/ ./internal/builtin/   # 精简档的出厂清单与内置技能
 go test -race -tags=integration ./...                       # 需 Docker：testcontainers 拉起真实 pg
 cd web && pnpm build && pnpm test                           # build = tsc -b（含测试文件）+ vite build
 ```

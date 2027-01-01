@@ -271,8 +271,9 @@ make single-lite-export     # 导出上传包 liusha-single-lite.tar.gz 并报�
   与智能体提示词里的工具目录因此与镜像实际装的一致。砍掉的是逆向与二进制利用的大件（ghidra、
   pwndbg、angr、metasploit）、几项体积大而收益小的扫描器（semgrep、prowler、checkov、
   stegoveritas、spectral、hashcat、RsaCtfTool、trufflehog）与浏览器（browser-use 连同 chromium）；
-  AD、云、容器、内网方向与双 JDK 都保留。没有浏览器时智能体不装配 `browser_drive`，需要浏览器
-  做题时用全量档。体积超限时按这个顺序继续砍：JDK 17 → pacu → kube-hunter → sliver → seclists
+  AD、云、容器、内网方向与双 JDK 都保留。没有浏览器时智能体不装配 `browser_drive`，浏览器手册
+  也不进技能索引（技能 frontmatter 的 `tools` 声明它讲的工具，精简档不发布讲了本档没有的工具的
+  技能）；需要浏览器做题时用全量档。体积超限时按这个顺序继续砍：JDK 17 → pacu → kube-hunter → sliver → seclists
   再精简 → nuclei 模板减半（改 `deployments/sandbox-lite/Dockerfile` 与清单里的 `lite` 标记）。
 - **普通模式**（`LIUSHA_TSB_MODE=local`，或没有评测变量）：与单镜像完全一致——`.env` 与配置文件
   照旧必填，用 `make single-lite-run` 起（数据目录是 `~/data/liusha/single-lite`，与全量档各用各的
