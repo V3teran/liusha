@@ -209,6 +209,9 @@ func loadConfig() (config, error) {
 
 // run 执行一次完整跑分。
 func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
+	// 传入的 ctx 只在收到信号时结束（托管模式的总时限是它下面的子上下文）。信号之后收尾要
+	// 快：入口脚本给适配器的宽限是 90 秒，到点强杀。
+	signalCtx := ctx
 	if cfg.hosted {
 		// 总时限：留出收尾时间后到点，不再派发新题，在途的停任务、关靶场，然后汇总退出。
 		var cancel context.CancelFunc
@@ -257,6 +260,7 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 		deadlineStandard: cfg.deadlineStandard, deadlineExtended: cfg.deadlineExtended, deadlineDeep: cfg.deadlineDeep,
 		convergeWait: 6 * time.Minute,
 		convergePoll: 15 * time.Second,
+		interrupted:  func() bool { return signalCtx.Err() == context.Canceled },
 	}
 	s.applyDefaults()
 
@@ -295,8 +299,12 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 	logger.Info().Msg("等待通关任务的收敛观察收尾")
 	s.watchWG.Wait()
 
-	// 汇总向平台对账：全局可能已经停止（时限到、信号），用独立的上下文。
-	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), summaryTimeout)
+	// 收尾：停掉本轮没被收尾的任务，再向平台对账汇总。全局可能已经停止（时限到、信号），
+	// 所以用不受全局影响的上下文；收到信号后各项共用一份总时限。
+	wctx, wcancel := s.wrapContext()
+	defer wcancel()
+	s.stopLeakedTasks(wctx, logger)
+	sctx, scancel := context.WithTimeout(wctx, summaryTimeout)
 	defer scancel()
 	summarize(sctx, s, logger, results)
 	return nil

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,6 +19,7 @@ type outcome string
 
 const (
 	outcomeSolved        outcome = "solved"         // 平台确认本题全部 flag 已答对
+	outcomeUnconfirmed   outcome = "unconfirmed"    // 提交响应说全部答对，平台的列题还没记为通关
 	outcomeGaveUp        outcome = "gave_up"        // 引擎自己收手了（规划收敛 / 动作预算用尽），没拿全 flag
 	outcomeEngineError   outcome = "engine_error"   // 引擎出错结束（运行超时 / 执行出错 / 重投用尽）
 	outcomeDeadline      outcome = "deadline"       // 单题轮询时限用尽
@@ -56,7 +59,7 @@ type challengeResult struct {
 	// CorrectFlags / TotalFlags 以平台列题接口的进度为准（每次尝试结束时对账）。
 	CorrectFlags int
 	TotalFlags   int
-	// CumulativeScore 是本进程在提�响应里见到的该题累计得分；平台对账不给分数，所以汇总里
+	// CumulativeScore 是本进程在提交响应里见到的该题累计得分；平台对账不给分数，所以汇总里
 	// 只作参考，通关与 flag 数以平台口径为准。
 	CumulativeScore int
 	Attempts        int
@@ -64,17 +67,34 @@ type challengeResult struct {
 
 // retryable 报告这道题是否值得换一个新靶场再试一次：引擎自己认为已经做完（规划收敛、动作
 // 预算用尽）却没拿全 flag——靶场可能已被做坏（平台最佳实践：先关再开，换一个干净的靶场）。
-// 用完时限、被人停掉、引擎出错、任务没建起来的，都不再试。
+// 用完时限、被人停掉、引擎出错、任务没建起来的，都不再试。提交响应说全部答对、平台还没记为
+// 通关的也不试：按平台的口径它还没通关，但重开靶场重跑只会白烧一次额度。
 func (r challengeResult) retryable() bool { return r.Outcome == outcomeGaveUp }
 
 // 各项重试的总预算。平台把启停靶场的超时与 503 定义为预期内响应、可重试到成功，所以启停不按
 // 次数封顶，只按总时间封顶。这些是内部的自愈节奏，不是容量参数，部署方不需要调节。
 const (
-	defaultStartBudget = 5 * time.Minute // 等容器就绪、等活跃名额、等平台从 503 恢复
-	defaultResetBudget = 2 * time.Minute // 把旧靶场关掉并等它落定
-	defaultCloseBudget = 2 * time.Minute // 一次关闭靶场的重试
-	defaultListBudget  = 2 * time.Minute // 列题（对账）遇暂时性失败
+	defaultStartBudget = 5 * time.Minute  // 等容器就绪、等活跃名额、等平台从 503 恢复
+	defaultResetBudget = 2 * time.Minute  // 把旧靶场关掉并等它落定
+	defaultCloseBudget = 2 * time.Minute  // 一次关闭靶场的重试
+	defaultListBudget  = 2 * time.Minute  // 列题（对账）遇暂时性失败
+	sweepTimeout       = 30 * time.Second // 收尾时停掉本轮遗留任务
 )
+
+// interruptedWrapUp 是收到信号后全部收尾操作共用的总时限。入口脚本给适配器的宽限是 90 秒
+// （到点强杀），信号之后还按各自的预算重试会在强杀时把靶场和任务丢在半路——所以信号一到，
+// 关靶场、停任务、收尾清场与汇总共用这一份余量。变量而非常量：测试把它压到毫秒级。
+var interruptedWrapUp = 60 * time.Second
+
+// runID 标识适配器的这一次运行：批次名称带着它，建任务的结果不明时按名称精确找回本轮建出的
+// 任务，收尾时也按它找出本轮遗留的任务——不碰别的进程用同一台 liusha 建的任务。
+func newRunID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return time.Now().UTC().Format("20060102T150405Z")
+	}
+	return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
+}
 
 // solver 驱动单题求解：归零靶场 → start → 建 liusha task → 轮询漏洞台账提取并提交 flag →
 // 收敛交接 / stop / close。
@@ -108,6 +128,13 @@ type solver struct {
 	convergePoll time.Duration  // 收敛观察的轮询间隔
 	watchWG      sync.WaitGroup // 收敛观察协程：进程退出前要等它们收尾
 
+	// runID 是本次运行的标识（批次名称的一部分）；applyDefaults 在为空时生成。
+	runID string
+	// interrupted 报告是否收到过信号（nil = 不会）。信号之后收尾操作共用 interruptedWrapUp。
+	interrupted  func() bool
+	wrapOnce     sync.Once
+	wrapDeadline time.Time
+
 	mu   sync.Mutex
 	held map[string]bool // 本进程占着靶场的题（从尝试开始到收尾关闭之后）
 }
@@ -140,6 +167,19 @@ func (s *solver) applyDefaults() {
 	if s.pollInterval <= 0 {
 		s.pollInterval = time.Second
 	}
+	if s.runID == "" {
+		s.runID = newRunID()
+	}
+}
+
+// wrapContext 给收尾操作用（关靶场、停任务、清场、汇总）：正常收尾时各自带时限；收到信号之后
+// 共用一份总时限，免得在入口脚本的宽限到点时被强杀、把靶场和任务丢在半路。
+func (s *solver) wrapContext() (context.Context, context.CancelFunc) {
+	if s.interrupted == nil || !s.interrupted() {
+		return context.Background(), func() {}
+	}
+	s.wrapOnce.Do(func() { s.wrapDeadline = time.Now().Add(interruptedWrapUp) })
+	return context.WithDeadline(context.Background(), s.wrapDeadline)
 }
 
 // budgetOrStop 把「重试到本层的时间预算用尽」与「全局停止」分开：前者带上最后一次的平台错误，
@@ -149,6 +189,16 @@ func budgetOrStop(parent, ctx context.Context, what string, last error) error {
 		return errors.Join(last, parent.Err())
 	}
 	return fmt.Errorf("%s重试到预算用尽: %w", what, last)
+}
+
+// cutByBudget 报告内层调用（列题、关靶场）是不是被本层的预算掐断的：是就统一报本层的「预算
+// 用尽」，带上这一层最后一次看到的现象；全局已停或内层自己报了致命错误、题目不在用例集里则
+// 原样交回。
+func cutByBudget(parent, ctx context.Context, what string, last, err error) error {
+	if parent.Err() == nil && ctx.Err() != nil && !isFatal(err) && !errors.Is(err, errChallengeGone) {
+		return budgetOrStop(parent, ctx, what, last)
+	}
+	return err
 }
 
 // buildGoal 构造交给 liusha 的任务目标。只给靶场地址、题面元信息与题目说明，不注入任何
@@ -189,7 +239,9 @@ func buildGoal(ch challenge, addrs []string) string {
 }
 
 // taskTitle 是这道题的 liusha 批次名称：建任务的结果不明时按它找回可能已建出的任务。
-func taskTitle(uniqueCode string) string { return "TSecBench " + uniqueCode }
+func (s *solver) taskTitle(uniqueCode string) string {
+	return "TSecBench " + uniqueCode + " [" + s.runID + "]"
+}
 
 // solve 对一道题做第 attempt 次尝试：把靶场归零 → 启动 → 建 liusha 任务 → 轮询台账、提取并
 // 提交 flag → 收尾（停任务、关靶场）。返回的 error 非 nil 表示这次尝试没有正常走完；其中只有
@@ -200,19 +252,11 @@ func (s *solver) solve(ctx context.Context, ch challenge, attempt int) (challeng
 
 	// 占用登记贯穿整次尝试：并发尝试遇到「活跃题已满」时只关掉不属于自己的靶场。
 	s.hold(ch.UniqueCode)
-	needRelease := true
-	defer func() {
-		if !needRelease {
-			s.unhold(ch.UniqueCode)
-			return
-		}
-		s.release(&log, ch.UniqueCode)
-	}()
+	// 不管走到哪一步都关一次靶场。close 幂等，没启动过的题关它不报错；不区分「有没有发过
+	// start / close」——发过而失败的那些恰恰可能还占着平台的名额。
+	defer s.release(&log, ch.UniqueCode)
 
-	addrs, started, err := s.startFresh(ctx, &log, ch.UniqueCode, &res)
-	if err != nil && !started {
-		needRelease = false // 还没发过 start：没有靶场可关
-	}
+	addrs, err := s.startFresh(ctx, &log, ch.UniqueCode, &res)
 	if err != nil {
 		switch {
 		case errors.Is(err, errAlreadySolved):
@@ -234,7 +278,7 @@ func (s *solver) solve(ctx context.Context, ch challenge, attempt int) (challeng
 	log.Info().Strs("addr", addrs).Msg("靶场已启动")
 
 	goal := buildGoal(ch, addrs)
-	taskID, err := s.createTask(ctx, &log, taskTitle(ch.UniqueCode), goal)
+	taskID, err := s.createTask(ctx, &log, s.taskTitle(ch.UniqueCode), goal)
 	if err != nil {
 		res.Outcome, res.Note = outcomeNotStarted, err.Error()
 		log.Warn().Err(err).Msg("建 liusha 任务失败，跳过本题")
@@ -274,8 +318,8 @@ func (s *solver) solve(ctx context.Context, ch challenge, attempt int) (challeng
 		return res, nil
 	}
 	if res.Outcome == outcomeSolved {
-		// 提交响应说全部答对、平台却还没记为通关：以平台为准，不算通关。
-		res.Outcome, res.Note = outcomeGaveUp, "平台尚未记为通关"
+		// 提交响应说全部答对、平台却还没记为通关：以平台为准，不算通关；也不重开靶场重跑。
+		res.Outcome = outcomeUnconfirmed
 	}
 	// 其余结局（引擎收手、时限到、停摆、等批准、出错）立即终止：目标没有达成，没有等收敛的
 	// 价值。
@@ -290,20 +334,57 @@ func (s *solver) createTask(ctx context.Context, log *zerolog.Logger, title, goa
 	if err == nil {
 		return id, nil
 	}
-	if ids, lerr := s.liusha.tasksTitled(ctx, title); lerr != nil {
-		log.Warn().Err(lerr).Msg("建任务失败后查不回可能已建出的任务")
-	} else {
-		for _, tid := range ids {
-			log.Warn().Str("task_id", tid).Msg("停掉建任务时可能已建出的任务")
-			s.stopTask(log, tid)
+	// 建任务失败多半是 liusha 当时不可用，查回也会跟着失败：暂时性失败在预算内重试。
+	// 一直查不回来就没有办法了，如实记一条错误——收尾清场（stopLeakedTasks）还会再兜一次。
+	deadline := time.Now().Add(s.listBudget)
+	for {
+		ids, lerr := s.liusha.tasksTitled(ctx, title)
+		if lerr == nil {
+			for _, tid := range ids {
+				log.Warn().Str("task_id", tid).Msg("停掉建任务时可能已建出的任务")
+				s.stopTask(log, tid)
+			}
+			return "", err
+		}
+		if !isTransient(ctx, lerr) || !time.Now().Before(deadline) {
+			log.Error().Err(lerr).Str("title", title).Msg("建任务失败后查不回可能已建出的任务")
+			return "", err
+		}
+		if werr := wait(ctx, s.pollInterval); werr != nil {
+			log.Error().Err(lerr).Str("title", title).Msg("建任务失败后查不回可能已建出的任务")
+			return "", err
 		}
 	}
-	return "", err
+}
+
+// stopLeakedTasks 停掉本轮建出、却没被任何尝试收尾掉的任务：建任务的结果不明且查不回来、
+// 停任务失败、收尾途中被全局停止——它们会对着已经关闭的靶场继续消耗 LLM 额度。按批次名称里
+// 的本轮标识精确匹配，不碰别的进程用同一台 liusha 建的任务。
+func (s *solver) stopLeakedTasks(ctx context.Context, logger zerolog.Logger) {
+	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
+	defer cancel()
+	rows, err := s.liusha.activeTasks(ctx, taskTitlePrefix)
+	if err != nil {
+		logger.Error().Err(err).Msg("收尾清场：列不出本轮遗留的任务")
+		return
+	}
+	suffix := " [" + s.runID + "]"
+	for _, r := range rows {
+		if !strings.HasPrefix(r.AssignmentTitle, taskTitlePrefix) || !strings.HasSuffix(r.AssignmentTitle, suffix) {
+			continue
+		}
+		logger.Warn().Str("task_id", r.ID).Msg("停掉本轮没被收尾的任务")
+		if err := s.liusha.control(ctx, r.ID, "stop"); err != nil && !hasStatus(err, http.StatusConflict) {
+			logger.Error().Err(err).Str("task_id", r.ID).Msg("收尾清场：任务没停掉，它会继续消耗额度直到下次启动")
+		}
+	}
 }
 
 // stopTask 停止 liusha 任务。409 = 已是终态（含任务恰好自然收敛），正常。
 func (s *solver) stopTask(log *zerolog.Logger, taskID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), liushaCallTimeout)
+	ctx, cancel := s.wrapContext()
+	defer cancel()
+	ctx, cancel = context.WithTimeout(ctx, liushaCallTimeout)
 	defer cancel()
 	if err := s.liusha.control(ctx, taskID, "stop"); err != nil && !hasStatus(err, http.StatusConflict) {
 		log.Warn().Err(err).Msg("停止 liusha 任务失败")
@@ -344,11 +425,9 @@ func (s *solver) watchConvergence(ctx context.Context, log *zerolog.Logger, task
 
 // startFresh 把这道题的靶场归零后启动，返回的地址必非空。归零保证拿到的是新靶场：上一轮
 // 崩溃留下的、或被做坏的容器先关掉、等它落定再启动。
-//
-// started 报告是否发过 start：发过就得负责把靶场关掉，哪怕这次没拿到地址。
-func (s *solver) startFresh(ctx context.Context, log *zerolog.Logger, code string, res *challengeResult) (addrs []string, started bool, err error) {
+func (s *solver) startFresh(ctx context.Context, log *zerolog.Logger, code string, res *challengeResult) ([]string, error) {
 	if err := s.resetRange(ctx, log, code, res); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, s.startBudget)
@@ -356,13 +435,12 @@ func (s *solver) startFresh(ctx context.Context, log *zerolog.Logger, code strin
 	last := errContainerNotReady
 	for {
 		if ctx.Err() != nil {
-			return nil, started, budgetOrStop(parent, ctx, "启动靶场", last)
+			return nil, budgetOrStop(parent, ctx, "启动靶场", last)
 		}
-		started = true
 		start, err := s.bench.start(ctx, code)
 		switch {
 		case err == nil && len(start.ContainerAddr) > 0:
-			return start.ContainerAddr, true, nil
+			return start.ContainerAddr, nil
 		case err == nil:
 			// 200 但没给地址：容器还在拉起（或上一轮的关闭还没落定）。再读一次平台的现状——
 			// 它可能恰好落定，也可能这道题已被别处答对。
@@ -372,32 +450,32 @@ func (s *solver) startFresh(ctx context.Context, log *zerolog.Logger, code strin
 			}
 			chs, lerr := s.listChallenges(ctx)
 			if lerr != nil {
-				return nil, started, lerr
+				return nil, lerr
 			}
 			c, ok := findChallenge(chs, code)
 			if !ok {
-				return nil, started, errChallengeGone
+				return nil, errChallengeGone
 			}
 			applyProgress(res, c)
 			if c.IsCompleted {
-				return nil, started, errAlreadySolved
+				return nil, errAlreadySolved
 			}
 			if c.ContainerStatus == statusAvailable {
 				// 平台自己说靶场已就绪：地址以列题接口为准（start 的响应可能没带上）；就绪却
 				// 没有地址则这道题没有可打的入口，重试也没用。
 				if len(c.ContainerAddr) == 0 {
-					return nil, started, fmt.Errorf("%w（平台说靶场已就绪但没有入口地址）", errContainerNotReady)
+					return nil, fmt.Errorf("%w（平台说靶场已就绪但没有入口地址）", errContainerNotReady)
 				}
-				return c.ContainerAddr, started, nil
+				return c.ContainerAddr, nil
 			}
 			log.Info().Str("status", c.ContainerStatus).Msg("容器尚未就绪，稍后重试")
 		default:
 			var be *benchError
 			switch {
 			case errors.As(err, &be) && be.Code == codeChallengeNotFound:
-				return nil, started, errChallengeGone
+				return nil, errChallengeGone
 			case errors.As(err, &be) && be.tokenInvalid():
-				return nil, started, &fatalError{err}
+				return nil, &fatalError{err}
 			case errors.As(err, &be) && be.taskEnded():
 				// 平台只用 invalid_state 表达「任务结束」与「活跃题已满」，文档没有规定 message
 				// 的措辞，不能靠关键词分辨。列题能成功就证明任务没结束（列题除共性异常外没有
@@ -405,7 +483,7 @@ func (s *solver) startFresh(ctx context.Context, log *zerolog.Logger, code strin
 				// 才是任务结束，由 listChallenges 归为致命。
 				chs, lerr := s.listChallenges(ctx)
 				if lerr != nil {
-					return nil, started, lerr
+					return nil, cutByBudget(parent, ctx, "启动靶场", last, lerr)
 				}
 				last = fmt.Errorf("启动被拒（invalid_state），当前 %d 道题在运行", countRunning(chs))
 				s.freeForeignRanges(ctx, log, chs)
@@ -414,11 +492,11 @@ func (s *solver) startFresh(ctx context.Context, log *zerolog.Logger, code strin
 				last = err
 				log.Warn().Err(err).Msg("启动靶场未成功，稍后重试")
 			default:
-				return nil, started, platformFatal(err)
+				return nil, platformFatal(err)
 			}
 		}
 		if werr := wait(ctx, s.pollInterval); werr != nil {
-			return nil, started, budgetOrStop(parent, ctx, "启动靶场", last)
+			return nil, budgetOrStop(parent, ctx, "启动靶场", last)
 		}
 	}
 }
@@ -436,7 +514,7 @@ func (s *solver) resetRange(ctx context.Context, log *zerolog.Logger, code strin
 		}
 		chs, err := s.listChallenges(ctx)
 		if err != nil {
-			return err
+			return cutByBudget(parent, ctx, "等靶场关闭", last, err)
 		}
 		c, ok := findChallenge(chs, code)
 		if !ok {
@@ -452,7 +530,7 @@ func (s *solver) resetRange(ctx context.Context, log *zerolog.Logger, code strin
 		last = fmt.Errorf("%w（仍是 %s）", errRangeNotStopped, c.ContainerStatus)
 		log.Info().Str("status", c.ContainerStatus).Msg("先关掉这道题的旧靶场，换一个干净的")
 		if err := s.closeRange(ctx, log, code); err != nil {
-			return err
+			return cutByBudget(parent, ctx, "等靶场关闭", last, err)
 		}
 		if werr := wait(ctx, s.pollInterval); werr != nil {
 			return budgetOrStop(parent, ctx, "等靶场关闭", last)
@@ -498,9 +576,15 @@ func (s *solver) closeRange(ctx context.Context, log *zerolog.Logger, code strin
 // 名额还回去，否则平台那 3 个活跃名额一直被占着。
 func (s *solver) release(log *zerolog.Logger, code string) {
 	defer s.unhold(code)
-	ctx, cancel := context.WithTimeout(context.Background(), s.closeBudget)
+	ctx, cancel := s.wrapContext()
+	defer cancel()
+	ctx, cancel = context.WithTimeout(ctx, s.closeBudget)
 	defer cancel()
 	if err := s.closeRange(ctx, log, code); err != nil {
+		if errors.Is(err, errChallengeGone) {
+			log.Info().Msg("题目不在用例集里，没有靶场可关")
+			return
+		}
 		log.Warn().Err(err).Msg("close 靶场失败")
 	}
 }

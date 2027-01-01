@@ -77,6 +77,29 @@ func TestFlagExtractor_IgnoresProse(t *testing.T) {
 	}
 }
 
+// TestFlagExtractor_AllowsInnerSpaces 题目真把 flag 设成 flag{hello world} 时要提得出来（提不出
+// 就是白丢一道题）；首尾带空白的 flag{ ... }、flag{ x } 是格式示例的写法，不是 flag。
+func TestFlagExtractor_AllowsInnerSpaces(t *testing.T) {
+	ex, _ := newFlagExtractor("")
+	got := ex.scan("在 /admin/flag 取得 flag{hello world}。")
+	if want := []string{"flag{hello world}"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("scan = %v, want %v", got, want)
+	}
+	if got := ex.scan("形如 flag{ ... } 的字符串", "写成 flag{ x } 的样子", "flag{a b } 与 flag{ a}"); len(got) != 0 {
+		t.Fatalf("首尾带空白的不应提取：%v", got)
+	}
+	// 花括号、引号与反引号照旧不允许：命令片段里的 flag{' … } 不是 flag。
+	for _, prose := range []string{
+		"grep 'flag{' 于 /home /srv 无命中，继续查 /opt",
+		`搜索 "flag{" 关键字 }`,
+		"利用 `grep flag{` 过滤 JSON 字段 `{\"ok\":1}`",
+	} {
+		if got := ex.scan(prose); len(got) != 0 {
+			t.Fatalf("scan(%q) = %v, want 空", prose, got)
+		}
+	}
+}
+
 // TestFlagExtractor_KeepsSingleCharacterFlag 单个字符的 flag{x} 不当作占位：题目真把 flag 设成
 // 这么短的串时，静默丢掉它等于白丢一道题；误提一次占位只是平台判错，不扣分。
 func TestFlagExtractor_KeepsSingleCharacterFlag(t *testing.T) {

@@ -25,7 +25,9 @@ type fakeChallenge struct {
 	addr    []string
 	// pendingStarts 是还要几次 start 才就绪（模拟容器停在 pending）。
 	pendingStarts int
-	points        int // 每个 flag 的分值
+	// stopLeft 是还要几次列题才从停止中落定（文档没规定，默认下一次列题落定）。
+	stopLeft int
+	points   int // 每个 flag 的分值
 }
 
 // fakeStack 用一个 httptest 服务端同时扮演 TSecBench 答题 API 与 liusha API，记录双方收到的
@@ -54,6 +56,8 @@ type fakeStack struct {
 	addrs        []string // 新靶场的地址
 	startMessage string   // 活跃题达上限时 start 的 message（措辞任意）
 	startNoAddr  bool     // start 成功但响应里不带地址
+	stopSettle   int      // 关闭后还要几次列题才落定（0 = 一次）
+	hideComplete bool     // 列题不报告通关（提交响应说全部答对、列题迟迟不记）
 	lists        int
 	starts       int
 	closes       int
@@ -66,30 +70,35 @@ type fakeStack struct {
 	fault func(op string, call int) (int, string)
 	// drop 让某类调用第 call 次「效果照做、响应掐断」：模拟超时或连接中断——服务端已经处理，
 	// 客户端没拿到结果。
-	drop           func(op string, call int) bool
+	drop func(op string, call int) bool
+	// hang 让某类调用第 call 次挂住不响应（直到客户端放弃）。
+	hang           func(op string, call int) bool
 	closeEmptyBody bool // close 回 200 但没有响应体
 
 	// ===== liusha 侧 =====
-	goals          []string
-	controls       []string
-	controlStatus  map[string]int    // 任务编号 → 控制指令的应答状态码（未登记 = 成功）
-	created        map[string]string // 建出的任务：编号 → 批次名称
-	stopped        map[string]bool   // 已被停掉的任务
-	createDrop     bool              // 建任务「效果照做、响应掐断」
-	nextTaskID     int
-	findingsFn     func(taskID string, call int) []findingRow
-	findingsStatus func(call int) int // 非 nil 且返回非 0 时台账读取以该状态码失败
-	findingsCall   int
-	statusFn       func(taskID string, call int) taskStatusResp
-	statusCall     int
-	runFn          func(taskID string, call int) *runInfo
-	runCall        int
-	logins         int
+	goals           []string
+	controls        []string
+	controlStatus   map[string]int    // 任务编号 → 控制指令的应答状态码（未登记 = 成功）
+	controlFailures map[string]int    // 任务编号 → 控制指令还要失败几次（500）
+	created         map[string]string // 建出的任务：编号 → 批次名称
+	stopped         map[string]bool   // 已被停掉的任务
+	taskEnded       map[string]bool   // 已自然结束的任务（列任务时不列）
+	createDrop      bool              // 建任务「效果照做、响应掐断」
+	nextTaskID      int
+	findingsFn      func(taskID string, call int) []findingRow
+	findingsStatus  func(call int) int // 非 nil 且返回非 0 时台账读取以该状态码失败
+	findingsCall    int
+	statusFn        func(taskID string, call int) taskStatusResp
+	statusCall      int
+	runFn           func(taskID string, call int) *runInfo
+	runCall         int
+	logins          int
 	// 托管模式：开场清场
-	activeTasks     []string // 上一轮遗留的进行中任务
-	activeTitles    map[string]string
-	taskListStatus  int      // 非 0 时列任务以该状态码失败
-	taskListQueries []string // 列任务请求的查询串
+	activeTasks      []string // 上一轮遗留的进行中任务
+	activeTitles     map[string]string
+	taskListStatus   int      // 非 0 时列任务以该状态码失败
+	taskListFailures int      // 头几次列任务以 503 失败
+	taskListQueries  []string // 列任务请求的查询串
 	// 托管模式：模型接入
 	diag              diagnosis          // 实测的应答（步骤、画像、建议都为空时按打通处理）
 	providerGetStatus func(call int) int // 非 nil 且返回非 0 时读 provider 以该状态码失败
@@ -107,16 +116,18 @@ type fakeStack struct {
 func newFakeStack(t *testing.T) *fakeStack {
 	t.Helper()
 	f := &fakeStack{
-		t:             t,
-		maxActive:     3,
-		ch:            map[string]*fakeChallenge{},
-		addrs:         []string{"10.0.1.2:8080"},
-		controlStatus: map[string]int{},
-		created:       map[string]string{},
-		stopped:       map[string]bool{},
-		activeTitles:  map[string]string{},
-		findingsFn:    func(string, int) []findingRow { return nil },
-		statusFn:      func(string, int) taskStatusResp { return taskStatusResp{Status: "active"} },
+		t:               t,
+		maxActive:       3,
+		ch:              map[string]*fakeChallenge{},
+		addrs:           []string{"10.0.1.2:8080"},
+		controlStatus:   map[string]int{},
+		created:         map[string]string{},
+		stopped:         map[string]bool{},
+		taskEnded:       map[string]bool{},
+		controlFailures: map[string]int{},
+		activeTitles:    map[string]string{},
+		findingsFn:      func(string, int) []findingRow { return nil },
+		statusFn:        func(string, int) taskStatusResp { return taskStatusResp{Status: "active"} },
 		runFn: func(string, int) *runInfo {
 			return &runInfo{ID: "run-1", Status: "running", HeartbeatAt: time.Now()} // 默认持续有进展
 		},
@@ -159,7 +170,7 @@ func (f *fakeStack) add(code string, flags ...string) *fakeChallenge {
 			UniqueCode: code, Description: "题面 " + code, Difficulty: "easy", Level: 1,
 			TotalScore: 100 * len(flags), FlagCount: len(flags), ContainerStatus: statusStopped,
 		},
-		flags: flags, correct: map[string]bool{}, status: statusStopped, pendingStarts: 1, points: 10,
+		flags: flags, correct: map[string]bool{}, status: statusStopped, pendingStarts: 1, stopLeft: 1, points: 10,
 	}
 	f.ch[code] = c
 	f.order = append(f.order, code)
@@ -189,8 +200,9 @@ func dropConn(w http.ResponseWriter) {
 	}
 }
 
-// gate 是所有答题端点的共性检查：令牌、任务是否结束、故障注入。返回 false 时响应已写出。
-func (f *fakeStack) gate(w http.ResponseWriter, op string, call int) bool {
+// gate 是所有答题端点的共性检查：令牌、任务是否结束、故障注入（含挂住不响应）。返回 false
+// 时响应已写出或连接被挂住。
+func (f *fakeStack) gate(w http.ResponseWriter, r *http.Request, op string, call int) bool {
 	status, code := 0, ""
 	switch {
 	case f.badToken:
@@ -199,6 +211,10 @@ func (f *fakeStack) gate(w http.ResponseWriter, op string, call int) bool {
 		status, code = http.StatusConflict, codeInvalidState
 	case f.fault != nil:
 		status, code = f.fault(op, call)
+	}
+	if status == 0 && f.hang != nil && f.hang(op, call) {
+		<-r.Context().Done()
+		return false
 	}
 	switch {
 	case status == 0:
@@ -243,17 +259,21 @@ func (f *fakeStack) handleChallenges(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lists++
-	if !f.gate(w, "list", f.lists) {
+	if !f.gate(w, r, "list", f.lists) {
 		return
 	}
 	out := make([]challenge, 0, len(f.order))
 	for _, code := range f.order {
 		c := f.ch[code]
 		if c.status == statusStopPending {
-			c.status = statusStopped
-			c.addr = nil
+			c.stopLeft--
+			if c.stopLeft <= 0 {
+				c.status, c.addr = statusStopped, nil
+			}
 		}
-		out = append(out, c.view())
+		v := c.view()
+		v.IsCompleted = v.IsCompleted && !f.hideComplete
+		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -265,7 +285,7 @@ func (f *fakeStack) handleStart(w http.ResponseWriter, r *http.Request) {
 	f.starts++
 	code := r.URL.Query().Get("unique_code")
 	f.startLog = append(f.startLog, code)
-	if !f.gate(w, "start", f.starts) {
+	if !f.gate(w, r, "start", f.starts) {
 		return
 	}
 	c, ok := f.ch[code]
@@ -305,7 +325,7 @@ func (f *fakeStack) handleClose(w http.ResponseWriter, r *http.Request) {
 	f.closes++
 	code := r.URL.Query().Get("unique_code")
 	f.closeLog = append(f.closeLog, code)
-	if !f.gate(w, "close", f.closes) {
+	if !f.gate(w, r, "close", f.closes) {
 		return
 	}
 	c, ok := f.ch[code]
@@ -313,9 +333,9 @@ func (f *fakeStack) handleClose(w http.ResponseWriter, r *http.Request) {
 		writeBenchErr(w, http.StatusNotFound, codeChallengeNotFound, "")
 		return
 	}
-	// 效果先落：容器进入停止中，下一次列题时落定。
-	if c.status != statusStopped {
-		c.status, c.addr = statusStopPending, nil
+	// 效果先落：容器进入停止中，要再列题 stopSettle 次才落定；已经在停止中的再关一次是空操作。
+	if c.status != statusStopped && c.status != statusStopPending {
+		c.status, c.addr, c.stopLeft = statusStopPending, nil, max(f.stopSettle, 1)
 	}
 	if f.drop != nil && f.drop("close", f.closes) {
 		dropConn(w)
@@ -342,7 +362,7 @@ func (f *fakeStack) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	f.submits++
 	f.submitLog = append(f.submitLog, body.Flag)
-	if !f.gate(w, "submit", f.submits) {
+	if !f.gate(w, r, "submit", f.submits) {
 		return
 	}
 	c, ok := f.ch[body.UniqueCode]
@@ -408,10 +428,21 @@ func (f *fakeStack) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Title  string   `json:"title"`
-		Briefs []string `json:"briefs"`
+		Title       string   `json:"title"`
+		Description string   `json:"description"`
+		Briefs      []string `json:"briefs"`
+		Scenario    string   `json:"scenario"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+	// 与真实端点同一契约：立即下发不收描述、场景不可用即 400。
+	if strings.TrimSpace(body.Description) != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "描述只用于定时下发的模板，立即下发请去掉描述"})
+		return
+	}
+	if body.Scenario != benchScenario {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "场景不可用"})
+		return
+	}
 	// 与真实端点同一契约（httpapi.normalizeBriefs）：brief 按行拆、每行一个任务。
 	// fake 若不拆，多行 goal 被拆成多个任务的缺陷就测不出来。
 	var lines []string
@@ -447,6 +478,9 @@ func (f *fakeStack) handleStatus(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.statusCall++
 	st := f.statusFn(r.PathValue("id"), f.statusCall)
+	if st.Status != "active" {
+		f.taskEnded[r.PathValue("id")] = true
+	}
 	f.mu.Unlock()
 	writeJSON(w, http.StatusOK, st)
 }
@@ -514,10 +548,19 @@ func (f *fakeStack) handleControl(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.controls = append(f.controls, id+":"+strings.TrimSpace(string(raw)))
 	status := f.controlStatus[id]
+	if status == 0 && f.controlFailures[id] > 0 {
+		f.controlFailures[id]--
+		status = http.StatusInternalServerError
+	}
 	if status == 0 && strings.Contains(string(raw), `"stop"`) {
 		f.stopped[id] = true
 	}
+	hang := f.hang != nil && f.hang("control", len(f.controls))
 	f.mu.Unlock()
+	if hang {
+		<-r.Context().Done()
+		return
+	}
 	if status != 0 {
 		writeJSON(w, status, map[string]string{"error": "控制指令被拒绝"})
 		return
@@ -534,8 +577,13 @@ func (f *fakeStack) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.taskListQueries = append(f.taskListQueries, r.URL.RawQuery)
-	if f.taskListStatus != 0 {
-		writeJSON(w, f.taskListStatus, map[string]string{"error": "列任务失败"})
+	if f.taskListStatus != 0 || f.taskListFailures > 0 {
+		f.taskListFailures--
+		status := f.taskListStatus
+		if status == 0 {
+			status = http.StatusServiceUnavailable
+		}
+		writeJSON(w, status, map[string]string{"error": "列任务失败"})
 		return
 	}
 	search := strings.ToLower(r.URL.Query().Get("search"))
@@ -545,7 +593,7 @@ func (f *fakeStack) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, row{id, f.activeTitles[id]})
 	}
 	for id, title := range f.created {
-		if !f.stopped[id] {
+		if !f.stopped[id] && !f.taskEnded[id] {
 			rows = append(rows, row{id, title})
 		}
 	}
@@ -750,7 +798,10 @@ func (f *fakeStack) settledStatus(code string) string {
 	defer f.mu.Unlock()
 	c := f.ch[code]
 	if c.status == statusStopPending {
-		c.status, c.addr = statusStopped, nil
+		c.stopLeft--
+		if c.stopLeft <= 0 {
+			c.status, c.addr = statusStopped, nil
+		}
 	}
 	return c.status
 }

@@ -12,14 +12,14 @@ import (
 const maxFlagLength = 4096
 
 // defaultFlagPattern 是 flag 的默认匹配格式。TSecBench v1 题型杂，多数 CTF flag 形如
-// flag{...}；拿不准的格式由题目 description 提示后经 LIUSHA_TSB_FLAG_RE 覆盖，或直接把
-// 候选 submit 让平台判定（submit 幂等、错误不扣分）。
+// flag{...}；题目指定别的格式时经 LIUSHA_TSB_FLAG_RE 覆盖。
 //
-// 花括号内不允许空白、引号与反引号：主张陈述包含漏洞与利用过程描述，会夹带命令、载荷与
-// 行内代码片段，「grep 'flag{' ... }」或「`flag{` ... }」在宽松模式下会被当成 flag 提交。
-// 花括号内不设长度上限（正则的重复次数上限只有一千，写不下平台的长度上限），超长的候选由
-// scan 按平台的长度上限滤掉。
-const defaultFlagPattern = `flag\{[^\s{}'"` + "`" + `]+\}`
+// 花括号内首尾必须是非空白字符，中间允许空白（题目真把 flag 设成 flag{hello world} 时，
+// 提不出来就是白丢一道题）；花括号、引号与反引号照旧不允许：主张陈述包含漏洞与利用过程描述，
+// 会夹带命令、载荷与行内代码片段，「grep 'flag{' ... }」或「`flag{` ... }」在宽松模式下会被
+// 当成 flag 提交，「形如 flag{ ... }」的格式示例同理。长度不设上限（正则的重复次数上限只有
+// 一千），超长的候选由 scan 按平台的长度上限滤掉。
+const defaultFlagPattern = `flag\{(?:[^\s{}'"` + "`" + `][^{}'"` + "`" + `]*)?[^\s{}'"` + "`" + `]\}`
 
 // placeholderChars 是格式示例里的占位字符：flag{...}、flag{xxx}、flag{***} 不是 flag。
 // 目标说明本身就写着「形如 flag{...}」，agent 复述时会出现在探索图里。

@@ -158,6 +158,9 @@ func (c *liushaClient) send(ctx context.Context, timeout time.Duration, method, 
 // benchScenario 是跑分任务的场景：CTF（flag 的回报规约在场景里，见 internal/builtin/scenarios/ctf.md）。
 const benchScenario = "ctf"
 
+// taskTitlePrefix 是适配器建的 liusha 批次名称的前缀（后面跟题目编号与本轮标识）。
+const taskTitlePrefix = "TSecBench "
+
 // createTask 以单条 brief 建一个 task（场景 benchScenario），返回 taskID。title 用于控制台归类。
 // 端点按行拆 brief、每行一个任务：若一次建出了多个任务（brief 含换行），全部终止并报错，
 // 不留下无人跟踪、持续消耗 LLM 额度的任务。

@@ -299,6 +299,77 @@ func TestSolve_ActiveFullFreesForeignRanges(t *testing.T) {
 	}
 }
 
+// TestSolve_GlobalStopDuringStart 验证启动靶场途中全局停止（时限到、信号、致命错误）时：本题按
+// 全局中止收场、不建任务，已经发过 start 的靶场仍然关掉。
+func TestSolve_GlobalStopDuringStart(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.fault = func(op string, _ int) (int, string) {
+		if op == "start" {
+			return http.StatusServiceUnavailable, codeResourceUnavailable
+		}
+		return 0, ""
+	}
+	s := f.newSolver()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+	res, err := s.solve(ctx, one("web_01", 1), 1)
+	if !errors.Is(err, context.Canceled) || res.Outcome != outcomeAborted {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	_, closes, _, _, goals := f.snapshot()
+	if len(goals) != 0 || len(closes) != 1 {
+		t.Fatalf("不应建任务，发过 start 的靶场应关掉：goals=%v closes=%v", goals, closes)
+	}
+}
+
+// TestSolve_ActiveFullWithUnclosableForeignRange 验证外部靶场关不掉时只记日志、不当致命：
+// 本题在启动预算内一直起不来，按「靶场没起来」收场，不建任务。
+func TestSolve_ActiveFullWithUnclosableForeignRange(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	for _, code := range []string{"old-1", "old-2", "old-3"} {
+		f.add(code, "flag{x}")
+		f.mutate(code, func(c *fakeChallenge) { c.status, c.addr = statusAvailable, []string{"10.0.9.9:1"} })
+	}
+	f.fault = func(op string, _ int) (int, string) {
+		if op == "close" {
+			return http.StatusBadRequest, "weird" // 平台不认的业务码：不重试、不是致命
+		}
+		return 0, ""
+	}
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err == nil || isFatal(err) || res.Outcome != outcomeNotStarted {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if _, _, _, _, goals := f.snapshot(); len(goals) != 0 {
+		t.Fatalf("不应建任务：%v", goals)
+	}
+}
+
+// TestCloseRange_DoesNotRetryUnknownFailure 验证平台对 close 回不认识的业务错误时不重试：重试
+// 同样的请求不会得到不同的结果。
+func TestCloseRange_DoesNotRetryUnknownFailure(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.fault = func(op string, _ int) (int, string) {
+		if op == "close" {
+			return http.StatusBadRequest, "weird"
+		}
+		return 0, ""
+	}
+	log := zerolog.Nop()
+	if err := f.newSolver().closeRange(t.Context(), &log, "web_01"); err == nil || isFatal(err) {
+		t.Fatalf("err=%v", err)
+	}
+	if _, closes, _, _, _ := f.snapshot(); len(closes) != 1 {
+		t.Fatalf("不应重试，closes=%v", closes)
+	}
+}
+
 // TestSolve_ActiveFullIsNotMistakenForTaskEnded 平台对「活跃题已满」的 message 写的是「任务已
 // 结束」时，也不能当成任务结束把整场评测停掉：列题成功就证明任务没结束。
 func TestSolve_ActiveFullIsNotMistakenForTaskEnded(t *testing.T) {
@@ -439,22 +510,36 @@ func TestSolve_ResetsRangeBeforeStarting(t *testing.T) {
 }
 
 // TestSolve_AlreadySolvedOnPlatform 验证平台已记为通关的题（上一轮遗留的进度、或提交结果不明
-// 但已入账）不再启动靶场、不建任务。
+// 但已入账）不再启动靶场、不建任务、不提交；但靶场照常关一次——上一轮可能恰好在通关后、关靶场
+// 之前被打断，容器还开着占名额。
 func TestSolve_AlreadySolvedOnPlatform(t *testing.T) {
-	f := newFakeStack(t)
-	f.add("web_01", "flag{abc}")
-	f.mutate("web_01", func(c *fakeChallenge) { c.correct["flag{abc}"] = true })
+	for name, running := range map[string]bool{"靶场已关": false, "靶场还开着": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeStack(t)
+			f.add("web_01", "flag{abc}")
+			f.mutate("web_01", func(c *fakeChallenge) {
+				c.correct["flag{abc}"] = true
+				if running {
+					c.status, c.addr = statusAvailable, []string{"10.0.1.2:8080"}
+				}
+			})
 
-	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
-	if err != nil || !res.Completed || res.Outcome != outcomeSolved || res.CorrectFlags != 1 {
-		t.Fatalf("res = %+v, err = %v", res, err)
-	}
-	if starts, closes, submits, _, goals := f.snapshot(); len(starts) != 0 || len(closes) != 0 || len(submits) != 0 || len(goals) != 0 {
-		t.Fatalf("已通关的题不应有任何操作：starts=%v closes=%v submits=%v goals=%v", starts, closes, submits, goals)
+			res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+			if err != nil || !res.Completed || res.Outcome != outcomeSolved || res.CorrectFlags != 1 {
+				t.Fatalf("res = %+v, err = %v", res, err)
+			}
+			starts, closes, submits, _, goals := f.snapshot()
+			if len(starts) != 0 || len(submits) != 0 || len(goals) != 0 || !slices.Equal(closes, []string{"web_01"}) {
+				t.Fatalf("已通关的题只应关一次靶场：starts=%v closes=%v submits=%v goals=%v", starts, closes, submits, goals)
+			}
+			if st := f.settledStatus("web_01"); st != statusStopped {
+				t.Fatalf("靶场应已关闭，status=%s", st)
+			}
+		})
 	}
 }
 
-// TestSolve_ChallengeGone 验证平台说这道题不在用例集里时干净跳过：不启动、不建任务、不关靶场。
+// TestSolve_ChallengeGone 验证平台说这道题不在用例集里时干净跳过：不启动、不建任务。
 func TestSolve_ChallengeGone(t *testing.T) {
 	f := newFakeStack(t)
 	f.add("other", "flag{x}")
@@ -466,9 +551,95 @@ func TestSolve_ChallengeGone(t *testing.T) {
 	if res.Outcome != outcomeGone {
 		t.Fatalf("res = %+v", res)
 	}
-	if starts, closes, _, _, goals := f.snapshot(); len(starts) != 0 || len(closes) != 0 || len(goals) != 0 {
+	if starts, _, _, _, goals := f.snapshot(); len(starts) != 0 || len(goals) != 0 {
+		t.Fatalf("starts=%v goals=%v", starts, goals)
+	}
+}
+
+// TestSolve_ResetFailureStillReleases 验证归零靶场时关旧靶场失败（平台不认的业务码，重试也没用）
+// 之后，本次尝试仍然负责把靶场关掉：发过 close 而失败，靶场可能还占着平台的名额。
+func TestSolve_ResetFailureStillReleases(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.mutate("web_01", func(c *fakeChallenge) { c.status, c.addr = statusAvailable, []string{"10.0.9.9:1"} })
+	f.fault = func(op string, call int) (int, string) {
+		if op == "close" && call == 1 {
+			return http.StatusBadRequest, "weird"
+		}
+		return 0, ""
+	}
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err == nil || res.Outcome != outcomeNotStarted {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	starts, closes, _, _, goals := f.snapshot()
+	if len(starts) != 0 || len(goals) != 0 || !slices.Equal(closes, []string{"web_01", "web_01"}) {
+		t.Fatalf("归零失败后收尾仍应再关一次：starts=%v closes=%v goals=%v", starts, closes, goals)
+	}
+	if st := f.settledStatus("web_01"); st != statusStopped {
+		t.Fatalf("靶场应已关闭，status=%s", st)
+	}
+}
+
+// TestSolve_GlobalStopDuringResetStillReleases 验证全局停止（时限到、信号、致命错误）正好落在
+// 归零靶场的途中时：本题按全局中止收场、不建任务，但旧靶场仍然关掉。
+func TestSolve_GlobalStopDuringResetStillReleases(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.mutate("web_01", func(c *fakeChallenge) { c.status, c.addr = statusAvailable, []string{"10.0.9.9:1"} })
+	f.hang = func(op string, call int) bool { return op == "close" && call == 1 }
+	s := f.newSolver()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+	res, err := s.solve(ctx, one("web_01", 1), 1)
+	if !errors.Is(err, context.Canceled) || res.Outcome != outcomeAborted {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	starts, closes, _, _, goals := f.snapshot()
+	if len(starts) != 0 || len(goals) != 0 || !slices.Equal(closes, []string{"web_01", "web_01"}) {
 		t.Fatalf("starts=%v closes=%v goals=%v", starts, closes, goals)
 	}
+	if st := f.settledStatus("web_01"); st != statusStopped {
+		t.Fatalf("靶场应已关闭，status=%s", st)
+	}
+}
+
+// TestSolve_ResetWaitsForRangeToSettle 验证旧靶场关掉后要等它落定（停止中）再启动：落定得慢
+// 就多等几轮，一直不落定则到预算用尽放弃——不带着一个正在关闭的靶场去启动。
+func TestSolve_ResetWaitsForRangeToSettle(t *testing.T) {
+	t.Run("落定后启动", func(t *testing.T) {
+		f := newFakeStack(t)
+		f.add("web_01", "flag{abc}")
+		f.mutate("web_01", func(c *fakeChallenge) { c.status, c.addr = statusAvailable, []string{"10.0.9.9:1"} })
+		f.stopSettle = 3
+		f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+
+		res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+		if err != nil || !res.Completed {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		if starts, _, _, _, goals := f.snapshot(); len(starts) != 1 || len(goals) != 1 {
+			t.Fatalf("starts=%v goals=%v", starts, goals)
+		}
+	})
+
+	t.Run("一直不落定", func(t *testing.T) {
+		f := newFakeStack(t)
+		f.add("web_01", "flag{abc}")
+		f.mutate("web_01", func(c *fakeChallenge) { c.status, c.addr = statusAvailable, []string{"10.0.9.9:1"} })
+		f.stopSettle = 1 << 20
+
+		res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+		if err == nil || res.Outcome != outcomeNotStarted || !strings.Contains(err.Error(), "旧靶场没能在预算内停下") {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		if starts, _, _, _, goals := f.snapshot(); len(starts) != 0 || len(goals) != 0 {
+			t.Fatalf("不应启动、不应建任务：starts=%v goals=%v", starts, goals)
+		}
+	})
 }
 
 // TestSolve_TaskCreationLostIsRecovered 验证建任务的结果不明（超时，但任务已建出）时，按批次
@@ -485,6 +656,124 @@ func TestSolve_TaskCreationLostIsRecovered(t *testing.T) {
 	_, _, _, controls, _ := f.snapshot()
 	if len(controls) != 1 || !strings.HasPrefix(controls[0], "t-1:") || !strings.Contains(controls[0], `"stop"`) {
 		t.Fatalf("应停掉建出的任务，controls=%v", controls)
+	}
+}
+
+// TestSolve_CreateLostAndLookupFailsIsSwept 验证建任务的结果不明、且按名称一时查不回来
+// （liusha 当时不可用）时：本题按没建出来收场，查回在预算内重试；仍查不回来就如实记一条错误，
+// 收尾清场再兜一次——不留下无人跟踪、持续消耗 LLM 额度的任务。
+func TestSolve_CreateLostAndLookupFailsIsSwept(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.createDrop = true
+	f.taskListFailures = 1 << 20 // 查回一直失败
+	s := f.newSolver()
+	s.pollInterval = 10 * time.Millisecond
+
+	res, err := s.solve(t.Context(), one("web_01", 1), 1)
+	if err == nil || res.Outcome != outcomeNotStarted {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if _, _, _, controls, _ := f.snapshot(); len(controls) != 0 {
+		t.Fatalf("查不回来时本题不该停掉任何任务，controls=%v", controls)
+	}
+
+	f.taskListFailures = 0 // liusha 恢复了：收尾清场
+	s.stopLeakedTasks(t.Context(), zerolog.Nop())
+	if _, _, _, controls, _ := f.snapshot(); len(controls) != 1 || !strings.HasPrefix(controls[0], "t-1:") ||
+		!strings.Contains(controls[0], `"stop"`) {
+		t.Fatalf("收尾清场应停掉本轮建出的任务，controls=%v", controls)
+	}
+}
+
+// TestSolve_StopTaskFailureIsSwept 验证一次尝试收尾时停任务失败（liusha 控制面 500），收尾清场
+// 再停一次：任务不会对着已经关闭的靶场继续跑。
+func TestSolve_StopTaskFailureIsSwept(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{x}")
+	f.runFn = func(string, int) *runInfo { return nil } // 引擎没有进展：按停摆收手，任务仍在进行中
+	f.controlFailures["t-1"] = 1
+	s := f.newSolver()
+	s.idleWindow = 10 * time.Millisecond
+
+	if _, err := s.solve(t.Context(), one("web_01", 1), 1); err != nil {
+		t.Fatalf("solve: %v", err)
+	}
+	if _, _, _, controls, _ := f.snapshot(); len(controls) != 1 {
+		t.Fatalf("收尾时停任务应失败一次，controls=%v", controls)
+	}
+	s.stopLeakedTasks(t.Context(), zerolog.Nop())
+	if _, _, _, controls, _ := f.snapshot(); len(controls) != 2 || !strings.Contains(controls[1], `"stop"`) {
+		t.Fatalf("收尾清场应再停一次，controls=%v", controls)
+	}
+}
+
+// TestStopLeakedTasks_LeavesOtherTasksAlone 验证收尾清场只停本轮建出的任务：别人的任务（别的
+// 进程用同一台 liusha 建的、批次名称里没有本轮标识的）不动。
+func TestStopLeakedTasks_LeavesOtherTasksAlone(t *testing.T) {
+	f := newFakeStack(t)
+	f.activeTasks = []string{"other-1", "other-2"}
+	f.activeTitles["other-1"] = "TSecBench web_01"                // 别的进程建的同名题
+	f.activeTitles["other-2"] = taskTitlePrefix + "web_01 [runX]" // 别的轮次建的
+	f.add("web_01", "flag{x}")
+	s := f.newSolver()
+	// 本轮建出一个任务但没有收尾（模拟泄漏）。
+	if _, err := s.liusha.createTask(t.Context(), s.taskTitle("web_01"), "目标"); err != nil {
+		t.Fatal(err)
+	}
+
+	s.stopLeakedTasks(t.Context(), zerolog.Nop())
+	if _, _, _, controls, _ := f.snapshot(); len(controls) != 1 || !strings.HasPrefix(controls[0], "t-1:") {
+		t.Fatalf("只应停本轮的任务，controls=%v", controls)
+	}
+}
+
+// TestWatchConvergence_StopsTaskOnGlobalStop 验证通关任务的收敛观察途中全局停止（时限到、信号）
+// 时立即终止它：靶场已经关了，不该让它继续空转烧额度。
+func TestWatchConvergence_StopsTaskOnGlobalStop(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+	f.statusFn = func(string, int) taskStatusResp { return taskStatusResp{Status: "active"} }
+	s := f.newSolver()
+	s.convergeWait = time.Hour
+	s.convergePoll = 5 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	res, err := s.solve(ctx, one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	cancel()
+	s.watchWG.Wait()
+	if _, _, _, controls, _ := f.snapshot(); len(controls) != 1 || !strings.HasPrefix(controls[0], "t-1:") ||
+		!strings.Contains(controls[0], `"stop"`) {
+		t.Fatalf("全局停止应终止未收敛的通关任务，controls=%v", controls)
+	}
+}
+
+// TestSolve_InterruptBoundsWrapUp 验证收到信号后收尾操作共用一份短时限：关靶场与停任务各挂住
+// 也不拖过它——入口脚本给适配器的宽限有限，到点强杀会把靶场和任务丢在半路。
+func TestSolve_InterruptBoundsWrapUp(t *testing.T) {
+	old := interruptedWrapUp
+	interruptedWrapUp = 100 * time.Millisecond
+	t.Cleanup(func() { interruptedWrapUp = old })
+
+	f := newFakeStack(t)
+	f.add("web_01", "flag{x}")
+	f.mutate("web_01", func(c *fakeChallenge) { c.status, c.addr = statusAvailable, []string{"10.0.9.9:1"} })
+	f.hang = func(op string, _ int) bool { return op == "close" || op == "control" }
+	s := f.newSolver()
+	s.closeBudget = time.Hour
+	s.interrupted = func() bool { return true }
+	log := zerolog.Nop()
+
+	started := time.Now()
+	s.release(&log, "web_01")
+	s.stopTask(&log, "t-1")
+	if d := time.Since(started); d > 2*time.Second {
+		t.Fatalf("信号之后的收尾应受共用时限约束，实际耗时 %s", d)
 	}
 }
 
@@ -1063,6 +1352,27 @@ func TestRunRounds_DoesNotRetryOtherOutcomes(t *testing.T) {
 				t.Fatalf("不应建第二个任务：goals=%v", goals)
 			}
 		})
+	}
+}
+
+// TestRunRounds_DoesNotRetryUnconfirmed 验证提交响应说全部答对、平台的列题还没记为通关的题不
+// 换靶场重跑：按平台口径它还没通关，但重开靶场只会白烧一次额度、多占一次名额。
+func TestRunRounds_DoesNotRetryUnconfirmed(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+	f.statusFn = func(string, int) taskStatusResp { return settled(endingConverged) }
+	f.hideComplete = true
+	s := f.newSolver()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	results := runRounds(ctx, s, 1, []challenge{one("web_01", 1)}, cancel)
+	if len(results) != 1 || results[0].Outcome != outcomeUnconfirmed || results[0].Completed || results[0].Attempts != 1 {
+		t.Fatalf("results=%+v", results)
+	}
+	if starts, _, _, _, goals := f.snapshot(); len(starts) != 1 || len(goals) != 1 {
+		t.Fatalf("只应做一次：starts=%v goals=%v", starts, goals)
 	}
 }
 

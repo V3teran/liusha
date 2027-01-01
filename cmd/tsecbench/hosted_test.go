@@ -23,6 +23,10 @@ func clearEnv(t *testing.T) {
 		"LIUSHA_TSB_MODE", "LIUSHA_TSB_TOTAL_SECONDS", "LIUSHA_TSB_LLM_BASE_URL", "LIUSHA_TSB_LLM_API_KEY",
 		"LIUSHA_TSB_LLM_MODEL", "LIUSHA_TSB_LLM_PROTOCOL", "LIUSHA_TSB_LLM_CONTEXT_WINDOW", "LIUSHA_TSB_LLM_MAX_TOKENS",
 		"LIUSHA_TSB_LLM_REASONING_EFFORT", "LIUSHA_TSB_LLM_CONCURRENCY", "LIUSHA_TSB_LLM_VISION",
+		"LIUSHA_TSB_FLAG_RE", "LIUSHA_TSB_ONLY", "LIUSHA_TSB_PROBE_URL", "LIUSHA_TSB_API_BASE",
+		"LIUSHA_TSB_USER", "LIUSHA_TSB_PASS", "LIUSHA_TSB_POLL_SECONDS", "LIUSHA_TSB_IDLE_SECONDS",
+		"LIUSHA_TSB_DEADLINE_STANDARD_SECONDS", "LIUSHA_TSB_DEADLINE_EXTENDED_SECONDS",
+		"LIUSHA_TSB_DEADLINE_DEEP_SECONDS",
 	} {
 		t.Setenv(k, "")
 	}
@@ -154,8 +158,11 @@ func TestRun_HostedStopsLeftoverTasks(t *testing.T) {
 	if !slices.Equal(submits, []string{"flag{abc}"}) {
 		t.Fatalf("清场后应照常解题，submits=%v", submits)
 	}
-	if q := f.taskListCalls(); !slices.Equal(q, []string{"status=active&size=" + strconv.Itoa(activeTaskPageSize)}) {
-		t.Fatalf("应只按进行中筛一次、取回一页：%v", q)
+	// 开场按进行中筛一次、不带名称（全部遗留任务）；收尾清场按本适配器的批次名称前缀筛一次。
+	q := f.taskListCalls()
+	if len(q) != 2 || q[0] != "status=active&size="+strconv.Itoa(activeTaskPageSize) ||
+		q[1] != "status=active&size="+strconv.Itoa(activeTaskPageSize)+"&search=TSecBench+" {
+		t.Fatalf("列任务的查询串不对：%v", q)
 	}
 }
 
@@ -337,8 +344,11 @@ func TestRun_LocalLeavesOtherTasksAlone(t *testing.T) {
 	if err := run(t.Context(), cfg, zerolog.Nop()); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if q := f.taskListCalls(); len(q) != 0 {
-		t.Fatalf("本地模式不应列别人的任务：%v", q)
+	// 本地模式不做开场清场；收尾只按本适配器的批次名称前缀列一次任务，别人的任务一个都不停。
+	for _, q := range f.taskListCalls() {
+		if !strings.Contains(q, "search=TSecBench+") {
+			t.Fatalf("本地模式不应按进行中列全部任务：%v", q)
+		}
 	}
 	if _, _, submits, controls, _ := f.snapshot(); !slices.Equal(submits, []string{"flag{abc}"}) || len(controls) != 0 {
 		t.Fatalf("submits=%v controls=%v", submits, controls)
