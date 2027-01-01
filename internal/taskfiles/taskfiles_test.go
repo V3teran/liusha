@@ -366,7 +366,7 @@ func TestCreate_RefusesExisting(t *testing.T) {
 	}
 }
 
-// StagingRel 只认顶层那一段：.staging 前缀但不在第一段的不是暂存路径。
+// StagingRel 只认顶层那一段：.staging 前缀但不在第一段的不是暂存路径；认出来的结果不带前导斜杠。
 func TestStagingRel(t *testing.T) {
 	cases := []struct {
 		rel  string
@@ -377,6 +377,10 @@ func TestStagingRel(t *testing.T) {
 		{".staging/", "", true},
 		{".staging/conv/1/a.txt", "conv/1/a.txt", true},
 		{"/.staging/conv/a.txt", "conv/a.txt", true},
+		{".staging//", "", true},
+		{".staging//conv/a.txt", "conv/a.txt", true},
+		{".staging///", "", true},
+		{".staging/../secret", "../secret", true},
 		{"asg/.staging/a.txt", "", false},
 		{".stagingx/a.txt", "", false},
 		{"out/a.txt", "", false},
