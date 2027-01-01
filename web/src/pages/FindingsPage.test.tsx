@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
@@ -382,6 +382,34 @@ describe('FindingsPage', () => {
     await waitFor(() => expect(note).toBeEnabled())
     expect(note).toHaveValue('手写')
     expect(button).toBeDisabled()
+  })
+
+  it.each(['详情已加载', '仅列表行已加载'])('%s：保存备注后保留来源和工作群入口，旧详情不能覆盖回执', async (state) => {
+    const user = userEvent.setup()
+    const finding = makeFinding({ source: 'proxy', task_id: 't-1', conversation_id: 'c-1' })
+    const loaded = state === '详情已加载'
+    mockedListFindings.mockResolvedValue(makeListResponse(loaded ? [] : [finding]))
+    let load!: (row: FindingRow) => void
+    const detail = new Promise<FindingRow>((resolve) => { load = resolve })
+    vi.mocked(getFinding).mockReturnValueOnce(detail)
+    if (loaded) load(finding)
+    // PATCH 不查关联表，来源和会话编号都是空字符串。
+    mockedUpdateFindingTriage.mockResolvedValueOnce({
+      ...finding, source: '', conversation_id: '', triage_note: '已保存', severity: 'medium',
+    })
+    renderPage('/findings?selected=f-1')
+    const drawer = within(screen.getByRole('dialog'))
+    const note = await drawer.findByRole('textbox', { name: '备注' })
+    await user.type(note, '已保存')
+    await user.click(drawer.getByRole('button', { name: '保存处置' }))
+    await waitFor(() => expect(drawer.getByLabelText('严重度')).toHaveValue('medium'))
+    if (!loaded) {
+      await act(async () => { load(finding) })
+      expect(drawer.getByLabelText('严重度')).toHaveValue('medium')
+    }
+    expect(note).toHaveValue('已保存')
+    expect(drawer.getByText('代理捕获')).toBeInTheDocument()
+    expect(drawer.getByRole('link', { name: '工作群' })).toHaveAttribute('href', '/conversations/proxy?conversation=c-1')
   })
 
   it('保存 triage：成功后调用 updateFindingTriage 并重拉列表', async () => {

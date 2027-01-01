@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { ExternalLink, Loader2 } from 'lucide-react'
 import type { FindingRow } from '@/api/types'
@@ -23,6 +23,7 @@ import { errorText } from '@/api/client'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { InlineError } from '@/components/ui/InlineError'
+import { toast } from '@/components/ui/toast'
 import type { Triage } from './useFindingQueries'
 
 interface FindingDrawerProps {
@@ -87,7 +88,8 @@ function FindingContent({ finding, onSave, saving, detailError, onRetry }: Conte
   const sevColor = severityColorOf(finding.severity)
   const location = findingLocation(finding)
   // 只保存手改的字段。列表换成详情时，没改的跟随服务端，换条目则由 key 重置。
-  const [draft, setDraft] = useState<Partial<Omit<Triage, 'id'>>>({})
+  const [draft, setDraft] = useState<Partial<Omit<Triage, 'finding'>>>({})
+  const actionsRef = useRef<HTMLDivElement>(null)
   const [saveError, setSaveError] = useState('')
   const status = draft.status ?? finding.status
   const severity = draft.severity ?? finding.severity
@@ -98,10 +100,12 @@ function FindingContent({ finding, onSave, saving, detailError, onRetry }: Conte
     if (saving || !changed) return
     setSaveError('')
     try {
-      await onSave({ id: finding.id, status, severity, note })
-      setDraft({})
+      await onSave({ finding, status, severity, note })
+      if (actionsRef.current) setDraft({})
     } catch (err) {
-      setSaveError(errorText(err, '处置保存失败，请重试'))
+      // 抽屉关闭或换了记录，原表单已卸载，改用通知交代是哪条没存上。
+      if (actionsRef.current) setSaveError(errorText(err, '处置保存失败，请重试'))
+      else toast.error(`发现 #${finding.seq} 处置保存失败：${errorText(err, '请重试')}`)
     }
   }
 
@@ -382,7 +386,7 @@ function FindingContent({ finding, onSave, saving, detailError, onRetry }: Conte
       </div>
 
       {/* 底部操作栏 */}
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border bg-surface-2 px-5 py-3">
+      <div ref={actionsRef} className="flex flex-wrap items-center justify-end gap-2 border-t border-border bg-surface-2 px-5 py-3">
         {saveError && <InlineError className="mr-auto">{saveError}</InlineError>}
         <Dialog.Close asChild>
           <Button variant="secondary">取消</Button>

@@ -30,28 +30,31 @@ export function useFindingDetail(id: string) {
   })
 }
 
-export type Triage = { id: string; status: string; severity: string; note: string }
+export type Triage = { finding: FindingRow; status: string; severity: string; note: string }
 
 export function useSaveTriage() {
   const client = useQueryClient()
   const [savingIds, setSavingIds] = useState<string[]>([])
   const { mutateAsync } = useMutation({
-    mutationFn: ({ id, status, severity, note }: Triage) => updateFindingTriage(id, status, severity, note),
-    onSuccess: async (updated) => {
+    mutationFn: ({ finding, status, severity, note }: Triage) => updateFindingTriage(finding.id, status, severity, note),
+    onSuccess: async ({ status, severity, triage_note, triaged_at }, { finding }) => {
       // 列表行先打开时，旧详情请求可能还在路上，不能让它盖掉保存回执。
-      const queryKey = findingKeys.detail(updated.id)
+      const queryKey = findingKeys.detail(finding.id)
       await client.cancelQueries({ queryKey })
-      client.setQueryData<FindingRow>(queryKey, (prev) => ({ ...prev, ...updated }))
+      // PATCH 不含关联信息。只回写处置字段；详情尚未加载时，以提交时的列表行为底。
+      client.setQueryData<FindingRow>(queryKey, (prev) => ({
+        ...(prev ?? finding), status, severity, triage_note, triaged_at,
+      }))
       void client.invalidateQueries({ queryKey: ['findings'], predicate: (q) => q.queryKey[1] !== 'detail' })
     },
   })
   // 点击当次就锁住表单，不等异步的查询通知；切换条目后仍按各自的保存进度解锁。
   const save = async (payload: Triage) => {
-    setSavingIds((ids) => [...ids, payload.id])
+    setSavingIds((ids) => [...ids, payload.finding.id])
     try {
       return await mutateAsync(payload)
     } finally {
-      setSavingIds((ids) => ids.filter((id) => id !== payload.id))
+      setSavingIds((ids) => ids.filter((id) => id !== payload.finding.id))
     }
   }
   return { save, savingIds }

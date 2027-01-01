@@ -1,7 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
+import { toast } from '@/components/ui/toast'
 import { FindingDrawer } from './FindingDrawer'
 import type { FindingRow } from '@/api/types'
 
@@ -110,11 +111,36 @@ describe('FindingDrawer', () => {
     await user.click(saveBtn)
 
     expect(onSave).toHaveBeenCalledWith({
-      id: 'f-1',
+      finding,
       status: 'open',
       severity: 'high',
       note: '误报，已复核',
     })
+  })
+
+  it.each(['留在原记录', '关闭抽屉', '切换记录'])('保存期间%s，失败只提示一次且不影响其他记录', async (action) => {
+    const notify = vi.spyOn(toast, 'error').mockImplementation(() => {})
+    try {
+      let reject!: (err: Error) => void
+      const pending = new Promise<FindingRow>((_, fail) => { reject = fail })
+      const props = { open: true, finding: makeFinding({ seq: 17 }), onOpenChange: vi.fn(), onSave: () => pending }
+      const { rerender } = render(<FindingDrawer {...props} />)
+      fireEvent.change(screen.getByLabelText('备注'), { target: { value: '草稿' } })
+      fireEvent.click(screen.getByRole('button', { name: '保存处置' }))
+      if (action === '关闭抽屉') rerender(<FindingDrawer {...props} open={false} finding={null} />)
+      if (action === '切换记录') rerender(<FindingDrawer {...props} finding={makeFinding({ id: 'f-2', triage_note: '另一条' })} />)
+      await act(async () => { reject(new Error('网络中断')) })
+      if (action === '留在原记录') {
+        expect(screen.getByRole('alert')).toHaveTextContent('网络中断')
+        expect(notify).not.toHaveBeenCalled()
+      } else {
+        expect(notify).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/#17.*网络中断/))
+        expect(screen.queryByRole('alert')).toBeNull()
+        if (action === '切换记录') expect(screen.getByLabelText('备注')).toHaveValue('另一条')
+      }
+    } finally {
+      notify.mockRestore()
+    }
   })
 
   it('切换状态下拉后 dirty 变为 true', async () => {
