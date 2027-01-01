@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { FilterBar } from './FilterBar'
 import { SearchInput } from './SearchInput'
@@ -32,6 +33,36 @@ describe('FilterBar', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: '清空筛选' }))
     expect(onReset).toHaveBeenCalledTimes(1)
+  })
+
+  it('仅在内容溢出时让键盘先聚焦筛选栏，能放下后直接进入控件', async ({ onTestFinished }) => {
+    const user = userEvent.setup()
+    let resize!: () => void
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback }
+      observe() {}
+      disconnect() {}
+    })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    render(
+      <FilterBar canReset={false} onReset={() => {}}>
+        <input aria-label="搜索" />
+      </FilterBar>,
+    )
+    const bar = screen.getByRole('search', { name: '筛选' })
+    const input = screen.getByRole('textbox', { name: '搜索' })
+    Object.defineProperty(bar, 'clientHeight', { value: 56 })
+    Object.defineProperty(bar, 'scrollHeight', { value: 120, writable: true })
+    act(resize)
+    await user.tab()
+    expect(bar).toHaveFocus()
+    await user.tab()
+    expect(input).toHaveFocus()
+
+    Object.defineProperty(bar, 'scrollHeight', { value: 56 })
+    act(resize)
+    await user.tab({ shift: true })
+    expect(bar).not.toHaveFocus()
   })
 
   it('以 search 地标暴露给辅助技术', () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { SEARCH_DEBOUNCE_MS } from '@/hooks/useDebouncedSearch'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { CredentialsPage } from './CredentialsPage'
@@ -104,10 +105,17 @@ describe('CredentialsPage（列表形态）', () => {
     renderPage()
     await screen.findByText('b.com')
     const input = screen.getByRole('textbox', { name: '搜索凭证' })
-    fireEvent.change(input, { target: { value: 'guest' } })
-    await userEvent.click(screen.getByRole('button', { name: '清空筛选' }))
-    expect(input).toHaveValue('')
-    expect(mockedList).toHaveBeenCalledOnce()
+    vi.useFakeTimers()
+    try {
+      fireEvent.change(input, { target: { value: 'guest' } })
+      act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS - 1))
+      fireEvent.click(screen.getByRole('button', { name: '清空筛选' }))
+      act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS))
+      expect(input).toHaveValue('')
+      expect(mockedList).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('行内编辑角色：点击单元格变输入框，Enter 提交 PUT', async () => {

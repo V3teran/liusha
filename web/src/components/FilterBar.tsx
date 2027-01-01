@@ -1,4 +1,4 @@
-import { createContext, type ReactNode } from 'react'
+import { createContext, type ReactNode, useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -10,7 +10,7 @@ interface FilterBarProps {
   children: ReactNode
   /** 右侧附属区：分页器 / 计数等，靠右；与筛选控件放不进同一行时整块换到最后一行 */
   trailing?: ReactNode
-  /** 是否存在生效中的筛选（含搜索词），决定「清空筛选」是否出现 */
+  /** 是否有可清空的筛选（含未提交的搜索草稿） */
   canReset: boolean
   /** 清空栏内全部筛选条件（含搜索词） */
   onReset: () => void
@@ -20,7 +20,7 @@ interface FilterBarProps {
 }
 
 /**
- * 列表页筛选栏（全站唯一形态）：位于页头与内容滚动区之间、不随内容滚动。有筛选条件生效时
+ * 列表页筛选栏（全站唯一形态）：位于页头与内容滚动区之间、不随内容滚动。有筛选条件或搜索草稿时
  * 出现「清空筛选」——每个筛选栏都必须接上清空（canReset / onReset 必填），全站同一种退出方式。
  *
  * 布局：筛选控件与右侧附属区（分页器 / 计数）在同一个可换行的容器里，附属区靠右。全都放得下时
@@ -37,13 +37,29 @@ interface FilterBarProps {
  * 「共 16 条」只剩一个「条」字。栏内控件的宽度也只按这个容器切换，不写 sm: 一类视口断点。
  */
 export function FilterBar({ children, trailing, canReset, onReset, label = '筛选', className }: FilterBarProps) {
+  const barRef = useRef<HTMLDivElement>(null)
+  const controlsRef = useRef<HTMLDivElement>(null)
+  const [scrollable, setScrollable] = useState(false)
+  useEffect(() => {
+    const bar = barRef.current!
+    // 达到高度上限后，控件换行只改变内层高度；没有溢出时不多占一次 Tab。
+    const observer = new ResizeObserver(() => {
+      setScrollable(bar.scrollHeight > bar.clientHeight || bar.scrollWidth > bar.clientWidth)
+    })
+    observer.observe(bar)
+    observer.observe(controlsRef.current!)
+    return () => observer.disconnect()
+  }, [])
+
   return (
     <div
+      ref={barRef}
       role="search"
       aria-label={label}
+      tabIndex={scrollable ? 0 : undefined}
       className={cn('@container max-h-[clamp(3.5rem,100dvh-15rem,40dvh)] flex-shrink-0 overflow-y-auto border-b border-border-subtle bg-surface px-3 py-2 sm:px-6', className)}
     >
-      <div className="flex flex-wrap items-center gap-2 @max-xl:grid @max-xl:grid-cols-2 @max-xl:[&>*]:w-full">
+      <div ref={controlsRef} className="flex flex-wrap items-center gap-2 @max-xl:grid @max-xl:grid-cols-2 @max-xl:[&>*]:w-full">
         <InFilterBar.Provider value={true}>{children}</InFilterBar.Provider>
         {canReset && (
           <button

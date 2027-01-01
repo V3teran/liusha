@@ -15,6 +15,12 @@ function renderFilters(initialEntry: string) {
 }
 
 describe('useAuditFilters', () => {
+  it('只有搜索草稿时清空，不回第一页', () => {
+    const { result } = renderFilters('/audit?page=3')
+    act(() => result.current.resetFilters())
+    expect(result.current.page).toBe(3)
+  })
+
   // 清空必须清掉读写所用的同一个参数：清错了名字，搜索词继续生效、列表仍被过滤
   it('清空筛选同时清掉搜索词', () => {
     const { result } = renderFilters('/audit?search=login&action=task.create&page=2')

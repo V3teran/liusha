@@ -61,12 +61,14 @@ export function useAuditFilters(): AuditUrlState {
   }
 
   // 清空 = 筛选 + 搜索词一并复位，单次 setSearchParams 完成（函数式更新不排队）
-  const resetFilters = () =>
+  const resetFilters = () => {
+    if (!query && !Object.values(filters).some(Boolean)) return
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
       for (const key of ['search', 'action', 'start', 'end', 'page']) next.delete(key)
       return next
     })
+  }
 
   return { query, filters, page, size, setQuery, setFilters, setPage, setSize, resetFilters }
 }

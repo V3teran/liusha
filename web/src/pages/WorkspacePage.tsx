@@ -1,7 +1,6 @@
 import { SearchInput } from '@/components/SearchInput'
 import { PageHeader } from '@/components/PageHeader'
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useBlocker } from 'react-router-dom'
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronsDownUp, Download, FilePlus2, FolderPlus, RefreshCw, Trash2, X } from 'lucide-react'
 import {
@@ -14,6 +13,7 @@ import {
   putWorkspaceFile,
 } from '@/api/workspaces'
 import { hasAncestor, searchTree } from '@/features/workspace/searchTree'
+import { useGuardDraft } from '@/features/workspace/useGuardDraft'
 import { Button } from '@/components/ui/Button'
 import { controlClass } from '@/components/ui/control'
 import { cn } from '@/lib/utils'
@@ -27,32 +27,6 @@ import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { confirmAction, confirmDiscard } from '@/components/ui/confirm'
 import { toast } from '@/components/ui/toast'
-
-function useGuardDraft(dirty: boolean) {
-  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
-    dirty && currentLocation.pathname !== nextLocation.pathname,
-  )
-  useEffect(() => {
-    if (blocker.state !== 'blocked') return
-    let active = true
-    void confirmDiscard().then((discard) => {
-      if (!active) return
-      if (discard) blocker.proceed()
-      else blocker.reset()
-    })
-    return () => { active = false }
-  }, [blocker])
-
-  useEffect(() => {
-    if (!dirty) return
-    const beforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-      event.returnValue = true
-    }
-    window.addEventListener('beforeunload', beforeUnload)
-    return () => window.removeEventListener('beforeunload', beforeUnload)
-  }, [dirty])
-}
 
 // 文件树工具栏的方形图标按钮（28px 热区，图标居中）。
 const TOOL_ICON = 'w-7 px-0'
