@@ -360,3 +360,18 @@ func TestBuildPlanningPrompt_StaysWithinBudgetOnAGrownGraph(t *testing.T) {
 	}
 	t.Logf("摘要 %d 字节（预算 %d，上限 %d）", len(prompt), planningPromptBudget, runtime.MaxMessageBytes)
 }
+
+// 兜底截断自己也要落在字符边界上、且不超过预算：一整行没有换行可依、或预算小到放不下整条
+// 截断说明时，按字节切会留下半个字（合法输入也会中招）。
+func TestFitPrompt_LastResortTruncationStaysOnRuneBoundaries(t *testing.T) {
+	line := strings.Repeat("字", 100) // 300 字节的一整行，没有换行
+	for _, budget := range []int{0, 1, 2, 3, 21, 38, 39, 40, 41, 50, 64, 100} {
+		got := fitPrompt([]promptSection{{text: line}}, budget)
+		if !utf8.ValidString(got) {
+			t.Fatalf("预算 %d：结果不是合法 UTF-8: %q", budget, got)
+		}
+		if len(got) > budget {
+			t.Fatalf("预算 %d：结果 %d 字节", budget, len(got))
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -274,10 +275,15 @@ func outputWindow(config *ReActConfig) int {
 // windowToolOutput 把一条工具结果收进 window 字节：没超过就原样；超过了留开头与结尾各一半，
 // 中间换成 omittedMarker。窗口按整条结果计，连说明在内；两处截口都对齐 UTF-8 边界。
 //
+// 非法 UTF-8 字节序列先换成替换字符：结果必是合法 UTF-8 是这条窗口的硬保证，而切口对齐字符
+// 边界只在合法文本上才成立——命令输出与文件内容都可能带非法字节（夜间模糊测试的反例：输入一个
+// 0xFF 字节）。省略量按规整后的文本计。
+//
 // 留头尾而不只留尾：命令输出的开头是目标与参数、结尾是汇总与退出码，扫描类工具的结果按序排在
 // 中间；图面读取这类结构化结果的字段顺序从头排起——哪一头单独看都不完整。被省掉的中间不丢：
 // 超过窗口的命令输出由沙盒完整落盘，结果末尾写着文件路径（见 command_run）。
 func windowToolOutput(out string, window int) string {
+	out = strings.ToValidUTF8(out, "\uFFFD")
 	if window <= 0 || len(out) <= window {
 		return out
 	}
@@ -326,10 +332,14 @@ const stepOutputWindows = 4
 // fitStepOutputs 让这一步的工具结果进上下文：每条先过单条窗口，合计超过 stepOutputWindows 个
 // 窗口时均分——小结果原样保留，省下的额度分给大结果（各条至多一个均分额度）。返回与入参同序。
 func fitStepOutputs(outputs []string, window int) []string {
-	if window <= 0 {
-		return outputs
-	}
 	fitted := make([]string, len(outputs))
+	if window <= 0 {
+		// 不设窗口（只有测试才会这样）：仍然交出合法 UTF-8 的同序同长结果。
+		for i, out := range outputs {
+			fitted[i] = strings.ToValidUTF8(out, "\uFFFD")
+		}
+		return fitted
+	}
 	sizes := make([]int, len(outputs))
 	total := 0
 	for i, out := range outputs {

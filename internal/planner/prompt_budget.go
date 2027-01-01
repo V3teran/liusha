@@ -197,6 +197,7 @@ var tightenSteps = []tightenStep{
 // fitPrompt 把各段拼成摘要；超出 budget 字节时先折叠背景段更早的条目，再按档缩写，直到
 // 装得下。
 func fitPrompt(sections []promptSection, budget int) string {
+	sections = validSections(sections)
 	joined := concat(sections)
 	if len(joined) <= budget {
 		return joined
@@ -257,6 +258,18 @@ func fitPrompt(sections []promptSection, budget int) string {
 	// 不该走到这里：缩到最紧仍然装不下（条目多到光行首标记就超预算）时截断，好过让规划者
 	// 在发出去之前就失败。
 	return truncateToBudget(out, budget)
+}
+
+// validSections 返回各段文本都是合法 UTF-8 的副本：非法字节序列换成替换字符。摘要进上下文
+// 之前必须是合法文本——切口对齐字符边界只在合法文本上才成立（夜间模糊测试的反例：某一段里
+// 一个 0xE6 字节）。「装得下时原样返回」与「只收不涨」都以规整后的文本为准。
+func validSections(sections []promptSection) []promptSection {
+	valid := make([]promptSection, len(sections))
+	for i, s := range sections {
+		s.text = strings.ToValidUTF8(s.text, "\uFFFD")
+		valid[i] = s
+	}
+	return valid
 }
 
 // tighten 按一档缩写本段的行；已经短于上限的不动。
@@ -335,15 +348,30 @@ func trimmableGroups(parsed []*sectionLines) []*itemGroup {
 	return groups
 }
 
-// truncateToBudget 在最后一个完整的行上截断，并写明截断。
+// truncateToBudget 在最后一个完整的行上截断，并写明截断。预算小到放不下整条说明、或原文里
+// 没有换行可依时，按字节切会留下半个字——两处都退到字符边界上，结果不超过预算。
 func truncateToBudget(out string, budget int) string {
 	const notice = "- （摘要超出预算，已截断）\n"
 	if budget <= len(notice) {
-		return notice[:max(budget, 0)]
+		return headBytes(notice, budget)
 	}
 	limit := budget - len(notice)
 	if cut := strings.LastIndexByte(out[:limit], '\n'); cut >= 0 {
 		return out[:cut+1] + notice
 	}
-	return out[:limit] + "\n" + notice
+	return headBytes(out, limit-1) + "\n" + notice
+}
+
+// headBytes 取 s 的开头至多 n 字节，末尾落在字符边界上。
+func headBytes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if n >= len(s) {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
