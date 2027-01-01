@@ -1,8 +1,8 @@
 package main
 
-import "encoding/json"
+import "time"
 
-// ===== TSecBench 答题 API wire 结构（见 guide_1.md §5） =====
+// ===== TSecBench 答题 API wire 结构（见平台《TSecBench API 接入文档》§5）=====
 
 // challenge 是 GET /openapi/v1/challenges 的单题形状。
 type challenge struct {
@@ -34,10 +34,11 @@ type submitResp struct {
 	MatchedFlagIndex *int `json:"matched_flag_index"`
 }
 
-// closeResp 是 POST /challenges/close 的响应。
+// closeResp 是 POST /challenges/close 的响应。closed 用指针：响应体为空时「没关掉」与
+// 「没交回这个字段」要分得开。
 type closeResp struct {
 	UniqueCode string `json:"unique_code"`
-	Closed     bool   `json:"closed"`
+	Closed     *bool  `json:"closed"`
 }
 
 // vpnPrecheckResp 是 VPN 预检 GET http://10.0.100.58 的响应。
@@ -64,27 +65,27 @@ type taskStatusResp struct {
 	// completed，规划收敛与动作预算用尽是两种结局，评测记录要分得开。进行中为空。
 	Ending string `json:"ending"`
 	Paused bool   `json:"paused"`
+	// PendingApprovals 是等人批准的条数：大于 0 时任务停在人工审批上，没有人批就不会动。
+	PendingApprovals int `json:"pending_approvals"`
 }
 
-// graphResp 是 GET /api/tasks/:id/exploration/graph 的响应。
-type graphResp struct {
-	Nodes []graphNode `json:"nodes"`
+// findingClassFlag 是漏洞台账里 flag 类发现的类型取值（评估者坐实 flag 时填的类别）。
+const findingClassFlag = "flag"
+
+// findingRow 是 GET /api/findings 的一行（只取 flag 提取所需）。台账是坐实结果的交付物：
+// 一行一条坐实的主张，summary 是主张陈述原文。seq 是对外顺序号，单调递增。
+type findingRow struct {
+	Seq     int64  `json:"seq"`
+	Class   string `json:"class"`
+	Summary string `json:"summary"`
 }
 
-// graphNode 只取 flag 提取所需字段；result 的 content 含 statement（impact/suggestion 按场景
-// 选填，CTF 下省略），metadata.claim_class 标示坐实主张的类别（CTF flag 为 "flag"），
-// class_name 为后端按词表解析的展示名。
-type graphNode struct {
-	Kind      string          `json:"kind"` // objective/action/observation/result
-	Content   json.RawMessage `json:"content"`
-	Metadata  json.RawMessage `json:"metadata,omitempty"`
-	ClassName string          `json:"class_name,omitempty"`
-}
-
-// usageResp 是 GET /api/tasks/:id/usage 的部分字段（活性信号）。
-type usageResp struct {
-	LLMInvocationCount  int `json:"llm_calls"`
-	ToolInvocationCount int `json:"tool_calls"`
+// runInfo 是 GET /api/tasks/:id/run 里任务当前存活的一轮 run。heartbeat_at 是持有它的进程
+// 最近一次续约的存活心跳——liusha 的运行恢复器就凭它判定这轮还在不在被推进。
+type runInfo struct {
+	ID          string    `json:"id"`
+	Status      string    `json:"status"` // pending/running
+	HeartbeatAt time.Time `json:"heartbeat_at"`
 }
 
 // ===== liusha 模型接入 API wire 结构（托管模式自举用）=====

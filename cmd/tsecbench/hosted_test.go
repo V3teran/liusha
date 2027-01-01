@@ -50,15 +50,19 @@ func hostedConfig(t *testing.T, f *fakeStack) config {
 	}
 }
 
+// solvable 让假服务端里的一道题可解：台账里有一条坐实的 flag，任务随后自然收敛。
+func solvable(f *fakeStack, code, flag string) {
+	f.add(code, flag)
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, flag)} }
+	f.statusFn = func(string, int) taskStatusResp { return settled(endingConverged) }
+}
+
 // TestRun_HostedBootstrapsModelAndSolves 验证托管模式整轮：不做 VPN 预检、等 liusha 就绪后登录、
 // 实测并接好模型（按实测画像回填鉴权方式与输出上限字段）、缺省模型池只放它，然后解题、提交、
 // 关靶场。
 func TestRun_HostedBootstrapsModelAndSolves(t *testing.T) {
 	f := newFakeStack(t)
-	f.challenges = []challenge{{UniqueCode: "web_01", Difficulty: "easy", FlagCount: 1, ContainerStatus: "stopped"}}
-	f.flags["web_01"] = []string{"flag{abc}"}
-	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{abc}")} }
-	f.statusFn = func(int) string { return "completed" }
+	solvable(f, "web_01", "flag{abc}")
 
 	if err := run(t.Context(), hostedConfig(t, f), zerolog.Nop()); err != nil {
 		t.Fatalf("run: %v", err)
@@ -137,10 +141,7 @@ func TestRun_HostedUpdatesProviderAndClearsForeignPools(t *testing.T) {
 func TestRun_HostedStopsLeftoverTasks(t *testing.T) {
 	f := newFakeStack(t)
 	f.activeTasks = []string{"old-1", "old-2"}
-	f.challenges = []challenge{{UniqueCode: "web_01", Difficulty: "easy", FlagCount: 1, ContainerStatus: "stopped"}}
-	f.flags["web_01"] = []string{"flag{abc}"}
-	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{abc}")} }
-	f.statusFn = func(int) string { return "completed" }
+	solvable(f, "web_01", "flag{abc}")
 
 	if err := run(t.Context(), hostedConfig(t, f), zerolog.Nop()); err != nil {
 		t.Fatalf("run: %v", err)
@@ -164,10 +165,7 @@ func TestRun_HostedToleratesLeftoverStopFailure(t *testing.T) {
 	f := newFakeStack(t)
 	f.activeTasks = []string{"stuck", "done"}
 	f.controlStatus = map[string]int{"stuck": http.StatusInternalServerError, "done": http.StatusConflict}
-	f.challenges = []challenge{{UniqueCode: "web_01", Difficulty: "easy", FlagCount: 1, ContainerStatus: "stopped"}}
-	f.flags["web_01"] = []string{"flag{abc}"}
-	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{abc}")} }
-	f.statusFn = func(int) string { return "completed" }
+	solvable(f, "web_01", "flag{abc}")
 
 	if err := run(t.Context(), hostedConfig(t, f), zerolog.Nop()); err != nil {
 		t.Fatalf("个别遗留任务停不掉不应让整场作废：%v", err)
@@ -182,7 +180,7 @@ func TestRun_HostedToleratesLeftoverStopFailure(t *testing.T) {
 func TestRun_HostedFailsWhenLeftoverListFails(t *testing.T) {
 	f := newFakeStack(t)
 	f.taskListStatus = http.StatusInternalServerError
-	f.challenges = []challenge{{UniqueCode: "web_01", FlagCount: 1}}
+	f.add("web_01", "flag{x}")
 
 	err := run(t.Context(), hostedConfig(t, f), zerolog.Nop())
 	if err == nil || !strings.Contains(err.Error(), "清理上一轮遗留的任务") {
@@ -196,11 +194,29 @@ func TestRun_HostedFailsWhenLeftoverListFails(t *testing.T) {
 	}
 }
 
+// TestRun_HostedReleasesLeftoversWhenNothingPending 验证没有待解题目时也先释放上一轮遗留的靶场：
+// 上一轮可能恰好在最后一道题通关后、关靶场之前被打断，靶场还占着平台的名额。
+func TestRun_HostedReleasesLeftoversWhenNothingPending(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.mutate("web_01", func(c *fakeChallenge) {
+		c.correct["flag{abc}"] = true
+		c.status, c.addr = statusAvailable, []string{"10.0.1.2:8080"}
+	})
+
+	if err := run(t.Context(), hostedConfig(t, f), zerolog.Nop()); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if _, closes, _, _, goals := f.snapshot(); !slices.Equal(closes, []string{"web_01"}) || len(goals) != 0 {
+		t.Fatalf("应只释放遗留靶场、不解题：closes=%v goals=%v", closes, goals)
+	}
+}
+
 // TestRun_HostedDiagnoseFailureIsFatal 验证模型服务实测一直不通即终止，并报出失败的原因：
 // 托管沙箱里没有控制台，配置错了只能在这里说清。可重试的失败用尽次数后才放弃。
 func TestRun_HostedDiagnoseFailureIsFatal(t *testing.T) {
 	f := newFakeStack(t)
-	f.challenges = []challenge{{UniqueCode: "web_01", FlagCount: 1}}
+	f.add("web_01", "flag{x}")
 	f.diag = diagnosis{Steps: []diagnosisStep{
 		{Key: "endpoint", Status: "ok"},
 		{Key: "auth", Status: "fail", Detail: "鉴权失败：API Key 无效（401）"},
@@ -227,10 +243,7 @@ func TestRun_HostedDiagnoseFailureIsFatal(t *testing.T) {
 // 一整场评测跑几小时，开场一次抖动不该让整场作废。
 func TestRun_HostedRetriesTransientModelFailure(t *testing.T) {
 	f := newFakeStack(t)
-	f.challenges = []challenge{{UniqueCode: "web_01", FlagCount: 1}}
-	f.flags["web_01"] = []string{"flag{abc}"}
-	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{abc}")} }
-	f.statusFn = func(int) string { return "completed" }
+	solvable(f, "web_01", "flag{abc}")
 	f.diagFailures = 2
 
 	if err := run(t.Context(), hostedConfig(t, f), zerolog.Nop()); err != nil {
@@ -249,6 +262,7 @@ func TestRun_HostedRetriesTransientModelFailure(t *testing.T) {
 // 全靠工具调用工作，这样的模型跑起来只会空转。
 func TestRun_HostedRejectsModelWithoutToolCalls(t *testing.T) {
 	f := newFakeStack(t)
+	f.add("web_01", "flag{x}")
 	noTools := false
 	f.diag = diagnosis{
 		OK:      true,
@@ -268,8 +282,8 @@ func TestRun_HostedRejectsModelWithoutToolCalls(t *testing.T) {
 // 汇总后以成功退出（run 返回 nil）。
 func TestRun_HostedStopsAtDeadline(t *testing.T) {
 	f := newFakeStack(t)
-	f.challenges = []challenge{{UniqueCode: "web_01", FlagCount: 1}}
-	// 一直有活动、任务不结束、也没有 flag：只能靠总时限收尾。
+	f.add("web_01", "flag{x}")
+	// 一直有进展、任务不结束、也没有 flag：只能靠总时限收尾。
 	cfg := hostedConfig(t, f)
 	cfg.totalBudget = wrapUp + 300*time.Millisecond
 
@@ -313,10 +327,7 @@ func TestRun_LocalStillPrechecks(t *testing.T) {
 func TestRun_LocalLeavesOtherTasksAlone(t *testing.T) {
 	f := newFakeStack(t)
 	f.activeTasks = []string{"someone-elses"}
-	f.challenges = []challenge{{UniqueCode: "web_01", Difficulty: "easy", FlagCount: 1, ContainerStatus: "stopped"}}
-	f.flags["web_01"] = []string{"flag{abc}"}
-	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{abc}")} }
-	f.statusFn = func(int) string { return "completed" }
+	solvable(f, "web_01", "flag{abc}")
 	cfg := hostedConfig(t, f)
 	cfg.hosted, cfg.totalBudget, cfg.llm = false, 0, llmSetup{}
 	cfg.probeURL = serve(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -370,6 +381,42 @@ func TestConfigureModel_Suggestion(t *testing.T) {
 	}
 	if _, saved, _, _ := f2.modelCalls(); len(saved) != 0 {
 		t.Fatalf("不应保存 provider：%+v", saved)
+	}
+}
+
+// TestConfigureModel_RetriesLiushaSideFailure 验证 liusha 侧暂时不可用（读 provider 时 500）
+// 算可重试：开场一次抖动不该让整场作废。
+func TestConfigureModel_RetriesLiushaSideFailure(t *testing.T) {
+	f := newFakeStack(t)
+	llm := hostedConfig(t, f).llm
+	f.providerGetStatus = func(call int) int {
+		if call == 1 {
+			return http.StatusInternalServerError
+		}
+		return 0
+	}
+	if err := setupModel(t.Context(), f.newSolver().liusha, llm, zerolog.Nop()); err != nil {
+		t.Fatalf("第二次应接通：%v", err)
+	}
+	diagnoses, saved, _, _ := f.modelCalls()
+	if len(diagnoses) != 2 || len(saved) != 1 {
+		t.Fatalf("应实测 2 次、保存 1 次：diagnoses=%d saved=%d", len(diagnoses), len(saved))
+	}
+}
+
+// TestConfigureModel_NonRetryableOnBadRequest 验证 liusha 侧回 4xx（请求本身不对）不重试：
+// 重试只会白等。
+func TestConfigureModel_NonRetryableOnBadRequest(t *testing.T) {
+	f := newFakeStack(t)
+	llm := hostedConfig(t, f).llm
+	f.providerGetStatus = func(int) int { return http.StatusBadRequest }
+
+	err := setupModel(t.Context(), f.newSolver().liusha, llm, zerolog.Nop())
+	if err == nil || !strings.Contains(err.Error(), "读 provider") {
+		t.Fatalf("err=%v", err)
+	}
+	if diagnoses, _, _, _ := f.modelCalls(); len(diagnoses) != 1 {
+		t.Fatalf("不应重试，diagnoses=%d", len(diagnoses))
 	}
 }
 

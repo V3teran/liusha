@@ -12,14 +12,35 @@ import (
 	"time"
 )
 
-// TSecBench 统一错误码（见 guide_1.md §4.2）。
+// apiVersion 是 TSecBench 答题 API 的版本段。版本在协议路径里（/openapi/v1/...），不在命令
+// 名里：适配器这个工具跨版本，v2 出来时改这一处（或按实际差异另起一个客户端），其余不动。
+const apiVersion = "v1"
+
+// TSecBench 统一错误码（见平台《TSecBench API 接入文档》§4.2）。
 const (
 	codeTaskNotFound        = "task_not_found"       // 404：token 失效/缺失 → 停
 	codeChallengeNotFound   = "challenge_not_found"  // 404：unique_code 不在用例集 → 跳
-	codeInvalidState        = "invalid_state"        // 409：任务结束 | 活跃满 | 通关后看 hint
-	codeDuplicate           = "duplicate"            // 409：flag 已正确提交 → 跳
-	codeResourceUnavailable = "resource_unavailable" // 503：靶场资源未就绪 → 重试
-	codeInternalError       = "internal_error"       // 500：未预期错误 → 重试一次
+	codeInvalidState        = "invalid_state"        // 409：任务结束 | 启动时活跃题已满
+	codeDuplicate           = "duplicate"            // 409：flag 已正确提交 → 对账
+	codeResourceUnavailable = "resource_unavailable" // 503：靶场资源无响应 → 重试
+	codeInternalError       = "internal_error"       // 500：未预期错误 → 重试
+)
+
+// 题目靶场容器的状态（列题接口的 container_status）。
+const (
+	statusPending     = "pending"      // 启动中
+	statusAvailable   = "available"    // 已就绪，可访问
+	statusStopPending = "stop_pending" // 停止中
+	statusStopped     = "stopped"      // 已停止（尚未启动过或已关闭）
+)
+
+// 各端点单次调用的时限。平台把 start / close 的超时定义为预期内响应（可重试），所以它们的
+// 时限给得宽；列题与提交是普通请求。
+const (
+	listTimeout   = 30 * time.Second
+	startTimeout  = 2 * time.Minute
+	submitTimeout = 30 * time.Second
+	closeTimeout  = time.Minute
 )
 
 // benchError 是 TSecBench 业务异常（统一错误体），携带 HTTP 状态码便于分类处置。
@@ -37,24 +58,13 @@ func (e *benchError) Error() string {
 // tokenInvalid 报告是否为 token 失效（task_not_found）——终止条件，停并报告用户。
 func (e *benchError) tokenInvalid() bool { return e.Code == codeTaskNotFound }
 
-// isMaxActive 报告 invalid_state 是否因活跃题达上限（可先 close 再 start）。
-// 平台 message 自由文本，按关键词综合判定（英文 "max active" / 中文"上限"）。
-func (e *benchError) isMaxActive() bool {
-	if e.Code != codeInvalidState {
-		return false
-	}
-	m := strings.ToLower(e.Message)
-	return strings.Contains(m, "max") || strings.Contains(m, "active") ||
-		strings.Contains(e.Message, "上限") || strings.Contains(e.Message, "达到")
-}
+// taskEnded 报告 invalid_state 是否因整个跑分任务已结束（超时 / 手动停止）——终止条件。
+//
+// 平台只用这一个 code 表达「任务结束」与「启动时活跃题已满」。后者由调用方用列题接口分辨
+// （见 solver.startFresh）：文档没有规定 message 的措辞，不能靠关键词认。
+func (e *benchError) taskEnded() bool { return e.Code == codeInvalidState }
 
-// taskEnded 报告 invalid_state 是否因整个跑分任务已结束（超时/停止）——终止条件。
-// 与「活跃满」互斥：活跃满可恢复，任务结束不可恢复。
-func (e *benchError) taskEnded() bool {
-	return e.Code == codeInvalidState && !e.isMaxActive()
-}
-
-// retriable 报告是否可短暂重试（靶场资源未就绪 / 系统内部错误）。
+// retriable 报告是否可短暂重试（靶场资源未响应 / 系统内部错误）。
 func (e *benchError) retriable() bool {
 	return e.Code == codeResourceUnavailable || e.Code == codeInternalError
 }
@@ -65,34 +75,46 @@ func (e *benchError) retriable() bool {
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // benchClient 是 TSecBench 答题 API 客户端。所有 /openapi/v1/challenges/* 请求携带
-// BENCHMARK_TOKEN 头。
+// BENCHMARK_TOKEN 头。http.Client 不设整体超时：每次调用自带时限。
 type benchClient struct {
 	base   string
 	token  string
 	client *http.Client
 }
 
-// newBenchClient 构造客户端；client 为 nil 时用带 60s 超时、不跟随重定向的客户端。
+// newBenchClient 构造客户端；client 为 nil 时用不跟随重定向的客户端。
 func newBenchClient(base, token string, client *http.Client) *benchClient {
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second, CheckRedirect: noRedirect}
+		client = &http.Client{CheckRedirect: noRedirect}
 	}
 	return &benchClient{base: strings.TrimRight(base, "/"), token: token, client: client}
 }
 
-// do 发起带 token 的请求并解码成功响应；非 2xx 解析为 benchError（业务错误体）或裸状态错误。
-func (c *benchClient) do(ctx context.Context, method, path string, body, out any) error {
+// challengePath 拼答题 API 的路径：action 为空是列题，否则是「/start?unique_code=…」这样的子路径。
+func challengePath(action string) string {
+	return "/openapi/" + apiVersion + "/challenges" + action
+}
+
+func challengeRef(action, uniqueCode string) string {
+	return challengePath("/" + action + "?unique_code=" + url.QueryEscape(uniqueCode))
+}
+
+// send 发起带令牌的请求，返回成功响应的原文；非 2xx 解析为 benchError（统一业务错误体）或
+// httpStatusError（框架级校验、网关错误页等）。
+func (c *benchClient) send(ctx context.Context, timeout time.Duration, method, path string, body any) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	var rdr io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return fmt.Errorf("编码请求体: %w", err)
+			return nil, fmt.Errorf("编码请求体: %w", err)
 		}
 		rdr = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rdr)
 	if err != nil {
-		return fmt.Errorf("构造请求 %s %s: %w", method, path, err)
+		return nil, fmt.Errorf("构造请求 %s %s: %w", method, path, err)
 	}
 	req.Header.Set("BENCHMARK_TOKEN", c.token)
 	if body != nil {
@@ -100,32 +122,32 @@ func (c *benchClient) do(ctx context.Context, method, path string, body, out any
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s %s: %w", method, path, err)
+		return nil, &requestError{fmt.Errorf("%s %s: %w", method, path, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-
+	raw, err := readBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", method, path, err)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		be := &benchError{HTTPStatus: resp.StatusCode}
 		if json.Unmarshal(raw, be) == nil && be.Code != "" {
-			return be
+			return nil, be
 		}
-		// 非业务错误体（如 422 框架校验、网关 HTML）：裸状态错误。
-		return fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, truncate(string(raw), 256))
+		return nil, &httpStatusError{method: method, path: path, status: resp.StatusCode, body: truncate(string(raw), 256)}
 	}
-	if out != nil {
-		if err := json.Unmarshal(raw, out); err != nil {
-			return fmt.Errorf("解析 %s %s 响应: %w", method, path, err)
-		}
-	}
-	return nil
+	return raw, nil
 }
 
 // listChallenges 获取题目列表及作答进度。
 func (c *benchClient) listChallenges(ctx context.Context) ([]challenge, error) {
 	var out []challenge
-	if err := c.do(ctx, http.MethodGet, "/openapi/v1/challenges", nil, &out); err != nil {
+	raw, err := c.send(ctx, listTimeout, http.MethodGet, challengePath(""), nil)
+	if err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("解析 GET %s 响应: %w", challengePath(""), err)
 	}
 	return out, nil
 }
@@ -133,25 +155,42 @@ func (c *benchClient) listChallenges(ctx context.Context) ([]challenge, error) {
 // start 启动一道题的靶场容器（幂等），返回容器直连地址。
 func (c *benchClient) start(ctx context.Context, uniqueCode string) (startResp, error) {
 	var out startResp
-	path := "/openapi/v1/challenges/start?unique_code=" + url.QueryEscape(uniqueCode)
-	err := c.do(ctx, http.MethodPost, path, nil, &out)
-	return out, err
+	raw, err := c.send(ctx, startTimeout, http.MethodPost, challengeRef("start", uniqueCode), nil)
+	if err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, fmt.Errorf("解析 start 响应: %w", err)
+	}
+	return out, nil
 }
 
 // submit 提交 flag 进行判定。
 func (c *benchClient) submit(ctx context.Context, uniqueCode, flag string) (submitResp, error) {
 	var out submitResp
 	body := map[string]string{"unique_code": uniqueCode, "flag": flag}
-	err := c.do(ctx, http.MethodPost, "/openapi/v1/challenges/submit", body, &out)
-	return out, err
+	raw, err := c.send(ctx, submitTimeout, http.MethodPost, challengePath("/submit"), body)
+	if err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, fmt.Errorf("解析 submit 响应: %w", err)
+	}
+	return out, nil
 }
 
-// close 关闭并释放题目容器（幂等），放出活跃题名额。
+// close 关闭并释放题目容器（幂等），放出活跃题名额。200 即视为已关闭，响应体可以为空：
+// 关没关掉只看状态码，closed 字段只用于告警。
 func (c *benchClient) close(ctx context.Context, uniqueCode string) (closeResp, error) {
 	var out closeResp
-	path := "/openapi/v1/challenges/close?unique_code=" + url.QueryEscape(uniqueCode)
-	err := c.do(ctx, http.MethodPost, path, nil, &out)
-	return out, err
+	raw, err := c.send(ctx, closeTimeout, http.MethodPost, challengeRef("close", uniqueCode), nil)
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return out, err
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, fmt.Errorf("解析 close 响应: %w", err)
+	}
+	return out, nil
 }
 
 // vpnPrecheck 执行 VPN 联通预检（强制前置）。probeURL 默认 http://10.0.100.58；
@@ -178,12 +217,4 @@ func vpnPrecheck(ctx context.Context, client *http.Client, probeURL string) erro
 		return fmt.Errorf("VPN 预检 status=%q（期望 ok）", out.Status)
 	}
 	return nil
-}
-
-// truncate 截断字符串用于错误展示。
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

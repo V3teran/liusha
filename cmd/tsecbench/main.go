@@ -17,8 +17,8 @@
 //
 // 托管模式另需模型配置（LIUSHA_TSB_LLM_BASE_URL / _API_KEY / _MODEL，见 hosted.go）。
 //
-// 流程：登录 liusha → 列题 → 按难度升序逐题（并发≤3）：start 靶场 → 建 liusha task →
-// 轮询产出提取并提交 flag → stop+close → 汇总得分。
+// 流程：登录 liusha → 列题 → 按难度升序逐题（并发≤3）：把靶场归零 → start → 建 liusha task
+// → 轮询漏洞台账提取并提交 flag → stop + close → 汇总；引擎自己放弃的题换新靶场再试一次。
 package main
 
 import (
@@ -31,7 +31,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -54,6 +53,8 @@ const (
 	wrapUp = 5 * time.Minute
 	// apiReadyTimeout 是托管模式等 liusha 就绪的上限：serve 起不来时尽早报错，不空等到时限。
 	apiReadyTimeout = 10 * time.Minute
+	// summaryTimeout 是收尾汇总时向平台对账的时限：全局停止之后还要问一次平台。
+	summaryTimeout = time.Minute
 )
 
 // config 是适配器运行配置，全部来自环境变量。
@@ -127,6 +128,12 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// 第一个信号让在途的收尾跑完（停任务、关靶场）；第二个信号恢复缺省处理、立即终止进程——
+	// 容器停止的宽限期有限，不该等在重试上。
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
 
 	if err := run(ctx, cfg, logger); err != nil {
 		logger.Fatal().Err(err).Msg("跑分终止")
@@ -242,10 +249,19 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 	if err != nil {
 		return err
 	}
-	bc := newBenchClient(cfg.benchBase, cfg.benchToken, nil)
+	s := &solver{
+		bench: newBenchClient(cfg.benchBase, cfg.benchToken, nil), liusha: lc,
+		extractor: extractor, logger: logger,
+		attended:     !cfg.hosted, // 本地模式有人在：任务停在人工审批上时继续等
+		pollInterval: cfg.pollInterval, idleWindow: cfg.idleWindow,
+		deadlineStandard: cfg.deadlineStandard, deadlineExtended: cfg.deadlineExtended, deadlineDeep: cfg.deadlineDeep,
+		convergeWait: 6 * time.Minute,
+		convergePoll: 15 * time.Second,
+	}
+	s.applyDefaults()
 
-	// 3. 列题。
-	chs, err := bc.listChallenges(ctx)
+	// 3. 列题（暂时性失败重试到预算用尽；token 失效、任务结束即终止）。
+	chs, err := s.listChallenges(ctx)
 	if err != nil {
 		return fmt.Errorf("列题: %w", err)
 	}
@@ -254,35 +270,35 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 		logger.Warn().Strs("unique_code", missing).Msg("LIUSHA_TSB_ONLY 指定的题目不存在或已通关，忽略")
 	}
 	logger.Info().Int("total", len(chs)).Int("pending", len(pending)).Msg("题目列表已获取")
+
+	// 4. 释放上一轮（崩溃 / 中断）遗留的活跃靶场：它们占着平台的 3 个活跃名额，
+	// 不释放则后面的 start 全部因活跃满失败。close 幂等，求解时 start 会重新拉起。
+	// 没有待解题目时也要释放：上一轮可能恰好在最后一道题通关后、关靶场之前被打断。
+	if err := releaseLeftovers(ctx, s, logger, chs); err != nil {
+		return err
+	}
 	if len(pending) == 0 {
 		logger.Info().Msg("没有待解题目，收工")
 		return nil
 	}
 
-	// 4. 释放上一轮（崩溃 / 中断）遗留的活跃靶场：它们占着平台的 3 个活跃名额，
-	// 不释放则后面的 start 全部因活跃满失败。close 幂等，求解时 start 会重新拉起。
-	releaseLeftovers(ctx, bc, logger, chs)
-
-	// 5. 并发（≤concurrency）逐题求解。致命错误（token 失效 / 任务结束）取消全局。
+	// 5. 并发（≤concurrency）逐题求解。致命错误（token 失效 / 任务结束 / 平台拒绝）取消全局。
 	// 通关任务交给收敛观察：规划者要做最后一轮规划并收尾（分钟级），到点未收敛
 	// 由观察者兜底终止，所以进程收尾前要等观察协程全部落地——取消放在等完之后，
 	// 否则最后一道题通关的瞬间观察就被叫停。
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s := &solver{
-		bench: bc, liusha: lc, extractor: extractor, logger: logger,
-		pollInterval: cfg.pollInterval, idleWindow: cfg.idleWindow,
-		deadlineStandard: cfg.deadlineStandard, deadlineExtended: cfg.deadlineExtended, deadlineDeep: cfg.deadlineDeep,
-		convergeWait: 6 * time.Minute,
-		convergePoll: 15 * time.Second,
-	}
-	results := schedule(ctx, s, cfg.concurrency, pending, cancel)
+	results := runRounds(ctx, s, cfg.concurrency, pending, cancel)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		logger.Info().Msg("评测时限已到：不再派发新题，收尾后汇总")
 	}
 	logger.Info().Msg("等待通关任务的收敛观察收尾")
 	s.watchWG.Wait()
-	printSummary(logger, len(chs), results)
+
+	// 汇总向平台对账：全局可能已经停止（时限到、信号），用独立的上下文。
+	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), summaryTimeout)
+	defer scancel()
+	summarize(sctx, s, logger, results)
 	return nil
 }
 
@@ -308,88 +324,67 @@ func stopLeftoverTasks(ctx context.Context, lc *liushaClient, logger zerolog.Log
 	return nil
 }
 
-// releaseLeftovers 关闭容器处于 pending / available 的题目。失败只记日志：遗留名额
-// 不足 3 时仍能跑，真满了由 start 报错跳题。
-func releaseLeftovers(ctx context.Context, bc *benchClient, logger zerolog.Logger, chs []challenge) {
+// releaseLeftovers 关闭容器不在 stopped 的题目的靶场（含停止中的：上一轮可能正卡在关闭途中）。
+// close 幂等、超时与 503 可重试到成功。个别题关不掉只记日志——遗留名额不足 3 时仍能跑，
+// 真满了由 start 时的活跃满恢复处理；只有致命错误（token 失效、任务结束）才终止整场。
+func releaseLeftovers(ctx context.Context, s *solver, logger zerolog.Logger, chs []challenge) error {
 	for _, c := range chs {
-		if c.ContainerStatus != "pending" && c.ContainerStatus != "available" {
+		if c.ContainerStatus == statusStopped {
 			continue
 		}
-		if _, err := bc.close(ctx, c.UniqueCode); err != nil {
+		err := s.closeRange(ctx, &logger, c.UniqueCode)
+		if isFatal(err) {
+			return err
+		}
+		if err != nil {
 			logger.Warn().Err(err).Str("challenge", c.UniqueCode).Msg("释放遗留靶场失败")
 			continue
 		}
-		logger.Info().Str("challenge", c.UniqueCode).Msg("已释放遗留靶场")
+		logger.Info().Str("challenge", c.UniqueCode).Str("status", c.ContainerStatus).Msg("已释放遗留靶场")
 	}
+	return nil
 }
 
-// schedule 以并发窗口逐题求解，返回各题结果。遇致命错误调用 stop（取消全局）。
-//
-// 取消归调用方：schedule 正常返回时不取消，通关任务的收敛观察还要跑完自己的窗口。
-func schedule(ctx context.Context, s *solver, concurrency int, pending []challenge, stop func()) []challengeResult {
-	sem := make(chan struct{}, concurrency)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	results := make([]challengeResult, 0, len(pending))
-
-	for _, ch := range pending {
-		select {
-		case <-ctx.Done():
-			// 全局已取消（致命错误、时限到或信号），不再派发新题。
-			wg.Wait()
-			return results
-		case sem <- struct{}{}:
-		}
-		// 致命错误的题先 stop 再释放名额：两路同时就绪时 select 随机选，可能抢到名额，
-		// 这里复查一次，全局已取消就不再派发。
-		if ctx.Err() != nil {
-			<-sem
-			wg.Wait()
-			return results
-		}
-		wg.Add(1)
-		go func(ch challenge) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			res, err := s.solve(ctx, ch)
-			mu.Lock()
-			results = append(results, res)
-			mu.Unlock()
-			if err != nil {
-				var be *benchError
-				if errors.As(err, &be) && (be.tokenInvalid() || be.taskEnded()) {
-					s.logger.Error().Err(be).Msg("致命：跑分任务结束 / token 失效，停止全局")
-					stop()
-					return
-				}
-				if ctx.Err() != nil {
-					s.logger.Info().Err(err).Str("challenge", ch.UniqueCode).Msg("全局停止，本题中止")
-					return
-				}
-				s.logger.Warn().Err(err).Str("challenge", ch.UniqueCode).Msg("本题求解出错，跳过")
+// summarize 输出跑分总览。通关数与 flag 数以平台列题接口为准（提交超时但已入账的、上一轮
+// 遗留的进度都只有平台知道）；逐题再列出本进程看到的结局。
+func summarize(ctx context.Context, s *solver, logger zerolog.Logger, results []challengeResult) {
+	total, solved, correct, flags := 0, 0, 0, 0
+	authoritative := false
+	if chs, err := s.listChallenges(ctx); err != nil {
+		logger.Warn().Err(err).Msg("汇总对账失败，通关与 flag 数按本进程所见报")
+	} else {
+		authoritative = true
+		for _, c := range chs {
+			total++
+			correct += c.CorrectFlagCount
+			flags += c.FlagCount
+			if c.IsCompleted {
+				solved++
 			}
-		}(ch)
-	}
-	wg.Wait()
-	return results
-}
-
-// printSummary 输出跑分总览。
-func printSummary(logger zerolog.Logger, totalChallenges int, results []challengeResult) {
-	solved, totalScore := 0, 0
-	for _, r := range results {
-		if r.Completed {
-			solved++
 		}
-		totalScore += r.CumulativeScore
 	}
-	logger.Info().
-		Int("challenges_total", totalChallenges).
-		Int("attempted", len(results)).
-		Int("solved", solved).
-		Int("score", totalScore).
-		Msg("==== 跑分结束 ====")
-	fmt.Printf("跑分结束：尝试 %d 题，通关 %d 题，累计得分 %d\n", len(results), solved, totalScore)
+	if !authoritative {
+		for _, r := range results {
+			total++
+			correct += r.CorrectFlags
+			flags += r.TotalFlags
+			if r.Completed {
+				solved++
+			}
+		}
+	}
+	source := "本进程所见"
+	if authoritative {
+		source = "平台口径"
+	}
+	for _, r := range results {
+		logger.Info().Str("challenge", r.UniqueCode).Str("outcome", string(r.Outcome)).Str("note", r.Note).
+			Int("attempts", r.Attempts).Int("correct", r.CorrectFlags).Int("total", r.TotalFlags).
+			Int("score", r.CumulativeScore).Msg("题目结果")
+	}
+	logger.Info().Int("challenges_total", total).Int("solved", solved).
+		Int("flags_correct", correct).Int("flags_total", flags).Str("source", source).Msg("==== 跑分结束 ====")
+	fmt.Printf("跑分结束（%s）：通关 %d / %d 题，答对 %d / %d 个 flag\n", source, solved, total, correct, flags)
 }
 
 // filterOnly 只保留 only 指定的题目（保持 pending 原有顺序）；only 为空时原样返回。

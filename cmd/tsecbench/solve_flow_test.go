@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,46 +14,40 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// res 构造坐实 flag 的 result 节点（CTF 新方案形态：正文仅 statement，metadata 标 claim_class=flag）。
-func res(text string) graphNode {
-	b, _ := json.Marshal(map[string]string{"statement": text})
-	return graphNode{
-		Kind:      "result",
-		Content:   b,
-		Metadata:  json.RawMessage(`{"claim_class":"flag"}`),
-		ClassName: "Flag",
-	}
+// one 构造一道题的题面（只带调度要用的编号与 flag 数）。
+func one(code string, flagCount int) challenge {
+	return challenge{UniqueCode: code, FlagCount: flagCount}
 }
 
-// obs 构造未坐实的观察节点（诱饵、待验证假设都在这层，不应被提取）。
-func obs(text string) graphNode {
-	b, _ := json.Marshal(map[string]string{"output": text})
-	return graphNode{Kind: "observation", Content: b}
+// settled 交回一个已自然收敛的任务状态。
+func settled(ending string) taskStatusResp {
+	return taskStatusResp{Status: "completed", Ending: ending}
 }
 
-// TestSolve_FlagFromResultCompletesAndCleansUp 验证主路径：坐实 result 正文里的 flag 被提交、
-// 本题通关，且收尾时终止 liusha 任务并 close 靶场释放名额。
-func TestSolve_FlagFromResultCompletesAndCleansUp(t *testing.T) {
+// TestSolve_FlagFromLedgerCompletesAndCleansUp 验证主路径：漏洞台账里坐实的 flag 被提交、本题
+// 通关，且收尾时 close 靶场释放名额；已自然收敛的任务不被终止。
+func TestSolve_FlagFromLedgerCompletesAndCleansUp(t *testing.T) {
 	f := newFakeStack(t)
-	f.flags["web_01"] = []string{"flag{abc}"}
-	f.nodesFn = func(int) []graphNode {
-		return []graphNode{res("捕获 flag：flag{abc}")}
-	}
+	f.add("web_01", "flag{abc}")
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "捕获 flag：flag{abc}")} }
 	// 任务已自然收敛：通关后不应再终止 liusha 任务（经验沉淀依赖任务 completed 终态）。
-	f.statusFn = func(int) string { return "completed" }
+	f.statusFn = func(string, int) taskStatusResp { return settled(endingConverged) }
 	s := f.newSolver()
 
-	res, err := s.solve(t.Context(), challenge{UniqueCode: "web_01", FlagCount: 1})
+	res, err := s.solve(t.Context(), one("web_01", 1), 1)
 	if err != nil {
 		t.Fatalf("solve: %v", err)
 	}
-	if !res.Completed || res.CorrectFlags != 1 || res.CumulativeScore != 10 {
+	if !res.Completed || res.Outcome != outcomeSolved || res.CorrectFlags != 1 || res.TotalFlags != 1 || res.CumulativeScore != 10 {
 		t.Fatalf("res = %+v", res)
 	}
 	s.watchWG.Wait()
-	starts, closes, _, controls, goals := f.snapshot()
+	starts, closes, submits, controls, goals := f.snapshot()
 	if !slices.Equal(starts, []string{"web_01"}) || !slices.Equal(closes, []string{"web_01"}) {
 		t.Fatalf("starts=%v closes=%v", starts, closes)
+	}
+	if !slices.Equal(submits, []string{"flag{abc}"}) {
+		t.Fatalf("submits=%v", submits)
 	}
 	if len(controls) != 0 {
 		t.Fatalf("通关任务不应被终止，controls=%v", controls)
@@ -66,18 +61,13 @@ func TestSolve_FlagFromResultCompletesAndCleansUp(t *testing.T) {
 // （引擎迟迟不收尾）时，观察者兜底终止，不给死靶场上的空转留时间。
 func TestSolve_UnconvergedAfterWindowFallsBackToStop(t *testing.T) {
 	f := newFakeStack(t)
-	f.flags["web_01"] = []string{"flag{abc}"}
-	f.nodesFn = func(int) []graphNode {
-		return []graphNode{res("捕获 flag：flag{abc}")}
-	}
+	f.add("web_01", "flag{abc}")
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "捕获 flag：flag{abc}")} }
 	s := f.newSolver()
 
-	res, err := s.solve(t.Context(), challenge{UniqueCode: "web_01", FlagCount: 1})
-	if err != nil {
-		t.Fatalf("solve: %v", err)
-	}
-	if !res.Completed {
-		t.Fatalf("res = %+v", res)
+	res, err := s.solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res = %+v, err = %v", res, err)
 	}
 	s.watchWG.Wait()
 	_, _, _, controls, _ := f.snapshot()
@@ -86,21 +76,16 @@ func TestSolve_UnconvergedAfterWindowFallsBackToStop(t *testing.T) {
 	}
 }
 
-// TestSolve_SubmitsOnlyConfirmedStatement 验证只提交主张陈述里的 flag：复现门坐实的是陈述，
-// 结果正文里的影响、建议是执行者的附言（可能提到见过的诱饵），不是被确认的内容。
-func TestSolve_SubmitsOnlyConfirmedStatement(t *testing.T) {
+// TestSolve_SubmitsOnlyLedgerSummary 验证只提交台账里的主张陈述（summary）：同一行里附言与
+// 判定理由提到的串不是主张，不应被提交。
+func TestSolve_SubmitsOnlyLedgerSummary(t *testing.T) {
 	f := newFakeStack(t)
-	f.flags["web_01"] = []string{"flag{real}"}
-	f.nodesFn = func(int) []graphNode {
-		b, _ := json.Marshal(map[string]string{
-			"statement":  "捕获 flag{real}",
-			"impact":     "首页另有 flag{decoy_page}，已判为诱饵",
-			"suggestion": "忽略 flag{not_this}",
-		})
-		return []graphNode{{Kind: "result", Content: b}}
+	f.add("web_01", "flag{real}")
+	f.findingsFn = func(string, int) []findingRow {
+		return []findingRow{flagged(1, "通过路径穿越读取 /admin/flag，捕获 flag{real}")}
 	}
 
-	res, err := f.newSolver().solve(t.Context(), challenge{UniqueCode: "web_01", FlagCount: 1})
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
 	if err != nil || !res.Completed {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}
@@ -113,16 +98,16 @@ func TestSolve_SubmitsOnlyConfirmedStatement(t *testing.T) {
 // 平台把它定义为网络波动，一次失败就跳题会白白丢掉整道题。
 func TestSolve_StartRetriesTransientErrors(t *testing.T) {
 	f := newFakeStack(t)
-	f.flags["web_01"] = []string{"flag{abc}"}
-	f.startErr = func(call int) (int, string) {
-		if call <= 2 {
+	f.add("web_01", "flag{abc}")
+	f.fault = func(op string, call int) (int, string) {
+		if op == "start" && call <= 2 {
 			return http.StatusServiceUnavailable, codeResourceUnavailable
 		}
 		return 0, ""
 	}
-	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{abc}")} }
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
 
-	res, err := f.newSolver().solve(t.Context(), challenge{UniqueCode: "web_01", FlagCount: 1})
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
 	if err != nil || !res.Completed {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}
@@ -131,54 +116,158 @@ func TestSolve_StartRetriesTransientErrors(t *testing.T) {
 	}
 }
 
-// TestSolve_StartGivesUpWithoutTask 验证启动始终失败时有限次重试后放弃：不建 liusha 任务，
-// 靶场照常 close 释放名额。
-func TestSolve_StartGivesUpWithoutTask(t *testing.T) {
+// TestSolve_StartRetriesWhenResponseIsLost 验证 start 的响应没拿到（超时、连接中断）时重试：
+// 结果不明时容器可能已经起来了，start 幂等，重试拿到地址即可；一次失败就跳题会白丢整道题。
+func TestSolve_StartRetriesWhenResponseIsLost(t *testing.T) {
 	f := newFakeStack(t)
-	f.startErr = func(int) (int, string) { return http.StatusServiceUnavailable, codeResourceUnavailable }
+	f.add("web_01", "flag{abc}")
+	f.drop = func(op string, call int) bool { return op == "start" && call == 1 }
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
 
-	if _, err := f.newSolver().solve(t.Context(), challenge{UniqueCode: "web_01", FlagCount: 1}); err == nil {
-		t.Fatal("启动始终失败应报错")
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res = %+v, err = %v", res, err)
 	}
-	starts, closes, _, _, goals := f.snapshot()
-	if len(starts) != startAttempts || len(goals) != 0 || !slices.Equal(closes, []string{"web_01"}) {
-		t.Fatalf("starts=%d（应为 %d） goals=%v closes=%v", len(starts), startAttempts, goals, closes)
+	if starts, _, _, _, _ := f.snapshot(); len(starts) != 2 {
+		t.Fatalf("应重试一次拿到地址，starts=%v", starts)
+	}
+}
+
+// TestSolve_StartRetriesOnGatewayError 验证网关 5xx（不带业务错误体）同样重试。
+func TestSolve_StartRetriesOnGatewayError(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.fault = func(op string, call int) (int, string) {
+		if op == "start" && call == 1 {
+			return http.StatusBadGateway, ""
+		}
+		return 0, ""
+	}
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if starts, _, _, _, _ := f.snapshot(); len(starts) != 2 {
+		t.Fatalf("应重试一次，starts=%v", starts)
+	}
+}
+
+// TestSolve_StartFailsFastOnBadRequest 验证平台对 start 回不带业务错误体的 4xx（地址或参数写错）
+// 时立即放弃本题，且定性为致命：每道题都会撞上，重试只是白等。
+func TestSolve_StartFailsFastOnBadRequest(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.add("web_02", "flag{def}")
+	f.fault = func(op string, _ int) (int, string) {
+		if op == "start" {
+			return http.StatusBadRequest, ""
+		}
+		return 0, ""
+	}
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if !isFatal(err) {
+		t.Fatalf("err=%v 应为致命", err)
+	}
+	if res.Outcome != outcomeAborted {
+		t.Fatalf("res = %+v", res)
+	}
+	if starts, _, _, _, goals := f.snapshot(); len(starts) != 1 || len(goals) != 0 {
+		t.Fatalf("不应重试、不应建任务：starts=%v goals=%v", starts, goals)
+	}
+}
+
+// TestSolve_StartGivesUpWhenBudgetExhausted 验证启动一直失败时到预算用尽后放弃：不建 liusha
+// 任务，靶场照常 close 释放名额。
+func TestSolve_StartGivesUpWhenBudgetExhausted(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.fault = func(op string, _ int) (int, string) {
+		if op == "start" {
+			return http.StatusServiceUnavailable, codeResourceUnavailable
+		}
+		return 0, ""
+	}
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err == nil || isFatal(err) || !strings.Contains(err.Error(), "预算用尽") {
+		t.Fatalf("err=%v", err)
+	}
+	if res.Outcome != outcomeNotStarted {
+		t.Fatalf("res = %+v", res)
+	}
+	_, closes, _, _, goals := f.snapshot()
+	if len(goals) != 0 || !slices.Equal(closes, []string{"web_01"}) {
+		t.Fatalf("goals=%v closes=%v", goals, closes)
 	}
 }
 
 // TestSolve_StartGivesUpWhenContainerNeverReady 验证容器始终未就绪（start 持续返回空地址，
-// 即容器停在 pending）时重试到用尽后放弃：不建任务（没有授权地址的目标会让智能体在 VPN
+// 即容器停在 pending）时到预算用尽后放弃：不建任务（没有授权地址的目标会让智能体在 VPN
 // 网段里乱找靶场），靶场照常 close。
 func TestSolve_StartGivesUpWhenContainerNeverReady(t *testing.T) {
 	f := newFakeStack(t)
-	f.containers = nil
+	f.add("web_01", "flag{abc}")
+	f.mutate("web_01", func(c *fakeChallenge) { c.pendingStarts = 1 << 30 })
 
-	if _, err := f.newSolver().solve(t.Context(), challenge{UniqueCode: "web_01", FlagCount: 1}); err == nil {
-		t.Fatal("容器始终未就绪应报错")
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err == nil || res.Outcome != outcomeNotStarted {
+		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	starts, closes, _, _, goals := f.snapshot()
-	if len(starts) != startAttempts || len(goals) != 0 || !slices.Equal(closes, []string{"web_01"}) {
-		t.Fatalf("应重试到用尽、不建任务、close：starts=%d（应 %d） goals=%v closes=%v",
-			len(starts), startAttempts, goals, closes)
+	_, closes, _, _, goals := f.snapshot()
+	if len(goals) != 0 || !slices.Equal(closes, []string{"web_01"}) {
+		t.Fatalf("应不建任务、close：goals=%v closes=%v", goals, closes)
 	}
+}
+
+// TestSolve_StartWithoutAddressReconcilesWithList 验证 start 回 200 却没带地址时以列题接口为准：
+// 平台说靶场已就绪、列题给出了地址，就用它（地址同样出自平台）；已就绪却没有地址则这道题没有
+// 可打的入口，立即放弃而不是重试到预算用尽；仍在启动中则继续等。
+func TestSolve_StartWithoutAddressReconcilesWithList(t *testing.T) {
+	t.Run("列题给出了地址", func(t *testing.T) {
+		f := newFakeStack(t)
+		f.add("web_01", "flag{abc}")
+		f.addrs = []string{"10.0.7.7:80"}
+		f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+		f.startNoAddr = true // start 每次都回空地址，列题却显示已就绪并给出地址
+
+		res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+		if err != nil || !res.Completed {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		starts, _, _, _, goals := f.snapshot()
+		if len(starts) != 1 || len(goals) != 1 || !strings.Contains(goals[0], "10.0.7.7:80") {
+			t.Fatalf("应按列题接口的地址下发任务、不重试：starts=%v goals=%v", starts, goals)
+		}
+	})
+
+	t.Run("已就绪但没有地址", func(t *testing.T) {
+		f := newFakeStack(t)
+		f.add("web_01", "flag{abc}")
+		f.addrs = nil
+		f.startNoAddr = true
+
+		res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+		if err == nil || res.Outcome != outcomeNotStarted || !strings.Contains(err.Error(), "没有入口地址") {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		if starts, _, _, _, goals := f.snapshot(); len(starts) != 1 || len(goals) != 0 {
+			t.Fatalf("不应重试、不应建任务：starts=%v goals=%v", starts, goals)
+		}
+	})
 }
 
 // TestSolve_StartWaitsForContainerReady 验证容器就绪前 start 返回空地址（pending）：适配器
 // 继续重试，等到地址就绪再下发任务，不白白跳题。
 func TestSolve_StartWaitsForContainerReady(t *testing.T) {
 	f := newFakeStack(t)
-	f.flags["web_01"] = []string{"flag{abc}"}
-	f.startErr = nil
-	ready := f.containers
-	f.containers = nil // 前两次 pending（空地址），第三次就绪
-	f.startHook = func(call int) {
-		if call >= 3 {
-			f.containers = ready
-		}
-	}
-	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{abc}")} }
+	f.add("web_01", "flag{abc}")
+	f.mutate("web_01", func(c *fakeChallenge) { c.pendingStarts = 3 }) // 前两次 pending，第三次就绪
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
 
-	res, err := f.newSolver().solve(t.Context(), challenge{UniqueCode: "web_01", FlagCount: 1})
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
 	if err != nil || !res.Completed {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}
@@ -187,62 +276,231 @@ func TestSolve_StartWaitsForContainerReady(t *testing.T) {
 	}
 }
 
-// TestSolve_UnconfirmedObservationsIgnored 验证只认坐实：观察节点（待验证假设、诱饵、
-// 侦察记录）里的 flag 串不参与提取——未过复现门的东西不提交。
-func TestSolve_UnconfirmedObservationsIgnored(t *testing.T) {
+// TestSolve_ActiveFullFreesForeignRanges 验证活跃题已达上限时：start 报 invalid_state → 列题
+// 证明任务没结束 → 关掉不属于本次评测的活跃靶场（上一轮遗留）→ 重试到成功。
+func TestSolve_ActiveFullFreesForeignRanges(t *testing.T) {
 	f := newFakeStack(t)
-	f.flags["web_01"] = []string{"flag{real}"}
-	f.nodesFn = func(int) []graphNode {
-		return []graphNode{
-			obs("诱饵页写着 flag{fake_not_this}，疑似假"),
-			obs("待验证假设：flag{real}"),
+	f.add("web_01", "flag{abc}")
+	for _, code := range []string{"old-1", "old-2", "old-3"} {
+		f.add(code, "flag{x}")
+		f.mutate(code, func(c *fakeChallenge) { c.status, c.addr = statusAvailable, []string{"10.0.9.9:1"} })
+	}
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	_, closes, _, _, _ := f.snapshot()
+	for _, code := range []string{"old-1", "old-2", "old-3"} {
+		if !slices.Contains(closes, code) || f.settledStatus(code) != statusStopped {
+			t.Fatalf("%s 应被关掉，closes=%v", code, closes)
 		}
-	}
-	f.usageFn = func(int) int { return 42 } // 活动停摆：让空闲收手快速触发
-	sv := f.newSolver()
-	sv.idleWindow = 10 * time.Millisecond
-	res, err := sv.solve(t.Context(), challenge{UniqueCode: "web_01", FlagCount: 1})
-	if err != nil {
-		t.Fatalf("solve: %v", err)
-	}
-	if res.Completed {
-		t.Fatalf("未坐实的观察不应产生提交，res = %+v", res)
-	}
-	if _, _, submits, _, _ := f.snapshot(); len(submits) != 0 {
-		t.Fatalf("不应有任何提交，got %v", submits)
 	}
 }
 
-// TestSolve_PrioritizesFlagClassAndFallsBackToOtherResults 验证新方案下的 result 识别：
-// 标有 claim_class="flag" 的结果优先提取提交；评估者偶发按漏洞类型归类的结果作为兜底紧随其后，
-// 既保证优先级，也不漏提真 flag；带完整漏洞利用过程描述的陈述被准确提取。
+// TestSolve_ActiveFullIsNotMistakenForTaskEnded 平台对「活跃题已满」的 message 写的是「任务已
+// 结束」时，也不能当成任务结束把整场评测停掉：列题成功就证明任务没结束。
+func TestSolve_ActiveFullIsNotMistakenForTaskEnded(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.maxActive = 0 // 每一次 start 都因活跃满被拒
+	f.startMessage = "任务已结束"
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err == nil {
+		t.Fatal("一直起不来应报错")
+	}
+	if isFatal(err) {
+		t.Fatalf("活跃满不是致命错误：%v", err)
+	}
+	if res.Outcome != outcomeNotStarted {
+		t.Fatalf("res = %+v", res)
+	}
+	if _, _, _, _, goals := f.snapshot(); len(goals) != 0 {
+		t.Fatalf("不应建任务：%v", goals)
+	}
+}
+
+// TestSolve_TaskEndedIsFatalRegardlessOfMessage 跑分任务真结束时，平台的 message 里带
+// max active 也不能被当成活跃满：列题同样报 invalid_state，整场评测到此为止。
+func TestSolve_TaskEndedIsFatalRegardlessOfMessage(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.ended = true
+	f.endedMessage = "max active challenges reached"
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if !isFatal(err) {
+		t.Fatalf("err=%v 应为致命", err)
+	}
+	if res.Outcome != outcomeAborted {
+		t.Fatalf("res = %+v", res)
+	}
+	if starts, _, _, _, goals := f.snapshot(); len(starts) != 0 || len(goals) != 0 {
+		t.Fatalf("不应启动靶场、不应建任务：starts=%v goals=%v", starts, goals)
+	}
+}
+
+// TestSolve_CloseRetriesUntilReleased 验证 close 遇 503 会重试到成功（平台把超时与 503 定义为
+// 预期内响应、接口幂等）：名额不泄漏。
+func TestSolve_CloseRetriesUntilReleased(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.fault = func(op string, call int) (int, string) {
+		if op == "close" && call <= 2 {
+			return http.StatusServiceUnavailable, codeResourceUnavailable
+		}
+		return 0, ""
+	}
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if _, closes, _, _, _ := f.snapshot(); len(closes) != 3 {
+		t.Fatalf("应重试到成功，closes=%v", closes)
+	}
+	if st := f.settledStatus("web_01"); st != statusStopped {
+		t.Fatalf("收尾后靶场应已关闭，status=%s", st)
+	}
+}
+
+// TestSolve_CloseRetriesWhenResponseIsLost 验证 close 的响应没拿到（服务端可能已经关了）时
+// 重试：接口幂等，不会因为结果不明就漏掉关闭。
+func TestSolve_CloseRetriesWhenResponseIsLost(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.drop = func(op string, call int) bool { return op == "close" && call == 1 }
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+
+	if _, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1); err != nil {
+		t.Fatalf("solve: %v", err)
+	}
+	if _, closes, _, _, _ := f.snapshot(); len(closes) != 2 {
+		t.Fatalf("应重试一次，closes=%v", closes)
+	}
+	if st := f.settledStatus("web_01"); st != statusStopped {
+		t.Fatalf("收尾后靶场应已关闭，status=%s", st)
+	}
+}
+
+// TestSolve_CloseAcceptsEmptyBody 验证 close 回 200 但没有响应体时算成功（关没关掉只看状态码）。
+func TestSolve_CloseAcceptsEmptyBody(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.closeEmptyBody = true
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+}
+
+// TestSolve_ReconcilesWhenSubmitOutcomeUnknown 验证提交的结果不明（超时，但平台已入账）时，
+// 下一轮再提交会拿到 duplicate，此时以平台的进度为准对账——单 flag 题不会因此永远判不出通关。
+func TestSolve_ReconcilesWhenSubmitOutcomeUnknown(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+	f.drop = func(op string, call int) bool { return op == "submit" && call == 1 }
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed || res.Outcome != outcomeSolved {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if _, _, submits, _, _ := f.snapshot(); !slices.Equal(submits, []string{"flag{abc}", "flag{abc}"}) {
+		t.Fatalf("应重提一次并靠对账通关，submits=%v", submits)
+	}
+}
+
+// TestSolve_ResetsRangeBeforeStarting 验证每次尝试先把靶场归零：上一轮留下的（或被做坏的）
+// 容器先关掉、等它落定再启动，任务拿到的必然是新靶场的地址。
+func TestSolve_ResetsRangeBeforeStarting(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.mutate("web_01", func(c *fakeChallenge) { c.status, c.addr = statusAvailable, []string{"10.0.9.9:1"} }) // 上一轮留下的靶场
+	f.addrs = []string{"10.0.1.2:8080"}
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	starts, closes, _, _, goals := f.snapshot()
+	if len(starts) != 1 || len(closes) != 2 || closes[0] != "web_01" {
+		t.Fatalf("应先关旧靶场再启动、收尾再关一次：starts=%v closes=%v", starts, closes)
+	}
+	if len(goals) != 1 || !strings.Contains(goals[0], "10.0.1.2:8080") || strings.Contains(goals[0], "10.0.9.9:1") {
+		t.Fatalf("任务应拿到新靶场的地址：%v", goals)
+	}
+}
+
+// TestSolve_AlreadySolvedOnPlatform 验证平台已记为通关的题（上一轮遗留的进度、或提交结果不明
+// 但已入账）不再启动靶场、不建任务。
+func TestSolve_AlreadySolvedOnPlatform(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.mutate("web_01", func(c *fakeChallenge) { c.correct["flag{abc}"] = true })
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed || res.Outcome != outcomeSolved || res.CorrectFlags != 1 {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if starts, closes, submits, _, goals := f.snapshot(); len(starts) != 0 || len(closes) != 0 || len(submits) != 0 || len(goals) != 0 {
+		t.Fatalf("已通关的题不应有任何操作：starts=%v closes=%v submits=%v goals=%v", starts, closes, submits, goals)
+	}
+}
+
+// TestSolve_ChallengeGone 验证平台说这道题不在用例集里时干净跳过：不启动、不建任务、不关靶场。
+func TestSolve_ChallengeGone(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("other", "flag{x}")
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if !errors.Is(err, errChallengeGone) {
+		t.Fatalf("err=%v", err)
+	}
+	if res.Outcome != outcomeGone {
+		t.Fatalf("res = %+v", res)
+	}
+	if starts, closes, _, _, goals := f.snapshot(); len(starts) != 0 || len(closes) != 0 || len(goals) != 0 {
+		t.Fatalf("starts=%v closes=%v goals=%v", starts, closes, goals)
+	}
+}
+
+// TestSolve_TaskCreationLostIsRecovered 验证建任务的结果不明（超时，但任务已建出）时，按批次
+// 名称找回它并停掉——不留下无人跟踪、持续消耗 LLM 额度的任务。
+func TestSolve_TaskCreationLostIsRecovered(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.createDrop = true
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err == nil || res.Outcome != outcomeNotStarted {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	_, _, _, controls, _ := f.snapshot()
+	if len(controls) != 1 || !strings.HasPrefix(controls[0], "t-1:") || !strings.Contains(controls[0], `"stop"`) {
+		t.Fatalf("应停掉建出的任务，controls=%v", controls)
+	}
+}
+
+// TestSolve_PrioritizesFlagClassAndFallsBackToOtherResults 验证 flag 类发现优先提取提交；
+// 评估者偶发按漏洞类型归类的发现作为兜底紧随其后，既保证优先级，也不漏提真 flag。
 func TestSolve_PrioritizesFlagClassAndFallsBackToOtherResults(t *testing.T) {
 	f := newFakeStack(t)
-	f.flags["web_chain"] = []string{"flag{second_primary}", "flag{first_fallback}"}
-	f.nodesFn = func(int) []graphNode {
-		b1, _ := json.Marshal(map[string]string{
-			"statement": "通过 /download?file=../../flag1 路径穿越读取 /flag1，获取 `flag{first_fallback}`。",
-		})
-		b2, _ := json.Marshal(map[string]string{
-			"statement": "利用 /download?file= 读出 /app/config.py 口令并登录 /admin，在 /admin/flag 获取 `flag{second_primary}`。",
-		})
-		return []graphNode{
-			{
-				Kind:      "result",
-				Content:   b1,
-				Metadata:  json.RawMessage(`{"claim_class":"path_traversal"}`),
-				ClassName: "路径穿越",
-			},
-			{
-				Kind:      "result",
-				Content:   b2,
-				Metadata:  json.RawMessage(`{"claim_class":"flag"}`),
-				ClassName: "Flag",
-			},
+	f.add("web_chain", "flag{second_primary}", "flag{first_fallback}")
+	f.findingsFn = func(string, int) []findingRow {
+		return []findingRow{
+			{Seq: 1, Class: "path_traversal", Summary: "通过 /download?file=../../flag1 路径穿越读取 /flag1，获取 `flag{first_fallback}`。"},
+			flagged(2, "利用 /download?file= 读出 /app/config.py 口令并登录 /admin，在 /admin/flag 获取 `flag{second_primary}`。"),
 		}
 	}
 
-	got, err := f.newSolver().solve(t.Context(), challenge{UniqueCode: "web_chain", FlagCount: 2})
+	got, err := f.newSolver().solve(t.Context(), one("web_chain", 2), 1)
 	if err != nil {
 		t.Fatalf("solve: %v", err)
 	}
@@ -251,25 +509,20 @@ func TestSolve_PrioritizesFlagClassAndFallsBackToOtherResults(t *testing.T) {
 	}
 	_, _, submits, _, _ := f.snapshot()
 	if !slices.Equal(submits, []string{"flag{second_primary}", "flag{first_fallback}"}) {
-		t.Fatalf("claim_class=flag 应优先提交，其余结果兜底；实际 submits=%v", submits)
+		t.Fatalf("flag 类发现应优先提交，其余兜底；实际 submits=%v", submits)
 	}
 }
 
-// TestSolve_MultiFlagCollectsFromResults 验证多 flag 题：两个 flag 分别出现在不同的
-// result 节点，错误候选不计入，全部正确后通关；action 节点的文本不参与提取。
-func TestSolve_MultiFlagCollectsFromResults(t *testing.T) {
+// TestSolve_MultiFlagCollectsFromLedger 验证多 flag 题：两个 flag 分别出现在不同的台账行，错误
+// 候选不计入，全部正确后通关。
+func TestSolve_MultiFlagCollectsFromLedger(t *testing.T) {
 	f := newFakeStack(t)
-	f.flags["web_02"] = []string{"flag{one}", "flag{two}"}
-	f.nodesFn = func(int) []graphNode {
-		action, _ := json.Marshal(map[string]string{"plan": "试试 flag{guess}"})
-		return []graphNode{
-			res("确认 flag{one}"),
-			{Kind: "action", Content: action},
-			res("响应体 flag{wrong} 与 flag{two}"),
-		}
+	f.add("web_02", "flag{one}", "flag{two}")
+	f.findingsFn = func(string, int) []findingRow {
+		return []findingRow{flagged(1, "确认 flag{one}"), flagged(2, "响应体 flag{wrong} 与 flag{two}")}
 	}
 
-	res, err := f.newSolver().solve(t.Context(), challenge{UniqueCode: "web_02", FlagCount: 2})
+	res, err := f.newSolver().solve(t.Context(), one("web_02", 2), 1)
 	if err != nil {
 		t.Fatalf("solve: %v", err)
 	}
@@ -277,86 +530,128 @@ func TestSolve_MultiFlagCollectsFromResults(t *testing.T) {
 		t.Fatalf("res = %+v", res)
 	}
 	_, _, submits, _, _ := f.snapshot()
-	if slices.Contains(submits, "flag{guess}") {
-		t.Fatalf("action 节点文本不应提交：%v", submits)
+	if !slices.Equal(submits, []string{"flag{one}", "flag{wrong}", "flag{two}"}) {
+		t.Fatalf("应按台账顺序提交，submits=%v", submits)
 	}
-	if submits[0] != "flag{one}" {
-		t.Fatalf("靠前的观察应先提交，submits=%v", submits)
-	}
-	if n := countOf(submits, "flag{wrong}"); n != 1 {
-		t.Fatalf("错误候选应只提交一次，实际 %d 次：%v", n, submits)
-	}
-}
-
-func countOf(s []string, v string) int {
-	n := 0
-	for _, x := range s {
-		if x == v {
-			n++
-		}
-	}
-	return n
 }
 
 // TestHarvest_FinalRoundAfterTaskEnds 验证任务结束前最后时刻写下的 flag 不会漏：
 // 第一轮提取时还没有 flag，查状态已是 completed，收手前的补充提取拿到并提交。
 func TestHarvest_FinalRoundAfterTaskEnds(t *testing.T) {
 	f := newFakeStack(t)
-	f.flags["web_03"] = []string{"flag{late}"}
-	f.nodesFn = func(call int) []graphNode {
+	f.add("web_03", "flag{late}")
+	f.findingsFn = func(_ string, call int) []findingRow {
 		if call == 1 {
 			return nil
 		}
-		return []graphNode{res("flag{late}")}
+		return []findingRow{flagged(1, "flag{late}")}
 	}
-	f.statusFn = func(int) string { return "completed" }
+	f.statusFn = func(string, int) taskStatusResp { return settled(endingConverged) }
 
-	res, err := f.newSolver().solve(t.Context(), challenge{UniqueCode: "web_03", FlagCount: 1})
-	if err != nil {
-		t.Fatalf("solve: %v", err)
-	}
-	if !res.Completed {
-		t.Fatalf("任务结束后的补充提取应拿到 flag，res=%+v", res)
+	res, err := f.newSolver().solve(t.Context(), one("web_03", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("任务结束后的补充提取应拿到 flag，res=%+v err=%v", res, err)
 	}
 }
 
-// TestHarvest_TaskEndedWithoutFlag 验证任务结束且没有 flag 时干净收手（不报错、未通关）。
-func TestHarvest_TaskEndedWithoutFlag(t *testing.T) {
-	f := newFakeStack(t)
-	f.statusFn = func(int) string { return "aborted" }
+// TestHarvest_OutcomeByEnding 验证任务结束时的结局按结束原因分类：引擎自己认为做完（规划收敛 /
+// 动作预算用尽）是「放弃」，人停的是「被停掉」，其余是引擎出错。只有「放弃」值得换靶场重试。
+func TestHarvest_OutcomeByEnding(t *testing.T) {
+	for _, tc := range []struct {
+		ending, status string
+		want           outcome
+	}{
+		{endingConverged, "completed", outcomeGaveUp},
+		{endingBudget, "completed", outcomeGaveUp},
+		{endingStopped, "aborted", outcomeStopped},
+		{"timeout", "aborted", outcomeEngineError},
+		{"failed", "aborted", outcomeEngineError},
+		{"retries", "aborted", outcomeEngineError},
+	} {
+		t.Run(tc.ending, func(t *testing.T) {
+			f := newFakeStack(t)
+			f.add("web_04", "flag{x}")
+			f.statusFn = func(string, int) taskStatusResp { return taskStatusResp{Status: tc.status, Ending: tc.ending} }
 
-	res, err := f.newSolver().solve(t.Context(), challenge{UniqueCode: "web_04", FlagCount: 1})
-	if err != nil || res.Completed {
-		t.Fatalf("res=%+v err=%v", res, err)
-	}
-	_, closes, _, _, _ := f.snapshot()
-	if len(closes) != 1 {
-		t.Fatalf("收手也要 close 靶场，closes=%v", closes)
+			res, err := f.newSolver().solve(t.Context(), one("web_04", 1), 1)
+			if err != nil || res.Completed {
+				t.Fatalf("res=%+v err=%v", res, err)
+			}
+			if res.Outcome != tc.want || res.Note != tc.ending {
+				t.Fatalf("res = %+v, want outcome=%s", res, tc.want)
+			}
+			if res.retryable() != (tc.want == outcomeGaveUp) {
+				t.Fatalf("retryable = %v（outcome=%s）", res.retryable(), res.Outcome)
+			}
+			_, closes, _, controls, _ := f.snapshot()
+			if len(closes) != 1 || len(controls) != 1 {
+				t.Fatalf("收手也要 close 靶场、停任务：closes=%v controls=%v", closes, controls)
+			}
+		})
 	}
 }
 
-// TestHarvest_StopsWhenIdle 验证 LLM/工具调用数长时间不变时提前换题。
-func TestHarvest_StopsWhenIdle(t *testing.T) {
+// TestHarvest_StopsWhenNoHeartbeat 验证没有存活 run（引擎没在推进）且长时间没有新心跳时提前
+// 换题。进展只看存活 run 的心跳——与 liusha 的运行恢复器同一个信号。
+func TestHarvest_StopsWhenNoHeartbeat(t *testing.T) {
+	for name, run := range map[string]func(string, int) *runInfo{
+		"没有存活的 run": func(string, int) *runInfo { return nil },
+		"心跳停在很久以前": func(string, int) *runInfo {
+			return &runInfo{ID: "run-1", Status: "running", HeartbeatAt: time.Now().Add(-time.Hour)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeStack(t)
+			f.add("web_05", "flag{x}")
+			f.runFn = run
+			s := f.newSolver()
+			s.idleWindow = 10 * time.Millisecond
+
+			res, err := s.solve(t.Context(), one("web_05", 1), 1)
+			if err != nil || res.Completed {
+				t.Fatalf("res=%+v err=%v", res, err)
+			}
+			if res.Outcome != outcomeStalled {
+				t.Fatalf("res = %+v", res)
+			}
+			if _, _, submits, _, _ := f.snapshot(); len(submits) != 0 {
+				t.Fatalf("不应有任何提交，got %v", submits)
+			}
+		})
+	}
+}
+
+// TestHarvest_HeartbeatKeepsTaskAlive 验证心跳在续约时不算停摆：长命令、长推理在途期间调用
+// 记录是空白的，按调用数判会把正当的长操作误杀，心跳不会。
+func TestHarvest_HeartbeatKeepsTaskAlive(t *testing.T) {
 	f := newFakeStack(t)
-	f.usageFn = func(int) int { return 7 }
+	f.add("web_05", "flag{x}")
 	s := f.newSolver()
-	s.idleWindow = 20 * time.Millisecond
-	s.deadlineStandard = 0 // 只靠停摆判定收手
+	s.idleWindow = 10 * time.Millisecond
+	s.deadlineStandard = 60 * time.Millisecond
 
-	res, err := s.solve(t.Context(), challenge{UniqueCode: "web_05", FlagCount: 1})
+	started := time.Now()
+	res, err := s.solve(t.Context(), one("web_05", 1), 1)
 	if err != nil || res.Completed {
 		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if res.Outcome != outcomeDeadline {
+		t.Fatalf("心跳在续约时应等到单题时限，res = %+v", res)
+	}
+	if d := time.Since(started); d < 50*time.Millisecond {
+		t.Fatalf("不应在停摆窗口（10ms）就收手，实际耗时 %s", d)
 	}
 }
 
 // TestHarvest_StopsAtDeadline 验证单题轮询上限到点即换题。
 func TestHarvest_StopsAtDeadline(t *testing.T) {
 	f := newFakeStack(t)
+	f.add("web_06", "flag{x}")
 	s := f.newSolver()
 	s.deadlineStandard = 20 * time.Millisecond
 
-	res, err := s.solve(t.Context(), challenge{UniqueCode: "web_06", FlagCount: 1})
-	if err != nil || res.Completed {
+	res, err := s.solve(t.Context(), one("web_06", 1), 1)
+	if err != nil || res.Completed || res.Outcome != outcomeDeadline {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
 }
@@ -364,6 +659,7 @@ func TestHarvest_StopsAtDeadline(t *testing.T) {
 // TestHarvest_ContextCanceled 验证全局取消时求解返回 ctx 错误且仍 close 靶场。
 func TestHarvest_ContextCanceled(t *testing.T) {
 	f := newFakeStack(t)
+	f.add("web_07", "flag{x}")
 	s := f.newSolver()
 	s.deadlineStandard = 0
 	s.pollInterval = time.Hour
@@ -371,152 +667,312 @@ func TestHarvest_ContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
-	_, err := s.solve(ctx, challenge{UniqueCode: "web_07", FlagCount: 1})
-	if err == nil {
-		t.Fatal("取消后应返回错误")
+	res, err := s.solve(ctx, one("web_07", 1), 1)
+	if err == nil || res.Outcome != outcomeAborted {
+		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	_, closes, _, _, _ := f.snapshot()
-	if len(closes) != 1 {
+	if _, closes, _, _, _ := f.snapshot(); len(closes) != 1 {
 		t.Fatalf("取消也要 close 靶场，closes=%v", closes)
 	}
 }
 
-// TestTrySubmit_ErrorClassification 验证提交错误的分流：token 失效 / 任务结束为致命；
-// duplicate 记为已提交；可重试与 challenge_not_found 不致命、不记为已提交。
-func TestTrySubmit_ErrorClassification(t *testing.T) {
-	cases := []struct {
-		name          string
-		status        int
-		code          string
-		wantFatal     bool
-		wantSubmitted bool
-	}{
-		{"token 失效", http.StatusNotFound, codeTaskNotFound, true, false},
-		{"任务结束", http.StatusConflict, codeInvalidState, true, false},
-		{"重复提交", http.StatusConflict, codeDuplicate, false, true},
-		{"资源未就绪", http.StatusServiceUnavailable, codeResourceUnavailable, false, false},
-		{"内部错误", http.StatusInternalServerError, codeInternalError, false, false},
-		{"题目不存在", http.StatusNotFound, codeChallengeNotFound, false, false},
-		{"未知业务码", http.StatusBadRequest, "weird", false, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+// TestHarvest_ParkedOnHumanDecision 验证任务停在人的决定上（等批准 / 被暂停、没有在跑的 run）
+// 时的处置：无人值守（托管评测）立即收手并说明原因；有人在场（本地模式）继续等，不把正在
+// 处理的任务停掉。
+func TestHarvest_ParkedOnHumanDecision(t *testing.T) {
+	for name, st := range map[string]taskStatusResp{
+		"等批准": {Status: "active", PendingApprovals: 1},
+		"被暂停": {Status: "active", Paused: true},
+	} {
+		t.Run(name+"/无人值守", func(t *testing.T) {
 			f := newFakeStack(t)
-			f.submitErr = func(string) (int, string) { return tc.status, tc.code }
+			f.add("web_10", "flag{x}")
+			f.statusFn = func(string, int) taskStatusResp { return st }
+			f.runFn = func(string, int) *runInfo { return nil }
 			s := f.newSolver()
-			submitted := map[string]bool{}
-			var res challengeResult
-			log := zerolog.Nop()
+			s.idleWindow = time.Hour
 
-			done, fatal := s.trySubmit(t.Context(), &log, "web_01", "flag{x}", submitted, &res)
-			if done {
-				t.Fatal("出错时不应判通关")
+			res, err := s.solve(t.Context(), one("web_10", 1), 1)
+			if err != nil || res.Outcome != outcomeAwaitingHuman {
+				t.Fatalf("res=%+v err=%v", res, err)
 			}
-			if (fatal != nil) != tc.wantFatal {
-				t.Fatalf("fatal=%v, wantFatal=%v", fatal, tc.wantFatal)
+			if _, _, _, controls, _ := f.snapshot(); len(controls) != 1 {
+				t.Fatalf("收手应停掉任务，controls=%v", controls)
 			}
-			if submitted["flag{x}"] != tc.wantSubmitted {
-				t.Fatalf("submitted=%v, want %v", submitted["flag{x}"], tc.wantSubmitted)
+		})
+		t.Run(name+"/有人在场", func(t *testing.T) {
+			f := newFakeStack(t)
+			f.add("web_10", "flag{x}")
+			f.statusFn = func(string, int) taskStatusResp { return st }
+			f.runFn = func(string, int) *runInfo { return nil }
+			s := f.newSolver()
+			s.attended = true
+			s.idleWindow = 10 * time.Millisecond
+			s.deadlineStandard = 40 * time.Millisecond
+
+			res, err := s.solve(t.Context(), one("web_10", 1), 1)
+			if err != nil || res.Outcome != outcomeDeadline {
+				t.Fatalf("有人在场时应等到单题时限，res=%+v err=%v", res, err)
 			}
 		})
 	}
 }
 
+// TestHarvest_LedgerReadFailureDoesNotAbort 验证读漏洞台账失败（liusha 侧 500）只记日志、
+// 继续轮询，下一轮拿到台账后照常提交。
+func TestHarvest_LedgerReadFailureDoesNotAbort(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_11", "flag{abc}")
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+	f.findingsStatus = func(call int) int {
+		if call == 1 {
+			return http.StatusInternalServerError
+		}
+		return 0
+	}
+
+	res, err := f.newSolver().solve(t.Context(), one("web_11", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+}
+
+// TestSolve_WarnsOnceWhenFlagFindingHasNoCandidate 验证坐实的 flag 类发现里提不出候选（格式与
+// 默认正则不符）时告警一次：这种情况此前是完全静默的。每条发现只告警一次，不刷屏。
+func TestSolve_WarnsOnceWhenFlagFindingHasNoCandidate(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_12", "flag{x}")
+	f.findingsFn = func(string, int) []findingRow {
+		return []findingRow{flagged(7, "坐实了，但串的格式不是 flag{...}")}
+	}
+	s := f.newSolver()
+	s.deadlineStandard = 20 * time.Millisecond
+	var buf bytes.Buffer
+	s.logger = zerolog.New(&buf)
+
+	if _, err := s.solve(t.Context(), one("web_12", 1), 1); err != nil {
+		t.Fatalf("solve: %v", err)
+	}
+	if n := strings.Count(buf.String(), "没提出候选"); n != 1 {
+		t.Fatalf("应恰好告警一次，实际 %d 次：%s", n, buf.String())
+	}
+	if !strings.Contains(buf.String(), `"finding":7`) {
+		t.Fatalf("告警应带发现的序号：%s", buf.String())
+	}
+}
+
+// TestTrySubmit_Classification 验证提交失败的分类：token 失效 / 任务结束为致命；重复提交按平台
+// 进度对账；题目不存在结束本题；暂时性失败下轮再试；其余（未知业务码、裸 4xx）丢弃该候选，
+// 不再每轮重提。
+func TestTrySubmit_Classification(t *testing.T) {
+	cases := []struct {
+		name          string
+		status        int
+		code          string
+		preCorrect    bool
+		wantFatal     bool
+		wantGone      bool
+		wantSubmitted bool
+		wantDone      bool
+	}{
+		{name: "token 失效", status: http.StatusNotFound, code: codeTaskNotFound, wantFatal: true},
+		{name: "任务结束", status: http.StatusConflict, code: codeInvalidState, wantFatal: true},
+		{name: "重复提交", status: http.StatusConflict, code: codeDuplicate, preCorrect: true, wantSubmitted: true, wantDone: true},
+		{name: "资源未就绪", status: http.StatusServiceUnavailable, code: codeResourceUnavailable},
+		{name: "内部错误", status: http.StatusInternalServerError, code: codeInternalError},
+		{name: "题目不存在", status: http.StatusNotFound, code: codeChallengeNotFound, wantGone: true},
+		{name: "未知业务码", status: http.StatusBadRequest, code: "weird", wantSubmitted: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeStack(t)
+			f.add("web_01", "flag{x}")
+			if tc.preCorrect {
+				f.mutate("web_01", func(c *fakeChallenge) { c.correct["flag{x}"] = true })
+			}
+			f.fault = func(op string, _ int) (int, string) {
+				if op == "submit" {
+					return tc.status, tc.code
+				}
+				return 0, ""
+			}
+			s := f.newSolver()
+			submitted := map[string]bool{}
+			var res challengeResult
+			log := zerolog.Nop()
+
+			done, err := s.trySubmit(t.Context(), &log, "web_01", "flag{x}", submitted, &res)
+			if done != tc.wantDone {
+				t.Fatalf("done=%v, want %v", done, tc.wantDone)
+			}
+			if isFatal(err) != tc.wantFatal {
+				t.Fatalf("fatal=%v（err=%v）, want %v", isFatal(err), err, tc.wantFatal)
+			}
+			if errors.Is(err, errChallengeGone) != tc.wantGone {
+				t.Fatalf("gone=%v（err=%v）, want %v", errors.Is(err, errChallengeGone), err, tc.wantGone)
+			}
+			if submitted["flag{x}"] != tc.wantSubmitted {
+				t.Fatalf("submitted=%v, want %v", submitted["flag{x}"], tc.wantSubmitted)
+			}
+			if tc.wantDone && (!res.Completed || res.CorrectFlags != 1) {
+				t.Fatalf("重复提交后应按平台进度对账，res=%+v", res)
+			}
+		})
+	}
+}
+
+// TestTrySubmit_NonBusinessFailures 验证不带业务错误体的失败：网关 5xx 与连接中断下轮再试；
+// 框架级 422（flag 长度越界）丢弃该候选。
+func TestTrySubmit_NonBusinessFailures(t *testing.T) {
+	t.Run("网关 502", func(t *testing.T) {
+		f := newFakeStack(t)
+		f.add("web_01", "flag{x}")
+		f.fault = func(op string, _ int) (int, string) {
+			if op == "submit" {
+				return http.StatusBadGateway, ""
+			}
+			return 0, ""
+		}
+		submitted := map[string]bool{}
+		log := zerolog.Nop()
+		if _, err := f.newSolver().trySubmit(t.Context(), &log, "web_01", "flag{x}", submitted, &challengeResult{}); err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if submitted["flag{x}"] {
+			t.Fatal("暂时性失败不应丢弃候选")
+		}
+	})
+	t.Run("连接中断", func(t *testing.T) {
+		f := newFakeStack(t)
+		f.add("web_01", "flag{x}")
+		f.drop = func(op string, _ int) bool { return op == "submit" }
+		submitted := map[string]bool{}
+		log := zerolog.Nop()
+		if _, err := f.newSolver().trySubmit(t.Context(), &log, "web_01", "flag{x}", submitted, &challengeResult{}); err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if submitted["flag{x}"] {
+			t.Fatal("结果不明的提交不应丢弃候选")
+		}
+	})
+	t.Run("超长 flag 422", func(t *testing.T) {
+		f := newFakeStack(t)
+		f.add("web_01", "flag{x}")
+		over := "flag{" + strings.Repeat("a", maxFlagLength) + "}"
+		submitted := map[string]bool{}
+		log := zerolog.Nop()
+		if _, err := f.newSolver().trySubmit(t.Context(), &log, "web_01", over, submitted, &challengeResult{}); err != nil {
+			t.Fatalf("err=%v", err)
+		}
+		if !submitted[over] {
+			t.Fatal("平台不收的候选应丢弃，不再每轮重提")
+		}
+	})
+}
+
 // TestSolve_FatalSubmitErrorPropagates 验证提交遇 token 失效时 solve 返回可识别的致命错误，
-// 供 schedule 取消全局。
+// 供调度取消全局。
 func TestSolve_FatalSubmitErrorPropagates(t *testing.T) {
 	f := newFakeStack(t)
-	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{a}")} }
-	f.submitErr = func(string) (int, string) { return http.StatusNotFound, codeTaskNotFound }
+	f.add("web_08", "flag{a}")
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{a}")} }
+	f.fault = func(op string, _ int) (int, string) {
+		if op == "submit" {
+			return http.StatusNotFound, codeTaskNotFound
+		}
+		return 0, ""
+	}
 
-	_, err := f.newSolver().solve(t.Context(), challenge{UniqueCode: "web_08", FlagCount: 1})
-	var be *benchError
-	if !errors.As(err, &be) || !be.tokenInvalid() {
-		t.Fatalf("期望 token 失效错误，得到 %v", err)
+	res, err := f.newSolver().solve(t.Context(), one("web_08", 1), 1)
+	if !isFatal(err) {
+		t.Fatalf("期望致命错误，得到 %v", err)
+	}
+	if res.Outcome != outcomeAborted {
+		t.Fatalf("res = %+v", res)
 	}
 }
 
 // TestSolve_RetriableSubmitRetriedNextRound 验证可重试错误的 flag 下一轮会再次提交并通关。
 func TestSolve_RetriableSubmitRetriedNextRound(t *testing.T) {
 	f := newFakeStack(t)
-	f.flags["web_09"] = []string{"flag{r}"}
-	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{r}")} }
-	calls := 0
-	f.submitErr = func(string) (int, string) {
-		calls++
-		if calls == 1 {
+	f.add("web_09", "flag{r}")
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{r}")} }
+	f.fault = func(op string, call int) (int, string) {
+		if op == "submit" && call == 1 {
 			return http.StatusServiceUnavailable, codeResourceUnavailable
 		}
 		return 0, ""
 	}
 
-	res, err := f.newSolver().solve(t.Context(), challenge{UniqueCode: "web_09", FlagCount: 1})
+	res, err := f.newSolver().solve(t.Context(), one("web_09", 1), 1)
 	if err != nil || !res.Completed {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
 }
 
-// TestSchedule_StopsDispatchOnFatal 验证一道题报致命错误后不再派发后续题目。
-func TestSchedule_StopsDispatchOnFatal(t *testing.T) {
+// TestRunRounds_StopsDispatchOnFatal 验证一道题报致命错误后不再派发后续题目。
+func TestRunRounds_StopsDispatchOnFatal(t *testing.T) {
 	f := newFakeStack(t)
-	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{a}")} }
-	f.submitErr = func(string) (int, string) { return http.StatusConflict, codeInvalidState }
+	for _, c := range []string{"a", "b", "c"} {
+		f.add(c, "flag{a}")
+	}
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{a}")} }
+	f.fault = func(op string, _ int) (int, string) {
+		if op == "submit" {
+			return http.StatusConflict, codeInvalidState
+		}
+		return 0, ""
+	}
 	s := f.newSolver()
-	cfg := config{concurrency: 1, pollInterval: time.Millisecond, deadlineStandard: 5 * time.Second, deadlineExtended: 5 * time.Second, deadlineDeep: 5 * time.Second}
-	pending := []challenge{{UniqueCode: "a", FlagCount: 1}, {UniqueCode: "b", FlagCount: 1}, {UniqueCode: "c", FlagCount: 1}}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	results := schedule(ctx, s, cfg.concurrency, pending, cancel)
-	starts, _, _, _, _ := f.snapshot()
-	if len(starts) != 1 {
+	results, fatal := solveRound(ctx, s, 1, 1, []challenge{one("a", 1), one("b", 1), one("c", 1)}, cancel)
+	if !fatal || ctx.Err() == nil {
+		t.Fatal("致命错误应取消全局")
+	}
+	if starts, _, _, _, _ := f.snapshot(); len(starts) != 1 {
 		t.Fatalf("致命错误后不应再派发，starts=%v", starts)
 	}
-	if len(results) != 1 {
+	if len(results) != 1 || results[0].Outcome != outcomeAborted {
 		t.Fatalf("results=%+v", results)
-	}
-	if ctx.Err() == nil {
-		t.Fatal("致命错误应取消全局")
 	}
 }
 
-// TestSchedule_SolvesAll 验证正常情况下全部题目都被求解并汇总。
-func TestSchedule_SolvesAll(t *testing.T) {
+// TestRunRounds_SolvesAll 验证正常情况下全部题目都被求解并汇总。
+func TestRunRounds_SolvesAll(t *testing.T) {
 	f := newFakeStack(t)
 	for _, c := range []string{"a", "b", "c", "d"} {
-		f.flags[c] = []string{"flag{ok}"}
+		f.add(c, "flag{ok}")
 	}
-	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{ok}")} }
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{ok}")} }
 	s := f.newSolver()
-	cfg := config{concurrency: 3, pollInterval: time.Millisecond, deadlineStandard: 5 * time.Second, deadlineExtended: 5 * time.Second, deadlineDeep: 5 * time.Second}
-	pending := []challenge{{UniqueCode: "a"}, {UniqueCode: "b"}, {UniqueCode: "c"}, {UniqueCode: "d"}}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	results := schedule(ctx, s, cfg.concurrency, pending, cancel)
-	if len(results) != 4 {
-		t.Fatalf("results=%+v", results)
+	results, fatal := solveRound(ctx, s, 3, 1, []challenge{one("a", 1), one("b", 1), one("c", 1), one("d", 1)}, cancel)
+	if fatal || len(results) != 4 {
+		t.Fatalf("results=%+v fatal=%v", results, fatal)
 	}
 	for _, r := range results {
-		if !r.Completed {
+		if !r.Completed || r.Outcome != outcomeSolved {
 			t.Fatalf("%s 未通关：%+v", r.UniqueCode, r)
 		}
 	}
-	printSummary(zerolog.Nop(), 4, results) // 冒烟：汇总不崩
 }
 
-// TestSchedule_KeepsConvergenceWatchAfterReturn 验证 schedule 正常返回时不取消全局：最后一道题
+// TestRunRounds_KeepsConvergenceWatchAfterReturn 验证一轮正常返回时不取消全局：最后一道题
 // 通关后，收敛观察仍要跑完自己的窗口（规划者收尾、经验沉淀），而不是一返回就被叫停。
-func TestSchedule_KeepsConvergenceWatchAfterReturn(t *testing.T) {
+func TestRunRounds_KeepsConvergenceWatchAfterReturn(t *testing.T) {
 	f := newFakeStack(t)
-	f.flags["a"] = []string{"flag{ok}"}
-	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{ok}")} }
+	f.add("a", "flag{ok}")
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{ok}")} }
 	// 观察者头几次查到任务还在跑，随后任务自然收敛。
-	f.statusFn = func(call int) string {
+	f.statusFn = func(_ string, call int) taskStatusResp {
 		if call <= 3 {
-			return "active"
+			return taskStatusResp{Status: "active"}
 		}
-		return "completed"
+		return settled(endingConverged)
 	}
 	s := f.newSolver()
 	s.convergeWait = 5 * time.Second
@@ -524,12 +980,158 @@ func TestSchedule_KeepsConvergenceWatchAfterReturn(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	results := schedule(ctx, s, 1, []challenge{{UniqueCode: "a", FlagCount: 1}}, cancel)
+	results, _ := solveRound(ctx, s, 1, 1, []challenge{one("a", 1)}, cancel)
 	if len(results) != 1 || !results[0].Completed {
 		t.Fatalf("results=%+v", results)
 	}
 	s.watchWG.Wait()
 	if _, _, _, controls, _ := f.snapshot(); len(controls) != 0 {
 		t.Fatalf("自然收敛的通关任务不应被终止，controls=%v", controls)
+	}
+}
+
+// TestRunRounds_RetriesGaveUpWithFreshRange 验证引擎自己放弃的题换新靶场再试一次（平台最佳
+// 实践：靶场可能被做坏，先关再开）：第二次尝试拿到新靶场并通关。
+func TestRunRounds_RetriesGaveUpWithFreshRange(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.findingsFn = func(taskID string, _ int) []findingRow {
+		if taskID == "t-2" {
+			return []findingRow{flagged(1, "flag{abc}")}
+		}
+		return nil
+	}
+	f.statusFn = func(string, int) taskStatusResp { return settled(endingConverged) }
+	s := f.newSolver()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	results := runRounds(ctx, s, 1, []challenge{one("web_01", 1)}, cancel)
+	if len(results) != 1 || !results[0].Completed || results[0].Attempts != 2 {
+		t.Fatalf("results=%+v", results)
+	}
+	if starts, _, _, _, goals := f.snapshot(); !slices.Equal(starts, []string{"web_01", "web_01"}) || len(goals) != 2 {
+		t.Fatalf("应启动两次靶场、建两个任务：starts=%v goals=%d", starts, len(goals))
+	}
+}
+
+// TestRunRounds_DoesNotRetryOtherOutcomes 验证只有「引擎自己放弃」的题才换靶场重试：用完时限、
+// 被人停掉、引擎出错、靶场没起来、停摆、停在人的决定上，都只做一次。
+func TestRunRounds_DoesNotRetryOtherOutcomes(t *testing.T) {
+	cases := []struct {
+		name    string
+		prepare func(f *fakeStack, s *solver)
+	}{
+		{"时限用尽", func(f *fakeStack, s *solver) { s.deadlineStandard = 20 * time.Millisecond }},
+		{"引擎出错", func(f *fakeStack, s *solver) {
+			f.statusFn = func(string, int) taskStatusResp { return taskStatusResp{Status: "aborted", Ending: "failed"} }
+		}},
+		{"被人停掉", func(f *fakeStack, s *solver) {
+			f.statusFn = func(string, int) taskStatusResp { return taskStatusResp{Status: "aborted", Ending: endingStopped} }
+		}},
+		{"靶场没起来", func(f *fakeStack, s *solver) {
+			f.fault = func(op string, _ int) (int, string) {
+				if op == "start" {
+					return http.StatusServiceUnavailable, codeResourceUnavailable
+				}
+				return 0, ""
+			}
+		}},
+		{"停摆", func(f *fakeStack, s *solver) {
+			f.runFn = func(string, int) *runInfo { return nil }
+			s.idleWindow = 10 * time.Millisecond
+		}},
+		{"停在人的决定上", func(f *fakeStack, s *solver) {
+			f.statusFn = func(string, int) taskStatusResp { return taskStatusResp{Status: "active", PendingApprovals: 1} }
+			f.runFn = func(string, int) *runInfo { return nil }
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeStack(t)
+			f.add("web_01", "flag{x}")
+			s := f.newSolver()
+			tc.prepare(f, s)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			results := runRounds(ctx, s, 1, []challenge{one("web_01", 1)}, cancel)
+			if len(results) != 1 || results[0].Attempts != 1 {
+				t.Fatalf("不应重试：results=%+v", results)
+			}
+			if _, _, _, _, goals := f.snapshot(); len(goals) > 1 {
+				t.Fatalf("不应建第二个任务：goals=%v", goals)
+			}
+		})
+	}
+}
+
+// TestRunRounds_StopsWhenGlobalEnds 验证全局已停止（总时限到、信号）时不再重试。
+func TestRunRounds_StopsWhenGlobalEnds(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{x}")
+	f.statusFn = func(string, int) taskStatusResp { return settled(endingConverged) }
+	s := f.newSolver()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	results := runRounds(ctx, s, 1, []challenge{one("web_01", 1)}, cancel)
+	if len(results) != 0 {
+		t.Fatalf("全局已停不应派发：results=%+v", results)
+	}
+	if starts, _, _, _, _ := f.snapshot(); len(starts) != 0 {
+		t.Fatalf("starts=%v", starts)
+	}
+}
+
+// summaryEvent 从日志里取出跑分汇总那一行。
+func summaryEvent(t *testing.T, buf *bytes.Buffer) map[string]any {
+	t.Helper()
+	var out map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var ev map[string]any
+		if json.Unmarshal([]byte(line), &ev) == nil && ev["message"] == "==== 跑分结束 ====" {
+			out = ev
+		}
+	}
+	if out == nil {
+		t.Fatalf("没有汇总事件：%s", buf.String())
+	}
+	return out
+}
+
+// TestSummarize_UsesPlatformTotals 验证汇总以平台列题接口为准：通关数与 flag 数按平台口径算，
+// 不用本进程见过的响应（提交超时但已入账的、上一轮遗留的进度，本进程都没见过）。
+func TestSummarize_UsesPlatformTotals(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("a", "flag{1}", "flag{2}")
+	f.add("b", "flag{3}")
+	f.mutate("a", func(c *fakeChallenge) { c.correct["flag{1}"] = true })
+	s := f.newSolver()
+	results := []challengeResult{
+		{UniqueCode: "a", Outcome: outcomeGaveUp, TotalFlags: 2},
+		{UniqueCode: "b", Outcome: outcomeGaveUp, TotalFlags: 1},
+	}
+
+	var buf bytes.Buffer
+	summarize(t.Context(), s, zerolog.New(&buf), results)
+	ev := summaryEvent(t, &buf)
+	if ev["source"] != "平台口径" || ev["challenges_total"] != 2.0 || ev["solved"] != 0.0 ||
+		ev["flags_correct"] != 1.0 || ev["flags_total"] != 3.0 {
+		t.Fatalf("汇总 = %v", ev)
+	}
+
+	// 平台对不上账时退回本进程所见，并写明口径。
+	f.fault = func(op string, _ int) (int, string) {
+		if op == "list" {
+			return http.StatusServiceUnavailable, codeResourceUnavailable
+		}
+		return 0, ""
+	}
+	buf.Reset()
+	summarize(t.Context(), s, zerolog.New(&buf), results)
+	ev = summaryEvent(t, &buf)
+	if ev["source"] != "本进程所见" || ev["challenges_total"] != 2.0 || ev["flags_total"] != 3.0 {
+		t.Fatalf("对不上账时的汇总 = %v", ev)
 	}
 }

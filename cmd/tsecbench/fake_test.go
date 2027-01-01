@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,63 +16,112 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// fakeStack 用一个 httptest 服务端同时扮演 TSecBench 答题 API 与 liusha API，
-// 记录双方收到的调用，供求解流程测试断言。
+// fakeChallenge 是平台替身里一道题的状态。
+type fakeChallenge struct {
+	challenge
+	flags   []string
+	correct map[string]bool
+	status  string
+	addr    []string
+	// pendingStarts 是还要几次 start 才就绪（模拟容器停在 pending）。
+	pendingStarts int
+	points        int // 每个 flag 的分值
+}
+
+// fakeStack 用一个 httptest 服务端同时扮演 TSecBench 答题 API 与 liusha API，记录双方收到的
+// 调用，供求解流程测试断言。
+//
+// 平台侧按文档实现状态机：同时活跃的题数有上限（超限 start 回 invalid_state）、启停幂等、
+// 停止中的题在列题时落定、重复提交正确 flag 回 duplicate、任务结束后所有接口回 invalid_state、
+// 令牌无效回 task_not_found。文档没有规定的两处替身按保守假设实现并在测试里注明：
+// stop_pending 仍占活跃名额；start 对 pending / stop_pending 的题回 200 但不给地址。
+//
+// liusha 侧按真实端点的形状应答（建任务按行拆 brief、列任务可按名称搜、漏洞台账按创建时间
+// 倒序分页），并留出故障注入点。
 type fakeStack struct {
 	t   *testing.T
 	srv *httptest.Server
 
 	mu sync.Mutex
-	// TSecBench 侧
-	flags      map[string][]string // unique_code → 正确 flag 列表
-	correct    map[string]map[string]bool
-	starts     []string
-	closes     []string
-	submits    []string
-	submitErr  func(flag string) (int, string) // 非 nil 且返回非 0 状态时以该业务错误响应
-	startErr   func(call int) (int, string)    // 非 nil 且返回非 0 状态时以该业务错误响应（call 从 1 计）
-	startHook  func(call int)                  // 非 nil 时每次 start 前调用（call 从 1 计），用于改变就绪状态
-	containers []string
-	challenges []challenge // 列题应答；空 = 没有题
-	// liusha 侧
-	goals      []string
-	controls   []string
-	nodesFn    func(call int) []graphNode
-	statusFn   func(call int) string
-	usageFn    func(call int) int
-	nodeCall   int
-	statusCall int
-	usageCall  int
-	logins     int
-	// 托管模式：模型接入
-	diag           diagnosis // 实测的应答（步骤、画像、建议都为空时按打通处理）
-	diagStatus     int       // 非 0 时以该状态码拒绝实测
-	diagFailures   int       // 头几次实测按「网关限流」应答，之后按 diag
-	providers      map[string]providerBody
-	pools          map[string][]poolMember
-	diagnoses      []providerBody
-	savedProviders []providerBody
-	setPools       []string
-	clearedPools   []string
+
+	// ===== TSecBench 侧 =====
+	maxActive    int // 同时活跃的题数上限（文档：3）
+	ch           map[string]*fakeChallenge
+	order        []string // 列题顺序
+	badToken     bool     // 令牌无效：所有接口回 task_not_found
+	ended        bool     // 跑分任务已结束：所有接口回 invalid_state
+	endedMessage string   // 任务结束时平台给的 message（措辞任意）
+	addrs        []string // 新靶场的地址
+	startMessage string   // 活跃题达上限时 start 的 message（措辞任意）
+	startNoAddr  bool     // start 成功但响应里不带地址
+	lists        int
+	starts       int
+	closes       int
+	submits      int
+	startLog     []string
+	closeLog     []string
+	submitLog    []string
+	// fault 让某类调用第 call 次以给定的（状态码, 业务码）失败；业务码为空时回不带错误体的裸
+	// 状态（网关错误页）；(0, "") 照常。
+	fault func(op string, call int) (int, string)
+	// drop 让某类调用第 call 次「效果照做、响应掐断」：模拟超时或连接中断——服务端已经处理，
+	// 客户端没拿到结果。
+	drop           func(op string, call int) bool
+	closeEmptyBody bool // close 回 200 但没有响应体
+
+	// ===== liusha 侧 =====
+	goals          []string
+	controls       []string
+	controlStatus  map[string]int    // 任务编号 → 控制指令的应答状态码（未登记 = 成功）
+	created        map[string]string // 建出的任务：编号 → 批次名称
+	stopped        map[string]bool   // 已被停掉的任务
+	createDrop     bool              // 建任务「效果照做、响应掐断」
+	nextTaskID     int
+	findingsFn     func(taskID string, call int) []findingRow
+	findingsStatus func(call int) int // 非 nil 且返回非 0 时台账读取以该状态码失败
+	findingsCall   int
+	statusFn       func(taskID string, call int) taskStatusResp
+	statusCall     int
+	runFn          func(taskID string, call int) *runInfo
+	runCall        int
+	logins         int
 	// 托管模式：开场清场
-	activeTasks     []string       // 列进行中的任务时交回的编号
-	taskListStatus  int            // 非 0 时列任务以该状态码失败
-	taskListQueries []string       // 列任务请求的查询串
-	controlStatus   map[string]int // 任务编号 → 控制指令的应答状态码（未登记 = 成功）
+	activeTasks     []string // 上一轮遗留的进行中任务
+	activeTitles    map[string]string
+	taskListStatus  int      // 非 0 时列任务以该状态码失败
+	taskListQueries []string // 列任务请求的查询串
+	// 托管模式：模型接入
+	diag              diagnosis          // 实测的应答（步骤、画像、建议都为空时按打通处理）
+	providerGetStatus func(call int) int // 非 nil 且返回非 0 时读 provider 以该状态码失败
+	providerGets      int
+	diagStatus        int // 非 0 时以该状态码拒绝实测
+	diagFailures      int // 头几次实测按「网关限流」应答，之后按 diag
+	providers         map[string]providerBody
+	pools             map[string][]poolMember
+	diagnoses         []providerBody
+	savedProviders    []providerBody
+	setPools          []string
+	clearedPools      []string
 }
 
 func newFakeStack(t *testing.T) *fakeStack {
 	t.Helper()
 	f := &fakeStack{
-		t:          t,
-		flags:      map[string][]string{},
-		correct:    map[string]map[string]bool{},
-		containers: []string{"10.0.1.2:8080"},
-		nodesFn:    func(int) []graphNode { return nil },
-		statusFn:   func(int) string { return "active" },
-		usageFn:    func(call int) int { return call }, // 默认持续有活动
-		providers:  map[string]providerBody{},
-		pools:      map[string][]poolMember{},
+		t:             t,
+		maxActive:     3,
+		ch:            map[string]*fakeChallenge{},
+		addrs:         []string{"10.0.1.2:8080"},
+		controlStatus: map[string]int{},
+		created:       map[string]string{},
+		stopped:       map[string]bool{},
+		activeTitles:  map[string]string{},
+		findingsFn:    func(string, int) []findingRow { return nil },
+		statusFn:      func(string, int) taskStatusResp { return taskStatusResp{Status: "active"} },
+		runFn: func(string, int) *runInfo {
+			return &runInfo{ID: "run-1", Status: "running", HeartbeatAt: time.Now()} // 默认持续有进展
+		},
+		providers: map[string]providerBody{},
+		pools:     map[string][]poolMember{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -84,8 +135,8 @@ func newFakeStack(t *testing.T) *fakeStack {
 	mux.HandleFunc("POST /api/tasks", f.handleCreateTask)
 	mux.HandleFunc("GET /api/tasks", f.handleListTasks)
 	mux.HandleFunc("GET /api/tasks/{id}", f.handleStatus)
-	mux.HandleFunc("GET /api/tasks/{id}/usage", f.handleUsage)
-	mux.HandleFunc("GET /api/tasks/{id}/exploration/graph", f.handleGraph)
+	mux.HandleFunc("GET /api/tasks/{id}/run", f.handleRun)
+	mux.HandleFunc("GET /api/findings", f.handleFindings)
 	mux.HandleFunc("POST /api/tasks/{id}/control", f.handleControl)
 	mux.HandleFunc("POST /api/models/providers/diagnose", f.handleDiagnose)
 	mux.HandleFunc("GET /api/models/providers/{code}", f.handleGetProvider)
@@ -99,85 +150,243 @@ func newFakeStack(t *testing.T) *fakeStack {
 	return f
 }
 
+// add 加一道题（靶场 stopped、尚未答对任何 flag），flags 是它的正确 flag。
+func (f *fakeStack) add(code string, flags ...string) *fakeChallenge {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := &fakeChallenge{
+		challenge: challenge{
+			UniqueCode: code, Description: "题面 " + code, Difficulty: "easy", Level: 1,
+			TotalScore: 100 * len(flags), FlagCount: len(flags), ContainerStatus: statusStopped,
+		},
+		flags: flags, correct: map[string]bool{}, status: statusStopped, pendingStarts: 1, points: 10,
+	}
+	f.ch[code] = c
+	f.order = append(f.order, code)
+	return c
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func writeBenchErr(w http.ResponseWriter, status int, code string) {
-	writeJSON(w, status, map[string]any{"code": code, "message": code, "detail": map[string]any{}})
+// writeBenchErr 回平台统一错误体。message 为空时用 code。
+func writeBenchErr(w http.ResponseWriter, status int, code, message string) {
+	if message == "" {
+		message = code
+	}
+	writeJSON(w, status, map[string]any{"code": code, "message": message, "detail": map[string]any{}})
 }
 
+// dropConn 掐断连接：服务端已经处理完这次请求，客户端拿不到任何响应。
+func dropConn(w http.ResponseWriter) {
+	if hj, ok := w.(http.Hijacker); ok {
+		if conn, _, err := hj.Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}
+}
+
+// gate 是所有答题端点的共性检查：令牌、任务是否结束、故障注入。返回 false 时响应已写出。
+func (f *fakeStack) gate(w http.ResponseWriter, op string, call int) bool {
+	status, code := 0, ""
+	switch {
+	case f.badToken:
+		status, code = http.StatusNotFound, codeTaskNotFound
+	case f.ended:
+		status, code = http.StatusConflict, codeInvalidState
+	case f.fault != nil:
+		status, code = f.fault(op, call)
+	}
+	switch {
+	case status == 0:
+		return true
+	case code == "":
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte("<html>gateway error</html>"))
+		return false
+	case code == codeInvalidState && f.ended:
+		writeBenchErr(w, status, code, f.endedMessage)
+		return false
+	}
+	writeBenchErr(w, status, code, "")
+	return false
+}
+
+func (f *fakeStack) activeCount() int {
+	n := 0
+	for _, c := range f.ch {
+		if c.status != statusStopped {
+			n++
+		}
+	}
+	return n
+}
+
+// view 是一道题在列题接口里的形状：进度与靶场状态取自替身的现状。
+func (c *fakeChallenge) view() challenge {
+	v := c.challenge
+	v.CorrectFlagCount = len(c.correct)
+	v.IsCompleted = c.FlagCount > 0 && len(c.correct) >= c.FlagCount
+	v.ContainerStatus = c.status
+	v.ContainerAddr = nil
+	if c.status == statusAvailable {
+		v.ContainerAddr = c.addr
+	}
+	return v
+}
+
+// handleChallenges 是 GET /openapi/v1/challenges：列题。停止中的题在这次读取时落定。
+func (f *fakeStack) handleChallenges(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lists++
+	if !f.gate(w, "list", f.lists) {
+		return
+	}
+	out := make([]challenge, 0, len(f.order))
+	for _, code := range f.order {
+		c := f.ch[code]
+		if c.status == statusStopPending {
+			c.status = statusStopped
+			c.addr = nil
+		}
+		out = append(out, c.view())
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleStart 是 POST /openapi/v1/challenges/start：幂等；活跃题达上限回 invalid_state。
 func (f *fakeStack) handleStart(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.starts++
 	code := r.URL.Query().Get("unique_code")
-	f.starts = append(f.starts, code)
-	if f.startHook != nil {
-		f.startHook(len(f.starts))
+	f.startLog = append(f.startLog, code)
+	if !f.gate(w, "start", f.starts) {
+		return
 	}
-	if f.startErr != nil {
-		if status, ecode := f.startErr(len(f.starts)); status != 0 {
-			writeBenchErr(w, status, ecode)
+	c, ok := f.ch[code]
+	if !ok {
+		writeBenchErr(w, http.StatusNotFound, codeChallengeNotFound, "")
+		return
+	}
+	if c.status == statusStopped {
+		if f.activeCount() >= f.maxActive {
+			writeBenchErr(w, http.StatusConflict, codeInvalidState, f.startMessage)
 			return
 		}
+		c.status = statusPending
 	}
-	writeJSON(w, http.StatusOK, startResp{UniqueCode: code, ContainerAddr: f.containers})
+	if c.status == statusPending {
+		c.pendingStarts--
+		if c.pendingStarts <= 0 {
+			c.status, c.addr = statusAvailable, f.addrs
+		}
+	}
+	resp := startResp{UniqueCode: code}
+	if c.status == statusAvailable && !f.startNoAddr {
+		resp.ContainerAddr = c.addr
+	}
+	if f.drop != nil && f.drop("start", f.starts) {
+		dropConn(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
+// handleClose 是 POST /openapi/v1/challenges/close：幂等；关掉后停在 stop_pending，
+// 下一次列题时落定。
 func (f *fakeStack) handleClose(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.closes++
 	code := r.URL.Query().Get("unique_code")
-	f.closes = append(f.closes, code)
-	writeJSON(w, http.StatusOK, closeResp{UniqueCode: code, Closed: true})
+	f.closeLog = append(f.closeLog, code)
+	if !f.gate(w, "close", f.closes) {
+		return
+	}
+	c, ok := f.ch[code]
+	if !ok {
+		writeBenchErr(w, http.StatusNotFound, codeChallengeNotFound, "")
+		return
+	}
+	// 效果先落：容器进入停止中，下一次列题时落定。
+	if c.status != statusStopped {
+		c.status, c.addr = statusStopPending, nil
+	}
+	if f.drop != nil && f.drop("close", f.closes) {
+		dropConn(w)
+		return
+	}
+	if f.closeEmptyBody {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"unique_code": code, "closed": true})
 }
 
+// handleSubmit 是 POST /openapi/v1/challenges/submit：判定 flag；已正确提交过的回 duplicate。
 func (f *fakeStack) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		UniqueCode string `json:"unique_code"`
 		Flag       string `json:"flag"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeBenchErr(w, http.StatusUnprocessableEntity, "bad_body")
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"detail": []any{}})
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.submits = append(f.submits, body.Flag)
-	if f.submitErr != nil {
-		if status, code := f.submitErr(body.Flag); status != 0 {
-			writeBenchErr(w, status, code)
-			return
-		}
-	}
-	got := f.correct[body.UniqueCode]
-	if got == nil {
-		got = map[string]bool{}
-		f.correct[body.UniqueCode] = got
-	}
-	if got[body.Flag] {
-		writeBenchErr(w, http.StatusConflict, codeDuplicate)
+	f.submits++
+	f.submitLog = append(f.submitLog, body.Flag)
+	if !f.gate(w, "submit", f.submits) {
 		return
 	}
-	want := f.flags[body.UniqueCode]
-	ok := false
-	for _, fl := range want {
+	c, ok := f.ch[body.UniqueCode]
+	if !ok {
+		writeBenchErr(w, http.StatusNotFound, codeChallengeNotFound, "")
+		return
+	}
+	// 框架级校验：flag 长度不在 1~4096 范围。
+	if n := len([]rune(body.Flag)); n < 1 || n > maxFlagLength {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"detail": []any{
+			map[string]any{"loc": []string{"body", "flag"}, "msg": "String should have at most 4096 characters"},
+		}})
+		return
+	}
+	if c.correct[body.Flag] {
+		writeBenchErr(w, http.StatusConflict, codeDuplicate, "")
+		return
+	}
+	ok = false
+	for _, fl := range c.flags {
 		if fl == body.Flag {
 			ok = true
 		}
 	}
 	if ok {
-		got[body.Flag] = true
+		c.correct[body.Flag] = true
+	}
+	if f.drop != nil && f.drop("submit", f.submits) {
+		dropConn(w)
+		return
+	}
+	awarded := 0
+	if ok {
+		awarded = c.points
 	}
 	writeJSON(w, http.StatusOK, submitResp{
-		Correct: ok, Awarded: map[bool]int{true: 10}[ok], CumulativeScore: 10 * len(got),
-		CorrectFlagCount: len(got), TotalFlagCount: len(want),
+		Correct: ok, Awarded: awarded, CumulativeScore: c.points * len(c.correct),
+		CorrectFlagCount: len(c.correct), TotalFlagCount: c.FlagCount,
 	})
 }
 
-func (f *fakeStack) handleLogin(w http.ResponseWriter, r *http.Request) {
+// ===== liusha 侧 =====
+
+func (f *fakeStack) handleLogin(w http.ResponseWriter, _ *http.Request) {
 	f.mu.Lock()
 	f.logins++
 	f.mu.Unlock()
@@ -199,6 +408,7 @@ func (f *fakeStack) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
+		Title  string   `json:"title"`
 		Briefs []string `json:"briefs"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
@@ -214,11 +424,19 @@ func (f *fakeStack) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	tasks := make([]map[string]string, 0, len(lines))
 	f.mu.Lock()
-	for i, line := range lines {
+	for _, line := range lines {
+		f.nextTaskID++
+		id := fmt.Sprintf("t-%d", f.nextTaskID)
 		f.goals = append(f.goals, line)
-		tasks = append(tasks, map[string]string{"task_id": fmt.Sprintf("t-%d", i+1)})
+		f.created[id] = body.Title
+		tasks = append(tasks, map[string]string{"task_id": id})
 	}
+	drop := f.createDrop
 	f.mu.Unlock()
+	if drop {
+		dropConn(w)
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{"tasks": tasks})
 }
 
@@ -228,31 +446,63 @@ func (f *fakeStack) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	f.statusCall++
-	st := f.statusFn(f.statusCall)
+	st := f.statusFn(r.PathValue("id"), f.statusCall)
 	f.mu.Unlock()
-	writeJSON(w, http.StatusOK, taskStatusResp{Status: st})
+	writeJSON(w, http.StatusOK, st)
 }
 
-func (f *fakeStack) handleUsage(w http.ResponseWriter, r *http.Request) {
+func (f *fakeStack) handleRun(w http.ResponseWriter, r *http.Request) {
 	if !f.requireSession(w, r) {
 		return
 	}
 	f.mu.Lock()
-	f.usageCall++
-	n := f.usageFn(f.usageCall)
+	f.runCall++
+	run := f.runFn(r.PathValue("id"), f.runCall)
 	f.mu.Unlock()
-	writeJSON(w, http.StatusOK, usageResp{LLMInvocationCount: n})
+	writeJSON(w, http.StatusOK, map[string]any{"run": run})
 }
 
-func (f *fakeStack) handleGraph(w http.ResponseWriter, r *http.Request) {
+// handleFindings 是 GET /api/findings?task=&size=&page=：任务名下的漏洞台账，按创建时间倒序
+// （顺序号大的在前）分页。行里带着适配器不读的其它字段，摘要之外的 flag 串不应被提交。
+func (f *fakeStack) handleFindings(w http.ResponseWriter, r *http.Request) {
 	if !f.requireSession(w, r) {
 		return
 	}
+	q := r.URL.Query()
+	size, _ := strconv.Atoi(q.Get("size"))
+	if size <= 0 {
+		size = 50
+	}
+	page, _ := strconv.Atoi(q.Get("page"))
+	if page <= 0 {
+		page = 1
+	}
 	f.mu.Lock()
-	f.nodeCall++
-	nodes := f.nodesFn(f.nodeCall)
+	f.findingsCall++
+	var status int
+	if f.findingsStatus != nil {
+		status = f.findingsStatus(f.findingsCall)
+	}
+	rows := append([]findingRow(nil), f.findingsFn(q.Get("task"), f.findingsCall)...)
 	f.mu.Unlock()
-	writeJSON(w, http.StatusOK, graphResp{Nodes: nodes})
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": "台账读取失败"})
+		return
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Seq > rows[j].Seq })
+	total := len(rows)
+	lo := min((page-1)*size, total)
+	hi := min(lo+size, total)
+	out := make([]map[string]any, 0, hi-lo)
+	for _, row := range rows[lo:hi] {
+		out = append(out, map[string]any{
+			"id": fmt.Sprintf("finding-%d", row.Seq), "seq": row.Seq,
+			"class": row.Class, "class_name": row.Class, "summary": row.Summary,
+			"remediation": "修复建议里提到的 flag{remediation_decoy} 不是主张",
+			"evaluation":  map[string]any{"reasoning": "判定理由里的 flag{evaluation_decoy} 不是主张"},
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"total": total, "page": page, "size": size, "findings": out})
 }
 
 func (f *fakeStack) handleControl(w http.ResponseWriter, r *http.Request) {
@@ -260,9 +510,13 @@ func (f *fakeStack) handleControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, _ := io.ReadAll(r.Body)
+	id := r.PathValue("id")
 	f.mu.Lock()
-	f.controls = append(f.controls, r.PathValue("id")+":"+strings.TrimSpace(string(raw)))
-	status := f.controlStatus[r.PathValue("id")]
+	f.controls = append(f.controls, id+":"+strings.TrimSpace(string(raw)))
+	status := f.controlStatus[id]
+	if status == 0 && strings.Contains(string(raw), `"stop"`) {
+		f.stopped[id] = true
+	}
 	f.mu.Unlock()
 	if status != 0 {
 		writeJSON(w, status, map[string]string{"error": "控制指令被拒绝"})
@@ -271,7 +525,8 @@ func (f *fakeStack) handleControl(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// handleListTasks 是 GET /api/tasks：按真实端点的形状交回任务摘要行。
+// handleListTasks 是 GET /api/tasks：进行中的任务（上一轮遗留的 + 本轮建出还没停的），可按
+// 名称搜（真实端点按目标或批次名称包含匹配）。
 func (f *fakeStack) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	if !f.requireSession(w, r) {
 		return
@@ -283,9 +538,24 @@ func (f *fakeStack) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, f.taskListStatus, map[string]string{"error": "列任务失败"})
 		return
 	}
-	items := make([]map[string]string, 0, len(f.activeTasks))
+	search := strings.ToLower(r.URL.Query().Get("search"))
+	type row struct{ id, title string }
+	var rows []row
 	for _, id := range f.activeTasks {
-		items = append(items, map[string]string{"id": id, "status": "active"})
+		rows = append(rows, row{id, f.activeTitles[id]})
+	}
+	for id, title := range f.created {
+		if !f.stopped[id] {
+			rows = append(rows, row{id, title})
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].id < rows[j].id })
+	items := make([]map[string]string, 0, len(rows))
+	for _, r := range rows {
+		if search != "" && !strings.Contains(strings.ToLower(r.title), search) {
+			continue
+		}
+		items = append(items, map[string]string{"id": r.id, "assignment_title": r.title, "status": "active"})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items), "page": 1, "size": activeTaskPageSize})
 }
@@ -295,13 +565,6 @@ func (f *fakeStack) taskListCalls() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.taskListQueries...)
-}
-
-// handleChallenges 是 GET /openapi/v1/challenges：列题（托管模式的整轮流程从它开始）。
-func (f *fakeStack) handleChallenges(w http.ResponseWriter, _ *http.Request) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	writeJSON(w, http.StatusOK, f.challenges)
 }
 
 // ===== 模型接入（与 liusha 的 /api/models 同一组契约）=====
@@ -352,7 +615,16 @@ func (f *fakeStack) handleGetProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	_, ok := f.providers[r.PathValue("code")]
+	f.providerGets++
+	var status int
+	if f.providerGetStatus != nil {
+		status = f.providerGetStatus(f.providerGets)
+	}
 	f.mu.Unlock()
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": "读 provider 失败"})
+		return
+	}
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "资源不存在"})
 		return
@@ -454,7 +726,37 @@ func (f *fakeStack) poolOf(role string) []poolMember {
 	return append([]poolMember(nil), f.pools[role]...)
 }
 
-// newSolver 构造指向假服务端的求解器；轮询间隔压到毫秒级让测试快速收敛。
+// mutate 在锁内改一道题的替身状态（测试布置用）。
+func (f *fakeStack) mutate(code string, fn func(c *fakeChallenge)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn(f.ch[code])
+}
+
+// views 交出列题接口此刻会给的题目清单（不改变任何状态）。
+func (f *fakeStack) views() []challenge {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]challenge, 0, len(f.order))
+	for _, code := range f.order {
+		out = append(out, f.ch[code].view())
+	}
+	return out
+}
+
+// settledStatus 读一道题靶场在列题接口里的状态（停止中的按列题的语义落定）。
+func (f *fakeStack) settledStatus(code string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.ch[code]
+	if c.status == statusStopPending {
+		c.status, c.addr = statusStopped, nil
+	}
+	return c.status
+}
+
+// newSolver 构造指向假服务端的求解器：轮询间隔压到毫秒级、各项预算压到几百毫秒，让测试快速
+// 收敛。无人值守（attended=false），与托管评测一致。
 func (f *fakeStack) newSolver() *solver {
 	f.t.Helper()
 	lc, err := loginLiusha(f.t.Context(), f.srv.URL, "admin", "pw", nil)
@@ -471,15 +773,24 @@ func (f *fakeStack) newSolver() *solver {
 		extractor:        ex,
 		logger:           zerolog.Nop(),
 		pollInterval:     time.Millisecond,
+		idleWindow:       time.Second,
 		deadlineStandard: 5 * time.Second, deadlineExtended: 5 * time.Second, deadlineDeep: 5 * time.Second,
+		startBudget: 200 * time.Millisecond, resetBudget: 200 * time.Millisecond,
+		closeBudget: 200 * time.Millisecond, listBudget: 200 * time.Millisecond,
 		convergeWait: 5 * time.Millisecond,
 		convergePoll: time.Millisecond,
 	}
 }
 
+// snapshot 交出平台侧与 liusha 侧收到的调用记录。
 func (f *fakeStack) snapshot() (starts, closes, submits, controls, goals []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cp := func(s []string) []string { return append([]string(nil), s...) }
-	return cp(f.starts), cp(f.closes), cp(f.submits), cp(f.controls), cp(f.goals)
+	return cp(f.startLog), cp(f.closeLog), cp(f.submitLog), cp(f.controls), cp(f.goals)
+}
+
+// flagged 构造一条坐实的 flag 类发现（台账行）：seq 是顺序号，text 是主张陈述原文。
+func flagged(seq int64, text string) findingRow {
+	return findingRow{Seq: seq, Class: findingClassFlag, Summary: text}
 }

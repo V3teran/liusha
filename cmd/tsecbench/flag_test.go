@@ -1,8 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -20,12 +20,10 @@ func TestFlagExtractor_DefaultPattern(t *testing.T) {
 }
 
 // TestFlagExtractor_PreservesSourceOrder 验证来源顺序：按喂入顺序扫描多段文本时，
-// 先出现的 flag 排在前面（solver 按探索图节点顺序依次提交）。
+// 先出现的 flag 排在前面（solver 按台账的顺序号依次喂入）。
 func TestFlagExtractor_PreservesSourceOrder(t *testing.T) {
 	ex, _ := newFlagExtractor("")
-	firstText := `{"statement":"拿到 flag{first}"}`
-	secondText := `{"content":"tool output flag{second}"}`
-	got := ex.scan(firstText, secondText)
+	got := ex.scan("第一条坐实陈述：flag{first}", "第二条坐实陈述：flag{second}")
 	want := []string{"flag{first}", "flag{second}"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("scan = %v, want %v", got, want)
@@ -52,9 +50,9 @@ func TestFlagExtractor_InvalidPattern(t *testing.T) {
 	}
 }
 
-// TestFlagExtractor_IgnoresProse 验证默认模式不把 agent 推理文本里的 flag{ 字样当成 flag：
-// 彩排中 observation 正文「flag{' 于 /home /srv /data /run 无命中}」被提交过；目标说明里的
-// 格式示例 flag{...} 被 agent 复述时同理。真实 flag 不含空白与引号，占位符不是 flag。
+// TestFlagExtractor_IgnoresProse 验证默认模式不把坐实陈述里的叙述当成 flag：
+// 彩排中观察正文「flag{' 于 /home /srv /data /run 无命中}」被提交过；目标说明里的格式示例
+// flag{...} 被 agent 复述时同理。真实 flag 不含空白与引号，占位符不是 flag。
 func TestFlagExtractor_IgnoresProse(t *testing.T) {
 	ex, _ := newFlagExtractor("")
 	prose := []string{
@@ -62,12 +60,12 @@ func TestFlagExtractor_IgnoresProse(t *testing.T) {
 		`搜索 "flag{" 关键字 }`,
 		"利用 `grep flag{` 过滤 JSON 字段 `{\"ok\":1}`",
 		"目标要求形如 flag{...} 的字符串",
-		"占位 flag{xxx} 与 flag{***}",
+		"占位 flag{xxx} 与 flag{***} 与 flag{XX} 与 flag{……}",
 	}
 	if got := ex.scan(prose...); len(got) != 0 {
 		t.Fatalf("scan = %v, want 空", got)
 	}
-	// 新方案下陈述含漏洞利用过程描述、行内反引号与中文标点时，真 flag 仍被精准提取。
+	// 陈述含漏洞利用过程描述、行内反引号与中文标点时，真 flag 仍被精准提取。
 	rich := "通过 `/download?file=../../app/config.py` 路径穿越读出管理员口令，登录 `/admin` 后在 `/admin/flag` 取得 `flag{d0c_v1ew3r-0k}`。"
 	if got := ex.scan(rich); !reflect.DeepEqual(got, []string{"flag{d0c_v1ew3r-0k}"}) {
 		t.Fatalf("scan(rich) = %v, want [flag{d0c_v1ew3r-0k}]", got)
@@ -79,6 +77,23 @@ func TestFlagExtractor_IgnoresProse(t *testing.T) {
 	}
 }
 
+// TestFlagExtractor_KeepsSingleCharacterFlag 单个字符的 flag{x} 不当作占位：题目真把 flag 设成
+// 这么短的串时，静默丢掉它等于白丢一道题；误提一次占位只是平台判错，不扣分。
+func TestFlagExtractor_KeepsSingleCharacterFlag(t *testing.T) {
+	ex, _ := newFlagExtractor("")
+	for _, flag := range []string{"flag{x}", "flag{X}", "flag{.}", "flag{?}", "flag{y}"} {
+		if got := ex.scan("取得 " + flag); !reflect.DeepEqual(got, []string{flag}) {
+			t.Errorf("scan(%q) = %v, want [%q]", flag, got, flag)
+		}
+	}
+	// 至少两个字符的全占位串照旧丢弃。
+	for _, flag := range []string{"flag{xx}", "flag{..}", "flag{XX}", "flag{...}", "flag{***}"} {
+		if got := ex.scan("形如 " + flag); len(got) != 0 {
+			t.Errorf("scan(%q) = %v, want 空", flag, got)
+		}
+	}
+}
+
 // TestFlagExtractor_NoMatch 验证无匹配时返回空（非 nil 比较也应为空集）。
 func TestFlagExtractor_NoMatch(t *testing.T) {
 	ex, _ := newFlagExtractor("")
@@ -87,35 +102,37 @@ func TestFlagExtractor_NoMatch(t *testing.T) {
 	}
 }
 
-// TestFlagExtractor_RealCtfResultStatement 钉住本地 CTF 端到端实测里评估者坐实的真实结果陈述
-// （多步利用：路径穿越读配置 → 登录换会话 → 取 flag）。适配器要能从这种「漏洞 + 利用过程 + flag」
-// 的陈述里准确提取 flag，不被同句里的路径、Cookie、状态码干扰；结果节点的类别是 flag。
-func TestFlagExtractor_RealCtfResultStatement(t *testing.T) {
-	const content = `{"statement": "通过 /download?file= 路径穿越读取 /app/config.py 拿到管理员口令 admin/Sup3rS3cretPa55，POST /login 建立会话（响应 302 Location: /admin，Set-Cookie: sid=sess-admin-bzx0tl0i）后 GET /admin/flag，响应体返回 flag{e2e_lfi_t0_adm1n_7q2k}。"}`
-	st, err := resultStatement(json.RawMessage(content))
-	if err != nil {
-		t.Fatal(err)
+// TestFlagExtractor_AcceptsUpToPlatformLimit 平台接受的 flag 长度是 1~4096：到上限的照常提取，
+// 超长的不提（提交必被拒）。默认正则与自定义正则都守住这条线。
+func TestFlagExtractor_AcceptsUpToPlatformLimit(t *testing.T) {
+	inner := strings.Repeat("a", maxFlagLength-len("flag{}"))
+	atLimit := "flag{" + inner + "}"
+	if len(atLimit) != maxFlagLength {
+		t.Fatalf("构造的 flag 长度 %d，应为 %d", len(atLimit), maxFlagLength)
 	}
+	over := "flag{" + inner + "a}"
+
 	ex, _ := newFlagExtractor("")
-	if got, want := ex.scan(st), []string{"flag{e2e_lfi_t0_adm1n_7q2k}"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("scan = %v, want %v", got, want)
+	if got := ex.scan("拿到 " + atLimit); !reflect.DeepEqual(got, []string{atLimit}) {
+		t.Fatalf("到上限的 flag 应提取，实际 %d 个", len(got))
 	}
-	if cls := resultClaimClass(json.RawMessage(`{"claim_class":"flag"}`)); cls != "flag" {
-		t.Fatalf("resultClaimClass = %q, want flag", cls)
+	if got := ex.scan("拿到 " + over); len(got) != 0 {
+		t.Fatalf("超长的 flag 不应提取，实际 %d 个", len(got))
+	}
+
+	wide, _ := newFlagExtractor(`flag\{[^}]+\}`)
+	if got := wide.scan(over); len(got) != 0 {
+		t.Fatalf("自定义正则下超长的 flag 也不应提取，实际 %d 个", len(got))
 	}
 }
 
-// TestResultStatement_DecodesEscapes 验证 flag 从解码后的主张陈述里取：JSON 原文里的 &、\\
-// 转义不会进入提交的 flag；正文不是对象时没有陈述。
-func TestResultStatement_DecodesEscapes(t *testing.T) {
-	got, err := resultStatement([]byte(`{"statement":"拿到 flag{a&b} 与 flag{c\\d}"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := `拿到 flag{a&b} 与 flag{c\d}`; got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-	if _, err := resultStatement([]byte(`not json flag{x}`)); err == nil {
-		t.Fatal("正文不是 JSON 对象时应报错")
+// TestFlagExtractor_RealCtfStatement 钉住本地 CTF 端到端实测里评估者坐实的真实结果陈述
+// （多步利用：路径穿越读配置 → 登录换会话 → 取 flag）。台账的 summary 就是这段陈述原文，适配器
+// 要从中准确提取 flag，不被同句里的路径、Cookie、状态码干扰。
+func TestFlagExtractor_RealCtfStatement(t *testing.T) {
+	const statement = "通过 /download?file= 路径穿越读取 /app/config.py 拿到管理员口令 admin/Sup3rS3cretPa55，POST /login 建立会话（响应 302 Location: /admin，Set-Cookie: sid=sess-admin-bzx0tl0i）后 GET /admin/flag，响应体返回 flag{e2e_lfi_t0_adm1n_7q2k}。"
+	ex, _ := newFlagExtractor("")
+	if got, want := ex.scan(statement), []string{"flag{e2e_lfi_t0_adm1n_7q2k}"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("scan = %v, want %v", got, want)
 	}
 }
