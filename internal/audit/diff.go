@@ -3,7 +3,11 @@ package audit
 import (
 	"encoding/json"
 	"reflect"
+
+	"github.com/V3teran/liusha/internal/logx"
 )
+
+var diffLog = logx.New("audit")
 
 // Change 是一个字段在一次写入前后的值（已收进审计详情能承受的大小，见 Compact）。
 type Change struct {
@@ -16,8 +20,11 @@ type Change struct {
 // nil：内容没变的写入不算发生过的操作，调用方据此不落审计。
 func Diff(before, after any) map[string]Change {
 	b, a := jsonObject(before), jsonObject(after)
-	if a == nil {
-		return nil // 读不到新对象不代表所有字段都被删除
+	// 新建时允许没有旧对象。解析失败不能把所有字段误报成新增或删除。
+	if (before != nil && b == nil) || a == nil {
+		diffLog.Warn().Bool("before_invalid", before != nil && b == nil).Bool("after_invalid", a == nil).
+			Msg("审计字段无法比较，已跳过本次差异")
+		return nil
 	}
 	var out map[string]Change
 	for name, av := range a {
@@ -47,6 +54,7 @@ func Diff(before, after any) map[string]Change {
 func Compact(v any) any {
 	decoded, ok := decode(v)
 	if !ok {
+		diffLog.Warn().Msg("审计详情无法解析，未生成预览")
 		return v
 	}
 	return compactValue(decoded)

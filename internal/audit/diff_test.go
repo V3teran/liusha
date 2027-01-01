@@ -87,6 +87,9 @@ func TestDiff_RemovedFields(t *testing.T) {
 	if !reflect.DeepEqual(got, map[string]Change{"name": {From: Preview(long), To: nil}}) {
 		t.Fatalf("清空后省略的字段也要留下原值预览，得 %v", got)
 	}
+	if got := Diff(make(chan int), map[string]string{"name": "x"}); got != nil {
+		t.Fatalf("无法读取写入前的值不能当成新建：%v", got)
+	}
 	if got := Diff(map[string]string{"name": "x"}, make(chan int)); got != nil {
 		t.Fatalf("无法读取写入后的值不能当成所有字段已删除：%v", got)
 	}
