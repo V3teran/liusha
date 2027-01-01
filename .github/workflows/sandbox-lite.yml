@@ -126,48 +126,136 @@ jobs:
           fi
 
       - name: Hosted bootstrap smoke
-        # 平台只注入 BENCHMARK_* 与模型配置；靶场 API 与模型服务用本机上的替身顶替：
-        # 替身列题为空，适配器接好模型后无题可解、正常收尾——整条启动链路因此被走通。
-        # 替身只绑 Docker 网桥的地址（容器经 host-gateway 访问它），不监听 runner 的全部网卡。
+        # 平台只注入 BENCHMARK_* 与模型配置；靶场 API 与模型服务用两个替身容器顶替（与被测容器
+        # 同在一个容器网络里，不占宿主端口）。跑两轮：
+        #   第一轮：替身列出一道题，适配器建出 liusha 任务后被强杀（模拟崩溃）——容器以它的退出码
+        #           退出，任务留在库里、仍在进行中。
+        #   第二轮：替身列题为空，适配器应先停掉上一轮遗留的任务，再正常收尾、以 0 退出。
         run: |
           set -euo pipefail
-          gw=$(ip -4 -o addr show docker0 | awk '{print $4}' | cut -d/ -f1)
-          go build -o /tmp/fakemodel ./cmd/fakemodel
-          /tmp/fakemodel -listen "$gw:8599" &
-          fakemodel=$!
-          for _ in $(seq 1 30); do curl -sf "http://$gw:8599/~llmtest/status" >/dev/null && break; sleep 0.5; done
-          # 模型实测发两次对话请求（连通性、工具调用），各给一步应答。
-          curl -sf -X POST "http://$gw:8599/~llmtest/script" -d '{"steps":[{"kind":"reply","content":"pong"},{"kind":"reply","content":"pong"}]}'
+          net=hosted-smoke-net
+          docker network create "$net" >/dev/null
+          cleanup() {
+            docker rm -f smoke-model smoke-bench hosted-crash hosted-smoke >/dev/null 2>&1 || true
+            docker network rm "$net" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
 
-          mkdir -p /tmp/bench/openapi/v1
-          echo '[]' > /tmp/bench/openapi/v1/challenges
-          python3 -m http.server 9000 --bind "$gw" --directory /tmp/bench >/dev/null 2>&1 &
-          bench=$!
-          for _ in $(seq 1 30); do curl -sf "http://$gw:9000/openapi/v1/challenges" >/dev/null && break; sleep 0.5; done
+          # 模型替身：实测发两次对话请求（连通性、工具调用），各给一步应答；之后智能体的调用一律
+          # 挂住不应答——任务因此停在进行中，等着成为「上一轮没跑完」。
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/fakemodel ./cmd/fakemodel
+          docker run -d --name smoke-model --network "$net" -v /tmp/fakemodel:/fakemodel:ro \
+            --entrypoint /fakemodel liusha-single:lite -listen 0.0.0.0:8599 >/dev/null
+          load_script() {
+            local script='{"steps":[{"kind":"reply","content":"pong"},{"kind":"reply","content":"pong"}'
+            local i out
+            for i in $(seq 1 200); do script="$script,{\"kind\":\"fail\",\"fault\":\"hang\"}"; done
+            out=$(docker exec smoke-model curl -sS -X POST http://127.0.0.1:8599/~llmtest/script -d "$script]}" 2>&1) \
+              || { echo "给模型替身装脚本失败：$out"; return 1; }
+            [ "$out" = '{"steps":202}' ] || { echo "模型替身没有接受脚本：$out"; return 1; }
+          }
+          for _ in $(seq 1 60); do
+            if docker exec smoke-model curl -sf http://127.0.0.1:8599/~llmtest/status >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          load_script
+
+          # 靶场替身：只认 TSecBench 的那几个端点，题目清单每次请求现读文件（两轮之间换内容）。
+          # 代码里只用双引号——整段包在单引号里交给 python3 -c。
+          mkdir -p /tmp/bench
+          printf '%s\n' '[{"unique_code":"web_01","description":"smoke","difficulty":"easy","level":1,"total_score":100,"flag_count":1,"container_status":"stopped"}]' > /tmp/bench/challenges.json
+          docker run -d --name smoke-bench --network "$net" -v /tmp/bench:/bench:ro python:3-alpine \
+            python3 -c '
+          import json
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          from urllib.parse import urlparse, parse_qs
+
+          class H(BaseHTTPRequestHandler):
+              def reply(self, body, status=200):
+                  raw = json.dumps(body).encode()
+                  self.send_response(status)
+                  self.send_header("Content-Type", "application/json")
+                  self.send_header("Content-Length", str(len(raw)))
+                  self.end_headers()
+                  self.wfile.write(raw)
+
+              def do_GET(self):
+                  if urlparse(self.path).path == "/openapi/v1/challenges":
+                      self.reply(json.load(open("/bench/challenges.json")))
+                  else:
+                      self.reply({"message": "not found"}, 404)
+
+              def do_POST(self):
+                  u = urlparse(self.path)
+                  code = parse_qs(u.query).get("unique_code", [""])[0]
+                  if u.path == "/openapi/v1/challenges/start":
+                      self.reply({"unique_code": code, "container_addr": ["10.0.1.2:8080"]})
+                  elif u.path == "/openapi/v1/challenges/close":
+                      self.reply({"unique_code": code, "closed": True})
+                  elif u.path == "/openapi/v1/challenges/submit":
+                      self.reply({"correct": False, "awarded": 0, "cumulative_score": 0,
+                                  "correct_flag_count": 0, "total_flag_count": 1})
+                  else:
+                      self.reply({"message": "not found"}, 404)
+
+              def log_message(self, *args):
+                  pass
+
+          HTTPServer(("0.0.0.0", 9000), H).serve_forever()
+          ' >/dev/null
+          for _ in $(seq 1 60); do
+            if docker exec smoke-bench wget -qO- http://127.0.0.1:9000/openapi/v1/challenges >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
 
           rm -rf /tmp/hosted-data && mkdir -p /tmp/hosted-data
+          common=(--network "$net" -v /tmp/hosted-data:/data
+            -e BENCHMARK_TOKEN=smoke-token
+            -e BENCHMARK_BASE_URL=http://smoke-bench:9000
+            -e LIUSHA_TSB_LLM_BASE_URL=http://smoke-model:8599
+            -e LIUSHA_TSB_LLM_API_KEY=llmtest-key
+            -e LIUSHA_TSB_LLM_MODEL=smoke-model)
+
+          # 第一轮：建出任务后强杀适配器。容器以它的退出码（137）退出。
+          docker run -d --name hosted-crash "${common[@]}" liusha-single:lite >/dev/null
+          created=0
+          for _ in $(seq 1 180); do
+            if docker logs hosted-crash 2>&1 | grep -q "liusha 任务已创建"; then created=1; break; fi
+            sleep 1
+          done
+          if [ "$created" != 1 ]; then echo "第一轮没建出任务"; docker logs hosted-crash 2>&1 | tail -40; exit 1; fi
+          docker exec hosted-crash sh -c 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = tsecbench ] && kill -9 "${p#/proc/}"; done; exit 0' || true
+          crash_rc=$(docker wait hosted-crash)
+          docker rm -f hosted-crash >/dev/null
+          echo "第一轮：适配器被强杀，容器退出码 $crash_rc"
+          if [ "$crash_rc" != 137 ]; then echo "容器应以适配器的退出码 137 退出（实际 $crash_rc）"; exit 1; fi
+
+          # 第二轮：列题为空，适配器应先停掉上一轮遗留的任务，再正常收尾。
+          load_script
+          printf '%s\n' '[]' > /tmp/bench/challenges.json
           rc=0
-          docker run --rm --name hosted-smoke \
-            --add-host host.docker.internal:host-gateway \
-            -v /tmp/hosted-data:/data \
-            -e BENCHMARK_TOKEN=smoke-token \
-            -e BENCHMARK_BASE_URL=http://host.docker.internal:9000 \
-            -e LIUSHA_TSB_LLM_BASE_URL=http://host.docker.internal:8599 \
-            -e LIUSHA_TSB_LLM_API_KEY=llmtest-key \
-            -e LIUSHA_TSB_LLM_MODEL=smoke-model \
-            liusha-single:lite > /tmp/hosted.log 2>&1 || rc=$?
-          kill "$fakemodel" "$bench" 2>/dev/null || true
+          docker run --rm --name hosted-smoke "${common[@]}" liusha-single:lite > /tmp/hosted.log 2>&1 || rc=$?
           tail -40 /tmp/hosted.log
-          for want in "模式：hosted" "密钥就绪" "模型已配置" "题目列表已获取" "没有待解题目"; do
+          for want in "模式：hosted" "密钥就绪" "模型已配置" "已停掉上一轮遗留的任务" "题目列表已获取" "没有待解题目"; do
             if ! grep -q "$want" /tmp/hosted.log; then echo "日志里没有「$want」"; exit 1; fi
           done
           if [ "$rc" -ne 0 ]; then echo "容器应以 0 退出（实际 $rc）"; exit 1; fi
+          # 密钥文件与生成的配置由容器里的 root 写出，runner 用户读不到：先用一次性容器把它们
+          # 抄成 runner 能读的副本（值不打印），再逐项核对。
+          docker run --rm -v /tmp/hosted-data:/data:ro --entrypoint sh liusha-single:lite -c '
+            cat /data/.hosted-secrets; echo ----; cat /data/config.yaml
+          ' > /tmp/hosted-state
           if [ "$(stat -c %a /tmp/hosted-data/.hosted-secrets)" != "600" ]; then
             echo "密钥文件权限应为 600（实际 $(stat -c %a /tmp/hosted-data/.hosted-secrets)）"; exit 1
           fi
-          grep -q 'listener_ports: ""' /tmp/hosted-data/config.yaml || { echo "生成的配置应不提供对外监听段"; exit 1; }
-          grep -q 'listen_addr: 127.0.0.1:8580' /tmp/hosted-data/config.yaml || { echo "生成的控制台应只听回环"; exit 1; }
+          sed -n '1,/^----$/p' /tmp/hosted-state | sed 's/^[^=]*=//' | grep -v '^----$' > /tmp/hosted-secret-values
+          # 模式文件必须非空且正好 5 项：空文件会让下面的 grep -f 匹配日志的每一行。
+          [ "$(grep -c . /tmp/hosted-secret-values)" = 5 ] || { echo "密钥文件应记 5 项"; exit 1; }
           # 生成的密钥不得出现在日志里。
-          if grep -q -F -f <(sed 's/^[^=]*=//' /tmp/hosted-data/.hosted-secrets) /tmp/hosted.log; then
+          if grep -q -F -f /tmp/hosted-secret-values /tmp/hosted.log; then
             echo "日志里出现了密钥"; exit 1
           fi
+          rm -f /tmp/hosted-secret-values
+          sed -n '/^----$/,$p' /tmp/hosted-state | grep -q 'listener_ports: ""' || { echo "生成的配置应不提供对外监听段"; exit 1; }
+          sed -n '/^----$/,$p' /tmp/hosted-state | grep -q 'listen_addr: 127.0.0.1:8580' || { echo "生成的控制台应只听回环"; exit 1; }
+          rm -f /tmp/hosted-state

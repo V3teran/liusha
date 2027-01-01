@@ -181,9 +181,10 @@ log "PostgreSQL 就绪"
 # ── 进程托管 ──
 names=() # 子进程的名字，与 pids 一一对应
 pids=()
-start() { # $1=名字，其余=命令
+start() { # $1=名字（只用于日志与收尾顺序），$2 起=完整命令
   local name=$1
   shift
+  [ $# -ge 1 ] || { log "启动 $name：没有给命令"; exit 1; }
   "$@" &
   names+=("$name")
   pids+=("$!")
@@ -202,22 +203,33 @@ wait_briefly() {
   wait "$pid" 2>/dev/null || true
 }
 
-shutdown() {
-  # 托管模式先让适配器收尾（它收到 TERM 会停掉在途任务、关闭靶场），它退出后再停其余进程；
-  # liusha 还活着时它的收尾请求才有着落。
+# 按名字停一个子进程：发 TERM，等它退出（至多 $2 秒），到点还在就 KILL。
+stop_named() {
+  local want=$1 i
   for i in "${!names[@]}"; do
-    if [ "${names[$i]}" = tsecbench ]; then
+    if [ "${names[$i]}" = "$want" ]; then
       kill -TERM "${pids[$i]}" 2>/dev/null || true
-      wait_briefly "${pids[$i]}" 90
+      wait_briefly "${pids[$i]}" "$2"
     fi
   done
+}
+
+shutdown() {
+  # 停的顺序跟着依赖走：
+  #   1. 适配器（托管模式才有）：它收到 TERM 会停掉在途任务、关闭靶场，liusha 还活着时这些
+  #      收尾请求才有着落；
+  #   2. liusha serve：它收尾时还要连 Redis 与数据库；
+  #   3. Redis，最后是 PostgreSQL。
+  # 同时停会让 serve 的收尾刷一屏连接被拒的错误，托管评测的日志里看着像启动失败。
+  stop_named tsecbench 90
+  stop_named serve 45
   for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
   wait 2>/dev/null || true
   su postgres -c "$PG_BIN/pg_ctl -D '$PGDATA' -m fast stop" >/dev/null 2>&1 || true
 }
 trap 'shutdown; exit 0' TERM INT
 
-start redis-server --port 6379 --bind 127.0.0.1 --dir "$DATA_DIR/redis" --appendonly yes --requirepass "$LIUSHA_REDIS_PASSWORD"
+start redis redis-server --port 6379 --bind 127.0.0.1 --dir "$DATA_DIR/redis" --appendonly yes --requirepass "$LIUSHA_REDIS_PASSWORD"
 # 等 Redis 可用（载入 AOF 期间拒绝命令）：liusha serve 启动即连 Redis，连不上整体退出。
 until REDISCLI_AUTH="$LIUSHA_REDIS_PASSWORD" redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG; do
   kill -0 "${pids[0]}" 2>/dev/null || { log "Redis 启动失败"; shutdown; exit 1; }
