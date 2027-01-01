@@ -69,6 +69,12 @@ const FIXED: Record<string, AgentProfile> = {
 /** 登记过的身份，顺序即它们在名单类界面里的排列顺序（认知循环的四个 agent 在前）。 */
 export const KNOWN_CALL_ROLES: readonly string[] = Object.keys(FIXED)
 
+/** 未登记的调用方排在最后，同一名次保留原来的顺序。 */
+export function callRoleRank(role: string): number {
+  const i = KNOWN_CALL_ROLES.indexOf(role)
+  return i === -1 ? KNOWN_CALL_ROLES.length : i
+}
+
 const FALLBACK_PALETTE: CategoricalHue[] = ['pink', 'cyan', 'lime', 'orange', 'violet']
 
 function hashIndex(s: string, mod: number): number {

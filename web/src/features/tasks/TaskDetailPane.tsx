@@ -11,7 +11,7 @@ import type { RoleUsage, TaskSummary } from '@/api/types'
 import { SeverityBreakdown } from '@/features/finding/SeverityCounts'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { FIELD_LABEL_CLASS, SECTION_TITLE_CLASS } from '@/components/ui/control'
-import { agentAccent, agentLabel, KNOWN_CALL_ROLES } from '@/lib/agentColor'
+import { agentAccent, agentLabel, callRoleRank } from '@/lib/agentColor'
 import { clockDuration, fullTime } from '@/lib/format'
 import { taskStatusMeta } from '@/lib/taskStatus'
 import { endingLabel } from '@/lib/taskEnding'
@@ -98,11 +98,7 @@ function Kv({ k, children }: { k: string; children: React.ReactNode }) {
 
 /** 分角色用量：已知调用方按登记顺序显示，其余保留接口顺序。 */
 function rolesInOrder(roles: RoleUsage[]): RoleUsage[] {
-  const rank = (role: string) => {
-    const i = KNOWN_CALL_ROLES.indexOf(role)
-    return i === -1 ? KNOWN_CALL_ROLES.length : i
-  }
-  return [...roles].sort((a, b) => rank(a.role) - rank(b.role))
+  return [...roles].sort((a, b) => callRoleRank(a.role) - callRoleRank(b.role))
 }
 
 /**

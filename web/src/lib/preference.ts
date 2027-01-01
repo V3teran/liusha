@@ -7,6 +7,7 @@ export function preference(key: string) {
       try {
         return localStorage.getItem(key)
       } catch {
+        console.debug('浏览器偏好不可读，使用缺省值')
         return null
       }
     },
@@ -15,6 +16,7 @@ export function preference(key: string) {
         localStorage.setItem(key, value)
         local = undefined
       } catch {
+        console.debug('浏览器偏好无法保存，仅在当前窗口生效')
         local = value
       }
     },

@@ -22,7 +22,7 @@
       // 用户选过的优先，否则跟随系统深浅偏好，读不到按深色。
       (function () {
         var stored
-        try { stored = localStorage.getItem('liusha-theme') } catch { /* 不能读存储时跟随系统 */ }
+        try { stored = localStorage.getItem('liusha-theme') } catch { console.debug('主题偏好不可读，跟随系统') }
         var systemLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
         var theme = stored === 'light' || stored === 'dark' ? stored : systemLight ? 'light' : 'dark'
         if (theme === 'dark') document.documentElement.classList.add('dark')
