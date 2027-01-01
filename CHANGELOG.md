@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.23.3](https://github.com/V3teran/liusha/compare/v0.23.2...v0.23.3) (2027-01-01)
+
+
+### 新功能
+
+* **builtin:** 精简档不发布讲了本档没有的工具的内置技能 ([f0f75c0](https://github.com/V3teran/liusha/commit/f0f75c0ea64a69804f451281961d7daa975ceb45))
+* **deploy:** 新增测评用的精简档沙盒镜像与单镜像 ([26f8a7b](https://github.com/V3teran/liusha/commit/26f8a7bbf1f78c79533ff8eedc7a79d6d1a60205))
+* **tools:** 工具清单标出精简档，程序可按精简档构建 ([6322a39](https://github.com/V3teran/liusha/commit/6322a39b021439799bc362419c40545837a1c99b))
+* **tsecbench:** 托管模式开场先停掉上一轮遗留的任务 ([46d5584](https://github.com/V3teran/liusha/commit/46d558480d324484f00bd1f48652302e1e91f8b9))
+* **tsecbench:** 托管评测时自举模型接入并按时限收尾 ([2113569](https://github.com/V3teran/liusha/commit/211356919c78bad7e4f2a195e5254c5701ab93cd))
+
+
+### 问题修复
+
+* **audit:** 无法比较的记录不再当作整份新建 ([661fd74](https://github.com/V3teran/liusha/commit/661fd74659ad15fb695c438eb9d3047356b60cb7))
+* **audit:** 记录清空后不再出现的字段 ([01612c8](https://github.com/V3teran/liusha/commit/01612c88f48b08192d1af76279370e645f3834dc))
+* **config:** 没有缺省模型时助手仍能单独选模型 ([5cf9847](https://github.com/V3teran/liusha/commit/5cf9847c0c02b7927c5c89f89cf68a437727b3e7))
+* **conversation:** 保存助手选择时记准被替换的旧值 ([68a3b46](https://github.com/V3teran/liusha/commit/68a3b464e679b9250d76364acd2a891bda2b05e1))
+* **conversation:** 复核排队超时后仍在群里说明原因 ([374f291](https://github.com/V3teran/liusha/commit/374f291fc30810b84aedf5d50032612d73b63a47))
+* **conversation:** 换会话时不再沿用上一段的模型选择 ([a63ad2a](https://github.com/V3teran/liusha/commit/a63ad2a47e9ab20978ab723bd6c5028f7c2c3078))
+* **corpus:** 记录来源失败时不再留下半次修订 ([cf4d31b](https://github.com/V3teran/liusha/commit/cf4d31b4a0f13cdaba9c8a21930eb549f455196b))
+* **deploy:** 精简单镜像入口起 Redis 的参数写错，并按依赖顺序停进程 ([9bd9a3d](https://github.com/V3teran/liusha/commit/9bd9a3d80e6c642b45077bfe66df958b77e4ecf2))
+* **deploy:** 精简档镜像实测超 3 GB，去掉浏览器并修三处构建问题 ([e2ee56d](https://github.com/V3teran/liusha/commit/e2ee56de750de3fad0f6f624de5130ef3f5e4103))
+* **finding:** 保存备注后仍保留来源和工作群入口 ([887ecc8](https://github.com/V3teran/liusha/commit/887ecc8ee5437585d12b6aca8c079955f49ae358))
+* **framework:** 取消后不再启动同批后续操作 ([6cb25a8](https://github.com/V3teran/liusha/commit/6cb25a88a46109eb056d22df86f16a1b0c66d118))
+* **framework:** 工具结果和规划摘要进上下文前先规整为合法文本 ([58a90b7](https://github.com/V3teran/liusha/commit/58a90b73b26534e3b78d072087adc22cb1dbc4bc))
+* **httpapi:** 任务状态查询失败时不再误报已删除 ([1889be3](https://github.com/V3teran/liusha/commit/1889be32e87f8d73f48d0231dc0857987850a707))
+* **httpapi:** 客户端离开后不再误报会话校验故障 ([3061253](https://github.com/V3teran/liusha/commit/306125346253b015941a4382ec2beade7703bb8e))
+* **ui:** 主动退出后不再带回刚才的页面和筛选词 ([790eb88](https://github.com/V3teran/liusha/commit/790eb88ffb09ec9e636500282ebc1f638c5ee073))
+* **ui:** 保存模型期间锁定表单，迟到诊断不改写草稿 ([21a02ec](https://github.com/V3teran/liusha/commit/21a02ece13d30eca982b17e20a330547ac5d77ee))
+* **ui:** 保护编辑草稿，修复键盘和窄屏操作 ([958e5b8](https://github.com/V3teran/liusha/commit/958e5b8ce6b4998d550bdf91fa99b790dea49014))
+* **ui:** 暂停日志不再丢掉还没到达的首次读取 ([327a131](https://github.com/V3teran/liusha/commit/327a13182c7d56c95a276045efedbdd13aaa8555))
+* **ui:** 模型配置变化后立即刷新助手选项 ([8a7b067](https://github.com/V3teran/liusha/commit/8a7b06764758f2e806960dbd0ec1e5b23d41fbd5))
+* **ui:** 筛选栏仅在可滚动时可聚焦，清草稿不翻页 ([a43a1be](https://github.com/V3teran/liusha/commit/a43a1be2b2109874be6af77d2a2fb0b12c5e3c38))
+* **ui:** 页面切换和加载时保留浏览器标题 ([471198e](https://github.com/V3teran/liusha/commit/471198ee8e68e6e4795cb1ca552ca4a0cc709248))
+* **workspace:** 暂存路径映射不再产出以斜杠开头的路径 ([2fa849a](https://github.com/V3teran/liusha/commit/2fa849a96912f4b0cdcb7e6118fa5e3132cb2c54))
+
 ## [0.23.2](https://github.com/V3teran/liusha/compare/v0.23.1...v0.23.2) (2026-12-29)
 
 这一版补上了「一件事过去之后还查得到什么」：任务每次结束各留一份记录，续接之后仍看得到当时的遗留与异议；事实更正有据可查；知识被引用时留下当时的原文；工作群的时间线把工作记录与正式结果分开。另有四十余处修复，其中近二十处在使用面上能遇到，例如故障期间的「假失败」：数据库或缓存抖动时保存报错、已登录的被登出、审计丢行、模型调用记录停摆。测试与开发工具这一轮也整修了一遍（覆盖率棘轮、统一假模型、系统测试），不在使用面上，归在最后一节。
