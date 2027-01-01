@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import userEvent from '@testing-library/user-event'
 import { Composer } from './Composer'
@@ -878,6 +878,8 @@ describe('给助手选模型跟着会话走', () => {
   beforeEach(() => {
     useConversationStore.getState().reset()
     vi.mocked(setAssistantModel).mockReset()
+    vi.mocked(startConversation).mockReset()
+    vi.mocked(followUp).mockReset()
     vi.mocked(listAssistantModels).mockResolvedValue(MODELS)
   })
 
@@ -911,6 +913,99 @@ describe('给助手选模型跟着会话走', () => {
     rerender(<Composer convId="c2" assistantChoice={{ assistant_model: '', assistant_reasoning_effort: '' }} {...props} />)
     expect(model()).toHaveValue('')
     expect(effort()).toHaveValue('')
+  })
+
+  it('两份会话先后换模型，各自显示并锁住自己的待保存选择', async () => {
+    const saves = new Map<string, () => void>()
+    vi.mocked(setAssistantModel).mockImplementation((id, choice) => new Promise((resolve) => {
+      saves.set(id, () => resolve(choice))
+    }))
+    const { client, rerender } = render(<ComposerIn convId="a" />)
+    client.setQueryData(conversationKeys.detail('a'), detail('a', { assistant_reasoning_effort: 'high' }))
+    client.setQueryData(conversationKeys.detail('b'), detail('b', { assistant_model: 'glm', assistant_reasoning_effort: 'low' }))
+    await waitFor(() => expect(effort()).toHaveValue('high'))
+    fireEvent.change(model(), { target: { value: 'ds' } })
+    await waitFor(() => expect(model()).toBeDisabled())
+
+    rerender(<ComposerIn convId="b" />)
+    expect(model()).toHaveValue('glm')
+    expect(effort()).toHaveValue('low')
+    expect(model()).toBeEnabled()
+    expect(effort()).toBeEnabled()
+    fireEvent.change(effort(), { target: { value: 'max' } })
+    await waitFor(() => expect(saves.size).toBe(2))
+    rerender(<ComposerIn convId="a" />)
+    expect(model()).toHaveValue('ds')
+    expect(effort()).toHaveValue('high')
+    expect(model()).toBeDisabled()
+    saves.get('b')!()
+    await waitFor(() => expect(client.isMutating()).toBe(1))
+    expect(effort()).toBeDisabled()
+    saves.get('a')!()
+    await waitFor(() => expect(model()).toBeEnabled())
+    rerender(<ComposerIn convId="b" />)
+    expect(effort()).toHaveValue('max')
+    expect(effort()).toBeEnabled()
+  })
+
+  it('旧会话的保存和消息晚返回，不锁住也不覆盖新会话的本地选择', async () => {
+    let saved!: () => void
+    let appended!: () => void
+    vi.mocked(setAssistantModel).mockImplementation((_id, choice) => new Promise((resolve) => { saved = () => resolve(choice) }))
+    vi.mocked(followUp).mockImplementationOnce(() => new Promise((resolve) => { appended = () => resolve({ intent: 'ask' }) }))
+    vi.mocked(startConversation).mockResolvedValueOnce({ conversation_id: 'new', task_id: '' })
+    const props = { scenarioControl: { mode: 'pick' as const }, onStarted: vi.fn(), onAppended: vi.fn() }
+    const { client, rerender } = render(<Composer {...props} convId="old" scenarioChoice="ctf"
+      assistantChoice={{ assistant_model: 'glm', assistant_reasoning_effort: 'low' }} />)
+    await screen.findByLabelText('助手的模型')
+    fireEvent.change(model(), { target: { value: 'ds' } })
+    await waitFor(() => expect(setAssistantModel).toHaveBeenCalledTimes(1))
+    expect(model()).toBeDisabled()
+    send('旧消息')
+    rerender(<Composer {...props} />)
+    expect(model()).toHaveValue('')
+    expect(effort()).toHaveValue('')
+    expect(model()).toBeEnabled()
+    expect(effort()).toBeEnabled()
+    expect(screen.getByLabelText('任务场景')).toHaveValue('pentest')
+    fireEvent.change(model(), { target: { value: 'glm' } })
+    fireEvent.change(effort(), { target: { value: 'max' } })
+    fireEvent.change(screen.getByLabelText('任务场景'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('消息输入'), { target: { value: '新草稿' } })
+    await act(async () => { appended(); saved() })
+    await waitFor(() => expect(client.isMutating()).toBe(0))
+    // 新建态还没有自己的详情，旧会话迟到的选择不能覆盖草稿。
+    rerender(<Composer {...props} scenarioChoice="ctf" assistantChoice={{ assistant_model: 'ds', assistant_reasoning_effort: 'low' }} />)
+    expect(props.onAppended).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('任务场景')).toHaveValue('')
+    expect(screen.getByLabelText('消息输入')).toHaveValue('新草稿')
+    expect(model()).toHaveValue('glm')
+    expect(effort()).toHaveValue('max')
+    expect(setAssistantModel).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByText('发送'))
+    fireEvent.click(screen.getByText('立即发送'))
+    await waitFor(() => expect(props.onStarted).toHaveBeenCalledWith('new'))
+    expect(startConversation).toHaveBeenLastCalledWith('新草稿', [], '', true, { assistant_model: 'glm', assistant_reasoning_effort: 'max' })
+  })
+
+  it('离开再新建，上一份草稿迟到的首条消息不接管新草稿', async () => {
+    let started!: () => void
+    vi.mocked(startConversation).mockImplementationOnce(() => new Promise((resolve) => {
+      started = () => resolve({ conversation_id: 'late', task_id: '' })
+    }))
+    const props = { onStarted: vi.fn(), onAppended: vi.fn() }
+    const { rerender } = render(<Composer {...props} />)
+    await screen.findByLabelText('助手的模型')
+    fireEvent.change(model(), { target: { value: 'ds' } })
+    send('上一份')
+    rerender(<Composer {...props} convId="a" />)
+    rerender(<Composer {...props} />)
+    expect(model()).toHaveValue('')
+    fireEvent.change(effort(), { target: { value: 'high' } })
+    await act(async () => { started() })
+    expect(props.onStarted).not.toHaveBeenCalled()
+    expect(model()).toHaveValue('')
+    expect(effort()).toHaveValue('high')
   })
 
   it('已有会话里改了：输入框与会话缓存当场换成新的并记到会话上，记的期间不能再改', async () => {

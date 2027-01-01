@@ -99,9 +99,14 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
   const [sending, setSending] = useState(false)
   const [attachments, setAttachments] = useState<AttachmentRef[]>([])
   const [uploadingCount, setUploadingCount] = useState(0)
-  const [scenario, setScenario] = useState<string | null>(scenarioChoice ?? null) // null = 未选，服务端落定缺省场景
-  // 给助手选的模型与思考深度。会话还没建立时只是这份草稿的选择，随首条消息发出；已有会话里改了当场记到会话上。
-  const [choice, setChoice] = useState<AssistantChoice>(DEFAULT_ASSISTANT_CHOICE)
+  const savedScenario = convId ? scenarioChoice : undefined // 新建态没有会话详情，选择只来自本地草稿
+  const [scenario, setScenario] = useState<string | null>(savedScenario ?? null) // null = 未选，服务端落定缺省场景
+  // 新会话的选择只随首条消息发出。已有会话读自己的详情；切换后可能有多份保存同时在途，
+  // 不能用最后一次请求的 isPending 判断当前会话的选择和锁定状态。
+  const [draftChoice, setDraftChoice] = useState<AssistantChoice>(DEFAULT_ASSISTANT_CHOICE)
+  const [savingChoices, setSavingChoices] = useState<{ convId: string; choice: AssistantChoice }[]>([])
+  const savingChoice = savingChoices.find((save) => save.convId === convId)?.choice
+  const choice = convId ? savingChoice ?? assistantChoice ?? draftChoice : draftChoice
   const saveChoice = useSetAssistantModel()
   // 光标前正在输入的点名（没有就是 null）
   const caretMention = () => (textarea.current ? mentionTrigger(brief, textarea.current.selectionStart ?? brief.length) : null)
@@ -137,17 +142,14 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
     setUploadingCount(0)
     setBusyMsg('')
   }, [convId])
-  // 场景随下条消息提交，模型选择即时保存。两者独立同步，保存模型时不覆盖场景草稿。
-  useEffect(() => {
-    if (convId !== startedConvRef.current) setScenario(scenarioChoice ?? null)
-  }, [convId, scenarioChoice])
-  useEffect(() => {
-    if (convId !== startedConvRef.current && !saveChoice.isPending) {
-      setChoice(assistantChoice ?? DEFAULT_ASSISTANT_CHOICE)
-    }
-  }, [convId, assistantChoice, saveChoice.isPending])
-  // 刚发起的会话沿用首条消息的选择，只跳过第一次同步。
-  useEffect(() => { startedConvRef.current = null }, [convId])
+  // 切换时在绘制前重置选择。本输入框刚发起的会话在详情到达前沿用首条消息的选择。
+  useLayoutEffect(() => {
+    if (convId !== startedConvRef.current) setScenario(savedScenario ?? null)
+  }, [convId, savedScenario])
+  useLayoutEffect(() => {
+    if (convId !== startedConvRef.current) setDraftChoice(DEFAULT_ASSISTANT_CHOICE)
+    startedConvRef.current = null
+  }, [convId])
 
   const removeAttachment = (path: string) =>
     setAttachments((prev) => prev.filter((a) => a.path !== path))
@@ -309,9 +311,20 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
   // 给助手换模型：输入框当场换成新的，随后记到会话上（不随某条消息走：别的窗口里发来的提问也照它）。
   // 记不上就退回原来的并说明原因——选不了的原因服务端写得清楚（模型已停用、没有密钥……）。
   // 会话还没建立时没什么可记的，随首条消息发出。
-  const changeAssistant = (next: AssistantChoice) => {
-    setChoice(next)
-    if (convId) saveChoice.mutate({ convId, choice: next }, { onError: (err) => toast.error(errorText(err, '给助手换模型没成功')) })
+  const changeAssistant = async (next: AssistantChoice) => {
+    if (!convId) {
+      setDraftChoice(next)
+      return
+    }
+    const save = { convId, choice: next }
+    setSavingChoices((current) => [...current, save])
+    try {
+      await saveChoice.mutateAsync(save)
+    } catch (err) {
+      if (convIdRef.current === convId) toast.error(errorText(err, '给助手换模型没成功'))
+    } finally {
+      setSavingChoices((current) => current.filter((item) => item !== save))
+    }
   }
   const send = () => {
     if (!canSend || timer.current !== null) return
@@ -605,7 +618,7 @@ export function Composer({ convId, disabled = false, placeholder, scenarioContro
                 className="max-w-[9rem] flex-shrink-0"
               />
             ) : null}
-            <AssistantModelSelect value={choice} onChange={changeAssistant} disabled={locked} saving={saveChoice.isPending} />
+            <AssistantModelSelect value={choice} onChange={changeAssistant} disabled={locked} saving={!!savingChoice} />
             <div className="min-w-0 flex-1 truncate text-xs text-text-tertiary">
               {receipt && !brief && !attachments.length && !uploadingCount ? (
                 <span role="status">{receipt}</span>
