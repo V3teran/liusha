@@ -78,7 +78,7 @@ func (c *liushaClient) req(ctx context.Context, method, path string, body, out a
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, truncate(string(raw), 256))
+		return &httpStatusError{method: method, path: path, status: resp.StatusCode, body: truncate(string(raw), 256)}
 	}
 	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -86,6 +86,25 @@ func (c *liushaClient) req(ctx context.Context, method, path string, body, out a
 		}
 	}
 	return nil
+}
+
+// httpStatusError 是 liusha 接口的非 2xx 响应。调用方按状态码分类（409 = 已是终态、404 =
+// 对象不存在），不必去匹配错误文本。
+type httpStatusError struct {
+	method string
+	path   string
+	status int
+	body   string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("%s %s: HTTP %d: %s", e.method, e.path, e.status, e.body)
+}
+
+// hasStatus 报告 err 是否是某个状态码的接口响应。
+func hasStatus(err error, status int) bool {
+	var se *httpStatusError
+	return errors.As(err, &se) && se.status == status
 }
 
 // benchScenario 是跑分任务的场景：CTF（flag 的回报规约在场景里，见 internal/builtin/scenarios/ctf.md）。
@@ -150,4 +169,53 @@ func (c *liushaClient) usage(ctx context.Context, taskID string) (int, error) {
 func (c *liushaClient) control(ctx context.Context, taskID, action string) error {
 	body := map[string]string{"action": action}
 	return c.req(ctx, http.MethodPost, taskPath(taskID, "/control"), body, nil)
+}
+
+// ===== 模型接入（托管模式自举用；与控制台「模型」页同一组接口）=====
+
+// diagnoseProvider 按给定配置实测模型服务（不落库），返回逐项结果与协商出的请求画像。
+func (c *liushaClient) diagnoseProvider(ctx context.Context, body providerBody) (diagnosis, error) {
+	var out diagnosis
+	err := c.req(ctx, http.MethodPost, "/api/models/providers/diagnose", body, &out)
+	return out, err
+}
+
+// providerExists 报告指定标识的 provider 是否已存在。
+func (c *liushaClient) providerExists(ctx context.Context, code string) (bool, error) {
+	err := c.req(ctx, http.MethodGet, "/api/models/providers/"+url.PathEscape(code), nil, nil)
+	if err == nil {
+		return true, nil
+	}
+	if hasStatus(err, http.StatusNotFound) {
+		return false, nil
+	}
+	return false, err
+}
+
+// saveProvider 新建（exists 为假）或整份更新（exists 为真）一个 provider。
+func (c *liushaClient) saveProvider(ctx context.Context, code string, exists bool, body providerBody) error {
+	if exists {
+		return c.req(ctx, http.MethodPut, "/api/models/providers/"+url.PathEscape(code), body, nil)
+	}
+	return c.req(ctx, http.MethodPost, "/api/models/providers", body, nil)
+}
+
+// listPools 读回全部角色的模型池。
+func (c *liushaClient) listPools(ctx context.Context) ([]pool, error) {
+	var out poolsResp
+	if err := c.req(ctx, http.MethodGet, "/api/models/pools", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Pools, nil
+}
+
+// setPool 整份替换一个角色的模型池。
+func (c *liushaClient) setPool(ctx context.Context, role string, members []poolMember) error {
+	body := map[string]any{"members": members}
+	return c.req(ctx, http.MethodPut, "/api/models/pools/"+url.PathEscape(role), body, nil)
+}
+
+// clearPool 清空一个角色的模型池（此后落在缺省池上）。
+func (c *liushaClient) clearPool(ctx context.Context, role string) error {
+	return c.req(ctx, http.MethodDelete, "/api/models/pools/"+url.PathEscape(role), nil, nil)
 }

@@ -465,13 +465,18 @@ func TestSchedule_StopsDispatchOnFatal(t *testing.T) {
 	cfg := config{concurrency: 1, pollInterval: time.Millisecond, deadlineStandard: 5 * time.Second, deadlineExtended: 5 * time.Second, deadlineDeep: 5 * time.Second}
 	pending := []challenge{{UniqueCode: "a", FlagCount: 1}, {UniqueCode: "b", FlagCount: 1}, {UniqueCode: "c", FlagCount: 1}}
 
-	results := schedule(t.Context(), s, cfg.concurrency, pending)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	results := schedule(ctx, s, cfg.concurrency, pending, cancel)
 	starts, _, _, _, _ := f.snapshot()
 	if len(starts) != 1 {
 		t.Fatalf("致命错误后不应再派发，starts=%v", starts)
 	}
 	if len(results) != 1 {
 		t.Fatalf("results=%+v", results)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("致命错误应取消全局")
 	}
 }
 
@@ -486,7 +491,9 @@ func TestSchedule_SolvesAll(t *testing.T) {
 	cfg := config{concurrency: 3, pollInterval: time.Millisecond, deadlineStandard: 5 * time.Second, deadlineExtended: 5 * time.Second, deadlineDeep: 5 * time.Second}
 	pending := []challenge{{UniqueCode: "a"}, {UniqueCode: "b"}, {UniqueCode: "c"}, {UniqueCode: "d"}}
 
-	results := schedule(t.Context(), s, cfg.concurrency, pending)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	results := schedule(ctx, s, cfg.concurrency, pending, cancel)
 	if len(results) != 4 {
 		t.Fatalf("results=%+v", results)
 	}
@@ -496,4 +503,33 @@ func TestSchedule_SolvesAll(t *testing.T) {
 		}
 	}
 	printSummary(zerolog.Nop(), 4, results) // 冒烟：汇总不崩
+}
+
+// TestSchedule_KeepsConvergenceWatchAfterReturn 验证 schedule 正常返回时不取消全局：最后一道题
+// 通关后，收敛观察仍要跑完自己的窗口（规划者收尾、经验沉淀），而不是一返回就被叫停。
+func TestSchedule_KeepsConvergenceWatchAfterReturn(t *testing.T) {
+	f := newFakeStack(t)
+	f.flags["a"] = []string{"flag{ok}"}
+	f.nodesFn = func(int) []graphNode { return []graphNode{res("flag{ok}")} }
+	// 观察者头几次查到任务还在跑，随后任务自然收敛。
+	f.statusFn = func(call int) string {
+		if call <= 3 {
+			return "active"
+		}
+		return "completed"
+	}
+	s := f.newSolver()
+	s.convergeWait = 5 * time.Second
+	s.convergePoll = 5 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	results := schedule(ctx, s, 1, []challenge{{UniqueCode: "a", FlagCount: 1}}, cancel)
+	if len(results) != 1 || !results[0].Completed {
+		t.Fatalf("results=%+v", results)
+	}
+	s.watchWG.Wait()
+	if _, _, _, controls, _ := f.snapshot(); len(controls) != 0 {
+		t.Fatalf("自然收敛的通关任务不应被终止，controls=%v", controls)
+	}
 }

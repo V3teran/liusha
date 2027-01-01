@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -135,8 +136,7 @@ func (s *solver) solve(ctx context.Context, ch challenge) (challengeResult, erro
 func (s *solver) stopTask(log *zerolog.Logger, taskID string) {
 	tctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := s.liusha.control(tctx, taskID, "stop"); err != nil &&
-		!strings.Contains(err.Error(), "HTTP 409") {
+	if err := s.liusha.control(tctx, taskID, "stop"); err != nil && !hasStatus(err, http.StatusConflict) {
 		log.Warn().Err(err).Msg("停止 liusha 任务失败")
 	}
 }
