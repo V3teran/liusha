@@ -1,6 +1,5 @@
-import { expect, test } from './fixtures'
+import { a11yViolations, expect, test } from './fixtures'
 import { checkAnnouncement, checkFiles, checkHistory } from './completed'
-import { AxeBuilder } from '@axe-core/playwright'
 import { NAV_GROUPS } from '../src/layout/navigation'
 
 test.describe('匿名访问', () => {
@@ -9,8 +8,7 @@ test.describe('匿名访问', () => {
   test('登录：表单校验、错误提示与成功落到会话列表', async ({ page, session }) => {
     await page.goto('/login')
     await expect(page.getByLabel('用户名')).toBeVisible()
-    const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
-    expect(violations.map((v) => v.id)).toEqual([])
+    expect(await a11yViolations(page)).toEqual([])
     // 空表单给中文校验提示（不发请求）
     await page.getByRole('button', { name: '登录' }).click()
     await expect(page.getByText('请填写用户名和密码')).toBeVisible()
@@ -316,8 +314,7 @@ test('各导航页、会话来源和 404：标题、运行错误、横向溢出�
     await test.step(to, async () => {
       await page.goto(to)
       await waitForPage(label)
-      const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
-      for (const v of results.violations) errors.push(`${to} ${v.id}(${v.impact}): ${v.nodes.length} 处`)
+      for (const violation of await a11yViolations(page)) errors.push(`${to} ${violation}`)
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)
       if (overflow) errors.push(`横向溢出: ${to}`)
     })
