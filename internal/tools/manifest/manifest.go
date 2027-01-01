@@ -28,6 +28,9 @@ type Tool struct {
 	Category    string   `yaml:"category"`
 	Description string   `yaml:"description"`
 	Examples    []string `yaml:"examples,omitempty"` // 可选：使用示例，供 agent 学习
+	// Lite 标记这个工具进精简档（测评用的精简镜像只装带标记的工具）。它只决定内置清单取哪个
+	// 子集（见 builtinTools），不影响任何接口：两档的差别就是清单里有没有这一条。
+	Lite bool `yaml:"lite,omitempty"`
 }
 
 // Category 是工具分类的元数据（显示名称和渲染顺序）。
@@ -48,13 +51,36 @@ var defaultYAML []byte
 
 // Default 返回内置工具清单（进程内只解析一次，调用方不得修改返回值）。
 // 清单随程序发布、由单测守住合法性，解析失败属于构建缺陷，直接 panic。
+//
+// 取全集还是精简档的子集由构建标签决定（见 builtinTools）：带 toolslite 标签构建的程序只认
+// 带 lite 标记的工具，沙盒的探测名单、控制台的工具页与智能体提示词里的工具目录因此与精简
+// 镜像实际装的一致。
 var Default = sync.OnceValue(func() *ToolManifest {
 	m, err := Parse(defaultYAML)
+	if err == nil {
+		m, err = builtinTools(m)
+	}
 	if err != nil {
 		panic(fmt.Sprintf("内置工具清单不合法: %v", err))
 	}
 	return m
 })
+
+// liteSubset 取带 lite 标记的子集：工具与分类的相对顺序不变，分类元数据整份保留（精简档里
+// 一个工具都没有的分类照常声明，渲染工具目录时自动跳过）。一个都不带标记即清单错误——精简
+// 档的沙盒会因此探测不到任何工具。
+func liteSubset(m *ToolManifest) (*ToolManifest, error) {
+	out := make([]Tool, 0, len(m.Tools))
+	for _, t := range m.Tools {
+		if t.Lite {
+			out = append(out, t)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("精简档工具清单不含任何工具（没有工具带 lite 标记）")
+	}
+	return &ToolManifest{Categories: m.Categories, Tools: out}, nil
+}
 
 // Parse 解析并校验工具清单。
 func Parse(data []byte) (*ToolManifest, error) {

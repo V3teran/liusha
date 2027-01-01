@@ -1,18 +1,24 @@
 // Package main 是 TSecBench（腾讯安全基准）跑分适配驱动：把 TSecBench 的标准跑分循环
 // 翻译成 liusha 的 task 语义，驱动本机已有的 liusha 栈逐题解题、提交 flag。
 //
-// 本阶段只支持【本地 Agent 评测】模式（Tsecbench v1 练手），走 liusha HTTP API，不碰
-// liusha 业务代码。托管上榜（v2）是下一阶段。
+// 两种模式，都走 liusha HTTP API、不碰 liusha 业务代码：
 //
-// 用法（全部配置经环境变量；连好靶场 VPN 后运行）：
+//   - 本地 Agent 评测（缺省）：连好靶场 VPN 后在部署了 liusha 的机器上运行。
+//   - 托管 Agent 评测（LIUSHA_TSB_MODE=hosted）：跑在平台沙箱的精简单镜像里（见
+//     deployments/single-lite），镜像启动即自动开始解题——不做 VPN 预检、自举模型接入、
+//     到总时限收尾退出。
+//
+// 用法（全部配置经环境变量）：
 //
 //	BENCHMARK_BASE_URL=... BENCHMARK_TOKEN=... \
 //	LIUSHA_ADMIN_INITIAL_PASSWORD=... \
 //	LIUSHA_TSB_ONLY=web_01,web_02 \   # 可选：只跑这些题（逗号分隔 unique_code）
 //	go run ./cmd/tsecbench
 //
-// 流程：VPN 预检 → 登录 liusha → 列题 → 按难度升序逐题（并发≤3）：start 靶场 → 建
-// liusha task → 轮询产出提取并提交 flag → stop+close → 汇总得分。
+// 托管模式另需模型配置（LIUSHA_TSB_LLM_BASE_URL / _API_KEY / _MODEL，见 hosted.go）。
+//
+// 流程：登录 liusha → 列题 → 按难度升序逐题（并发≤3）：start 靶场 → 建 liusha task →
+// 轮询产出提取并提交 flag → stop+close → 汇总得分。
 package main
 
 import (
@@ -35,6 +41,21 @@ import (
 // defaultProbeURL 是 VPN 联通预检地址（只在靶场 VPN 内可达）。
 const defaultProbeURL = "http://10.0.100.58"
 
+// 运行模式（LIUSHA_TSB_MODE）。
+const (
+	modeLocal  = "local"  // 本地 Agent 评测：VPN 预检后开跑，不设总时限
+	modeHosted = "hosted" // 托管 Agent 评测：平台沙箱里自动解题
+)
+
+const (
+	// defaultTotalSeconds 是托管模式的总时限缺省（秒）：平台给一场评测的限时。
+	defaultTotalSeconds = 8 * 3600
+	// wrapUp 是总时限里留出来收尾的时间：到点不再派发新题，在途的停任务、关靶场，然后汇总退出。
+	wrapUp = 5 * time.Minute
+	// apiReadyTimeout 是托管模式等 liusha 就绪的上限：serve 起不来时尽早报错，不空等到时限。
+	apiReadyTimeout = 10 * time.Minute
+)
+
 // config 是适配器运行配置，全部来自环境变量。
 type config struct {
 	benchBase    string
@@ -53,6 +74,11 @@ type config struct {
 	deadlineDeep     time.Duration // 高分档（>600）
 	idleWindow       time.Duration
 	only             []string // 只跑这些题（unique_code）；空 = 全部未通关题
+
+	// 托管模式（LIUSHA_TSB_MODE=hosted）专用；本地模式下都是零值。
+	hosted      bool
+	totalBudget time.Duration // 整场跑分的总时限（留出收尾时间后才到点）
+	llm         llmSetup      // 要接入的模型服务
 }
 
 // difficultyRank 把难度映射为排序权重（easy 先做，先拿能拿的分）；未知难度最后。
@@ -138,6 +164,24 @@ func loadConfig() (config, error) {
 		}
 		*d.dst = time.Duration(n) * time.Second
 	}
+	switch mode := envOr("LIUSHA_TSB_MODE", modeLocal); mode {
+	case modeLocal:
+	case modeHosted:
+		cfg.hosted = true
+		n, err := envPositiveInt("LIUSHA_TSB_TOTAL_SECONDS", defaultTotalSeconds)
+		if err != nil {
+			return cfg, err
+		}
+		if n <= int(wrapUp/time.Second) {
+			return cfg, fmt.Errorf("LIUSHA_TSB_TOTAL_SECONDS 须大于 %d（留 %s 收尾），当前为 %d", int(wrapUp/time.Second), wrapUp, n)
+		}
+		cfg.totalBudget = time.Duration(n) * time.Second
+		if cfg.llm, err = loadLLMSetup(); err != nil {
+			return cfg, err
+		}
+	default:
+		return cfg, fmt.Errorf("LIUSHA_TSB_MODE=%q 不认识的模式（应为 %s 或 %s）", mode, modeLocal, modeHosted)
+	}
 	if cfg.benchBase == "" {
 		return cfg, fmt.Errorf("未设置 BENCHMARK_BASE_URL（TSecBench 创建跑分任务后下发）")
 	}
@@ -158,12 +202,24 @@ func loadConfig() (config, error) {
 
 // run 执行一次完整跑分。
 func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
-	// 1. VPN 联通预检（强制前置，不通立即中断）。
-	precheckClient := &http.Client{Timeout: 15 * time.Second}
-	if err := vpnPrecheck(ctx, precheckClient, cfg.probeURL); err != nil {
-		return fmt.Errorf("VPN 检测未通过，请检查靶场 VPN 网络配置: %w", err)
+	if cfg.hosted {
+		// 总时限：留出收尾时间后到点，不再派发新题，在途的停任务、关靶场，然后汇总退出。
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, time.Now().Add(cfg.totalBudget-wrapUp))
+		defer cancel()
+		logger.Info().Dur("budget", cfg.totalBudget).Dur("wrap_up", wrapUp).
+			Msg(fmt.Sprintf("托管模式：到总时限前 %s 停止派发新题", wrapUp))
+		if err := waitForAPI(ctx, cfg.liushaBase, apiReadyTimeout); err != nil {
+			return err
+		}
+	} else {
+		// 1. VPN 联通预检（强制前置，不通立即中断）。
+		precheckClient := &http.Client{Timeout: 15 * time.Second}
+		if err := vpnPrecheck(ctx, precheckClient, cfg.probeURL); err != nil {
+			return fmt.Errorf("VPN 检测未通过，请检查靶场 VPN 网络配置: %w", err)
+		}
+		logger.Info().Str("probe", cfg.probeURL).Msg("✓ VPN 联通预检通过")
 	}
-	logger.Info().Str("probe", cfg.probeURL).Msg("✓ VPN 联通预检通过")
 
 	// 2. 登录 liusha。
 	lc, err := loginLiusha(ctx, cfg.liushaBase, cfg.liushaUser, cfg.liushaPass, nil)
@@ -171,6 +227,16 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 		return fmt.Errorf("登录 liusha: %w", err)
 	}
 	logger.Info().Str("base", cfg.liushaBase).Msg("✓ 已登录 liusha")
+
+	if cfg.hosted {
+		if err := stopLeftoverTasks(ctx, lc, logger); err != nil {
+			return fmt.Errorf("清理上一轮遗留的任务: %w", err)
+		}
+		warnIfNotPlatformGateway(cfg.llm.baseURL, logger)
+		if err := setupModel(ctx, lc, cfg.llm, logger); err != nil {
+			return err
+		}
+	}
 
 	extractor, err := newFlagExtractor(cfg.flagPattern)
 	if err != nil {
@@ -199,7 +265,10 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 
 	// 5. 并发（≤concurrency）逐题求解。致命错误（token 失效 / 任务结束）取消全局。
 	// 通关任务交给收敛观察：规划者要做最后一轮规划并收尾（分钟级），到点未收敛
-	// 由观察者兜底终止，所以进程收尾前要等观察协程全部落地。
+	// 由观察者兜底终止，所以进程收尾前要等观察协程全部落地——取消放在等完之后，
+	// 否则最后一道题通关的瞬间观察就被叫停。
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	s := &solver{
 		bench: bc, liusha: lc, extractor: extractor, logger: logger,
 		pollInterval: cfg.pollInterval, idleWindow: cfg.idleWindow,
@@ -207,10 +276,35 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 		convergeWait: 6 * time.Minute,
 		convergePoll: 15 * time.Second,
 	}
-	results := schedule(ctx, s, cfg.concurrency, pending)
+	results := schedule(ctx, s, cfg.concurrency, pending, cancel)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		logger.Info().Msg("评测时限已到：不再派发新题，收尾后汇总")
+	}
 	logger.Info().Msg("等待通关任务的收敛观察收尾")
 	s.watchWG.Wait()
 	printSummary(logger, len(chs), results)
+	return nil
+}
+
+// stopLeftoverTasks 停掉 liusha 里全部进行中的任务。托管镜像里的 liusha 只服务这一场评测，
+// 不会有别人的任务；适配器崩溃或容器被重启之后，上一轮没跑完的任务会被运行恢复器续跑，而
+// 适配器按题面重新派发——同一道题两个任务并存，白烧额度，旧的那个还对着已经重开的靶场。
+// 与 releaseLeftovers 释放遗留靶场是同一件事的两半。
+//
+// 个别任务停不掉只记日志：一次停不掉不该让整场作废。列不出来则直接失败——连上一轮留下了
+// 什么都看不见时继续跑，等于默认它没有遗留。
+func stopLeftoverTasks(ctx context.Context, lc *liushaClient, logger zerolog.Logger) error {
+	ids, err := lc.listActiveTasks(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := lc.control(ctx, id, "stop"); err != nil && !hasStatus(err, http.StatusConflict) {
+			logger.Warn().Err(err).Str("task_id", id).Msg("上一轮遗留的任务停不掉，它可能与新任务并存")
+			continue
+		}
+		logger.Info().Str("task_id", id).Msg("已停掉上一轮遗留的任务")
+	}
 	return nil
 }
 
@@ -229,11 +323,10 @@ func releaseLeftovers(ctx context.Context, bc *benchClient, logger zerolog.Logge
 	}
 }
 
-// schedule 以并发窗口逐题求解，返回各题结果。遇致命错误取消全局。
-func schedule(ctx context.Context, s *solver, concurrency int, pending []challenge) []challengeResult {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
+// schedule 以并发窗口逐题求解，返回各题结果。遇致命错误调用 stop（取消全局）。
+//
+// 取消归调用方：schedule 正常返回时不取消，通关任务的收敛观察还要跑完自己的窗口。
+func schedule(ctx context.Context, s *solver, concurrency int, pending []challenge, stop func()) []challengeResult {
 	sem := make(chan struct{}, concurrency)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -242,12 +335,12 @@ func schedule(ctx context.Context, s *solver, concurrency int, pending []challen
 	for _, ch := range pending {
 		select {
 		case <-ctx.Done():
-			// 全局已取消（致命错误或信号），不再派发新题。
+			// 全局已取消（致命错误、时限到或信号），不再派发新题。
 			wg.Wait()
 			return results
 		case sem <- struct{}{}:
 		}
-		// 致命错误的题先 cancel 再释放名额：两路同时就绪时 select 随机选，可能抢到名额，
+		// 致命错误的题先 stop 再释放名额：两路同时就绪时 select 随机选，可能抢到名额，
 		// 这里复查一次，全局已取消就不再派发。
 		if ctx.Err() != nil {
 			<-sem
@@ -266,7 +359,11 @@ func schedule(ctx context.Context, s *solver, concurrency int, pending []challen
 				var be *benchError
 				if errors.As(err, &be) && (be.tokenInvalid() || be.taskEnded()) {
 					s.logger.Error().Err(be).Msg("致命：跑分任务结束 / token 失效，停止全局")
-					cancel()
+					stop()
+					return
+				}
+				if ctx.Err() != nil {
+					s.logger.Info().Err(err).Str("challenge", ch.UniqueCode).Msg("全局停止，本题中止")
 					return
 				}
 				s.logger.Warn().Err(err).Str("challenge", ch.UniqueCode).Msg("本题求解出错，跳过")

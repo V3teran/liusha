@@ -86,3 +86,70 @@ type usageResp struct {
 	LLMInvocationCount  int `json:"llm_calls"`
 	ToolInvocationCount int `json:"tool_calls"`
 }
+
+// ===== liusha 模型接入 API wire 结构（托管模式自举用）=====
+
+// providerBody 是建 / 改 provider 与实测共用的请求体。api_key 是明文，只在这次请求里，
+// 由 liusha 加密落库、不回显。整数项为 0 / 指针为 nil 表示不填，由 liusha 取缺省。
+type providerBody struct {
+	Code             string `json:"code,omitempty"`
+	Type             string `json:"type"`
+	BaseURL          string `json:"base_url"`
+	DefaultModel     string `json:"default_model"`
+	APIKey           string `json:"api_key"`
+	AuthScheme       string `json:"auth_scheme,omitempty"`
+	OutputLimitParam string `json:"output_limit_param,omitempty"`
+	MaxTokens        int    `json:"max_tokens,omitempty"`
+	ReasoningEffort  string `json:"reasoning_effort,omitempty"`
+	SupportsTools    bool   `json:"supports_tools"`
+	SupportsVision   bool   `json:"supports_vision"`
+	ContextWindow    int    `json:"context_window,omitempty"`
+	Concurrency      *int   `json:"concurrency,omitempty"`
+	DisplayName      string `json:"display_name"`
+	Description      string `json:"description,omitempty"`
+	Enabled          bool   `json:"enabled"`
+}
+
+// diagnosis 是 POST /api/models/providers/diagnose 的响应：是否打通、逐项结果、协商出的画像，
+// 以及「换个写法能通」的建议。
+type diagnosis struct {
+	OK         bool                 `json:"ok"`
+	BaseURL    string               `json:"base_url"`
+	Steps      []diagnosisStep      `json:"steps"`
+	Profile    *diagnosisProfile    `json:"profile"`
+	Suggestion *diagnosisSuggestion `json:"suggestion"`
+}
+
+type diagnosisStep struct {
+	Key    string `json:"key"`
+	Status string `json:"status"` // ok / fail / warn / skip
+	Detail string `json:"detail"`
+}
+
+type diagnosisProfile struct {
+	AuthScheme       string `json:"auth_scheme"`
+	OutputLimitParam string `json:"output_limit_param"`
+	SupportsTools    *bool  `json:"supports_tools"` // 测不出结论时为空
+}
+
+type diagnosisSuggestion struct {
+	Type       string `json:"type"`
+	BaseURL    string `json:"base_url"`
+	AuthScheme string `json:"auth_scheme"`
+	Reason     string `json:"reason"`
+}
+
+// poolsResp 是 GET /api/models/pools 的响应：每个调用者角色一张池（缺省池 default 在内）。
+type poolsResp struct {
+	Pools []pool `json:"pools"`
+}
+
+type pool struct {
+	Role    string       `json:"role"`
+	Members []poolMember `json:"members"`
+}
+
+type poolMember struct {
+	ProviderCode string `json:"provider_code"`
+	Tier         int    `json:"tier"`
+}

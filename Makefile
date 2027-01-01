@@ -1,4 +1,4 @@
-.PHONY: dev-up dev-down logs migrate up down publish single-build single-run build image run-api run-runner run-web build-sandbox web-install web-build web-test test test-unit test-integration lint fmt tidy vet e2e e2e-xss e2e-full e2e-approval
+.PHONY: dev-up dev-down logs migrate up down publish single-build single-run build image run-api run-runner run-web build-sandbox build-sandbox-lite single-lite-build single-lite-run single-lite-export web-install web-build web-test test test-unit test-integration lint fmt tidy vet e2e e2e-xss e2e-full e2e-approval
 
 COMPOSE = docker compose
 
@@ -96,6 +96,34 @@ web-test:
 # 沙盒镜像：Kali + 工具清单中的工具 + liusha sandbox。首次构建较久，工具层之后命中缓存。
 build-sandbox:
 	docker build --build-arg VERSION=$(VERSION) -t liusha-sandbox:local -f deployments/sandbox/Dockerfile .
+
+# ── 精简档（测评用）：精简沙盒镜像 → 精简单镜像 ──
+# 只构建 amd64（测评平台是 amd64，个别工具的官方发布件只有 x86_64）。在 arm64 机器上照常构建，
+# 由 Docker 模拟运行，比全量镜像慢。
+build-sandbox-lite:
+	docker build --platform linux/amd64 --build-arg VERSION=$(VERSION) -t liusha-sandbox:lite -f deployments/sandbox-lite/Dockerfile .
+
+single-lite-build: build-sandbox-lite
+	docker build --platform linux/amd64 --build-arg VERSION=$(VERSION) -t liusha-single:lite -f deployments/single-lite/Dockerfile .
+
+# 普通模式：与 single-run 同一份 .env 与同一份配置文件，只换了镜像、容器名与数据目录
+# （两档的工具清单不同，各用各的库，免得互相清掉对方的工具行）。
+single-lite-run:
+	@test -f .env || { echo "缺少 .env：cp .env.example .env 并填写"; exit 1; }
+	env_val() { sed -n "s/^$$1=//p" .env; }; \
+	ports=$$(env_val LIUSHA_SANDBOX_LISTENER_PORTS); \
+	test -n "$$ports" || { echo ".env 缺少 LIUSHA_SANDBOX_LISTENER_PORTS"; exit 1; }; \
+	console=$$(env_val LIUSHA_CONSOLE_HOST_PORT); proxy=$$(env_val LIUSHA_PROXY_HOST_PORT); \
+	docker run -d --restart unless-stopped --stop-timeout 120 --name liusha-single-lite --env-file .env \
+	  -p $${console:-50080}:8580 -p $${proxy:-58588}:8588 -p $$ports:$$ports \
+	  -v $(HOME)/data/liusha/single-lite:/data \
+	  --mount type=bind,src=$(HOME)/data/liusha/config.yaml,dst=/data/config.yaml,readonly \
+	  liusha-single:lite
+
+# 导出上传包并报出大小：平台限制的是它（docker save | gzip 的结果），不是镜像落盘的大小。
+single-lite-export:
+	docker save liusha-single:lite | gzip > liusha-single-lite.tar.gz
+	@ls -l liusha-single-lite.tar.gz | awk '{printf "上传包 %s：%.2f GB（上限 3 GB）\n", $$9, $$5/1e9}'
 
 test: test-unit test-integration
 

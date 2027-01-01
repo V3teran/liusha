@@ -13,7 +13,7 @@ liusha 是一个程序，组件是它的子命令：`api`（控制台与 API）�
 | 数据库迁移与出厂内容同步 | `serve` 启动时 | `serve` 启动时 | 一次性的 `migrate` 服务 |
 
 发布产物只有 Releases 中的二进制压缩包与 `ghcr.io/v3teran/liusha` 镜像；沙盒镜像与单镜像由
-部署方本地构建。
+部署方本地构建。测评用的精简档（见「精简档单镜像（测评用）」）同样只本地构建、不发布。
 
 ## 配置文件与 .env
 
@@ -255,6 +255,67 @@ docker run -d --name liusha-single --stop-timeout 60 --env-file .env \
   模板为 30 秒）后数据库才关闭，Docker 缺省的 10 秒会在收尾中途强杀。
 
 目标机架构不同时构建加 `--platform`；离线分发用 `docker save liusha-single:local | gzip`。
+
+## 精简档单镜像（测评用）
+
+给 agent 参加基准测评用的一档：与单镜像同一个结构（一个容器跑 PostgreSQL、Redis、`liusha serve`
+与沙盒），只换两样——沙盒镜像是精简的（只装工具清单里带 `lite: true` 的工具），并且镜像里多一个
+TSecBench 跑分适配器，托管评测时启动即自动解题。全量镜像、现有单镜像与发布产物都不受影响。
+
+```bash
+make single-lite-build      # 精简沙盒镜像 liusha-sandbox:lite → 精简单镜像 liusha-single:lite（amd64）
+make single-lite-export     # 导出上传包 liusha-single-lite.tar.gz 并报出大小（平台上限 3 GB）
+```
+
+- **工具**：程序带 `toolslite` 标签构建，只认精简档清单（78 个），沙盒的探测名单、控制台的工具页
+  与智能体提示词里的工具目录因此与镜像实际装的一致。砍掉的是逆向与二进制利用的大件（ghidra、
+  pwndbg、angr、metasploit）、几项体积大而收益小的扫描器（semgrep、prowler、checkov、
+  stegoveritas、spectral、hashcat、RsaCtfTool、trufflehog）与浏览器（browser-use 连同 chromium）；
+  AD、云、容器、内网方向与双 JDK 都保留。没有浏览器时智能体不装配 `browser_drive`，浏览器手册
+  也不进技能索引（技能 frontmatter 的 `tools` 声明它讲的工具，精简档不发布讲了本档没有的工具的
+  技能）；需要浏览器做题时用全量档。体积超限时按这个顺序继续砍：JDK 17 → pacu → kube-hunter
+  → sliver → seclists 再精简 → nuclei 模板减半（改 `deployments/sandbox-lite/Dockerfile` 与清单里
+  的 `lite` 标记）。
+- **普通模式**（`LIUSHA_TSB_MODE=local`，或没有评测变量）：与单镜像完全一致——`.env` 与配置文件
+  照旧必填，用 `make single-lite-run` 起（数据目录是 `~/data/liusha/single-lite`，与全量档各用各的
+  库）。内置 PostgreSQL 是 19：Kali 仓库现在只提供 19 的 pgvector（现有单镜像钉的是 18，按现状
+  构建不出来）。
+- **托管模式**（`LIUSHA_TSB_MODE=hosted`，或 `BENCHMARK_TOKEN` 与 `BENCHMARK_BASE_URL` 都在）：
+  平台注入哪些变量见下表。启动流程：入口脚本生成配置（没有 `/data/config.yaml` 时取镜像里的样板，
+  控制台、代理与 runner 只监听容器内回环；沙盒不声明对外监听段——平台不发布端口，智能体的
+  命令说明里因此写明「需目标回连的操作不可达」，回连地址留空不填）与随机密钥（记在
+  `/data/.hosted-secrets`，权限 0600，重启沿用）→ 起数据库、Redis、`liusha serve` → 适配器等
+  liusha 就绪、停掉上一轮遗留的进行中任务（适配器崩溃或容器被重启后留下的那些，否则它们会被
+  运行恢复器续跑，与新派发的任务并存）、实测模型服务并接好（不通或不支持工具调用即退出并说明
+  是哪一项）→ 列题、逐题解题。到时限不再派发新题，在途的停任务、关靶场，汇总后容器以 0 退出。
+  `liusha serve` 的环境里不带评测凭证与模型密钥（沙盒只按 `LIUSHA_` 前缀清洗命令环境，不带前缀
+  的 `BENCHMARK_TOKEN` 会原样进到智能体执行的命令里）。
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `BENCHMARK_TOKEN` / `BENCHMARK_BASE_URL` | 是 | 平台创建任务后自动注入，无需填写 |
+| `LIUSHA_TSB_LLM_BASE_URL` | 是 | 平台网关地址：原域名后加 `.tsecbench.gw`，https 改 http（如 `http://api.deepseek.com.tsecbench.gw/v1`） |
+| `LIUSHA_TSB_LLM_API_KEY` | 是 | 模型密钥 |
+| `LIUSHA_TSB_LLM_MODEL` | 是 | 模型名 |
+| `LIUSHA_TSB_LLM_PROTOCOL` | 否 | `openai_chat_completions`（缺省）/ `openai_responses` / `anthropic_messages` |
+| `LIUSHA_TSB_LLM_CONTEXT_WINDOW` | 否 | 模型上下文窗口，**按真实规格填**：不填取产品缺省（1M），模型的窗口比它小时历史涨过窗口后调用会被模型拒绝、任务失败 |
+| `LIUSHA_TSB_LLM_MAX_TOKENS` | 否 | 单次最大输出，按真实规格填；不填取产品缺省，模型嫌大时运行期自动下调并记住 |
+| `LIUSHA_TSB_LLM_REASONING_EFFORT` | 否 | `low` / `medium` / `high` / `max` |
+| `LIUSHA_TSB_LLM_CONCURRENCY` | 否 | 账号同时在途请求上限；不填取缺省 4 |
+| `LIUSHA_TSB_LLM_VISION` | 否 | `1` 表示模型支持视觉 |
+| `LIUSHA_TSB_TOTAL_SECONDS` | 否 | 整场时限，缺省 8 小时（留 5 分钟收尾） |
+| `LIUSHA_TSB_ONLY` | 否 | 只跑这些题（逗号分隔的 unique_code） |
+
+- **已知限制**：
+  - 托管沙箱不能访问公网：subfinder、gau、paramspider、interactsh、trivy 漏洞库、网页检索与取页
+    在托管环境里用不上（这是环境限制，不是精简档砍的）。
+  - 没有浏览器：需要真实浏览器才能做的题（登录、JS 渲染）只能用 curl 与脚本模拟。
+  - 镜像里的命令以 root 运行，理论上能读到同容器其它进程的环境（数据库口令、加密密钥也一样）——
+    这是单镜像的固有性质。
+  - 平台只写了 8 核 16 G、20 G 存储与 3 GB 上传包，没有写宿主架构与启动方式；这一档按 amd64、镜像
+    自带入口实现，体积按 `docker save | gzip` 实测（CI 里有一道 3 GB 门禁）。
+  - 第一次提交前先在本地评测跑通（平台也这样要求）：连上靶场 VPN、liusha 跑在本机，
+    `BENCHMARK_BASE_URL=… BENCHMARK_TOKEN=… LIUSHA_ADMIN_INITIAL_PASSWORD=… go run ./cmd/tsecbench`。
 
 ## 多镜像
 
