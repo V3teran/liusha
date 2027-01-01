@@ -1,54 +1,38 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from './fixtures'
+import { checkAnnouncement, checkFiles, checkHistory } from './completed'
 import { AxeBuilder } from '@axe-core/playwright'
 import { NAV_GROUPS } from '../src/layout/navigation'
 
-// 收集测试时还未运行 globalSetup；只有实际执行用例的 worker 才需要会话。
-let session: { base: string; user: string; password: string; cookie: string }
-test.beforeAll(() => {
-  const value = process.env.LIUSHA_E2E_SESSION
-  if (!value) throw new Error('端到端测试未取得本轮登录会话')
-  session = JSON.parse(value)
-  delete process.env.LIUSHA_E2E_SESSION
-})
+test.describe('匿名访问', () => {
+  test.use({ anonymous: true })
 
-async function api(path: string, init?: RequestInit): Promise<Response> {
-  return fetch(`${session.base}${path}`, {
-    ...init,
-    headers: { ...(init?.headers ?? {}), Cookie: session.cookie },
+  test('登录：表单校验、错误提示与成功落到会话列表', async ({ page, session }) => {
+    await page.goto('/login')
+    await expect(page.getByLabel('用户名')).toBeVisible()
+    const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
+    expect(violations.map((v) => v.id)).toEqual([])
+    // 空表单给中文校验提示（不发请求）
+    await page.getByRole('button', { name: '登录' }).click()
+    await expect(page.getByText('请填写用户名和密码')).toBeVisible()
+
+    // 错误密码给中文提示
+    await page.locator('#login-username').fill(session.user)
+    await page.locator('#login-password').fill('wrong-pass')
+    await page.getByRole('button', { name: '登录' }).click()
+    await expect(page.getByText(/用户名或密码错误|用户名或密码不正确|登录失败/)).toBeVisible()
+
+    // 正确密码落到会话列表
+    await page.locator('#login-password').fill(session.password)
+    await page.getByRole('button', { name: '登录' }).click()
+    await expect(page).toHaveURL(/\/conversations/)
+    await page.getByRole('button', { name: `账号 ${session.user}` }).click()
+    await page.getByRole('menuitem', { name: '退出登录' }).click()
+    await expect(page).toHaveURL(/\/login$/)
+    expect((await page.request.get('/api/auth/me')).status()).toBe(401)
   })
-}
-
-async function openConsole(page: Page) {
-  await page.context().addCookies([{ name: 'liusha_session', value: session.cookie.replace(/^liusha_session=/, ''), url: session.base }])
-}
-
-test('登录：表单校验、错误提示与成功落到会话列表', async ({ page }) => {
-  await page.goto('/login')
-  await expect(page.getByLabel('用户名')).toBeVisible()
-  const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
-  expect(violations.map((v) => v.id)).toEqual([])
-  // 空表单给中文校验提示（不发请求）
-  await page.getByRole('button', { name: '登录' }).click()
-  await expect(page.getByText('请填写用户名和密码')).toBeVisible()
-
-  // 错误密码给中文提示
-  await page.locator('#login-username').fill(session.user)
-  await page.locator('#login-password').fill('wrong-pass')
-  await page.getByRole('button', { name: '登录' }).click()
-  await expect(page.getByText(/用户名或密码错误|用户名或密码不正确|登录失败/)).toBeVisible()
-
-  // 正确密码落到会话列表
-  await page.locator('#login-password').fill(session.password)
-  await page.getByRole('button', { name: '登录' }).click()
-  await expect(page).toHaveURL(/\/conversations/)
-  await page.getByRole('button', { name: `账号 ${session.user}` }).click()
-  await page.getByRole('menuitem', { name: '退出登录' }).click()
-  await expect(page).toHaveURL(/\/login$/)
-  expect((await page.request.get('/api/auth/me')).status()).toBe(401)
 })
 
 test('模型改名后从侧栏回到会话，候选和缺省立即同步', async ({ page }) => {
-  await openConsole(page)
   await page.goto('/conversations/direct')
   const selector = page.getByRole('combobox', { name: '助手的模型' })
   const original = '端到端假模型·assistant'
@@ -61,8 +45,25 @@ test('模型改名后从侧栏回到会话，候选和缺省立即同步', async
     await page.getByRole('link', { name: '模型', exact: true }).click()
     const providers = page.getByRole('region', { name: '对话模型' })
     await providers.getByText(from, { exact: true }).click()
-    await providers.getByPlaceholder('主力模型').fill(to)
-    await providers.getByRole('button', { name: '保存', exact: true }).click()
+    const field = providers.getByPlaceholder('主力模型')
+    await field.fill(to)
+    let release!: () => void
+    const hold = new Promise<void>((resolve) => { release = resolve })
+    const path = '/api/models/providers/fake-assistant'
+    const started = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith(path))
+    await page.route(path, async (route) => {
+      await hold
+      await route.continue()
+    }, { times: 1 })
+    try {
+      await providers.getByRole('button', { name: '保存', exact: true }).click()
+      await started
+      await expect(field).toBeDisabled()
+      await page.keyboard.press('Escape')
+      await expect(field).toHaveValue(to)
+    } finally {
+      release()
+    }
     await expect(providers.getByText(to, { exact: true })).toBeVisible()
   }
   await checkName(original)
@@ -77,7 +78,6 @@ test('模型改名后从侧栏回到会话，候选和缺省立即同步', async
 })
 
 test('普通会话：保存思考深度、拒绝非法值、重复保存不多记审计', async ({ page }) => {
-  await openConsole(page)
   const created = await page.request.post('/api/conversations', { data: { brief: '你好', ask_only: true, scenario: '' } })
   expect(created.status()).toBe(200)
   const { conversation_id: id, task_id: task } = await created.json()
@@ -130,7 +130,6 @@ test('普通会话：保存思考深度、拒绝非法值、重复保存不多�
 })
 
 test('知识库：录入、重复冲突、编辑和删除与详情一致', async ({ page }) => {
-  await openConsole(page)
   await page.goto('/corpus')
   await page.getByRole('button', { name: '录入', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '录入知识' })
@@ -163,7 +162,10 @@ test('知识库：录入、重复冲突、编辑和删除与详情一致', async
     const detail = await page.request.get(path)
     expect(await detail.json()).toMatchObject({ entry: { title, content: '修订后的记录' } })
     await drawer.getByRole('button', { name: '删除' }).click()
+    const deleted = page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().endsWith(path))
     await page.getByRole('button', { name: '确认删除' }).click()
+    expect((await deleted).status()).toBe(204)
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
     await expect(drawer).toBeHidden()
     expect((await page.request.get(path)).status()).toBe(404)
   } finally {
@@ -172,7 +174,6 @@ test('知识库：录入、重复冲突、编辑和删除与详情一致', async
 })
 
 test('知识库：Markdown 预览不入库，确认后能检索，重复预览标记跳过', async ({ page }) => {
-  await openConsole(page)
   await page.goto('/corpus')
   const title = `会议纪要${crypto.randomUUID().replaceAll('-', '')}`
   const dialog = page.getByRole('dialog', { name: '导入 Markdown' })
@@ -207,21 +208,38 @@ test('知识库：Markdown 预览不入库，确认后能检索，重复预览�
   }
 })
 
-test('服务器日志：读取后可暂停、恢复跟随', async ({ page }) => {
-  await openConsole(page)
-  const loaded = ['/api/logs/processes', '/api/logs'].map((path) =>
-    page.waitForResponse((r) => new URL(r.url()).pathname === path && r.status() === 200),
-  )
-  await page.goto('/logs')
-  await Promise.all(loaded)
+test('服务器日志：首读途中暂停仍显示本次快照，恢复后从原游标续读', async ({ page }) => {
+  let release!: () => void
+  const hold = new Promise<void>((resolve) => { release = resolve })
+  const logs = (url: URL) => url.pathname === '/api/logs'
+  await page.route(logs, async (route) => {
+    await hold
+    await route.continue()
+  }, { times: 1 })
+  const processes = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/logs/processes' && r.status() === 200)
+  const started = page.waitForRequest((r) => logs(new URL(r.url())))
+  const loaded = page.waitForResponse((r) => logs(new URL(r.url())))
   const live = page.getByRole('button', { name: '实时跟随中', pressed: true })
-  await live.click()
+  try {
+    await page.goto('/logs')
+    await started
+    await live.click()
+  } finally {
+    release()
+  }
+  await processes
+  const res = await loaded
+  expect(res.status()).toBe(200)
+  const { entries } = await res.json()
+  expect(entries.length).toBeGreaterThan(0)
+  await expect(page.getByRole('search', { name: '日志筛选' })).toContainText(`共 ${entries.length} 条`)
+  const next = page.waitForRequest((r) => logs(new URL(r.url())))
   await page.getByRole('button', { name: '已暂停', pressed: false }).click()
   await expect(live).toBeVisible()
+  expect(new URL((await next).url()).searchParams.has('cursor')).toBe(true)
 })
 
 test('约束页：列表读取失败可重试，编辑保留开关状态，删除后不再显示', async ({ page }) => {
-  await openConsole(page)
   const path = '/api/constraints'
   await page.route(path, (route) => route.fulfill({ status: 503, json: { error: '列表暂不可用' } }))
   await page.goto('/constraints')
@@ -254,7 +272,12 @@ test('约束页：列表读取失败可重试，编辑保留开关状态，删�
     await expect(row).toContainText(`${body}。`)
     expect(await read()).toMatchObject({ enabled: false, body: `${body}。` })
     await row.getByRole('button', { name: '删除' }).click()
-    await page.getByRole('button', { name: '确认删除' }).click()
+    // 确认弹层会暂时隐藏背景的可访问角色。等删除回执和弹层卸载，才能判断行是否真的消失。
+    const confirm = page.getByRole('alertdialog')
+    const deleted = page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().endsWith(`${path}/${id}`))
+    await confirm.getByRole('button', { name: '确认删除' }).click()
+    expect((await deleted).status()).toBe(200)
+    await expect(confirm).toHaveCount(0)
     await expect(row).toHaveCount(0)
     expect(await read()).toBeUndefined()
   } finally {
@@ -273,10 +296,16 @@ test('各导航页、会话来源和 404：标题、运行错误、横向溢出�
     if (r.status() >= 400) badResponses.push(`${r.status()} ${r.url()}`)
   })
 
-  await openConsole(page)
+  // 地址先于懒加载页面变化。等标题和本页字体就绪，避免下一次导航取消尚未完成的字体请求。
+  const waitForPage = async (label: string) => {
+    await expect(page.getByRole('heading', { level: 1, name: label, exact: true })).toBeVisible()
+    await expect(page).toHaveTitle(`${label} · liusha`)
+    await page.evaluate(async () => { await document.fonts.ready })
+  }
   for (const index of ['/', '/conversations']) {
     await page.goto(index)
     await expect(page).toHaveURL(/\/conversations\/direct(?:\?|$)/)
+    await waitForPage('工作群')
   }
   const routes = [
     ...NAV_GROUPS.flatMap((group) => group.items),
@@ -286,9 +315,7 @@ test('各导航页、会话来源和 404：标题、运行错误、横向溢出�
   for (const { to, label } of routes) {
     await test.step(to, async () => {
       await page.goto(to)
-      // 加载占位和错误页同样有正文。等目标页面渲染完成再量，不让它们替目标页通过。
-      await expect(page.getByRole('heading', { level: 1, name: label, exact: true })).toBeVisible()
-      await expect(page).toHaveTitle(`${label} · liusha`)
+      await waitForPage(label)
       const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
       for (const v of results.violations) errors.push(`${to} ${v.id}(${v.impact}): ${v.nodes.length} 处`)
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)
@@ -300,22 +327,19 @@ test('各导航页、会话来源和 404：标题、运行错误、横向溢出�
 })
 
 test('下发任务到时间线：任务卡出现并推进到完成（真实全链路 + 假模型）', async ({ page }) => {
-  await openConsole(page)
 
   // 经 API 下发一批（UI 下发弹层另有交互测试），打开对应会话看时间线。
-  const res = await api('/api/tasks', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title: '端到端冒烟', briefs: ['对 127.0.0.1 做一次最小连通性确认并汇报'], cron: '' }),
+  const res = await page.request.post('/api/tasks', {
+    data: { title: '端到端冒烟', briefs: ['对 127.0.0.1 做一次最小连通性确认并汇报'], cron: '' },
   })
-  expect(res.status).toBe(201)
+  expect(res.status()).toBe(201)
   const body = (await res.json()) as { assignment_id: string }
   expect(body.assignment_id).toBeTruthy()
 
   // 按批次编号定位本批任务（库里可能有前几轮留下的同名任务，搜索第一项不可靠）。
   const taskOfBatch = async () => {
-    const r = await api('/api/tasks?search=' + encodeURIComponent('端到端冒烟'))
-    const b = (await r.json()) as { items: Array<{ assignment_id: string; status: string; conversation_id: string }> }
+    const r = await page.request.get('/api/tasks?search=' + encodeURIComponent('端到端冒烟'))
+    const b = (await r.json()) as { items: Array<{ id: string; assignment_id: string; status: string; conversation_id: string }> }
     return b.items.find((t) => t.assignment_id === body.assignment_id)
   }
 
@@ -328,10 +352,16 @@ test('下发任务到时间线：任务卡出现并推进到完成（真实全�
     .toBe('completed')
 
   const mine = await taskOfBatch()
-  const convID = mine?.conversation_id
-  expect(convID).toBeTruthy()
-
-  // 列表状态徽章不能代替时间线上实际落下的完成节点。
-  await page.goto(`/conversations/direct?conversation=${convID}`)
-  await expect(page.getByRole('status').getByText('任务完成', { exact: true })).toBeVisible({ timeout: 60_000 })
+  if (!mine?.conversation_id || !mine.id) throw new Error('已结束的记录缺少会话或任务编号')
+  const convID = mine.conversation_id
+  try {
+    // 列表状态徽章不能代替时间线上实际落下的完成节点。
+    await page.goto(`/conversations/direct?conversation=${convID}`)
+    await expect(page.getByRole('status').getByText('任务完成', { exact: true })).toBeVisible({ timeout: 60_000 })
+    await test.step('核对历史和结算', () => checkHistory(page, mine.id))
+    await test.step('公告和版本冲突', () => checkAnnouncement(page, convID))
+    await test.step('工作区草稿、下载与只读预览', () => checkFiles(page, body.assignment_id, mine.id))
+  } finally {
+    expect((await page.request.delete(`/api/conversations/${convID}`)).status()).toBe(200)
+  }
 })

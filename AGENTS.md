@@ -618,7 +618,7 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 - 前端用 vitest + Testing Library，按角色与可访问名称查询元素（`getByRole('button', { name })`、`getByLabelText`），这同时校验了可访问性。
 - Go 覆盖率棘轮与分层下限（`scripts/ci/coverage`，CI 的 coverage ratchet 步骤）：单测与集成各采一份 `-coverpkg=./...` 的 profile 拼接，按包聚合后与已提交的 `go-baseline.json` 逐包比较——任一包下降即失败，且不得低于 `go-floors.json` 的分层下限（核心层 90、平台服务 80；豁免写在 `go-exemptions.json`，各有理由）。豁免与下限的前缀按路径分量匹配：`internal/app` 与 `internal/app/api` 都算，`internal/appx` 不算，键带不带尾斜杠都认。两个门只防变坏，不自动抬升：基线与下限的更新都是有意的动作（`make coverage UPDATE=1` 后提交基线）。基线以 Linux CI 的实测为准：macOS 上测出的数在个别包上高出零点几到一个点（集成测试的覆盖贡献随时序与平台而变），本机重新生成之后要按 CI 报的数把这几个包调回去，否则下一轮 CI 报的是假下降。新增 Fuzz 目标不用登记夜间模糊作业（`.github/workflows/fuzz.yml`，每个目标 60 秒）：它按源码动态枚举，反例留在 `testdata/fuzz`，修完把最小反例收进种子（`F.Add`）。
 - 前端覆盖率棘轮：`pnpm test:coverage`（vitest json-summary）按目录聚合行覆盖（以行数计权重：目录是它下面全部文件的覆盖行数之和除以总行数之和；`src/features/<领域>` 各成一目录，其余按一级目录），`scripts/ci/coverage/webratchet` 与已提交的 `web-baseline.json` 逐目录比较，任一目录下降即失败；接口模块（`src/api/*.ts`）的每个导出函数要有 HTTP 级用例（URL、方法、字段名、响应解包——snake_case 字段与后端契约靠它对齐）。基线更新是有意的动作：`go run ./scripts/ci/coverage/webratchet -update`。
-- 端到端入库（`web/e2e/`，Playwright 走系统 Chrome）：真实后端 + 真实 UI + 假模型，`global-setup` 起 fakemodel 与 serve、按角色配好模型池。入库用例是 Chrome 子集：登录与退出、模型改名后会话选项同步、普通会话保存选择与审计、模型调用详情、知识录入与修订、Markdown 导入与检索、日志暂停与恢复、通用约束读取失败后重试与编辑、导航页与 404 巡检（等目标页标题出现再查横向溢出与 axe WCAG 2 AA，同时监测 pageerror / console.error / 4xx·5xx）、下发任务到时间线推进完成。CI 经夜间作业跑（`.github/workflows/e2e.yml`）。
+- 端到端入库（`web/e2e/`，Playwright 走系统 Chrome）：真实后端 + 真实 UI + 假模型，`global-setup` 起 fakemodel 与 serve、按角色配好模型池。入库用例覆盖登录退出、会话与附件、设置与内容编辑、回环服务配置、历史与公告、工作空间、导航页与 404 巡检等，范围见 `web/e2e/README.md`。`fixtures.ts` 按 worker 读取本轮会话，不在各 spec 顶层或各自的 beforeAll 重复取；多文件共用同一 worker 时，首份读取后就已删除环境变量。详情弹层的合成数据回归不算真实接口读写。CI 经夜间作业跑（`.github/workflows/e2e.yml`）。
 - 浏览器实测（dev 栈，人工与一次性脚本）：入库子集之外，全量巡检覆盖 320 / 375 / 390 / 768 / 1024 / 1440 / 1920 视口、深浅两套主题，弹层逐个验证遮罩、层级、控件可点与 Esc 关闭；跨浏览器至少覆盖 Chrome，条件允许补 Firefox / Safari，跑不了的如实记为阻塞。
 - 涉及控制面、恢复、停机、定时、沙盒的改动要实机验证跨进程行为（如重启 runner 看续跑、等真实 cron 到点、释放后沙盒内无该任务残留进程），单测覆盖不到进程边界。
 
@@ -654,7 +654,8 @@ liusha 的产品定位是渗透测试，但核心层是一台通用的「目标�
 | 代理捕获攒批建任务、超时补偿、停机先关闸再排空、PEL 回收重投、NOGROUP 自愈 | `internal/ingestor` 的 `loop_integration_test`（`TestHandleExternalSnap_BatchesIntoTask`、`TestSweepOnce_SpawnsTaskForExpiredWindow`、`TestDrainInternal_ClosesGateAndDrains`、`TestProcess_AckDisciplineAndReclaim`、`TestRun_SelfHealsMissingGroup`） |
 | 代理捕获建任务落审计（system、目标定稿后才落） | `internal/ingestor` 的 `TestSpawnProxyTask_AuditsCreatedTask`；systest `TestScenario_ProxyCaptureSpawnsTask` |
 | 定时下发：先认领再展开、停用不触发、停机兜尾 | `internal/dispatch` 的 `scheduler_integration_test`（`TestFireOne_ClaimsBeforeExpanding`、`TestRun_FiresDueOnShutdown`）；systest `TestScenario_ScheduleFiresAndConverges` |
-| 多副本：任务只执行一次、leader 唯一 | systest `TestScenario_TwoRunnersExecuteOnce` |
+| 多副本：任务只有一轮运行、两个测试副本均未提前退出（各自监听回环动态端口） | systest `TestScenario_TwoRunnersExecuteOnce` |
+| 多副本：同一时刻只有一份持有选主锁 | leader `TestRun_OneLeaderAcrossReplicas` |
 | 工作群问助手不改变任务、回答落时间线 | systest `TestScenario_WorkgroupAskOnlyAnswer` |
 | 沙盒进程按任务归组、残留清理先核验标识 | `internal/sandbox/server` 的 `procs_scan_test`（`TestRelease_KillsEscapedTaskProcesses`、`TestKillLeftover_VerifiesTaskMarkerBeforeKill`） |
 | 任务文件面读取不逃根、暂存路径映射 | `internal/workspace` 的 `FuzzReadStaysInRoot`、`internal/taskfiles` 的 `FuzzStagingRel` |
