@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,8 +21,18 @@ func serve(t *testing.T, h http.HandlerFunc) string {
 	return srv.URL
 }
 
-// TestLoginLiusha_Failures 验证登录的失败分支都报错：非 200、200 但无会话 Cookie。
+// shrinkLoginRetry 把登录重试的间隔压到毫秒级：测试不真的等。
+func shrinkLoginRetry(t *testing.T) {
+	t.Helper()
+	old := loginRetryWait
+	loginRetryWait = time.Millisecond
+	t.Cleanup(func() { loginRetryWait = old })
+}
+
+// TestLoginLiusha_Failures 验证登录的失败分支都报错：密码错误（401，不重试）、200 但无会话
+// Cookie（不重试）。
 func TestLoginLiusha_Failures(t *testing.T) {
+	shrinkLoginRetry(t)
 	cases := map[string]http.HandlerFunc{
 		"密码错误": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) },
 		"无 Cookie": func(w http.ResponseWriter, r *http.Request) {
@@ -30,22 +41,76 @@ func TestLoginLiusha_Failures(t *testing.T) {
 	}
 	for name, h := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := loginLiusha(t.Context(), serve(t, h), "admin", "pw", nil); err == nil {
+			calls := 0
+			url := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				h(w, r)
+			})
+			if _, err := loginLiusha(t.Context(), url, "admin", "pw", nil); err == nil {
 				t.Fatal("期望登录失败")
+			}
+			if calls != 1 {
+				t.Fatalf("账号密码不符与无 Cookie 不该重试，实际请求 %d 次", calls)
 			}
 		})
 	}
 }
 
-// TestLoginLiusha_Unreachable 验证 liusha 未启动时登录报错而非挂起。
-func TestLoginLiusha_Unreachable(t *testing.T) {
-	if _, err := loginLiusha(t.Context(), "http://127.0.0.1:1", "a", "b", nil); err == nil {
-		t.Fatal("期望连接失败")
+// TestLoginLiusha_RetriesTransientFailures 验证 liusha 暂时不可用（连不上、5xx）时隔一会儿再
+// 试：一场评测跑几小时，开场一次抖动不该让整场作废；限流（429）不重试。
+func TestLoginLiusha_RetriesTransientFailures(t *testing.T) {
+	shrinkLoginRetry(t)
+	for name, tc := range map[string]struct {
+		failStatus int
+		wantCalls  int
+	}{
+		"服务端 503": {http.StatusServiceUnavailable, loginAttempts},
+		"限流 429":  {http.StatusTooManyRequests, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			url := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				w.WriteHeader(tc.failStatus)
+			})
+			if _, err := loginLiusha(t.Context(), url, "admin", "pw", nil); err == nil {
+				t.Fatal("期望登录失败")
+			}
+			if calls != tc.wantCalls {
+				t.Fatalf("请求 %d 次，应为 %d 次", calls, tc.wantCalls)
+			}
+		})
 	}
+
+	t.Run("连接中断后恢复", func(t *testing.T) {
+		calls := 0
+		url := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			if calls == 1 {
+				dropConn(w)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: liushaSessionCookie, Value: "sess"})
+			writeJSON(w, http.StatusOK, map[string]any{})
+		})
+		c, err := loginLiusha(t.Context(), url, "admin", "pw", nil)
+		if err != nil || c == nil {
+			t.Fatalf("第二次应登录成功：%v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("请求 %d 次，应为 2 次", calls)
+		}
+	})
+
+	t.Run("一直连不上", func(t *testing.T) {
+		if _, err := loginLiusha(t.Context(), "http://127.0.0.1:1", "a", "b", nil); err == nil {
+			t.Fatal("期望连接失败")
+		}
+	})
 }
 
-// TestLiushaClient_CreateTaskErrors 验证建任务的失败分支：非 2xx 带上后端原因、
-// 未返回 task_id（brief 被判为非扫描意图）、响应不是 JSON。
+// TestLiushaClient_CreateTaskErrors 验证建任务的失败分支：非 2xx 带上后端原因、未返回 task_id、
+// 响应不是 JSON。
 func TestLiushaClient_CreateTaskErrors(t *testing.T) {
 	cases := []struct {
 		name, body, wantSub string
@@ -95,9 +160,84 @@ func TestLiushaClient_CreateTaskRejectsSplit(t *testing.T) {
 	}
 }
 
-// TestBenchClient_NonBusinessError 验证非统一错误体的非 2xx（如网关 HTML、422）返回裸状态错误。
-func TestBenchClient_NonBusinessError(t *testing.T) {
+// TestLiushaClient_FindingsPaginatesDedupesAndSorts 验证读漏洞台账：翻页取全、按顺序号去重
+// （接口按创建时间倒序分页，翻页期间新写入的行会把后面的行挤到下一页）、最后按顺序号升序。
+func TestLiushaClient_FindingsPaginatesDedupesAndSorts(t *testing.T) {
+	const total = findingPageSize + 40
+	var pages []string
 	url := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("task") != "task-1" || q.Get("size") != strconv.Itoa(findingPageSize) {
+			t.Errorf("查询串不对：%s", r.URL.RawQuery)
+		}
+		page, _ := strconv.Atoi(q.Get("page"))
+		pages = append(pages, q.Get("page"))
+		// 倒序分页：第一页是序号最大的 200 条；第二页多带一条第一页末尾的行（翻页期间被
+		// 新写入的行挤动）。
+		lo, hi := total-(page-1)*findingPageSize, total-page*findingPageSize
+		lo, hi = max(lo, 1), max(hi, 1)
+		var rows []findingRow
+		for seq := lo; seq >= hi; seq-- {
+			rows = append(rows, findingRow{Seq: int64(seq), Class: findingClassFlag, Summary: "s"})
+		}
+		if page == 2 {
+			rows = append(rows, findingRow{Seq: int64(lo + 1), Class: findingClassFlag, Summary: "s"})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"total": total, "page": page, "size": findingPageSize, "findings": rows})
+	})
+	c := &liushaClient{base: url, session: &http.Cookie{Name: liushaSessionCookie, Value: "s"}, client: http.DefaultClient}
+	rows, err := c.findings(t.Context(), "task-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != total {
+		t.Fatalf("取回 %d 行，应为 %d 行（去重后）", len(rows), total)
+	}
+	for i, r := range rows {
+		if r.Seq != int64(i+1) {
+			t.Fatalf("第 %d 行 seq=%d，应按顺序号升序", i, r.Seq)
+		}
+	}
+	if !slices.Equal(pages, []string{"1", "2"}) {
+		t.Fatalf("应翻两页，实际 %v", pages)
+	}
+}
+
+// TestLiushaClient_ReqWithinHonorsTimeout 验证每次调用自带时限：时限到即失败，且不取消父上下文。
+func TestLiushaClient_ReqWithinHonorsTimeout(t *testing.T) {
+	url := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	})
+	c := &liushaClient{base: url, session: &http.Cookie{Name: liushaSessionCookie, Value: "s"}, client: http.DefaultClient}
+	start := time.Now()
+	err := c.reqWithin(t.Context(), 30*time.Millisecond, http.MethodGet, "/api/tasks/x", nil, nil)
+	if err == nil {
+		t.Fatal("到时限应失败")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("时限没生效，耗时 %s", d)
+	}
+	if t.Context().Err() != nil {
+		t.Fatal("调用时限不应取消父上下文")
+	}
+	var re *requestError
+	if !errors.As(err, &re) {
+		t.Fatalf("到时限是请求没拿到完整响应，err=%v", err)
+	}
+}
+
+// TestLiushaDiagnoseTimeoutExceedsServerBudget liusha 侧一次测试连接的预算是 90 秒（要协商地址与
+// 鉴权方式，再发对话与工具调用两次请求）；适配器的时限必须比它长，否则必然客户端先超时。
+func TestLiushaDiagnoseTimeoutExceedsServerBudget(t *testing.T) {
+	if liushaDiagnoseTimeout <= 90*time.Second {
+		t.Fatalf("模型实测的客户端时限 %s 不应短于服务端的 90 秒预算", liushaDiagnoseTimeout)
+	}
+}
+
+// TestBenchClient_NonBusinessError 验证非统一错误体的非 2xx（如网关 HTML、422）返回带状态码的
+// 裸状态错误。
+func TestBenchClient_NonBusinessError(t *testing.T) {
+	url := serve(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = w.Write([]byte("<html>bad gateway</html>"))
 	})
@@ -108,6 +248,9 @@ func TestBenchClient_NonBusinessError(t *testing.T) {
 	var be *benchError
 	if errors.As(err, &be) {
 		t.Fatalf("不应解析为业务错误：%v", be)
+	}
+	if !hasStatus(err, http.StatusBadGateway) {
+		t.Fatalf("应带状态码：%v", err)
 	}
 }
 
@@ -154,7 +297,7 @@ func TestVPNPrecheck(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			url := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			url := serve(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
@@ -169,19 +312,41 @@ func TestVPNPrecheck(t *testing.T) {
 	}
 }
 
-// TestReleaseLeftovers 验证只释放容器处于 pending / available 的遗留靶场。
+// TestReleaseLeftovers 验证释放上一轮遗留的靶场：容器不在 stopped 的题（启动中、已就绪、停止中）
+// 都要关；已经是 stopped 的不动。关闭失败（503）会重试到成功。
 func TestReleaseLeftovers(t *testing.T) {
 	f := newFakeStack(t)
-	chs := []challenge{
-		{UniqueCode: "a", ContainerStatus: "available"},
-		{UniqueCode: "b", ContainerStatus: "stopped"},
-		{UniqueCode: "c", ContainerStatus: "pending"},
-		{UniqueCode: "d", ContainerStatus: "stop_pending"},
+	for _, code := range []string{"a", "b", "c", "d", "e"} {
+		f.add(code, "flag{x}")
 	}
-	releaseLeftovers(t.Context(), newBenchClient(f.srv.URL, "tok", nil), zerolog.Nop(), chs)
-	_, closes, _, _, _ := f.snapshot()
-	if !slices.Equal(closes, []string{"a", "c"}) {
+	f.mutate("a", func(c *fakeChallenge) { c.status = statusAvailable })
+	f.mutate("c", func(c *fakeChallenge) { c.status = statusPending })
+	f.mutate("d", func(c *fakeChallenge) { c.status = statusStopPending })
+	f.mutate("e", func(c *fakeChallenge) { c.status = statusAvailable })
+	f.fault = func(op string, call int) (int, string) {
+		if op == "close" && call == 2 {
+			return http.StatusServiceUnavailable, codeResourceUnavailable
+		}
+		return 0, ""
+	}
+	s := f.newSolver()
+	if err := releaseLeftovers(t.Context(), s, zerolog.Nop(), f.views()); err != nil {
+		t.Fatalf("releaseLeftovers: %v", err)
+	}
+	if _, closes, _, _, _ := f.snapshot(); !slices.Equal(closes, []string{"a", "c", "c", "d", "e"}) {
 		t.Fatalf("closes=%v", closes)
+	}
+}
+
+// TestReleaseLeftovers_FatalStops 验证 token 失效 / 任务结束时释放遗留靶场立即终止整场。
+func TestReleaseLeftovers_FatalStops(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("a", "flag{x}")
+	f.mutate("a", func(c *fakeChallenge) { c.status = statusAvailable })
+	f.badToken = true
+	err := releaseLeftovers(t.Context(), f.newSolver(), zerolog.Nop(), f.views())
+	if !isFatal(err) {
+		t.Fatalf("err=%v", err)
 	}
 }
 

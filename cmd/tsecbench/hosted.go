@@ -193,7 +193,7 @@ func safeURL(raw string) string {
 // 它上面。全部经 liusha 的公开接口，与控制台「模型」页是同一组操作；重启后按固定标识整份更新。
 //
 // 实测不通即致命：托管沙箱里没有控制台，配置错了只能在这里说清是哪一项。「没打通」与「liusha
-// 侧报错」标成可重试（网关限流、刚启动时的抖动），交给 setupModel 再试。
+// 侧暂时不可用」标成可重试（网关限流、刚启动时的抖动），交给 setupModel 再试。
 func configureModel(ctx context.Context, lc *liushaClient, llm llmSetup, logger zerolog.Logger) error {
 	diag, err := lc.diagnoseProvider(ctx, providerBody{
 		Type: llm.protocol, BaseURL: llm.baseURL, DefaultModel: llm.model,
@@ -234,16 +234,16 @@ func configureModel(ctx context.Context, lc *liushaClient, llm llmSetup, logger 
 	}
 	exists, err := lc.providerExists(ctx, providerCode)
 	if err != nil {
-		return fmt.Errorf("读 provider: %w", err)
+		return liushaSideFailure(ctx, "读 provider", err)
 	}
 	if err := lc.saveProvider(ctx, providerCode, exists, body); err != nil {
-		return fmt.Errorf("保存 provider: %w", err)
+		return liushaSideFailure(ctx, "保存 provider", err)
 	}
 	if err := lc.setPool(ctx, defaultPoolRole, []poolMember{{ProviderCode: providerCode, Tier: 1}}); err != nil {
-		return fmt.Errorf("设置缺省模型池: %w", err)
+		return liushaSideFailure(ctx, "设置缺省模型池", err)
 	}
 	if err := routeEveryRoleTo(ctx, lc, providerCode, logger); err != nil {
-		return err
+		return liushaSideFailure(ctx, "核对模型池", err)
 	}
 	logger.Info().Str("protocol", llm.protocol).Str("base_url", safeURL(baseURL)).Str("model", llm.model).
 		Bool("vision", llm.vision).Msg("✓ 模型已配置")
@@ -259,6 +259,17 @@ func configureModel(ctx context.Context, lc *liushaClient, llm llmSetup, logger 
 			"模型嫌大时运行期自动下调并记住，按模型的真实规格填可省去开头几次被拒")
 	}
 	return nil
+}
+
+// liushaSideFailure 给 liusha 侧的失败定性：网络与 5xx、限流、超时、响应解不出来是暂时性的
+// （这一段的写操作都是整份替换或幂等的，重做一次没有副作用），409（标识已存在之类的状态冲突）
+// 重读一次状态就可能解开——都值得再试一次；其余 4xx 是请求本身不对，重试只会白等。
+func liushaSideFailure(ctx context.Context, what string, err error) error {
+	wrapped := fmt.Errorf("%s: %w", what, err)
+	if isTransient(ctx, err) || hasStatus(err, http.StatusConflict) {
+		return &retryableError{wrapped}
+	}
+	return wrapped
 }
 
 // routeEveryRoleTo 让每个调用者角色最终都落在这一个 provider 上：清掉指向别的 provider 的角色池
