@@ -324,7 +324,7 @@ func stopLeftoverTasks(ctx context.Context, s *solver, logger zerolog.Logger) er
 			continue
 		}
 		logger.Info().Str("task_id", id).Msg("已停掉上一轮遗留的任务")
-		s.settleRun(&logger, id)
+		s.awaitRunSettled(&logger, id)
 	}
 	return nil
 }

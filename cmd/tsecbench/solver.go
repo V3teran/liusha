@@ -141,7 +141,8 @@ type solver struct {
 	convergeWait time.Duration
 	convergePoll time.Duration
 
-	// settleWait 是关靶场之前等引擎放手的窗口，settlePoll 是等待期间的轮询间隔（见 settleRun）。
+	// settleWait 是关靶场之前等引擎放手的窗口，settlePoll 是等待期间的轮询间隔
+	// （见 awaitRunSettled）。
 	settleWait time.Duration
 	settlePoll time.Duration
 
@@ -320,9 +321,9 @@ func (s *solver) solve(ctx context.Context, ch challenge, attempt int) (challeng
 		return res, err
 	}
 	log.Info().Str("task_id", taskID).Msg("liusha 任务已创建")
-	// 从这里起不管从哪条路返回，都先等引擎放手这个靶场再关它（defer 后进先出：settleRun 先于
-	// 函数开头登记的 release 执行）。
-	defer s.settleRun(&log, taskID)
+	// 从这里起不管从哪条路返回，都先等引擎放手这个靶场再关它（defer 后进先出：
+	// awaitRunSettled 先于函数开头登记的 release 执行）。
+	defer s.awaitRunSettled(&log, taskID)
 
 	if err := s.harvest(ctx, &log, ch, taskID, &res); err != nil {
 		res.Outcome = outcomeAborted
@@ -401,7 +402,7 @@ func (s *solver) createTask(ctx context.Context, log *zerolog.Logger, title, goa
 			for _, tid := range ids {
 				log.Warn().Str("task_id", tid).Msg("停掉多建出的任务")
 				s.stopTask(log, tid)
-				s.settleRun(log, tid)
+				s.awaitRunSettled(log, tid)
 			}
 			return "", fmt.Errorf("同一道题这一轮查出了 %d 个任务，已全部停掉: %w", len(ids), last)
 		}
@@ -446,11 +447,11 @@ func (s *solver) stopTask(log *zerolog.Logger, taskID string) {
 	}
 }
 
-// settleRun 等任务的存活 run 落定，即引擎放手这个靶场：run 落终态之前，在途的动作可能还在打
-// 靶场、沙盒里本任务起的进程与浏览器会话还没释放。入口地址只在 start 与 stop 之间属于这道题
-// （平台最佳实践），引擎还攥着它就 close，地址可能被平台分给别的题。等不到（窗口耗尽、收尾
-// 时限到）就照常关闭并记一条告警——名额要还回去，不能一直等。
-func (s *solver) settleRun(log *zerolog.Logger, taskID string) {
+// awaitRunSettled 等任务的存活 run 落定，即引擎放手这个靶场：run 落终态之前，在途的动作可能
+// 还在打靶场、沙盒里本任务起的进程与浏览器会话还没释放。入口地址只在 start 与 stop 之间属于
+// 这道题（平台最佳实践），引擎还攥着它就 close，地址可能被平台分给别的题。等不到（窗口耗尽、
+// 收尾时限到）就照常关闭并记一条告警——名额要还回去，不能一直等。
+func (s *solver) awaitRunSettled(log *zerolog.Logger, taskID string) {
 	// 收到信号之后整场评测就要收尾，不会再有题目拿到这个靶场：把共用的收尾时限留给关靶场。
 	if s.interrupted != nil && s.interrupted() {
 		return

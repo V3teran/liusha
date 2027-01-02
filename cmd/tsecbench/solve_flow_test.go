@@ -1041,7 +1041,7 @@ func TestSolve_InterruptBoundsWrapUp(t *testing.T) {
 	if d := time.Since(started); d > 2*time.Second {
 		t.Fatalf("信号之后的收尾应受共用时限约束，实际耗时 %s", d)
 	}
-	s.settleRun(&log, "t-1")
+	s.awaitRunSettled(&log, "t-1")
 	if strings.Contains(buf.String(), "等不到引擎放手") {
 		t.Fatalf("信号之后不该再等引擎放手：%s", buf.String())
 	}
