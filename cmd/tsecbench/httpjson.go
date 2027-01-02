@@ -39,6 +39,13 @@ type requestError struct{ err error }
 func (e *requestError) Error() string { return e.err.Error() }
 func (e *requestError) Unwrap() error { return e.err }
 
+// decodeError 是响应完整拿到了、却解不出约定的结构（网关插进来的页面、被改写的响应）。服务端
+// 怎么处理过这次请求同样未知——与 requestError 一样按暂时性问题重试。
+type decodeError struct{ err error }
+
+func (e *decodeError) Error() string { return e.err.Error() }
+func (e *decodeError) Unwrap() error { return e.err }
+
 // readBody 读响应体：读不全算请求失败（结果未知），超过上限算响应本身不可用（重试也一样）。
 func readBody(r io.Reader) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, maxResponseBytes+1))
@@ -54,7 +61,7 @@ func readBody(r io.Reader) ([]byte, error) {
 // isTransient 报告这次失败是否只是暂时性问题、值得稍后重试：
 //   - 平台业务错误里的 503 / 500（靶场资源无响应或内部错误，文档说可稍后重试）；
 //   - 网关与服务端的 5xx、限流（429）、请求超时（408）；
-//   - 请求没拿到完整响应（网络超时、连接中断）——结果未知。
+//   - 请求没拿到完整响应（网络超时、连接中断）、响应解不出来——结果未知。
 //
 // 父上下文已结束时一律不算：全局停止、时限到、收到信号，重试没有意义。
 func isTransient(ctx context.Context, err error) bool {
@@ -70,7 +77,11 @@ func isTransient(ctx context.Context, err error) bool {
 		return se.status == http.StatusRequestTimeout || se.status == http.StatusTooManyRequests || se.status >= 500
 	}
 	var re *requestError
-	return errors.As(err, &re)
+	if errors.As(err, &re) {
+		return true
+	}
+	var de *decodeError
+	return errors.As(err, &de)
 }
 
 // fatalError 标出「整场评测无法继续」的失败：token 失效、跑分任务结束，以及平台对列题、

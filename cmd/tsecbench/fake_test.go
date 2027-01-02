@@ -38,7 +38,7 @@ type fakeChallenge struct {
 // 令牌无效回 task_not_found。文档没有规定的两处替身按保守假设实现并在测试里注明：
 // stop_pending 仍占活跃名额；start 对 pending / stop_pending 的题回 200 但不给地址。
 //
-// liusha 侧按真实端点的形状应答（建任务按行拆 brief、列任务可按名称搜、漏洞台账按创建时间
+// liusha 侧按真实端点的形状应答（建任务按行拆 brief、列任务可按名称搜、漏洞台账按顺序号
 // 倒序分页），并留出故障注入点。
 type fakeStack struct {
 	t   *testing.T
@@ -72,27 +72,37 @@ type fakeStack struct {
 	// 客户端没拿到结果。
 	drop func(op string, call int) bool
 	// hang 让某类调用第 call 次挂住不响应（直到客户端放弃）。
-	hang           func(op string, call int) bool
+	hang func(op string, call int) bool
+	// garbage 让某类调用第 call 次回 200、响应体却不是约定的 JSON（效果不落）：结果未知。
+	garbage        func(op string, call int) bool
 	closeEmptyBody bool // close 回 200 但没有响应体
+	closeRefuses   int  // 头几次 close 回 200、closed=false（平台明说没关掉），靶场状态不变
+	// trace 记录两侧关键动作的先后（"start:web_01"、"close:web_01"、"submit:flag{abc}"、"task"、
+	// "control:t-1:stop"），供测试断言次序。在替身的锁内调用，钩子里不要再调替身的方法。
+	trace func(event string)
 
 	// ===== liusha 侧 =====
-	goals           []string
-	controls        []string
-	controlStatus   map[string]int    // 任务编号 → 控制指令的应答状态码（未登记 = 成功）
-	controlFailures map[string]int    // 任务编号 → 控制指令还要失败几次（500）
-	created         map[string]string // 建出的任务：编号 → 批次名称
-	stopped         map[string]bool   // 已被停掉的任务
-	taskEnded       map[string]bool   // 已自然结束的任务（列任务时不列）
-	createDrop      bool              // 建任务「效果照做、响应掐断」
-	nextTaskID      int
-	findingsFn      func(taskID string, call int) []findingRow
-	findingsStatus  func(call int) int // 非 nil 且返回非 0 时台账读取以该状态码失败
-	findingsCall    int
-	statusFn        func(taskID string, call int) taskStatusResp
-	statusCall      int
-	runFn           func(taskID string, call int) *runInfo
-	runCall         int
-	logins          int
+	goals               []string
+	controls            []string
+	controlStatus       map[string]int    // 任务编号 → 控制指令的应答状态码（未登记 = 成功）
+	controlFailures     map[string]int    // 任务编号 → 控制指令还要失败几次（500）
+	created             map[string]string // 建出的任务：编号 → 批次名称
+	stopped             map[string]bool   // 已被停掉的任务
+	taskEnded           map[string]bool   // 已自然结束的任务（列任务时不列）
+	createDrop          bool              // 建任务「效果照做、响应掐断」
+	createFailures      int               // 头几次建任务直接失败（没建出来），状态码取 createFailureStatus
+	createFailureStatus int               // 0 = 503
+	nextTaskID          int
+	findingsFn          func(taskID string, call int) []findingRow
+	findingsStatus      func(call int) int // 非 nil 且返回非 0 时台账读取以该状态码失败
+	findingsCall        int
+	statusFn            func(taskID string, call int) taskStatusResp
+	statusCall          int
+	// runFn 定制存活 run 的应答；nil 时按任务状态推导：任务在跑就有一轮活着的 run、心跳持续
+	// 续约，被停掉或已结束之后 run 落定（与真实端点同一形状：只有 pending / running 才算存活）。
+	runFn   func(taskID string, call int) *runInfo
+	runCall int
+	logins  int
 	// 托管模式：开场清场
 	activeTasks      []string // 上一轮遗留的进行中任务
 	activeTitles     map[string]string
@@ -128,11 +138,8 @@ func newFakeStack(t *testing.T) *fakeStack {
 		activeTitles:    map[string]string{},
 		findingsFn:      func(string, int) []findingRow { return nil },
 		statusFn:        func(string, int) taskStatusResp { return taskStatusResp{Status: "active"} },
-		runFn: func(string, int) *runInfo {
-			return &runInfo{ID: "run-1", Status: "running", HeartbeatAt: time.Now()} // 默认持续有进展
-		},
-		providers: map[string]providerBody{},
-		pools:     map[string][]poolMember{},
+		providers:       map[string]providerBody{},
+		pools:           map[string][]poolMember{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -216,6 +223,11 @@ func (f *fakeStack) gate(w http.ResponseWriter, r *http.Request, op string, call
 		<-r.Context().Done()
 		return false
 	}
+	if status == 0 && f.garbage != nil && f.garbage(op, call) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<html>gateway page</html>"))
+		return false
+	}
 	switch {
 	case status == 0:
 		return true
@@ -229,6 +241,13 @@ func (f *fakeStack) gate(w http.ResponseWriter, r *http.Request, op string, call
 	}
 	writeBenchErr(w, status, code, "")
 	return false
+}
+
+// note 记一条动作次序（见 trace）。
+func (f *fakeStack) note(event string) {
+	if f.trace != nil {
+		f.trace(event)
+	}
 }
 
 func (f *fakeStack) activeCount() int {
@@ -285,6 +304,7 @@ func (f *fakeStack) handleStart(w http.ResponseWriter, r *http.Request) {
 	f.starts++
 	code := r.URL.Query().Get("unique_code")
 	f.startLog = append(f.startLog, code)
+	f.note("start:" + code)
 	if !f.gate(w, r, "start", f.starts) {
 		return
 	}
@@ -325,12 +345,18 @@ func (f *fakeStack) handleClose(w http.ResponseWriter, r *http.Request) {
 	f.closes++
 	code := r.URL.Query().Get("unique_code")
 	f.closeLog = append(f.closeLog, code)
+	f.note("close:" + code)
 	if !f.gate(w, r, "close", f.closes) {
 		return
 	}
 	c, ok := f.ch[code]
 	if !ok {
 		writeBenchErr(w, http.StatusNotFound, codeChallengeNotFound, "")
+		return
+	}
+	if f.closeRefuses > 0 {
+		f.closeRefuses--
+		writeJSON(w, http.StatusOK, map[string]any{"unique_code": code, "closed": false})
 		return
 	}
 	// 效果先落：容器进入停止中，要再列题 stopSettle 次才落定；已经在停止中的再关一次是空操作。
@@ -362,6 +388,7 @@ func (f *fakeStack) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	f.submits++
 	f.submitLog = append(f.submitLog, body.Flag)
+	f.note("submit:" + body.Flag)
 	if !f.gate(w, r, "submit", f.submits) {
 		return
 	}
@@ -455,6 +482,17 @@ func (f *fakeStack) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	tasks := make([]map[string]string, 0, len(lines))
 	f.mu.Lock()
+	f.note("task")
+	if f.createFailures > 0 {
+		f.createFailures--
+		status := f.createFailureStatus
+		if status == 0 {
+			status = http.StatusServiceUnavailable
+		}
+		f.mu.Unlock()
+		writeJSON(w, status, map[string]string{"error": "建任务失败"})
+		return
+	}
 	for _, line := range lines {
 		f.nextTaskID++
 		id := fmt.Sprintf("t-%d", f.nextTaskID)
@@ -491,13 +529,22 @@ func (f *fakeStack) handleRun(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	f.runCall++
-	run := f.runFn(r.PathValue("id"), f.runCall)
+	id := r.PathValue("id")
+	var run *runInfo
+	switch {
+	case f.runFn != nil:
+		run = f.runFn(id, f.runCall)
+	case !f.stopped[id] && !f.taskEnded[id]:
+		// 每次续约都更晚一拍（比墙上时钟晚几毫秒也没关系：适配器只看心跳在不在变）。
+		run = &runInfo{ID: "run-1", Status: "running", HeartbeatAt: time.Now().Add(time.Duration(f.runCall) * time.Millisecond)}
+	}
 	f.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"run": run})
 }
 
-// handleFindings 是 GET /api/findings?task=&size=&page=：任务名下的漏洞台账，按创建时间倒序
-// （顺序号大的在前）分页。行里带着适配器不读的其它字段，摘要之外的 flag 串不应被提交。
+// handleFindings 是 GET /api/findings?task=&size=&page=：任务名下的漏洞台账，按顺序号倒序
+// （顺序号大的在前，与真实端点同序）分页。行里带着适配器不读的其它字段，摘要之外的 flag 串
+// 不应被提交。
 func (f *fakeStack) handleFindings(w http.ResponseWriter, r *http.Request) {
 	if !f.requireSession(w, r) {
 		return
@@ -545,14 +592,20 @@ func (f *fakeStack) handleControl(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, _ := io.ReadAll(r.Body)
 	id := r.PathValue("id")
+	var req struct {
+		Action string `json:"action"`
+	}
+	_ = json.Unmarshal(raw, &req)
 	f.mu.Lock()
 	f.controls = append(f.controls, id+":"+strings.TrimSpace(string(raw)))
+	f.note("control:" + id + ":" + req.Action)
 	status := f.controlStatus[id]
 	if status == 0 && f.controlFailures[id] > 0 {
 		f.controlFailures[id]--
 		status = http.StatusInternalServerError
 	}
-	if status == 0 && strings.Contains(string(raw), `"stop"`) {
+	// 停止成功，或回 409（任务已是终态）：两种情况任务都不再是进行中的。
+	if req.Action == "stop" && (status == 0 || status == http.StatusConflict) {
 		f.stopped[id] = true
 	}
 	hang := f.hang != nil && f.hang("control", len(f.controls))
@@ -827,9 +880,11 @@ func (f *fakeStack) newSolver() *solver {
 		idleWindow:       time.Second,
 		deadlineStandard: 5 * time.Second, deadlineExtended: 5 * time.Second, deadlineDeep: 5 * time.Second,
 		startBudget: 200 * time.Millisecond, resetBudget: 200 * time.Millisecond,
-		closeBudget: 200 * time.Millisecond, listBudget: 200 * time.Millisecond,
+		closeBudget: 200 * time.Millisecond, listBudget: 200 * time.Millisecond, createBudget: 200 * time.Millisecond,
 		convergeWait: 5 * time.Millisecond,
 		convergePoll: time.Millisecond,
+		settleWait:   20 * time.Millisecond,
+		settlePoll:   time.Millisecond,
 	}
 }
 

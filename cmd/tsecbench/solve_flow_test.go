@@ -25,14 +25,25 @@ func settled(ending string) taskStatusResp {
 }
 
 // TestSolve_FlagFromLedgerCompletesAndCleansUp 验证主路径：漏洞台账里坐实的 flag 被提交、本题
-// 通关，且收尾时 close 靶场释放名额；已自然收敛的任务不被终止。
+// 通关，等引擎自然收敛之后 close 靶场释放名额；已自然收敛的任务不被终止。
 func TestSolve_FlagFromLedgerCompletesAndCleansUp(t *testing.T) {
 	f := newFakeStack(t)
 	f.add("web_01", "flag{abc}")
 	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "捕获 flag：flag{abc}")} }
-	// 任务已自然收敛：通关后不应再终止 liusha 任务（经验沉淀依赖任务 completed 终态）。
-	f.statusFn = func(string, int) taskStatusResp { return settled(endingConverged) }
+	// 任务先还活着，随后自然收敛：收敛途中靶场保持开着。
+	var events []string
+	f.trace = func(e string) { events = append(events, e) }
+	f.statusFn = func(_ string, call int) taskStatusResp {
+		if call <= 2 {
+			events = append(events, "status:active")
+			return taskStatusResp{Status: "active"}
+		}
+		events = append(events, "status:completed")
+		return settled(endingConverged)
+	}
 	s := f.newSolver()
+	s.convergeWait = time.Hour // 收敛窗口与机器快慢无关：只等两次轮询
+	s.convergePoll = time.Millisecond
 
 	res, err := s.solve(t.Context(), one("web_01", 1), 1)
 	if err != nil {
@@ -41,7 +52,6 @@ func TestSolve_FlagFromLedgerCompletesAndCleansUp(t *testing.T) {
 	if !res.Completed || res.Outcome != outcomeSolved || res.CorrectFlags != 1 || res.TotalFlags != 1 || res.CumulativeScore != 10 {
 		t.Fatalf("res = %+v", res)
 	}
-	s.watchWG.Wait()
 	starts, closes, submits, controls, goals := f.snapshot()
 	if !slices.Equal(starts, []string{"web_01"}) || !slices.Equal(closes, []string{"web_01"}) {
 		t.Fatalf("starts=%v closes=%v", starts, closes)
@@ -55,24 +65,34 @@ func TestSolve_FlagFromLedgerCompletesAndCleansUp(t *testing.T) {
 	if len(goals) != 1 || !strings.Contains(goals[0], "10.0.1.2:8080") {
 		t.Fatalf("goal 应带 start 返回的靶场地址，goals=%v", goals)
 	}
+	// 靶场只在任务结束后关闭：入口地址只在 start 与 stop 之间属于这道题（平台最佳实践）。
+	const want = "start:web_01 task submit:flag{abc} status:active status:active status:completed close:web_01"
+	if got := strings.Join(events, " "); got != want {
+		t.Fatalf("动作次序不对：\n got %s\nwant %s", got, want)
+	}
 }
 
 // TestSolve_UnconvergedAfterWindowFallsBackToStop 通关任务在收敛窗口内没有自然收敛
-// （引擎迟迟不收尾）时，观察者兜底终止，不给死靶场上的空转留时间。
+// （引擎迟迟不收尾）时兜底终止它，终止之后才关靶场。
 func TestSolve_UnconvergedAfterWindowFallsBackToStop(t *testing.T) {
 	f := newFakeStack(t)
 	f.add("web_01", "flag{abc}")
 	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "捕获 flag：flag{abc}")} }
+	var events []string
+	f.trace = func(e string) { events = append(events, e) }
 	s := f.newSolver()
 
 	res, err := s.solve(t.Context(), one("web_01", 1), 1)
 	if err != nil || !res.Completed {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}
-	s.watchWG.Wait()
 	_, _, _, controls, _ := f.snapshot()
 	if len(controls) != 1 || !strings.Contains(controls[0], `"stop"`) {
 		t.Fatalf("收敛窗口耗尽应兜底终止，controls=%v", controls)
+	}
+	const want = "start:web_01 task submit:flag{abc} control:t-1:stop close:web_01"
+	if got := strings.Join(events, " "); got != want {
+		t.Fatalf("动作次序不对：\n got %s\nwant %s", got, want)
 	}
 }
 
@@ -151,6 +171,23 @@ func TestSolve_StartRetriesOnGatewayError(t *testing.T) {
 	}
 	if starts, _, _, _, _ := f.snapshot(); len(starts) != 2 {
 		t.Fatalf("应重试一次，starts=%v", starts)
+	}
+}
+
+// TestSolve_StartRetriesWhenResponseCannotBeDecoded 验证 start 回 200、响应体却解不出来（网关
+// 插进来的页面）时重试：服务端怎么处理过这次请求未知，与响应丢失同属结果不明。
+func TestSolve_StartRetriesWhenResponseCannotBeDecoded(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.garbage = func(op string, call int) bool { return op == "start" && call == 1 }
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if starts, _, _, _, _ := f.snapshot(); len(starts) != 2 {
+		t.Fatalf("应重试一次拿到地址，starts=%v", starts)
 	}
 }
 
@@ -457,7 +494,8 @@ func TestSolve_CloseRetriesWhenResponseIsLost(t *testing.T) {
 	}
 }
 
-// TestSolve_CloseAcceptsEmptyBody 验证 close 回 200 但没有响应体时算成功（关没关掉只看状态码）。
+// TestSolve_CloseAcceptsEmptyBody 验证 close 回 200 但没有响应体时算成功（文档没有定义这种
+// 应答，关没关掉无从得知）。
 func TestSolve_CloseAcceptsEmptyBody(t *testing.T) {
 	f := newFakeStack(t)
 	f.add("web_01", "flag{abc}")
@@ -467,6 +505,49 @@ func TestSolve_CloseAcceptsEmptyBody(t *testing.T) {
 	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
 	if err != nil || !res.Completed {
 		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if _, closes, _, _, _ := f.snapshot(); len(closes) != 1 {
+		t.Fatalf("空响应体算已关闭，不该重试，closes=%v", closes)
+	}
+}
+
+// TestSolve_CloseRetriesWhenPlatformSaysNotClosed 验证平台明说没关掉（200、closed=false）时
+// 重试到成功：closed 就是「是否成功关闭」，没关掉就等于没释放名额。
+func TestSolve_CloseRetriesWhenPlatformSaysNotClosed(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.closeRefuses = 2
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if _, closes, _, _, _ := f.snapshot(); len(closes) != 3 {
+		t.Fatalf("应重试到成功，closes=%v", closes)
+	}
+	if st := f.settledStatus("web_01"); st != statusStopped {
+		t.Fatalf("收尾后靶场应已关闭，status=%s", st)
+	}
+}
+
+// TestSolve_CloseGivesUpWhenPlatformKeepsSayingNotClosed 验证平台一直回 closed=false 时重试到
+// 预算用尽：如实记一条告警，不因此判本题失败——通关的事实由提交与列题决定。
+func TestSolve_CloseGivesUpWhenPlatformKeepsSayingNotClosed(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.closeRefuses = 1 << 30
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if _, closes, _, _, _ := f.snapshot(); len(closes) < 2 {
+		t.Fatalf("应重试到预算用尽，closes=%v", closes)
+	}
+	if st := f.settledStatus("web_01"); st != statusAvailable {
+		t.Fatalf("平台一直说没关掉，靶场应仍在运行，status=%s", st)
 	}
 }
 
@@ -484,6 +565,23 @@ func TestSolve_ReconcilesWhenSubmitOutcomeUnknown(t *testing.T) {
 	}
 	if _, _, submits, _, _ := f.snapshot(); !slices.Equal(submits, []string{"flag{abc}", "flag{abc}"}) {
 		t.Fatalf("应重提一次并靠对账通关，submits=%v", submits)
+	}
+}
+
+// TestSolve_RetriesSubmitWhenResponseCannotBeDecoded 验证提交回 200、响应体却解不出来时下一轮
+// 重提：不把这个候选当成「平台不收」丢掉——服务端收没收这个 flag 未知。
+func TestSolve_RetriesSubmitWhenResponseCannotBeDecoded(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+	f.garbage = func(op string, call int) bool { return op == "submit" && call == 1 }
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if _, _, submits, _, _ := f.snapshot(); !slices.Equal(submits, []string{"flag{abc}", "flag{abc}"}) {
+		t.Fatalf("应重提一次，submits=%v", submits)
 	}
 }
 
@@ -642,20 +740,63 @@ func TestSolve_ResetWaitsForRangeToSettle(t *testing.T) {
 	})
 }
 
-// TestSolve_TaskCreationLostIsRecovered 验证建任务的结果不明（超时，但任务已建出）时，按批次
-// 名称找回它并停掉——不留下无人跟踪、持续消耗 LLM 额度的任务。
-func TestSolve_TaskCreationLostIsRecovered(t *testing.T) {
+// TestSolve_TaskCreationResponseLostAdoptsCreatedTask 验证建任务的响应没拿到（超时、连接中断）
+// 但任务其实已建出时，按批次名称找回它并当作自己的任务接着做：不重发（同名任务只该有一个）、
+// 也不把它停掉白丢一道题——它带着同一个目标，靶场还开着。
+func TestSolve_TaskCreationResponseLostAdoptsCreatedTask(t *testing.T) {
 	f := newFakeStack(t)
 	f.add("web_01", "flag{abc}")
 	f.createDrop = true
+	s := f.newSolver()
+	s.deadlineStandard = 20 * time.Millisecond
+
+	res, err := s.solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || res.Outcome != outcomeDeadline {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	_, _, _, controls, goals := f.snapshot()
+	if len(goals) != 1 {
+		t.Fatalf("只应建一次任务：goals=%v", goals)
+	}
+	if len(controls) != 1 || !strings.HasPrefix(controls[0], "t-1:") || !strings.Contains(controls[0], `"stop"`) {
+		t.Fatalf("找回的任务应在本题收尾时停掉，controls=%v", controls)
+	}
+}
+
+// TestSolve_TaskCreationTransientFailureIsRetried 验证建任务遇暂时性失败（liusha 503）时先查回
+// 确认没建出来、再重试建：一次抖动不该让这道题整场丢掉。
+func TestSolve_TaskCreationTransientFailureIsRetried(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.createFailures = 2
+	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || !res.Completed {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if _, _, _, _, goals := f.snapshot(); len(goals) != 1 {
+		t.Fatalf("失败的两次不应建出任务：goals=%v", goals)
+	}
+}
+
+// TestSolve_TaskCreationRejectedIsNotRetried 验证建任务被明确拒绝（400：参数、场景不可用）时
+// 立即放弃本题：不查回、不重试——重试只会得到同样的拒绝。
+func TestSolve_TaskCreationRejectedIsNotRetried(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{abc}")
+	f.createFailures = 1 << 20
+	f.createFailureStatus = http.StatusBadRequest
 
 	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
 	if err == nil || res.Outcome != outcomeNotStarted {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}
-	_, _, _, controls, _ := f.snapshot()
-	if len(controls) != 1 || !strings.HasPrefix(controls[0], "t-1:") || !strings.Contains(controls[0], `"stop"`) {
-		t.Fatalf("应停掉建出的任务，controls=%v", controls)
+	if _, _, _, _, goals := f.snapshot(); len(goals) != 0 {
+		t.Fatalf("不应建出任务：goals=%v", goals)
+	}
+	if calls := f.taskListCalls(); len(calls) != 0 {
+		t.Fatalf("明确拒绝时不该去查回：%v", calls)
 	}
 }
 
@@ -718,7 +859,7 @@ func TestStopLeakedTasks_LeavesOtherTasksAlone(t *testing.T) {
 	f.add("web_01", "flag{x}")
 	s := f.newSolver()
 	// 本轮建出一个任务但没有收尾（模拟泄漏）。
-	if _, err := s.liusha.createTask(t.Context(), s.taskTitle("web_01"), "目标"); err != nil {
+	if _, err := s.liusha.createTask(t.Context(), s.taskTitle("web_01", 1), "目标"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -728,33 +869,156 @@ func TestStopLeakedTasks_LeavesOtherTasksAlone(t *testing.T) {
 	}
 }
 
-// TestWatchConvergence_StopsTaskOnGlobalStop 验证通关任务的收敛观察途中全局停止（时限到、信号）
-// 时立即终止它：靶场已经关了，不该让它继续空转烧额度。
-func TestWatchConvergence_StopsTaskOnGlobalStop(t *testing.T) {
+// TestSolve_GlobalStopDuringConvergence 验证等通关任务收敛的途中全局停止（时限到、信号）时
+// 立即终止它并关闭靶场：没人看着了，不该让它继续空转烧额度。
+func TestSolve_GlobalStopDuringConvergence(t *testing.T) {
 	f := newFakeStack(t)
 	f.add("web_01", "flag{abc}")
 	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
-	f.statusFn = func(string, int) taskStatusResp { return taskStatusResp{Status: "active"} }
+	var events []string
+	f.trace = func(e string) { events = append(events, e) }
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// 第二次查状态时全局停止。
+	f.statusFn = func(_ string, call int) taskStatusResp {
+		if call == 2 {
+			cancel()
+		}
+		return taskStatusResp{Status: "active"}
+	}
 	s := f.newSolver()
 	s.convergeWait = time.Hour
 	s.convergePoll = 5 * time.Millisecond
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	res, err := s.solve(ctx, one("web_01", 1), 1)
 	if err != nil || !res.Completed {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	cancel()
-	s.watchWG.Wait()
 	if _, _, _, controls, _ := f.snapshot(); len(controls) != 1 || !strings.HasPrefix(controls[0], "t-1:") ||
 		!strings.Contains(controls[0], `"stop"`) {
 		t.Fatalf("全局停止应终止未收敛的通关任务，controls=%v", controls)
 	}
+	const want = "start:web_01 task submit:flag{abc} control:t-1:stop close:web_01"
+	if got := strings.Join(events, " "); got != want {
+		t.Fatalf("动作次序不对：\n got %s\nwant %s", got, want)
+	}
 }
 
-// TestSolve_InterruptBoundsWrapUp 验证收到信号后收尾操作共用一份短时限：关靶场与停任务各挂住
-// 也不拖过它——入口脚本给适配器的宽限有限，到点强杀会把靶场和任务丢在半路。
+// TestSolve_ParkedConvergenceTask 验证通关任务停在人的决定上时的两种处置：无人值守（托管评测）
+// 立即终止，不等收敛窗口；有人在场则照常等它收敛。
+func TestSolve_ParkedConvergenceTask(t *testing.T) {
+	t.Run("无人值守立即终止", func(t *testing.T) {
+		f := newFakeStack(t)
+		f.add("web_01", "flag{abc}")
+		f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+		f.statusFn = func(string, int) taskStatusResp {
+			return taskStatusResp{Status: "active", PendingApprovals: 1}
+		}
+		f.runFn = func(string, int) *runInfo { return nil } // 停在等人批准上：没有在跑的 run
+		s := f.newSolver()
+		s.convergeWait = time.Hour
+		s.convergePoll = time.Millisecond
+
+		started := time.Now()
+		res, err := s.solve(t.Context(), one("web_01", 1), 1)
+		if err != nil || !res.Completed {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		if d := time.Since(started); d > 2*time.Second {
+			t.Fatalf("没人能批就不该等收敛窗口，实际耗时 %s", d)
+		}
+		if _, _, _, controls, _ := f.snapshot(); len(controls) != 1 || !strings.Contains(controls[0], `"stop"`) {
+			t.Fatalf("应终止停在审批上的通关任务，controls=%v", controls)
+		}
+	})
+
+	t.Run("有人在场照常等", func(t *testing.T) {
+		f := newFakeStack(t)
+		f.add("web_01", "flag{abc}")
+		f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{abc}")} }
+		f.statusFn = func(_ string, call int) taskStatusResp {
+			if call == 1 {
+				return taskStatusResp{Status: "active", PendingApprovals: 1}
+			}
+			return settled(endingConverged)
+		}
+		f.runFn = func(string, int) *runInfo { return nil }
+		s := f.newSolver()
+		s.attended = true
+		s.convergeWait = time.Hour
+		s.convergePoll = time.Millisecond
+
+		if _, err := s.solve(t.Context(), one("web_01", 1), 1); err != nil {
+			t.Fatalf("solve: %v", err)
+		}
+		if _, _, _, controls, _ := f.snapshot(); len(controls) != 0 {
+			t.Fatalf("有人在场时不该终止，controls=%v", controls)
+		}
+	})
+}
+
+// TestSolve_ClosesRangeAfterEngineLetsGo 验证关靶场之前等引擎放手：停掉任务之后 run 还要两拍
+// 才落定，靶场在它落定之后才关——入口地址只在 start 与 stop 之间属于这道题，引擎还攥着就关，
+// 地址可能被平台分给别的题。
+func TestSolve_ClosesRangeAfterEngineLetsGo(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{x}")
+	f.statusFn = func(string, int) taskStatusResp {
+		return taskStatusResp{Status: "active", PendingApprovals: 1} // 停在等人批准上：无人值守即收手
+	}
+	var events []string
+	f.trace = func(e string) { events = append(events, e) }
+	live := &runInfo{ID: "run-1", Status: "running", HeartbeatAt: time.Now()}
+	after := 0
+	f.runFn = func(string, int) *runInfo {
+		if !f.stopped["t-1"] {
+			return nil // 停在等人批准上：没有在跑的 run
+		}
+		if after++; after < 3 {
+			f.note("run-live")
+			return live
+		}
+		return nil
+	}
+
+	res, err := f.newSolver().solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || res.Outcome != outcomeAwaitingHuman {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	const want = "start:web_01 task control:t-1:stop run-live run-live close:web_01"
+	if got := strings.Join(events, " "); got != want {
+		t.Fatalf("动作次序不对：\n got %s\nwant %s", got, want)
+	}
+}
+
+// TestSolve_ClosesRangeWhenEngineNeverLetsGo 验证引擎迟迟不放手（run 一直不落定）时等过窗口
+// 照常关闭并记一条告警：名额要还回去，不能一直等；本题的结局不受影响。
+func TestSolve_ClosesRangeWhenEngineNeverLetsGo(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_01", "flag{x}")
+	f.runFn = func(string, int) *runInfo {
+		return &runInfo{ID: "run-1", Status: "running", HeartbeatAt: time.Now()}
+	}
+	s := f.newSolver()
+	s.deadlineStandard = 20 * time.Millisecond
+	var buf bytes.Buffer
+	s.logger = zerolog.New(&buf)
+
+	res, err := s.solve(t.Context(), one("web_01", 1), 1)
+	if err != nil || res.Outcome != outcomeDeadline {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if _, closes, _, controls, _ := f.snapshot(); len(controls) != 1 || !slices.Equal(closes, []string{"web_01"}) {
+		t.Fatalf("应停任务并关靶场：closes=%v controls=%v", closes, controls)
+	}
+	if !strings.Contains(buf.String(), "等不到引擎放手") {
+		t.Fatalf("应记一条告警：%s", buf.String())
+	}
+}
+
+// TestSolve_InterruptBoundsWrapUp 验证收到信号后的收尾：关靶场与停任务各挂住也只等到共用的短
+// 时限（入口脚本给适配器的宽限有限，到点强杀会把靶场和任务丢在半路）；等引擎放手直接跳过——
+// 整场就要收尾，不会再有题目拿到这个靶场。
 func TestSolve_InterruptBoundsWrapUp(t *testing.T) {
 	old := interruptedWrapUp
 	interruptedWrapUp = 100 * time.Millisecond
@@ -766,14 +1030,20 @@ func TestSolve_InterruptBoundsWrapUp(t *testing.T) {
 	f.hang = func(op string, _ int) bool { return op == "close" || op == "control" }
 	s := f.newSolver()
 	s.closeBudget = time.Hour
+	s.settleWait = time.Hour
 	s.interrupted = func() bool { return true }
-	log := zerolog.Nop()
+	var buf bytes.Buffer
+	log := zerolog.New(&buf)
 
 	started := time.Now()
 	s.release(&log, "web_01")
 	s.stopTask(&log, "t-1")
 	if d := time.Since(started); d > 2*time.Second {
 		t.Fatalf("信号之后的收尾应受共用时限约束，实际耗时 %s", d)
+	}
+	s.settleRun(&log, "t-1")
+	if strings.Contains(buf.String(), "等不到引擎放手") {
+		t.Fatalf("信号之后不该再等引擎放手：%s", buf.String())
 	}
 }
 
@@ -881,18 +1151,25 @@ func TestHarvest_OutcomeByEnding(t *testing.T) {
 }
 
 // TestHarvest_StopsWhenNoHeartbeat 验证没有存活 run（引擎没在推进）且长时间没有新心跳时提前
-// 换题。进展只看存活 run 的心跳——与 liusha 的运行恢复器同一个信号。
+// 换题。进展只看存活 run 的心跳——与 liusha 的运行恢复器同一个信号；心跳是 liusha 的钟，
+// 比本机快或慢都照常判断（不拿两个时钟的值直接比）。
 func TestHarvest_StopsWhenNoHeartbeat(t *testing.T) {
-	for name, run := range map[string]func(string, int) *runInfo{
-		"没有存活的 run": func(string, int) *runInfo { return nil },
-		"心跳停在很久以前": func(string, int) *runInfo {
-			return &runInfo{ID: "run-1", Status: "running", HeartbeatAt: time.Now().Add(-time.Hour)}
-		},
+	// 心跳是 liusha 的钟：停在过去、停在本机的将来都算没在续约（不拿两个时钟的值直接比）。
+	stale, future := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	for name, beat := range map[string]time.Time{
+		"没有存活的 run": {},
+		"心跳停在很久以前":  stale,
+		"心跳停在本机的将来": future,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeStack(t)
 			f.add("web_05", "flag{x}")
-			f.runFn = run
+			f.runFn = func(string, int) *runInfo {
+				if beat.IsZero() {
+					return nil
+				}
+				return &runInfo{ID: "run-1", Status: "running", HeartbeatAt: beat}
+			}
 			s := f.newSolver()
 			s.idleWindow = 10 * time.Millisecond
 
@@ -929,6 +1206,27 @@ func TestHarvest_HeartbeatKeepsTaskAlive(t *testing.T) {
 	}
 	if d := time.Since(started); d < 50*time.Millisecond {
 		t.Fatalf("不应在停摆窗口（10ms）就收手，实际耗时 %s", d)
+	}
+}
+
+// TestHarvest_QueuedRunIsNotStalled 验证还在排队的 run（等 runner 的名额）不算停摆：排队中的
+// run 心跳不续约，按心跳判会在 liusha 忙的时候把每道题都误杀成停摆。
+func TestHarvest_QueuedRunIsNotStalled(t *testing.T) {
+	f := newFakeStack(t)
+	f.add("web_05", "flag{x}")
+	f.runFn = func(string, int) *runInfo {
+		return &runInfo{ID: "run-1", Status: runStatusPending, HeartbeatAt: time.Now().Add(-time.Hour)}
+	}
+	s := f.newSolver()
+	s.idleWindow = 10 * time.Millisecond
+	s.deadlineStandard = 60 * time.Millisecond
+
+	res, err := s.solve(t.Context(), one("web_05", 1), 1)
+	if err != nil || res.Completed {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if res.Outcome != outcomeDeadline {
+		t.Fatalf("排队中的任务应等到单题时限，res = %+v", res)
 	}
 }
 
@@ -1250,15 +1548,20 @@ func TestRunRounds_SolvesAll(t *testing.T) {
 	}
 }
 
-// TestRunRounds_KeepsConvergenceWatchAfterReturn 验证一轮正常返回时不取消全局：最后一道题
-// 通关后，收敛观察仍要跑完自己的窗口（规划者收尾、经验沉淀），而不是一返回就被叫停。
-func TestRunRounds_KeepsConvergenceWatchAfterReturn(t *testing.T) {
+// TestRunRounds_HoldsSlotUntilRangeIsClosed 验证一个名额对应一个开着的靶场：前一道题通关后
+// 在等引擎收敛（靶场还开着），后一道题在它的靶场关闭之后才启动。入口地址只在 start 与 stop
+// 之间属于那道题（平台最佳实践），先关靶场再放行下一道题，后一道题才拿不到前一道题的地址。
+func TestRunRounds_HoldsSlotUntilRangeIsClosed(t *testing.T) {
 	f := newFakeStack(t)
-	f.add("a", "flag{ok}")
+	for _, c := range []string{"a", "b"} {
+		f.add(c, "flag{ok}")
+	}
 	f.findingsFn = func(string, int) []findingRow { return []findingRow{flagged(1, "flag{ok}")} }
-	// 观察者头几次查到任务还在跑，随后任务自然收敛。
-	f.statusFn = func(_ string, call int) taskStatusResp {
-		if call <= 3 {
+	var events []string
+	f.trace = func(e string) { events = append(events, e) }
+	// 第一道题的任务先还活着，随后自然收敛；第二道题的立即收敛。
+	f.statusFn = func(id string, call int) taskStatusResp {
+		if id == "t-1" && call <= 3 {
 			return taskStatusResp{Status: "active"}
 		}
 		return settled(endingConverged)
@@ -1269,13 +1572,16 @@ func TestRunRounds_KeepsConvergenceWatchAfterReturn(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	results, _ := solveRound(ctx, s, 1, 1, []challenge{one("a", 1)}, cancel)
-	if len(results) != 1 || !results[0].Completed {
+	results, _ := solveRound(ctx, s, 1, 1, []challenge{one("a", 1), one("b", 1)}, cancel)
+	if len(results) != 2 || !results[0].Completed || !results[1].Completed {
 		t.Fatalf("results=%+v", results)
 	}
-	s.watchWG.Wait()
 	if _, _, _, controls, _ := f.snapshot(); len(controls) != 0 {
 		t.Fatalf("自然收敛的通关任务不应被终止，controls=%v", controls)
+	}
+	const want = "start:a task submit:flag{ok} close:a start:b task submit:flag{ok} close:b"
+	if got := strings.Join(events, " "); got != want {
+		t.Fatalf("动作次序不对：\n got %s\nwant %s", got, want)
 	}
 }
 

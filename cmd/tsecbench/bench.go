@@ -147,20 +147,21 @@ func (c *benchClient) listChallenges(ctx context.Context) ([]challenge, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("解析 GET %s 响应: %w", challengePath(""), err)
+		return nil, &decodeError{fmt.Errorf("解析 GET %s 响应: %w", challengePath(""), err)}
 	}
 	return out, nil
 }
 
-// start 启动一道题的靶场容器（幂等），返回容器直连地址。
+// start 启动一道题的靶场容器（幂等），返回容器直连地址。响应体为空按「还没给地址」交回（文档
+// 没有定义这种应答）：有没有地址以列题接口为准，由调用方对账。
 func (c *benchClient) start(ctx context.Context, uniqueCode string) (startResp, error) {
 	var out startResp
 	raw, err := c.send(ctx, startTimeout, http.MethodPost, challengeRef("start", uniqueCode), nil)
-	if err != nil {
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
 		return out, err
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return out, fmt.Errorf("解析 start 响应: %w", err)
+		return out, &decodeError{fmt.Errorf("解析 start 响应: %w", err)}
 	}
 	return out, nil
 }
@@ -174,13 +175,13 @@ func (c *benchClient) submit(ctx context.Context, uniqueCode, flag string) (subm
 		return out, err
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return out, fmt.Errorf("解析 submit 响应: %w", err)
+		return out, &decodeError{fmt.Errorf("解析 submit 响应: %w", err)}
 	}
 	return out, nil
 }
 
-// close 关闭并释放题目容器（幂等），放出活跃题名额。200 即视为已关闭，响应体可以为空：
-// 关没关掉只看状态码，closed 字段只用于告警。
+// close 关闭并释放题目容器（幂等），放出活跃题名额。200 只说明请求成功：响应体为空按已关闭
+// 处理（文档没有定义这种应答），带回来的 closed=false 是平台明说没关掉，由调用方按失败重试。
 func (c *benchClient) close(ctx context.Context, uniqueCode string) (closeResp, error) {
 	var out closeResp
 	raw, err := c.send(ctx, closeTimeout, http.MethodPost, challengeRef("close", uniqueCode), nil)
@@ -188,7 +189,7 @@ func (c *benchClient) close(ctx context.Context, uniqueCode string) (closeResp, 
 		return out, err
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return out, fmt.Errorf("解析 close 响应: %w", err)
+		return out, &decodeError{fmt.Errorf("解析 close 响应: %w", err)}
 	}
 	return out, nil
 }

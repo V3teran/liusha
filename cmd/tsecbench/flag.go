@@ -44,14 +44,15 @@ func newFlagExtractor(pattern string) (*flagExtractor, error) {
 	return &flagExtractor{re: re}, nil
 }
 
-// scan 按顺序扫描多段文本，返回去重保序的 flag 候选（滤掉格式占位与平台不收的超长串）。
+// scan 按顺序扫描多段文本，返回去重保序的 flag 候选（滤掉空串、格式占位与平台不收的超长串）。
 // 空切片而非 nil 由调用方无差别处理。
 func (e *flagExtractor) scan(texts ...string) []string {
 	seen := make(map[string]struct{})
 	out := make([]string, 0)
 	for _, text := range texts {
 		for _, m := range e.re.FindAllString(text, -1) {
-			if _, dup := seen[m]; dup || utf8.RuneCountInString(m) > maxFlagLength || isPlaceholder(m) {
+			// 平台只收长度 1~4096 的 flag：空串与超长串提交必被拒（框架级 422），不提。
+			if _, dup := seen[m]; dup || m == "" || utf8.RuneCountInString(m) > maxFlagLength || isPlaceholder(m) {
 				continue
 			}
 			seen[m] = struct{}{}

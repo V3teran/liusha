@@ -115,7 +115,7 @@ func (c *liushaClient) reqWithin(ctx context.Context, timeout time.Duration, met
 		return nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("解析 %s %s 响应: %w", method, path, err)
+		return &decodeError{fmt.Errorf("解析 %s %s 响应: %w", method, path, err)}
 	}
 	return nil
 }
@@ -214,8 +214,9 @@ const (
 )
 
 // findings 读任务名下坐实的全部发现（漏洞台账），按顺序号升序。台账是坐实结果的交付物：
-// 一行一条主张，行数少、每行就是主张陈述原文——flag 从这里提取。接口按创建时间倒序分页，
-// 翻页期间新写入的行会把后面的行挤到下一页，所以按顺序号去重、读完后按顺序号排好。
+// 一行一条主张，行数少、每行就是主张陈述原文——flag 从这里提取。接口按顺序号倒序分页（最新
+// 写入的在前），翻页期间新写入的行会把后面的行挤到下一页，所以按顺序号去重、读完后按顺序号
+// 排好。
 func (c *liushaClient) findings(ctx context.Context, taskID string) ([]findingRow, error) {
 	var all []findingRow
 	seen := make(map[int64]bool)

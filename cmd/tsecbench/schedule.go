@@ -9,7 +9,7 @@ import (
 // solveRound 以并发窗口做一批题的第 attempt 次尝试。遇致命错误调用 stop（取消全局）。返回
 // 这一批的结果，以及是否出现过致命错误。
 //
-// 取消归调用方：正常返回时不取消，通关任务的收敛观察还要跑完自己的窗口。
+// 取消归调用方：正常返回时不取消，第二轮重试还要用同一个上下文。
 func solveRound(ctx context.Context, s *solver, concurrency, attempt int, batch []challenge, stop func()) ([]challengeResult, bool) {
 	s.applyDefaults() // 并发开始之前补齐预算缺省，此后只读
 	sem := make(chan struct{}, concurrency)

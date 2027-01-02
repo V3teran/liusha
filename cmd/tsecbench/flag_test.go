@@ -149,6 +149,18 @@ func TestFlagExtractor_AcceptsUpToPlatformLimit(t *testing.T) {
 	}
 }
 
+// TestFlagExtractor_SkipsEmptyMatches 平台只收长度 1~4096 的 flag：自定义正则能匹配空串时，
+// 空串不作为候选（提交必被拒）。
+func TestFlagExtractor_SkipsEmptyMatches(t *testing.T) {
+	ex, err := newFlagExtractor(`a*`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ex.scan("取得 aaa", "这里没有"); !reflect.DeepEqual(got, []string{"aaa"}) {
+		t.Fatalf("scan = %v, want [aaa]", got)
+	}
+}
+
 // TestFlagExtractor_RealCtfStatement 钉住本地 CTF 端到端实测里评估者坐实的真实结果陈述
 // （多步利用：路径穿越读配置 → 登录换会话 → 取 flag）。台账的 summary 就是这段陈述原文，适配器
 // 要从中准确提取 flag，不被同句里的路径、Cookie、状态码干扰。

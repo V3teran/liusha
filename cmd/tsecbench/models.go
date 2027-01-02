@@ -80,6 +80,10 @@ type findingRow struct {
 	Summary string `json:"summary"`
 }
 
+// runStatusPending 是 run 还在排队、没被 runner 领走时的状态。排队中的 run 心跳不续约
+// （从开跑才起算），按心跳判会把排队的任务误杀成停摆。
+const runStatusPending = "pending"
+
 // runInfo 是 GET /api/tasks/:id/run 里任务当前存活的一轮 run。heartbeat_at 是持有它的进程
 // 最近一次续约的存活心跳——liusha 的运行恢复器就凭它判定这轮还在不在被推进。
 type runInfo struct {

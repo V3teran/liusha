@@ -18,7 +18,8 @@
 // 托管模式另需模型配置（LIUSHA_TSB_LLM_BASE_URL / _API_KEY / _MODEL，见 hosted.go）。
 //
 // 流程：登录 liusha → 列题 → 按难度升序逐题（并发≤3）：把靶场归零 → start → 建 liusha task
-// → 轮询漏洞台账提取并提交 flag → stop + close → 汇总；引擎自己放弃的题换新靶场再试一次。
+// → 轮询漏洞台账提取并提交 flag → 等任务结束、引擎放手靶场 → close → 汇总；引擎自己放弃的题
+// 换新靶场再试一次。
 package main
 
 import (
@@ -238,16 +239,6 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 	}
 	logger.Info().Str("base", cfg.liushaBase).Msg("✓ 已登录 liusha")
 
-	if cfg.hosted {
-		if err := stopLeftoverTasks(ctx, lc, logger); err != nil {
-			return fmt.Errorf("清理上一轮遗留的任务: %w", err)
-		}
-		warnIfNotPlatformGateway(cfg.llm.baseURL, logger)
-		if err := setupModel(ctx, lc, cfg.llm, logger); err != nil {
-			return err
-		}
-	}
-
 	extractor, err := newFlagExtractor(cfg.flagPattern)
 	if err != nil {
 		return err
@@ -258,11 +249,19 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 		attended:     !cfg.hosted, // 本地模式有人在：任务停在人工审批上时继续等
 		pollInterval: cfg.pollInterval, idleWindow: cfg.idleWindow,
 		deadlineStandard: cfg.deadlineStandard, deadlineExtended: cfg.deadlineExtended, deadlineDeep: cfg.deadlineDeep,
-		convergeWait: 6 * time.Minute,
-		convergePoll: 15 * time.Second,
-		interrupted:  func() bool { return signalCtx.Err() == context.Canceled },
+		interrupted: func() bool { return signalCtx.Err() == context.Canceled },
 	}
 	s.applyDefaults()
+
+	if cfg.hosted {
+		if err := stopLeftoverTasks(ctx, s, logger); err != nil {
+			return fmt.Errorf("清理上一轮遗留的任务: %w", err)
+		}
+		warnIfNotPlatformGateway(cfg.llm.baseURL, logger)
+		if err := setupModel(ctx, lc, cfg.llm, logger); err != nil {
+			return err
+		}
+	}
 
 	// 3. 列题（暂时性失败重试到预算用尽；token 失效、任务结束即终止）。
 	chs, err := s.listChallenges(ctx)
@@ -287,17 +286,13 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 	}
 
 	// 5. 并发（≤concurrency）逐题求解。致命错误（token 失效 / 任务结束 / 平台拒绝）取消全局。
-	// 通关任务交给收敛观察：规划者要做最后一轮规划并收尾（分钟级），到点未收敛
-	// 由观察者兜底终止，所以进程收尾前要等观察协程全部落地——取消放在等完之后，
-	// 否则最后一道题通关的瞬间观察就被叫停。
+	// 一次尝试从启动靶场到关闭靶场全程占着一个名额：通关的题在等引擎收敛期间靶场还开着。
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := runRounds(ctx, s, cfg.concurrency, pending, cancel)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		logger.Info().Msg("评测时限已到：不再派发新题，收尾后汇总")
 	}
-	logger.Info().Msg("等待通关任务的收敛观察收尾")
-	s.watchWG.Wait()
 
 	// 收尾：停掉本轮没被收尾的任务，再向平台对账汇总。全局可能已经停止（时限到、信号），
 	// 所以用不受全局影响的上下文；收到信号后各项共用一份总时限。
@@ -310,24 +305,26 @@ func run(ctx context.Context, cfg config, logger zerolog.Logger) error {
 	return nil
 }
 
-// stopLeftoverTasks 停掉 liusha 里全部进行中的任务。托管镜像里的 liusha 只服务这一场评测，
-// 不会有别人的任务；适配器崩溃或容器被重启之后，上一轮没跑完的任务会被运行恢复器续跑，而
-// 适配器按题面重新派发——同一道题两个任务并存，白烧额度，旧的那个还对着已经重开的靶场。
-// 与 releaseLeftovers 释放遗留靶场是同一件事的两半。
+// stopLeftoverTasks 停掉 liusha 里全部进行中的任务，并等它们的 run 落定（引擎放手）。托管镜像里
+// 的 liusha 只服务这一场评测，不会有别人的任务；适配器崩溃或容器被重启之后，上一轮没跑完的任务
+// 会被运行恢复器续跑，而适配器按题面重新派发——同一道题两个任务并存，白烧额度，旧的那个还对着
+// 已经重开的靶场。与 releaseLeftovers 释放遗留靶场是同一件事的两半：靶场紧接着就要关，不能在
+// 引擎还攥着它的时候关。
 //
 // 个别任务停不掉只记日志：一次停不掉不该让整场作废。列不出来则直接失败——连上一轮留下了
 // 什么都看不见时继续跑，等于默认它没有遗留。
-func stopLeftoverTasks(ctx context.Context, lc *liushaClient, logger zerolog.Logger) error {
-	ids, err := lc.listActiveTasks(ctx)
+func stopLeftoverTasks(ctx context.Context, s *solver, logger zerolog.Logger) error {
+	ids, err := s.liusha.listActiveTasks(ctx)
 	if err != nil {
 		return err
 	}
 	for _, id := range ids {
-		if err := lc.control(ctx, id, "stop"); err != nil && !hasStatus(err, http.StatusConflict) {
+		if err := s.liusha.control(ctx, id, "stop"); err != nil && !hasStatus(err, http.StatusConflict) {
 			logger.Warn().Err(err).Str("task_id", id).Msg("上一轮遗留的任务停不掉，它可能与新任务并存")
 			continue
 		}
 		logger.Info().Str("task_id", id).Msg("已停掉上一轮遗留的任务")
+		s.settleRun(&logger, id)
 	}
 	return nil
 }

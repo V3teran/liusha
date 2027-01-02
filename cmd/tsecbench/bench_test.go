@@ -98,8 +98,8 @@ func TestBenchClient_Duplicate(t *testing.T) {
 	}
 }
 
-// TestBenchClient_CloseAcceptsEmptyBodyAndReportsClosedFalse 关闭是否成功只看状态码：200 空响应体
-// 算成功；closed=false 不算失败（平台可能只是没关成），由调用方告警。
+// TestBenchClient_CloseAcceptsEmptyBodyAndReportsClosedFalse 关闭接口 200 不报错：空响应体按
+// 已关闭交回；closed=false 如实交回，由调用方按没关掉重试。
 func TestBenchClient_CloseAcceptsEmptyBodyAndReportsClosedFalse(t *testing.T) {
 	for name, body := range map[string]string{
 		"空响应体":         "",
@@ -124,6 +124,20 @@ func TestBenchClient_CloseAcceptsEmptyBodyAndReportsClosedFalse(t *testing.T) {
 				t.Fatalf("Closed = %v", resp.Closed)
 			}
 		})
+	}
+}
+
+// TestBenchClient_StartAcceptsEmptyBody start 回 200 但没有响应体时不报错、按「还没给地址」
+// 交回（文档没有定义这种应答）：有没有地址以列题接口为准，由调用方对账。
+func TestBenchClient_StartAcceptsEmptyBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	resp, err := newBenchClient(srv.URL, "tok", nil).start(t.Context(), "web_01")
+	if err != nil || len(resp.ContainerAddr) != 0 {
+		t.Fatalf("resp = %+v, err = %v", resp, err)
 	}
 }
 
@@ -190,7 +204,7 @@ func TestBenchClient_ConnectionLostIsRequestError(t *testing.T) {
 }
 
 // TestIsTransient 验证暂时性失败的判定：平台 503 / 500、网关与服务端的 5xx、限流、请求超时、
-// 结果不明的请求失败；其余不算；父上下文已结束时一律不算。
+// 结果不明的请求失败与解不出来的响应；其余不算；父上下文已结束时一律不算。
 func TestIsTransient(t *testing.T) {
 	cases := []struct {
 		name string
@@ -209,6 +223,7 @@ func TestIsTransient(t *testing.T) {
 		{"参数错误 400", &httpStatusError{status: http.StatusBadRequest}, false},
 		{"找不到 404", &httpStatusError{status: http.StatusNotFound}, false},
 		{"连接中断", &requestError{errors.New("EOF")}, true},
+		{"响应解不出来", &decodeError{errors.New("invalid character '<' looking for beginning of value")}, true},
 		{"其它错误", errors.New("解析失败"), false},
 		{"无错误", nil, false},
 	}

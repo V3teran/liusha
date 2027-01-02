@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -74,11 +75,21 @@ func (r challengeResult) retryable() bool { return r.Outcome == outcomeGaveUp }
 // 各项重试的总预算。平台把启停靶场的超时与 503 定义为预期内响应、可重试到成功，所以启停不按
 // 次数封顶，只按总时间封顶。这些是内部的自愈节奏，不是容量参数，部署方不需要调节。
 const (
-	defaultStartBudget = 5 * time.Minute  // 等容器就绪、等活跃名额、等平台从 503 恢复
-	defaultResetBudget = 2 * time.Minute  // 把旧靶场关掉并等它落定
-	defaultCloseBudget = 2 * time.Minute  // 一次关闭靶场的重试
-	defaultListBudget  = 2 * time.Minute  // 列题（对账）遇暂时性失败
-	sweepTimeout       = 30 * time.Second // 收尾时停掉本轮遗留任务
+	defaultStartBudget  = 5 * time.Minute  // 等容器就绪、等活跃名额、等平台从 503 恢复
+	defaultResetBudget  = 2 * time.Minute  // 把旧靶场关掉并等它落定
+	defaultCloseBudget  = 2 * time.Minute  // 一次关闭靶场的重试
+	defaultListBudget   = 2 * time.Minute  // 列题（对账）遇暂时性失败
+	defaultCreateBudget = 2 * time.Minute  // 建 liusha 任务遇暂时性失败：查回、重试建
+	sweepTimeout        = 30 * time.Second // 收尾时停掉本轮遗留任务
+	// 通关后等引擎自然收敛的窗口与轮询间隔：规划者要做最后一轮规划并收尾（分钟级），期间
+	// 靶场保持开着（入口地址只在 start 与 stop 之间属于这道题）。
+	defaultConvergeWait = 6 * time.Minute
+	defaultConvergePoll = 15 * time.Second
+	// 等引擎放手靶场的窗口与轮询间隔：任务停掉之后，运行中的循环要等在途工作退出、沙盒里本
+	// 任务起的进程与浏览器会话释放，run 行才落终态。接口层改任务会立刻唤醒那个循环，最慢
+	// 等一个监视周期（5 秒）。
+	defaultSettleWait = 30 * time.Second
+	defaultSettlePoll = time.Second
 )
 
 // interruptedWrapUp 是收到信号后全部收尾操作共用的总时限。入口脚本给适配器的宽限是 90 秒
@@ -97,7 +108,7 @@ func newRunID() string {
 }
 
 // solver 驱动单题求解：归零靶场 → start → 建 liusha task → 轮询漏洞台账提取并提交 flag →
-// 收敛交接 / stop / close。
+// 等任务结束（通关的等它自然收敛，其余的停掉）→ 等引擎放手靶场 → close。
 type solver struct {
 	bench     *benchClient
 	liusha    *liushaClient
@@ -119,14 +130,20 @@ type solver struct {
 	deadlineExtended time.Duration // 中分档（201-600）
 	deadlineDeep     time.Duration // 高分档（>600）
 
-	startBudget time.Duration
-	resetBudget time.Duration
-	closeBudget time.Duration
-	listBudget  time.Duration
+	startBudget  time.Duration
+	resetBudget  time.Duration
+	closeBudget  time.Duration
+	listBudget   time.Duration
+	createBudget time.Duration
 
-	convergeWait time.Duration  // 通关后等待引擎自然收敛的窗口，超时兜底终止
-	convergePoll time.Duration  // 收敛观察的轮询间隔
-	watchWG      sync.WaitGroup // 收敛观察协程：进程退出前要等它们收尾
+	// convergeWait 是通关后等待引擎自然收敛的窗口，超时兜底终止；convergePoll 是等待期间的
+	// 轮询间隔。收敛期间靶场保持开着（见 awaitConvergence）。
+	convergeWait time.Duration
+	convergePoll time.Duration
+
+	// settleWait 是关靶场之前等引擎放手的窗口，settlePoll 是等待期间的轮询间隔（见 settleRun）。
+	settleWait time.Duration
+	settlePoll time.Duration
 
 	// runID 是本次运行的标识（批次名称的一部分）；applyDefaults 在为空时生成。
 	runID string
@@ -148,6 +165,8 @@ var (
 	errContainerNotReady = errors.New("容器未就绪，未返回靶场地址，不下发任务")
 	// errRangeNotStopped 表示旧靶场没能在预算内停下。
 	errRangeNotStopped = errors.New("旧靶场没能在预算内停下")
+	// errRangeNotClosed 表示平台明说没关掉（close 回 200、closed=false）。
+	errRangeNotClosed = errors.New("平台回 closed=false，靶场没关掉")
 )
 
 // applyDefaults 给没填的预算补上缺省值。
@@ -164,8 +183,23 @@ func (s *solver) applyDefaults() {
 	if s.listBudget <= 0 {
 		s.listBudget = defaultListBudget
 	}
+	if s.createBudget <= 0 {
+		s.createBudget = defaultCreateBudget
+	}
 	if s.pollInterval <= 0 {
 		s.pollInterval = time.Second
+	}
+	if s.convergeWait <= 0 {
+		s.convergeWait = defaultConvergeWait
+	}
+	if s.convergePoll <= 0 {
+		s.convergePoll = defaultConvergePoll
+	}
+	if s.settleWait <= 0 {
+		s.settleWait = defaultSettleWait
+	}
+	if s.settlePoll <= 0 {
+		s.settlePoll = defaultSettlePoll
 	}
 	if s.runID == "" {
 		s.runID = newRunID()
@@ -238,22 +272,23 @@ func buildGoal(ch challenge, addrs []string) string {
 	return strings.Join(strings.Fields(strings.Join(parts, " ")), " ")
 }
 
-// taskTitle 是这道题的 liusha 批次名称：建任务的结果不明时按它找回可能已建出的任务。
-func (s *solver) taskTitle(uniqueCode string) string {
-	return "TSecBench " + uniqueCode + " [" + s.runID + "]"
+// taskTitle 是这次尝试建的 liusha 批次名称：题目编号、尝试次数与本轮标识合起来，重试换靶场
+// 再建的任务与上一次不会重名——建任务的结果不明时按它精确找回本次建出的那一个。
+func (s *solver) taskTitle(uniqueCode string, attempt int) string {
+	return taskTitlePrefix + uniqueCode + " #" + strconv.Itoa(attempt) + " [" + s.runID + "]"
 }
 
 // solve 对一道题做第 attempt 次尝试：把靶场归零 → 启动 → 建 liusha 任务 → 轮询台账、提取并
-// 提交 flag → 收尾（停任务、关靶场）。返回的 error 非 nil 表示这次尝试没有正常走完；其中只有
-// 致命错误（isFatal）需要调度器停掉整场评测。
+// 提交 flag → 收尾（等任务结束、等引擎放手靶场、关靶场）。返回的 error 非 nil 表示这次尝试没有
+// 正常走完；其中只有致命错误（isFatal）需要调度器停掉整场评测。
 func (s *solver) solve(ctx context.Context, ch challenge, attempt int) (challengeResult, error) {
 	res := challengeResult{UniqueCode: ch.UniqueCode, TotalFlags: ch.FlagCount, Attempts: attempt}
 	log := s.logger.With().Str("challenge", ch.UniqueCode).Logger()
 
 	// 占用登记贯穿整次尝试：并发尝试遇到「活跃题已满」时只关掉不属于自己的靶场。
 	s.hold(ch.UniqueCode)
-	// 不管走到哪一步都关一次靶场。close 幂等，没启动过的题关它不报错；不区分「有没有发过
-	// start / close」——发过而失败的那些恰恰可能还占着平台的名额。
+	// 不管走到哪一步都关一次靶场（任务结束之后）。close 幂等，没启动过的题关它不报错；不区分
+	// 「有没有发过 start / close」——发过而失败的那些恰恰可能还占着平台的名额。
 	defer s.release(&log, ch.UniqueCode)
 
 	addrs, err := s.startFresh(ctx, &log, ch.UniqueCode, &res)
@@ -278,13 +313,16 @@ func (s *solver) solve(ctx context.Context, ch challenge, attempt int) (challeng
 	log.Info().Strs("addr", addrs).Msg("靶场已启动")
 
 	goal := buildGoal(ch, addrs)
-	taskID, err := s.createTask(ctx, &log, s.taskTitle(ch.UniqueCode), goal)
+	taskID, err := s.createTask(ctx, &log, s.taskTitle(ch.UniqueCode, attempt), goal)
 	if err != nil {
 		res.Outcome, res.Note = outcomeNotStarted, err.Error()
 		log.Warn().Err(err).Msg("建 liusha 任务失败，跳过本题")
 		return res, err
 	}
 	log.Info().Str("task_id", taskID).Msg("liusha 任务已创建")
+	// 从这里起不管从哪条路返回，都先等引擎放手这个靶场再关它（defer 后进先出：settleRun 先于
+	// 函数开头登记的 release 执行）。
+	defer s.settleRun(&log, taskID)
 
 	if err := s.harvest(ctx, &log, ch, taskID, &res); err != nil {
 		res.Outcome = outcomeAborted
@@ -311,10 +349,10 @@ func (s *solver) solve(ctx context.Context, ch challenge, attempt int) (challeng
 	if res.Completed {
 		res.Outcome = outcomeSolved
 		// 通关任务交还引擎自行收敛：规划者以「坐实结果数 = 题面 flag 数」为依据收尾，
-		// 任务落 completed，经验沉淀由此触发——通关瞬间终止会把这条链掐断在起点。观察有
-		// 窗口上限，到点未收敛（或全局停止）则兜底终止，不让死靶场上的空转烧 token。
-		s.watchWG.Add(1)
-		go s.watchConvergence(ctx, &log, taskID)
+		// 任务落 completed，经验沉淀由此触发——通关瞬间终止会把这条链掐断在起点。靶场在
+		// 这期间保持开着（入口地址只在 start 与 stop 之间属于这道题，见 awaitConvergence），
+		// 任务结束后由函数开头登记的 release 关闭。
+		s.awaitConvergence(ctx, &log, taskID)
 		return res, nil
 	}
 	if res.Outcome == outcomeSolved {
@@ -327,32 +365,49 @@ func (s *solver) solve(ctx context.Context, ch challenge, attempt int) (challeng
 	return res, nil
 }
 
-// createTask 建 liusha 任务；建的结果不明（超时、响应读不全）时按批次名称找回可能已建出的
-// 任务并停掉——不留下无人跟踪、持续消耗 LLM 额度的任务。
+// createTask 建 liusha 任务，返回任务编号。建的结果不明（超时、响应读不全、5xx）时按批次
+// 名称查回：查到的那个就是这次建出的任务（名称里的题目编号、尝试次数与本轮标识别的任务撞不
+// 上），当作自己的接着用——它带着同一个目标，靶场还开着；查不到才重试建，查到之前不再发第二
+// 次建请求（同名的任务只该有一个）。名称里若查出一个以上，说明状态已经乱了，全部停掉并等它们
+// 落定，如实报错。一直建不出来就放弃本题，收尾清场再兜一次。
 func (s *solver) createTask(ctx context.Context, log *zerolog.Logger, title, goal string) (string, error) {
-	id, err := s.liusha.createTask(ctx, title, goal)
-	if err == nil {
-		return id, nil
-	}
-	// 建任务失败多半是 liusha 当时不可用，查回也会跟着失败：暂时性失败在预算内重试。
-	// 一直查不回来就没有办法了，如实记一条错误——收尾清场（stopLeakedTasks）还会再兜一次。
-	deadline := time.Now().Add(s.listBudget)
+	deadline := time.Now().Add(s.createBudget)
+	var last error
 	for {
+		id, err := s.liusha.createTask(ctx, title, goal)
+		if err == nil {
+			return id, nil
+		}
+		last = err
+		if !isTransient(ctx, err) {
+			return "", err // 明确拒绝（参数、场景不可用）：没建出来，重试也一样
+		}
+		log.Warn().Err(err).Msg("建任务未成功，查回是否已建出")
 		ids, lerr := s.liusha.tasksTitled(ctx, title)
-		if lerr == nil {
-			for _, tid := range ids {
-				log.Warn().Str("task_id", tid).Msg("停掉建任务时可能已建出的任务")
-				s.stopTask(log, tid)
+		for lerr != nil && isTransient(ctx, lerr) && time.Now().Before(deadline) {
+			if wait(ctx, s.pollInterval) != nil {
+				return "", last
 			}
-			return "", err
+			ids, lerr = s.liusha.tasksTitled(ctx, title)
 		}
-		if !isTransient(ctx, lerr) || !time.Now().Before(deadline) {
+		switch {
+		case lerr != nil:
 			log.Error().Err(lerr).Str("title", title).Msg("建任务失败后查不回可能已建出的任务")
-			return "", err
+			return "", last
+		case len(ids) == 1:
+			log.Warn().Str("task_id", ids[0]).Msg("建任务的响应没拿到，任务已建出，按它接着做")
+			return ids[0], nil
+		case len(ids) > 1:
+			for _, tid := range ids {
+				log.Warn().Str("task_id", tid).Msg("停掉多建出的任务")
+				s.stopTask(log, tid)
+				s.settleRun(log, tid)
+			}
+			return "", fmt.Errorf("同一道题这一轮查出了 %d 个任务，已全部停掉: %w", len(ids), last)
 		}
-		if werr := wait(ctx, s.pollInterval); werr != nil {
-			log.Error().Err(lerr).Str("title", title).Msg("建任务失败后查不回可能已建出的任务")
-			return "", err
+		log.Warn().Msg("任务没建出来，稍后重试")
+		if !time.Now().Before(deadline) || wait(ctx, s.pollInterval) != nil {
+			return "", last
 		}
 	}
 }
@@ -391,32 +446,76 @@ func (s *solver) stopTask(log *zerolog.Logger, taskID string) {
 	}
 }
 
-// watchConvergence 观察通关任务直至自然收敛。规划者要做最后一轮规划并收尾（分钟级），
-// 期间在途动作可能因靶场容器已关闭而失败——它们正被收回，属预期。窗口耗尽仍未收敛则兜底
-// 终止；全局停止立即终止。
-func (s *solver) watchConvergence(ctx context.Context, log *zerolog.Logger, taskID string) {
-	defer s.watchWG.Done()
-	deadline := time.Now().Add(s.convergeWait)
+// settleRun 等任务的存活 run 落定，即引擎放手这个靶场：run 落终态之前，在途的动作可能还在打
+// 靶场、沙盒里本任务起的进程与浏览器会话还没释放。入口地址只在 start 与 stop 之间属于这道题
+// （平台最佳实践），引擎还攥着它就 close，地址可能被平台分给别的题。等不到（窗口耗尽、收尾
+// 时限到）就照常关闭并记一条告警——名额要还回去，不能一直等。
+func (s *solver) settleRun(log *zerolog.Logger, taskID string) {
+	// 收到信号之后整场评测就要收尾，不会再有题目拿到这个靶场：把共用的收尾时限留给关靶场。
+	if s.interrupted != nil && s.interrupted() {
+		return
+	}
+	ctx, cancel := s.wrapContext()
+	defer cancel()
+	ctx, cancel = context.WithTimeout(ctx, s.settleWait)
+	defer cancel()
 	for {
-		st, err := s.liusha.status(ctx, taskID)
-		if err == nil && st.Status != "active" {
-			log.Info().Str("status", st.Status).Str("ending", st.Ending).Msg("通关任务已结束，经验沉淀随任务完成触发")
+		if ctx.Err() != nil {
+			log.Warn().Msg("等不到引擎放手这个靶场，照常关闭（它可能还在用）")
 			return
 		}
-		if err != nil {
-			log.Warn().Err(err).Msg("查询收敛状态失败，继续等待")
+		run, err := s.liusha.run(ctx, taskID)
+		switch {
+		case err != nil:
+			log.Warn().Err(err).Msg("查存活 run 失败，稍后再看")
+		case run == nil:
+			return
 		}
-		select {
-		case <-ctx.Done():
+		if wait(ctx, s.settlePoll) != nil {
+			continue // 下一轮开头按等不到处理
+		}
+	}
+}
+
+// awaitConvergence 等通关的任务自然收敛，期间靶场保持开着。规划者要做最后一轮规划并收尾
+// （分钟级），在途动作可能还在跑——入口地址只在 start 与 stop 之间属于这道题（平台最佳实践），
+// 靶场先关会让它们打在已经不属于这道题的地址上。窗口耗尽仍未收敛、全局停止、或任务停在
+// 没人能批的审批上（无人值守）则兜底终止；任务结束后由调用方关闭靶场。
+func (s *solver) awaitConvergence(ctx context.Context, log *zerolog.Logger, taskID string) {
+	deadline := time.Now().Add(s.convergeWait)
+	for {
+		if ctx.Err() != nil {
 			log.Info().Msg("全局停止，终止未收敛的通关任务")
 			s.stopTask(log, taskID)
 			return
-		case <-time.After(s.convergePoll):
 		}
-		if time.Now().After(deadline) {
+		if !time.Now().Before(deadline) {
 			log.Info().Msg("通关任务超时未自然收敛，兜底终止")
 			s.stopTask(log, taskID)
 			return
+		}
+		st, err := s.liusha.status(ctx, taskID)
+		if err != nil {
+			log.Warn().Err(err).Msg("查询收敛状态失败，继续等待")
+		} else if st.Status != "active" {
+			log.Info().Str("status", st.Status).Str("ending", st.Ending).Msg("通关任务已结束")
+			return
+		}
+		// 有人在场时不分它是不是停在人身上：照常等。无人值守才要分——没人能批，等下去是空等。
+		if !s.attended {
+			run, rerr := s.liusha.run(ctx, taskID)
+			switch {
+			case rerr != nil:
+				log.Warn().Err(rerr).Msg("查存活 run 失败，继续等待")
+			case parked(st, run):
+				log.Info().Int("pending_approvals", st.PendingApprovals).Bool("paused", st.Paused).
+					Msg("通关任务停在人的决定上（等批准 / 被暂停），无人值守，不再等它收敛")
+				s.stopTask(log, taskID)
+				return
+			}
+		}
+		if wait(ctx, s.convergePoll) != nil {
+			continue // 全局已停，下一轮开头终止任务
 		}
 	}
 }
@@ -450,7 +549,7 @@ func (s *solver) startFresh(ctx context.Context, log *zerolog.Logger, code strin
 			}
 			chs, lerr := s.listChallenges(ctx)
 			if lerr != nil {
-				return nil, lerr
+				return nil, cutByBudget(parent, ctx, "启动靶场", last, lerr)
 			}
 			c, ok := findChallenge(chs, code)
 			if !ok {
@@ -539,7 +638,8 @@ func (s *solver) resetRange(ctx context.Context, log *zerolog.Logger, code strin
 }
 
 // closeRange 关闭靶场；平台把超时与 503 定义为预期内响应、接口幂等，文档说可重试到成功。
-// 在本层的预算内重试；全局停止时交回错误。
+// 平台明说没关掉（200、closed=false）同样是没成功，一起重试。在本层的预算内重试；全局停止
+// 时交回错误。
 func (s *solver) closeRange(ctx context.Context, log *zerolog.Logger, code string) error {
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, s.closeBudget)
@@ -547,10 +647,10 @@ func (s *solver) closeRange(ctx context.Context, log *zerolog.Logger, code strin
 	for {
 		resp, err := s.bench.close(ctx, code)
 		if err == nil {
-			if resp.Closed != nil && !*resp.Closed {
-				log.Warn().Msg("平台回 closed=false，靶场可能仍在运行")
+			if resp.Closed == nil || *resp.Closed {
+				return nil
 			}
-			return nil
+			err = errRangeNotClosed
 		}
 		var be *benchError
 		switch {
@@ -562,7 +662,7 @@ func (s *solver) closeRange(ctx context.Context, log *zerolog.Logger, code strin
 		if f := platformFatal(err); isFatal(f) {
 			return f
 		}
-		if !isTransient(ctx, err) {
+		if !errors.Is(err, errRangeNotClosed) && !isTransient(ctx, err) {
 			return err
 		}
 		log.Warn().Err(err).Msg("关闭靶场未成功，稍后重试")
@@ -707,7 +807,10 @@ func (s *solver) harvest(ctx context.Context, log *zerolog.Logger, ch challenge,
 	}
 	submitted := make(map[string]bool) // 已有定论的 flag 候选，不再重提
 	warned := make(map[int64]bool)     // 已告警过「没提出候选」的发现
-	progressAt := started              // 引擎最近一次有进展的时刻
+	// 进展 = 存活 run 的心跳在往前续。心跳是 liusha 的钟，适配器只记「本进程看到心跳变化的
+	// 时刻」，不拿两个时钟的值直接比。
+	var beat time.Time
+	progressAt := started // 最近一次看到心跳变化的时刻
 
 	for {
 		done, err := s.submitRound(ctx, log, ch.UniqueCode, taskID, submitted, warned, res)
@@ -740,22 +843,23 @@ func (s *solver) harvest(ctx context.Context, log *zerolog.Logger, ch challenge,
 
 		// 进展只看存活 run 的心跳——与 liusha 的运行恢复器同一个信号：长命令、长推理在途
 		// 时心跳照常续约，而调用记录要到操作结束才写，按它判会把正当的长操作误杀成停摆。
+		// 还在排队的 run（等 runner 的名额）心跳不续约，它没轮到不等于引擎停摆，照常等。
 		run, rerr := s.liusha.run(ctx, taskID)
 		if rerr != nil {
 			log.Warn().Err(rerr).Msg("查存活 run 失败，本轮不算进展")
 		}
-		if run != nil && run.HeartbeatAt.After(progressAt) {
-			progressAt = run.HeartbeatAt
+		if run != nil && (run.Status == runStatusPending || !run.HeartbeatAt.Equal(beat)) {
+			beat, progressAt = run.HeartbeatAt, time.Now()
 		}
 		// 任务停在人的决定上（等批准 / 被暂停）且没有在跑的 run：没有人能决定就不会动。
-		parked := serr == nil && rerr == nil && run == nil && (st.PendingApprovals > 0 || st.Paused)
+		isParked := serr == nil && rerr == nil && parked(st, run)
 		switch {
-		case parked && !s.attended:
+		case isParked && !s.attended:
 			res.Outcome = outcomeAwaitingHuman
 			log.Info().Int("pending_approvals", st.PendingApprovals).Bool("paused", st.Paused).
 				Msg("任务停在人的决定上（等批准 / 被暂停），无人值守，收手")
 			return nil
-		case !parked && s.idleWindow > 0 && time.Since(progressAt) >= s.idleWindow:
+		case !isParked && s.idleWindow > 0 && time.Since(progressAt) >= s.idleWindow:
 			res.Outcome = outcomeStalled
 			log.Info().Dur("idle", s.idleWindow).Msg("引擎长时间没有进展，提前收手换题")
 			return nil
@@ -770,6 +874,12 @@ func (s *solver) harvest(ctx context.Context, log *zerolog.Logger, ch challenge,
 			return err
 		}
 	}
+}
+
+// parked 报告任务是否停在人的决定上：没有在跑的 run，却有等人批准的事或被暂停——没有人
+// 决定，它就不会再动。轮询与收敛等待用同一条判据。
+func parked(st taskStatusResp, run *runInfo) bool {
+	return st.Status == "active" && run == nil && (st.PendingApprovals > 0 || st.Paused)
 }
 
 // deadlineFor 按题面分值取单题轮询上限。同一预算对不同分值的题目意味着不同的完成

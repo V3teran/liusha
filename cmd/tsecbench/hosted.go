@@ -261,9 +261,9 @@ func configureModel(ctx context.Context, lc *liushaClient, llm llmSetup, logger 
 	return nil
 }
 
-// liushaSideFailure 给 liusha 侧的失败定性：网络与 5xx、限流、超时是暂时性的，409（标识已存在
-// 之类的状态冲突）重读一次状态就可能解开——都值得再试一次；其余 4xx 是请求本身不对，重试只会
-// 白等。
+// liushaSideFailure 给 liusha 侧的失败定性：网络与 5xx、限流、超时、响应解不出来是暂时性的
+// （这一段的写操作都是整份替换或幂等的，重做一次没有副作用），409（标识已存在之类的状态冲突）
+// 重读一次状态就可能解开——都值得再试一次；其余 4xx 是请求本身不对，重试只会白等。
 func liushaSideFailure(ctx context.Context, what string, err error) error {
 	wrapped := fmt.Errorf("%s: %w", what, err)
 	if isTransient(ctx, err) || hasStatus(err, http.StatusConflict) {
